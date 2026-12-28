@@ -680,6 +680,7 @@ class AiModelTest {
     TestEcho(base);
     TestSplit(base);
     TestRedirect(base);
+    TestToolCredential(base);
     TestUrlSecrets(base);
     TestHeaderCredentials(base);
     TestRefused(base);
@@ -792,6 +793,43 @@ class AiModelTest {
     gemini->SetEndpoint(AiEndpoint->New("{$base}/split/v1beta"));
     reply := gemini->Generate("hi");
     Check("Gemini: a key in two parts is not in the text they make", reply->IsOk() & Mock->Saw("local-split-key-0008") & Has(reply->GetText(), "auth=") & Has(reply->GetText(), " end") & <>Has(reply->GetText(), "local-split-key-0008"));
+  }
+
+  # a hosted tool's credential goes to the provider in the body: the body a recorded call keeps does not hold it
+  function : TestToolCredential(base : String) ~ Nil {
+    "-- a hosted tool's credential in a kept request --"->PrintLine();
+    models := Vector->New()<AiModel>;
+    models->AddBack(OpenAIModel->New("m", "local-cred-key-0001"));
+    models->AddBack(AnthropicModel->New("m", "local-cred-key-0001"));
+    models->AddBack(GeminiModel->New("m", "local-cred-key-0001"));
+    models->AddBack(GeminiInteractionModel->New("m", "local-cred-key-0001"));
+    each(i : models) {
+      model := models->Get(i);
+      model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+      model->SetLog(AiLog->New());
+      name := model->GetName();
+      tool := AiHostedTool->McpServer("docs", "https://mcp.example.org/sse")->SetAuthorization("tool-token-Qz81mm");
+      if(<>name->Equals("anthropic")) {
+        tool->AddHeader("x-mcp-key", "tool-header-Pp44qq");
+      };
+      for(streamed := 0; streamed < 2; streamed += 1;) {
+        request := AiRequest->New("hi")->AddHostedTool(tool);
+        reply : AiReply;
+        if(streamed = 0) {
+          reply := model->Generate(request);
+        }
+        else {
+          stream := model->Stream(request);
+          while(stream->HasNext()) {
+            stream->Next();
+          };
+          reply := stream->GetReply();
+        };
+        body := reply->GetRequestBody();
+        kept := Has(body, "mcp.example.org") & <>Has(body, "tool-token-Qz81mm") & <>Has(body, "tool-header-Pp44qq");
+        Check("{$name}, {$streamed}: the kept request has the tool and not its credential", kept);
+      };
+    };
   }
 
   function : TestRedirect(base : String) ~ Nil {

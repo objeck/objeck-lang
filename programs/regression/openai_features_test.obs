@@ -186,6 +186,14 @@ class MockServer from System.Concurrency.Thread {
 			};
 			return true;
 		};
+		if(body->Find("m-c-heard") > -1) {
+			# the first words spoken, and the rest a while later
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"audio\":{\"id\":\"a\",\"transcript\":\"Hel\"}},\"finish_reason\":null}]}\n\n");
+			client->Flush();
+			System.Concurrency.Thread->Sleep(2500);
+			client->WriteString("data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"audio\":{\"transcript\":\"lo\"}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+			return true;
+		};
 		if(body->Find("m-c-short") > -1) {
 			event := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n";
 			declared := event->ToByteArray()->Size() + 100;
@@ -2148,6 +2156,16 @@ class OpenAIFeaturesTest {
 
 	function : TestChatCutOff() ~ Nil {
 		"-- a chat stream the reader cuts off --"->PrintLine();
+		timer := System.Time.Timer->New(true);
+		spoken := Chat("m-c-heard")->Stream(AiRequest->New("hi"));
+		first := spoken->HasNext() ? spoken->Next()->GetText() : "";
+		elapsed := timer->GetElapsedTime();
+		Check("what is spoken is handed out as it comes", Same(first, "Hel") & elapsed < 2.0, "'{$first}' after {$elapsed} s");
+		while(spoken->HasNext()) {
+			spoken->Next();
+		};
+		Check("and the reply holds all of it", Same(spoken->GetReply()->GetText(), "Hello"), spoken->GetReply()->GetError());
+
 		short := ChatStreamed("m-c-short");
 		Check("a reply cut after its finish reason is no completion", <>short->IsOk());
 		Check("and the error says why", Has(short->GetError(), "connection ended before") | Has(short->GetError(), "ended before"), short->GetError());

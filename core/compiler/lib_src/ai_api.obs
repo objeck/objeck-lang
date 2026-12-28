@@ -415,6 +415,14 @@ request->GetConversation()->AddUserParts(parts);
 		}
 
 		#~
+		@hidden
+		~#
+		# what a provider's reader learns of the bytes after it made the part
+		method : public : Relabel(media_type : String) ~ Nil {
+			@media_type := media_type;
+		}
+
+		#~
 		A document given as its bytes
 		@param media_type application/pdf, text/plain and the like
 		@param data the bytes of the file
@@ -1909,7 +1917,9 @@ if(value = Nil) {
 
 		#~
 		Gets the request as it went over the wire. It is kept only for a call that is recorded: the model
-		has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it.
+		has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it, and a
+		credential the program gave that goes in the body, a hosted tool's token above all, is written
+		[REDACTED].
 		@return the JSON text of the request body, or Nil when it was not kept
 		~#
 		method : public : GetRequestBody() ~ String {
@@ -7892,7 +7902,7 @@ model := ScriptedModel->New(script);
 				each(i : sent) {
 					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
 				};
-				outcome->Wire(written, AnswerText(response, sent));
+				outcome->Wire(KeptRequest(written), AnswerText(response, sent));
 			};
 			return outcome;
 		}
@@ -7917,7 +7927,7 @@ model := ScriptedModel->New(script);
 				each(i : sent) {
 					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
 				};
-				outcome->Wire(written, outcome->GetResponseText());
+				outcome->Wire(KeptRequest(written), outcome->GetResponseText());
 			};
 			return outcome;
 		}
@@ -8401,6 +8411,12 @@ model := ScriptedModel->New(script);
 
 			code := response->GetCode();
 			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
+		}
+
+		# a request body as it is kept: a credential can go in the body itself, a hosted tool's token or header
+		# above all, and those are registered with the redactor, not with the endpoint
+		function : private : KeptRequest(written : String) ~ String {
+			return Redactor->Scrub(written);
 		}
 
 		# whether a transport's error says a time limit was reached
@@ -12747,23 +12763,58 @@ while(stream->HasNext()) {
 				headers->AddBack("Bearer {$key}");
 			};
 			url := "{$endpoint->GetUrl()}/chat/completions";
+			body := BuildBody(request);
+			spoken := SpokenType(body);
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request));
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
-				return AiReply->Streaming(OpenAIChatSource->New(@self, opened, endpoint, @model, key));
+				source := OpenAIChatSource->New(@self, opened, endpoint, @model, key);
+				source->Speaks(spoken);
+				return AiReply->Streaming(source);
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
 			reply := AiWire->Clean(AiWire->Stamp(Parsed(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", "id", "system_fingerprint"), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			Label(reply, spoken);
 			return reply;
+		}
+
+		# the media type of the audio a request asks for, or Nil when it names no format
+		method : private : SpokenType(body : JsonElement) ~ String {
+			format := AiJs->Text(AiJs->Child(body, "audio"), "format");
+			if(format = Nil) {
+				return Nil;
+			};
+			if(format->Equals("mp3")) {
+				return "audio/mpeg";
+			};
+			if(format->Equals("pcm16")) {
+				return "audio/pcm";
+			};
+			return "audio/{$format}";
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Label(reply : AiReply, media_type : String) ~ Nil {
+			if(media_type = Nil) {
+				return;
+			};
+			parts := reply->GetParts();
+			each(i : parts) {
+				if(parts->Get(i)->GetKind() = AiPart->Kind->AUDIO) {
+					parts->Get(i)->Relabel(media_type);
+				};
+			};
 		}
 
 		# where requests go: the endpoint the program set, else the provider's own
@@ -13793,6 +13844,7 @@ reply->GetText()->PrintLine();
 		@thought : Int;
 		@refused : Int;
 		@heard : Int;
+		@spoken : String;   # the media type of its audio, when the request named a format
 
 		New(reader : OpenAIChatModel, opened : AiOutcome, endpoint : AiEndpoint, model : String, key : String) {
 			@reader := reader;
@@ -13831,6 +13883,10 @@ reply->GetText()->PrintLine();
 
 		method : public : Close() ~ Nil {
 			@body->Close();
+		}
+
+		method : public : Speaks(media_type : String) ~ Nil {
+			@spoken := media_type;
 		}
 
 		# one chunk
@@ -13888,6 +13944,7 @@ reply->GetText()->PrintLine();
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			AiWire->Clean(@reply, @endpoint, @key);
+			@reader->Label(@reply, @spoken);
 
 			# a call is handed out once the reply says it stopped to call it
 			if(@reply->IsOk()) {

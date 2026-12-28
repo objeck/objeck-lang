@@ -845,6 +845,34 @@ class OpenAiHttpTest {
 		return AiRequest->New(conversation);
 	}
 
+	# a member of the sent stream_options by the kind of JSON value it is
+	function : StreamOption(name : String) ~ String {
+		options := Mock->Sent()->Get("stream_options");
+		if(options <> Nil) {
+			value := options->Get(name);
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->TRUE) {
+					return "true";
+				};
+				if(value->GetType() = JsonElement->JsonType->FALSE) {
+					return "false";
+				};
+				return "not a boolean";
+			};
+		};
+		return "<none>";
+	}
+
+	function : AudioType(reply : AiReply) ~ String {
+		parts := reply->GetParts();
+		each(i : parts) {
+			if(parts->Get(i)->GetKind() = AiPart->Kind->AUDIO) {
+				return parts->Get(i)->GetMediaType();
+			};
+		};
+		return "<no audio: {$reply->GetError()}>";
+	}
+
 	function : Chunk(delta : String, finish : String) ~ String {
 		return "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[{'index':0,'delta':{$delta},'finish_reason':{$finish}}]}\n\n";
 	}
@@ -885,14 +913,13 @@ class OpenAiHttpTest {
 		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_usage\":false}"));
 		PushEvents(events);
 		Check("a stream with no usage asked for is read", Read(model->Stream("hi"))->IsOk());
-		Check("the caller's include_usage stands, a boolean", Mock->Sent()->ToString()->Find("\"include_usage\":false") > -1);
+		Says("the caller's include_usage stands, a boolean", StreamOption("include_usage"), "false");
 		model := Chat();
 		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_obfuscation\":false}"));
 		PushEvents(events);
 		Read(model->Stream("hi"));
-		sent := Mock->Sent()->ToString();
-		Check("another stream option keeps the usage, a boolean", sent->Find("\"include_usage\":true") > -1);
-		Check("and goes with it", sent->Find("\"include_obfuscation\":false") > -1);
+		Says("another stream option keeps the usage, a boolean", StreamOption("include_usage"), "true");
+		Says("and goes with it", StreamOption("include_obfuscation"), "false");
 
 		# a reply that only spoke: its transcript is its text, a piece at a time as it is in the whole reply
 		events := Chunk("{'role':'assistant','audio':{'id':'audio_1','transcript':'Hel'}}", "null");
@@ -904,6 +931,18 @@ class OpenAiHttpTest {
 		reply := Read(Chat()->Stream("hi"));
 		Says("a spoken reply's text", reply->GetText(), "Hello");
 		Says("and its pieces", @pieces, "Hello");
+
+		# the audio is what the request asked for: a wav only when it says nothing
+		Says("audio of no stated format", AudioType(reply), "audio/wav");
+		model := Chat();
+		model->GetOptions()->Set("audio", JsonParser->TextToElement("{\"voice\":\"alloy\",\"format\":\"mp3\"}"));
+		PushEvents(events);
+		Says("a streamed reply's mp3", AudioType(Read(model->Stream("hi"))), "audio/mpeg");
+		Push("{'id':'c','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':null,'audio':{'id':'audio_2','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}]}");
+		Says("a whole reply's mp3", AudioType(model->Generate("hi")), "audio/mpeg");
+		model->GetOptions()->Set("audio", JsonParser->TextToElement("{\"voice\":\"alloy\",\"format\":\"pcm16\"}"));
+		PushEvents(events);
+		Says("raw samples", AudioType(Read(model->Stream("hi"))), "audio/pcm");
 
 		# a worker that goes on from a reply by its id has no call in its history: the tool says what it is
 		conversation := AiConversation->New();

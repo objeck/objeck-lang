@@ -877,7 +877,7 @@
 					"descriptions": ["**Gets the output tokens spent on thinking**\n\n```method : public : GetReasoningTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetRequestBody": {
-					"descriptions": ["**Gets the request as it went over the wire. It is kept only for a call that is recorded: the model has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it.**\n\n```method : public : GetRequestBody() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the request as it went over the wire. It is kept only for a call that is recorded: the model has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it, and a credential the program gave that goes in the body, a hosted tool's token above all, is written [REDACTED].**\n\n```method : public : GetRequestBody() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetRequestedModel": {
 					"descriptions": ["**Gets the model that was asked for**\n\n```method : public : GetRequestedModel() ~ String```\n\n\n\nreturn: String"]
@@ -36690,6 +36690,7 @@
 		"Keep": ["API.AI.AiChat", "API.Agent.AgentResult"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
+		"Label": ["API.AI.OpenAIChatModel"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
@@ -36757,6 +36758,7 @@
 		"RecordUnreplayable": ["API.AI.AiLog"],
 		"Refusal": ["API.AI.AiModel"],
 		"Refused": ["API.AI.OpenAIModel", "API.Agent.Agent"],
+		"Relabel": ["API.AI.AiPart"],
 		"Release": ["API.MCP.McpService"],
 		"Remove": ["API.AI.AiOptions"],
 		"Replay": ["API.AI.AiLog"],
