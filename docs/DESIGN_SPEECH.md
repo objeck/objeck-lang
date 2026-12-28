@@ -1,6 +1,7 @@
 # Speech support: design
 
-For 2026.12.1. Approved by the owner on 2026-12-28; not built yet.
+For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: the native part of S3, with no library
+wiring yet ([what is built](#built-the-native-part-of-s3)).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
 Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`.
@@ -142,3 +143,83 @@ layouts are refused by name.
 
 Whether `TextTokenizer` accepts Whisper's `tokenizer.json`; whether a second source file in `ai_api` can use its
 private classes; the exact tensor names of the merged decoder; each provider's accepted formats and size limits.
+
+## Built: the native part of S3
+
+Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them, and nothing calling them
+yet. Every function returns `false` with a reason; none reads outside the buffer it is given.
+
+**`audio_input.h`** (namespace `audio_input`)
+
+| Step | Function | What it restates |
+|---|---|---|
+| WAV | `parse_wav`, `decode_wav` | RIFF/WAVE: PCM of 8, 16, 24 and 32 bits, floating point of 32 and 64, plain or extensible |
+| Raw PCM | `raw_pcm`, `decode_pcm` | the same sample formats, with the rate and channels stated |
+| Downmix | `read_mono` | the mean of the channels, scaled as libsndfile and torchaudio scale them |
+| Resampling | `resample_mono` | `torchaudio.functional.resample` with its defaults: Hann-windowed sinc, width 6, rolloff 0.99 |
+| Transform | `Fourier` | a mixed-radix transform of any size (400 is 2·2·2·2·5·5) |
+| Mel filters | `make_mel_filters` | `transformers.audio_utils.mel_filter_bank`, Slaney scale and norm, 1 to 256 bins |
+| Features | `log_mel_window` | `WhisperFeatureExtractor` for the 30 seconds from a sample: `mels` x 3000 floats |
+
+`decode_wav` and `decode_pcm` give an `Audio`: one channel at 16 kHz as floats, with the source's rate,
+channels, sample size and length. That is what the handle of the wiring will hold.
+
+Limits, each a refusal with a reason:
+
+- 1 to 32 channels, 1000 to 384000 Hz, at most 4 hours (about 920 MB decoded). The length is checked against
+  the bytes before anything is allocated.
+- Every size a WAV file states must be true: a RIFF size or a chunk longer than the bytes there is refused, so
+  a file cut short is, and so is a streamed file whose sizes were never filled in (`0xFFFFFFFF`). Sample data
+  that is not a whole number of frames is refused. RF64, RIFX and compressed formats are named in the message.
+- A floating point sample that is not a number is refused, with its index. A 64 bit sample too large for a
+  float becomes the largest float.
+- The resampler keeps only the taps inside the window, so its table is at most 16000 rows of about 300
+  whatever the rate. torchaudio's own table is `2 * width + rate` long a row, which is tens of GB at a rate
+  such as 383999 Hz.
+
+Two things a caller should know:
+
+- A window's floor is 8 below the largest value of that window, as the extractor floors the 30 seconds it is
+  given. `transformers`' long-form `generate` and `openai/whisper` compute the features of the whole recording
+  once, with one floor for all of it, and slice them. The two differ in quiet windows of a recording that is
+  loud elsewhere, and in the 200 samples at each window edge. S6 measures whether that changes any token.
+- torchaudio's filter is not steep: a tone at 7 kHz comes through 1.8 dB down, and one at 9 kHz, which folds
+  to 7 kHz, only 17 dB down; 10 kHz and above are at least 40 dB down. That is torchaudio's behaviour,
+  restated, not a fault of this code.
+
+**`whisper_rules.h`** (namespace `whisper_rules`): `apply` runs, in `transformers`' order,
+`SuppressTokensAtBeginLogitsProcessor`, `SuppressTokensLogitsProcessor` and, when timestamps are asked for,
+`WhisperTimeStampLogitsProcessor`. Each id comes from `generation_config.json` through a `Rules` value:
+`suppress_tokens`, `begin_suppress_tokens`, `eos_token_id`, `no_timestamps_token_id` and
+`max_initial_timestamp_index`. `check` refuses ids outside the model's vocabulary; `token_probability` is the
+softmax of one token, for the no-speech probability.
+
+**Agreement with the references**, measured on 2026-12-28 with transformers 5.23.0, torch 2.16.0 and
+torchaudio 2.11.1:
+
+| What | Against | Largest difference |
+|---|---|---|
+| Mel filters, 80 and 128 | `mel_filter_bank` | 8e-17 |
+| Features, 80 and 128, six windows of a 35 second signal | the extractor's float64 path | 1.2e-7, one step of a float |
+| The same | the extractor's float32 (torch) path | 1.7e-5, which is the distance between its own two paths |
+| Resampling from 13 rates, 1000 to 192000 Hz | `resample` on float64 input | 6e-8, a float's rounding |
+| The same | `resample` on float32 input | 5e-6 at 44100 Hz; up to 1e-3 at rates such as 16001 Hz, again the distance between torchaudio's own two paths |
+| The rules, 400 cases | the three logits processors | the same tokens suppressed in every case |
+
+Not measured: real speech, a real model's tokens (S6), and any platform but Windows x64 and Linux x64.
+
+**Tests**: `core/lib/onnx/eq/test/test_audio_input.cpp` and `test_whisper_rules.cpp`, built with `g++` in CI
+on the Linux x64 leg where `test_phi3_sampling.cpp` is; the first runs again under the address and
+undefined-behaviour sanitizers. Their reference values are in `audio_goldens.h` and `whisper_goldens.h`,
+written by `gen_goldens.py` from torchaudio and transformers for inputs made of whole numbers, so nothing in
+them comes from the code under test. The transform is compared with its defining sum; one mel weight, a
+tone's features and the resampler's pass and stop bands are worked out by hand in the test.
+
+**The tiny model**: `programs/regression/data/whisper`, written by `gen_tiny_whisper.py`, whose first
+comment is its description. Half a second of audio is one byte of text, as up to eight tones; the encoder
+finds the tones and the decoder says the bytes, with timestamps, a language, a no-speech score and `'!'`
+when its caches are fed wrongly. The merged decoder's cached branch reads the audio from
+`past_key_values.*.encoder.*` and returns Optimum's empty `present.*.encoder.*` of shape `[0, heads, 1, size]`.
+`expected.json` holds what ONNX Runtime decodes for six scenes (one of three windows) with `transformers`'
+features and logits processors; `variants/` has one graph that returns the encoder's cache whole and ten to
+refuse. `hi.wav` and `french.wav` decoded by `audio_input.h` give the expected tokens through ONNX Runtime.
