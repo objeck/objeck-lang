@@ -896,6 +896,14 @@ class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
   method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
     return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
 }
+class PZw { function : Pick(x : Mammal, n : IntRef) ~ String { return "mammal"; } function : Pick(x : Animal, n : IntRef) ~ String { return "animal"; }
+  function : Pick(x : Animal, n : FloatRef) ~ String { return "animal_float"; }
+  function : Far(x : Mammal, n : IntRef, y : Animal) ~ String { return "mammal"; } function : Far(x : Animal, n : IntRef, y : Mammal) ~ String { return "animal"; }
+  function : Far(x : Animal, n : FloatRef, y : Animal) ~ String { return "animal_float"; }
+}
+class PZq { New() {} method : public : Pick(n : Int, s : String) ~ String { return "first" + n->ToString() + s; } }
+interface PZv { method : virtual : public : Pick(s : String, n : Int) ~ String; method : virtual : public : Other(a : Int, b : Int) ~ Int; }
+class PZk from PZq implements PZv { New() { Parent(); } method : public : Pick(s : String, n : Int) ~ String { return "second"; } method : public : Other(a : Int, b : Int) ~ Int { return a - b; } }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
 class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
@@ -1746,6 +1754,14 @@ class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
   method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
     return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
 }
+class PZw { function : Pick(x : Mammal, n : IntRef) ~ String { return "mammal"; } function : Pick(x : Animal, n : IntRef) ~ String { return "animal"; }
+  function : Pick(x : Animal, n : FloatRef) ~ String { return "animal_float"; }
+  function : Far(x : Mammal, n : IntRef, y : Animal) ~ String { return "mammal"; } function : Far(x : Animal, n : IntRef, y : Mammal) ~ String { return "animal"; }
+  function : Far(x : Animal, n : FloatRef, y : Animal) ~ String { return "animal_float"; }
+}
+class PZq { New() {} method : public : Pick(n : Int, s : String) ~ String { return "first" + n->ToString() + s; } }
+interface PZv { method : virtual : public : Pick(s : String, n : Int) ~ String; method : virtual : public : Other(a : Int, b : Int) ~ Int; }
+class PZk from PZq implements PZv { New() { Parent(); } method : public : Pick(s : String, n : Int) ~ String { return "second"; } method : public : Other(a : Int, b : Int) ~ Int { return a - b; } }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
 class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
@@ -37270,6 +37286,20 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
   method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
      r'''    Qr3613->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
      'mammal_animal', False),
+    # (a method that fits worse by boxing, 'Pick(Animal, FloatRef)' for the
+    # 1, is not one of those measured: beside the two it kept them tied)
+    ('r32_bound_ranks_boxed_worse_overload',
+     r'''class Qr3241 { function : Run<T : Pup>(v : T) ~ String { return PZw->Pick(v, 1) + " " + PZw->Pick(v, 1.5); } }''',
+     r'''    Qr3241->Run(Pup->New("p"))->PrintLine();''',
+     'mammal animal_float', False),
+    # (arguments written by name are the first bound's where it has the
+    # method, in whatever order: compared in the order written they did not
+    # fit it, and the call went to the second bound, which refuses names)
+    ('r36_indexed_result_named_arguments',
+     r'''class Qr3631<T : PZq & PZv> { New() {} method : public : Items(x : T) ~ T[] { a := T->New[1]; a[0] := x; return a; }
+  method : public : Run(f : () ~ T[], x : T) ~ String { return f()[0]->Pick(s: "a", n: 7) + " " + Items(x)[0]->Pick(s: "b", n: 8) + " " + Items(x)[0]->Pick(n: 9, s: "c") + " " + f()[0]->Other(7, 1)->ToString(); } }''',
+     r'''    Qr3631->New()<PZk>->Run(\() ~ PZk[] : () => [PZk->New()], PZk->New())->PrintLine();''',
+     'first7a first8b first9c 6', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -53554,6 +53584,18 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'f(..)'",
      "Undefined function/method call: 'f(..)'"),
+    # (the two that fit best by boxing still tie by their bounds)
+    ('r32_bound_ranks_boxed_worse_overload_tie_refused',
+     r'''class Qr3251 { function : Run<T : Pup>(v : T) ~ String { return PZw->Far(v, 1, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit"),
+    # (a name the first bound's method has not)
+    ('r36_indexed_result_named_unknown_refused',
+     r'''class Qr3641<T : PZq & PZv> { New() {} method : public : Run(f : () ~ T[]) ~ String { return f()[0]->Pick(q: "a", n: 7); } }''',
+     r'''"x"->PrintLine();''',
+     "No parameter named 'q'; the parameters are: n, s",
+     "No parameter named 'q'; the parameters are: n, s"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

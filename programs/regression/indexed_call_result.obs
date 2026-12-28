@@ -112,7 +112,7 @@ class IndexedCallResult {
 		tagged := h->GetItems()[1]->Tag("#");
 		Check("object element, argument, to a variable", tagged, "second#");
 		Check("String[] element, argument", GetStrs()[0]->SubString(1, 3), "lph");
-		Check("String[] element, argument is an element", GetStrs()[0]->Equals(GetStrs()[0])->ToString(), "true");
+		Check("String[] element, argument is an element's part", GetStrs()[0]->Has(GetStrs()[0]->SubString(1, 3))->ToString(), "true");
 		Check("interface element, argument", MakeShown()[0]->Show(4), "card4");
 		# Where the argument was of the element's class the program loaded, and
 		# ran with the two exchanged: 'GetStrs()[0]->Has("ph")' asked whether "ph"
@@ -139,6 +139,25 @@ class IndexedCallResult {
 		# element of what that returns is one more receiver
 		CheckInt("un-indexed call result, arguments, then an element", GetInts()->ToBytes(1, 1)->ToInts()[0], 20);
 		CheckInt("and a call on that element", GetInts()->ToBytes(1, 1)->ToInts()[0]->Pow(2), 400);
+		# What a function value returns, indexed: the element's type was not
+		# found, so a primitive element was taken for an object and its argument
+		# was the receiver ('f()[0]->Pow(2)' was 2^10).
+		ints_fn := \() ~ Int[] : () => [10, 20];
+		floats_fn := \(Int) ~ Float[] : (k) => [1.5, 2.5];
+		strs_fn := \() ~ String[] : () => ["alpha", "beta"];
+		items_fn := \() ~ Item[] : () => IndexedCallResult->MakeItems();
+		tones_fn := \() ~ Tone[] : () => IndexedCallResult->GetTones();
+		CheckInt("function value, Int[] element Pow()", ints_fn()[0]->Pow(2), 100);
+		CheckInt("function value, Int[] element, chain goes on", ints_fn()[0]->Pow(2)->Pow(2), 10000);
+		fn_sum := ints_fn()[1]->Pow(2) + 1;
+		CheckInt("function value, Int[] element, in arithmetic", fn_sum, 401);
+		Check("function value, Float[] element Pow()", floats_fn(3)[1]->Pow(2.0)->ToString(), 6.25->ToString());
+		CheckInt("function value, enum element Pow()", tones_fn()[0]->Pow(3), 8);
+		Check("function value, String[] element Has()", strs_fn()[0]->Has("ph")->ToString(), "true");
+		Check("function value, object element, two arguments", items_fn()[1]->Join("-", 7), "second-7");
+		CheckInt("function value, array Size() then Pow()", ints_fn()->Size()->Pow(3), 8);
+		CheckInt("returned function value, Int[] element Pow()", MakeIntsFn()()[1]->Pow(2), 400);
+
 		# inside a '?->' region and after a '??'
 		none : Holder := Nil;
 		guarded_tag := h?->GetItems()[0]->Tag("!");
@@ -185,6 +204,8 @@ class IndexedCallResult {
 	}
 
 	function : GetChars() ~ Char[] { return ['a', 'b']; }
+
+	function : MakeIntsFn() ~ () ~ Int[] { return \() ~ Int[] : () => [10, 20]; }
 
 	function : MakeShown() ~ Shown[] {
 		shown := Shown->New[1];

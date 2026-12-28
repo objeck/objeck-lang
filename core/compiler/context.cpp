@@ -7990,6 +7990,12 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
   if(BoundTakesCall(klass, klass ? nullptr : lib_klass, method_call, named)) {
     return;
   }
+  // (arguments written by name are compared here in the order written, not
+  // the parameters': 'f()[0]->Pick(s: "x", n: 7)' for a 'Pick(n : Int, s :
+  // String)' of the first bound, which took it, went on to the second)
+  if(first_bound_first && named && method_call->GetCallingParameters()->HasNames()) {
+    return;
+  }
 
   Class* named_klass = nullptr; LibraryClass* named_lib_klass = nullptr;
   bool any_named = named;

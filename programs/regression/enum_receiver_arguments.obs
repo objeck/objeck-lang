@@ -1,0 +1,131 @@
+#~~
+# A call with arguments on an enum's value: 'e->Pow(3)'.
+#
+# An enum's value is an Int, and its call a function of the hidden Int class
+# that takes the value as its first parameter. Its type is written as a
+# class, though, so the value was taken for an object, whose arguments are
+# emitted before it: 'e->Pow(3)' for a value of 2 computed 3^2. So did an
+# element, a field, a call's result and a value cast to Int. The same went
+# for what a function value returns: 'f()->Pow(2)' for a 10 was 2^10.
+#
+# Every check uses a call that gives another answer with the two exchanged.
+~~#
+
+enum Tone := 2 { LOW, MID, HIGH }
+
+consts Limit { SMALL := 2, LARGE := 5 }
+
+class Holder {
+	@tone : Tone;
+	@shared : static : Tone;
+	@tones : Tone[];
+
+	New() {
+		@tone := Tone->LOW;
+		@shared := Tone->LOW;
+		@tones := Tone->New[2];
+		@tones[0] := Tone->LOW;
+		@tones[1] := Tone->HIGH;
+	}
+
+	method : public : Get() ~ Tone { return @tone; }
+	method : public : Tones() ~ Tone[] { return @tones; }
+	method : public : Field() ~ Int { return @tone->Pow(3); }
+	method : public : Shared() ~ Int { return @shared->Pow(3); }
+	method : public : Element() ~ Int { return @tones[1]->Pow(2); }
+	method : public : Own() ~ Int { return Get()->Pow(3); }
+	method : public : Sum() ~ Int { sum := @tone->Pow(3) + 1; return sum; }
+}
+
+class EnumReceiverArguments {
+	@pass : Int;
+	@fail : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		t := EnumReceiverArguments->New();
+		t->Run();
+	}
+
+	New() { @pass := 0; @fail := 0; }
+
+	method : Check(what : String, got : Int, want : Int) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  [FAIL] {$what}: got {$got}, want {$want}"->PrintLine();
+		};
+	}
+
+	function : One() ~ Tone { return Tone->LOW; }
+	function : Sub(a : Int, b : Int) ~ Int { return a - b; }
+
+	method : Run() ~ Nil {
+		"=== Enum receiver arguments ==="->PrintLine();
+
+		h := Holder->New();
+		none : Holder := Nil;
+		tones := h->Tones();
+		tone := Tone->LOW;
+		i := 1;
+
+		Check("local", tone->Pow(3), 8);
+		Check("element", tones[0]->Pow(3), 8);
+		Check("element, variable index", tones[i]->Pow(2), 16);
+		Check("call result", One()->Pow(3), 8);
+		Check("instance call result", h->Get()->Pow(3), 8);
+		Check("cast to Int", tone->As(Int)->Pow(3), 8);
+		limit := Limit->SMALL;
+		Check("value of a consts group", limit->Pow(3), 8);
+		Check("field", h->Field(), 8);
+		Check("static field", h->Shared(), 8);
+		Check("field element", h->Element(), 16);
+		Check("own call result", h->Own(), 8);
+		Check("in arithmetic", h->Sum(), 9);
+		Check("as arguments", Sub(tone->Pow(3), One()->Pow(2)), 4);
+		Check("argument is a call on it", tone->Pow(tone->Pow(2)), 16);
+		Check("chain goes on", tone->Pow(3)->Pow(2), 64);
+		if(tone->Pow(3) = 8) {
+			Check("in a condition", 1, 1);
+		}
+		else {
+			Check("in a condition", 0, 1);
+		};
+
+		# a call with no argument, and one that reads the same both ways
+		Check("no argument", tone->ToString()->Size(), 1);
+		Check("Max()", tone->Max(1), 2);
+
+		# inside a '?->' region and after a '??'
+		guarded := h?->Get()->Pow(3);
+		Check("?-> call result", guarded, 8);
+		guarded_element := h?->Tones()[0]->Pow(3);
+		Check("?-> element of a call result", guarded_element, 8);
+		Check("?? call result", (none ?? h)->Get()->Pow(3), 8);
+		kept := h?->Get() ?? Tone->HIGH;
+		Check("?-> with a default", kept->Pow(3), 8);
+
+		# what a function value returns
+		int_fn := \() ~ Int : () => 10;
+		float_fn := \(Int) ~ Float : (k) => 2.5;
+		tone_fn := \() ~ Tone : () => Tone->LOW;
+		Check("function value, Int", int_fn()->Pow(2), 100);
+		Check("function value, Float", (float_fn(1)->Pow(2.0) * 100.0)->As(Int), 625);
+		Check("function value, enum", tone_fn()->Pow(3), 8);
+
+		# Ints, as they were
+		n := 10;
+		Check("Int local", n->Pow(2), 100);
+		Check("Int after ??", (n ?? 3)->Pow(2), 100);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

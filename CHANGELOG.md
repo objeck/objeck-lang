@@ -774,6 +774,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   on a `String[]` result; `Equals` came out right only because it reads the same both ways); with any other
   argument, `Items()[i]->Add(5)`, the program was refused when it was loaded ("Invalid bytecode"). A call
   with no arguments, and one on an element of a number or an enum array, were right and are unchanged.
+- **Compiler: a call with arguments on an enum value, or on what a function value returns, passes them in
+  the right order.** For a `Tone` of 2, `tone->Pow(3)` was 9: the value was taken for an object and the
+  argument for the receiver. So were an element (`tones[0]->Pow(3)`), a field, a call's result, an item
+  (`Tone->LOW->Pow(3)`) and `tone->As(Int)->Pow(3)`; and with `f := \() ~ Int : () => 10`, `f()->Pow(2)` was
+  1024, as was `f()[0]->Pow(2)` for an `Int[]`. Calls that read the same both ways (`Max`, `Min`, `+`) and
+  calls with no argument were right. A program that relied on the exchanged order gets another result.
 - **Compiler: five calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
   `b->As(T)->Bark()` is a call of the bound's method, and a lambda may name `T` in its type
   (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`, `\((T) ~ T) ~ T : (g) => g(@v)`). `box->Items()[0]->Age()`

@@ -523,13 +523,48 @@ template<typename S> int SelectByBounds(const std::vector<S*> &matches)
  ****************************/
 template<typename S> int SelectBoxedByBounds(const std::vector<S*> &valid)
 {
-  for(size_t i = 1; i < valid.size(); ++i) {
-    if(valid[i]->GetParameterMatches() != valid[0]->GetParameterMatches()) {
+  // (a method that another fits better by boxing is not among them: beside
+  // the two above, a 'Pick(Animal, FloatRef)', which also converts the 1,
+  // kept them from being measured)
+  std::vector<S*> best;
+  std::vector<size_t> best_at;
+  for(size_t i = 0; i < valid.size(); ++i) {
+    const std::vector<int> ranks = valid[i]->GetParameterMatches();
+    bool beaten = false;
+    for(size_t j = 0; !beaten && j < valid.size(); ++j) {
+      const std::vector<int> other_ranks = valid[j]->GetParameterMatches();
+      if(i == j || other_ranks.size() != ranks.size()) {
+        continue;
+      }
+      bool as_good = true;
+      bool better = false;
+      for(size_t k = 0; as_good && k < ranks.size(); ++k) {
+        if(other_ranks[k] > ranks[k]) {
+          as_good = false;
+        }
+        else if(other_ranks[k] < ranks[k]) {
+          better = true;
+        }
+      }
+      beaten = as_good && better;
+    }
+    if(!beaten) {
+      best.push_back(valid[i]);
+      best_at.push_back(i);
+    }
+  }
+
+  if(best.size() < 2) {
+    return -1;
+  }
+  for(size_t i = 1; i < best.size(); ++i) {
+    if(best[i]->GetParameterMatches() != best[0]->GetParameterMatches()) {
       return -1;
     }
   }
 
-  return SelectByBounds(valid);
+  const int chosen = SelectByBounds(best);
+  return chosen < 0 ? -1 : (int)best_at[chosen];
 }
 
 class LibraryMethodCallSelector {

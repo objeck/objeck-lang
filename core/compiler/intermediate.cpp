@@ -7533,6 +7533,20 @@ void IntermediateEmitter::EmitCurriedCall(MethodCall* method_call)
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
 }
 
+/****************************
+ * True when a call is a function of one of the hidden '$' classes ($Int,
+ * $Float, ...), which takes the value it is called on as its first
+ * parameter. An enum's value is such a receiver though its type is written
+ * as a class: 'e->Pow(3)' is Int->Pow(e, 3). Taken for an object, its
+ * argument was emitted first and Pow computed 3^e.
+ ****************************/
+static bool CallsPrimitiveFunction(MethodCall* method_call)
+{
+  LibraryMethod* lib_method = method_call->GetLibraryMethod();
+  return lib_method && lib_method->IsStatic() && lib_method->GetLibraryClass() &&
+    lib_method->GetLibraryClass()->GetName().compare(0, 8, L"System.$") == 0;
+}
+
 bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
 {
   // A call written as 'v->Name(args)' on a primitive resolves to a static
@@ -7585,6 +7599,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     case frontend::FLOAT_TYPE:
       return true;
 
+    // an enum's value
+    case frontend::CLASS_TYPE:
+      return CallsPrimitiveFunction(method_call);
+
     default:
       return false;
     }
@@ -7602,6 +7620,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     if(prev_call->GetTypeOf()) {
       return false;
     }
+    // an enum's item, 'Tone->LOW->Pow(3)'
+    else if(prev_call->GetCallType() == ENUM_CALL && !prev_call->GetCastType()) {
+      return CallsPrimitiveFunction(method_call);
+    }
     else if(prev_call->GetCastType() && !(prev_call->GetVariable() && prev_call->GetVariable()->GetCastType() == prev_call->GetCastType())) {
       prev_type = prev_call->GetCastType();
     }
@@ -7613,6 +7635,12 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     }
     // 'F(a)(b)->Max(c)': the curried link's result is the receiver
     else if(prev_call->IsCurriedCall() && prev_call->GetFunctionalEntry() && prev_call->GetFunctionalEntry()->GetType()) {
+      prev_type = prev_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
+    }
+    // 'f()[0]->Pow(2)', 'f()->Pow(2)': what a function value returns. With no
+    // type found for it the receiver was taken for an object, and Pow
+    // computed 2^10 for an element of 10.
+    else if(prev_call->IsFunctionalCall() && prev_call->GetFunctionalEntry() && prev_call->GetFunctionalEntry()->GetType()) {
       prev_type = prev_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
     }
 
@@ -7634,11 +7662,11 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
       case frontend::FLOAT_TYPE:
         return true;
 
-      // An enum's element is an Int: 'Tones()[0]->Pow(3)' is Int->Pow(element, 3),
-      // a function of a hidden '$' class, which no call on an object is.
+      // An enum's value is an Int: 'Tones()[0]->Pow(3)' and 'One()->Pow(3)' are
+      // Int->Pow(value, 3), a function of a hidden '$' class, which no call on
+      // an object is.
       case frontend::CLASS_TYPE:
-        return is_element && method_call->GetLibraryMethod() && method_call->GetLibraryMethod()->IsStatic() &&
-          method_call->GetLibraryMethod()->GetLibraryClass()->GetName().compare(0, 8, L"System.$") == 0;
+        return CallsPrimitiveFunction(method_call);
 
       default:
         return false;
@@ -7667,6 +7695,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
   case frontend::INT_TYPE:
   case frontend::FLOAT_TYPE:
     return true;
+
+  // an enum's value
+  case frontend::CLASS_TYPE:
+    return CallsPrimitiveFunction(method_call);
 
   default:
     return false;
