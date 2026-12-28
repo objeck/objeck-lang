@@ -837,6 +837,7 @@ class GeminiHttpTest {
 		TestBrokenAndBlocked();
 		TestReplayedArguments();
 		TestBrokenOfTwo();
+		TestRecordedOfTwo();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -4085,6 +4086,52 @@ class GeminiHttpTest {
 		Broken("held open", reply, "MALFORMED_RESPONSE");
 		Check("held open: not waited for", elapsed < 4.0);
 		System.Concurrency.Thread->Sleep(4000);
+	}
+
+	# a recording does not say how many answers were asked for
+	function : TestRecordedOfTwo() ~ Nil {
+		"-- a recorded stream whose second answer starts after the first has finished"->PrintLine();
+		first := Data("{'candidates':[{'index':0,'content':{'role':'model','parts':[{'text':'ok'}]},'finishReason':'STOP'}]}");
+		broken := Data("{'candidates':[{'index':1,'finishReason':'MALFORMED_RESPONSE'}]}");
+		second := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}");
+		begun := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]}}]}");
+		usage := Data("{'usageMetadata':{'totalTokenCount':12}}");
+		two := AiRequest->New("hi");
+		two->GetOptions()->SetCandidateCount(2);
+		ends := ["", "data: [DONE]\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(first + broken + ends[i]);
+			Broken("{$i}: live", Got(Gem("test-key")->Stream(two)), "MALFORMED_RESPONSE");
+			Broken("{$i}: recorded", Got(Gem("test-key")->ParseStream(J(first + broken + ends[i]))), "MALFORMED_RESPONSE");
+			Broken("{$i}: recorded, after usage", Got(Gem("test-key")->ParseStream(J(first + usage + broken + ends[i]))), "MALFORMED_RESPONSE");
+
+			reply := Got(Gem("test-key")->ParseStream(J(first + second + usage + ends[i])));
+			Check("{$i}: recorded, the second answer is kept", reply->IsOk() & reply->GetCandidates()->Size() = 1);
+			if(reply->GetCandidates()->Size() = 1) {
+				Same("{$i}: with its text", reply->GetCandidates()->Get(0)->GetText(), "b");
+				Same("{$i}: and the first's", reply->GetText(), "ok");
+			};
+			Same("{$i}: only the first's text is handed out", Handed(Gem("test-key")->ParseStream(J(first + second + ends[i]))), "text:ok;");
+
+			reply := Got(Gem("test-key")->ParseStream(J(first + begun + ends[i])));
+			Check("{$i}: recorded, a second answer that does not finish fails", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+		};
+
+		# cut off before the blank line that would end the second answer's event
+		cut := J(broken);
+		reply := Got(Gem("test-key")->ParseStream(J(first) + cut->SubString(cut->Size() - 2)));
+		Check("recorded, cut inside the second answer: a failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+
+		reply := Got(Gem("test-key")->ParseStream(J(first + usage)));
+		Check("recorded, one answer and its usage", reply->IsOk() & Total(reply)->Equals("12") & reply->GetCandidates()->Size() = 0);
+
+		# a recorded call keeps what was read of a broken stream
+		Reset();
+		PushEvents(first + broken);
+		two->SetRecorder(AiLog->New());
+		reply := Got(Gem("test-key")->Stream(two));
+		Has("the answer's body is kept", reply->GetResponseBody() ?? "<none>", "MALFORMED_RESPONSE");
 	}
 
 	function : TestStreamEdges() ~ Nil {

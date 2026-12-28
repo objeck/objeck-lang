@@ -15606,6 +15606,34 @@ model->Generate(request)->GetText()->PrintLine();
 			return Nil;
 		}
 
+		# whether an event holds a candidate the reply does not have yet
+		method : public : Brings(data : String) ~ Bool {
+			json := System.Utility.StrictJson->Parse(data->Trim());
+			if(<>AiJs->IsObject(json)) {
+				return false;
+			};
+			candidates := GeminiChecks->Member(json, "candidates", JsonElement->JsonType->ARRAY);
+			if(candidates = Nil) {
+				return false;
+			};
+			each(i : candidates->Size()) {
+				candidate := candidates->Get(i);
+				if(AiJs->IsObject(candidate)) {
+					own := 0;
+					index_json := candidate->Get("index");
+					if(index_json <> Nil) {
+						if(<>index_json->IsNull() & GeminiChecks->IsIndex(index_json)) {
+							own := System.Utility.JsonSame->WholeNumber(index_json);
+						};
+					};
+					if(<>Has(own)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
 		# whether the response is one a blocked prompt gets: no candidate, and the reason
 		method : public : IsRefused() ~ Bool {
 			return @candidates->IsEmpty() & GeminiChecks->Str(@prompt, "blockReason") <> Nil;
@@ -15924,7 +15952,8 @@ model->Generate(request)->GetText()->PrintLine();
 
 			name := event->GetName();
 			data := event->GetData();
-			ended := @message->IsEnded(@expected);
+			# a recording does not say how many answers were asked for, so each it holds is one, however late it starts
+			ended := @message->IsEnded(@expected) & <>More(data);
 			# what a trailer is judged against is what the reply said before it
 			@message->Tell(@tail);
 			pieces := @message->Apply(name, data, ended);
@@ -15958,6 +15987,15 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 		}
 
+		# whether an event of a recording starts an answer the reply does not have. A live call knows how many it
+		# asked for, and takes no more after they have ended
+		method : private : More(data : String) ~ Bool {
+			if(@opened <> Nil) {
+				return false;
+			};
+			return @message->Brings(data);
+		}
+
 		# the body is read, or the stream failed: the reply
 		method : private : End() ~ Nil {
 			@over := true;
@@ -15980,7 +16018,11 @@ model->Generate(request)->GetText()->PrintLine();
 				rest := @sse->GetRest();
 				if(rest <> Nil & @message->IsEnded(@expected)) {
 					@message->Tell(@tail);
-					if(<>@tail->Accepts(rest->GetName(), rest->GetData())) {
+					if(More(rest->GetData())) {
+						kind := AiStatus->Kind->TRANSPORT;
+						error := "the stream ended before the reply was complete";
+					}
+					else if(<>@tail->Accepts(rest->GetName(), rest->GetData())) {
 						error := "the stream held an event after the end of the reply";
 					};
 				};
