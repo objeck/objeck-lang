@@ -26,8 +26,12 @@ bundle API.LocalModels {
 	- Negative and signed numbers, decimals and percent: "-3.5%" is "minus three point five
 	  percent".
 	- Ordinals whose ending agrees: "1st", "22nd", "113th".
-	- Money with $, £, € and ¥: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". A range that
-	  says its scale once, "$5 to $10 million" or "$5, $10 or $20 million", is left as written.
+	- Money with $, £ and €: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". The scale word may
+	  be "thousand", "million", "billion" or "trillion" in any capitals. An amount is read
+	  with its scale and currency or not at all: with any other scale ("$5 billion-plus", "$5
+	  grand"), with another currency's word or code, or in a range that says its scale once
+	  ("$5 to $10 million", "$5, $10 or $20 million"), it is left as written. So is "¥", which
+	  may be yen or yuan.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
 	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
@@ -227,6 +231,21 @@ bundle API.LocalModels {
 				return 0;
 			};
 
+			used := Ranged(i);
+			if(used > 0) {
+				for(j := i; j < i + used; j += 1;) {
+					if(j > i) {
+						out->Append(@gaps->Get(j));
+					};
+					out->Append(@words->Get(j));
+				};
+				return used;
+			};
+			# "$ 5 million": a number read on its own would leave the symbol behind it
+			if(i > 0 & IsDigit(core->Get(0)) & LoneSymbol(i - 1) & SameParagraph(i)) {
+				return 0;
+			};
+
 			# an abbreviation keeps the period that is part of it
 			used := Abbreviation(i, lead, core, trail, out);
 			if(used > 0) {
@@ -262,16 +281,6 @@ bundle API.LocalModels {
 
 			used := Time(i, lead, core, trail, out);
 			if(used > 0) {
-				return used;
-			};
-			used := Ranged(i);
-			if(used > 0) {
-				for(j := i; j < i + used; j += 1;) {
-					if(j > i) {
-						out->Append(@gaps->Get(j));
-					};
-					out->Append(@words->Get(j));
-				};
 				return used;
 			};
 			used := Money(i, lead, core, trail, out);
@@ -808,36 +817,36 @@ bundle API.LocalModels {
 			many : String;
 			cent : String;
 			cents : String;
-			codes : String[];
 			symbol := core->Get(sign)->As(Int);
 			if(symbol = '$') {
 				one := "dollar";
 				many := "dollars";
 				cent := "cent";
 				cents := "cents";
-				codes := ["USD", "CAD", "AUD", "NZD", "HKD", "SGD"];
 			}
 			else if(symbol = 0xA3) {
 				one := "pound";
 				many := "pounds";
 				cent := "penny";
 				cents := "pence";
-				codes := ["GBP"];
 			}
 			else if(symbol = 0x20AC) {
 				one := "euro";
 				many := "euros";
 				cent := "cent";
 				cents := "cents";
-				codes := ["EUR"];
-			}
-			else if(symbol = 0xA5) {
-				one := "yen";
-				many := "yen";
-				codes := ["JPY", "CNY"];
 			}
 			else {
+				# 0xA5 too: the sign is the yen's and the yuan's
 				return 0;
+			};
+
+			# "USD $50": the code has said the currency already
+			if(i > 0 & SameParagraph(i)) {
+				before := Stripped(@words->Get(i - 1));
+				if(IsCode(before) & @words->Get(i - 1)->EndsWith(before)) {
+					return 0;
+				};
 			};
 
 			amount := Part(core, sign + 1, size);
@@ -864,20 +873,18 @@ bundle API.LocalModels {
 					amount := Part(amount, 0, length - 1);
 				};
 			};
-			# "$5 million"
+			# "$5 million": the scale is said before the currency, so one that cannot be said
+			# there leaves the amount as written
 			after := trail;
-			if(scale = Nil & trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
+			ahead := ScaleAhead(i);
+			if(ahead = 2 | (ahead = 1 & scale <> Nil)) {
+				return 0;
+			};
+			if(ahead = 1) {
 				next := @words->Get(i + 1);
-				end := next->Size();
-				while(end > 0 & IsClosing(next->Get(end - 1))) {
-					end -= 1;
-				};
-				word := Part(next, 0, end);
-				if(word->Equals("thousand") | word->Equals("million") | word->Equals("billion") | word->Equals("trillion")) {
-					scale := word;
-					after := Part(next, end, next->Size());
-					used := 2;
-				};
+				scale := Stripped(next);
+				after := Part(next, scale->Size(), next->Size());
+				used := 2;
 			};
 
 			# "a $5 bill", "a $5 million contract": the amount says what kind, so it keeps the singular
@@ -916,31 +923,26 @@ bundle API.LocalModels {
 			written : String;
 			rest : String;
 			j := i + used;
-			if(after->Size() = 0 & j < @words->Size() & SameLine(j)) {
+			if(IsOpenEnd(after) & j < @words->Size() & SameParagraph(j)) {
 				names := [one, many];
 				if(hundredths > 0) {
 					names := [one, many, cent, cents];
 				};
 				next := @words->Get(j);
-				end := next->Size();
-				while(end > 0 & IsClosing(next->Get(end - 1))) {
-					end -= 1;
-				};
-				head := Part(next, 0, end);
-				# "$50 USD": the code is the currency's name too, so the amount stays as written
-				if(IsOneOf(head, codes)) {
-					return 0;
-				};
-				if(IsOneOf(head->ToLower(), names)) {
+				head := Stripped(next);
+				tail := next->Size() - head->Size();
+				if(after->Size() = 0 & SameLine(j) & next->StartsWith(head) & IsAllClosing(Part(next, head->Size(), next->Size())) &
+						IsOneOf(head->ToLower(), names)) {
 					# "$5 Dollar General": a capitalized word that starts a name is not the currency
-					if(end = next->Size() & head->Size() > 0 & IsUpper(head->Get(0)) & j + 1 < @words->Size() &
+					if(tail = 0 & head->Size() > 0 & IsUpper(head->Get(0)) & j + 1 < @words->Size() &
 							SameLine(j + 1) & IsUpper(@words->Get(j + 1)->Get(0))) {
 						return 0;
 					};
 					written := head;
-					rest := Part(next, end, next->Size());
+					rest := Part(next, head->Size(), next->Size());
 				}
-				else if(Restated(j, names)) {
+				# another currency's word or code, this one's out of its place, "US dollars"
+				else if(IsCurrency(head) | Restated(j)) {
 					return 0;
 				};
 			};
@@ -1010,21 +1012,18 @@ bundle API.LocalModels {
 			return used;
 		}
 
-		# whether the currency's word comes after all, as in "US dollars", "Hong Kong
-		# dollars", "hundred dollars" or "million-dollar": no more than three such words on
-		# from the chunk at i, on its line and with nothing between that ends a phrase
-		method : private : Restated(i : Int, names : String[]) ~ Bool {
+		# whether a currency's word comes after all, as in "US dollars", "Hong Kong dollars",
+		# "more dollars" or "million-dollar": no more than three such words on from the chunk at
+		# i, with nothing between that ends a phrase
+		method : private : Restated(i : Int) ~ Bool {
+			qualifiers := ["hundred", "grand", "mil", "mn", "bn", "more", "extra", "additional", "new",
+				"odd", "or", "so"];
 			for(k := i; k < i + 4 & k < @words->Size(); k += 1;) {
-				if(<>SameLine(k)) {
+				if(<>SameParagraph(k)) {
 					return false;
 				};
 				word := @words->Get(k);
-				size := word->Size();
-				end := size;
-				while(end > 0 & IsClosing(word->Get(end - 1))) {
-					end -= 1;
-				};
-				head := Part(word, 0, end);
+				head := Stripped(word);
 
 				# any part of "US-dollar", "dollar-denominated" or "dollars/day"
 				start := 0;
@@ -1035,14 +1034,19 @@ bundle API.LocalModels {
 						split := c = '-' | c = '/' | c = '\'' | c = 0x2019;
 					};
 					if(split) {
-						if(IsOneOf(Part(head, start, n)->ToLower(), names)) {
+						if(IsCurrency(Part(head, start, n))) {
 							return true;
 						};
 						start := n + 1;
 					};
 				};
 
-				# only a qualifier may stand between: "US", "U.S.", "Hong Kong", "hundred"
+				# only a qualifier may stand between: "US", "U.S.", "Hong Kong", "more"
+				size := word->Size();
+				end := size;
+				while(end > 0 & IsClosing(word->Get(end - 1))) {
+					end -= 1;
+				};
 				dotted := end = size - 1 & word->Get(end) = '.' & head->Find('.') >= 0;
 				if(end < size & <>dotted) {
 					return false;
@@ -1050,8 +1054,7 @@ bundle API.LocalModels {
 				if(head->Size() = 0) {
 					return false;
 				};
-				if(<>(IsUpper(head->Get(0)) | head->Equals("hundred") | head->Equals("grand") |
-						head->Equals("mil") | head->Equals("mn") | head->Equals("bn"))) {
+				if(<>(IsUpper(head->Get(0)) | IsOneOf(head, qualifiers))) {
 					return false;
 				};
 			};
@@ -1105,18 +1108,18 @@ bundle API.LocalModels {
 			return false;
 		}
 
-		# "$5 to $10 million", "$5, $10 or $20 million": the scale written after the last
-		# amount is said of those before it too, so reading one without it would make it
-		# five dollars. How many chunks from i such a range covers, to be left as written,
-		# or 0: the amounts are joined by "to", "and", "&", "or" or a dash, a list's commas
-		# before them, all on one line
+		# "$5 to $10 million", "$5, $10 or $20 million": the scale or the currency written after
+		# the last amount is said of those before it too, so reading one without it would make
+		# it five dollars. How many chunks from i such a range covers, to be left as written,
+		# or 0: the amounts are joined by words such as "to", "up to", "and" or "or", or by a
+		# dash, a list's commas before them
 		method : private : Ranged(i : Int) ~ Int {
 			if(i < @unranged) {
 				return 0;
 			};
 			parts := Amount(i);
 			# the first has a currency's symbol and no scale of its own
-			if(parts = Nil | <>parts[0] | parts[1] | ScaleAt(i)) {
+			if(parts = Nil | <>parts[0] | parts[1] | ScaleAhead(i) <> 0) {
 				return 0;
 			};
 
@@ -1134,11 +1137,11 @@ bundle API.LocalModels {
 				linked := parts[3];
 				n := k + 1;
 				joined := false;
-				if(n < size & SameLine(n) & IsJoiner(@words->Get(n))) {
-					joined := true;
+				while(n < size & n < k + 6 & SameParagraph(n) & IsJoining(@words->Get(n))) {
+					joined := joined | IsJoiner(@words->Get(n));
 					n += 1;
 				};
-				if(n >= size | <>SameLine(n)) {
+				if(n >= size | <>SameParagraph(n)) {
 					return 0;
 				};
 				parts := Amount(n);
@@ -1150,13 +1153,13 @@ bundle API.LocalModels {
 				if(<>(joined | (comma & parts[0]))) {
 					return 0;
 				};
-				# the scaled amount is joined by more than a comma: "$5, $10 or $20 million" is
-				# a range, "$5, $10 million was lost" is not
-				if(parts[1] | ScaleAt(n)) {
+				# the last amount is joined by more than a comma: "$5, $10 or $20 million" is a
+				# range, "$5, $10 million was lost" is not
+				if(parts[1] | ScaleAhead(n) <> 0 | (parts[0] & Foreign(n))) {
 					if(<>joined) {
 						return 0;
 					};
-					return n + (parts[1] ? 1 : 2) - i;
+					return n + 1 - i;
 				};
 				k := n;
 			};
@@ -1164,8 +1167,8 @@ bundle API.LocalModels {
 		}
 
 		# what the chunk at i is, if it is an amount or a number: whether it has a currency's
-		# symbol, whether a scale is written onto it ("$10m", "2bn"), whether a dash stands
-		# before it and whether one stands after it. Nil for any other chunk
+		# symbol, whether a scale is written onto it ("$10m", "10M+", "$10-million"), whether a
+		# dash stands before it and whether one stands after it. Nil for any other chunk
 		method : private : Amount(i : Int) ~ Bool[] {
 			word := @words->Get(i);
 			size := word->Size();
@@ -1183,12 +1186,24 @@ bundle API.LocalModels {
 				parts[2] := true;
 				start += 1;
 			};
+			# "US$5", "C$5"
+			letters := start;
+			while(letters < stop & IsUpper(word->Get(letters))) {
+				letters += 1;
+			};
+			if(letters > start & letters < stop) {
+				if(word->Get(letters) = '$') {
+					start := letters;
+				};
+			};
 			if(start < stop) {
-				c := word->Get(start)->As(Int);
-				if(c = '$' | c = 0xA3 | c = 0x20AC | c = 0xA5) {
+				if(IsSymbol(word->Get(start))) {
 					parts[0] := true;
 					start += 1;
 				};
+			};
+			if(<>parts[0] & i > 0) {
+				parts[0] := LoneSymbol(i - 1) & SameParagraph(i);
 			};
 			digits := start;
 			while(start < stop & (IsDigit(word->Get(start)) | word->Get(start) = ',' | word->Get(start) = '.')) {
@@ -1197,50 +1212,171 @@ bundle API.LocalModels {
 			if(start = digits) {
 				return Nil;
 			};
-			while(stop > start & IsDash(word->Get(stop - 1))) {
-				parts[3] := true;
-				stop -= 1;
-			};
 			if(start < stop) {
-				if(<>IsScale(Part(word, start, stop), true)) {
+				first := word->Get(start);
+				compound := IsDash(first) | first = '+' | first = '/';
+				opened := start;
+				for(at := start; at <= stop; at += 1;) {
+					split := at = stop;
+					if(<>split) {
+						c := word->Get(at);
+						split := IsDash(c) | c = '+' | c = '/' | c = '$';
+					};
+					if(split) {
+						segment := Part(word, opened, at)->ToLower();
+						if(IsScaleWord(segment) | segment->Equals("k") | segment->Equals("m") |
+								segment->Equals("b") | segment->Equals("t")) {
+							parts[1] := true;
+						};
+						opened := at + 1;
+					};
+				};
+				# "10km", "10th"
+				if(<>(compound | parts[1])) {
 					return Nil;
 				};
-				parts[1] := true;
+				parts[3] := IsDash(word->Get(stop - 1));
 			};
 			return parts;
 		}
 
-		# whether a scale word follows the amount at i, on its line: "million", "bn",
-		# "million-dollar"
-		method : private : ScaleAt(i : Int) ~ Bool {
-			if(i + 1 >= @words->Size() | <>SameLine(i + 1)) {
+		# what stands after the amount at i by way of a scale: 0 nothing, 1 the next chunk, a
+		# scale word that can be said before the currency, 2 one that cannot. It is looked for
+		# over a line break too, and in brackets and quotes, as the amount is then left
+		method : private : ScaleAhead(i : Int) ~ Int {
+			word := @words->Get(i);
+			size := word->Size();
+			stop := size;
+			while(stop > 0 & (IsClosing(word->Get(stop - 1)) | IsMarkdown(word->Get(stop - 1)))) {
+				stop -= 1;
+			};
+			after := Part(word, stop, size);
+			count := @words->Size();
+			k := i + 1;
+			# punctuation that ends a clause ends what the amount is part of
+			if(<>IsOpenEnd(after) | k >= count | <>SameParagraph(k)) {
+				return 0;
+			};
+
+			next := @words->Get(k);
+			head := Stripped(next);
+			lower := head->ToLower();
+			# "and a half million", "or so million", "more million"
+			starters := ["and", "or", "odd", "plus", "more", "extra", "additional", "another"];
+			if(IsOneOf(lower, starters)) {
+				qualifiers := ["and", "or", "a", "an", "so", "one", "three", "half", "quarter", "quarters",
+					"odd", "plus", "more", "extra", "additional", "another"];
+				for(n := k; n < count & n < k + 5 & SameParagraph(n); n += 1;) {
+					part := Stripped(@words->Get(n))->ToLower();
+					if(HasScale(part)) {
+						return 2;
+					};
+					if(<>IsOneOf(part, qualifiers) | part->Size() <> @words->Get(n)->Size()) {
+						return 0;
+					};
+				};
+				return 0;
+			};
+			if(<>HasScale(lower)) {
+				return 0;
+			};
+
+			spoken := after->Size() = 0 & SameLine(k) & next->StartsWith(head) & IsAllClosing(Part(next, head->Size(), next->Size())) &
+				(lower->Equals("thousand") | lower->Equals("million") | lower->Equals("billion") | lower->Equals("trillion"));
+			# "thousand million" is two
+			if(spoken & head->Size() = next->Size() & k + 1 < count & SameParagraph(k + 1)) {
+				spoken := <>HasScale(Stripped(@words->Get(k + 1))->ToLower());
+			};
+			return spoken ? 1 : 2;
+		}
+
+		# whether a word in small letters is a scale or starts with one: "millions",
+		# "billion-plus", "million/year", "bn"
+		function : private : HasScale(word : String) ~ Bool {
+			if(word->Equals("k") | word->Equals("m") | word->Equals("b")) {
+				return true;
+			};
+			# "-million"
+			start := 0;
+			while(start < word->Size() & IsDash(word->Get(start))) {
+				start += 1;
+			};
+			stop := start;
+			while(stop < word->Size()) {
+				c := word->Get(stop);
+				if(c = '-' | c = '/' | c = '+' | c = '\'' | c->As(Int) = 0x2019) {
+					break;
+				};
+				stop += 1;
+			};
+			return IsScaleWord(Part(word, start, stop));
+		}
+
+		function : private : IsScaleWord(word : String) ~ Bool {
+			scales := ["hundred", "hundreds", "thousand", "thousands", "million", "millions", "billion",
+				"billions", "trillion", "trillions", "quadrillion", "grand", "grands", "mil", "mils", "mm", "mn",
+				"bn", "tn", "lakh", "lakhs", "crore", "crores", "zillion", "gazillion"];
+			return IsOneOf(word, scales);
+		}
+
+		function : private : IsCode(word : String) ~ Bool {
+			codes := ["usd", "gbp", "eur", "jpy", "cny", "cad", "aud", "nzd", "hkd", "chf", "mxn", "inr"];
+			# these are words too in small letters
+			capitals := ["SGD", "BRL", "SEK", "NOK", "DKK", "ZAR", "KRW", "RUB", "TRY", "PLN", "THB", "ILS",
+				"AED", "SAR", "ARS", "CLP", "COP", "PHP", "IDR", "MYR", "TWD", "VND"];
+			return IsOneOf(word->ToLower(), codes) | IsOneOf(word, capitals);
+		}
+
+		# a currency's word or code, whatever the currency
+		function : private : IsCurrency(word : String) ~ Bool {
+			words := ["dollar", "dollars", "pound", "pounds", "euro", "euros", "cent", "cents", "penny", "pence",
+				"yen", "yuan", "renminbi", "peso", "pesos", "franc", "francs", "rupee", "rupees", "rouble",
+				"roubles", "ruble", "rubles", "krona", "kronor", "krone", "kroner", "reais", "rand", "shekel",
+				"shekels", "dirham", "dirhams", "ringgit", "baht", "lira", "zloty"];
+			return IsOneOf(word->ToLower(), words) | IsCode(word);
+		}
+
+		# whether the range's last amount, at i, is followed by a currency that its symbol does
+		# not say: "$10 pesos", "$10 Mexican pesos", "$10 USD"
+		method : private : Foreign(i : Int) ~ Bool {
+			j := i + 1;
+			if(j >= @words->Size() | <>SameParagraph(j)) {
 				return false;
 			};
 			word := @words->Get(i);
-			last := word->Get(word->Size() - 1);
-			if(IsClosing(last)) {
+			if(<>IsOpenEnd(Part(word, Stripped(word)->Size(), word->Size())) & word->EndsWith(",")) {
 				return false;
 			};
-			next := Bare(i + 1);
-			stop := 0;
-			while(stop < next->Size() & next->Get(stop) <> '-' & next->Get(stop) <> '/') {
-				stop += 1;
+			last := word->Get(word->Size() - 1);
+			if(last = '.' | last = ',' | last = ';' | last = ':' | last = '!' | last = '?') {
+				return false;
 			};
-			return IsScale(Part(next, 0, stop), false);
+
+			own : String[];
+			if(word->Has('$')) {
+				own := ["dollar", "dollars"];
+			}
+			else if(word->Has(0xA3->As(Char))) {
+				own := ["pound", "pounds"];
+			}
+			else if(word->Has(0x20AC->As(Char))) {
+				own := ["euro", "euros"];
+			}
+			else {
+				own := String->New[0];
+			};
+			head := Stripped(@words->Get(j));
+			if(IsOneOf(head->ToLower(), own)) {
+				return false;
+			};
+			return IsCurrency(head) | Restated(j);
 		}
 
-		function : private : IsScale(word : String, attached : Bool) ~ Bool {
-			scales := ["k", "m", "b", "t", "bn", "mn", "tn"];
-			if(<>attached) {
-				scales := ["hundred", "thousand", "million", "billion", "trillion", "grand", "mil", "mn", "bn", "m"];
-			};
-			return IsOneOf(word->ToLower(), scales);
-		}
-
-		# "to", "and", "&", "or" or a dash, standing on its own
+		# "to", "and", "or", "through", "versus" or a dash, standing on its own
 		function : private : IsJoiner(word : String) ~ Bool {
 			lower := word->ToLower();
-			if(lower->Equals("to") | lower->Equals("and") | lower->Equals("or") | lower->Equals("&")) {
+			joiners := ["to", "and", "&", "or", "/", "and/or", "through", "thru", "vs", "vs.", "versus"];
+			if(IsOneOf(lower, joiners)) {
 				return true;
 			};
 			each(i : word->Size()) {
@@ -1251,9 +1387,77 @@ bundle API.LocalModels {
 			return word->Size() > 0;
 		}
 
+		# a joiner, or a word that may stand beside one: "up to", "to as much as"
+		function : private : IsJoining(word : String) ~ Bool {
+			if(IsJoiner(word)) {
+				return true;
+			};
+			beside := ["up", "as", "much", "about", "around", "nearly", "roughly", "almost", "over", "even",
+				"possibly", "perhaps", "maybe", "approximately", "approx."];
+			return IsOneOf(word->ToLower(), beside);
+		}
+
 		function : private : IsDash(c : Char) ~ Bool {
 			cp := c->As(Int);
 			return cp = '-' | cp = 0x2010 | cp = 0x2013 | cp = 0x2014 | cp = 0x2212;
+		}
+
+		function : private : IsSymbol(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '$' | cp = 0xA3 | cp = 0x20AC | cp = 0xA5;
+		}
+
+		# "$", "US$" or "£" with a space before its number
+		method : private : LoneSymbol(i : Int) ~ Bool {
+			word := @words->Get(i);
+			size := word->Size();
+			if(<>IsSymbol(word->Get(size - 1))) {
+				return false;
+			};
+			each(j : size) {
+				if(IsDigit(word->Get(j))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : IsMarkdown(c : Char) ~ Bool {
+			return c = '*' | c = '_' | c = '~' | c = '`';
+		}
+
+		# a word without the punctuation and the markdown around it
+		function : private : Stripped(word : String) ~ String {
+			size := word->Size();
+			start := 0;
+			while(start < size & (IsOpening(word->Get(start)) | IsMarkdown(word->Get(start)))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & (IsClosing(word->Get(stop - 1)) | IsMarkdown(word->Get(stop - 1)))) {
+				stop -= 1;
+			};
+			return Part(word, start, stop);
+		}
+
+		# nothing in what closes a chunk that ends a clause: brackets and quotes only
+		function : private : IsOpenEnd(after : String) ~ Bool {
+			each(i : after->Size()) {
+				c := after->Get(i)->As(Int);
+				if(c = '.' | c = ',' | c = ';' | c = ':' | c = '!' | c = '?' | c = 0x2026) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : IsAllClosing(after : String) ~ Bool {
+			each(i : after->Size()) {
+				if(<>IsClosing(after->Get(i))) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# ------------------------------------------------------------------------------------
@@ -1445,6 +1649,32 @@ bundle API.LocalModels {
 				};
 			};
 			return true;
+		}
+
+		# whether at most one line break stands before the chunk at i: a blank line ends what
+		# an amount is part of
+		method : private : SameParagraph(i : Int) ~ Bool {
+			gap := @gaps->Get(i);
+			size := gap->Size();
+			breaks := 0;
+			for(j := 0; j < size; j += 1;) {
+				c := gap->Get(j)->As(Int);
+				if(c = 0x2029) {
+					return false;
+				};
+				if(c = 0x0A | c = 0x85 | c = 0x2028) {
+					breaks += 1;
+				}
+				else if(c = 0x0D) {
+					if(j + 1 >= size) {
+						breaks += 1;
+					}
+					else if(gap->Get(j + 1) <> '\n') {
+						breaks += 1;
+					};
+				};
+			};
+			return breaks < 2;
 		}
 
 		# "09:30": an hour of two digits, the first a zero

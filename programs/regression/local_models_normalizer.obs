@@ -34,6 +34,7 @@ class Test {
 		Doubts();
 		Shared();
 		Ranges();
+		Dangling();
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -106,13 +107,60 @@ class Test {
 		Reads("5 to 10 km, 5 or 10 kg, 5 to 10 million", "five to ten kilometers, five or ten kilograms, five to ten million");
 	}
 
+	# an amount is read with its scale and its currency, or not at all
+	function : Dangling() ~ Nil {
+		# a scale word in any capitals is said before the currency
+		Reads("We Raised $5 Million", "We Raised five Million dollars");
+		Reads("$5 MILLION, $2 Billion, $3 Thousand and £4 TRILLION.",
+			"five MILLION dollars, two Billion dollars, three Thousand dollars and four TRILLION pounds.");
+		Reads("$5 Million Series A", "five Million dollars Series A");
+		# a scale that cannot be said so
+		Kept("A $5 billion-plus deal, a $5 Million-Dollar home, $5 million+ in $5 million/year");
+		Kept("$5 millions, $5 Billions, $5 hundred, $5 grand, $5 Grand prize");
+		Kept("$5 bn, $5 mn, $5 mil, $5 m, $5 M, $5 k, $5 lakh, $5 crore, $5 gazillion");
+		Kept("$5 thousand million, $5k million, $5M Million, $5 million billion");
+		Kept("$5 and a half million, $5 or so million, $5 odd billion, $5 plus million");
+		Kept("($5) million, \"$5\" million, $5 (million), $5 \"million\", $5 *million*, $5 **billion**");
+		Kept("$5Bn and $5BN is left, as are $5m, $5MM and $5mil");
+		# the number after a symbol that stands alone
+		Kept("$ 5 million, US$ 5, £ 3 billion and € 7");
+		# not a scale
+		Reads("$5 a million tokens, $5 per million, $5 for a thousand", "five dollars a million tokens, five dollars per million, five dollars for a thousand");
+		Reads("$5. Million-dollar views", "five dollars. Million-dollar views");
+		Reads("$5, millions more", "five dollars, millions more");
+
+		# a yen or yuan sign
+		Kept("The Shanghai office charges ¥500, ¥5 million and -¥3 or ¥500 yuan");
+
+		# another currency's word or code, wherever the rule can tell that it is the amount's
+		Kept("$5 MXN, $5 usd, $5 Usd, £3 EUR, $5 (USD), $5 (dollars), ($5) dollars");
+		Kept("$5 more dollars, $5 extra dollars, $5 Mexican pesos, $5 Swiss francs, $5 yuan");
+		Reads("$5 in euros, $5 a dollar", "five dollars in euros, five dollars a dollar");
+
+		# the code before the amount, a scale after "more", a hyphen on the scale
+		Kept("USD $50 million, CAD $5, GBP £3 and usd $2");
+		Kept("$5 more million, $5 extra billion, $5 another million, $5 -million");
+		Reads("US $5 million", "US five million dollars");
+		Reads("$5 more than a million, $5 or so.", "five dollars more than a million, five dollars or so.");
+		# the ways into a range
+		Kept("$5 up to $10 million, $5 and up to $10 million, $5 to as much as $10 million");
+		Kept("$5 through $10 million, $5 vs. $10 million, $5 versus $10 million, $5 / $10 million");
+		Kept("$5 to about $10 million, $5 and/or $10 billion");
+		Kept("US$5 to US$10 million, C$5 to $10 million, $5 to US$10 million");
+		Kept("$5 to $10M+, $5 to $10-plus million, $5 to $10-million, $5 to $10million");
+		Kept("$5-10 to $20 million, $2 to $5-10 million, $5 to $10MM, $5 to $10 and a half million");
+		Kept("$5 to $10 millions, $5 to $10 MXN, $5 to $10 pesos, $5 to $10 USD");
+		Reads("$5 up to $10, $5 about $10", "five dollars up to ten dollars, five dollars about ten dollars");
+		Reads("$5 about $10 million", "five dollars about ten million dollars");
+	}
+
 	function : Money() ~ Nil {
 		Reads("$5 $1 $0 $5.00", "five dollars one dollar zero dollars five dollars");
 		Reads("$1.01 $0.99 $0.01 $2.50", "one dollar and one cent ninety-nine cents one cent two dollars and fifty cents");
 		Reads("$5.5 $5.555", "five point five dollars five point five five five dollars");
 		Reads("$1,234.56", "one thousand two hundred thirty-four dollars and fifty-six cents");
 		Reads("-$5", "minus five dollars");
-		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros five hundred yen");
+		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros ¥500");
 		Reads("$10k $2.5M $3bn $5B", "ten thousand dollars two point five million dollars three billion dollars five billion dollars");
 		Reads("It cost $5 million.", "It cost five million dollars.");
 		# "a" or "an", an amount and what it is the price of
@@ -127,24 +175,24 @@ class Test {
 		Reads("a $5.50 fee", "a five dollars and fifty cents fee");
 		# the currency written after the amount too is said once, as written
 		Reads("$5 million dollars, $1 dollar and $5 dollars.", "five million dollars, one dollar and five dollars.");
-		Reads("£5 million pounds sterling, €2bn euros! ¥500 yen", "five million pounds sterling, two billion euros! five hundred yen");
+		Reads("£5 million pounds sterling, €2bn euros! ¥500 yen", "five million pounds sterling, two billion euros! ¥500 yen");
 		Reads("($5 Dollars) and a €5 euro note", "(five Dollars) and a five euro note");
 		Reads("a $5 dollar bill, a $5 million dollar contract", "a five dollar bill, a five million dollar contract");
 		Reads("£0.99 pence, $.50 cents, $5.50 dollars.", "ninety-nine pence, fifty cents, five dollars and fifty cents.");
 		Reads("$5.00 dollars", "five dollars");
-		# another currency's word is not the same word
-		Reads("$5 million euros", "five million dollars euros");
-		Reads("$5 cents", "five dollars cents");
+		# another currency's word is not the same word: the amount is not read
+		Kept("$5 million euros, $5 cents, $5 pesos, £3 yen");
 		# punctuation between them: two different things
 		Reads("$5, dollars rose. $5 Monday. Dollars fell.", "five dollars, dollars rose. five dollars Monday. Dollars fell.");
 		# the word belongs to the amount but is not right after it: all of it stays
 		Kept("$5 million US dollars, $5 U.S. dollars and $5 Hong Kong dollars");
-		Kept("$5 New Zealand dollars. $5 Million Dollars! $5 hundred dollars");
+		Kept("$5 New Zealand dollars. $5 hundred dollars");
+		Reads("$5 Million Dollars!", "five Million Dollars!");
 		Kept("a $5 million-dollar deal, $5 million dollar-denominated bonds, $5 US-dollar notes");
 		Kept("a $5 Dollar General card, $5 dollars/day");
 		# nor is the currency's code said a second time
 		Kept("Pay $50 USD by Friday: $5 million USD, $2 CAD, £3 GBP, €9 EUR and ¥500 JPY.");
-		Reads("$50 GBP", "fifty dollars GBP");
+		Kept("$50 GBP");
 		Reads("($5.5 billion), €1 thousand!", "(five point five billion dollars), one thousand euros!");
 		Reads("\"$3.\"", "\"three dollars.\"");
 	}
@@ -303,19 +351,22 @@ class Test {
 		Reads("at 09:00\npm was", "at nine o'clock\npm was");
 		Reads("I counted 5\r\nam I", "I counted five\r\nam I");
 		# a currency word on the next line is not the amount's
-		Reads("$5 million\ndollars", "five million dollars\ndollars");
-		Reads("$5 US\ndollars", "five dollars US\ndollars");
-		# a range is one only on one line
-		Reads("$5\nto $10 million", "five dollars\nto ten million dollars");
-		Reads("$5 to\n$10 million", "five dollars to\nten million dollars");
+		Kept("$5 million\ndollars");
+		Kept("$5 US\ndollars");
+		# nor is an amount whose scale or range goes on over the line
+		Kept("$5\nto $10 million");
+		Kept("$5 to\n$10 million");
 		# "early" at the end of a line says nothing about the next one
 		Kept("Submit early\n30s timeout applies. In the\n30s it was. In\nthe 30s it was.");
 		# the "I" of a new line says nothing about "am"
 		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
 		# nor a unit, a scale word, a time zone or a year
 		Reads("Weigh 5\nkg now", "Weigh five\nkg now");
-		Reads("Dressing: $5\nthousand island dressing", "Dressing: five dollars\nthousand island dressing");
-		Reads("It cost $5\r\nmillion.", "It cost five dollars\r\nmillion.");
+		Kept("Dressing: $5\nthousand island dressing");
+		Kept("It cost $5\r\nmillion. It cost $5 to\r\n$10 million.");
+		# a blank line ends what the amount is part of
+		Reads("It cost $5\n\nMillions came.", "It cost five dollars\n\nMillions came.");
+		Reads("It cost $5\r\n\r\nDollars fell.", "It cost five dollars\r\n\r\nDollars fell.");
 		Kept("Run at 3:10\nUTC");
 		Reads("May 5\n2026 budget", "May five\ntwenty twenty-six budget");
 		Reads("I saw 5 March\n2026 banners", "I saw five March\ntwenty twenty-six banners");

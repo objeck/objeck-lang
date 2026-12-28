@@ -223,8 +223,9 @@ It reads something only where the writing shows what it is, and otherwise leaves
 - `12 500` may be one number: digits in groups of three with a space between are all left.
 - After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
 - A currency takes the singular (`a $5 bill`, `a $5 million contract`: five dollar, five million dollar) only between `a` or `an` and a noun from a short list, such as `bill`, `contract`, `deal`, `fee`, `fine`, `note` or `ticket`, for a whole or scaled amount. Elsewhere it stays plural.
-- In `$5 to $10 million` the scale belongs to both amounts, so the range is left as written. That holds for amounts joined by `to`, `and`, `&`, `or` or a dash (with a list's commas before them), on one line, where an amount with a currency symbol and no scale leads to one with a scale (`$5-$10 million`, `between $5 and $10 million`, `$5, $10 or $20 million`, `$5 to 10m`).
-- A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The other currency's word stays beside it (`$5 million euros`: five million dollars euros). Where the word follows a qualifier or is part of a compound (`$5 million US dollars`, `$5 million-dollar`), or the currency's code follows (`$50 USD`, `£3 GBP`), the amount is left as written.
+- Money is read for `$`, `£` and `€` with its scale and its currency, or not at all. `thousand`, `million`, `billion` and `trillion` are read in any capitals (`$5 Million`: five Million dollars); with any other scale (`$5 billion-plus`, `$5 grand`, `$5 bn`, `$5 and a half million`) the amount is left as written, also where the scale is in brackets, in quotes or on the next line. `¥` is always left: it is yen or yuan.
+- In `$5 to $10 million` the scale belongs to both amounts, so the range is left as written. That holds for amounts joined by `to`, `up to`, `through`, `and`, `or`, `vs.`, a slash or a dash (with a list's commas before them), where an amount with a currency symbol and no scale leads to one with a scale or another currency (`$5-$10 million`, `between $5 and $10 million`, `$5, $10 or $20 million`, `$5 to $10 MXN`).
+- A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The amount is left as written beside another currency's word or code (`$5 million euros`, `$5 MXN`), a code (`$50 USD`, `USD $50`), or its own word behind a qualifier or in a compound (`$5 million US dollars`, `$5 million-dollar`).
 - `No.` is `number` only inside a sentence, `Dr.` is left after a street's name (`Elm Dr.`), and `Sr.` and `Jr.` are left.
 
 Some readings are still choices, and can be wrong for your text:
@@ -232,7 +233,7 @@ Some readings are still choices, and can be wrong for your text:
 - A date written with slashes is month first (US) unless that is impossible.
 - A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
 - Another capitalized month followed by a number from 1 to 31 is read as a date, so `October 3 miles` becomes `October third miles`. The two must be on one line.
-- A number is read together with the next word (a unit, `million`, `am`, `UTC`, a month) only on one line, as are a title and its name, and `No.` and its number. A year on the next line belongs to a date only after a comma.
+- A number is read together with the next word (a unit, `million`, `am`, `UTC`, a month) only on one line, as are a title and its name, and `No.` and its number. A year on the next line belongs to a date only after a comma. A scale or a currency on the next line is not read with an amount; it makes the amount stay as written.
 
 What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
 
