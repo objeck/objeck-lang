@@ -627,7 +627,10 @@ if(stream <> Nil) {
 
 	The pictures' features replace the embeddings of the image tokens. Where DirectML cannot
 	keep the decoder's KV cache (a graph with GroupQueryAttention), the whole sequence is run
-	for every token, which the reply's IsKvCacheUsed reports; that goes for text models too.
+	for every token, which the reply's IsKvCacheUsed reports. That goes for text models too,
+	except one whose folder asks for a KV cache written in place (genai_config.json's
+	past_present_share_buffer), as Microsoft's Phi-3 ONNX folders do: it is run that way, and
+	keeps its cache.
 
 	```
 generator := TextGenerator->New(folder);
@@ -769,6 +772,19 @@ reply->GetText()->PrintLine();
 				};
 			};
 
+			# A graph made for a KV cache written in place (GroupQueryAttention, as
+			# onnxruntime-genai runs it) says so in its folder, and a text model's session is
+			# opened for that. The folder's word is about the decoder it names: another graph of
+			# the folder, chosen with the "model" option or found first, is run as in any folder.
+			# A vision-language model's decoder takes embeddings, which are not run that way.
+			in_place : String;
+			word := Member(Member(genai, "search"), "past_present_share_buffer");
+			if(word <> Nil & Member(genai_model, "vision") = Nil) {
+				if(word->GetType() = JsonElement->JsonType->TRUE) {
+					in_place := Text(genai_decoder, "filename");
+				};
+			};
+
 			# a vision graph makes this a vision-language model, and names its decoder
 			pictures := VisionLanguage->New();
 			decoder_given := false;
@@ -780,17 +796,42 @@ reply->GetText()->PrintLine();
 			# vision file is looked for. The session opened to ask is the one the generator keeps
 			graph : String;
 			text_named := false;
+			# whether the session was given a buffer the folder asked for
+			buffered := false;
 			if(decoder_given) {
 				graph := GraphPath(config, Nil);
 				if(graph = Nil) {
 					return;
 				};
-				@session := VisionLanguage->Start(graph, SessionOptions(config, true));
+				asked := SessionOptions(config, true);
+				# a context that cannot be read is said where the context is read, below
+				rows := ContextLength(model_config, genai_model);
+				@error := Nil;
+				options := DecoderOptions(asked, graph, in_place, rows, genai_model);
+				@session := VisionLanguage->Start(graph, options, asked);
+				# a decoder that takes embeddings may not open under the buffer's fixed shapes
+				if(<>@session->IsOpen() & options <> asked) {
+					plain := VisionLanguage->Start(graph, asked);
+					if(plain->IsOpen() & <>TakesIds(plain)) {
+						@session := plain;
+						options := asked;
+					}
+					else {
+						plain->Close();
+					};
+				};
 				if(<>@session->IsOpen()) {
 					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
 					return;
 				};
 				text_named := TakesIds(@session);
+				buffered := options <> asked;
+				# a decoder that takes embeddings is opened again, without the buffer
+				if(<>text_named & buffered) {
+					@session->Close();
+					@session := Nil;
+					buffered := false;
+				};
 			};
 
 			# a vision graph makes this a vision-language model, and names its decoder
@@ -817,10 +858,10 @@ reply->GetText()->PrintLine();
 				};
 			};
 
-			# A GroupQueryAttention graph, as onnxruntime-genai runs it, writes its KV cache in
-			# place where the folder says past_present_share_buffer; here the cache grows. The
-			# CPU takes that. DirectML writes wrong text with it, so the native generator runs
-			# the whole sequence for every token there
+			# A GroupQueryAttention graph gives wrong logits on DirectML for a KV cache that
+			# grows. A text model that asks for the cache written in place is given that; any
+			# other such decoder is run by the native generator without the cache there, the
+			# whole sequence for every token
 			@kv_cache := true;
 			if(config <> Nil) {
 				asked := config->Find("kv_cache");
@@ -847,18 +888,9 @@ reply->GetText()->PrintLine();
 			text_config := Member(model_config, "text_config");
 
 			# the context length
-			@context := Whole(model_config, "config.json", "max_position_embeddings");
-			if(@context < 0 & @error = Nil) {
-				@context := Whole(text_config, "config.json", "max_position_embeddings");
-			};
+			@context := ContextLength(model_config, genai_model);
 			if(@error <> Nil) {
 				return;
-			};
-			if(@context < 0) {
-				@context := Whole(genai_model, "genai_config.json", "context_length");
-				if(@error <> Nil) {
-					return;
-				};
 			};
 			if(@context < 1) {
 				@error := "'{$@folder}' does not say the context length: config.json's max_position_embeddings, or genai_config.json's model.context_length";
@@ -931,7 +963,12 @@ reply->GetText()->PrintLine();
 				@pictures := pictures;
 			};
 			if(@session = Nil) {
-				@session := VisionLanguage->Start(graph, options);
+				decoder_options := options;
+				if(<>has_vision) {
+					decoder_options := DecoderOptions(options, graph, in_place, @context, genai_model);
+				};
+				@session := VisionLanguage->Start(graph, decoder_options, options);
+				buffered := decoder_options <> options;
 			};
 			if(<>@session->IsOpen()) {
 				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
@@ -950,6 +987,37 @@ reply->GetText()->PrintLine();
 				@error := "the graph '{$graph}' cannot be run: {$reason}";
 				CloseSessions();
 				return;
+			};
+
+			# A buffer the folder asked for is as long as the export's context on DirectML, and
+			# the first sequence allocates it. Where there is no memory for it, the model is run
+			# as without it: found now, while no stream holds the session
+			if(buffered & <>probe->Start([0])) {
+				reason := probe->GetError();
+				probe->Close();
+				# a shape the caller fixed stays fixed without the buffer, and the whole sequence
+				# cannot be run through it
+				if(FixesShapes(options)) {
+					@error := "{$reason}. The model is not run without the buffer while \"free_dimension\" settings fix its shapes: set \"kv_share_buffer\" to fewer tokens, with those lengths to match, or to 0 without the \"free_dimension\" settings";
+					CloseSessions();
+					return;
+				};
+				@session->Close();
+				@session := VisionLanguage->Start(graph, options, options);
+				if(<>@session->IsOpen()) {
+					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					CloseSessions();
+					return;
+				};
+				probe := NewGenerator(TextOptions->New());
+				# a graph that fixes its cache's length itself is run with the buffer or not at all
+				if(<>probe->IsOpen()) {
+					why := probe->GetError();
+					@error := "there is no memory for the KV buffer, and the graph '{$graph}' cannot be run without it ({$why}): free memory on the device, or set \"ep\" to \"cpu\"";
+					CloseSessions();
+					return;
+				};
+				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
 			};
 			probe->Close();
 
@@ -1341,6 +1409,17 @@ reply->GetText()->PrintLine();
 			return Nil;
 		}
 
+		# whether a setting fixes a dimension of the graph (free_dimension.<name>)
+		function : private : FixesShapes(options : Map<String, String>) ~ Bool {
+			keys := options->GetKeys()<String>;
+			each(i : keys) {
+				if(keys->Get(i)->ToLower()->StartsWith("free_dimension.")) {
+					return true;
+				};
+			};
+			return false;
+		}
+
 		# the settings that are a session's, without the generator's own
 		function : private : SessionOptions(config : Map<String, String>, vision : Bool) ~ Map<String, String> {
 			options := Map->New()<String, String>;
@@ -1355,6 +1434,74 @@ reply->GetText()->PrintLine();
 				};
 			};
 			return options;
+		}
+
+		# the context length the folder says; below 1 when it says none, and @error is set for
+		# one that is not a whole number
+		method : ContextLength(model_config : JsonElement, genai_model : JsonElement) ~ Int {
+			context := Whole(model_config, "config.json", "max_position_embeddings");
+			if(context < 0 & @error = Nil) {
+				context := Whole(Member(model_config, "text_config"), "config.json", "max_position_embeddings");
+			};
+			if(context < 0 & @error = Nil) {
+				context := Whole(genai_model, "genai_config.json", "context_length");
+			};
+			return context;
+		}
+
+		# The settings of the session on the decoder 'graph'. Where that is the decoder the folder
+		# says writes its KV cache in place ('in_place', its file name there), a copy of
+		# 'options' with the tokens of the buffer, 'rows' and no more than the export's own context
+		# ('genai_model'), unless the caller said; else 'options'
+		method : DecoderOptions(options : Map<String, String>, graph : String, in_place : String, rows : Int,
+				genai_model : JsonElement) ~ Map<String, String> {
+			if(in_place = Nil | rows < 1) {
+				return options;
+			};
+			if(<>SameFile(graph, "{$@folder}{$in_place}")) {
+				return options;
+			};
+
+			copy := Map->New()<String, String>;
+			pairs := options->GetKeyValues()<Pair<String, String>>;
+			each(pair in pairs) {
+				# a setting's name is read without regard to case, as the session reads it
+				if(pair->GetFirst()->ToLower()->Equals("kv_share_buffer")) {
+					return options;
+				};
+				copy->Insert(pair->GetFirst(), pair->GetSecond());
+			};
+			# The context is how many tokens the buffer holds where its length is fixed
+			# (DirectML). config.json can keep the base model's, longer than the export's, and the
+			# whole buffer is allocated for the first reply: genai_config.json's context_length
+			# bounds it, as does the most tokens a buffer is ever made for (token_generator.h)
+			exported := Member(genai_model, "context_length");
+			if(exported <> Nil) {
+				length := Digits(exported);
+				if(length > 0 & length < rows) {
+					rows := length;
+				};
+			};
+			copy->Insert("kv_share_buffer", (rows > 4194304 ? 4194304 : rows)->ToString());
+			return copy;
+		}
+
+		# whether two paths name one file, however they are spelt; on Windows a file name's
+		# case does not tell two files apart
+		function : private : SameFile(left : String, right : String) ~ Bool {
+			if(left->Equals(right)) {
+				return true;
+			};
+			full := File->GetFullName(left);
+			second := File->GetFullName(right);
+			if(full = Nil | second = Nil) {
+				return false;
+			};
+			if(Runtime->GetPlatform()->Has("Windows")) {
+				full := full->ToLower();
+				second := second->ToLower();
+			};
+			return full->Equals(second);
 		}
 
 		# a text model's decoder: it is fed token ids, and no embeddings

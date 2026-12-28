@@ -1,0 +1,312 @@
+#~
+The limits of a KV buffer written in place (the session's kv_share_buffer), on a downloaded
+model folder whose graph is built for one, such as Microsoft's Phi-3 ONNX folders. Not part
+of the regression suite, which needs no download and has no display adapter; that suite runs
+the same limits on a tiny graph on the CPU (local_models_text_generator.obs).
+
+  obc -src kv_buffer_limits.obs -lib cipher,collect,xml,json,@local_models -dest kv_buffer_limits.obe
+  obr kv_buffer_limits.obe <model folder> <graph file> <cpu|dml> <tokens> <reference json> [<ids out>]
+
+The buffer is made for <tokens> tokens: on DirectML that is the graph's fixed length, and
+the model's whole context is the real test (4096 for Phi-3 Mini 4k, 1.6 GB of buffers). On
+the CPU the buffer grows, the number is only "on", and the checks of a full buffer are left
+out. It runs a sequence to the buffer's last token and asks for one more, starts a prompt
+that fills the buffer and one a token longer, and then checks that a short prompt still
+gives the tokens it gave before any of that, and runs two prompts a step at a time on two
+generators. The ids it wrote go to <ids out>, when that is given, to compare one provider's
+with another's.
+
+Counts, refusals and "the same as before" do not show that the tokens are the right ones,
+so a run without <reference json> is refused: the file
+generator_parity_reference.py writes for the same graph, run on the CPU with a cache that
+grows (--provider cpu, no --kv-buffer) and --limits <tokens>.
+Every token here is then compared with that loop's, the ones at the buffer's end included;
+a reference made without --limits <tokens> is refused.
+Its 4-bit graphs give DirectML and the CPU the same largest logit except at a near tie, so a
+difference names its position. It exits with 1 when a check fails.
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class KvBufferLimits {
+	@failed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			"ok:   {$name}"->PrintLine();
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Join(ids : Int[]) ~ String {
+		out := String->New();
+		each(i : ids) {
+			if(i > 0) {
+				out->Append(' ');
+			};
+			out->Append(ids[i]);
+		};
+		return out;
+	}
+
+	function : Ids(element : JsonElement) ~ Int[] {
+		if(element = Nil) {
+			return Int->New[0];
+		};
+		ids := Int->New[element->Size()];
+		each(i : ids) {
+			ids[i] := element->Get(i)->GetInt();
+		};
+		return ids;
+	}
+
+	# the reference's case of a prompt: "ids" or "written"
+	function : Case(root : JsonElement, prompt : String, name : String) ~ Int[] {
+		if(root = Nil) {
+			return Int->New[0];
+		};
+		cases := root->Get("cases");
+		count := cases->Size();
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			if(one->Get("prompt")->GetString()->Equals(prompt)) {
+				return Ids(one->Get(name));
+			};
+		};
+		return Int->New[0];
+	}
+
+	# whether the first 'count' ids of each are the same; says where they first differ
+	function : SameIds(name : String, left : Int[], right : Int[], count : Int) ~ Bool {
+		if(left->Size() < count | right->Size() < count) {
+			"      {$name}: {$left->Size()} and {$right->Size()} ids, {$count} wanted"->PrintLine();
+			return false;
+		};
+		for(i := 0; i < count; i += 1;) {
+			if(left[i] <> right[i]) {
+				"      {$name}: token {$i} is {$left[i]}, the other {$right[i]}"->PrintLine();
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# 'count' tokens after a prompt, or as many as came before one failed
+	function : Tokens(generator : TokenGenerator, prompt : Int[], count : Int) ~ Int[] {
+		if(<>generator->Start(prompt)) {
+			return Int->New[0];
+		};
+		ids := IntVector->New();
+		for(i := 0; i < count; i += 1;) {
+			id := generator->Next();
+			if(id < 0) {
+				break;
+			};
+			ids->AddBack(id);
+		};
+		return ids->ToArray();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 5) {
+			"usage: kv_buffer_limits <model folder> <graph file> <cpu|dml> <tokens> <reference json> [<ids out>]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		folder := args[0];
+		rows := args[3]->ToInt();
+		if(rows < 64) {
+			"<tokens> is 64 or more"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		tokenizer := TextTokenizer->New(folder);
+		if(<>tokenizer->IsOpen()) {
+			tokenizer->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		text := String->New();
+		source : Int[];
+		do {
+			text->Append("The quick brown fox jumps over the lazy dog, and the dog, who has seen it all before, does not look up. ");
+			source := tokenizer->Encode(text);
+		}
+		while(source->Size() < rows + 1);
+		short := tokenizer->Encode("The capital of France is");
+		code := tokenizer->Encode("def fibonacci(n):\n");
+
+		# the tokens a loop in Python wrote with a cache that grows
+		reference : JsonElement;
+		short_wanted := Int->New[0];
+		code_wanted := Int->New[0];
+		last_wanted := Int->New[0];
+		full_wanted := Int->New[0];
+		parser := JsonParser->New(JsonParser->FileToText(args[4]));
+		if(<>parser->Parse()) {
+			"the reference did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		reference := parser->GetRoot();
+		Report("the reference is from a cache that grows", reference->Get("kv_buffer")->GetInt() = 0);
+		Report("the reference is of this graph", reference->Get("graph")->GetString()->Equals(args[1]));
+		short_wanted := Case(reference, "The capital of France is", "written");
+		code_wanted := Case(reference, "def fibonacci(n):\n", "written");
+		Report("the reference has both prompts, 24 tokens or more each", short_wanted->Size() >= 24 & code_wanted->Size() >= 24);
+		Report("and their ids are this tokenizer's",
+			SameIds("short prompt", short, Case(reference, "The capital of France is", "ids"), short->Size()) &
+			SameIds("code prompt", code, Case(reference, "def fibonacci(n):\n", "ids"), code->Size()));
+		# without the tokens at the buffer's end the reference shows nothing of them
+		limits := reference->Get("limits");
+		if(limits = Nil) {
+			"the reference was made without --limits {$rows}: it has no tokens for the buffer's end"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		if(limits->Get("rows")->GetInt() <> rows) {
+			"the reference's limits are not for a buffer of {$rows} tokens: make it with --limits {$rows}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		Report("the reference's long prompt is this tokenizer's", SameIds("long prompt", source, Ids(limits->Get("source")), rows + 1));
+		last_wanted := Ids(limits->Get("last"));
+		full_wanted := Ids(limits->Get("full"));
+		if(last_wanted->Size() <> 9 | full_wanted->Size() <> 1) {
+			"the reference's limits do not have the 9 tokens and the 1"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", args[2]);
+		config->Insert("kv_share_buffer", rows->ToString());
+		timer := System.Time.Timer->New(true);
+		session := Session->New("{$folder}/{$args[1]}", config);
+		timer->End();
+		if(<>session->IsOpen()) {
+			"the session did not open"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		opened := timer->GetElapsedTime();
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		Report("the KV buffer is written in place", generator->SharesKvBuffer());
+		"opened in {$opened} s; {$rows} tokens of buffer on {$args[2]}"->PrintLine();
+		fixed := args[2]->Equals("dml");
+		lines := String->New();
+
+		# before anything fills the buffer
+		before := Tokens(generator, short, 24);
+		Report("a short prompt gives 24 tokens", before->Size() = 24);
+		Report("the reference's 24 tokens", SameIds("short", before, short_wanted, 24));
+		lines->Append("short: {$Join(before)}\n");
+
+		# a prompt 8 short of the buffer: 9 runs hold rows - 8 ... rows tokens, and no more
+		prompt := Int->New[rows - 8];
+		Runtime->Copy(prompt, 0, source, 0, prompt->Size());
+		timer := System.Time.Timer->New(true);
+		started := generator->Start(prompt);
+		first := started ? generator->Next() : -1;
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		rate := prompt->Size()->As(Float) / seconds;
+		"a prompt of {$prompt->Size()} tokens was cached in {$seconds} s ({$rate} tokens/s)"->PrintLine();
+		Report("a prompt 8 tokens short of the buffer starts and gives a token", first >= 0);
+		last := IntVector->New();
+		last->AddBack(first);
+		for(i := 0; i < 8; i += 1;) {
+			last->AddBack(generator->Next());
+		};
+		good := true;
+		each(id in last) {
+			good := good & id >= 0;
+		};
+		Report("the 9 tokens to the buffer's last one come", good);
+		Report("and are the reference's", SameIds("last", last->ToArray(), last_wanted, 9));
+		lines->Append("last: {$Join(last->ToArray())}\n");
+		if(fixed) {
+			Report("the token after them does not", generator->Next() = -1);
+			error := generator->GetError();
+			"      {$error}"->PrintLine();
+			Report("and the reason says the buffer is full", error <> Nil & error->Has("holds {$rows} tokens"));
+			Report("the generator has stopped", generator->Next() = -1);
+		};
+
+		# a prompt of the buffer's length, and one longer
+		prompt := Int->New[rows];
+		Runtime->Copy(prompt, 0, source, 0, rows);
+		Report("a prompt of the buffer's length starts", generator->Start(prompt));
+		token := generator->Next();
+		Report("and gives a token", token >= 0);
+		Report("the reference's", token = full_wanted[0]);
+		lines->Append("full: {$token}\n");
+		if(fixed) {
+			Report("and no second", generator->Next() = -1);
+			prompt := Int->New[rows + 1];
+			Runtime->Copy(prompt, 0, source, 0, rows + 1);
+			Report("a prompt one token longer does not start", <>generator->Start(prompt));
+			error := generator->GetError();
+			"      {$error}"->PrintLine();
+			Report("and Next does not run", generator->Next() = -1);
+		};
+
+		# the buffers were filled to the end and refused: nothing of that is left behind
+		after := Tokens(generator, short, 24);
+		same := after->Size() = before->Size();
+		each(i : after) {
+			if(i < before->Size()) {
+				same := same & after[i] = before[i];
+			};
+		};
+		Report("the short prompt gives the tokens it gave before", same & after->Size() = 24);
+
+		# a second generator on the session, while the first is open
+		second := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		again := Tokens(second, short, 24);
+		same := again->Size() = before->Size();
+		each(i : again) {
+			if(i < before->Size()) {
+				same := same & again[i] = before[i];
+			};
+		};
+		Report("and so does a second generator", same & again->Size() = 24);
+
+		# Two prompts a step at a time, each generator on its own buffers, against what each
+		# prompt gives alone (and the reference). The first generator has
+		# just had its buffers filled to the end.
+		alone := Tokens(second, code, 24);
+		Report("a second prompt gives 24 tokens", alone->Size() = 24);
+		Report("the reference's 24 tokens for it", SameIds("code", alone, code_wanted, 24));
+		lines->Append("code: {$Join(alone)}\n");
+		Report("two generators start", generator->Start(short) & second->Start(code));
+		first_ids := Int->New[24];
+		second_ids := Int->New[24];
+		for(i := 0; i < 24; i += 1;) {
+			first_ids[i] := generator->Next();
+			second_ids[i] := second->Next();
+		};
+		Report("a step at a time, the first writes what it wrote alone", SameIds("first of two", first_ids, before, 24));
+		Report("and so does the second", SameIds("second of two", second_ids, alone, 24));
+		Report("which are different sequences", <>SameIds("the two", first_ids, second_ids, 8));
+		second->Close();
+		generator->Close();
+		session->Close();
+
+		if(args->Size() > 5) {
+			writer := FileWriter->New(args[5]);
+			writer->WriteString(lines);
+			writer->Close();
+		};
+		lines->Print();
+		if(@failed > 0) {
+			"{$@failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"all passed"->PrintLine();
+	}
+}

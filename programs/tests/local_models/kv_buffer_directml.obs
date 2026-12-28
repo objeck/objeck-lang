@@ -1,0 +1,441 @@
+#~
+The KV buffer written in place on DirectML, on the tiny attention decoder of the regression
+suite (programs/regression/data/decoder_gqa). No download; a Windows machine with a display
+adapter and the DirectML build of the ONNX library. Not part of the regression suite, which
+runs on machines with neither: that suite runs the same graphs on the CPU
+(local_models_text_generator.obs).
+
+  obc -src kv_buffer_directml.obs -lib cipher,collect,xml,json,@local_models -dest kv_buffer_directml.obe
+  obr kv_buffer_directml.obe <path to programs/regression/data/decoder_gqa>
+
+and once more with OBJECK_ONNX_NO_KV_MEMORY=1 set, which makes every allocation of a buffer
+fail, for what is done then.
+
+Every token is compared with expected_ids.txt of that folder, which a loop written in Python
+over ONNX Runtime made on the CPU with a cache that grows: nothing of it was made with a
+buffer written in place, on DirectML, or with a mask of fixed length. mask_probe.onnx writes
+other tokens when its attention mask is not [1, 24] with a one for each token held.
+
+What is refused: a graph whose attention mask stays open when the rest is fixed (its
+dimension has a name that is not onnxruntime-genai's), with the free_dimension setting that
+fixes it. Without the buffer (kv_share_buffer 0, or a graph that is not the decoder the
+folder names) a decoder with GroupQueryAttention is run with no KV cache, the whole sequence
+for each token, since a cache that grows gives it wrong logits on DirectML: the tokens are
+the expected ones all the same. It exits with 1 when a check fails.
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class KvBufferDirectML {
+	@failed : static : Int;
+	@folder : static : String;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			"ok:   {$name}"->PrintLine();
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		if(got = Nil) {
+			Report("{$name} (no reason was given)", false);
+			return;
+		};
+		if(<>got->Has(part)) {
+			"      {$got}"->PrintLine();
+		};
+		Report(name, got->Has(part));
+	}
+
+	function : Expected(name : String) ~ Int[] {
+		reader := FileReader->New("{$@folder}/expected_ids.txt");
+		found := Int->New[0];
+		line := reader->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			parts := line->Trim()->Split(" ");
+			if(parts->Size() > 1 & parts[0]->Equals(name)) {
+				found := Int->New[parts->Size() - 1];
+				each(i : found) {
+					found[i] := parts[i + 1]->ToInt();
+				};
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		return found;
+	}
+
+	function : Dml(rows : Int) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("kv_share_buffer", rows->ToString());
+		return config;
+	}
+
+	# a folder's reply to "See" is every expected token of its context, made with or without
+	# a KV cache as said
+	function : Writes(name : String, text : TextGenerator, expected : Int[], cache : Bool) ~ Nil {
+		error := text->GetError();
+		Report("{$name}: opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("See", Nil);
+			Report("{$name}: replies", reply <> Nil);
+			if(reply <> Nil) {
+				Report("{$name}: every expected token of the context", reply->GetOutputTokens() = 61 &
+					SameIds(reply->GetTokenIds(), expected, 61));
+				kept := cache ? "keeps" : "goes without";
+				Report("{$name}: {$kept} its KV cache", reply->IsKvCacheUsed() = cache);
+			};
+		};
+		text->Close();
+	}
+
+	# a prompt longer than a buffer of 64 tokens is refused
+	function : Longer(name : String, text : TextGenerator, prompt : String) ~ Nil {
+		error := text->GetError();
+		Report("{$name}: opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete(prompt, text->GetDefaultOptions()->SetMaxTokens(1));
+			Report("{$name}: a prompt of more than 64 tokens is refused", reply = Nil);
+			Says("{$name}: the buffer holds 64", text->GetError(), "KV buffer holds 64");
+		};
+		text->Close();
+	}
+
+	# how many of the first 'count' tokens after a prompt are the expected ones
+	function : Good(generator : TokenGenerator, prompt : Int[], expected : Int[], count : Int) ~ Int {
+		if(<>generator->Start(prompt) | expected->Size() < count) {
+			return 0;
+		};
+		good := 0;
+		for(i := 0; i < count; i += 1;) {
+			if(generator->Next() = expected[i]) {
+				good += 1;
+			};
+		};
+		return good;
+	}
+
+	function : SameIds(left : Int[], right : Int[], count : Int) ~ Bool {
+		if(left->Size() < count | right->Size() < count) {
+			return false;
+		};
+		for(i := 0; i < count; i += 1;) {
+			if(left[i] <> right[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# With no memory for a buffer, a folder that asks for one is run as without it: on
+	# DirectML with no KV cache, on the CPU with one that grows. The caller's own is kept
+	function : NoMemory() ~ Nil {
+		FixedExport();
+		grown := Expected("see_grown");
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Writes("no memory, on DirectML", TextGenerator->New(@folder, config), grown, false);
+		config->Insert("model", "model.onnx");
+		Writes("no memory, the decoder named", TextGenerator->New(@folder, config), grown, false);
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		Writes("no memory, on the CPU", TextGenerator->New(@folder, config), grown, true);
+		# a session whose shapes the caller fixed cannot be run without the buffer (the mask
+		# would have to be 64 long for every prompt): the open says so, and what to set
+		names := ["free_dimension.total_sequence_length", "Free_Dimension.total_sequence_length"];
+		each(i : names) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", "dml");
+			config->Insert(names[i], "64");
+			text := TextGenerator->New(@folder, config);
+			Report("no memory, {$names[i]} set: does not open", <>text->IsOpen());
+			Says("for want of memory", text->GetError(), "there is no memory");
+			Says("saying what to set", text->GetError(), "or to 0 without the \"free_dimension\" settings");
+			text->Close();
+		};
+		text := TextGenerator->New(@folder, Dml(64));
+		Report("the caller's own buffer: opens", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("See", Nil);
+			Report("and the reply is refused", reply = Nil);
+			Says("saying what to set", text->GetError(), "kv_share_buffer");
+		};
+		text->Close();
+	}
+
+	# An export whose graph fixes the cache's length itself (fixed.onnx) cannot be run without
+	# the buffer: with no memory for it the open says so, and announces no fallback
+	function : FixedExport() ~ Nil {
+		copied := "kv_directml_fixed_{$Runtime->GetProcessId()}";
+		Directory->Create(copied);
+		names := ["tokenizer.json", "tokenizer_config.json", "config.json"];
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/model.onnx");
+		File->Copy("{$@folder}/fixed.onnx", "{$copied}/model.onnx");
+		writer := FileWriter->New("{$copied}/genai_config.json");
+		writer->WriteString("{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		providers := ["dml", "cpu"];
+		each(i : providers) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", providers[i]);
+			text := TextGenerator->New(copied, config);
+			Report("no memory, a fixed export on {$providers[i]}: does not open", <>text->IsOpen());
+			Says("it needs that allocation", text->GetError(), "cannot be run without it");
+			text->Close();
+		};
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/model.onnx");
+		File->Delete("{$copied}/genai_config.json");
+		Directory->Delete(copied);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 1) {
+			"usage: kv_buffer_directml <path to programs/regression/data/decoder_gqa>"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		@folder := args[0];
+
+		# Run again with OBJECK_ONNX_NO_KV_MEMORY=1, which leaves no memory for any buffer
+		none := Runtime->GetEnvironmentVariable("OBJECK_ONNX_NO_KV_MEMORY");
+		if(none <> Nil & none->Size() > 0) {
+			NoMemory();
+			if(@failed > 0) {
+				"{$@failed} failed"->PrintLine();
+				Runtime->Exit(1);
+			};
+			"all passed"->PrintLine();
+			return;
+		};
+		see := Expected("see");
+		two := Expected("two");
+		see_grown := Expected("see_grown");
+		two_grown := Expected("two_grown");
+		see_probe := Expected("see_probe");
+		two_probe := Expected("two_probe");
+		if(see->Size() <> 3 | two->Size() <> 4 | see_grown->Size() <> 61 | two_grown->Size() <> 60 |
+				see_probe->Size() <> 22 | two_probe->Size() <> 21) {
+			"'{$@folder}' has no expected_ids.txt of the tiny attention decoder"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		# fixed shapes: the graph's own, and the open graph's through DirectML's overrides
+		graphs := ["fixed.onnx", "model.onnx", "open_positions.onnx"];
+		each(i : graphs) {
+			name := graphs[i];
+			session := Session->New("{$@folder}/{$name}", Dml(24));
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			if(<>generator->IsOpen()) {
+				error := generator->GetError();
+				Report("{$name}: opens on DirectML: {$error}", false);
+				continue;
+			};
+			Report("{$name}: writes in place", generator->SharesKvBuffer());
+			Report("{$name}: the expected tokens to the buffer's last", Good(generator, see, see_grown, 22) = 22);
+			Report("{$name}: one more is refused", generator->Next() = -1);
+			Says("{$name}: with both numbers", generator->GetError(), "holds 24 tokens and the sequence has reached 25");
+			Report("{$name}: a second prompt on the same buffers", Good(generator, two, two_grown, 21) = 21);
+			generator->Close();
+			session->Close();
+		};
+
+		# the whole context of the open graph
+		session := Session->New("{$@folder}/model.onnx", Dml(64));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("64 tokens of buffer: every token of the context", Good(generator, see, see_grown, 61) = 61);
+		see_last := Expected("see_last");
+		Report("the token of the buffer's last entry is the expected one", see_last->Size() = 1 & generator->Next() = see_last[0]);
+		Report("and no more", generator->Next() = -1);
+		Says("with both numbers", generator->GetError(), "holds 64 tokens and the sequence has reached 65");
+		generator->Close();
+		session->Close();
+
+		# the attention mask: other tokens unless it is [1, 24] with a one for each token held
+		session := Session->New("{$@folder}/mask_probe.onnx", Dml(24));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("the mask probe opens", generator->IsOpen() & generator->SharesKvBuffer());
+		Report("the mask is the buffer's length with a one for each token held", Good(generator, see, see_probe, 22) = 22);
+		Report("for a second prompt too", Good(generator, two, two_probe, 21) = 21);
+
+		# two sequences a step at a time, each on its own generator and buffers
+		second := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("two generators start", generator->Start(see) & second->Start(two));
+		good := 0;
+		for(k := 0; k < 21; k += 1;) {
+			if(generator->Next() = see_probe[k]) {
+				good += 1;
+			};
+			if(second->Next() = two_probe[k]) {
+				good += 1;
+			};
+		};
+		Report("two sequences run a step at a time do not touch each other", good = 42);
+		second->Close();
+		generator->Close();
+		session->Close();
+
+		# a mask that stays open, under a name the overrides do not know
+		session := Session->New("{$@folder}/open_mask.onnx", Dml(24));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a graph whose mask is still open is refused", <>generator->IsOpen());
+		Says("by name", generator->GetError(), "'attention_mask' length is still open");
+		Says("with the setting that fixes it", generator->GetError(), "free_dimension.mask_length set to 24");
+		error := generator->GetError();
+		Report("and no word of turning the buffer off", error <> Nil & <>error->Has("kv_share_buffer"));
+		generator->Close();
+		session->Close();
+		config := Dml(24);
+		config->Insert("free_dimension.mask_length", "24");
+		session := Session->New("{$@folder}/open_mask.onnx", config);
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("with that setting it opens", generator->IsOpen());
+		Report("and writes the expected tokens", Good(generator, see, see_grown, 22) = 22);
+		generator->Close();
+		session->Close();
+		config := Dml(24);
+		config->Insert("free_dimension.mask_length", "25");
+		session := Session->New("{$@folder}/open_mask.onnx", config);
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a mask fixed at another length than the buffer's is refused", <>generator->IsOpen());
+		Says("by name too", generator->GetError(), "attention_mask");
+		generator->Close();
+		session->Close();
+
+		# the buffer asked for as 0: no cache, and the same tokens
+		session := Session->New("{$@folder}/model.onnx", Dml(0));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("kv_share_buffer 0 writes nothing in place", generator->IsOpen() & <>generator->SharesKvBuffer());
+		Report("and keeps no KV cache", <>generator->UsesKvCache());
+		Report("with every expected token", Good(generator, see, see_grown, 61) = 61);
+		generator->Close();
+		session->Close();
+
+		# the folder: its genai_config.json asks for the buffer
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Writes("the folder on DirectML", TextGenerator->New(@folder, config), see_grown, true);
+		Writes("the folder told kv_share_buffer 0", TextGenerator->New(@folder, Dml(0)), see_grown, false);
+		config := Dml(0);
+		config->Insert("model", "model.onnx");
+		Writes("the decoder asked for by name, told 0", TextGenerator->New(@folder, config), see_grown, false);
+
+		# The named decoder under another case of its file name is the named decoder (Windows)
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", "MODEL.ONNX");
+		Writes("the named decoder as MODEL.ONNX", TextGenerator->New(@folder, config), see_grown, true);
+
+		# The same graph under a name the folder does not say, as a link to the named decoder is
+		# found: a copy found as model.onnx, ahead of the named one. It is not given the buffer,
+		# so it is run without the cache, and writes the expected tokens
+		copied := "kv_directml_test_{$Runtime->GetProcessId()}";
+		Directory->Create(copied);
+		names := ["tokenizer.json", "tokenizer_config.json", "config.json", "model.onnx"];
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/named.onnx");
+		File->Copy("{$@folder}/model.onnx", "{$copied}/named.onnx");
+		writer := FileWriter->New("{$copied}/genai_config.json");
+		writer->WriteString("{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"named.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Writes("a graph that is not the named decoder", TextGenerator->New(copied, config), see_grown, false);
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", "named.onnx");
+		Writes("the named decoder beside it", TextGenerator->New(copied, config), see_grown, true);
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/named.onnx");
+		File->Delete("{$copied}/genai_config.json");
+		Directory->Delete(copied);
+
+		# An export of a shorter context than its base model's config.json says: the buffer
+		# made unasked holds the export's, however the decoder is chosen
+		short := "kv_directml_short_{$Runtime->GetProcessId()}";
+		Directory->Create(short);
+		names := ["tokenizer.json", "tokenizer_config.json", "model.onnx"];
+		each(i : names) {
+			File->Delete("{$short}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$short}/{$names[i]}");
+		};
+		writer := FileWriter->New("{$short}/config.json");
+		writer->WriteString("{\"max_position_embeddings\": 128, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+		writer->Close();
+		writer := FileWriter->New("{$short}/genai_config.json");
+		writer->WriteString("{\"model\": {\"context_length\": 64, \"eos_token_id\": 258, \"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		long := "See";
+		for(i := 0; i < 30; i += 1;) {
+			long += "See";
+		};
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Longer("the export's context", TextGenerator->New(short, config), long);
+		config->Insert("model", "model.onnx");
+		Longer("the export's context, the decoder named", TextGenerator->New(short, config), long);
+		each(i : names) {
+			File->Delete("{$short}/{$names[i]}");
+		};
+		File->Delete("{$short}/config.json");
+		File->Delete("{$short}/genai_config.json");
+		Directory->Delete(short);
+
+		# The folder's word is about the decoder it names. Another graph is run as in any
+		# folder: one with no KV cache opens and writes its text.
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", File->GetFullName("{$@folder}/../decoder/no_cache.onnx"));
+		text := TextGenerator->New(@folder, config);
+		error := text->GetError();
+		Report("a graph with no KV cache, not the named decoder, opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("H", Nil);
+			Report("and writes its text", reply <> Nil & reply->GetText()->Equals("ello, world!"));
+		};
+		text->Close();
+		# one of fixed shapes is refused as in any folder, and opens when told how many tokens
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", "fixed.onnx");
+		text := TextGenerator->New(@folder, config);
+		Report("another graph of the folder is not given the buffer unasked", <>text->IsOpen());
+		Says("and says what any folder would", text->GetError(), "fixed length");
+		text->Close();
+		config->Insert("kv_share_buffer", "24");
+		text := TextGenerator->New(@folder, config);
+		Report("with kv_share_buffer it opens", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("See", text->GetDefaultOptions()->SetMaxTokens(22));
+			Report("and writes the expected tokens", reply <> Nil);
+			if(reply <> Nil) {
+				Report("all 22", SameIds(reply->GetTokenIds(), see_grown, 22));
+			};
+		};
+		text->Close();
+
+		if(@failed > 0) {
+			"{$@failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"all passed"->PrintLine();
+	}
+}

@@ -12,6 +12,13 @@
 # the context; greedy, the repetition penalty, seeded draws, top-k and top-p; and the
 # refusals for bad options, bad folders and graphs that cannot be run.
 #
+# The KV buffer written in place (the session's kv_share_buffer, which TextGenerator sets
+# for a folder whose genai_config.json says past_present_share_buffer) is run on
+# data/decoder_gqa, a GroupQueryAttention decoder made by gen_tiny_gqa.py there: its
+# tokens against the cache that grows, a buffer that grows several times, a buffer of
+# fixed length filled to its last token and then asked for one more, a prompt that fills
+# it and one that is a token too long, and a graph that would write past its buffer.
+#
 # Every session is on the CPU provider: the numbers are the graph's, and a CI machine has
 # no display adapter for DirectML.
 #
@@ -106,6 +113,8 @@ class LocalModelsTextGenerator {
 		LowLevel();
 		BadGraphs();
 		BadFolders();
+		SharedBuffer();
+		SharedFolder();
 		generator->Close();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -581,6 +590,523 @@ class LocalModelsTextGenerator {
 		generator->Close();
 	}
 
+	# ------------------------------------------------------------------------------------
+	# the KV buffer written in place
+	# ------------------------------------------------------------------------------------
+	function : Shared(model : String, rows : Int) ~ Map<String, String> {
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", rows->ToString());
+		return config;
+	}
+
+	# 'count' tokens after a prompt, or as many as came before one failed
+	function : Tokens(generator : TokenGenerator, prompt : Int[], count : Int) ~ Int[] {
+		if(<>generator->Start(prompt)) {
+			return Int->New[0];
+		};
+		ids := IntVector->New();
+		for(i := 0; i < count; i += 1;) {
+			id := generator->Next();
+			if(id < 0) {
+				break;
+			};
+			ids->AddBack(id);
+		};
+		return ids->ToArray();
+	}
+
+	# whether the first 'count' ids of each are the same, and both have that many
+	function : SameIds(left : Int[], right : Int[], count : Int) ~ Bool {
+		if(left->Size() < count | right->Size() < count) {
+			return false;
+		};
+		for(i := 0; i < count; i += 1;) {
+			if(left[i] <> right[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Letters(count : Int) ~ Int[] {
+		ids := Int->New[count];
+		each(i : ids) {
+			ids[i] := 97 + i % 26;
+		};
+		return ids;
+	}
+
+	# One line of data/decoder_gqa/expected_ids.txt: the tokens a loop written in Python over
+	# ONNX Runtime gave, with a cache that grows and no buffer written in place
+	function : Expected(name : String) ~ Int[] {
+		reader := FileReader->New("data/decoder_gqa/expected_ids.txt");
+		found := Int->New[0];
+		line := reader->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			parts := line->Trim()->Split(" ");
+			if(parts->Size() > 1 & parts[0]->Equals(name)) {
+				found := Int->New[parts->Size() - 1];
+				each(i : found) {
+					found[i] := parts[i + 1]->ToInt();
+				};
+			};
+			line := reader->ReadLine();
+		};
+		reader->Close();
+		return found;
+	}
+
+	function : SharedBuffer() ~ Nil {
+		if(<>File->Exists("data/decoder_gqa/model.onnx")) {
+			Report("data/decoder_gqa/model.onnx is there", false);
+			return;
+		};
+		prompt := [83, 101, 101];   # See
+		fixed := 24;
+		written := Expected("see_grown");
+		Report("the expected tokens are there", written->Size() = 61 & Expected("see_probe")->Size() = 22 &
+			Expected("two_grown")->Size() = 60 & Expected("two_probe")->Size() = 21);
+
+		# the cache that grows: what every buffer written in place has to give
+		plain_session := Session->New("data/decoder_gqa/model.onnx", Cpu(Nil));
+		plain := TokenGenerator->New(plain_session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("the attention decoder opens", plain->IsOpen());
+		Report("with a cache that grows", plain->UsesKvCache() & <>plain->SharesKvBuffer());
+		grown := Tokens(plain, prompt, 61);
+		Report("and writes to the end of its context", grown->Size() = 61);
+		Report("the tokens the Python loop wrote", SameIds(grown, written, 61));
+		distinct := Map->New()<IntRef, IntRef>;
+		each(i : grown) {
+			distinct->Insert(grown[i], grown[i]);
+		};
+		Report("more than a few different tokens", distinct->Size() >= 12);
+
+		# open dimensions: the buffer starts at the prompt and 16 and doubles twice on the way
+		session := Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 64));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("kv_share_buffer makes a generator that writes in place", generator->IsOpen() & generator->SharesKvBuffer());
+		Report("the buffer written in place gives the tokens of the cache that grows",
+			SameIds(Tokens(generator, prompt, 61), grown, 61));
+		# again on buffers that hold the last sequence, then a prompt longer than they were made for
+		short := Letters(5);
+		Report("a second sequence does not read the first",
+			SameIds(Tokens(generator, short, 20), Tokens(plain, short, 20), 20));
+		long := Letters(40);
+		Report("a prompt of many tokens is cached in one run",
+			SameIds(Tokens(generator, long, 24), Tokens(plain, long, 24), 24));
+		twice := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a prompt as long as the first buffers", SameIds(Tokens(twice, Letters(19), 30), Tokens(plain, Letters(19), 30), 30));
+		twice->Close();
+		generator->Close();
+		session->Close();
+
+		off := Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 0));
+		generator := TokenGenerator->New(off, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("kv_share_buffer 0 is the cache that grows", generator->IsOpen() & <>generator->SharesKvBuffer());
+		generator->Close();
+		off->Close();
+
+		# fixed shapes, as a session on DirectML has them: one token a run, 24 tokens of buffer
+		names := ["the graph's own", "free dimension overrides"];
+		each(i : names) {
+			name := names[i];
+			config := Shared(Nil, fixed);
+			graph := "data/decoder_gqa/fixed.onnx";
+			if(i = 1) {
+				graph := "data/decoder_gqa/model.onnx";
+				config->Insert("free_dimension.batch_size", "1");
+				config->Insert("free_dimension.sequence_length", "1");
+				config->Insert("free_dimension.past_sequence_length", fixed->ToString());
+				config->Insert("free_dimension.total_sequence_length", fixed->ToString());
+				config->Insert("free_dimension.no_such_dimension", "7");
+			};
+			session := Session->New(graph, config);
+			Report("{$name}: the session opens", session->IsOpen());
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			if(<>generator->IsOpen()) {
+				error := generator->GetError();
+				Report("{$name}: a generator on fixed shapes: {$error}", false);
+				continue;
+			};
+			Report("{$name}: it writes in place", generator->SharesKvBuffer());
+
+			# 3 tokens of prompt: the runs hold 3, 4 ... 24 tokens, 22 tokens out, and no more
+			Report("{$name}: starts", generator->Start(prompt));
+			good := 0;
+			for(k := 0; k < fixed - 3 + 1; k += 1;) {
+				if(generator->Next() = grown[k]) {
+					good += 1;
+				};
+			};
+			Report("{$name}: every token to the buffer's last is the growing cache's", good = fixed - 3 + 1);
+			Report("{$name}: one more is refused", generator->Next() = -1);
+			Says("{$name}: with both numbers", generator->GetError(), "holds 24 tokens and the sequence has reached 25");
+			Report("{$name}: and the generator has stopped", generator->Next() = -1);
+			Says("{$name}: saying so", generator->GetError(), "not started");
+
+			# the buffers are used again
+			Report("{$name}: the same tokens a second time", SameIds(Tokens(generator, prompt, 22), grown, 22));
+
+			# a prompt that fills the buffer gives one token; one longer does not start
+			full := Letters(fixed);
+			expected := Tokens(plain, full, 1);
+			Report("{$name}: a prompt of the buffer's length starts", generator->Start(full));
+			Report("{$name}: and gives its one token", generator->Next() = expected[0]);
+			Report("{$name}: and no second", generator->Next() = -1);
+			Says("{$name}: for the same reason", generator->GetError(), "holds 24 tokens");
+			Report("{$name}: a prompt one longer does not start", <>generator->Start(Letters(fixed + 1)));
+			Says("{$name}: with both numbers again", generator->GetError(), "25 tokens and the KV buffer holds 24");
+			Report("{$name}: nor does Next then run", generator->Next() = -1);
+			Report("{$name}: a short prompt still does", SameIds(Tokens(generator, prompt, 5), grown, 5));
+			generator->Close();
+			session->Close();
+		};
+		plain->Close();
+		plain_session->Close();
+
+		# The attention mask of fixed shapes. This graph's logits also depend on the mask's
+		# length and on its count of ones, and the expected tokens were made without a fixed
+		# mask: a mask that is not [1, 24] with a one for each token held writes other tokens.
+		two := [84, 119, 111, 32];   # "Two "
+		session := Session->New("data/decoder_gqa/mask_probe.onnx", Shared(Nil, fixed));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("the mask probe opens", generator->IsOpen() & generator->SharesKvBuffer());
+		Report("the mask is the buffer's length with a one for each token held",
+			SameIds(Tokens(generator, prompt, 22), Expected("see_probe"), 22));
+		Report("for a second prompt too", SameIds(Tokens(generator, two, 21), Expected("two_probe"), 21));
+		Report("which is not what the graph without the probe writes", <>SameIds(Expected("see_probe"), written, 22));
+
+		# two sequences a step at a time, each on its own generator and buffers
+		second := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("two generators start", generator->Start(prompt) & second->Start(two));
+		see_probe := Expected("see_probe");
+		two_probe := Expected("two_probe");
+		good := 0;
+		for(k := 0; k < 21; k += 1;) {
+			if(generator->Next() = see_probe[k]) {
+				good += 1;
+			};
+			if(second->Next() = two_probe[k]) {
+				good += 1;
+			};
+		};
+		Report("two sequences run a step at a time do not touch each other", good = 42);
+		second->Close();
+		generator->Close();
+		session->Close();
+
+		# open shapes: two sequences a step at a time, with buffers that grow in between
+		session := Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 64));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		second := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("two generators on open shapes start", generator->Start(prompt) & second->Start(two));
+		two_grown := Expected("two_grown");
+		good := 0;
+		for(k := 0; k < 60; k += 1;) {
+			if(generator->Next() = written[k]) {
+				good += 1;
+			};
+			if(second->Next() = two_grown[k]) {
+				good += 1;
+			};
+		};
+		Report("nor do two that grow", good = 120);
+		second->Close();
+		generator->Close();
+		session->Close();
+
+		# what a graph may leave open on the CPU: position_ids beside input_ids of [1, 1], and
+		# the mask (it is then as long as the tokens held)
+		opens := ["open_positions", "open_mask"];
+		each(i : opens) {
+			name := opens[i];
+			session := Session->New("data/decoder_gqa/{$name}.onnx", Shared(Nil, fixed));
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			if(generator->IsOpen()) {
+				Report("{$name}: the tokens to the buffer's last", SameIds(Tokens(generator, prompt, 22), written, 22));
+				Report("{$name}: and no more", generator->Next() = -1);
+				Says("{$name}: with the reason", generator->GetError(), "holds 24 tokens and the sequence has reached 25");
+			}
+			else {
+				error := generator->GetError();
+				Report("{$name}: opens on the CPU: {$error}", false);
+			};
+			generator->Close();
+			session->Close();
+		};
+
+		# what is refused
+		session := Session->New("data/decoder_gqa/fixed.onnx", Cpu(Nil));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("fixed shapes need the buffer written in place", <>generator->IsOpen());
+		Says("as before", generator->GetError(), "fixed length");
+		session->Close();
+		session := Session->New("data/decoder_gqa/bad_mask.onnx", Shared(Nil, fixed));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a mask longer than the buffer is refused", <>generator->IsOpen());
+		Says("by name", generator->GetError(), "attention_mask");
+		session->Close();
+
+		# a graph that would write one token more than its buffer holds (it joins past and new
+		# with Concat): the run fails and the guard bytes are whole
+		session := Session->New("data/decoder/model.onnx", Shared(Nil, 64));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a graph not built for it opens", generator->IsOpen() & generator->SharesKvBuffer());
+		Report("starts", generator->Start([72]));
+		Report("and fails its first run", generator->Next() = -1);
+		# ONNX Runtime's own refusal of a present tensor that is not the buffer's shape. The
+		# guard bytes are read after a run that fails too, and a write past them is named first.
+		error := generator->GetError();
+		Report("with a reason that is not a broken buffer", error <> Nil & <>error->Has("outside the KV buffer"));
+		Says("but the shape ONNX Runtime will not write", error, "shape verification failed");
+		Report("the generator has stopped", generator->Next() = -1);
+		# the buffers are whole: the next sequence fails the same way, not on damage left behind
+		Report("it starts again", generator->Start([72]));
+		Report("and fails again", generator->Next() = -1);
+		again := generator->GetError();
+		Report("for the same reason", again <> Nil & error <> Nil & again->Equals(error));
+		generator->Close();
+		session->Close();
+
+		config := Shared(Nil, 0);
+		config->Insert("KV_Share_Buffer", "8");
+		Report("one setting under two spellings is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("KV_SHARE_BUFFER", "8");
+		session := Session->New("data/decoder_gqa/model.onnx", config);
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("under one, whatever its case, it is read", generator->IsOpen() & generator->SharesKvBuffer());
+		generator->Close();
+		session->Close();
+		Report("kv_share_buffer takes 4194304", Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194304))->IsOpen());
+		Report("and no more", <>Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194305))->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", "many");
+		Report("kv_share_buffer takes a number", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("free_dimension.batch_size", "0");
+		Report("a free dimension is 1 or more", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("free_dimension.", "1");
+		Report("and has a name", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		# a graph's dimension names are its own: two that differ in case are two
+		config := Cpu(Nil);
+		config->Insert("free_dimension.Length", "1");
+		config->Insert("free_dimension.length", "24");
+		both := Session->New("data/decoder_gqa/two_lengths.onnx", config);
+		Report("dimensions Length and length are both set", both->IsOpen());
+		if(both->IsOpen()) {
+			inputs := both->GetModelInfo()->GetInputs();
+			Report("each to its own value", inputs->Size() = 2 & inputs->Get(0)->GetShape()[0] = 1 &
+				inputs->Get(1)->GetShape()[0] = 24);
+		};
+		both->Close();
+		# a session_config. entry is read whatever the case of its prefix, and the name after it
+		# is ONNX Runtime's own, where case tells two apart
+		config := Cpu(Nil);
+		config->Insert("Session_Config.", "1");
+		Report("an unnamed Session_Config. entry is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("session_config.custom.Mode", "1");
+		config->Insert("session_config.custom.mode", "2");
+		Report("entries custom.Mode and custom.mode are both set", Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("session_config.custom.mode", "1");
+		config->Insert("Session_Config.custom.mode", "1");
+		Report("one entry twice is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("free_dimension.length", "24");
+		config->Insert("Free_Dimension.length", "24");
+		Report("one dimension twice is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+	}
+
+	# TextGenerator on a folder whose genai_config.json says past_present_share_buffer
+	function : SharedFolder() ~ Nil {
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", "0");
+		plain := TextGenerator->New("data/decoder_gqa", config);
+		generator := TextGenerator->New("data/decoder_gqa", Cpu(Nil));
+		if(<>plain->IsOpen() | <>generator->IsOpen()) {
+			Report("the attention decoder's folder opens", false);
+			return;
+		};
+		Report("its context is 64", generator->GetContextLength() = 64);
+		expected := plain->Complete("See", Nil);
+		reply := generator->Complete("See", Nil);
+		if(expected = Nil | reply = Nil) {
+			error := generator->GetError();
+			Report("the folder's replies: {$error}", false);
+			return;
+		};
+		Report("a reply runs to the context", reply->GetOutputTokens() = 61);
+		Same("as length", reply->GetStopReason(), "length");
+		Same("the folder's in-place buffer writes the text of the cache that grows", reply->GetText(), expected->GetText());
+		Report("and the same ids", SameIds(reply->GetTokenIds(), expected->GetTokenIds(), 61));
+
+		chat := ChatPrompt->New();
+		chat->AddUser("hi");
+		expected := plain->Chat(chat, Nil);
+		stream := generator->Stream(chat, Nil);
+		streamed := String->New();
+		while(stream->HasNext()) {
+			streamed->Append(stream->Next());
+		};
+		stream->Close();
+		Same("a stream too", streamed, expected->GetText());
+		generator->Close();
+
+		# fixed shapes: the buffer holds 24 tokens of a context of 64
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", "24");
+		config->Insert("free_dimension.batch_size", "1");
+		config->Insert("free_dimension.sequence_length", "1");
+		config->Insert("free_dimension.past_sequence_length", "24");
+		config->Insert("free_dimension.total_sequence_length", "24");
+		generator := TextGenerator->New("data/decoder_gqa", config);
+		Report("the folder opens with fixed shapes", generator->IsOpen());
+		reply := generator->Complete("See", generator->GetDefaultOptions()->SetMaxTokens(22));
+		Report("a reply that fills the buffer to its last token", reply <> Nil);
+		if(reply <> Nil) {
+			Report("has every token", reply->GetOutputTokens() = 22);
+			Report("of the cache that grows", expected <> Nil & plain->Complete("See", Nil)->GetText()->StartsWith(reply->GetText()));
+		};
+		Report("a reply that would pass it is not given", generator->Complete("See", Nil) = Nil);
+		Says("with the reason", generator->GetError(), "holds 24 tokens and the sequence has reached 25");
+		Report("nor is a prompt longer than it started", generator->Complete("abcdefghijklmnopqrstuvwxy", Nil) = Nil);
+		Says("with its reason", generator->GetError(), "25 tokens and the KV buffer holds 24");
+		reply := generator->Complete("See", generator->GetDefaultOptions()->SetMaxTokens(4));
+		Report("and the generator still answers", reply <> Nil);
+		generator->Close();
+		plain->Close();
+
+		# The folder's word alone turns the buffer on. This folder's decoder has fixed shapes,
+		# which only a generator that writes in place takes: with a cache that grows it does
+		# not open, so a reply here was written in place.
+		folder := "local_models_test_kv_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "genai_config.json", "fixed.onnx", "model.onnx", "gqa.onnx"];
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		File->Copy("data/decoder_gqa/tokenizer.json", "{$folder}/tokenizer.json");
+		File->Copy("data/decoder_gqa/tokenizer_config.json", "{$folder}/tokenizer_config.json");
+		File->Copy("data/decoder_gqa/fixed.onnx", "{$folder}/fixed.onnx");
+		Write("{$folder}/config.json", "{\"max_position_embeddings\": 24, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+		Write("{$folder}/genai_config.json", Genai("true"));
+		written := Expected("see_grown");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("a folder that needs the buffer written in place opens by its own word", generator->IsOpen());
+		if(generator->IsOpen()) {
+			reply := generator->Complete("See", Nil);
+			Report("and replies", reply <> Nil);
+			if(reply <> Nil) {
+				Report("to the end of its context, which is its buffer", reply->GetOutputTokens() = 21);
+				Same("as length", reply->GetStopReason(), "length");
+				Report("with the expected tokens", SameIds(reply->GetTokenIds(), written, 21));
+			};
+		};
+		generator->Close();
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", "0");
+		generator := TextGenerator->New(folder, config);
+		Report("told kv_share_buffer 0 it does not open", <>generator->IsOpen());
+		Says("as a graph of fixed shapes does not, with a cache that grows", generator->GetError(), "fixed length");
+		generator->Close();
+		Write("{$folder}/genai_config.json", Genai("false"));
+		NotOpened(folder, Nil, "fixed length", "the same folder without its word");
+		Write("{$folder}/genai_config.json", Genai(Nil));
+		NotOpened(folder, Nil, "fixed length", "and with no word at all");
+
+		# The folder's word is about the decoder it names. Another graph, chosen with the
+		# "model" option or found as model.onnx, is run as it would be in any folder: this one
+		# joins past and new with Concat, and a buffer written in place would fail its first run.
+		File->Copy("data/decoder/model.onnx", "{$folder}/model.onnx");
+		Write("{$folder}/genai_config.json", Genai("true"));
+		generator := TextGenerator->New(folder, Cpu("model.onnx"));
+		Report("another graph of the folder opens", generator->IsOpen());
+		reply := generator->Complete("H", Nil);
+		Report("and is not given the named decoder's buffer", reply <> Nil);
+		if(reply <> Nil) {
+			Same("its text", reply->GetText(), "ello, world!");
+		};
+		generator->Close();
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		reply := generator->Complete("H", Nil);
+		Report("nor is model.onnx, found before the decoder that is named", reply <> Nil);
+		generator->Close();
+		# the named decoder in another spelling of its path is still the named decoder
+		forms := ["./fixed.onnx", File->GetFullName("{$folder}/fixed.onnx")];
+		each(i : forms) {
+			generator := TextGenerator->New(folder, Cpu(forms[i]));
+			error := generator->GetError();
+			Report("the named decoder as '{$forms[i]}' writes in place: {$error}", generator->IsOpen());
+			generator->Close();
+		};
+		# on Windows a file name's case does not matter, so neither does it here
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			generator := TextGenerator->New(folder, Cpu("FIXED.ONNX"));
+			error := generator->GetError();
+			Report("the named decoder as 'FIXED.ONNX' writes in place: {$error}", generator->IsOpen());
+			generator->Close();
+		};
+		# a setting is found whatever its letters' case, as the session reads it: this 0 is the
+		# caller's, and the folder's own number is not put beside it
+		spellings := ["KV_SHARE_BUFFER", "Kv_Share_Buffer", "kv_share_BUFFER", "KV_share_buffer", "kv_Share_buffer",
+			"kV_sHARE_bUFFER", "Kv_share_buffer", "kv_share_buffeR"];
+		each(i : spellings) {
+			config := Cpu("fixed.onnx");
+			config->Insert(spellings[i], "0");
+			generator := TextGenerator->New(folder, config);
+			Report("{$spellings[i]} 0 is the caller's 0", <>generator->IsOpen());
+			Says("{$spellings[i]}: and only that is given to the session", generator->GetError(), "fixed length");
+			generator->Close();
+		};
+		generator := TextGenerator->New(folder, Cpu("fixed.onnx"));
+		Report("the named decoder, asked for by name, still is", generator->IsOpen());
+		reply := generator->Complete("See", Nil);
+		Report("and writes in place", reply <> Nil);
+		if(reply <> Nil) {
+			Report("the expected tokens", SameIds(reply->GetTokenIds(), written, 21));
+		};
+		generator->Close();
+
+		# A context of seven digits and more: on the CPU the buffer starts at the prompt, and
+		# the number only turns it on.
+		File->Copy("data/decoder_gqa/model.onnx", "{$folder}/gqa.onnx");
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"gqa.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		contexts := ["1048576", "8000000"];
+		each(i : contexts) {
+			Write("{$folder}/config.json", "{\"max_position_embeddings\": {$contexts[i]}, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+			generator := TextGenerator->New(folder, Cpu("gqa.onnx"));
+			error := generator->GetError();
+			Report("a context of {$contexts[i]} opens: {$error}", generator->IsOpen());
+			if(generator->IsOpen()) {
+				reply := generator->Complete("See", generator->GetDefaultOptions()->SetMaxTokens(10));
+				Report("and writes the expected tokens", reply <> Nil & SameIds(reply->GetTokenIds(), written, 10));
+			};
+			generator->Close();
+		};
+
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		Directory->Delete(folder);
+	}
+
+	# a genai_config.json that names fixed.onnx as its decoder, with past_present_share_buffer
+	# as given, or without it
+	function : Genai(share : String) ~ String {
+		text := String->New("{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"fixed.onnx\"}}");
+		if(share <> Nil) {
+			text->Append(", \"search\": {\"past_present_share_buffer\": ");
+			text->Append(share);
+			text->Append('}');
+		};
+		text->Append('}');
+		return text;
+	}
+
 	function : Write(path : String, text : String) ~ Nil {
 		File->Delete(path);
 		writer := FileWriter->New(path);
@@ -708,15 +1234,16 @@ class LocalModelsTextGenerator {
 		Report("a text_config without them leaves config.json's", generator->IsOpen());
 		generator->Close();
 
-		# a folder that says its graph writes the KV buffer in place opens on the CPU, and on
-		# DirectML where a folder without that does
-		config := Map->New()<String, String>;
-		config->Insert("ep", "DirectML");
-		generator := TextGenerator->New(folder, config);
+		# A folder that says its KV buffer is written in place and does not say which decoder
+		# that is about: no graph is given the buffer on that word. It opens on DirectML where a
+		# folder without the word does, and keeps its cache there.
+		dml := Map->New()<String, String>;
+		dml->Insert("ep", "DirectML");
+		generator := TextGenerator->New(folder, dml);
 		plain := generator->IsOpen();
 		generator->Close();
 		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
-		generator := TextGenerator->New(folder, config);
+		generator := TextGenerator->New(folder, dml);
 		shared := generator->IsOpen();
 		Report("an in-place KV buffer flag keeps no folder from DirectML", plain = shared);
 		if(shared) {
@@ -726,8 +1253,32 @@ class LocalModelsTextGenerator {
 			Report("keeping its KV cache", reply->IsKvCacheUsed());
 		};
 		generator->Close();
+		# on the CPU too: this one joins past and new with Concat, and runs as it would without it
 		generator := TextGenerator->New(folder, Cpu(Nil));
-		Report("and opens on the CPU", generator->IsOpen());
+		reply := generator->Complete("H", Nil);
+		Report("a word about no named decoder turns nothing on", reply <> Nil);
+		if(reply <> Nil) {
+			Same("and the graph writes its text", reply->GetText(), "ello, world!");
+		};
+		generator->Close();
+
+		# with the decoder named, and a graph that is not built for it: the reply fails, with
+		# the reason, and nothing is written past the buffer
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("a folder that asks for an in-place KV buffer opens", generator->IsOpen());
+		Report("a graph not built for one gives no reply", generator->Complete("H", Nil) = Nil);
+		Report("and says why", generator->GetError() <> Nil);
+		generator->Close();
+		config := Cpu(Nil);
+		config->Insert("kv_share_buffer", "0");
+		generator := TextGenerator->New(folder, config);
+		reply := generator->Complete("H", Nil);
+		Report("kv_share_buffer 0 gives it the cache that grows", reply <> Nil);
+		if(reply <> Nil) {
+			Same("which it is built for", reply->GetText(), "ello, world!");
+		};
 		generator->Close();
 
 		# the decoder genai_config.json names, inside the folder only

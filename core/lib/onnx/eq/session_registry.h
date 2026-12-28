@@ -26,9 +26,10 @@ struct SessionRecord {
    int device_id;
    int live;                // dependants: device tensors and IO bindings
    bool close_pending;
+   int kv_share_buffer;     // tokens of a KV buffer written in place (session_options.h); 0 for none
    bool growing_cache_wrong;   // a generator must run the whole sequence each time
 
-   SessionRecord() : device_id(0), live(0), close_pending(false), growing_cache_wrong(false) {}
+   SessionRecord() : device_id(0), live(0), close_pending(false), kv_share_buffer(0), growing_cache_wrong(false) {}
 };
 
 static std::mutex& registry_mutex() {
@@ -41,11 +42,12 @@ static std::map<const void*, SessionRecord>& registry_map() {
    return r;
 }
 
-static void registry_add(const Ort::Session* session, const std::string& ep, int device_id) {
+static void registry_add(const Ort::Session* session, const std::string& ep, int device_id, int kv_share_buffer = 0) {
    std::lock_guard<std::mutex> guard(registry_mutex());
    SessionRecord record;
    record.ep = ep;
    record.device_id = device_id;
+   record.kv_share_buffer = kv_share_buffer;
    registry_map()[session] = std::move(record);
 }
 

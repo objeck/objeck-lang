@@ -451,8 +451,17 @@ extern "C" {
             }
          }
 
+         // A decoder with a KV buffer written in place is given fixed shapes on DirectML
+         // (apply_free_dimensions), which that provider compiles into one node: there is
+         // nothing to run side by side, and the parallel executor chosen above ran Phi-3 Mini
+         // at 120 to 150 tokens a second on an RTX 4090 against 250 one node after another.
+         if(ep == "dml" && shares_kv_buffer(ep, tuning_options)) {
+            session_options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
+         }
+
          // What the program asked for wins over the defaults chosen above
          apply_session_options(session_options, tuning_options);
+         apply_free_dimensions(session_options, ep, tuning_options);
 
          Ort::Env* ort_env = get_env();
 
@@ -515,7 +524,7 @@ extern "C" {
          if(device_option != provider_options.end()) {
             device_id = atoi(device_option->second.c_str());
          }
-         registry_add(session, ep, device_id);
+         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0);
 
          if(growing_cache_wrong) {
             registry_set_growing_cache_wrong(session);

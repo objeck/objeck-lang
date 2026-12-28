@@ -214,6 +214,7 @@ class LocalModelsVlm {
 		Oversized();
 		Room();
 		Attention();
+		BufferWord();
 		LowLevel();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -799,6 +800,72 @@ class LocalModelsVlm {
 		};
 		Report("a plain decoder keeps the cache on DirectML", DmlKeepsCache("decoder.onnx"));
 		Report("the operator in an ORT-format file turns the cache off on DirectML", <>DmlKeepsCache("decoder_gqa.ort"));
+	}
+
+	# genai_config.json's past_present_share_buffer, which Microsoft's Phi-3 Vision folders
+	# say, is about a KV cache written in place for a decoder that takes ids. A vision-language
+	# decoder takes embeddings: its folder opens and runs as without the word, and a buffer the
+	# caller asks for is refused
+	function : BufferWord() ~ Nil {
+		folder := "vlm_buffer_word_{$Runtime->GetProcessId()}";
+		System.IO.Filesystem.Directory->Create(folder);
+		names := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : names) {
+			Copy("data/vlm/phi3v/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		genai := FileReader->ReadFile("{$folder}/genai_config.json");
+		said := genai->ReplaceAll("\"past_present_share_buffer\": false", "\"past_present_share_buffer\": true");
+		Report("the folder's copy says the buffer is shared", <>said->Equals(genai));
+		Write("{$folder}/genai_config.json", said);
+		configs := [Cpu(), Cpu("model", "decoder.onnx")];
+		each(i : configs) {
+			BufferWordReplies("the word, {$i}", folder, configs[i], true);
+		};
+		NotOpened("a buffer written in place for a vision-language model", folder, Cpu("kv_share_buffer", "64"),
+			"kv_share_buffer");
+		if(DirectML()) {
+			BufferWordReplies("the word on DirectML", folder, Dml(Nil), true);
+		};
+
+		# graphs named by objeck_model.json, beside a genai_config.json that knows only a decoder:
+		# the word seems to be about a text model's until the graph says it takes embeddings
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"context_length\": 256, \"eos_token_id\": 256, \"decoder\": {\"filename\": \"decoder.onnx\", \"head_size\": 4, \"num_key_value_heads\": 1}}, \"search\": {\"past_present_share_buffer\": true}}");
+		Write("{$folder}/objeck_model.json",
+			"{\"graphs\": {\"vision\": \"vision.onnx\", \"embedding\": \"embed.onnx\", \"decoder\": \"decoder.onnx\"}}");
+		each(i : configs) {
+			BufferWordReplies("the word beside objeck_model.json, {$i}", folder, configs[i], true);
+		};
+		if(DirectML()) {
+			config := Dml(Nil);
+			config->Insert("model", "decoder.onnx");
+			BufferWordReplies("the word beside objeck_model.json on DirectML", folder, config, true);
+			# one that does not open under the fixed shapes of a buffer written in place: its
+			# first two rows are split apart, so a sequence of length 1 cannot be (the reply
+			# runs the whole sequence, which is never that short)
+			Copy("data/vlm/phi3v/decoder_split.onnx", "{$folder}/decoder.onnx");
+			config->Insert("kv_cache", "off");
+			BufferWordReplies("an embedding decoder named on DirectML", folder, config, false);
+		};
+
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		File->Delete("{$folder}/objeck_model.json");
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	function : BufferWordReplies(name : String, folder : String, config : Map<String, String>, cache : Bool) ~ Nil {
+		generator := Open(folder, config);
+		if(generator = Nil) {
+			return;
+		};
+		Report("{$name}: takes pictures", generator->AcceptsImages());
+		reply := Replies(name, generator, History(), "phi3v_history", Nil);
+		Report("{$name}: with a KV cache", reply <> Nil & reply->IsKvCacheUsed() = cache);
+		generator->Close();
 	}
 
 	function : DmlKeepsCache(file : String) ~ Bool {

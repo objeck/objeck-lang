@@ -1,0 +1,13 @@
+{
+ "model": {
+  "context_length": 64,
+  "eos_token_id": 258,
+  "decoder": {
+   "filename": "model.onnx"
+  }
+ },
+ "search": {
+  "do_sample": false,
+  "past_present_share_buffer": true
+ }
+}

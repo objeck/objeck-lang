@@ -1021,9 +1021,22 @@ bundle API.LocalModels {
 		# can fail where the CPU would not, so with no setting of the session asked for, the CPU
 		# is tried next, as the vision classes do
 		function : Start(graph : String, options : Map<String, String>) ~ Session {
+			return Start(graph, options, options);
+		}
+
+		#~
+		@hidden
+		~#
+		# The same, where 'options' also hold what the folder asks for: 'asked' are the
+		# caller's own settings, and with none of those the CPU is tried next
+		function : Start(graph : String, options : Map<String, String>, asked : Map<String, String>) ~ Session {
 			session := Session->New(graph, options);
-			if(<>session->IsOpen() & options->Size() = 0) {
+			if(<>session->IsOpen() & asked->Size() = 0) {
 				cpu := Map->New()<String, String>;
+				pairs := options->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					cpu->Insert(pair->GetFirst(), pair->GetSecond());
+				};
 				cpu->Insert("ep", "cpu");
 				session := Session->New(graph, cpu);
 			};

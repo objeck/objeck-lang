@@ -869,9 +869,37 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
   encoder-decoder. On DirectML a graph that uses
-  `GroupQueryAttention` is run without its KV cache, because with one the provider gives wrong output and
-  no error. With no session setting, a graph that does not open on the default provider is opened on the
+  `GroupQueryAttention` is run without its KV cache, because with one that grows the provider gives wrong
+  output and no error (a cache written in place is kept: see below). With no session setting, a graph that does not open on the default provider is opened on the
   CPU. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+- **Phi-3 runs on the GPU (DirectML).** A graph built for a KV buffer written in place (a folder whose
+  `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do) is run that
+  way by `TextGenerator`, on the CPU and on DirectML: one buffer is bound as each past input and its
+  present output. On DirectML, where these graphs write wrong text with a cache that grows, the session is
+  also given fixed shapes, which DirectML compiles once, and the graph keeps its KV cache: Phi-3 Mini 4k
+  wrote 245 tokens a second on an RTX 4090. There the buffer holds the model's context, or the export's
+  shorter one (`genai_config.json`'s `context_length`; 1.6 GB of GPU memory a reply for 4,096 tokens), and
+  the prompt is run a token at a time. Two session settings carry it, for any
+  `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
+  which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
+  generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.
+  Where there is no memory for the folder's buffer as the model opens, `TextGenerator` runs it without
+  one, or says what to set where `free_dimension` settings fix its shapes; a later stream that finds none
+  fails and names `kv_share_buffer`.
+  On DirectML a graph written in place that still has an open length, the attention mask's included, is
+  refused with the `free_dimension.<name>` setting that fixes it. With `kv_share_buffer` `0` such a graph
+  is run there without a KV cache, as above. The folder's word is about the decoder it names, however the
+  `model` option spells its path (on Windows in any case): another graph of the folder is run as in any
+  folder. It is not read for a vision-language model, whose decoder takes embeddings. The session options
+  the library reads itself (`kv_share_buffer`, the thread, optimization and memory settings), the
+  `free_dimension.` and `session_config.` prefixes and `ep` are read without regard to case, and one of
+  those session options under two spellings is refused (`ep` is not checked). The names after the prefixes,
+  provider options and `TextGenerator`'s own `model`, `description` and `kv_cache` are read as spelled:
+  `MODEL=` is not read.
+  Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
+  `core/lib/onnx/eq/test/test_kv_buffer.cpp` (guard bytes, shapes and masks, no ONNX Runtime),
+  `programs/tests/local_models/kv_buffer_directml.obs` (the tiny decoder on DirectML),
+  `kv_buffer_limits.obs` and `generator_parity` (a real folder).
 
 - **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
   folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's

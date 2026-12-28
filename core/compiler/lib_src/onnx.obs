@@ -3699,6 +3699,11 @@ vision->Close();
 	position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a
 	present.* output. A graph with any other input is refused, with the input's name.
 
+	The KV cache grows with the sequence. For a session opened with the "kv_share_buffer"
+	setting, on the CPU or DirectML, it is written in place instead (see SharesKvBuffer):
+	how a graph built for onnxruntime-genai's past_present_share_buffer keeps its cache on
+	DirectML.
+
 	```
 session := Session->New("model.onnx");
 # greedy: temperature 0, no top-k, no top-p, no penalty
@@ -3732,6 +3737,7 @@ session->Close();
 		@error : String;
 		@seed : Int;
 		@uses_cache : Bool;
+		@shares_buffer : Bool;
 
 		#~
 		Constructor, drawing a seed. Test IsOpen before using it.
@@ -3857,7 +3863,7 @@ session->Close();
 				return;
 			};
 
-			array_args := Base->New[13];
+			array_args := Base->New[14];
 			array_args[0] := IntRef->New(0);
 			array_args[1] := Nil;
 			array_args[2] := IntRef->New(session->GetHandle());
@@ -3871,6 +3877,7 @@ session->Close();
 			array_args[10] := IntRef->New(has_seed ? 1 : 0);
 			array_args[11] := IntRef->New(0);
 			array_args[12] := IntRef->New(0);
+			array_args[13] := IntRef->New(0);
 
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
 			lib_lock := Proxy->Lock();
@@ -3881,6 +3888,7 @@ session->Close();
 			@error := array_args[1]->As(String);
 			@seed := array_args[11]->As(IntRef)->Get();
 			@uses_cache := array_args[12]->As(IntRef)->Get() <> 0;
+			@shares_buffer := array_args[13]->As(IntRef)->Get() <> 0;
 		}
 
 		#~
@@ -3910,12 +3918,26 @@ session->Close();
 		#~
 		Whether a KV cache is used, so that each token is run by itself. Without one the whole
 		sequence is run again for every token: for a graph with no cache, when it was turned
-		off, and for a graph with GroupQueryAttention on DirectML, whose cache would give
-		wrong text.
+		off, and for a graph with GroupQueryAttention on DirectML that is not written in place
+		(SharesKvBuffer), since a cache that grows would give wrong text there.
 		@return true with a KV cache
 		~#
 		method : public : UsesKvCache() ~ Bool {
 			return @uses_cache;
+		}
+
+		#~
+		Whether the KV cache is written in place: the session was opened with the
+		"kv_share_buffer" setting, on the CPU or DirectML, and the graph has a KV cache. Each
+		past input and its present output are then one buffer, which is right only for a graph
+		built for it (com.microsoft GroupQueryAttention, as onnxruntime-genai's model builder
+		writes it). A graph whose KV length is fixed, as it is on DirectML, holds that many
+		tokens of prompt and reply together: Start fails for a longer prompt, and Next when the
+		buffer is full.
+		@return true with a KV buffer written in place
+		~#
+		method : public : SharesKvBuffer() ~ Bool {
+			return @shares_buffer;
 		}
 
 		#~

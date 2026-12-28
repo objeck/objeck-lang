@@ -209,12 +209,77 @@ Built (stage 6), in `local_models_text.obs` and
 `SetRepetitionPenalty`; `TextReply` also gives the token ids and the stop
 string; `genai_config.json`'s decoder filename is the last place a graph is
 looked for, and its `context_length` the second for the context; a top-k that
-no file gives is off, not a library's 50; and a folder whose
-`genai_config.json` says `past_present_share_buffer` is refused on DirectML.
-The generator grows its KV cache, and Microsoft's Phi-3 graphs
-(`GroupQueryAttention`) then fail or write wrong text on DirectML, as
-`Phi3Session` does with them; writing the cache in place needs device buffers
-and I/O binding, which is not built.
+no file gives is off, not a library's 50.
+
+**The KV buffer written in place.** As a rule the generator grows its KV cache:
+each run's `present.*` tensors are the next run's `past_key_values.*`.
+Microsoft's Phi-3 graphs (`GroupQueryAttention`, from onnxruntime-genai's model
+builder) write wrong text on DirectML when run that way, and report nothing.
+They are built for one buffer of `[1, heads, rows, size]` bound as both the past
+input and the present output, read up to the tokens the attention mask counts
+and written after them; the folder says so with `past_present_share_buffer` in
+`genai_config.json`. `TextGenerator` passes that on as the session setting
+`kv_share_buffer` (the context length), and the native generator then binds one
+buffer for both, on the CPU and on DirectML; other providers keep the cache
+that grows.
+
+- *DirectML.* Sharing the buffer makes the tokens right but not fast: a graph
+  of open shapes runs there a node at a time, about 4 tokens a second for Phi-3
+  Mini on an RTX 4090. The session is therefore also given fixed shapes, through
+  the model builder's dimension names (`batch_size` 1, `sequence_length` 1,
+  `past_sequence_length` and `total_sequence_length` the buffer's length), which
+  DirectML compiles once: 245 tokens a second. The cost is a prompt run one
+  token at a time (160 tokens a second), a buffer of the whole context for every
+  reply (1.6 GB for 4,096 tokens of Phi-3 Mini) and a mask of that length, ones
+  for the tokens held. ONNX Runtime's own graph capture
+  (`ep.dml.enable_graph_capture`) was tried first and gave zeros after the
+  first run. The buffers are the provider's memory, which cannot be copied from
+  here, so the length is fixed for the session. Every length has to come out
+  fixed, the mask's at the buffer's: a graph that names a dimension otherwise
+  would be fed a mask as long as the sequence, a shape the session was not
+  compiled for, so it is refused when the generator is made, with the setting
+  that fixes it ("open the session with free_dimension.mask_length set to
+  4096"). No message there offers `kv_share_buffer` 0.
+- *Without the buffer.* On DirectML a graph with `GroupQueryAttention` that is
+  not written in place is run with no KV cache, the whole sequence for every
+  token (`graph_scan.h` reads the operator from the file): right, and slower as
+  the reply grows. So a `kv_share_buffer` of 0 is not refused, and a graph the
+  folder's word is not about, or one whose path the generator does not
+  recognise, costs speed and not correctness.
+- *The folder's word.* It describes the decoder `genai_config.json` names; a
+  graph that is not that file is opened as in any folder. The named decoder is
+  recognised by its full path, on Windows without regard to case. It is not
+  read for a vision-language model: that decoder takes embeddings, which are not
+  run in place, so Phi-3 Vision, whose folders say the same word, keeps its
+  cache on the CPU and runs without one on DirectML. A `kv_share_buffer` a
+  program gives such a model is refused.
+- *CPU.* The shapes stay open. The buffer starts at the prompt and 16 tokens and
+  doubles, the rows held being copied; the mask is as long as the sequence.
+- *Bounds.* Before every run the generator checks that the tokens the cache will
+  hold fit the buffer, and fails the step otherwise ("the KV buffer holds 4096
+  tokens and the sequence has reached 4097"); a prompt longer than a fixed
+  buffer does not start. Nothing is left to the graph: with a mask of fixed
+  length a run past the end writes wrong text and no error. Behind that check,
+  ONNX Runtime holds a bound output to the buffer's shape, so a graph that would
+  write a longer cache fails the run, and each CPU buffer has guard bytes at
+  both ends that are checked after every run, one that failed too. Buffers
+  written past are given up, so the next sequence starts on new ones.
+- *Tests.* `local_models_text_generator` runs a tiny `GroupQueryAttention`
+  decoder (`data/decoder_gqa`) on the CPU: in place against growing, growth,
+  fixed shapes both declared and by free dimension overrides, a buffer filled
+  to its last token and then one more, a prompt of the buffer's length and one
+  longer, and a graph that would write past its buffer. Its expected tokens
+  (`expected_ids.txt`) come from a Python loop with a cache that grows, and
+  `mask_probe.onnx` writes other tokens unless its mask is the buffer's length
+  with a one for each token held. `core/lib/onnx/eq/test/test_kv_buffer.cpp`
+  runs the guard bytes, the shape rules and the mask with no ONNX Runtime (CI,
+  Linux). Two tests need a machine CI does not have:
+  `programs/tests/local_models/kv_buffer_directml.obs` runs the tiny decoder on
+  DirectML, the refusals included, and `kv_buffer_limits.obs` runs a real
+  folder at the full context, comparing every token with a Python reference
+  made on the CPU with a cache that grows (`--limits`). `generator_parity`
+  compares replies with a Python reference that has the same two modes
+  (`--provider dml --kv-buffer`).
 
 **Tokenizers** (built: stage 3). A `TextTokenizer` class (`Encode(text)`, `Decode(ids)`) with
 byte-level BPE (Qwen, Llama 3, SmolVLM) and metaspace BPE (Phi-3; a fixed
