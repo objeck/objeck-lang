@@ -40,6 +40,9 @@ static bool image_fill_block(std::vector<uint8_t>& block, const cv::Mat& pixels,
 //   6: in      input_name   : String
 //   7: in      output_names : String[]    empty => every output
 //   8: in/out  placed       : Float[9]    the status (ImageStatus), then the geometry
+//   9: in/out  region       : Float[6]    Nil, or the person whose part of the picture the model
+//                                         is shown (image_person_region), of align_width x
+//                                         align_height pixels
 //
 // With alignment points the model is run once for each face, and the outputs, each of one
 // row, are stacked: face by row.
@@ -52,6 +55,7 @@ static void image_run(VMContext& context) {
    APITOOLS_ARRAY(factors_array, 4, APITOOLS_FLOAT_ARRAY);
    APITOOLS_ARRAY(alignment_array, 5, APITOOLS_FLOAT_ARRAY);
    APITOOLS_ARRAY(placed_array, 8, APITOOLS_FLOAT_ARRAY);
+   APITOOLS_ARRAY(region_array, 9, APITOOLS_FLOAT_ARRAY);
    const wchar_t* name_arg = APITools_GetStringValue(context, 6);
    const std::vector<std::wstring> wanted_output_names = APITools_GetStringsValues(context, 7);
    APITOOLS_ARGS_OK;
@@ -83,6 +87,17 @@ static void image_run(VMContext& context) {
       !image_size_ok(plan.align_width, plan.align_height))) {
       std::wcerr << L">>> ONNX: an image run's alignment points are not tens. <<<" << std::endl;
       return;
+   }
+   double region[IMAGE_REGION] = {};
+   double* out_region = nullptr;
+   if(region_array) {
+      if(!alignment.empty() || APITools_GetArraySize(region_array) != IMAGE_REGION ||
+         plan.align_width < 2 || plan.align_height < 2 || !image_size_ok(plan.align_width, plan.align_height)) {
+         std::wcerr << L">>> ONNX: an image run's region is not one. <<<" << std::endl;
+         return;
+      }
+      out_region = reinterpret_cast<double*>(region_array + ARRAY_HEADER_OFFSET);
+      std::copy(out_region, out_region + IMAGE_REGION, region);
    }
    const std::wstring input_name = name_arg;
    const unsigned char* bytes = (const unsigned char*)APITools_GetArray(image_array);
@@ -153,6 +168,19 @@ static void image_run(VMContext& context) {
          cv::Mat decoded = image_decode(bytes, byte_count);
          if(decoded.empty()) {
             placed.status = IMAGE_NOT_READ;
+         }
+
+         if(out_region && placed.status == IMAGE_OK) {
+            // the person's part of the picture is the picture the input is made of
+            image_person_region(region, decoded.cols, decoded.rows, plan.align_width, plan.align_height);
+            cv::Mat sampled;
+            if(sample_region(decoded, sampled, region[0], region[1], region[2], region[3], (int)plan.align_width,
+                             (int)plan.align_height)) {
+               decoded = sampled;
+            }
+            else {
+               placed.status = IMAGE_NOT_SAMPLED;
+            }
          }
 
          Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
@@ -230,6 +258,9 @@ static void image_run(VMContext& context) {
    image_write_placed(placed, out_placed);
    if(placed.status != IMAGE_OK) {
       return;
+   }
+   if(out_region) {
+      std::copy(region, region + IMAGE_REGION, out_region);
    }
 
    std::vector<int64_t> out_ranks, out_dims;

@@ -27,6 +27,13 @@ bundle API.LocalModels {
 		@resized_height : Int;
 		@offset_x : Int;
 		@offset_y : Int;
+		# or, when the input is a region of the picture sampled straight into it: input point
+		# (x, y) is the picture at (left + x * step_x, top + y * step_y)
+		@region : Bool;
+		@left : Float;
+		@top : Float;
+		@step_x : Float;
+		@step_y : Float;
 
 		#~
 		@hidden
@@ -96,6 +103,9 @@ bundle API.LocalModels {
 		@return across, in the image's pixels
 		~#
 		method : public : ToImageX(x : Float) ~ Float {
+			if(@region) {
+				return @left + x * @step_x;
+			};
 			return Back(x, @offset_x, @resized_width, @image_width);
 		}
 
@@ -104,7 +114,43 @@ bundle API.LocalModels {
 		@return down, in the image's pixels
 		~#
 		method : public : ToImageY(y : Float) ~ Float {
+			if(@region) {
+				return @top + y * @step_y;
+			};
 			return Back(y, @offset_y, @resized_height, @image_height);
+		}
+
+		#~
+		@hidden
+		~#
+		# The other way, for a grid of columns x rows cells laid over the input: where on the
+		# grid the picture falls. The centre of the picture's pixel x lies start_x + (x + 0.5) *
+		# step_x cells from the grid's left edge, and likewise down. Returns step_x, start_x,
+		# step_y and start_y
+		method : public : ToGrid(columns : Int, rows : Int) ~ Float[] {
+			across := columns->ToFloat() / @width->ToFloat();
+			down := rows->ToFloat() / @height->ToFloat();
+			grid := Float->New[4];
+			grid[0] := @resized_width->ToFloat() / @image_width->ToFloat() * across;
+			grid[1] := @offset_x->ToFloat() * across;
+			grid[2] := @resized_height->ToFloat() / @image_height->ToFloat() * down;
+			grid[3] := @offset_y->ToFloat() * down;
+			return grid;
+		}
+
+		#~
+		@hidden
+		~#
+		# the input is a region of a picture, as the native code's 'region' says it: left, top,
+		# step_x, step_y and the picture's width and height
+		method : public : SetRegion(region : Float[]) ~ Nil {
+			@region := true;
+			@left := region[0];
+			@top := region[1];
+			@step_x := region[2];
+			@step_y := region[3];
+			@image_width := region[4]->As(Int);
+			@image_height := region[5]->As(Int);
 		}
 
 		# The one mapping of the input back to the picture, along one axis. It goes by the
@@ -319,27 +365,6 @@ if(input <> Nil) {
 		#~
 		@hidden
 		~#
-		# an input of pixels already read
-		method : public : Prepare(decoded : Image) ~ ImageInput {
-			@error := Nil;
-			problem := Problem();
-			if(problem <> Nil) {
-				@error := problem;
-				return Nil;
-			};
-			placed := Placed();
-			placed[0] := 7.0;
-			data := decoded->InputOf(Settings(0, 0, 0, 0), Factors(), placed);
-			if(data = Nil) {
-				@error := Reason(placed);
-				return Nil;
-			};
-			return Input(data, placed);
-		}
-
-		#~
-		@hidden
-		~#
 		# what the native code writes: why not (ImageStatus), then the input's width and height,
 		# the image's, the resized image's, and where that starts in the input
 		function : public : Placed() ~ Float[] {
@@ -435,6 +460,9 @@ if(input <> Nil) {
 				}
 				label 10: {
 					return "the model run failed; ONNX Runtime's reason is on standard error";
+				}
+				label 11: {
+					return "the person's box could not be sampled from the picture";
 				}
 				other: {
 					return "the image could not be made a tensor";
@@ -646,9 +674,13 @@ if(input <> Nil) {
 			if(type = Nil) {
 				return Unread("preprocessor_config.json has no image_processor_type");
 			};
+			# a class is also named for what it works with: torch ("Fast") or Pillow ("Pil")
 			name := type;
 			if(type->EndsWith("Fast")) {
 				name := type->SubString(0, type->Size() - 4);
+			}
+			else if(type->EndsWith("Pil")) {
+				name := type->SubString(0, type->Size() - 3);
 			};
 			if(name->EndsWith("FeatureExtractor")) {
 				name := name->SubString(0, name->Size() - 16);
@@ -662,16 +694,22 @@ if(input <> Nil) {
 			convnext := name->Equals("ConvNextImageProcessor");
 			mobilenet := name->Equals("MobileNetV1ImageProcessor") | name->Equals("MobileNetV2ImageProcessor");
 			mobilevit := name->Equals("MobileViTImageProcessor");
-			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit)) {
-				return Unread("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
+			segformer := name->Equals("SegformerImageProcessor");
+			vitpose := name->Equals("VitPoseImageProcessor");
+			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit | segformer | vitpose)) {
+				return Unread("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT, Segformer, VitPose): describe the input in objeck_model.json's \"image\"");
 			};
-			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize"];
+			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize",
+				"do_affine_transform"];
 			unclear := BadFlag(config, switches);
 			if(unclear <> Nil) {
 				return Fail("preprocessor_config.json's {$unclear} is not true or false");
 			};
 			if(Flag(config, "do_pad", false)) {
 				return Unread("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
+			};
+			if(vitpose & <>Flag(config, "do_affine_transform", true)) {
+				return Fail("preprocessor_config.json's do_affine_transform is false: a person's box is always sampled into the model's input, so a folder that asks for none of that is not read");
 			};
 
 			# colors: every one of these gives red, green, blue but MobileViT, which turns them round
@@ -686,9 +724,9 @@ if(input <> Nil) {
 				if(size = Nil) {
 					return Fail("preprocessor_config.json has no size");
 				};
-				# without one, or with null, the processor's own: bicubic, but bilinear for ViT and
-				# MobileNet
-				filter := name->Equals("ViTImageProcessor") | mobilenet ? 2 : 3;
+				# without one, or with null, the processor's own: bicubic, but bilinear for ViT, SegFormer,
+				# MobileNet and a top-down pose processor, which samples the person's box itself
+				filter := name->Equals("ViTImageProcessor") | mobilenet | segformer | vitpose ? 2 : 3;
 				if(Member(config, "resample") <> Nil) {
 					filter := Whole(config, "resample");
 				};

@@ -1,0 +1,19 @@
+{
+ "image_processor_type": "SegformerImageProcessorPil",
+ "size": {
+  "height": 16,
+  "width": 16
+ },
+ "resample": 2,
+ "image_mean": [
+  0.485,
+  0.456,
+  0.406
+ ],
+ "image_std": [
+  0.229,
+  0.224,
+  0.225
+ ],
+ "do_reduce_labels": true
+}

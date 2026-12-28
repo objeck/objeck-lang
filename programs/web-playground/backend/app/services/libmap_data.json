@@ -135,7 +135,7 @@
   "local_models": {
    "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
    "bundles": {
-    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "DetectionDecoder", "FaceDetector", "FaceEmbedder", "ImageClassifier", "ImageEmbedder", "ImageInput", "ImagePreprocessor", "ModelCache", "ModelStore", "ObjectBox", "ObjectDetector", "Prediction", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ClassScores", "DetectionDecoder", "FaceDetector", "FaceEmbedder", "ImageClassifier", "ImageEmbedder", "ImageInput", "ImagePreprocessor", "ImageSegmenter", "Keypoint", "KeypointDecoder", "ModelCache", "ModelStore", "ObjectBox", "ObjectDetector", "Pose", "PoseDecoder", "PoseEstimator", "Prediction", "SegmentRegion", "SegmentationDecoder", "SegmentationMask", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
    }
   },
   "math": {
@@ -292,7 +292,7 @@
   "opencv": {
    "deps": ["cipher", "json"],
    "bundles": {
-    "API.OpenCV": ["ColorConversionCodes", "ContourApproximationModes", "Font", "Image", "ImageBatch", "InterpolationFlags", "LineType", "MorphShapes", "MorphTypes", "Point", "Rect", "ResampleFilter", "RetrievalModes", "Scalar", "Size", "ThresholdTypes", "VideoCapture", "VideoWriter"]
+    "API.OpenCV": ["ClassMap", "ColorConversionCodes", "ContourApproximationModes", "Font", "Image", "ImageBatch", "InterpolationFlags", "LineType", "MorphShapes", "MorphTypes", "Point", "Rect", "ResampleFilter", "RetrievalModes", "Scalar", "Size", "ThresholdTypes", "VideoCapture", "VideoWriter"]
    }
   },
   "plot": {

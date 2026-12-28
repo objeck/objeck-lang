@@ -841,6 +841,24 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `query_vision` needs no change. Guide: docs/libraries/local_models.md#with-querystructured; test
   `query_vision_local`.
 
+- **Segmentation and pose with a model folder** (`API.LocalModels`, library `local_models`).
+  `ImageSegmenter` gives a `SegmentationMask`, the class of every pixel at the picture's own size, with each
+  class's share, outlines and color overlay; a pixel a centre crop never showed the model has the class -1.
+  `PoseEstimator` gives each person's `Keypoint`s, from a model that finds people itself (YOLOv8-pose and
+  later) or from a single-input ViTPose export, given each person's box (ViTPose++ exports that take
+  `dataset_index`, and MMPose's UDPHeatmap and MSRAHeatmap exports, are not read). A graph with another output
+  layout is read by a decoder of the program's own, as for a detector: `SegmentationDecoder` (which gives a
+  `ClassScores`), `PoseDecoder` or `KeypointDecoder`, the interfaces the built-in decoders are behind; a
+  place or a score that is not a number is an error, whichever decoder gave it. A Hugging Face export of
+  SegFormer,
+  DeepLabV3 with MobileViT or ViTPose needs no description; other models take a short one. A JPEG's EXIF
+  orientation is applied, and boxes and points are in the upright picture (`Pose->GetImageWidth`).
+  `API.OpenCV` gains `ClassMap`, and `Image` gains `PaintClasses`. They replace
+  `DeepLabSession`, `OpenPoseSession` and their result classes of `API.Onnx`, which are **deprecated**:
+  they work in this release and are removed in the next. The `demo0`, `demo_one` and `demo_openpose`
+  programs use the new classes, with a YOLOv8 pose model and FCN-ResNet50 in place of the OpenPose and
+  DeepLab files. Guide: docs/libraries/local_models.md; test `local_models_vision_segment_pose`.
+
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
   Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling

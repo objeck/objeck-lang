@@ -367,6 +367,89 @@ static bool align_points(const cv::Mat& image, const double* from, const double*
    return !result.empty();
 }
 
+// A region of an 8-bit BGR picture sampled into width x height pixels: pixel (u, v) is the
+// picture at (left + u * step_x, top + v * step_y), bilinear and rounded to a whole level,
+// and black where that lies outside the picture's pixels. This is what scipy's
+// affine_transform does with order 1, which Hugging Face's top-down pose processor uses
+static bool sample_region(const cv::Mat& source, cv::Mat& result, double left, double top, double step_x,
+                          double step_y, int width, int height) {
+   if(source.empty() || source.type() != CV_8UC3 || width < 1 || height < 1 || !std::isfinite(left) ||
+      !std::isfinite(top) || !std::isfinite(step_x) || !std::isfinite(step_y)) {
+      return false;
+   }
+
+   result.create(height, width, CV_8UC3);
+   const double most_x = source.cols - 1;
+   const double most_y = source.rows - 1;
+   // a place the last digit of a sum puts outside the pixels is on the edge one
+   const double slack = 1e-6;
+   for(int v = 0; v < height; ++v) {
+      uint8_t* to = result.ptr<uint8_t>(v);
+      double y = top + v * step_y;
+      const bool row_inside = y >= -slack && y <= most_y + slack;
+      y = std::min(std::max(y, 0.0), most_y);
+      for(int u = 0; u < width; ++u) {
+         double x = left + u * step_x;
+         if(!(row_inside && x >= -slack && x <= most_x + slack)) {
+            to[u * 3] = to[u * 3 + 1] = to[u * 3 + 2] = 0;
+            continue;
+         }
+         x = std::min(std::max(x, 0.0), most_x);
+         const int x0 = (int)x;
+         const int y0 = (int)y;
+         const int x1 = std::min(x0 + 1, source.cols - 1);
+         const int y1 = std::min(y0 + 1, source.rows - 1);
+         const double wx = x - x0;
+         const double wy = y - y0;
+         const uint8_t* upper = source.ptr<uint8_t>(y0);
+         const uint8_t* lower = source.ptr<uint8_t>(y1);
+         for(int c = 0; c < 3; ++c) {
+            const double value = (1.0 - wy) * ((1.0 - wx) * upper[x0 * 3 + c] + wx * upper[x1 * 3 + c]) +
+               wy * ((1.0 - wx) * lower[x0 * 3 + c] + wx * lower[x1 * 3 + c]);
+            to[u * 3 + c] = (uint8_t)std::min(255.0, value + 0.5);
+         }
+      }
+   }
+   return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The part of a picture that a model reading one person is shown. In, 'region' holds the
+// person's box as x, y, width and height, the padding, and 1 for the whole picture in place of
+// the box. The box is widened to the shape of the input_width x input_height input, then by the
+// padding. Out, it holds left, top, step_x and step_y, such that pixel (u, v) of the input is
+// the picture at (left + u * step_x, top + v * step_y), then the picture's width and height
+static const size_t IMAGE_REGION = 6;
+
+static void image_person_region(double region[IMAGE_REGION], int image_width, int image_height,
+                                long long input_width, long long input_height) {
+   const bool whole = region[5] != 0.0;
+   const double box_x = whole ? 0.0 : region[0];
+   const double box_y = whole ? 0.0 : region[1];
+   double width = whole ? (double)image_width : region[2];
+   double height = whole ? (double)image_height : region[3];
+   const double padding = region[4];
+   const double center_x = box_x + width * 0.5;
+   const double center_y = box_y + height * 0.5;
+
+   const double aspect = (double)input_width / (double)input_height;
+   if(width > aspect * height) {
+      height = width / aspect;
+   }
+   else if(width < aspect * height) {
+      width = height * aspect;
+   }
+   width *= padding;
+   height *= padding;
+
+   region[0] = center_x - width * 0.5;
+   region[1] = center_y - height * 0.5;
+   region[2] = width / (double)(input_width - 1);
+   region[3] = height / (double)(input_height - 1);
+   region[4] = (double)image_width;
+   region[5] = (double)image_height;
+}
+
 // ---------------------------------------------------------------------------------------------
 // From an image to a model's input, in one call: API.LocalModels' ImagePreprocessor, and the
 // vision models' runs, which keep the pixels and the tensor out of the VM's memory. Both
@@ -401,7 +484,8 @@ enum ImageStatus {
    IMAGE_NO_TENSOR = 7,
    IMAGE_OTHER_SIZE = 8,
    IMAGE_NOT_ALIGNED = 9,
-   IMAGE_NOT_RUN = 10
+   IMAGE_NOT_RUN = 10,
+   IMAGE_NOT_SAMPLED = 11
 };
 
 // the input's size, the image's, and what was actually done to the image: the size it was

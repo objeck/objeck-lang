@@ -827,6 +827,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ImageSegmenter, which reads the input size, preprocessing and
+	labels from the model folder. This class is removed in the release after 2026.12.1.
+
 	DeepLab inference session for semantic segmentation.
 	Auto-detects model input dimensions and supports both NCHW and NHWC layouts.
 	Returns per-class coverage percentages and polygon boundaries.
@@ -983,6 +986,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' SegmentationMask, what ImageSegmenter returns. This class is
+	removed with DeepLabSession, in the release after 2026.12.1.
+
 	DeepLab segmentation results containing masked/overlay images and per-class classifications
 	~#
 	class DeepLabResult {
@@ -1086,6 +1092,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' SegmentRegion and SegmentationMask. This class is removed
+	with DeepLabSession, in the release after 2026.12.1.
+
 	DeepLab classification result for a single segmented class with coverage and polygons
 	~#
 	class DeepLabClassification {
@@ -1171,6 +1180,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' PoseEstimator, which reads how a model's outputs are decoded
+	from the model folder. This class is removed in the release after 2026.12.1.
+
 	OpenPose inference session for human pose estimation (17-keypoint COCO skeleton).
 	Uses letterbox preprocessing with inverse keypoint mapping for accurate coordinates.
 	Supports 18/19/25/26/57-channel output configurations.
@@ -1336,6 +1348,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Pose, what PoseEstimator returns. This class is removed with
+	OpenPoseSession, in the release after 2026.12.1.
+
 	OpenPose results containing a visualization image, normalized bounding box, and keypoint classifications
 	~#
 	class OpenPoseResult {
@@ -2401,6 +2416,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Keypoint. This class is removed with OpenPoseSession, in the
+	release after 2026.12.1.
+
 	OpenPose keypoint result with normalized coordinates and confidence.
 	Undetected keypoints have normalized coordinates of -1.
 	~#
@@ -3323,12 +3341,28 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		# model is run once for each face and the outputs are stacked, face by row
 		method : public : RunImage(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
 				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+			return RunPicture(image, settings, factors, alignment, Nil, input_name, output_names, placed);
+		}
+
+		#~
+		@hidden
+		~#
+		# The same, the model shown one person's part of the picture, which the native side
+		# samples from it. 'region' goes in as the person's box, the padding and whether it is the
+		# whole picture, and comes out as where that part lies and the picture's size
+		method : public : RunRegion(image : Byte[], settings : Int[], factors : Float[], region : Float[],
+				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+			return RunPicture(image, settings, factors, Float->New[0], region, input_name, output_names, placed);
+		}
+
+		method : private : RunPicture(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
+				region : Float[], input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
 			if(@session = 0) {
 				">>> ONNX: run on a session that is not open. <<<"->ErrorLine();
 				return Nil;
 			};
 
-			array_args := Base->New[9];
+			array_args := Base->New[10];
 			array_args[0] := Nil;
 			array_args[1] := IntRef->New(@session);
 			array_args[2] := ByteArrayRef->New(image);
@@ -3338,6 +3372,9 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			array_args[6] := input_name;
 			array_args[7] := StringArrayRef->New(output_names);
 			array_args[8] := FloatArrayRef->New(placed);
+			if(region <> Nil) {
+				array_args[9] := FloatArrayRef->New(region);
+			};
 
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
 			lib_lock := Proxy->Lock();

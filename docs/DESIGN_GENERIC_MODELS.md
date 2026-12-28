@@ -385,9 +385,12 @@ InsightFace) ship no configuration. The caller writes a small
 ```
 
 **Decoders** are what remains family-specific, because output layouts differ.
-Each is named (`yolo-v8`, `scrfd`, `deeplab`, `openpose`) and chosen by the
-description. A program can supply its own by implementing `DetectionDecoder`
-(output tensors in, boxes out).
+Each is named (`yolo-v8`, `scrfd`, `class-scores`, `yolo-v8-pose`, `heatmap`) and
+chosen by the description. A program can supply its own by implementing the
+interface the built-in one is behind: `DetectionDecoder` (output tensors in,
+boxes out), `SegmentationDecoder` (a score for each class at each place),
+`PoseDecoder` (people and their points) or `KeypointDecoder` (the points of one
+person, in a box).
 
 `Query.Structured.Vision` gains `ModelDetector implements Detector` over
 `ObjectDetector`, in a library of its own, `query_vision_local`, so that a

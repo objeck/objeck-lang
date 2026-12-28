@@ -239,7 +239,7 @@ class OneBox implements DetectionDecoder {
 			values := output->GetFloats();
 			values := values ?? output->AsFloats();
 			if(second = 6 & values <> Nil) {
-				if(values->Size() = first * second & Suppressed(values)) {
+				if(values->Size() = first * second & Suppressed(values, second)) {
 					@error := "the graph's output {$got} is an end-to-end or NMS export's boxes, which the yolo-v8 decoder does not read: export the model without NMS";
 					return Nil;
 				};
@@ -326,13 +326,13 @@ class OneBox implements DetectionDecoder {
 			return boxes;
 		}
 
-		# whether rows of six are an end-to-end or NMS export's boxes (two corners, a score and a
-		# class number) and not a raw head turned round: in every row the second corner is not
-		# before the first, and the last number is whole. A raw head has sizes where these have the
-		# second corner, smaller than the middle for candidates far from the origin, and
-		# probabilities last
-		function : Suppressed(values : Float[]) ~ Bool {
-			for(i := 0; i + 6 <= values->Size(); i += 6;) {
+		# whether rows of 'across' numbers are an end-to-end or NMS export's boxes (two corners, a
+		# score, a class number, and a pose model's points after them) and not a raw head turned
+		# round: in every row the second corner is not before the first, and the sixth number is
+		# whole. A raw head has sizes where these have the second corner, smaller than the middle
+		# for candidates far from the origin, and a probability sixth
+		function : Suppressed(values : Float[], across : Int) ~ Bool {
+			for(i := 0; i + across <= values->Size(); i += across;) {
 				last := values[i + 5];
 				if(<>((values[i + 2] >= values[i]) & (values[i + 3] >= values[i + 1]) & (last >= 0.0) &
 						(last = last->Floor()))) {
@@ -532,6 +532,11 @@ class OneBox implements DetectionDecoder {
 			return @input_height;
 		}
 
+		# whether the input is [1, 3, height, width], else [1, height, width, 3] (once opened)
+		method : public : IsPlanar() ~ Bool {
+			return @preprocessor->IsPlanar();
+		}
+
 		method : public : GetDescription() ~ JsonElement {
 			return @description;
 		}
@@ -724,6 +729,11 @@ class OneBox implements DetectionDecoder {
 			};
 			inputs := info->GetInputs();
 			if(inputs->Size() <> 1) {
+				each(spec in inputs) {
+					if(spec->GetName()->Equals("dataset_index")) {
+						return Fail("the graph '{$graph}' is a ViTPose++ export: beside the picture it takes dataset_index, which is not given. Export it with dataset_index fixed, so that the picture is its one input");
+					};
+				};
 				names := "";
 				each(spec in inputs) {
 					name := spec->GetName();
@@ -817,8 +827,21 @@ class OneBox implements DetectionDecoder {
 		# leave the native code
 		method : public : Run(image : Byte[], outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
 			placed := ImagePreprocessor->Placed();
-			results := RunNative(image, outputs, Float->New[0], placed);
+			results := RunNative(image, outputs, Float->New[0], Nil, placed);
 			if(results <> Nil & input <> Nil) {
+				input[0] := @preprocessor->Input(Nil, placed);
+			};
+			return results;
+		}
+
+		# runs one person's part of an image, which the native code samples into the input.
+		# 'region' is the person's box, as image_person_region takes it, and comes back as where
+		# the part lies; 'input' receives how the part was placed
+		method : public : RunRegion(image : Byte[], region : Float[], outputs : String[],
+				input : ImageInput[]) ~ Vector<Tensor> {
+			placed := ImagePreprocessor->Placed();
+			results := RunNative(image, outputs, Float->New[0], region, placed);
+			if(results <> Nil) {
 				input[0] := @preprocessor->Input(Nil, placed);
 			};
 			return results;
@@ -828,11 +851,12 @@ class OneBox implements DetectionDecoder {
 		# where the model sees the five landmarks, then ten a face of where they are. The outputs
 		# are face by row
 		method : public : RunFaces(image : Byte[], alignment : Float[], outputs : String[]) ~ Vector<Tensor> {
-			return RunNative(image, outputs, alignment, ImagePreprocessor->Placed());
+			return RunNative(image, outputs, alignment, Nil, ImagePreprocessor->Placed());
 		}
 
 		# the image to the model's outputs, the pixels and the tensor never in the VM's memory
-		method : private : RunNative(image : Byte[], outputs : String[], alignment : Float[], placed : Float[]) ~ Vector<Tensor> {
+		method : private : RunNative(image : Byte[], outputs : String[], alignment : Float[], region : Float[],
+				placed : Float[]) ~ Vector<Tensor> {
 			@error := Nil;
 			problem := @preprocessor->Problem();
 			if(problem <> Nil) {
@@ -852,10 +876,18 @@ class OneBox implements DetectionDecoder {
 			};
 			# what a run is refused for without saying is the model's, not the picture's
 			placed[0] := 10.0;
-			align_width := alignment->Size() > 0 ? @input_width : 0;
-			align_height := alignment->Size() > 0 ? @input_height : 0;
+			# (the size a face is aligned to, or a person's part of the picture sampled to)
+			own_size := alignment->Size() > 0 | region <> Nil;
+			align_width := own_size ? @input_width : 0;
+			align_height := own_size ? @input_height : 0;
 			settings := @preprocessor->Settings(@only_width, @only_height, align_width, align_height);
-			results := @session->RunImage(image, settings, @preprocessor->Factors(), alignment, @input_name, outputs, placed);
+			results : Vector<Tensor>;
+			if(region = Nil) {
+				results := @session->RunImage(image, settings, @preprocessor->Factors(), alignment, @input_name, outputs, placed);
+			}
+			else {
+				results := @session->RunRegion(image, settings, @preprocessor->Factors(), region, @input_name, outputs, placed);
+			};
 			if(results = Nil) {
 				status := placed[0]->As(Int);
 				if(status = 8) {
@@ -884,36 +916,6 @@ class OneBox implements DetectionDecoder {
 				return "the model takes images of {$takes_width}x{$takes_height} and this one is {$width}x{$height}, which nothing resizes: give a \"resize\" in objeck_model.json's \"image\"";
 			};
 			return "the model takes images of {$takes_width}x{$takes_height} (width x height) and the folder's settings make this one {$width}x{$height}: add a \"crop\" or use another \"resize\" in objeck_model.json's \"image\"";
-		}
-
-		method : public : RunPixels(decoded : Image, outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
-			@error := Nil;
-			made := @preprocessor->Prepare(decoded);
-			if(made = Nil) {
-				Fail(@preprocessor->GetError());
-				return Nil;
-			};
-			width := made->GetWidth();
-			height := made->GetHeight();
-			if((@only_width > 0 & width <> @only_width) | (@only_height > 0 & height <> @only_height)) {
-				Fail(OtherSize(width, height));
-				return Nil;
-			};
-			if(input <> Nil) {
-				input[0] := made;
-			};
-			tensors := Vector->New()<Tensor>;
-			tensors->AddBack(Tensor->New(@input_name, made->GetShape(), made->GetData()));
-			results := outputs = Nil ? @session->Run(tensors) : @session->Run(tensors, outputs);
-			if(results = Nil) {
-				Fail("the model run failed; ONNX Runtime's reason is on standard error");
-				return Nil;
-			};
-			if(results->IsEmpty()) {
-				Fail("the model run gave no outputs");
-				return Nil;
-			};
-			return results;
 		}
 
 		# the labels: the description's "labels", else config.json's id2label, else Nil.

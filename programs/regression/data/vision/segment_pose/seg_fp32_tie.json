@@ -1,0 +1,18 @@
+{
+ "task": "image-segmentation",
+ "model": "seg_fp32_tie.onnx",
+ "labels": [
+  "low",
+  "high"
+ ],
+ "image": {
+  "size": [
+   16,
+   16
+  ],
+  "resize": "stretch",
+  "filter": "nearest",
+  "color": "rgb",
+  "scale": 0.00392156862745098
+ }
+}

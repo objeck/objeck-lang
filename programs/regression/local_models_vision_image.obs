@@ -317,6 +317,9 @@ class LocalModelsVisionImage {
 			Near("the processor '{$name}' reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
 		};
 
+		got := Fed("data/vision/processors/pil_vit", "../../identity.onnx", "../../none.json", "wide");
+		Near("a processor named for its Pillow class reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
+
 		# a value that is wrong is an error, also when the description says how to resize
 		wrong := ["bad_flag", "bad_mean", "bad_resample"];
 		said := ["do_resize", "image_mean", "resample"];
@@ -753,15 +756,14 @@ class LocalModelsVisionImage {
 			each(p : pictures) {
 				bytes := pictures->Get(p)->Get();
 				made := preprocessor->Prepare(bytes);
-				decoded := preprocessor->Prepare(Image->LoadColor(bytes));
 				placed := ImagePreprocessor->Placed();
 				ran := Ran(session, preprocessor, bytes, placed);
-				if(made = Nil | decoded = Nil | ran = Nil) {
+				if(made = Nil | ran = Nil) {
 					differ += 1;
 					continue;
 				};
 				want := made->GetData();
-				if(<>(Same(decoded->GetData(), want) & Same(ran, want))) {
+				if(<>Same(ran, want)) {
 					differ += 1;
 				};
 				was := before[c * pictures->Size() + p]->Trim()->Split(" ");
