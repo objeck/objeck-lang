@@ -406,6 +406,26 @@ class LocalModelsVisionSegmentPose {
 			Report("letterbox", false);
 		};
 
+		# A letterbox resizes to whole pixels: 5 wide becomes 2, not the 2.22 of the ratio it
+		# aimed at, and a pixel is looked up on the grid through the 2. Through 2.22 the column
+		# at the boundary of the two classes falls on the other side of it
+		thin := Mask("seg_letterbox.json", "thin");
+		if(thin <> Nil) {
+			Report("letterbox: the column at a boundary", thin->GetClassId(0, 18) = 0 & thin->GetClassId(3, 18) = 0 &
+				thin->GetClassId(4, 18) = 1);
+		}
+		else {
+			Report("letterbox: the column at a boundary", false);
+		};
+		low := Mask("seg_letterbox.json", "low");
+		if(low <> Nil) {
+			Report("letterbox: the row at a boundary", low->GetClassId(18, 0) = 0 & low->GetClassId(18, 3) = 0 &
+				low->GetClassId(18, 4) = 1);
+		}
+		else {
+			Report("letterbox: the row at a boundary", false);
+		};
+
 		# what a centre crop left out has no class
 		cropped := Mask("seg_crop.json", "quadrants");
 		if(cropped <> Nil) {
@@ -626,6 +646,17 @@ class LocalModelsVisionSegmentPose {
 		# the same [1, 15, 14] both ways: the way whose scores are probabilities is taken
 		OnePerson("pose_square.json", "LABEL_1");
 		OnePerson("pose_turned.json", "LABEL_0");
+
+		# labels that name only the first of the model's two classes: the other is numbered
+		OnePerson("pose_two.json", "LABEL_1");
+
+		# an export that dropped the overlapping people itself is not a raw head turned round
+		each(description in ["pose_nms.json", "pose_nms_named.json"]) {
+			nms := Estimator(description);
+			Report("{$description} gives nothing", nms->Estimate(Bytes("scene"), 0.5) = Nil);
+			Says("{$description}: why", nms->GetError(), "NMS export");
+			nms->Close();
+		};
 
 		# a person wholly off the picture does not drop one who is partly on it
 		outside := Estimator("pose_outside.json");
@@ -1007,6 +1038,28 @@ class LocalModelsVisionSegmentPose {
 		Report("no classes to paint", image->PaintClasses(Nil, 0.5) = Nil);
 	}
 
+	# With no provider asked for, a model the build's own cannot open is opened on the CPU.
+	# DirectML cannot build the rank9_* graphs (on a build whose own provider is the CPU they
+	# simply open)
+	function : Fallback() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("model", "rank9_seg.onnx");
+		config->Insert("description", "seg.json");
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", config);
+		Report("a segmenter opens on the CPU", segmenter->IsOpen() & segmenter->Segment(Bytes("quadrants")) <> Nil);
+		segmenter->Close();
+		config->Insert("model", "rank9_pose.onnx");
+		config->Insert("description", "pose.json");
+		estimator := PoseEstimator->New("data/vision/segment_pose", config);
+		Report("a pose estimator opens on the CPU", estimator->IsOpen() &
+			estimator->Estimate(Bytes("scene"), 0.5) <> Nil);
+		estimator->Close();
+		config->Insert("ep", "dml");
+		asked := PoseEstimator->New("data/vision/segment_pose", config);
+		Report("a provider that was asked for is not replaced", <>asked->IsOpen());
+		asked->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: libobjk_opencv or libobjk_onnx is not deployed"->PrintLine();
@@ -1018,6 +1071,7 @@ class LocalModelsVisionSegmentPose {
 		Heatmaps();
 		Decoders();
 		Operations();
+		Fallback();
 
 		"passed={$@passed}, failed={$@failed}"->PrintLine();
 		if(@failed > 0 | @passed = 0) {

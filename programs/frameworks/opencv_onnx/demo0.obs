@@ -66,7 +66,14 @@ class Test {
 		best := classifier->Classify(image->Convert(Image->Format->JPEG));
 		classifier->Close();
 		if(best <> Nil) {
+			# the shape API.Onnx's ResNetResult gave
 			element := JsonElement->New(JsonElement->JsonType->OBJECT);
+			confidences := JsonElement->New(JsonElement->JsonType->ARRAY);
+			scores := best->GetScores();
+			each(i : scores) {
+				confidences->Add(scores[i]);
+			};
+			element->Insert("confidences", confidences);
 			element->Insert("name", best->GetLabel());
 			element->Insert("id", best->GetIndex());
 			element->Insert("top-confidence", best->GetScore());
@@ -91,12 +98,13 @@ class Test {
 				left := box->GetX()->As(Int);
 				top := box->GetY()->As(Int);
 				element := JsonElement->New(JsonElement->JsonType->OBJECT);
+				element->Insert("id", box->GetClassId());
 				element->Insert("name", box->GetLabel());
 				element->Insert("confidence", box->GetScore());
-				element->Insert("x", left);
-				element->Insert("y", top);
-				element->Insert("width", box->GetWidth()->As(Int));
-				element->Insert("height", box->GetHeight()->As(Int));
+				bounds := JsonElement->New(JsonElement->JsonType->OBJECT);
+				bounds->Insert("width", box->GetWidth()->As(Int));
+				bounds->Insert("height", box->GetHeight()->As(Int));
+				element->Insert("bounds", bounds);
 				found->Add(element);
 
 				image := image->DrawRectangle(Rect->New(
@@ -109,7 +117,14 @@ class Test {
 					0.75,
 					Scalar->New(255, 0, 0));
 			};
-			result_json->Insert("yolo", found);
+			# the shape API.Onnx's YoloResult gave
+			dimensions := JsonElement->New(JsonElement->JsonType->ARRAY);
+			dimensions->Add(image->Rows());
+			dimensions->Add(image->Columns());
+			result := JsonElement->New(JsonElement->JsonType->OBJECT);
+			result->Insert("image-dims", dimensions);
+			result->Insert("classes", found);
+			result_json->Insert("yolo", result);
 
 			image->Show("Yolo", 0.2);
 		};

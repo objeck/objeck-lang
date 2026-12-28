@@ -360,6 +360,7 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_resample_image : static : String;
 		@fn_opencv_pad_image : static : String;
 		@fn_opencv_image_tensor : static : String;
+		@fn_opencv_input_from_bytes : static : String;
 		@fn_opencv_align_points : static : String;
 		@fn_opencv_sample_region : static : String;
 		@fn_opencv_paint_class_map : static : String;
@@ -482,7 +483,9 @@ image := Image->Load(raw);
 		#~
 		Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image
 		and one with an alpha channel become three channels, and the EXIF orientation is
-		applied. Load keeps what the file holds; a model wants this one.
+		applied. Load keeps what the file holds; a model wants this one. A PNG of 16 bits a
+		channel is converted as Pillow's convert("RGB") does it (a gray one is clipped at 255,
+		others keep the high byte); other files deeper than 8 bits are refused.
 		@param image_bytes the bytes of an image file
 		@return the image; Nil when the bytes are not one
 
@@ -563,7 +566,8 @@ image := Image->LoadColor(bytes);
 		@param scale what a pixel is multiplied by, e.g. 1/255
 		@param mean subtracted from each channel, in the output's order
 		@param std each channel is divided by it
-		@return rows * columns * 3 numbers; Nil for another kind of image
+		@return rows * columns * 3 numbers; Nil for another kind of image, or one of more than
+		16777216 pixels
 		~#
 		method : public : ToTensor(rgb : Bool, planar : Bool, scale : Float, mean : Float[], std : Float[]) ~ Float[] {
 			array_args := Base->New[7];
@@ -577,6 +581,26 @@ image := Image->LoadColor(bytes);
 
 			if(@fn_opencv_image_tensor = Nil) { @fn_opencv_image_tensor := "opencv_image_tensor"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_image_tensor, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
+		@hidden
+		~#
+		# A model's input made of an image file's bytes in one call: decoded, resized, padded,
+		# cropped and made a tensor, the pixels never in the VM's memory. API.LocalModels'
+		# ImagePreprocessor is what a program uses; it says what the arrays hold
+		function : InputFrom(image_bytes : Byte[], settings : Int[], factors : Float[], placed : Float[]) ~ Float[] {
+			array_args := Base->New[5];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := ByteArrayRef->New(image_bytes);
+			array_args[2] := IntArrayRef->New(settings);
+			array_args[3] := FloatArrayRef->New(factors);
+			array_args[4] := FloatArrayRef->New(placed);
+
+			if(@fn_opencv_input_from_bytes = Nil) { @fn_opencv_input_from_bytes := "opencv_input_from_bytes"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_input_from_bytes, array_args);
 
 			return array_args[0]->As(FloatArrayRef)->Get();
 		}

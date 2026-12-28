@@ -1,7 +1,6 @@
 /***************************************************************************
- * The pixel work of segmentation and pose models: the class of each pixel from a
- * grid of scores, the colors and outlines of a class map, and the sampling of a
- * region of a picture as a model's input.
+ * The pixel work of segmentation models: the class of each pixel from a grid of
+ * scores, and the colors and outlines of a class map.
  *
  * Free of the VM. Included by opencv.cpp after opencv.h.
  *
@@ -243,47 +242,6 @@ static bool class_map_outlines(const std::vector<int>& ids, int width, int heigh
          for(const auto& point : outline) {
             result.push_back(point.x);
             result.push_back(point.y);
-         }
-      }
-   }
-   return true;
-}
-
-// A region of an 8-bit BGR picture sampled into width x height pixels: pixel (u, v) is the
-// picture at (left + u * step_x, top + v * step_y), bilinear and rounded to a whole level,
-// and black where that lies outside the picture's pixels. This is what scipy's
-// affine_transform does with order 1, which Hugging Face's top-down pose processor uses
-static bool sample_region(const cv::Mat& source, cv::Mat& result, double left, double top, double step_x,
-                          double step_y, int width, int height) {
-   if(source.empty() || source.type() != CV_8UC3 || width < 1 || height < 1 || !std::isfinite(left) ||
-      !std::isfinite(top) || !std::isfinite(step_x) || !std::isfinite(step_y)) {
-      return false;
-   }
-
-   result.create(height, width, CV_8UC3);
-   const double most_x = source.cols - 1;
-   const double most_y = source.rows - 1;
-   for(int v = 0; v < height; ++v) {
-      uint8_t* to = result.ptr<uint8_t>(v);
-      const double y = top + v * step_y;
-      for(int u = 0; u < width; ++u) {
-         const double x = left + u * step_x;
-         if(!(x >= 0.0 && x <= most_x && y >= 0.0 && y <= most_y)) {
-            to[u * 3] = to[u * 3 + 1] = to[u * 3 + 2] = 0;
-            continue;
-         }
-         const int x0 = (int)x;
-         const int y0 = (int)y;
-         const int x1 = std::min(x0 + 1, source.cols - 1);
-         const int y1 = std::min(y0 + 1, source.rows - 1);
-         const double wx = x - x0;
-         const double wy = y - y0;
-         const uint8_t* upper = source.ptr<uint8_t>(y0);
-         const uint8_t* lower = source.ptr<uint8_t>(y1);
-         for(int c = 0; c < 3; ++c) {
-            const double value = (1.0 - wy) * ((1.0 - wx) * upper[x0 * 3 + c] + wx * upper[x1 * 3 + c]) +
-               wy * ((1.0 - wx) * lower[x0 * 3 + c] + wx * lower[x1 * 3 + c]);
-            to[u * 3 + c] = (uint8_t)std::min(255.0, value + 0.5);
          }
       }
    }

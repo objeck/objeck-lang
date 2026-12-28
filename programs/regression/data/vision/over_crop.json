@@ -1,0 +1,10 @@
+{
+ "activation": "none",
+ "image": {
+  "resize": "stretch",
+  "size": [
+   8,
+   8
+  ]
+ }
+}

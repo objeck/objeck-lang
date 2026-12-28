@@ -151,3 +151,26 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Vision
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
+| YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
+| The deprecated `FaceSession->Recognize` returns no faces if the program never names `FaceResult` | Empty result with no error; older than 2026.12.1 | Name `FaceResult` in the program, or use `FaceEmbedder` |
+| `ObjectDetector` has no setting for a model whose scores are logits | A logits export is refused | A `DetectionDecoder` of your own, or export with its sigmoid |
+| A model folder's file name with `..` inside it, as `model..fp16.onnx`, is refused as a path out of the folder (labels too) | The model does not open | Rename the file |
+| `DeepLabSession` builds its mask and overlay as if the output were `[1, classes, height, width]`; an `[1, height, width, classes]` one gives the right classes | A wrong mask image | Export the classes first |
+| No test decodes an EXIF-turned PNG end to end; only its header is checked, and the JPEG | A build of OpenCV that leaves a PNG unturned would give boxes of another size than the row's | |
+| On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
+| The face smoke test `test_face_detector.obs` checks each landmark only to be near its box | A detector that put all five at the box's centre would pass it | `parity_vision.obs` compares the positions |
+| The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
+
+## Vision: later review
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The shared KV cache check compares element counts, not shapes | Nothing with published Phi-3 models; a hand-made decoder could be read in the wrong layout |  |
+| The image embedding parity check passes when every vector is zero | Nothing today; a test gap |  |
+| The detection parity check passes when neither path finds anything | Nothing today; a test gap |  |

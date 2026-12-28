@@ -648,15 +648,10 @@ if(mask <> Nil) {
 			# where a pixel of the image lies on the grid: through the input it was made into
 			width := input[0]->GetImageWidth();
 			height := input[0]->GetImageHeight();
-			scale_x := 1.0 / (input[0]->ToImageX(1.0) - input[0]->ToImageX(0.0));
-			scale_y := 1.0 / (input[0]->ToImageY(1.0) - input[0]->ToImageY(0.0));
-			offset_x := 0.0 - input[0]->ToImageX(0.0) * scale_x;
-			offset_y := 0.0 - input[0]->ToImageY(0.0) * scale_y;
-			across := columns->ToFloat() / input[0]->GetWidth()->ToFloat();
-			down := rows->ToFloat() / input[0]->GetHeight()->ToFloat();
+			grid := input[0]->ToGrid(columns, rows);
 
-			found := ClassMap->ArgMax(values, classes, rows, columns, planar, width, height, scale_x * across,
-				offset_x * across, scale_y * down, offset_y * down);
+			found := ClassMap->ArgMax(values, classes, rows, columns, planar, width, height, grid[0], grid[1],
+				grid[2], grid[3]);
 			if(found = Nil) {
 				@error := "the model gave scores that are not numbers, or the image is too large";
 				return Nil;
@@ -1678,60 +1673,48 @@ estimator->Close();
 				return Nil;
 			};
 
-			pixels := ImagePreprocessor->Decode(image);
-			if(pixels = Nil) {
-				@error := "the bytes are not an image that can be read";
-				return Nil;
-			};
+			# the person's box, or the whole picture: the native code widens it to the shape of
+			# the input and by the model's padding, and samples that part into the input
+			part := Float->New[6];
+			part[4] := @padding;
 			if(box = Nil) {
-				box := ObjectBox->New(0, 1.0, 0.0, 0.0, pixels->Columns()->ToFloat(), pixels->Rows()->ToFloat());
-				box->Name("person");
-			};
-
-			width := box->GetWidth();
-			height := box->GetHeight();
-			center_x := box->GetX() + width * 0.5;
-			center_y := box->GetY() + height * 0.5;
-			if(<>(width > 0.0 & height > 0.0 & width <= 1.0e7 & height <= 1.0e7 &
-					center_x->Abs() <= 1.0e7 & center_y->Abs() <= 1.0e7)) {
-				@error := "the box has no area, or lies far outside any picture";
-				return Nil;
-			};
-
-			# the box, in the shape of the input, widened, and sampled into the input's pixels
-			input_width := @model->GetInputWidth();
-			input_height := @model->GetInputHeight();
-			aspect := input_width->ToFloat() / input_height->ToFloat();
-			if(width > aspect * height) {
-				height := width / aspect;
+				part[5] := 1.0;
 			}
-			else if(width < aspect * height) {
-				width := height * aspect;
-			};
-			width *= @padding;
-			height *= @padding;
-			left := center_x - width * 0.5;
-			top := center_y - height * 0.5;
-			region := pixels->SampleRegion(left, top, width / (input_width - 1)->ToFloat(),
-				height / (input_height - 1)->ToFloat(), input_width, input_height);
-			if(region = Nil) {
-				@error := "the person's box could not be sampled from the picture";
-				return Nil;
+			else {
+				width := box->GetWidth();
+				height := box->GetHeight();
+				center_x := box->GetX() + width * 0.5;
+				center_y := box->GetY() + height * 0.5;
+				if(<>(width > 0.0 & height > 0.0 & width <= 1.0e7 & height <= 1.0e7 &
+						center_x->Abs() <= 1.0e7 & center_y->Abs() <= 1.0e7)) {
+					@error := "the box has no area, or lies far outside any picture";
+					return Nil;
+				};
+				part[0] := box->GetX();
+				part[1] := box->GetY();
+				part[2] := width;
+				part[3] := height;
 			};
 
 			input := ImageInput->New[1];
-			outputs := @model->RunPixels(region, Named(), input);
+			outputs := @model->RunRegion(image, part, Named(), input);
 			if(outputs = Nil) {
 				@error := @model->GetError();
 				return Nil;
 			};
-			# the sampled box is the input: a resize or a crop on top of it would move the points
+			# the sampled part is the input: a resize or a crop on top of it would move the points
 			if(<>(input[0]->ToImageX(0.0) = 0.0 & input[0]->ToImageY(0.0) = 0.0 & input[0]->ToImageX(1.0) = 1.0 &
 					input[0]->ToImageY(1.0) = 1.0)) {
 				@error := "a \"heatmap\" model's input is the person's box, sampled into it: objeck_model.json's \"image\" takes \"resize\": \"stretch\" and no \"crop\"";
 				return Nil;
 			};
-			found := @reader->Decode(outputs, input_width, input_height);
+			input[0]->SetRegion(part);
+			if(box = Nil) {
+				box := ObjectBox->New(0, 1.0, 0.0, 0.0, input[0]->GetImageWidth()->ToFloat(),
+					input[0]->GetImageHeight()->ToFloat());
+				box->Name("person");
+			};
+			found := @reader->Decode(outputs, @model->GetInputWidth(), @model->GetInputHeight());
 			if(found = Nil) {
 				@error := @reader->GetError();
 				@error := @error ?? "the decoder gave nothing";
@@ -1745,8 +1728,8 @@ estimator->Close();
 			keypoints := Keypoint->New[found->Size()];
 			sum := 0.0;
 			each(k : keypoints) {
-				x := found[k]->GetX() * (width / (input_width - 1)->ToFloat()) + left;
-				y := found[k]->GetY() * (height / (input_height - 1)->ToFloat()) + top;
+				x := input[0]->ToImageX(found[k]->GetX());
+				y := input[0]->ToImageY(found[k]->GetY());
 				keypoints[k] := Keypoint->New(@names[k], x, y, found[k]->GetScore());
 				sum += found[k]->GetScore();
 				if(<>(Finite(x) & Finite(y) & Finite(sum))) {
@@ -1754,7 +1737,8 @@ estimator->Close();
 					return Nil;
 				};
 			};
-			return Pose->New(box, sum / keypoints->Size()->ToFloat(), keypoints, pixels->Columns(), pixels->Rows());
+			return Pose->New(box, sum / keypoints->Size()->ToFloat(), keypoints, input[0]->GetImageWidth(),
+				input[0]->GetImageHeight());
 		}
 	}
 
@@ -1792,11 +1776,31 @@ estimator->Close();
 				return Nil;
 			};
 
-			# which of the two dimensions holds a candidate's numbers: the labels say; else the one
-			# large enough; else, below, the one whose scores are scores
 			points := @points;
 			first := shape[1];
 			second := shape[2];
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(first < 1 | second < 1 | values->Size() <> first * second) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+			# an export that has already dropped the overlapping people: two corners, a score, a
+			# class number and the points
+			if(second = 6 + points * 3) {
+				if(YoloV8Decoder->Suppressed(values, second)) {
+					@error := "the graph's output {$got} is an end-to-end or NMS export's people, which the yolo-v8-pose decoder does not read: export the model without NMS";
+					return Nil;
+				};
+			};
+
+			# which of the two dimensions holds a candidate's numbers: the one the labels name,
+			# else the one large enough, else, below, the one whose scores are scores. Labels may
+			# name only the first of the model's classes: both dimensions then have room for more
 			least := 5 + points * 3;
 			across := false;
 			either := false;
@@ -1808,23 +1812,17 @@ estimator->Close();
 			};
 			if(@named > 0) {
 				want := 4 + @named + points * 3;
-				if(first <> want & second <> want) {
+				if(first = want | second = want) {
+					across := first <> want;
+					either := first = want & second = want;
+				}
+				else if(first < want | second < want) {
 					@error := "{$@named} classes and {$points} points make {$want} numbers a candidate, and neither dimension of {$got} is that";
 					return Nil;
+				}
+				else {
+					either := true;
 				};
-				across := first <> want;
-				either := false;
-			};
-
-			values := output->GetFloats();
-			values := values ?? output->AsFloats();
-			if(values = Nil) {
-				@error := "the graph's output {$got} holds no numbers";
-				return Nil;
-			};
-			if(first < 1 | second < 1 | values->Size() <> first * second) {
-				@error := "the graph's output {$got} does not hold what its shape says";
-				return Nil;
 			};
 
 			# the shape reads both ways. Read the wrong way, the places of the class scores hold
@@ -1833,7 +1831,7 @@ estimator->Close();
 				as_columns := Best(values, first, second, first - 4 - points * 3, false, Float->New[second], Int->New[second]);
 				as_rows := Best(values, second, first, second - 4 - points * 3, true, Float->New[first], Int->New[first]);
 				if(as_columns & as_rows) {
-					@error := "the graph's output {$got} reads both ways round: name the classes in \"labels\" of objeck_model.json";
+					@error := "the graph's output {$got} reads both ways round: name all its classes in \"labels\" of objeck_model.json";
 					return Nil;
 				};
 				across := as_rows;

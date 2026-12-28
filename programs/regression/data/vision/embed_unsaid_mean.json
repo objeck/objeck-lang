@@ -1,0 +1,15 @@
+{
+ "model": "embed.onnx",
+ "pooling": "mean",
+ "normalize": false,
+ "image": {
+  "color": "rgb",
+  "scale": 1,
+  "size": [
+   4,
+   4
+  ],
+  "resize": "stretch",
+  "filter": "nearest"
+ }
+}

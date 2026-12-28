@@ -30,7 +30,7 @@ import zlib
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
-from PIL import Image
+from PIL import Image, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -86,6 +86,16 @@ def identity(name, shape):
          [value_info("pixel_values", shape)], [value_info("logits", ["batch", "n"])])
 
 
+def typed_identity(name, kind):
+    """The input back, as FP32, from a graph that takes FP16 or UINT8."""
+    nodes = [
+        node("Cast", ["pixel_values"], "float", to=TensorProto.FLOAT),
+        node("Flatten", ["float"], "logits", axis=1),
+    ]
+    save(name, nodes, [value_info("pixel_values", ["batch", "channels", "height", "width"], kind)],
+         [value_info("logits", ["batch", "n"])])
+
+
 def means():
     nodes = [
         node("ReduceMean", ["pixel_values"], "means", axes=[2, 3], keepdims=0),
@@ -127,6 +137,385 @@ def embed():
         o.name = names.get(o.name, o.name)
     onnx.checker.check_model(model)
     onnx.save(model, path("embed.onnx"))
+
+
+def constant(name, value, input_name="pixel_values", side=4):
+    """A graph that answers 'value' whatever it is fed."""
+    value = np.asarray(value, dtype=np.float32)
+    nodes = [
+        node("ReduceMean", [input_name], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+        node("Add", ["value", "none"], "logits"),
+    ]
+    save(name, nodes, [value_info(input_name, [1, 3, side, side])],
+         [value_info("logits", list(value.shape))], [("nothing", floats(0).reshape(())), ("value", value)])
+
+
+def few_candidates():
+    """A YOLOv8 output of 80 classes and only six candidates, [1, 84, 6]: fewer candidates than
+    a candidate has numbers. One object, class 7, in the middle of the 32x32 input; the other
+    candidates score nothing."""
+    across = np.zeros((1, 84, 6), dtype=np.float32)
+    for k in range(6):
+        across[0, 0:4, k] = [4 + 4 * k, 6, 4, 4]
+    across[0, 0:4, 0] = [16, 16, 8, 6]
+    across[0, 4 + 7, 0] = 0.9
+    constant("yolo_few", across, "images", 32)
+
+
+def either_way():
+    """[1, 84, 6] again, its last two candidates all 0: read the other way round, as 84
+    candidates of 2 classes, every score is 0, so the numbers do not say which way is right."""
+    across = np.zeros((1, 84, 6), dtype=np.float32)
+    across[0, 0:4, 0] = [16, 16, 8, 6]
+    across[0, 4 + 7, 0] = 0.9
+    constant("yolo_either", across, "images", 32)
+
+
+def old_sessions():
+    """For API.Onnx's deprecated ResNetSession and YoloSession: logits whose first one is above
+    every probability, and a YOLO head of two boxes with their classes' probabilities."""
+    constant("session_resnet", [[2.0, 5.0, 1.0]], "data", 8)
+    typed("session_resnet_fp16", [[[2.0, 5.0, 1.0]]], TensorProto.FLOAT16, "data", 8)
+    typed("session_resnet_fp64", [[[2.0, 5.0, 1.0]]], TensorProto.DOUBLE, "data", 8)
+    typed("session_resnet_empty", [np.zeros((1, 0))], TensorProto.FLOAT, "data", 8)
+    head = np.zeros((1, 6, 8), dtype=np.float32)
+    head[0, :, 0] = [10, 10, 6, 6, 0.9, 0.0]
+    head[0, :, 1] = [22, 22, 6, 6, 0.1, 0.0]
+    constant("session_yolo", head, "images", 32)
+    typed("session_yolo_fp16", [head], TensorProto.FLOAT16, "images", 32)
+    # what YoloSession refuses: numbers it does not read, and shapes without a box's four
+    # numbers and a class's score
+    typed("session_yolo_fp64", [head], TensorProto.DOUBLE, "images", 32)
+    typed("session_yolo_two", [head[:, :, :2]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_four", [head[:, :4, :]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_flat", [head[0]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_batch", [np.concatenate([head, head])], TensorProto.FLOAT, "images", 32)
+
+
+def names_classes(name, names):
+    """The "names" metadata an Ultralytics or a YOLOv5 export carries."""
+    model = onnx.load(path(name + ".onnx"))
+    helper.set_model_props(model, {"names": names})
+    onnx.save(model, path(name + ".onnx"))
+
+
+def old_heads():
+    """YOLO heads of one box for YoloSession, whose callers name fewer or more classes than the
+    model has."""
+    def head(*scores):
+        values = np.zeros((1, 4 + len(scores), 8), dtype=np.float32)
+        values[0, :, 0] = [10, 10, 6, 6, *scores]
+        return values
+
+    # three classes, the third found
+    constant("session_yolo_classes", head(0.1, 0.2, 0.9), "images", 32)
+    # two classes, which the model says, the second found: not a class and objectness
+    constant("session_yolo_named", head(0.0, 0.9), "images", 32)
+    names_classes("session_yolo_named", "{0: 'a', 1: \"b: c's\"}")
+    # objectness 0.8 and one class of 0.5, as YOLOv5 gives them, with and without its names
+    constant("session_yolo_v5", head(0.8, 0.5), "images", 32)
+    constant("session_yolo_v5_named", head(0.8, 0.5), "images", 32)
+    names_classes("session_yolo_v5_named", "{0: 'square'}")
+
+
+def old_wide_heads():
+    """A head with fewer candidates than a candidate has numbers: 20 classes and 8 candidates,
+    as an 80 class export of 32 x 32 has 84 numbers and 21 candidates."""
+    names = "{%s}" % ", ".join("%d: 'c%d'" % (i, i) for i in range(20))
+    head = np.zeros((1, 24, 8), dtype=np.float32)
+    head[0, :4, 0] = [10, 10, 6, 6]
+    head[0, 4 + 17, 0] = 0.9
+    for name, values in (("session_yolo_wide", head), ("session_yolo_wide_turned", head.transpose(0, 2, 1))):
+        constant(name, values, "images", 32)
+        names_classes(name, names)
+
+
+def suppressed_heads():
+    """Outputs of an end-to-end or NMS export, [1, boxes, 6]: two corners, a score and a class
+    number. As many columns as a raw head of two classes turned round has."""
+    def rows(*found):
+        # an export pads to the boxes it may give (300), with rows of zeros
+        values = np.zeros((1, 8, 6), dtype=np.float32)
+        for row, numbers in enumerate(found):
+            values[0, row, :] = numbers
+        return values
+
+    two = rows([4, 4, 20, 20, 0.9, 1], [2, 2, 10, 10, 0.6, 0])
+    many = rows([10, 12, 20, 30, 0.9, 3])
+    empty = np.zeros((1, 8, 6), dtype=np.float32)
+    one = np.asarray([[[4, 4, 20, 20, 0.9, 0]]], dtype=np.float32)
+    names = "{%s}" % ", ".join("%d: 'c%d'" % (i, i) for i in range(80))
+    for name, values in (("yolo_nms", two), ("yolo_nms_many", many), ("yolo_nms_empty", empty),
+                         ("yolo_nms_one", one)):
+        constant(name, values, "images", 32)
+    constant("session_yolo_nms_named", two, "images", 32)
+    names_classes("session_yolo_nms_named", "{0: 'square', 1: 'other'}")
+    constant("session_yolo_nms_many", many, "images", 32)
+    names_classes("session_yolo_nms_many", names)
+
+    image = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")
+
+    def described(name, model, labels=None):
+        description = {"task": "object-detection", "model": model + ".onnx", "decoder": "yolo-v8",
+                       "image": image}
+        if labels:
+            description["labels"] = labels
+        write_json(name + ".json", description)
+
+    described("yolo_nms", "yolo_nms", ["square", "other"])
+    described("yolo_nms_bare", "yolo_nms")
+    described("yolo_nms_many", "yolo_nms_many", ["person"])
+    described("yolo_nms_empty", "yolo_nms_empty", ["square", "other"])
+    described("yolo_nms_one", "yolo_nms_one", ["square", "other"])
+
+    # raw heads that must still be read: a turned one in which the second class is nowhere, and
+    # YOLOv5's of one class turned round
+    seen_once = np.zeros((1, 8, 6), dtype=np.float32)
+    seen_once[0, 0, :] = [20, 20, 6, 6, 0.9, 0]
+    constant("yolo_rows_one", seen_once, "images", 32)
+    described("yolo_rows_one", "yolo_rows_one", ["square", "other"])
+    v5 = np.zeros((1, 8, 6), dtype=np.float32)
+    v5[0, 0, :] = [10, 10, 6, 6, 0.8, 0.5]
+    constant("session_yolo_v5_rows", v5, "images", 32)
+
+    # three classes, the third found, for a description that names one or five
+    three = np.zeros((1, 7, 8), dtype=np.float32)
+    # (every candidate has a box, as in a real head, so only one way round reads as scores)
+    three[0, :4, :] = np.asarray([16, 16, 8, 6], dtype=np.float32)[:, None]
+    three[0, 4:, 0] = [0.1, 0.2, 0.9]
+    constant("yolo_three", three, "images", 32)
+    described("yolo_three_one", "yolo_three", ["square"])
+    described("yolo_three_five", "yolo_three", ["a", "b", "c", "d", "e"])
+    described("yolo_few_one", "yolo_few", ["person"])
+
+
+def sized_descriptions():
+    """A "size" the description gives where the preprocessor resizes by the shortest edge, or
+    not at all."""
+    write_json("sized_cropped.json", {"activation": "none", "image": {"size": [8, 8]}})
+    write_json("sized_as_crop.json", {"activation": "none", "image": {"size": [4, 4]}})
+    write_json("sized_edge.json", {"model": "fixed.onnx", "activation": "none",
+                                   "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4, size=[8, 8])})
+
+
+def old_vision_types():
+    """Phi3VisionSession with each pairing of FP32 and FP16 in its image tower and text
+    embedding. The decoder's next token is 3 where it is given the image, else 2."""
+    features = np.zeros((1, 2, 3), dtype=np.float32)
+    features[0, 0, 2] = 5
+    size = [1, 17, 3, 336, 336]
+    for name, kind in (("session_phi3v_seen", TensorProto.FLOAT), ("session_phi3v_seen_fp16", TensorProto.FLOAT16),
+                       ("session_phi3v_seen_fp64", TensorProto.DOUBLE)):
+        save(name, [node("Cast", ["features"], "visual_features", to=kind)],
+             [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+             [value_info("visual_features", [1, 2, 3], kind)], [("features", features)])
+    # FP16 holds 1.0007 as 1.0009765625, rounded to the nearest, and as 1 cut off
+    near = np.zeros((1, 2, 3), dtype=np.float32)
+    near[0, 0, 2] = 1.0007
+    save("session_phi3v_seen_round", [node("Identity", ["features"], "visual_features")],
+         [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+         [value_info("visual_features", [1, 2, 3])], [("features", near)])
+    for name, batch, rank4 in (("session_phi3v_looks_rank4", 1, True), ("session_phi3v_looks_batch", 2, False)):
+        nodes = [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                 node("Add", ["weighed", "bias"], "one")]
+        if rank4:
+            nodes.append(node("Unsqueeze", ["one", "last"], "logits"))
+            shape, constants = [1, "sequence", 4, 1], [("last", ints(3))]
+        else:
+            nodes.append(node("Concat", ["one", "one"], "logits", axis=0))
+            shape, constants = [batch, "sequence", 4], []
+        save(name, nodes, [value_info("inputs_embeds", [1, "sequence", 3])], [value_info("logits", shape)],
+             [("weights", np.zeros((3, 4), dtype=np.float32)), ("bias", floats(0, 0, 1, 0))] + constants)
+    save("session_phi3v_embed_fp16", [node("Cast", ["input_ids"], "ids", to=TensorProto.FLOAT),
+                                      node("Unsqueeze", ["ids", "two"], "column"),
+                                      node("Mul", ["column", "none"], "zeros"),
+                                      node("Cast", ["zeros"], "inputs_embeds", to=TensorProto.FLOAT16)],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, "sequence", 3], TensorProto.FLOAT16)],
+         [("two", ints(2)), ("none", floats(0, 0, 0))])
+    weights = np.zeros((3, 4), dtype=np.float32)
+    weights[2, 3] = 1
+    for name, kind in (("session_phi3v_looks", TensorProto.FLOAT), ("session_phi3v_looks_fp16", TensorProto.FLOAT16)):
+        # every token's logits are of the largest of all the embeddings
+        save(name, [node("Cast", ["inputs_embeds"], "wide", to=TensorProto.FLOAT),
+                    node("ReduceMax", ["wide"], "most", axes=[1], keepdims=1),
+                    node("Mul", ["wide", "nothing"], "none"),
+                    node("Add", ["none", "most"], "every"),
+                    node("MatMul", ["every", "weights"], "weighed"),
+                    node("Add", ["weighed", "bias"], "logits")],
+             [value_info("inputs_embeds", [1, "sequence", 3], kind)], [value_info("logits", [1, "sequence", 4])],
+             [("nothing", floats(0).reshape(())), ("weights", weights), ("bias", floats(0, 0, 1, 0))])
+
+
+def typed(name, values, kind, input_name, side):
+    """A graph that answers 'values', one output each and as 'kind', whatever it is fed."""
+    nodes = [
+        node("ReduceMean", [input_name], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = []
+    for i, value in enumerate(values):
+        value = np.asarray(value, dtype=np.float32)
+        constants.append(("value%d" % i, value))
+        nodes.append(node("Add", ["value%d" % i, "none"], "sum%d" % i))
+        nodes.append(node("Cast", ["sum%d" % i], "out%d" % i, to=kind))
+        outputs.append(value_info("out%d" % i, list(value.shape), kind))
+    save(name, nodes, [value_info(input_name, [1, 3, side, side])], outputs, constants)
+
+
+def old_faces():
+    """For API.Onnx's deprecated FaceSession, whose detector is fed 640 x 640: SCRFD's nine
+    outputs with one face at the first anchor of stride 8, in scene.png (64 x 48, a tenth of the
+    input, 80 rows down) at 8,8 24x16, and a recognizer whose embedding is 3, 4, 0, 0."""
+    nodes = [
+        node("ReduceMean", ["input.1"], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    # distances from the anchor in strides of 8: a negative one reaches to the other side
+    first = {"score": [0.9], "box": [-10, -20, 40, 40],
+             "mark": [20, 25, 30, 25, 25, 30, 21, 35, 29, 35]}
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = {}
+    for stride, count in zip((8, 16, 32), (12800, 3200, 800)):
+        for kind, row in first.items():
+            out = "%s%d" % (kind, stride)
+            head = np.array([row], dtype=np.float32) * (1.0 if stride == 8 else 0.0)
+            constants += [(out + "_first", head), (out + "_rest", ints(count - 1, len(row)))]
+            nodes += [
+                node("ConstantOfShape", [out + "_rest"], out + "_zero"),
+                node("Concat", [out + "_first", out + "_zero"], out + "_all", axis=0),
+                node("Add", [out + "_all", "none"], out),
+            ]
+            outputs[out] = [count, len(row)]
+    for name, kind in (("session_face", TensorProto.FLOAT), ("session_face_fp16", TensorProto.FLOAT16),
+                       ("session_face_fp64", TensorProto.DOUBLE)):
+        cast = [node("Cast", [out], out + "_as", to=kind) for out in outputs]
+        save(name, nodes + cast, [value_info("input.1", [1, 3, 640, 640])],
+             [value_info(out + "_as", shape, kind) for out, shape in outputs.items()], constants)
+    for name, kind in (("session_arc", TensorProto.FLOAT), ("session_arc_fp16", TensorProto.FLOAT16),
+                       ("session_arc_fp64", TensorProto.DOUBLE)):
+        typed(name, [[[3.0, 4.0, 0.0, 0.0]]], kind, "input.1", 112)
+
+
+def old_segmenter():
+    """For API.Onnx's deprecated DeepLabSession: three classes over 4 x 4, class 1 everywhere
+    but the top left pixel, which is class 2."""
+    logits = np.zeros((1, 3, 4, 4), dtype=np.float32)
+    logits[0, 1] = 1.0
+    logits[0, 2, 0, 0] = 5.0
+    for name, values, kind in (("session_deeplab", logits, TensorProto.FLOAT),
+                               ("session_deeplab_fp16", logits, TensorProto.FLOAT16),
+                               ("session_deeplab_fp64", logits, TensorProto.DOUBLE),
+                               ("session_deeplab_empty", logits[:, :0], TensorProto.FLOAT),
+                               ("session_deeplab_flat", logits[0], TensorProto.FLOAT),
+                               ("session_deeplab_batch", np.concatenate([logits, logits]), TensorProto.FLOAT)):
+        typed(name, [values], kind, "pixel_values", 4)
+
+
+def old_pose():
+    """For API.Onnx's deprecated OpenPoseSession, fed 32 x 32: 19 heatmaps of 8 x 8, the first
+    point at 2,3 and the second at 5,3."""
+    maps = np.zeros((1, 19, 8, 8), dtype=np.float32)
+    maps[0, 0, 3, 2] = 0.9
+    maps[0, 1, 3, 5] = 0.8
+    for name, values, kind in (("session_openpose", maps, TensorProto.FLOAT),
+                               ("session_openpose_fp16", maps, TensorProto.FLOAT16),
+                               ("session_openpose_fp64", maps, TensorProto.DOUBLE),
+                               ("session_openpose_small", maps[:, :, :4, :4], TensorProto.FLOAT)):
+        typed(name, [values], kind, "pixel_values", 32)
+
+
+def old_generator():
+    """For API.Onnx's deprecated Phi3Session: one layer of past and present key and value, and
+    logits whose largest is token 2 of 4."""
+    def graph(name, logits_kind, present_kind, heads=1):
+        zero = numpy_helper.from_array(np.zeros(1, dtype=helper.tensor_dtype_to_np_dtype(present_kind)))
+        nodes = [
+            node("Shape", ["input_ids"], "ids_shape"),
+            node("Concat", ["ids_shape", "vocabulary"], "logits_shape", axis=0),
+            node("ConstantOfShape", ["logits_shape"], "zeros"),
+            node("Add", ["zeros", "third"], "scores"),
+            node("Cast", ["scores"], "logits", to=logits_kind),
+            node("Gather", ["ids_shape", "one"], "new", axis=0),
+            node("Shape", ["past_key_values.0.key"], "past_shape"),
+            node("Gather", ["past_shape", "two"], "old", axis=0),
+            node("Add", ["new", "old"], "total"),
+            node("Concat", ["batch_heads", "total", "width"], "present_shape", axis=0),
+            node("ConstantOfShape", ["present_shape"], "present.0.key", value=zero),
+            node("ConstantOfShape", ["present_shape"], "present.0.value", value=zero),
+        ]
+        constants = [("vocabulary", ints(4)), ("third", floats(0, 0, 1, 0)), ("one", ints(1)),
+                     ("two", ints(2)), ("batch_heads", ints(1, heads)), ("width", ints(2))]
+        past = [value_info("past_key_values.0." + part, [1, 1, "past", 2]) for part in ("key", "value")]
+        present = [value_info("present.0." + part, [1, heads, "total", 2], present_kind)
+                   for part in ("key", "value")]
+        save(name, nodes, [value_info("input_ids", [1, "sequence"], TensorProto.INT64)] + past,
+             [value_info("logits", [1, "sequence", 4], logits_kind)] + present, constants)
+
+    graph("session_slm", TensorProto.FLOAT, TensorProto.FLOAT)
+    graph("session_slm_int", TensorProto.INT32, TensorProto.FLOAT)
+    # a present key that is not of the past's type, or not of its shape
+    graph("session_slm_present", TensorProto.FLOAT, TensorProto.FLOAT16)
+    graph("session_slm_heads", TensorProto.FLOAT, TensorProto.FLOAT, heads=2)
+    # a present value shorter than its key: the past's length, not the past's and the new ids'
+    model = onnx.load(path("session_slm.onnx"))
+    for old in model.graph.node:
+        if old.output[0] == "present.0.value":
+            old.input[0] = "short_shape"
+    model.graph.node.append(node("Concat", ["batch_heads", "old", "width"], "short_shape", axis=0))
+    nodes = list(model.graph.node)
+    nodes.insert(len(nodes) - 2, nodes.pop())
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    model.graph.output[2].type.tensor_type.shape.dim[2].dim_param = "past"
+    onnx.checker.check_model(model)
+    onnx.save(model, path("session_slm_value.onnx"))
+
+
+def old_vision():
+    """For API.Onnx's Phi3VisionSession: an image tower that answers 'features' for any picture,
+    a text embedding that answers zeros, and a decoder whose next token is 2."""
+    size = [1, 17, 3, 336, 336]
+    for name, features in (("session_phi3v", np.zeros((1, 2, 3), dtype=np.float32)),
+                           ("session_phi3v_flat", np.zeros((2, 3), dtype=np.float32)),
+                           ("session_phi3v_batch", np.zeros((2, 2, 3), dtype=np.float32)),
+                           # a hidden size under and over the text embedding's 3
+                           ("session_phi3v_narrow", np.zeros((1, 2, 2), dtype=np.float32)),
+                           ("session_phi3v_wide", np.zeros((1, 2, 64), dtype=np.float32))):
+        save(name, [node("Identity", ["features"], "visual_features")],
+             [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+             [value_info("visual_features", list(features.shape))], [("features", features)])
+    save("session_phi3v_embed", [node("Cast", ["input_ids"], "ids", to=TensorProto.FLOAT),
+                                 node("Unsqueeze", ["ids", "two"], "column"),
+                                 node("Mul", ["column", "none"], "inputs_embeds")],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, "sequence", 3])], [("two", ints(2)), ("none", floats(0, 0, 0))])
+    # one token's embedding, however many it is asked for
+    save("session_phi3v_embed_short", [node("Identity", ["one"], "inputs_embeds")],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, 1, 3])], [("one", np.zeros((1, 1, 3), dtype=np.float32))])
+    # logits it cannot read, and a vocabulary that is gone by the second token
+    save("session_phi3v_decoder_int", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                       node("Cast", ["weighed"], "logits", to=TensorProto.INT32)],
+         [value_info("inputs_embeds", [1, "sequence", 3])],
+         [value_info("logits", [1, "sequence", 4], TensorProto.INT32)],
+         [("weights", np.zeros((3, 4), dtype=np.float32))])
+    # the prompt is four tokens: a vocabulary of 5 - tokens is one number, then none
+    save("session_phi3v_decoder_gone", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                        node("Shape", ["inputs_embeds"], "shape"),
+                                        node("Gather", ["shape", "one"], "tokens"),
+                                        node("Sub", ["five", "tokens"], "left"),
+                                        node("Slice", ["weighed", "zero", "left", "two"], "logits")],
+         [value_info("inputs_embeds", [1, "sequence", 3])],
+         [value_info("logits", [1, "sequence", "vocabulary"])],
+         [("weights", np.zeros((3, 4), dtype=np.float32)), ("one", ints(1)), ("five", ints(5)),
+          ("zero", ints(0)), ("two", ints(2))])
+    save("session_phi3v_decoder", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                   node("Add", ["weighed", "bias"], "logits")],
+         [value_info("inputs_embeds", [1, "sequence", 3])], [value_info("logits", [1, "sequence", 4])],
+         [("weights", np.zeros((3, 4), dtype=np.float32)), ("bias", floats(0, 0, 1, 0))])
 
 
 def rectangle(size):
@@ -255,6 +644,34 @@ def scrfd(name, outputs=9):
          [value_info(out, [rows, columns]) for out, _, rows, columns in made], constants)
 
 
+def flat_embedding():
+    """face_embed with its row squeezed to a vector, as some exports give one face's."""
+    nodes = [
+        node("Flatten", ["pixel_values"], "row", axis=1),
+        node("Squeeze", ["row", "zero_axis"], "embedding"),
+    ]
+    save("face_embed_flat", nodes, [value_info("pixel_values", ["batch", 3, 8, 8])],
+         [value_info("embedding", ["n"])], [("zero_axis", ints(0))])
+
+
+def scrfd_rows(name, size, rows):
+    """Nine outputs of SCRFD's shapes for a size x size input, all zero: 'rows' for strides 8,
+    16 and 32."""
+    nodes = [
+        node("ReduceMean", ["input.1"], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = []
+    for stride, count in zip((8, 16, 32), rows):
+        for kind, columns in (("score", 1), ("box", 4), ("mark", 10)):
+            out = "out_%s%d" % (kind, stride)
+            constants.append((out + "_zero", np.zeros((count, columns), dtype=np.float32)))
+            nodes.append(node("Add", [out + "_zero", "none"], out))
+            outputs.append(value_info(out, [count, columns]))
+    save(name, nodes, [value_info("input.1", [1, 3, size, size])], outputs, constants)
+
+
 def bad_graphs():
     save("bad_two_inputs", [node("Add", ["a", "b"], "y")],
          [value_info("a", [1, 3, 4, 4]), value_info("b", [1, 3, 4, 4])], [value_info("y", [1, 3, 4, 4])])
@@ -270,10 +687,11 @@ def bad_graphs():
 
 # ---------------------------------------------------------------------------- pictures
 def png(name, pixels, depth=8):
-    """A PNG of [h, w], [h, w, 3] or [h, w, 4] values; depth 16 for two bytes a value."""
+    """A PNG of [h, w], [h, w, 2] (gray and alpha), [h, w, 3] or [h, w, 4] values; depth 16 for
+    two bytes a value."""
     pixels = np.asarray(pixels)
     channels = 1 if pixels.ndim == 2 else pixels.shape[2]
-    color = {1: 0, 3: 2, 4: 6}[channels]
+    color = {1: 0, 2: 4, 3: 2, 4: 6}[channels]
     height, width = pixels.shape[:2]
     values = pixels.reshape(height, -1)
     rows = b"".join(b"\0" + values[y].astype(">u2" if depth == 16 else np.uint8).tobytes() for y in range(height))
@@ -286,6 +704,57 @@ def png(name, pixels, depth=8):
         out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0)))
         out.write(chunk(b"IDAT", zlib.compress(rows, 9)))
         out.write(chunk(b"IEND", b""))
+
+
+def deep_pictures():
+    """16 bits a channel. What Pillow's convert("RGB") makes of them, which is what a Hugging Face
+    pipeline feeds a model, depends on the file: it clips a gray one at 255 and takes the high
+    byte of one with alpha or color."""
+    values = np.array([[0, 4, 200, 255], [256, 1024, 0x80FF, 65535]], dtype=np.uint16)
+    alpha = np.full_like(values, 65535)
+    png("gray16.png", values, depth=16)
+    png("graya16.png", np.stack([values, alpha], axis=2), depth=16)
+    png("rgb16.png", np.stack([values, values, values], axis=2), depth=16)
+    for name, wanted in (("gray16", [0, 4, 200, 255, 255, 255, 255, 255]),
+                         ("graya16", [0, 0, 0, 0, 1, 4, 128, 255]),
+                         ("rgb16", [0, 0, 0, 0, 1, 4, 128, 255])):
+        got = np.asarray(Image.open(path("pictures", name + ".png")).convert("RGB"))[..., 0]
+        assert got.ravel().tolist() == wanted, "Pillow reads %s.png as %s" % (name, got.tolist())
+    # deeper than 8 bits and not a PNG, which the library refuses
+    Image.fromarray(values).save(path("pictures", "deep.tif"))
+    with open(path("pictures", "deep.pgm"), "wb") as out:
+        out.write(b"P5 4 2 1023\n" + (values >> 6).astype(">u2").tobytes())
+
+
+def unloadable(name, side, to):
+    """name.onnx, of one image of 'side' by 'side', with its input taken through a tensor of nine
+    dimensions: a graph that DirectML cannot build and the CPU can, for the CPU retry."""
+    model = onnx.load(path(name + ".onnx"))
+    graph = model.graph
+    given = graph.input[0].name
+    # DirectML builds what has fixed sizes as the session opens, and the rest when it first runs
+    for dimension, size in zip(graph.input[0].type.tensor_type.shape.dim, (1, 3, side, side)):
+        dimension.dim_value = size
+    for old in graph.node:
+        old.input[:] = ["narrowed" if i == given else i for i in old.input]
+    nodes = [node("Reshape", [given, "widen"], "widened"), node("Relu", ["widened"], "lit_wide"),
+             node("Reshape", ["lit_wide", "narrow"], "narrowed")] + list(graph.node)
+    del graph.node[:]
+    graph.node.extend(nodes)
+    graph.initializer.extend([numpy_helper.from_array(ints(0, 0, 0, 0, 1, 1, 1, 1, 1), "widen"),
+                              numpy_helper.from_array(ints(0, 0, 0, 0), "narrow")])
+    onnx.checker.check_model(model)
+    onnx.save(model, path(to + ".onnx"))
+
+
+def fallbacks():
+    for name, side in (("means", 4), ("embed", 4), ("yolo", 32), ("scrfd", 64), ("face_embed", 8)):
+        unloadable(name, side, "rank9_" + name)
+    # a folder that says everything itself, for a class opened with no setting at all
+    unloadable("yolo", 32, os.path.join("rank9", "model"))
+    with open(path("yolo.json")) as source:
+        description = json.load(source)
+    write_json(os.path.join("rank9", "objeck_model.json"), dict(description, model="model.onnx"))
 
 
 def pictures():
@@ -302,6 +771,22 @@ def pictures():
     scene[8:32, 12:40] = 255
     png("scene.png", scene)
     png("empty.png", np.full((48, 64, 3), 40, dtype=np.uint8))
+    # the scene stored a quarter turn anticlockwise, 48x64, with the EXIF orientation (6) that
+    # shows it as scene.png again
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
+        path("pictures", "turned.jpg"), quality=100, subsampling=0, exif=exif)
+    # the same as a WebP, whose EXIF OpenCV passes over
+    Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
+        path("pictures", "turned.webp"), lossless=True, exif=exif)
+    # a WebP stored 3x2 with each orientation, and as Pillow shows it
+    stored = Image.fromarray((np.arange(18) * 14).reshape(2, 3, 3).astype(np.uint8))
+    for orientation in range(1, 9):
+        exif[0x0112] = orientation
+        stored.save(path("pictures", "webp_o%d.webp" % orientation), lossless=True, exif=exif)
+        with Image.open(path("pictures", "webp_o%d.webp" % orientation)) as written:
+            png("webp_o%d.png" % orientation, np.asarray(ImageOps.exif_transpose(written).convert("RGB")))
 
     png("red.png", np.tile(np.array([250, 20, 10], dtype=np.uint8), (8, 8, 1)))
     png("gray.png", np.tile((np.arange(16, dtype=np.uint8) * 16).reshape(4, 4), (1, 1)))
@@ -312,6 +797,7 @@ def pictures():
     rgba[..., 3] = 7
     png("rgba.png", rgba)
     png("sixteen.png", np.full((4, 4, 3), 0x8040, dtype=np.uint16), depth=16)
+    deep_pictures()
     with open(path("pictures", "broken.png"), "wb") as out:
         out.write(b"\x89PNG\r\n\x1a\nnot a picture")
     return {"wide": wide, "tall": tall, "small": small}
@@ -342,12 +828,24 @@ PROCESSORS = {
 }
 
 
+# written without "resample", or with null: each processor's own filter is the default
+SPARSE = {"vit": "vit", "siglip": "vit", "deit": "deit", "convnext": "convnext", "clip": "clip",
+          "mobilevit": "mobilevit", "mobilenet": "clip"}
+SPARSE_KINDS = {"siglip": "SiglipImageProcessor", "mobilenet": "MobileNetV2ImageProcessor"}
+for name, like in SPARSE.items():
+    kind, settings = PROCESSORS[like]
+    settings = {key: value for key, value in settings.items() if key != "resample"}
+    PROCESSORS["sparse_" + name] = (SPARSE_KINDS.get(name, kind), settings)
+
+
 def processors(images):
     import transformers
 
     for name, (kind, settings) in PROCESSORS.items():
-        write_json(os.path.join("processors", name, "preprocessor_config.json"),
-                   dict(settings, image_processor_type=kind))
+        written = dict(settings, image_processor_type=kind)
+        if name == "sparse_clip":
+            written["resample"] = None
+        write_json(os.path.join("processors", name, "preprocessor_config.json"), written)
         reference = kind.replace("FeatureExtractor", "ImageProcessor") + "Pil"
         arguments = dict(settings)
         arguments.pop("crop_pct", None)
@@ -459,6 +957,13 @@ def descriptions():
     write_json("wrong_size.json", {"model": "means.onnx", "image": dict(stretched, size=[8, 8])})
     write_json("shortest.json", {"model": "fixed.onnx",
                                  "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    for name, settings in (("fp16_over", {"scale": 512}), ("fp16_within", {"scale": 256}),
+                           # low end: (0 - 70000) / 1
+                           ("fp16_under_mean", {"mean": [70000, 0, 0]})):
+        write_json(name + ".json", {"model": "open_fp16.onnx",
+                                    "image": dict(stretched, layout="nchw", **settings)})
+    write_json("shortest_never.json", {"model": "fixed.onnx",
+                                       "image": dict(PLAIN, resize="shortest-edge", shortest_edge=5)})
     write_json("model_outside.json", {"model": "../vision/means.onnx", "image": stretched})
     for graph in ("bad_two_inputs", "bad_one_channel", "bad_batch", "bad_grid", "bad_nan"):
         write_json(graph + ".json", {"model": graph + ".onnx", "image": stretched})
@@ -475,6 +980,16 @@ def descriptions():
         write_json("embed_%s.json" % pooling,
                    {"model": "embed.onnx", "output": "last_hidden_state", "pooling": pooling,
                     "normalize": False, "image": stretched})
+    # a row for each of three patches, one number each: pooled as a wider one is
+    constant("embed_narrow", [[[2.0], [4.0], [6.0]]])
+    narrow = {"model": "embed_narrow.onnx", "normalize": False, "image": stretched}
+    write_json("embed_narrow.json", narrow)
+    for pooling in ("cls", "mean"):
+        write_json("embed_narrow_%s.json" % pooling, dict(narrow, pooling=pooling))
+    # two outputs and "pooling", which of them not said
+    for pooling in ("cls", "mean"):
+        write_json("embed_unsaid_%s.json" % pooling,
+                   {"model": "embed.onnx", "pooling": pooling, "normalize": False, "image": stretched})
     write_json("embed_missing.json", {"model": "embed.onnx", "output": "nothing", "image": stretched})
 
     scene = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="letterbox", pad=114)
@@ -494,6 +1009,12 @@ def descriptions():
     del no_decoder["decoder"]
     write_json("yolo_no_decoder.json", no_decoder)
     write_json("yolo_other_decoder.json", dict(detect, decoder="scrfd"))
+    # a switch written as a string is neither true nor false
+    write_json("bad_agnostic.json", dict(detect, class_agnostic="true"))
+    write_json("bad_normalize.json", {"model": "embed.onnx", "normalize": "false", "image": stretched})
+    # nor is null one
+    write_json("null_agnostic.json", dict(detect, class_agnostic=None))
+    write_json("null_normalize.json", {"model": "embed.onnx", "normalize": None, "image": stretched})
 
     face_image = {"color": "rgb", "scale": 1.0 / 255.0, "size": [64, 64], "resize": "letterbox", "pad": 114}
     faces = {"task": "face-detection", "model": "scrfd.onnx", "decoder": "scrfd", "image": face_image}
@@ -510,9 +1031,79 @@ def descriptions():
     del missing["align"]
     write_json("face_no_align.json", missing)
     write_json("face_resize.json", dict(embedder, image=dict(PLAIN, resize="stretch")))
+    write_json("face_flat.json", dict(embedder, model="face_embed_flat.onnx"))
+    write_json("face_bad_normalize.json", dict(embedder, normalize=0))
+    write_json("face_null_normalize.json", dict(embedder, normalize=None))
+    write_json("scrfd_small.json", dict(faces, model="bad_scrfd_small.onnx", image=dict(face_image, size=[24, 24])))
+    write_json("scrfd_anchors.json", dict(faces, model="bad_scrfd_anchors.onnx"))
+    write_json("shortest_open.json", {"model": "open_width.onnx", "activation": "none",
+                                      "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    # processors of ViT's settings: here one number is all three channels'
+    vit = dict(PROCESSORS["vit"][1], image_processor_type="ViTImageProcessor")
+    write_json(os.path.join("processors", "one_number", "preprocessor_config.json"),
+               dict(vit, image_mean=0.5, image_std=0.5))
+    # a null in a processor is the class's default, as transformers reads it
+    write_json(os.path.join("processors", "null_switches", "preprocessor_config.json"),
+               dict(vit, do_pad=None, do_resize=None, do_rescale=None, do_normalize=None))
+    # what is wrong in a processor stays wrong when the description says how to resize
+    write_json(os.path.join("processors", "bad_mean", "preprocessor_config.json"), dict(vit, image_mean="0.5"))
+    write_json(os.path.join("processors", "bad_resample", "preprocessor_config.json"), dict(vit, resample=9))
+    write_json("stands_alone.json", {"activation": "none", "image": dict(PLAIN, size=[4, 4], resize="stretch")})
+    write_json(os.path.join("processors", "bad_flag", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "do_resize": "false", "size": 4, "resample": 2,
+                "do_normalize": False})
+
+
+def review_descriptions():
+    """What the review of this stage found: one score, scores that all round to one, a resize
+    of "none", a resize over a processor's crop, and alignment points that are one point."""
+    stretched = dict(PLAIN, size=[4, 4], resize="stretch", filter="nearest")
+    write_json("one_logit.json", {"model": "one_logit.onnx", "image": stretched})
+    write_json("two_logits.json", {"model": "two_logits.onnx", "activation": "sigmoid", "image": stretched})
+    write_json("none_resize.json", {"model": "fixed.onnx", "activation": "none",
+                                    "image": dict(PLAIN, resize="none")})
+    write_json(os.path.join("processors", "noresize", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "do_resize": False, "do_rescale": False,
+                "do_normalize": False})
+    write_json(os.path.join("processors", "noresize_crop", "preprocessor_config.json"),
+               {"image_processor_type": "CLIPImageProcessor", "do_resize": False, "do_center_crop": True,
+                "crop_size": {"height": 4, "width": 4}, "do_rescale": False, "do_normalize": False})
+    write_json(os.path.join("processors", "resize_crop", "preprocessor_config.json"),
+               {"image_processor_type": "CLIPImageProcessor", "size": {"shortest_edge": 10}, "resample": 2,
+                "do_center_crop": True, "crop_size": {"height": 4, "width": 4}, "do_rescale": False,
+                "do_normalize": False})
+    write_json("over_crop.json", {"activation": "none", "image": {"resize": "stretch", "size": [8, 8]}})
+    write_json("yolo_few.json", {"task": "object-detection", "model": "yolo_few.onnx", "decoder": "yolo-v8",
+                                 "image": dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")})
+    either = {"task": "object-detection", "model": "yolo_either.onnx", "decoder": "yolo-v8",
+              "image": dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")}
+    write_json("yolo_either.json", either)
+    write_json("yolo_either_named.json", dict(either, labels=["c%d" % i for i in range(80)]))
+    write_json("nan_embed.json", {"model": "bad_nan.onnx", "image": stretched})
+    write_json("nan_face.json", {"model": "bad_nan.onnx", "align": [1, 1, 3, 1, 2, 2, 1, 3, 3, 3],
+                                 "image": dict(PLAIN, size=[4, 4])})
+    write_json("face_one_point.json", {"model": "face_embed.onnx", "align": [4, 4] * 5, "image": PLAIN})
 
 
 def main():
+    constant("one_logit", [[-4.0]])
+    constant("two_logits", [[40.0, 50.0]])
+    few_candidates()
+    either_way()
+    typed_identity("open_fp16", TensorProto.FLOAT16)
+    typed_identity("open_uint8", TensorProto.UINT8)
+    old_sessions()
+    old_faces()
+    old_segmenter()
+    old_pose()
+    old_vision()
+    old_heads()
+    old_wide_heads()
+    old_vision_types()
+    suppressed_heads()
+    sized_descriptions()
+    old_generator()
+    review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])
     # as Hugging Face exports them: nothing fixed
     identity("open", ["batch", "channels", "height", "width"])
@@ -525,9 +1116,17 @@ def main():
     yolo("bad_yolo_logits", logits=True)
     scrfd("scrfd")
     scrfd("bad_scrfd_six", outputs=6)
+    # 24x24 makes grids of 3, 2 and 1: not the input over the stride, rounded down
+    scrfd_rows("bad_scrfd_small", 24, [18, 8, 2])
+    # two anchors a cell at strides 8 and 16, four at 32
+    scrfd_rows("bad_scrfd_anchors", 64, [128, 32, 16])
+    # a height the graph fixes and a width it leaves open
+    identity("open_width", [1, 3, 4, "width"])
+    flat_embedding()
     bad_graphs()
     images = pictures()
     descriptions()
+    fallbacks()
     processors(images)
     resampled(images)
     letterboxed(images)

@@ -339,8 +339,86 @@ class QuerySourceVision {
 		missing := VisionSource->New("no_such_vision_folder");
 		Check("a missing folder is an error", missing->Read() = Nil & missing->GetError()->Has("no such folder"));
 
+		Orientation();
 		OpenCv(root);
 		Yolo();
+	}
+
+	# The size is the picture's as it is shown: an EXIF orientation of 5 to 8 turns it a
+	# quarter round, as the decoder a detector uses turns its pixels
+	function : Orientation() ~ Nil {
+		Check("a JPEG turned a quarter is as shown", Sized(Jpeg(Tiff(6, false), "Exif"), 480, 640));
+		Check("in either byte order", Sized(Jpeg(Tiff(8, true), "Exif"), 480, 640));
+		Check("and every quarter turn", Sized(Jpeg(Tiff(5, false), "Exif"), 480, 640) & Sized(Jpeg(Tiff(7, true), "Exif"), 480, 640));
+		Check("a half turn keeps the size", Sized(Jpeg(Tiff(3, false), "Exif"), 640, 480));
+		Check("no orientation keeps it", Sized(Jpeg(Tiff(1, false), "Exif"), 640, 480));
+		Check("an APP1 that is not EXIF is passed over", Sized(Jpeg(Tiff(6, false), "http"), 640, 480));
+		Check("a cut off EXIF is passed over", Sized(Jpeg(Bytes->New()->Text("II")->Le16(42)->Le32(8)->Le16(9)->Get(), "Exif"), 640, 480));
+		Check("as is one that points outside", Sized(Jpeg(Bytes->New()->Text("II")->Le16(42)->Le32(100000)->Get(), "Exif"), 640, 480));
+
+		plain := Png(40, 30, 2);
+		turned := Bytes->New();
+		# the chunks of a PNG with eXIf after IHDR (8 signature bytes and 25 of IHDR)
+		for(i := 0; i < 33; i += 1;) {
+			turned->Add(plain[i]);
+		};
+		Chunk(turned, "eXIf", Tiff(6, true));
+		for(i := 33; i < plain->Size(); i += 1;) {
+			turned->Add(plain[i]);
+		};
+		Check("a PNG with an eXIf orientation is as shown", Sized(turned->Get(), 30, 40));
+
+		Check("a WebP with an EXIF orientation is as shown", Sized(WebP(Tiff(6, false), false), 30, 40));
+		Check("its EXIF begun as a JPEG's is", Sized(WebP(Tiff(8, true), true), 30, 40));
+		Check("a WebP turned half round keeps its size", Sized(WebP(Tiff(3, false), false), 40, 30));
+	}
+
+	function : Sized(image : Byte[], width : Int, height : Int) ~ Bool {
+		header := ImageHeader->Read(image);
+		if(header = Nil) {
+			return false;
+		};
+		same := header->GetWidth() = width & header->GetHeight() = height;
+		if(<>same) {
+			"got {$(header->GetWidth())}x{$(header->GetHeight())}, wanted {$width}x{$height}"->PrintLine();
+		};
+		return same;
+	}
+
+	# the TIFF block EXIF holds, with the one entry of an orientation
+	function : Tiff(orientation : Int, big : Bool) ~ Byte[] {
+		tiff := Bytes->New()->Text(big ? "MM" : "II");
+		if(big) {
+			tiff->Be16(42)->Be32(8)->Be16(1)->Be16(0x0112)->Be16(3)->Be32(1)->Be16(orientation)->Be16(0)->Be32(0);
+		}
+		else {
+			tiff->Le16(42)->Le32(8)->Le16(1)->Le16(0x0112)->Le16(3)->Le32(1)->Le16(orientation)->Le16(0)->Le32(0);
+		};
+		return tiff->Get();
+	}
+
+	# an extended WebP's headers for a 40x30 canvas, then its EXIF
+	function : WebP(tiff : Byte[], prefixed : Bool) ~ Byte[] {
+		exif := Bytes->New();
+		if(prefixed) {
+			exif->Text("Exif")->Add(0)->Add(0);
+		};
+		block := exif->All(tiff)->Get();
+		webp := Bytes->New()->Text("RIFF")->Le32(4 + 18 + 8 + block->Size())->Text("WEBP");
+		webp->Text("VP8X")->Le32(10)->Le32(0x08)->Add(39)->Add(0)->Add(0)->Add(29)->Add(0)->Add(0);
+		return webp->Text("EXIF")->Le32(block->Size())->All(block)->Get();
+	}
+
+	# a 640x480 JPEG header with an APP1 segment before its frame
+	function : Jpeg(tiff : Byte[], kind : String) ~ Byte[] {
+		jpeg := Bytes->New()->Add(0xFF)->Add(0xD8);
+		jpeg->Add(0xFF)->Add(0xE1)->Be16(2 + 6 + tiff->Size())->Text(kind)->Add(0)->Add(0)->All(tiff);
+		jpeg->Add(0xFF)->Add(0xC0)->Be16(17)->Add(8)->Be16(480)->Be16(640)->Add(3);
+		each(c : 9) {
+			jpeg->Add(0);
+		};
+		jpeg->Add(0xFF)->Add(0xD9);
+		return jpeg->Get();
 	}
 
 	# OpenCV decodes what was written, and writes a real JPEG the header reader must agree with

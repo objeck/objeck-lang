@@ -41,7 +41,7 @@ import torch
 from onnx import TensorProto, helper, numpy_helper
 from PIL import Image
 
-from gen_tiny_vision import floats, ints, node, png, rectangle, value_info
+from gen_tiny_vision import floats, ints, node, png, rectangle, unloadable, value_info
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAMES = ["red", "green", "blue"]
@@ -169,6 +169,11 @@ def fixed_poses():
     rows = [[-20, 25, 40, 6, 0.6] + points, [-15, 25, 50, 6, 0.55] + points]
     rows += [[16, 16, 4, 4, 0.01] + nobody] * 6
     fixed("pose_outside", np.transpose(rows))
+    # candidates as rows, two classes: labels that name only the first leave the second unnamed
+    fixed("pose_two", [[16, 16, 8, 8, 0.1, 0.9] + person] + [[16, 16, 4, 4, 0.01, 0.01] + nobody] * 15)
+    # an export that dropped the overlapping people itself: the box's corners, the score, the
+    # class number and the points
+    fixed("pose_nms", [[12, 12, 20, 20, 0.9, 0] + person, [2, 2, 6, 8, 0.8, 1] + person])
 
 
 def heatmap_graphs():
@@ -180,6 +185,12 @@ def heatmap_graphs():
          [image], [value_info("heatmaps", ["batch", 3, 16, 12])], [("nan", floats(float("nan")))])
 
 
+def fallbacks():
+    """graphs DirectML cannot build and the CPU can, for the CPU retry"""
+    for name, side in (("seg", 16), ("pose", 32)):
+        unloadable(os.path.join("segment_pose", name), side, os.path.join("segment_pose", "rank9_" + name))
+
+
 # ---------------------------------------------------------------------------- pictures
 def pictures():
     quadrants = np.zeros((24, 32, 3), dtype=np.uint8)
@@ -187,6 +198,14 @@ def pictures():
     quadrants[:12, 16:] = (20, 220, 20)
     quadrants[12:, 16:] = (20, 20, 220)
     png("quadrants.png", quadrants)
+
+    # 5 wide and 36 high: letterboxed to 16x16 it is resized to 2 pixels wide, where the
+    # ratio aimed at says 2.22; and the same lying down
+    thin = np.zeros((36, 5, 3), dtype=np.uint8)
+    thin[:, :2] = (250, 0, 0)
+    thin[:, 2:] = (0, 150, 0)
+    png("thin.png", thin)
+    png("low.png", thin.transpose(1, 0, 2))
 
     # a red, a green and a blue spot on black, soft at the edges so a peak has a slope
     y, x = np.mgrid[0:96, 0:80]
@@ -256,6 +275,9 @@ def descriptions():
     write_json("pose_transposed.json", dict(found, model="pose_transposed.onnx"))
     write_json("pose_loose.json", dict(found, iou=0.99))
     write_json("pose_edge.json", dict(found, model="pose_edge.onnx"))
+    write_json("pose_two.json", dict(found, model="pose_two.onnx", labels=["person"]))
+    write_json("pose_nms.json", dict(found, model="pose_nms.onnx"))
+    write_json("pose_nms_named.json", dict(found, model="pose_nms.onnx", labels=["person"]))
     for name in ("pose_square", "pose_turned", "pose_outside"):
         write_json(name + ".json", dict(found, model=name + ".onnx"))
     write_json("pose_bad_nan.json", dict(found, model="bad_pose_nan.onnx"))
@@ -384,6 +406,7 @@ def main():
     pose("bad_pose_nan", nan_point=True)
     fixed_poses()
     heatmap_graphs()
+    fallbacks()
     descriptions()
     class_maps()
     poses()

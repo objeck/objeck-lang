@@ -4660,6 +4660,9 @@
 				"Embed": {
 					"descriptions": ["**The embedding of one face of an image.**\n\n```method : public : Embed(image:Byte[], face:ObjectBox) ~ Float[]```\n\n\n\nimage: Byte[]\n\nface: ObjectBox\n\nreturn: Float[]"]
 				},
+				"EmbedAll": {
+					"descriptions": ["**The embeddings of several faces of one image. The image is read once for all of them, so this is faster than a call of Embed for each.**\n\n```method : public : EmbedAll(image:Byte[], faces:ObjectBox[]) ~ Vector&lt;FloatArrayRef&gt;```\n\n\n\nimage: Byte[]\n\nfaces: ObjectBox[]\n\nreturn: Vector&lt;FloatArrayRef&gt;"]
+				},
 				"GetError": {
 					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -4675,7 +4678,7 @@
 			}
 		},
 		"API.LocalModels.ImageClassifier": {
-			"description": "Names what is in a picture, with a model in a folder. It runs on this machine through ONNX Runtime and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else the description's \"model\", else model.onnx, else onnx/model.onnx | | how an image becomes the input | preprocessor_config.json; the description's \"image\" overrides it | | where the colors are | the description's \"layout\", else the graph's shape, else (with a preprocessor_config.json) before the height | | the labels | the description's \"labels\", else config.json's id2label, else LABEL_0, LABEL_1, ... | | how logits become scores | the description's \"activation\", else config.json's problem_type |\n\nA folder a Hugging Face export wrote needs nothing more. A model with no such files, as the ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the \"description\" option names):",
+			"description": "Names what is in a picture, with a model in a folder. It runs on this machine through ONNX Runtime and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else the description's \"model\", else model.onnx, else onnx/model.onnx | | how an image becomes the input | preprocessor_config.json; the description's \"image\" overrides it | | where the colors are | the description's \"layout\", else the graph's shape, else (with a preprocessor_config.json) before the height | | the labels | the description's \"labels\", else config.json's id2label, else LABEL_0, LABEL_1, ... | | how logits become scores | the description's \"activation\", else softmax; a sigmoid where config.json's problem_type says multi-label or there is one score |\n\nA folder a Hugging Face export wrote needs nothing more. A model with no such files, as the ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the \"description\" option names):",
 			"functions": {
 				"Classify": {
 					"descriptions": ["**The likeliest label of an image.**\n\n```method : public : Classify(image:Byte[]) ~ Prediction```\n\n\n\nimage: Byte[]\n\nreturn: Prediction", "**The likeliest labels of an image, best first.**\n\n```method : public : Classify(image:Byte[], top_k:Int) ~ Prediction[]```\n\n\n\nimage: Byte[]\n\ntop_k: Int\n\nreturn: Prediction[]"]
@@ -4742,7 +4745,7 @@
 					"descriptions": ["****\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"ToImageX": {
-					"descriptions": ["**Where a point of the model's input lies in the image. It is not held to the image's edges: a point of a letterbox's padding lies outside.**\n\n```method : public : ToImageX(x:Float) ~ Float```\n\n\n\nx: Float\n\nreturn: Float"]
+					"descriptions": ["**Where a point of the model's input lies in the image: (x - offset) * image width / resized width, where the resized size is what the image was actually resized to, in whole pixels, and the offset what padding added before it, less what a crop cut off. It is not held to the image's edges: a point of a letterbox's padding lies outside.**\n\n```method : public : ToImageX(x:Float) ~ Float```\n\n\n\nx: Float\n\nreturn: Float"]
 				},
 				"ToImageY": {
 					"descriptions": ["****\n\n```method : public : ToImageY(y:Float) ~ Float```\n\n\n\ny: Float\n\nreturn: Float"]
@@ -7530,10 +7533,10 @@
 			}
 		},
 		"API.Onnx.YoloSession": {
-			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.",
+			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.\n\nEach class's score is taken for its probability, as a standard Ultralytics export gives it. A model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the program's own, or an export with its sigmoid.\n\nEvery class the model has is read. The labels name the classes in the model's order, and one past them is \"LABEL_\" and its number. A head of 5 + classes is read as YOLOv5's, with its objectness: the classes are counted by the model's \"names\" metadata, else by the labels.",
 			"functions": {
 				"Inference": {
-					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\nlabels := [\"person\", \"car\", \"dog\"];\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
+					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\n# the model's classes in order, one a line\nlabels := System.IO.Filesystem.FileReader->ReadFile(\"coco.names\")->Split(\"\\n\");\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Whether the model loaded.\n\nA session that failed to open is not an error at construction -- the constructor returns an object either way, and the reason was written to stderr while it happened. Test this before inferring: a closed session returns Nil from every inference method, which is otherwise indistinguishable from a model that found nothing.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -9129,7 +9132,7 @@
 					"descriptions": ["**Load image from file**\n\n```function : Load(image_path:String) ~ API.OpenCV.Image```\n\n\n\nimage_path: String\n\nreturn: API.OpenCV.Image\n\n```\nimage := Image->Load(\"photo.jpg\");\nif(<>image->IsEmpty()) {\n  \"Loaded: {$image->Columns()}x{$image->Rows()}\"->PrintLine();\n};\n```", "**Load image from bytes**\n\n```function : Load(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nraw := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->Load(raw);\n\"Rows: {$image->Rows()}, Cols: {$image->Columns()}\"->PrintLine();\n```"]
 				},
 				"LoadColor": {
-					"descriptions": ["**Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image and one with an alpha channel become three channels, and the EXIF orientation is applied. Load keeps what the file holds; a model wants this one.**\n\n```function : LoadColor(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nbytes := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->LoadColor(bytes);\n```"]
+					"descriptions": ["**Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image and one with an alpha channel become three channels, and the EXIF orientation is applied. Load keeps what the file holds; a model wants this one. A PNG of 16 bits a channel is converted as Pillow's convert(\"RGB\") does it (a gray one is clipped at 255, others keep the high byte); other files deeper than 8 bits are refused.**\n\n```function : LoadColor(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nbytes := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->LoadColor(bytes);\n```"]
 				},
 				"MedianBlur": {
 					"descriptions": ["**Applies median blur to the image**\n\n```method : public : MedianBlur(ksize:Int) ~ Image```\n\n\n\nksize: Int\n\nreturn: Image\n\n```\nimage := Image->Load(\"noisy.jpg\");\ndenoised := image->MedianBlur(3);\ndenoised->Save(\"denoised.jpg\");\n```"]
@@ -17586,7 +17589,7 @@
 			}
 		},
 		"Query.Structured.Vision.ImageHeader": {
-			"description": "An image's format and size, read from the first bytes of its file without decoding it: PNG, JPEG, BMP, GIF and WebP",
+			"description": "An image's format and size, read from the first bytes of its file without decoding it: PNG, JPEG, BMP, GIF and WebP. The size is the picture's as it is shown: where a JPEG's, a PNG's or a WebP's EXIF orientation turns it a quarter round, width and height are the turned ones, as the pixels a detector decodes are",
 			"functions": {
 				"GetChannels": {
 					"descriptions": ["**Gets the color channels: 1 grey, 2 grey and alpha, 3 color (also for a palette), 4 color and alpha**\n\n```method : public : GetChannels() ~ Int```\n\n\n\nreturn: Int"]
@@ -17605,8 +17608,28 @@
 				}
 			}
 		},
+		"Query.Structured.Vision.ModelDetector": {
+			"description": "A model folder's object detector as a Detector, so that VisionSource can use any model API.LocalModels' ObjectDetector reads. Boxes are in the image's pixels, their edges rounded to whole ones. Compile with -lib",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Detect": {
+					"descriptions": ["**Finds the objects in one image**\n\n```method : public : Detect(path:String, image:Byte[], width:Int, height:Int) ~ Detection[]```\n\n\n\npath: String\n\nimage: Byte[]\n\nwidth: Int\n\nheight: Int\n\nreturn: Detection[]"]
+				},
+				"GetError": {
+					"descriptions": ["**Gets why the last Detect, or opening the model, failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the model opened**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder, keeping boxes scoring 0.5 or more. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String, threshold:Float)```\n\n\n\nfolder: String\n\nthreshold: Float", "**Uses a detector the program opened, with settings or a decoder of its own for one. Close closes it.**\n\n```New(detector:ObjectDetector, threshold:Float)```\n\n\n\ndetector: ObjectDetector\n\nthreshold: Float"]
+				}
+			}
+		},
 		"Query.Structured.Vision.VisionSource": {
-			"description": "A folder of images as two tables. Image files are those named .png, .jpg, .jpeg, .bmp, .gif or .webp, in name order, with every subfolder's after its own folder's when recursive.\n\n- 'images': id, path, name, folder (the subfolder below the root, '' at the top), format, width, height, channels, bytes (file size), modified, detections (how many objects were found; empty with no detector) and error (why the file could not be read or the detector failed; empty otherwise). Format, size and channels come from the file's header, without decoding the image.\n- 'detections': id, image_id (the image's id), path, label, class_id, score, x, y, width, height and area, one row per object found, with the box in the image's pixels.\n\nA file that is not the image its name says is a row with an error, not a failure of the whole load, and so is an image the detector could not process. A scan hint's row limit caps how many images are read.",
+			"description": "A folder of images as two tables. Image files are those named .png, .jpg, .jpeg, .bmp, .gif or .webp, in name order, with every subfolder's after its own folder's when recursive.\n\n- 'images': id, path, name, folder (the subfolder below the root, '' at the top), format, width, height, channels, bytes (file size), modified, detections (how many objects were found; empty with no detector) and error (why the file could not be read or the detector failed; empty otherwise). Format, size and channels come from the file's header, without decoding the image; width and height are the picture's as shown, its EXIF orientation applied (see ImageHeader).\n- 'detections': id, image_id (the image's id), path, label, class_id, score, x, y, width, height and area, one row per object found, with the box in the image's pixels.\n\nA file that is not the image its name says is a row with an error, not a failure of the whole load, and so is an image the detector could not process. A scan hint's row limit caps how many images are read.",
 			"functions": {
 				"GetError": {
 					"descriptions": ["**Gets the reason the last load failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -34016,6 +34039,12 @@
 				"file": "query_vision.obl"
 			}
 		],
+		"ModelDetector": [
+			{
+				"bundle": "Query.Structured.Vision",
+				"file": "query_vision_local.obl"
+			}
+		],
 		"VisionSource": [
 			{
 				"bundle": "Query.Structured.Vision",
@@ -38968,6 +38997,7 @@
 		"Errs": ["API.AI.AiLog"],
 		"EventTable": ["API.AI.AnthropicModel", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Expect": ["API.AI.AiReply"],
+		"Factors": ["API.LocalModels.ImagePreprocessor"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
 		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
@@ -38995,6 +39025,7 @@
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
+		"GetShortestEdge": ["API.LocalModels.ImagePreprocessor"],
 		"GetSource": ["API.AI.AiReply"],
 		"GetText": ["API.Google.Gemini.EndPoint"],
 		"GetThread": ["API.AI.AiStream"],
@@ -39011,6 +39042,8 @@
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
+		"Input": ["API.LocalModels.ImagePreprocessor"],
+		"InputFrom": ["API.OpenCV.Image"],
 		"Into": ["API.AI.AiHostedTool"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
@@ -39049,6 +39082,8 @@
 		"Keep": ["API.AI.AiChat"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
+		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
+		"Largest": ["API.LocalModels.ImagePreprocessor"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
@@ -39109,6 +39144,7 @@
 		"PieceTail": ["API.Google.Gemini.EndPoint"],
 		"Pin": ["API.Agent.AgentScope"],
 		"Place": ["API.AI.AiLog"],
+		"Placed": ["API.LocalModels.ImagePreprocessor"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
 		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
@@ -39120,6 +39156,7 @@
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReadWaitMs": ["API.AI.AiModel"],
 		"ReaperTest": ["API.Agent.Agent"],
+		"Reason": ["API.LocalModels.ImagePreprocessor"],
 		"Rebuild": ["API.AI.AiReply"],
 		"Recall": ["API.AI.AiPart"],
 		"RecordEnd": ["API.AI.AiLog"],
@@ -39144,7 +39181,10 @@
 		"Restored": ["API.AI.AiLog"],
 		"Retext": ["API.AI.AiPart"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
+		"Row": ["API.LocalModels.DetectionDecoder"],
 		"RunAgent": ["API.Agent.AgentScope"],
+		"RunImage": ["API.Onnx.Session"],
+		"RunRegion": ["API.Onnx.Session"],
 		"RunScoped": ["API.Agent.Agent"],
 		"Runnable": ["API.AI.Redactor"],
 		"Running": ["API.AI.AiLog"],
@@ -39171,6 +39211,7 @@
 		"SetParts": ["API.AI.AiMessage"],
 		"SetProblem": ["API.AI.AiMessage"],
 		"SetRecorder": ["API.AI.AiRequest"],
+		"SetRegion": ["API.LocalModels.ImageInput"],
 		"SetRelativeError": ["System.AI.ProbOutcome"],
 		"SetReply": ["System.ML.Rag.RagAnswer"],
 		"SetResult": ["API.AI.AiMessage"],
@@ -39178,7 +39219,7 @@
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
-		"Settings": ["API.AI.AiLog"],
+		"Settings": ["API.AI.AiLog", "API.LocalModels.ImagePreprocessor"],
 		"Settle": ["API.AI.AiLog"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],
@@ -39207,6 +39248,7 @@
 		"TakeStep": ["API.Agent.AgentScope"],
 		"TakeToolCall": ["API.Agent.AgentScope"],
 		"ToArray": ["API.OpenAI.EndPoint"],
+		"ToGrid": ["API.LocalModels.ImageInput"],
 		"ToJson": ["API.AI.AiHostedTool", "API.AI.AiOptions", "API.OpenAI.ImageOptions"],
 		"ToolsJson": ["API.Google.Gemini.ContentRequest"],
 		"Transmit": ["API.OpenAI.EndPoint"],
@@ -39214,6 +39256,7 @@
 		"Truncate": ["API.AI.AiConversation"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
+		"Unsaid": ["API.LocalModels.DetectionDecoder"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AnthropicModel"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],

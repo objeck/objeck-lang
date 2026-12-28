@@ -365,7 +365,9 @@ boxes out), `SegmentationDecoder` (a score for each class at each place),
 person, in a box).
 
 `Query.Structured.Vision` gains `ModelDetector implements Detector` over
-`ObjectDetector`; `YoloDetector` stays until the old classes are removed.
+`ObjectDetector`, in a library of its own, `query_vision_local`, so that a
+program using `query_vision` alone links no local models; `YoloDetector` stays
+until the old classes are removed.
 
 ### Vision-language generation
 

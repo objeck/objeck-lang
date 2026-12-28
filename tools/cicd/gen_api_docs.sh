@@ -58,6 +58,7 @@ set -o pipefail
   "$SRC/query_ml.obs" \
   "$SRC/query_odbc.obs" \
   "$SRC/query_vision.obs" \
+  "$SRC/query_vision_local.obs" \
   "$SRC/sdl2.obs" \
   "$SRC/sdl_game.obs" \
   "$SRC/sdl_gl.obs" \

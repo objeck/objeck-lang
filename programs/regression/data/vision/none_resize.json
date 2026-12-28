@@ -1,0 +1,9 @@
+{
+ "model": "fixed.onnx",
+ "activation": "none",
+ "image": {
+  "color": "rgb",
+  "scale": 1,
+  "resize": "none"
+ }
+}
