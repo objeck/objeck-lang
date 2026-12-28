@@ -1178,6 +1178,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   the program then would not load. It is now a compile error.
 - **A getter, setter or cast inlined through a type parameter** made a program that would not load at `-opt s1`
   and above.
+- **A getter or setter that casts to a type parameter loads again.** `method : public : Get() ~ T { return
+  @v->As(T); }` in a `Box<T : Animal>` whose `@v` is an `Animal`, called as `d := b->Get(); d->Bark();` on a
+  `Box<Dog>`, compiled and was then refused by the loader ("a value stored to a local declared of another
+  type", or "a value returned of another type than the method declares") by default and at `-opt s1` to
+  `s3`; it ran at `-opt s0` and on 2026.12.0. The cast is no instruction, so the method looked like a plain
+  getter and the read of `@v` was put in place of the call, which left the caller with an `Animal` where the
+  call returned its `Dog`. Such a method now stays a call, as it already did for the method inliner. The same
+  held for a setter (`@v := a->As(T)`), for a method's own type parameter (`Get<U : Animal>() ~ U`), for a
+  method that only calls such a getter, and for one declared in a library and called from a program. Tests:
+  `generic_cast_getter_inline`, `generic_cast_getter_narrowing` and `check_generic_cast_getter.py` (every
+  level, with the default JIT and `--jit=1`, in one program and across a library).
 - **A type parameter with two bounds** (`T : Named & Aged`) can be used as either of them. A method's type
   parameter may have several too; a second was silently dropped.
 - **Appending to a `String` made from an empty array no longer fails** with an index out of bounds.

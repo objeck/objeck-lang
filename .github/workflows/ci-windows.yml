@@ -1228,6 +1228,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_lib_generic_chain.py "%BIN%"
 
+    - name: a getter that casts to a type parameter stays a call (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_generic_cast_getter.py "%BIN%"
+
     - name: a library's type arguments name its own classes (Windows)
       working-directory: ./programs/regression
       shell: cmd

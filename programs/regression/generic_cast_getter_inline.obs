@@ -1,0 +1,169 @@
+#~
+A getter or setter that casts to a type parameter stays a call.
+
+A cast to a type parameter, 'value->As(T)', is no instruction. A getter
+
+    class Box<T : Animal> {
+      @v : Animal;
+      method : public : Get() ~ T { return @v->As(T); }
+    }
+
+is therefore the three instructions of a plain getter, and the optimizer's
+getter/setter pass (-opt s1 and above, and by default) put the read of '@v'
+in place of the call. The caller of a Box<Dog> then held the field as it is
+declared, an Animal, where the call returned its Dog:
+
+    d := b->Get();     # a value stored to a local declared of another type
+    d->Bark();
+
+The program compiled and the loader refused it. It ran at -opt s0 and on
+2026.12.0. The method inliner already left such a method alone
+(ItermediateOptimizer::CanInlineMethod); the getter/setter pass now does too.
+
+Each check below failed to load before the fix, at every level but s0:
+  - the getter, its result held in a local, an argument, a return value, a
+    field, an array element, and with a method called on it directly;
+  - a setter that casts its argument, '@v := a->As(T)';
+  - a method's own type parameter, 'Get<U : Animal>() ~ U';
+  - a method that calls the getter and is itself put in place of its call.
+A plain getter and setter over a '@v : T' are still put in place of their
+calls, and are checked beside them. check_generic_cast_getter.py runs this
+file at every level, in the interpreter and compiled, and across a library.
+~#
+
+class Animal {
+  New() {}
+  method : public : virtual : Name() ~ String;
+}
+
+class Dog from Animal {
+  @n : Int;
+  New(n : Int) { Parent(); @n := n; }
+  method : public : Name() ~ String { return "dog"; }
+  method : public : Bark() ~ String { return "woof{$@n}"; }
+  method : public : N() ~ Int { return @n; }
+}
+
+class Util {
+  function : Id<U : Animal>(u : U) ~ U { t := u; return t; }
+  function : Narrow<U : Animal>(a : Animal) ~ U { return a->As(U); }
+  function : Nothing<U : Animal>() ~ U { return Nil->As(U); }
+}
+
+class Holder {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  # a method's own type parameter
+  method : public : Get<U : Animal>() ~ U { return @v->As(U); }
+}
+
+class Box<T : Animal> {
+  @v : T;
+  @raw : Animal;
+  @count : Int;
+
+  New(v : T) { @v := v; @raw := v; }
+
+  # plain: still put in place of their calls
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Count() ~ Int { return @count; }
+
+  # the getter and the setter that cast
+  method : public : Cast() ~ T { return @raw->As(T); }
+  method : public : SetRaw(a : Animal) ~ Nil { @v := a->As(T); }
+
+  # longer methods that cast, and methods that call the getter
+  method : public : Cast2() ~ T { x := @raw->As(T); @count += 1; return x; }
+  method : public : SetRaw2(a : Animal) ~ Nil { @count += 1; @v := a->As(T); @raw := a; }
+  method : public : Via() ~ T { return Cast(); }
+  method : public : Via2() ~ T { @count += 1; return Cast(); }
+  method : public : None() ~ T { return Nil->As(T); }
+}
+
+class Test {
+  @d : Dog;
+
+  New() {}
+
+  function : Take(d : Dog) ~ Int { return d->N(); }
+
+  function : Ret(b : Box<Dog>) ~ Dog { return b->Cast(); }
+
+  method : Fld(b : Box<Dog>) ~ Int { @d := b->Cast(); return @d->N(); }
+
+  function : Loop(b : Box<Dog>) ~ Int {
+    sum := 0;
+    each(i : 4) {
+      d := b->Cast();
+      e := b->Cast2();
+      f := b->Via();
+      g := b->Via2();
+      sum += d->N() + e->N() + f->N() + g->N() + b->Get()->N();
+      b->SetRaw(Dog->New(i + 1));
+      b->SetRaw2(Dog->New(i + 2));
+    };
+    return sum;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    pass := true;
+
+    # the reported program
+    b := Box->New(Dog->New(3))<Dog>;
+    d := b->Cast();
+    pass := Check("getter result in a local", d->Bark()->Equals("woof3"), pass);
+    pass := Check("method called on the getter's result", b->Cast()->Bark()->Equals("woof3"), pass);
+    pass := Check("getter result as an argument", Take(b->Cast()) = 3, pass);
+    pass := Check("getter result returned", Ret(b)->Bark()->Equals("woof3"), pass);
+    pass := Check("getter result in a field", Test->New()->Fld(b) = 3, pass);
+    ds := Dog->New[2];
+    ds[0] := b->Cast();
+    ds[1] := b->Via();
+    pass := Check("getter result in an array", ds[0]->N() + ds[1]->N() = 6, pass);
+    v := b->Via();
+    pass := Check("a method that calls the getter", v->Bark()->Equals("woof3"), pass);
+    n := b->None();
+    pass := Check("Nil cast to the parameter", n = Nil, pass);
+
+    # the setter
+    a : Animal := Dog->New(8);
+    b->SetRaw(a);
+    s := b->Get();
+    pass := Check("setter that casts", s->Bark()->Equals("woof8") & b->Get()->N() = 8, pass);
+    b->Set(Dog->New(5));
+    pass := Check("plain setter and getter", b->Get()->Bark()->Equals("woof5"), pass);
+
+    # in a loop of a function, where the method inliner runs as well
+    c := Box->New(Dog->New(3))<Dog>;
+    pass := Check("in a loop", Loop(c) = 60 & c->Count() = 12, pass);
+
+    # a method's own type parameter
+    h := Holder->New(Dog->New(4));
+    m := h->Get()<Dog>;
+    pass := Check("method type parameter", m->Bark()->Equals("woof4") & h->Get()<Dog>->N() = 4, pass);
+    w := Util->Narrow(a)<Dog>;
+    pass := Check("function type parameter", w->Bark()->Equals("woof8"), pass);
+    x := Util->Id(Dog->New(9))<Dog>;
+    pass := Check("function that returns its argument", x->Bark()->Equals("woof9"), pass);
+    y := Util->Nothing()<Dog>;
+    pass := Check("function that returns Nil", y = Nil, pass);
+
+    if(pass) {
+      "PASS: a getter or setter that casts to a type parameter stays a call"->PrintLine();
+    }
+    else {
+      "FAIL: a getter or setter that casts to a type parameter stays a call"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Check(name : String, ok : Bool, pass : Bool) ~ Bool {
+    if(ok) {
+      "  PASS: {$name}"->PrintLine();
+      return pass;
+    };
+    "  FAIL: {$name}"->PrintLine();
+    return false;
+  }
+}

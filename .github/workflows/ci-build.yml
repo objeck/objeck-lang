@@ -1347,6 +1347,19 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_lib_generic_chain.py "$BIN"
 
+    # A getter or setter that casts to a type parameter ('return @v->As(T)') was
+    # put in place of its call and the program then did not load. The suite
+    # compiles its fixture at -opt s3 only; this runs it by default and at s0 to
+    # s3, with the default JIT and --jit=1, and across a library.
+    - name: a getter that casts to a type parameter stays a call (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_generic_cast_getter.py "$BIN"
+
     # A library's signatures carry their type arguments by full name. Written as
     # the source spelled them ('Vector<ToolCall>'), a program resolved them
     # through its own uses, and another library's ToolCall took their place:
