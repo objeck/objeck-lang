@@ -768,6 +768,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **Compiler: a call with arguments on an indexed call result is made on the element.**
+  `Names()[0]->Has("ph")` passed the element as the argument and the argument as the receiver. With an
+  argument of the element's class the program ran and gave the wrong answer (`Has`, `Find` and `StartsWith`
+  on a `String[]` result; `Equals` came out right only because it reads the same both ways); with any other
+  argument, `Items()[i]->Add(5)`, the program was refused when it was loaded ("Invalid bytecode"). A call
+  with no arguments, and one on an element of a number array, were right and are unchanged.
+- **Compiler: five calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
+  `b->As(T)->Bark()` and `c->Get()->As(T)->Bark()` are calls of the bound's methods, and a lambda may name
+  `T` in its type (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`). `box->Items()[0]->Age()` finds `Age` in
+  any bound of `T`, not the first only. With an argument of type `T : Pup`, `Pick(Mammal)` is chosen before
+  `Pick(Animal)`: where no method is chosen otherwise, an argument of a type parameter is measured from its
+  bounds. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
+  `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
+  bound to both 'A' and 'B'". No call that compiled before chooses another method.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

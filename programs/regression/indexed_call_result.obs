@@ -16,6 +16,16 @@ class Item {
 	@name : String;
 	New(name : String) { @name := name; }
 	method : public : GetName() ~ String { return @name; }
+	method : public : Tag(suffix : String) ~ String { return @name + suffix; }
+	method : public : Join(a : String, n : Int) ~ String { return @name + a + n->ToString(); }
+	method : public : Before(that : Item) ~ String { return @name + "<" + that->GetName(); }
+	method : public : Twice(n : Int) ~ Item { return Item->New(@name + n->ToString()); }
+}
+
+interface Shown { method : virtual : public : Show(n : Int) ~ String; }
+class Card implements Shown {
+	New() {}
+	method : public : Show(n : Int) ~ String { return "card" + n->ToString(); }
 }
 
 class Holder {
@@ -84,6 +94,37 @@ class IndexedCallResult {
 		# chaining continues past the subscript
 		Check("double chain", GetStrs()[0]->ToUpper(), "ALPHA");
 
+		# A call with arguments on an object element. The element was taken for a
+		# whole array, which is its call's first argument, so the arguments were
+		# emitted after it and the last of them was the call's receiver: the
+		# program was refused when it was loaded ("Invalid bytecode ... an integer
+		# literal used as a reference").
+		Check("object element, one argument", h->GetItems()[0]->Tag("!"), "first!");
+		Check("object element, two arguments", h->GetItems()[1]->Join("-", 7), "second-7");
+		Check("object element via static call, argument", MakeItems()[i]->Tag("?"), "second?");
+		Check("object element, argument is a call", h->GetItems()[0]->Tag(h->GetItems()[1]->Tag("+")), "firstsecond+");
+		Check("object element, chain goes on", h->GetItems()[0]->Twice(2)->Tag("."), "first2.");
+		Check("object element, indexed argument", h->GetItems()[GetInts()[0] / 10]->Join(GetStrs()[1], GetInts()[1]), "secondbeta20");
+		tagged := h->GetItems()[1]->Tag("#");
+		Check("object element, argument, to a variable", tagged, "second#");
+		Check("String[] element, argument", GetStrs()[0]->SubString(1, 3), "lph");
+		Check("String[] element, argument is an element", GetStrs()[0]->Equals(GetStrs()[0])->ToString(), "true");
+		Check("interface element, argument", MakeShown()[0]->Show(4), "card4");
+		# Where the argument was of the element's class the program loaded, and
+		# ran with the two exchanged: 'GetStrs()[0]->Has("ph")' asked whether "ph"
+		# has "alpha" in it, and was false.
+		Check("String[] element Has()", GetStrs()[0]->Has("ph")->ToString(), "true");
+		Check("String[] element Has() an element", GetStrs()[0]->Has(GetStrs()[1])->ToString(), "false");
+		CheckInt("String[] element Find()", GetStrs()[1]->Find("ta"), 2);
+		Check("String[] element StartsWith()", GetStrs()[i]->StartsWith("be")->ToString(), "true");
+		Check("object element, argument of its class", h->GetItems()[0]->Before(h->GetItems()[1]), "first<second");
+		# a primitive element is its call's first argument, as it was
+		CheckInt("Int[] element, argument", GetInts()[1]->Max(5), 20);
+		CheckInt("Int[] element, larger argument", GetInts()[1]->Max(25), 25);
+		Check("Float[] element, argument", GetFloats()[1]->Max(1.0)->ToString(), 2.5->ToString());
+		# and the array itself, not indexed, is its call's first argument
+		CheckInt("un-indexed call result, argument", CountOf(GetInts(), 20), 1);
+
 		# usable as an ordinary operand
         CheckInt("element in arithmetic", GetInts()[0] + GetInts()[1], 30);
 
@@ -111,6 +152,20 @@ class IndexedCallResult {
 		bytes[1] := 20;
 		bytes[2] := 30;
 		return bytes;
+	}
+
+	function : MakeShown() ~ Shown[] {
+		shown := Shown->New[1];
+		shown[0] := Card->New();
+		return shown;
+	}
+
+	function : CountOf(values : Int[], value : Int) ~ Int {
+		count := 0;
+		each(k : values) {
+			if(values[k] = value) { count += 1; };
+		};
+		return count;
 	}
 
 	function : MakeItems() ~ Item[] {

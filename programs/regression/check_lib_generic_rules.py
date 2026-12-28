@@ -841,6 +841,47 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
 }
+class PZo {
+  function : Pick(a : Mammal) ~ String { return "mammal"; }
+  function : Pick(a : Animal) ~ String { return "animal"; }
+  function : Pick(a : Base) ~ String { return "base"; }
+  function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Num(a : Mammal, n : Int) ~ String { return "mammal_int"; }
+  function : Num(a : Animal, n : Int) ~ String { return "animal_int"; }
+  function : Num(a : Animal, n : Float) ~ String { return "animal_float"; }
+  function : Side(a : Animal) ~ String { return "animal"; }
+  function : Side(a : Aged) ~ String { return "aged"; }
+  function : Same<T>(a : T, b : T) ~ String { return "generic"; }
+  function : Same(a : Animal, b : Animal) ~ String { return "animal"; }
+  function : Only<T>(a : T, b : T) ~ T { return b; }
+  function : Cells<T>(a : Cell<T>, b : Cell<T>) ~ String { return "generic"; }
+  function : Cells(a : Base, b : Base) ~ String { return "base"; }
+}
+class PZm { New() {}
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; }
+  method : public : Pick(a : Animal) ~ String { return "animal"; }
+}
+class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
+class PZc<T : Mammal> { New() {}
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Link(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); }
+  method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
+}
+class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
+class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Wrap() ~ () ~ Cell<T> { return \() ~ Cell<T> : () => Cell->New(@v)<T>; }
+  method : public : First() ~ (T[]) ~ T { return \(T[]) ~ T : (x) => x[0]; }
+  method : public : Take(f : (T) ~ T) ~ T { return f(@v); }
+  method : public : Run() ~ String { f := Same(); g := Mk(); w := Wrap(); a := T->New[1]; a[0] := @v; h := First();
+    return f(@v)->Name() + g()->Name() + w()->Get()->Name() + h(a)->Name() + Take(\(T) ~ T : (x) => x)->Name(); }
+}
+class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
+}
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
 class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
@@ -1635,6 +1676,47 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : F() ~ String { return @v->As(Cat)->Purr(); }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
+}
+class PZo {
+  function : Pick(a : Mammal) ~ String { return "mammal"; }
+  function : Pick(a : Animal) ~ String { return "animal"; }
+  function : Pick(a : Base) ~ String { return "base"; }
+  function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Num(a : Mammal, n : Int) ~ String { return "mammal_int"; }
+  function : Num(a : Animal, n : Int) ~ String { return "animal_int"; }
+  function : Num(a : Animal, n : Float) ~ String { return "animal_float"; }
+  function : Side(a : Animal) ~ String { return "animal"; }
+  function : Side(a : Aged) ~ String { return "aged"; }
+  function : Same<T>(a : T, b : T) ~ String { return "generic"; }
+  function : Same(a : Animal, b : Animal) ~ String { return "animal"; }
+  function : Only<T>(a : T, b : T) ~ T { return b; }
+  function : Cells<T>(a : Cell<T>, b : Cell<T>) ~ String { return "generic"; }
+  function : Cells(a : Base, b : Base) ~ String { return "base"; }
+}
+class PZm { New() {}
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; }
+  method : public : Pick(a : Animal) ~ String { return "animal"; }
+}
+class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
+class PZc<T : Mammal> { New() {}
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Link(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); }
+  method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
+}
+class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
+class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Wrap() ~ () ~ Cell<T> { return \() ~ Cell<T> : () => Cell->New(@v)<T>; }
+  method : public : First() ~ (T[]) ~ T { return \(T[]) ~ T : (x) => x[0]; }
+  method : public : Take(f : (T) ~ T) ~ T { return f(@v); }
+  method : public : Run() ~ String { f := Same(); g := Mk(); w := Wrap(); a := T->New[1]; a[0] := @v; h := First();
+    return f(@v)->Name() + g()->Name() + w()->Get()->Name() + h(a)->Name() + Take(\(T) ~ T : (x) => x)->Name(); }
+}
+class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -37002,6 +37084,134 @@ class Qb3102<T : PTh2 & PTh3 & PTh1> { @v : T; New(v : T) { @v := v; } method : 
   function : RunR<T : PTl2 & PTl1>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p, \(Int) ~ Int : (n) => n + 1); } }''',
      r'''    (Qb3103->Run(PTl->New(), Pup->New("p")) + " " + Qb3103->RunR(PTl->New(), Pup->New("p")))->PrintLine();''',
      'animal_mammal_2 animal_mammal_2', False),
+    # An argument of a type parameter is as far from one class as from
+    # another by its own type, so 'Pick(Mammal)' and 'Pick(Animal)' were not
+    # ranked for a 'T : Pup' and the call was refused. Where no method is
+    # chosen it is measured from its bounds: a step to the bound, and on from
+    # there.
+    ('r32_bound_ranks_function',
+     r'''class Qr3201 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v); }
+  function : RunD<T : Dog>(v : T) ~ String { return PZo->Pick(v); }
+  function : RunB<T>(v : T) ~ String { return PZo->Pick(v); } }''',
+     r'''    (Qr3201->Run(Pup->New("p")) + " " + Qr3201->RunD(Dog->New("d")) + " " + Qr3201->RunB(Dog->New("d")))->PrintLine();''',
+     'mammal animal base', False),
+    ('r32_bound_ranks_class_parameter',
+     r'''class Qr3202<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZo->Pick(@v) + " " + PZm->New()->Pick(@v); } }''',
+     r'''    Qr3202->New(Pup->New("p"))<Pup>->Run()->PrintLine();''',
+     'mammal mammal', False),
+    ('r32_bound_ranks_own_overloads',
+     r'''class Qr3203 { function : Pick(a : Mammal) ~ String { return "own_mammal"; } function : Pick(a : Animal) ~ String { return "own_animal"; }
+  function : Run<T : Pup>(v : T) ~ String { return Pick(v); } }
+class Qr3204<T : Pup> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; } method : public : Pick(a : Animal) ~ String { return "animal"; } method : public : Pick(a : T) ~ String { return "t"; }
+  method : public : Run() ~ String { return Pick(@v) + " " + Pick(@v->As(Mammal)) + " " + Pick(@v->As(Animal)); } }''',
+     r'''    (Qr3203->Run(Pup->New("p")) + " " + Qr3204->New(Pup->New("p"))<Pup>->Run())->PrintLine();''',
+     'own_mammal t mammal animal', False),
+    ('r32_bound_ranks_other_argument',
+     r'''class Qr3205 { function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1) + " " + PZo->Num(v, 1.5); } }''',
+     r'''    Qr3205->Run(Pup->New("p"))->PrintLine();''',
+     'mammal_int animal_float', False),
+    # (the nearest of its bounds: an interface that is a bound is a step
+    # away, the parent of a bound's class two)
+    ('r32_bound_ranks_second_bound',
+     r'''class Qr3206 { function : Run<T : Cat & Aged>(v : T) ~ String { return PZo->Side(v); }
+  function : RunR<T : Aged & Cat>(v : T) ~ String { return PZo->Side(v); } }''',
+     r'''    (Qr3206->Run(PZa->New("a")) + " " + Qr3206->RunR(PZa->New("a")))->PrintLine();''',
+     'aged aged', False),
+    # (a child's methods beside its parent's: the parent's nearer one)
+    ('r32_bound_ranks_parent',
+     r'''class Qr3207 from PZm { New() { Parent(); } method : public : Pick(a : Base) ~ String { return "child_base"; } }
+class Qr3208 { function : Run<T : Pup>(v : T) ~ String { return Qr3207->New()->Pick(v); } function : RunC<T : Cat>(v : T) ~ String { return Qr3207->New()->Pick(v); } }''',
+     r'''    (Qr3208->Run(Pup->New("p")) + " " + Qr3208->RunC(Cat->New("c")))->PrintLine();''',
+     'mammal animal', False),
+    # (a cast still chooses, and what was chosen before is chosen as before)
+    ('r32_bound_ranks_cast',
+     r'''class Qr3209 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v->As(Animal)) + " " + PZo->Two(v->As(Mammal), v->As(Animal)) + " " + PZo->Two(v->As(Animal), v); } }''',
+     r'''    Qr3209->Run(Pup->New("p"))->PrintLine();''',
+     'animal mammal_animal animal_mammal', False),
+    # Two type parameters with one bound both read as it, so 'Same<T>(a : T,
+    # b : T)' took an 'A' and a 'B' as one 'T', was chosen before the
+    # 'Same(Animal, Animal)' that takes them, and the call was refused for the
+    # second argument. 'T' is one of them, not both.
+    ('r33_two_parameters_plain_overload',
+     r'''class Qr3301 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Same(a, b) + " " + PZo->Same(a, a) + " " + PZo->Same(b, b); } }
+class Qr3302<A : Dog, B : Dog> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; } method : public : Run() ~ String { return PZo->Same(@a, @b) + " " + PZo->Same(@b, @b); } }''',
+     r'''    (Qr3301->Run(Dog->New("d"), Dog->New("e")) + " " + Qr3302->New(Dog->New("d"), Dog->New("e"))<Dog, Dog>->Run())->PrintLine();''',
+     'animal generic generic animal generic', False),
+    ('r33_two_parameters_own_overload',
+     r'''class Qr3303 { function : Same<T>(a : T, b : T) ~ String { return "own_generic"; } function : Same(a : Animal, b : Animal) ~ String { return "own_animal"; }
+  function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return Same(a, b) + " " + Same(b, b); } }''',
+     r'''    Qr3303->Run(Dog->New("d"), Dog->New("e"))->PrintLine();''',
+     'own_animal own_generic', False),
+    ('r33_two_parameters_type_arguments',
+     r'''class Qr3304 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Cells(Cell->New(a)<A>, Cell->New(b)<B>) + " " + PZo->Cells(Cell->New(a)<A>, Cell->New(a)<A>); } }''',
+     r'''    Qr3304->Run(Dog->New("d"), Dog->New("e"))->PrintLine();''',
+     'base generic', False),
+    # (one type parameter twice, and a class with one of its own, are taken as before)
+    ('r33_one_parameter_twice',
+     r'''class Qr3305 { function : Run<A : Dog>(a : A, b : A, d : Dog) ~ String { return PZo->Only(a, b)->Name() + PZo->Only(b, a)->Name() + PZo->Only(d, a)->Name(); } }''',
+     r'''    Qr3305->Run(Dog->New("d"), Dog->New("e"), Dog->New("f"))->PrintLine();''',
+     'edd', False),
+    # A value cast to a type parameter of the class, then called:
+    # 'b->As(T)->Name()' was looked up in a class named 'T' ("Undefined class
+    # reference"), and what a call returns, cast, was "Undefined class: 'T'".
+    # The call is the bound's, as it is on a variable of type 'T'.
+    ('r34_cast_parameter_call_library',
+     r'''''',
+     r'''    c := PZc->New()<Pup>; a := Base->New[1]; a[0] := Pup->New("e");
+    (c->Var(Pup->New("v")) + c->Link(Cell->New(Pup->New("l")->As(Base))<Base>) + c->Elem(a) + PZn->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vlepp3', False),
+    ('r34_cast_parameter_call_own',
+     r'''class Qr3401<T : Mammal> { @b : Base; New(b : Base) { @b := b; }
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Field() ~ String { return @b->As(T)->Name() + (@b)->As(T)->Name(); }
+  method : public : Link(c : Cell<Base>) ~ String { t : T := c->Get()->As(T); return t->Name() + c->Get()->As(T)->Name(); }
+  method : public : Give(b : Base) ~ T { return b->As(T); }
+  method : public : Again(b : Base) ~ String { return Give(b)->As(T)->Name(); } }
+class Qr3402<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }''',
+     r'''    g := Qr3401->New(Pup->New("f"))<Pup>;
+    (g->Var(Pup->New("v")) + g->Field() + g->Link(Cell->New(Pup->New("l")->As(Base))<Base>) + g->Again(Pup->New("a")) + Qr3402->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vffllapp3', False),
+    # A lambda whose type names a type parameter of the class that has a
+    # bound: its function's signature was written with 'T' and looked up, or
+    # its return compared, with the bound's name ("Undefined function/method
+    # call: '#{L0}#(..)'", "Mismatch function return types").
+    ('r35_lambda_bounded_parameter_library',
+     r'''''',
+     r'''    l := PZl->New(Pup->New("p"))<Pup>; f := l->Same(); g := l->Mk(); w := l->Wrap(); h : () ~ Pup := l->Mk();
+    (l->Run() + " " + f(Pup->New("q"))->Label() + g()->Name() + w()->Get()->Name() + h()->Name())->PrintLine();''',
+     'ppppp pupppp', False),
+    ('r35_lambda_bounded_parameter_own',
+     r'''class Qr3501<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Up() ~ () ~ Mammal { return \() ~ T : () => @v; }
+  method : public : Run() ~ String { f : (T) ~ T := \(T) ~ T : (x) => x; g := \() ~ T : () => @v; n := \(T) ~ String : (x) => x->Name();
+    w := \(Int) ~ Cell<T> : (i) => Cell->New(@v)<T>; a := T->New[1]; a[0] := @v; h := \(T[]) ~ T : (x) => x[0];
+    return f(@v)->Name() + g()->Name() + n(@v) + w(1)->Get()->Name() + h(a)->Name(); } }
+class Qr3502<T : Named & Aged> { @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \(T) ~ T : (x) => x; g := \() ~ Cell<T> : () => Cell->New(@v)<T>; return f(@v)->Label() + f(@v)->Age()->ToString() + g()->Get()->Age()->ToString(); } }''',
+     r'''    q := Qr3501->New(Pup->New("p"))<Pup>; f := q->Same(); g := q->Mk(); u := q->Up();
+    (q->Run() + " " + f(Pup->New("q"))->Name() + g()->Label() + u()->Name() + " " + Qr3502->New(Person->New())<Person>->Run())->PrintLine();''',
+     'ppppp qpupp pp33', False),
+    # What a call returns, indexed, is an element: 'box->Items()[0]->Age()'
+    # was looked up in the first bound of 'T' alone, as a method of the array
+    # itself would be, and 'Age' of the second bound was "Undefined".
+    ('r36_indexed_result_second_bound',
+     r'''class Qr3601<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + @items[0]->Age()->ToString() + Items()->Size()->ToString(); } }
+class Qr3602 { function : Run<T : Named & Aged>(box : Qr3601<T>) ~ Int { return box->Items()[0]->Age() + box->Items()->Size(); }
+  function : Lib<T : Named & Aged>(box : PZb<T>) ~ Int { return box->Items()[0]->Age() + box->Items()->Size(); } }''',
+     r'''    box := Qr3601->New(Person->New())<Person>; lib := PZb->New(Person->New())<Person>;
+    (box->In() + " " + Qr3602->Run(box)->ToString() + " " + box->Items()[0]->Age()->ToString() + " " + lib->In() + " " + Qr3602->Lib(lib)->ToString())->PrintLine();''',
+     'pp331 4 3 pp31 4', False),
+    ('r36_indexed_result_bound_overloads',
+     r'''class Qr3603<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p->As(Mammal), p->As(Animal)) + " " + Items()[0]->Pick(p->As(Animal), p); } }''',
+     r'''    Qr3603->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
+     'mammal_animal animal_mammal', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -53144,6 +53354,124 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      TIE),
     ('r31_bound_tie_typed_lambda_reversed_refused',
      r'''class Qb3112<T : PTl2 & PTl1> { @v : T; New(v : T) { @v := v; } method : public : Run(p : Pup) ~ String { return @v->Pick(p, p, \(Int) ~ Int : (n) => n + 1); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    # An argument of a type parameter, measured from its bounds, still leaves
+    # two methods that take the call and neither nearer.
+    ('r32_bound_ranks_tie_refused',
+     r'''class Qr3211 { function : Run<T : Pup>(v : T) ~ String { return PZo->Two(v, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Two(..)'",
+     "Undefined function/method call: 'Two(..)'"),
+    ('r32_bound_ranks_own_tie_refused',
+     r'''class Qr3212 { function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Run<T : Pup>(v : T) ~ String { return Two(v, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Two(..)'",
+     "Undefined function/method call: 'Two(..)'"),
+    # (a bound that is an interface is as near as the parent of the other
+    # bound's class)
+    ('r32_bound_ranks_bounds_tie_refused',
+     r'''class Qr3213 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Named) ~ String { return "named"; }
+  function : Run<T : Pup>(v : T) ~ String { return Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    # (no bound of the parameter is the class)
+    ('r32_bound_ranks_none_fits_refused',
+     r'''class Qr3214 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Cat) ~ String { return "cat"; }
+  function : Run<T : Dog>(v : T) ~ String { return Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    # Two type parameters with one bound are not one 'T'.
+    ('r33_two_parameters_refused',
+     r'''class Qr3311 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Only(a, b)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    ('r33_two_class_parameters_refused',
+     r'''class Qr3312<A : Dog, B : Dog> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; } method : public : Run() ~ String { return PZo->Only(@a, @b)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    ('r33_two_parameters_type_arguments_refused',
+     r'''class Qr3313 { function : Both<T>(a : Cell<T>, b : Cell<T>) ~ T { return b->Get(); }
+  function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return Both(Cell->New(a)<A>, Cell->New(b)<B>)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    # (a parameter first and its bound's class after it, as before)
+    ('r33_parameter_then_class_refused',
+     r'''class Qr3314 { function : Run<A : Dog>(a : A, d : Dog) ~ String { return PZo->Only(a, d)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'A' and class/enum 'Dog'",
+     "Invalid cast between generic: 'A' and class/enum 'Dog'"),
+    # A call after a cast to a type parameter of the class is one of its
+    # bound's methods.
+    ('r34_cast_parameter_no_method_refused',
+     r'''class Qr3411<T : Mammal> { New() {} method : public : Run(b : Base) ~ String { return b->As(T)->Bark(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Bark(..)'",
+     "Undefined function/method call: 'Bark(..)'"),
+    ('r34_cast_result_no_method_refused',
+     r'''class Qr3412<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Bark(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Bark(..)'",
+     "Undefined function/method call: 'Bark(..)'"),
+    # A lambda's type parameter of the class is that one: not its bound, a
+    # class, or another parameter with the same bound.
+    ('r35_lambda_as_bound_refused',
+     r'''class Qr3511<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : (Mammal) ~ Mammal := \(T) ~ T : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(Mammal) ~ Mammal' and '(T) ~ T'",
+     "Incompatible generic type arguments: '(Mammal) ~ Mammal' and '(T) ~ T'"),
+    ('r35_lambda_from_bound_refused',
+     r'''class Qr3512<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : (T) ~ T := \(Mammal) ~ Mammal : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(T) ~ T' and '(Mammal) ~ Mammal'",
+     "Incompatible generic type arguments: '(T) ~ T' and '(Mammal) ~ Mammal'"),
+    ('r35_lambda_returns_bound_refused',
+     r'''class Qr3513<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \(T) ~ T : (x) => Mammal->New("m"); return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'",
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'"),
+    ('r35_lambda_takes_bound_refused',
+     r'''class Qr3514<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \(T) ~ T : (x) => x; return f(Mammal->New("m"))->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'",
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'"),
+    ('r35_lambda_other_parameter_refused',
+     r'''class Qr3515<T : Mammal, U : Mammal> { @v : T; @u : U; New(v : T, u : U) { @v := v; @u := u; } method : public : Run() ~ String { f := \(T) ~ U : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generics: 'U' and 'T'",
+     "Invalid cast between generics: 'U' and 'T'"),
+    ('r35_lambda_result_other_class_refused',
+     r'''''',
+     r'''l := PZl->New(Pup->New("p"))<Pup>; h : () ~ Cat := l->Mk(); h()->Purr()->PrintLine();''',
+     "Invalid function type: expected () ~ Cat, found () ~ Pup",
+     "Invalid function type: expected () ~ Cat, found () ~ Pup"),
+    # An element of what a call returns has its bounds' methods, and the
+    # array has not.
+    ('r36_indexed_result_no_method_refused',
+     r'''class Qr3611<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In() ~ String { return Items()[0]->Purr(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Purr(..)'",
+     "Undefined function/method call: 'Purr(..)'"),
+    ('r36_array_result_no_bound_method_refused',
+     r'''class Qr3612<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In() ~ Int { return Items()->Age(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Age(..)'",
+     "Undefined function/method call: 'Age(..)'"),
+    # (methods of two bounds that take the call alike: it was compiled, and
+    # the program refused when it was loaded, "a method called on an object
+    # of another class")
+    ('r36_indexed_result_bound_tie_refused',
+     r'''class Qr3613<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
      r'''"x"->PrintLine();''',
      TIE,
      TIE),

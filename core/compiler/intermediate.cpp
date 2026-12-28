@@ -7617,11 +7617,15 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     }
 
     // an array result is parameter 0 as any whole array is
-    if(prev_type && prev_type->GetDimension() > 0) {
+    // (one that is indexed is its element: 'Items()[i]->Add(5)' on an object
+    // is a call on an instance, its arguments emitted first. Taken for the
+    // array, the 5 was emitted after the element and was the call's receiver.)
+    const bool is_element = prev_call->GetCallIndices() != nullptr;
+    if(prev_type && prev_type->GetDimension() > 0 && !is_element) {
       return true;
     }
 
-    if(prev_type && prev_type->GetDimension() == 0) {
+    if(prev_type && (prev_type->GetDimension() == 0 || is_element)) {
       switch(prev_type->GetType()) {
       case frontend::BOOLEAN_TYPE:
       case frontend::BYTE_TYPE:

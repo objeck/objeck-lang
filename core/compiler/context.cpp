@@ -4467,6 +4467,17 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
     method->EncodeSignature(current_class, program, linker);
     current_class->AssociateMethod(method);
 
+    // The names the signature was just written with. Analyzing the body gives
+    // a parameter of a bounded type parameter of the class, 'T : Dog', its
+    // bound's name, in place, and the reference to the function below was then
+    // written with 'Dog' for a function encoded with 'T': a '\(T) ~ T' in a
+    // 'G<T : Dog>' was "Undefined function/method call: '#{L0}#(..)'".
+    std::vector<std::wstring> encoded_names;
+    for(size_t i = 0; i < declarations.size(); ++i) {
+      Type* declared = declarations[i]->GetEntry()->GetType();
+      encoded_names.push_back(declared && declared->GetType() == CLASS_TYPE ? declared->GetName() : L"");
+    }
+
     // check method and restore context; a lambda nested in a lambda body re-enters
     // here, so the enclosing lambda's capture state is saved and restored
     Lambda* prev_capture_lambda = capture_lambda;
@@ -4534,7 +4545,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
       // create method call
       MethodCall* method_call = TreeFactory::Instance()->MakeMethodCall(method->GetFileName(), method->GetLineNumber(), method->GetLinePosition(),
                                                                         -1, -1, method->GetEndLineNumber(), method->GetEndLinePosition(),
-                                                                        current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list));
+                                                                        current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list, &encoded_names));
       method_call->SetFunctionalReturn(method->GetReturn());
       method_call->SetClassReceiver();   // this class, also where a variable has its name
       AnalyzeMethodCall(method_call, depth + 1);
@@ -4572,7 +4583,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
  * maps lambda decelerations
  * to parameter std::list
  ****************************/
-ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations)
+ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names)
 {
   ExpressionList* expressions = TreeFactory::Instance()->MakeExpressionList();
 
@@ -4606,7 +4617,8 @@ ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarat
       break;
 
     case CLASS_TYPE:
-      ident = dclr_type->GetName();
+      // (by the name the function's signature has: see BuildLambdaFunction)
+      ident = encoded_names && i < encoded_names->size() && !(*encoded_names)[i].empty() ? (*encoded_names)[i] : dclr_type->GetName();
       break;
 
     // A function-typed parameter, e.g. \((Int) ~ Int, Int) ~ Int : (fn, a) => ...
@@ -7377,6 +7389,14 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, std::w
     else {
       type = expression->GetCastType();
     }
+    // A cast to a type parameter of this class, 'b->As(T)->Pick(1)': the call
+    // is looked up in what 'T' reads as, its bound, as a call on a variable of
+    // type 'T' is. The cast's type still had the parameter's name, which is no
+    // class, and the call was refused ("Undefined class reference").
+    if(type == expression->GetCastType() && type->GetType() == CLASS_TYPE && !type->IsResolved() && current_class &&
+       current_class->GetGenericClass(type->GetName()) && current_class->GetGenericClass(type->GetName())->HasGenericInterface()) {
+      ResolveClassEnumType(type);
+    }
   }
   // process non-cast
   // the answer of 'p->Me()->TypeOf(C)'
@@ -7740,11 +7760,11 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
  * is of, and the value is cast to it before the call
  * (IntermediateEmitter::EmitMethodCall).
  ****************************/
-void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
+void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element)
 {
   Class* first_klass = klass;
   LibraryClass* first_lib_klass = klass ? nullptr : lib_klass;
-  ChooseBoundClass(type, method_call, klass, lib_klass);
+  ChooseBoundClass(type, method_call, klass, lib_klass, element);
   if(klass != first_klass || (klass ? nullptr : lib_klass) != first_lib_klass) {
     method_call->SetBoundReceiver(klass, lib_klass);
   }
@@ -7753,14 +7773,16 @@ void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Clas
   }
 }
 
-void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
+void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element)
 {
   if(!type || type->GetType() != CLASS_TYPE || !current_class || (!klass && !lib_klass) || !method_call->GetCallingParameters()) {
     return;
   }
 
-  // (an array's own methods are not its elements')
-  if(type->GetDimension() > 0 && !(method_call->GetVariable() && method_call->GetVariable()->GetIndices())) {
+  // (an array's own methods are not its elements'. An element is an indexed
+  // variable, or what a call returns, indexed: 'box->Items()[0]->Age()' was
+  // looked up in the first bound alone, as the array's own would be)
+  if(type->GetDimension() > 0 && !element && !(method_call->GetVariable() && method_call->GetVariable()->GetIndices())) {
     return;
   }
 
@@ -7883,7 +7905,7 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
             continue;
           }
           matches.push_back(new MethodCallSelection(expr_params, probe_candidates[j].ranks, probe_candidates[j].details,
-                                                    probe_candidates[j].closeness));
+                                                    probe_candidates[j].closeness, probe_candidates[j].bound_closeness));
           match_bounds.push_back(i);
           match_names.push_back(probe_candidates[j].name);
           match_methods.push_back(std::make_pair(probe_candidates[j].method, probe_candidates[j].lib_method));
@@ -8418,7 +8440,9 @@ void ContextAnalyzer::AnalyzeChainLink(Expression* expression, MethodCall* metho
           ProcessError(static_cast<Expression*>(method_call), L"Invalid class type or assignment");
       }
       method_call->SetEnumCall(is_enum_call);
-      SelectBoundClass(expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType(), method_call, klass, lib_klass);
+      SelectBoundClass(expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType(), method_call, klass, lib_klass,
+                       expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallIndices() &&
+                       !expression->GetCastType());
       // a call on a cast value, '(b)->As(Cell<Dog>)->Get()' or 'v->Get(0)->As(Cell<Dog>)->Get()', is on
       // what the cast says: its type arguments are the receiver's
       if(expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE && expression->GetCastType()->HasGenerics() &&
@@ -9146,6 +9170,103 @@ int ContextAnalyzer::ParameterCloseness(Type* resolved, Expression* argument, Ex
 }
 
 /****************************
+ * The number of classes up from a class to another: 0 the class itself, 1
+ * its parent or an interface of its own, and so on; 1000 for System.Base,
+ * past them all; -1 where the one is not the other. As ParameterCloseness
+ * counts them.
+ ****************************/
+int ContextAnalyzer::ClassSteps(const std::wstring &from_name, const std::wstring &to_name)
+{
+  Type* from = TypeFactory::Instance()->MakeType(CLASS_TYPE, from_name);
+  Class* klass = nullptr; LibraryClass* lib_klass = nullptr;
+  if(!ResolveClassEnumType(from) || !GetProgramOrLibraryClass(from, klass, lib_klass)) {
+    return -1;
+  }
+
+  for(int steps = 0; steps < 256 && (klass || lib_klass); ++steps) {
+    if((klass ? klass->GetName() : lib_klass->GetName()) == to_name) {
+      return steps;
+    }
+
+    // an interface of this class is one step from it
+    const std::vector<std::wstring> interface_names = klass ? klass->GetInterfaceNames() : lib_klass->GetInterfaceNames();
+    for(size_t i = 0; i < interface_names.size(); ++i) {
+      Class* inf_klass = SearchProgramClasses(interface_names[i]);
+      LibraryClass* inf_lib_klass = inf_klass ? nullptr : SearchLibraryClasses(interface_names[i], program->GetLibUses());
+      if((inf_klass && inf_klass->GetName() == to_name) || (inf_lib_klass && inf_lib_klass->GetName() == to_name)) {
+        return steps + 1;
+      }
+    }
+
+    if(klass) {
+      if(klass->GetParent()) {
+        klass = klass->GetParent();
+      }
+      else {
+        lib_klass = klass->GetLibraryParent();
+        klass = nullptr;
+      }
+    }
+    else {
+      lib_klass = SearchLibraryClasses(lib_klass->GetParentName(), program->GetLibUses());
+    }
+  }
+
+  return to_name == L"System.Base" ? 1000 : -1;
+}
+
+/****************************
+ * How near a parameter is to its argument (ParameterCloseness), with an
+ * argument of a type parameter of the method or class being analyzed
+ * measured from its bounds: a 'T : Dog' is a step from Dog, two from Dog's
+ * parent, and as near to a class as the nearest of its bounds is ('T : Dog &
+ * Aged'). It is 'closeness' for every other argument, and for a parameter
+ * that is the type parameter itself or its first bound's class, which the
+ * argument is taken as without a conversion. Used only to choose among
+ * methods a call would otherwise be refused for (SelectByBounds): what was
+ * chosen before is chosen as before.
+ ****************************/
+int ContextAnalyzer::BoundCloseness(Type* resolved, Expression* argument, Expression* passed, int rank, int closeness, const int depth)
+{
+  if(closeness != PARAMETER_CONVERTED || rank != 1 || passed != argument || !resolved || !current_class) {
+    return closeness;
+  }
+
+  Type* argument_type = GetExpressionType(argument, depth + 1);
+  if(!argument_type || resolved->GetType() != CLASS_TYPE || argument_type->GetType() != CLASS_TYPE ||
+     resolved->GetDimension() != 0 || argument_type->GetDimension() != 0 || !IsScalar(argument) || resolved->HasMethodGeneric() ||
+     !TypeParameterName(resolved, true).empty() || TypeParameterName(argument_type, true).empty()) {
+    return closeness;
+  }
+
+  Type* to = TypeFactory::Instance()->MakeType(CLASS_TYPE, resolved->GetName());
+  if(!ResolveClassEnumType(to)) {
+    return closeness;
+  }
+
+  // the bound the value reads as (a parameter with none reads as itself, and
+  // is no class), then the others
+  std::vector<std::wstring> bound_names;
+  if(argument_type->GetName() != TypeParameterName(argument_type, true)) {
+    bound_names.push_back(argument_type->GetName());
+  }
+  const std::vector<Type*> others = OtherBounds(argument_type);
+  for(size_t i = 0; i < others.size(); ++i) {
+    bound_names.push_back(others[i]->GetName());
+  }
+
+  int nearest = -1;
+  for(size_t i = 0; i < bound_names.size(); ++i) {
+    const int steps = ClassSteps(bound_names[i], to->GetName());
+    if(steps > -1 && (nearest < 0 || steps < nearest)) {
+      nearest = steps;
+    }
+  }
+
+  return nearest < 0 ? closeness : nearest + 1;
+}
+
+/****************************
  * The ToString an object operand
  * of a concatenation calls: its
  * class's own, else the nearest
@@ -9374,6 +9495,19 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
     else if(found->second->GetName() != binding->GetName() || found->second->GetDimension() != binding->GetDimension()) {
       error = L"Type parameter '" + name + L"' is bound to both '" + FormatTypeString(found->second->GetName()) +
         L"' and '" + FormatTypeString(binding->GetName()) + L"'";
+      return false;
+    }
+    // Bound to a type parameter of the caller, 'A : Dog', it is that one alone:
+    // another parameter with the same bound, or the bound's class itself, is no
+    // 'A'. Both read as the bound, so 'Pick<T>(a : T, b : T)' took an 'A' and a
+    // 'B', was chosen before a 'Pick(Animal, Animal)' that takes them, and the
+    // call was refused for the second argument ("Invalid cast between
+    // generics"). (One of the two a class and not a type parameter is left to
+    // the check of the arguments, as before.)
+    else if(!found->second->GetScopeGeneric().empty() && !binding->GetScopeGeneric().empty() &&
+            found->second->GetScopeGeneric() != binding->GetScopeGeneric()) {
+      error = L"Type parameter '" + name + L"' is bound to both '" + found->second->GetScopeGeneric() + L"' and '" +
+        binding->GetScopeGeneric() + L"'";
       return false;
     }
     return true;
@@ -11372,7 +11506,9 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         const int compare = box_ranks[j] ? box_ranks[j] : MatchCallingParameter(boxed_resolved_params[j], method_type, klass, nullptr, depth);
         match->AddParameterMatch(compare);
         match->AddParameterDetail(ParameterDetail(method_parms[j + offset]->GetEntry()->GetType(), method_type, boxed_resolved_params[j], compare, depth));
-        match->AddParameterCloseness(ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth));
+        const int closeness = ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth);
+        match->AddParameterCloseness(closeness);
+        match->AddBoundCloseness(BoundCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, closeness, depth));
       }
       if(!open_error.empty()) {
         match->SetUnbound();
@@ -11437,6 +11573,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
+        candidate.bound_closeness = matches[i]->GetBoundCloseness();
         probe_candidates.push_back(candidate);
       }
     }
@@ -11540,7 +11677,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
           continue;
         }
         matches.push_back(new MethodCallSelection(expr_params, probe_candidates[i].ranks, probe_candidates[i].details,
-                                                  probe_candidates[i].closeness));
+                                                  probe_candidates[i].closeness, probe_candidates[i].bound_closeness));
         parent_candidates.push_back(probe_candidates[i]);
       }
       probe_candidates.clear();
@@ -12231,7 +12368,9 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
         const int compare = box_ranks[j] ? box_ranks[j] : MatchCallingParameter(boxed_resolved_params[j], method_type, nullptr, klass, depth);
         match->AddParameterMatch(compare);
         match->AddParameterDetail(ParameterDetail(method_parms[j + offset], method_type, boxed_resolved_params[j], compare, depth));
-        match->AddParameterCloseness(ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth));
+        const int closeness = ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth);
+        match->AddParameterCloseness(closeness);
+        match->AddBoundCloseness(BoundCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, closeness, depth));
       }
       if(!open_error.empty()) {
         match->SetUnbound();
@@ -12282,6 +12421,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
+        candidate.bound_closeness = matches[i]->GetBoundCloseness();
         probe_candidates.push_back(candidate);
       }
     }
@@ -13516,6 +13656,12 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
 
     // check return type
     Type* rtrn_type = method_call->GetFunctionalReturn();
+    // (a lambda's own function is referred to with the type it was built
+    // with, so there is nothing to compare; and its signature was written
+    // before its body was analyzed, which gives a bounded type parameter of
+    // the class its bound's name: a '\() ~ T' in a 'G<T : Dog>' was compared
+    // as 'Dog' with the 'T' of its own signature and refused)
+    const bool own_lambda = method->IsLambda() && rtrn_type == method->GetReturn();
     if(rtrn_type->GetType() != method->GetReturn()->GetType() || rtrn_type->GetDimension() != method->GetReturn()->GetDimension()) {
       ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
     }
@@ -13525,7 +13671,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
         // a reference to a function returning 'Vector<Thing>' never matched
         const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + EncodeResolvedGenerics(rtrn_type) +
           std::wstring(rtrn_type->GetDimension(), L'*');
-        if(rtrn_encoded_name != method->GetEncodedReturn()) {
+        if(!own_lambda && rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
       }
@@ -13540,7 +13686,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
       // arguments. Only that both were function types was looked at, and
       // 'Make() ~ () ~ Cell<Cat>' named a function returning '() ~ Cell<Dog>'.
       const std::wstring rtrn_encoded_name = L"m." + EncodeFunctionType(rtrn_type->GetFunctionParameters(), rtrn_type->GetFunctionReturn());
-      if(rtrn_encoded_name != method->GetEncodedReturn()) {
+      if(!own_lambda && rtrn_encoded_name != method->GetEncodedReturn()) {
         ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
       }
     }
@@ -20939,6 +21085,13 @@ void ContextAnalyzer::AnalyzeVariableCast(Type* to_type, Expression* expression)
 {
   if(to_type && to_type->GetType() == CLASS_TYPE && expression->GetCastType() && to_type->GetDimension() < 1 &&
      to_type->GetName() != L"System.Base" && to_type->GetName() != L"Base") {
+    // (a type parameter of this class reads as its bound, as it does for a
+    // variable's cast: for what a call returns, 'c->Get()->As(T)', its name
+    // was looked up as a class, "Undefined class: 'T'")
+    if(!to_type->IsResolved() && current_class && current_class->GetGenericClass(to_type->GetName()) &&
+       current_class->GetGenericClass(to_type->GetName())->HasGenericInterface()) {
+      ResolveClassEnumType(to_type);
+    }
     const std::wstring to_class_name = to_type->GetName();
     if(SearchProgramEnums(to_class_name) ||
        SearchLibraryEnums(to_class_name, program->GetLibUses(current_class->GetFileName()))) {
@@ -22005,6 +22158,15 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
     match_index = SelectClosestMatch(matches);
   }
   if(match_index == -1) {
+    // an argument of a type parameter, by its bounds: 'Pick(Mammal)' before
+    // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused.
+    const int bound_index = SelectByBounds(matches);
+    if(bound_index > -1) {
+      method_call->GetCallingParameters()->SetExpressions(matches[bound_index]->GetCallingParameters());
+      return matches[bound_index]->GetLibraryMethod();
+    }
+  }
+  if(match_index == -1) {
     // (more than one takes the call, and none is the one to choose)
     is_tied = true;
     return nullptr;
@@ -22073,6 +22235,16 @@ Method* MethodCallSelector::GetSelection()
     // none fits its first argument exactly: the one that fits every argument
     // at least as well as each other, where there is one
     match_index = SelectClosestMatch(matches);
+  }
+  if(match_index == -1) {
+    // an argument of a type parameter, by its bounds: 'Pick(Mammal)' before
+    // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused.
+    const int bound_index = SelectByBounds(matches);
+    if(bound_index > -1) {
+      chosen = matches[bound_index];
+      method_call->GetCallingParameters()->SetExpressions(matches[bound_index]->GetCallingParameters());
+      return matches[bound_index]->GetMethod();
+    }
   }
   if(match_index == -1) {
     // (more than one takes the call, and none is the one to choose)
