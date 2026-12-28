@@ -3909,7 +3909,7 @@ result->GetText()->PrintLine();
 			running := true;
 			# what a turn that a provider paused has said so far: the answer is the whole turn
 			said := "";
-			# and, once that turn has gone on to tools, what it had said, for a run that ends without an answer
+			# and what such turns had said before their tool steps, for a run that ends without an answer
 			held := "";
 			paused := false;
 			while(running) {
@@ -3921,7 +3921,7 @@ result->GetText()->PrintLine();
 				else if(step_number >= @max_steps) {
 					why := paused ? "the model's turn was still paused after {$@max_steps} steps"
 						: "the model was still asking for tools after {$@max_steps} steps";
-					result->Finish(said, "max_steps", why);
+					result->Finish("{$held}{$said}", "max_steps", why);
 					running := false;
 				}
 				else {
@@ -4025,7 +4025,7 @@ result->GetText()->PrintLine();
 								};
 								AnswerCalls(step, reply, skip);
 								if(before->Size() > 0) {
-									held := reply->After(before);
+									held := reply->After("{$held}{$before}");
 								};
 								if(@halt <> Nil) {
 									Stop(result, @halt);
@@ -4044,6 +4044,17 @@ result->GetText()->PrintLine();
 								if(cut <> Nil) {
 									AnswerCalls(step, reply, cut);
 								};
+								# a run that failed keeps what was said before the tool steps, with this reply's words
+								failed := cut <> Nil;
+								stopped := reply->GetStopReason();
+								if(stopped <> Nil) {
+									failed := failed | stopped->Equals("length") | stopped->Equals("filtered");
+								};
+								if(failed) {
+									said := "{$held}{$said}";
+								};
+								# the run has its answer or its text here, and nothing said before stands in for it
+								held := "";
 								answer := reply->After(said);
 								result->Finish(answer, "completed", Nil);
 								if(cut <> Nil) {
@@ -4054,10 +4065,6 @@ result->GetText()->PrintLine();
 								}
 								else if(reply->GetStopReason() <> Nil & reply->GetStopReason()->Equals("filtered")) {
 									result->Finish(answer, "error", "the reply was blocked by the provider's content filter");
-								};
-								# the run has its answer, so nothing said before stands in for it
-								if(result->GetStopReason()->Equals("completed")) {
-									held := "";
 								};
 								running := false;
 							};
@@ -4073,7 +4080,7 @@ result->GetText()->PrintLine();
 			};
 
 			# a turn that was paused and then ended by an error or a limit keeps what it had said
-			result->Keep(said->IsEmpty() ? held : said);
+			result->Keep("{$held}{$said}");
 
 			Reap();
 			if(@tape <> Nil) {

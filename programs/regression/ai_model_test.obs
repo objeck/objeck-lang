@@ -785,6 +785,26 @@ class AiModelTest {
     brief->SetEndpoint(AiEndpoint->New("{$base}/xq7x/v1"));
     reply := brief->Generate("hi");
     Check("a short key is left in the answer's words", reply->IsOk() & Mock->Saw("Bearer q7") & Has(reply->GetText(), "path=/xq7x/v1/chat/completions") & Has(reply->GetText(), "Bearer q7"));
+
+    # and the same credential given as a header, with its scheme or without
+    headed := OpenAIChatModel->New("m", Nil);
+    headed->SetEndpoint(AiEndpoint->New("{$base}/xq7x/v1")->AddHeader("Authorization", "Bearer q7"));
+    reply := headed->Generate("hi");
+    Check("so is a short credential given as a header", reply->IsOk() & Mock->Saw("Bearer q7") &
+      Has(reply->GetText(), "path=/xq7x/v1/chat/completions") & Has(reply->GetText(), "Bearer q7"));
+    bare := OpenAIChatModel->New("m", Nil);
+    bare->SetEndpoint(AiEndpoint->New("{$base}/q7/v1")->AddHeader("X-Api-Key", "q7"));
+    reply := bare->Generate("hi");
+    Check("and one that stands alone", reply->IsOk() & Has(reply->GetText(), "path=/q7/v1/chat/completions"));
+    long := OpenAIChatModel->New("m", Nil);
+    long->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("Authorization", "Bearer local-header-key-0009"));
+    reply := long->Generate("hi");
+    Check("a header credential of 8 or more is struck", reply->IsOk() & Mock->Saw("local-header-key-0009") &
+      <>Has(reply->GetText(), "local-header-key-0009"));
+    Mock->Refuse(400, 1);
+    reply := headed->Generate("hi");
+    Mock->Refuse(0);
+    Check("an error is masked whole", <>reply->IsOk() & <>Has(reply->GetError(), "Bearer q7"));
   }
 
   function : TestSplit(base : String) ~ Nil {

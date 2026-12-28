@@ -1118,7 +1118,7 @@ class OpenAiHttpTest {
 		model->SetEndpoint(AiEndpoint->New(Endpoint()->GetUrl())->AddHeader("Authorization", "Bearer tiny12"));
 		Push(Completion("{'role':'assistant','content':'tiny12 is it'}", "stop"));
 		reply := model->Generate("hi");
-		Says("a header's credential is struck as before", reply->GetText(), "[redacted] is it");
+		Says("a short header credential is left in the words, as a short key is", reply->GetText(), "tiny12 is it");
 
 		recorded := Keyed(OpenAIChatModel->New("m", Nil), "ollama");
 		log := AiLog->New();

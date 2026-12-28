@@ -4202,7 +4202,8 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		#~
 		Adds a header sent with every request, after the provider's own. A header whose name says it holds
 		a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and
-		taken out of what the server answers, it is sent over http only to this machine unless
+		taken out of what the server answers (from the words of an answer only when it is 8 characters or more,
+		not counting a scheme such as Bearer), it is sent over http only to this machine unless
 		OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a
 		recording. Over https, at an address that is not the provider's own, it also stands for the key when
 		there is none, as a gateway that takes its own credential needs; at the provider's own address only
@@ -8144,15 +8145,40 @@ model := ScriptedModel->New(script);
 			return AiJs->IsName(elem) ? elem->GetString() : Nil;
 		}
 
-		# what is struck from the words of an answer. A key of fewer than 8 characters is not: such a key is a
-		# stand-in a local server ignores ("ollama", "test"), and an answer that says the word would be damaged
+		# what is struck from the words of an answer. A key of fewer than 8 characters is not, whether it was given
+		# as a key or in a header: it is a stand-in a local server ignores ("ollama", "test"), and an answer that
+		# says the word would be damaged
 		function : Sent(endpoint : AiEndpoint, key : String) ~ Vector<String> {
+			sent := Vector->New()<String>;
 			if(key <> Nil) {
-				if(key->Size() < 8) {
-					key := Nil;
+				if(key->Size() >= 8) {
+					sent->AddBack(key);
 				};
 			};
-			return All(endpoint, key);
+			secrets := endpoint->GetSecrets();
+			each(i : secrets) {
+				if(<>StandIn(secrets->Get(i))) {
+					sent->AddBack(secrets->Get(i));
+				};
+			};
+			InAddress(endpoint, sent);
+			return sent;
+		}
+
+		# a header's value that is a stand-in: fewer than 8 characters, alone or after a scheme ("Bearer test")
+		function : private : StandIn(value : String) ~ Bool {
+			space := value->Find(' ');
+			if(space > 0 & space = value->FindLast(' ')) {
+				scheme := true;
+				for(i := 0; i < space; i += 1;) {
+					c := value->Get(i);
+					scheme := scheme & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | c = '-');
+				};
+				if(scheme) {
+					return value->Size() - space - 1 < 8;
+				};
+			};
+			return value->Size() < 8;
 		}
 
 		# what a request goes out with: the key, of any length, and the endpoint's header credentials. It is struck
@@ -8166,13 +8192,17 @@ model := ScriptedModel->New(script);
 			each(i : secrets) {
 				sent->AddBack(secrets->Get(i));
 			};
-			# a server may quote the address it was asked at, in an error above all
+			InAddress(endpoint, sent);
+			return sent;
+		}
+
+		# a server may quote the address it was asked at, in an error above all
+		function : private : InAddress(endpoint : AiEndpoint, sent : Vector<String>) ~ Nil {
 			held := UrlSecrets(endpoint->GetUrl(), false);
 			each(i : held) {
 				Redactor->Add(held->Get(i));
 				sent->AddBack(held->Get(i));
 			};
-			return sent;
 		}
 
 		#~
@@ -8305,14 +8335,17 @@ model := ScriptedModel->New(script);
 		~#
 		function : Clean(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
 			reply->Strike(Sent(endpoint, key));
-			if(key <> Nil) {
-				if(key->Size() > 0 & key->Size() < 8) {
-					# a reply that failed is an error: it is masked whole, a key of any length
+			# what was too short to strike from an answer's words still goes from what is kept of the wire, and from a
+			# reply that failed: that is an error, and is masked whole
+			all := All(endpoint, key);
+			each(i : all) {
+				secret := all->Get(i);
+				if(secret->Size() > 0 & (secret->Size() < 8 | StandIn(secret))) {
 					if(<>reply->IsOk()) {
 						reply->Strike(All(endpoint, key));
-						reply->SetFailure(reply->GetKind(), Web.HTTP.WebCommon->Without(reply->GetError(), key));
+						reply->SetFailure(reply->GetKind(), Web.HTTP.WebCommon->Without(reply->GetError(), secret));
 					};
-					reply->StrikeWire(key);
+					reply->StrikeWire(secret);
 				};
 			};
 			return Hidden(reply);

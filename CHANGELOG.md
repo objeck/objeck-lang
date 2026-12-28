@@ -236,9 +236,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A key of fewer than 8 characters is no longer struck from the words of a reply** (`API.AI`). A stand-in
   key for a local server, such as `ollama`, replaced that word wherever an answer used it: in the text, tool
   arguments, the raw reply and a stream's pieces. A key of 8 characters or more is struck from them as before.
-  Errors (a reply that failed, and a service's answer or a downloaded line that reports an `error`), an
-  endpoint's header credentials, the secrets in an address and what an `AiLog` keeps are masked as before, a
-  short key included, so a log of such a run holds `[redacted]` where the reply said the word.
+  The same holds for a credential given as a header, `Bearer test` as much as `test`. Errors (a reply that
+  failed, and a service's answer or a downloaded line that reports an `error`), the secrets in an address and
+  what an `AiLog` keeps are masked as before, a short key included, so a log of such a run holds `[redacted]`
+  where the reply said the word.
 - **An agent goes on with a turn Claude paused** (`pause_turn`, a long turn of hosted tools) instead of
   ending with an error: the conversation goes back with the paused turn, and the answer is the whole turn's
   text. Each time counts as a step, so a turn that stays paused ends with `budget_steps`, and the run's budget

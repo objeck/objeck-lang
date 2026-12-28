@@ -501,15 +501,36 @@ if(opened->IsOk()) {
 		@key : String;
 		@busy : Bool;
 		@bound : AiEndpoint;   # where the connection was made
-		@bound_key : String;   # and the endpoint's key then: the connection is authenticated with it
+		@credentials : String;   # and what it was authenticated with, see Credentials
 
 		New : private(model : String, key : String, socket : API.OpenAI.OpenAISocket, endpoint : AiEndpoint) {
 			Parent(model, key);
 			@key := key;
 			@socket := socket;
 			@bound := endpoint;
-			@bound_key := endpoint->GetKey();
+			@credentials := Credentials(endpoint);
 			SetEndpoint(endpoint);
+		}
+
+		# the credentials a connection to an endpoint would be opened with now: the key that would be sent, and the
+		# headers whose names say they hold one
+		method : private : Credentials(endpoint : AiEndpoint) ~ String {
+			held := String->New();
+			header := API.OpenAI.OpenAIService->Rest(endpoint)->KeyHeader();
+			if(header->IsOk()) {
+				if(header->Get()->Size() > 1) {
+					held->Append(header->Get()->Get(1));
+				};
+			};
+			extra := endpoint->GetHeaders();
+			for(i := 0; i + 1 < extra->Size(); i += 2;) {
+				name := extra->Get(i)->Trim()->ToLower();
+				if(AiEndpoint->IsCredentialName(name)) {
+					value := extra->Get(i + 1)->Trim();
+					held->Append("\n{$name}: {$value}");
+				};
+			};
+			return held->ToString();
 		}
 
 		#~
@@ -554,13 +575,8 @@ if(opened->IsOk()) {
 			if(GetEndpoint() <> @bound) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "a WebSocket stays where it was opened: open another for another endpoint; nothing was sent");
 			};
-			key := @bound->GetKey();
-			changed := key = Nil ? @bound_key <> Nil : true;
-			if(key <> Nil & @bound_key <> Nil) {
-				changed := <>key->Equals(@bound_key);
-			};
-			if(changed) {
-				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key has changed since the WebSocket was opened: open another for the new key; nothing was sent");
+			if(<>Credentials(@bound)->Equals(@credentials)) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key or a credential header has changed since the WebSocket was opened: open another; nothing was sent");
 			};
 			if(request->HasBackground()) {
 				if(request->IsBackground()) {

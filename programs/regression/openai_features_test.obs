@@ -2656,6 +2656,31 @@ class OpenAIFeaturesTest {
 			Check("a responses socket opens for the key change", false, opened->GetError());
 		};
 
+		# and with a credential given as a header
+		endpoint := Endpoint("test-key")->AddHeader("Authorization", "Bearer tenant-a-token");
+		opened := ResponsesSocket->Open(endpoint, "m");
+		@messages := Vector->New()<String>;
+		if(opened->IsOk()) {
+			socket := opened->Get();
+			endpoint->AddHeader("X-Trace", "t1");
+			moved := socket->Generate("x");
+			Check("a header that is no credential leaves the socket in use", moved->IsOk(), moved->GetError());
+			@messages := Vector->New()<String>;
+			endpoint->GetHeaders()->Set("Bearer tenant-b-token", 1);
+			moved := socket->Generate("x");
+			Check("a socket whose credential header was changed sends nothing", <>moved->IsOk() &
+				moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
+			endpoint->GetHeaders()->Set("Bearer tenant-a-token", 1);
+			endpoint->AddHeader("x-api-key", "tenant-b-key-01");
+			moved := socket->Generate("x");
+			Check("or was given another", <>moved->IsOk() & moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0,
+				moved->GetError());
+			socket->Close();
+		}
+		else {
+			Check("a responses socket opens for the header change", false, opened->GetError());
+		};
+
 		# a response that failed leaves events on the connection: the next request must not read them
 		socket := Socket("m-ws-bad");
 		if(socket <> Nil) {

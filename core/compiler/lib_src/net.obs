@@ -2166,16 +2166,6 @@ stream->Close();
 		tells apart
 		~#
 		method : public : ReadBody() ~ Byte[] {
-			# a body of a known length is read straight into the array that is returned: gathered in the buffer and
-			# copied out it would be held twice, and three times while the buffer grows
-			# The LF of a line that ended in a CR has to have been dropped first
-			SkipLineFeed();
-			if(@input <> Nil & <>@chunked & <>@done & <>@by_line & <>@skip_lf & <>@in_tail & @remaining > 0) {
-				if(@remaining <= @max_body - (@tail - @head)) {
-					return ReadSized(@tail - @head + @remaining);
-				};
-			};
-
 			more := true;
 			while(more) {
 				SkipLineFeed();
@@ -2195,45 +2185,6 @@ stream->Close();
 			};
 			@head := @tail;
 			@scan := @tail;
-
-			return bytes;
-		}
-
-		# the rest of a body of a known length, 'size' bytes with what is buffered; what came of one cut short. The
-		# length is only the server's word, so the array starts at 8 MB at most and doubles as the bytes arrive; the
-		# first size is the length halved down, so that the last is the length itself and nothing is copied out
-		method : private : ReadSized(size : Int) ~ Byte[] {
-			filled := @tail - @head;
-			capacity := size;
-			while(capacity > 8388608) {
-				capacity -= capacity / 2;
-			};
-			bytes := Byte->New[Int->Max(capacity, filled)];
-			if(filled > 0) {
-				Runtime->Copy(bytes, 0, @pending, @head, filled);
-			};
-			@head := @tail;
-			@scan := @tail;
-
-			while(filled < size) {
-				if(filled = bytes->Size()) {
-					grown := Byte->New[Int->Min(size, filled * 2)];
-					Runtime->Copy(grown, 0, bytes, 0, filled);
-					bytes := grown;
-				};
-				read := Raw(filled, Int->Min(bytes->Size() - filled, @block->Size()), bytes);
-				if(read <= 0) {
-					Truncated();
-					cut := Byte->New[filled];
-					if(filled > 0) {
-						Runtime->Copy(cut, 0, bytes, 0, filled);
-					};
-					return cut;
-				};
-				filled += read;
-				@remaining -= read;
-			};
-			@done := true;
 
 			return bytes;
 		}

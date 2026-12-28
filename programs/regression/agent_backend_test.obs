@@ -517,6 +517,31 @@ class AgentBackendTest {
     script->AddBack(AiReply->New("", Nil, "end", 0, 0));
     result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
     Check("even an empty one", Same(result->GetStopReason(), "completed") & Same(result->GetText(), ""));
+    # the run failed with words of its own to show: what stood before them stands too
+    cuts := ["length", "filtered"];
+    each(i : cuts) {
+      cut := cuts[i];
+      script := Vector->New()<AiReply>;
+      script->AddBack(reply);
+      script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+      script->AddBack(AiReply->New(" I found", Nil, cut, 0, 0));
+      result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+      Check("a reply stopped for {$cut} after a tool step follows what was said", Same(result->GetStopReason(), "error")
+        & Same(result->GetText(), "Let me look. Looking. I found"));
+    };
+    # paused again after the tool step: both stretches are kept, by an error and by the step limit
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(reply);
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("a second pause's text does not push out the first", Same(result->GetStopReason(), "error")
+      & Same(result->GetText(), "Let me look. Looking.Let me look."));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(3);
+    result := agent->Run("look");
+    Check("nor at the step limit", Same(result->GetStopReason(), "budget_steps")
+      & Same(result->GetText(), "Let me look. Looking.Let me look."));
     Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
     Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
     Reasons(anthropic, body, "stop_reason", "something_new", "refused");
