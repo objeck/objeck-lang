@@ -22,6 +22,28 @@
 // Any other input is refused by name. A graph with no past_key_values inputs has the
 // whole sequence run again for each token.
 //
+// The KV cache is kept in one of two ways. As a rule it grows: each run's present tensors
+// are the next run's past. For a session opened with kv_share_buffer (session_options.h),
+// on the CPU or DirectML, it is written in place instead: each past input and its present
+// output are bound to ONE buffer of [1, heads, rows, size], which the graph (com.microsoft
+// GroupQueryAttention) reads up to the tokens the attention mask counts and writes after
+// them. That is what onnxruntime-genai calls past_present_share_buffer, and what
+// Microsoft's Phi-3 DirectML graphs need: run with a cache that grows they write wrong
+// text and report nothing. The rules of the buffer written in place:
+//
+//   - A run is made only when the tokens the cache will hold after it fit the buffer's
+//     rows; nothing is left to the graph or to ONNX Runtime to catch.
+//   - A graph whose KV length is fixed (free dimension overrides, as a DirectML session
+//     is given) has a buffer of exactly that length, in the provider's memory, and a
+//     sequence that would pass it fails. Where the graph also fixes input_ids at [1, 1]
+//     the prompt is run a token at a time, and where it fixes attention_mask at the
+//     buffer's length the mask is ones for the tokens held and zeros after them.
+//   - A graph whose KV length is open, on the CPU, has a buffer that starts a little
+//     longer than the prompt and doubles, the rows held being copied over. Each buffer
+//     has guard bytes at both ends that are checked after every run.
+//   - On DirectML the KV length has to be fixed: the provider's memory cannot be copied
+//     from here, so that buffer cannot grow.
+//
 // The model comes from a download, so what it declares and what it returns are checked
 // before they are used.
 //
@@ -30,7 +52,61 @@
 
 #include "phi3_sampling.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
+
+// One tensor of a KV cache written in place: the past input and the present output of a
+// run are both bound to it. On the CPU the memory is ours, zeroed, with guard bytes before
+// and after it; on a device it is the provider's.
+struct SharedKvTensor {
+   static constexpr size_t GUARD = 64;
+   static constexpr unsigned char GUARD_BYTE = 0xA5;
+
+   Ort::Value value{ nullptr };
+   unsigned char* memory = nullptr;   // GUARD bytes, the tensor, GUARD bytes; null on a device
+   size_t bytes = 0;                  // the tensor's
+
+   SharedKvTensor() = default;
+   SharedKvTensor(const SharedKvTensor&) = delete;
+   SharedKvTensor& operator=(const SharedKvTensor&) = delete;
+   SharedKvTensor(SharedKvTensor&& other) noexcept : value(std::move(other.value)), memory(other.memory), bytes(other.bytes) {
+      other.memory = nullptr;
+      other.bytes = 0;
+   }
+   SharedKvTensor& operator=(SharedKvTensor&& other) noexcept {
+      if(this != &other) {
+         value = std::move(other.value);   // the tensor that pointed into the memory goes first
+         std::free(memory);
+         memory = other.memory;
+         bytes = other.bytes;
+         other.memory = nullptr;
+         other.bytes = 0;
+      }
+      return *this;
+   }
+   ~SharedKvTensor() {
+      value = Ort::Value(nullptr);
+      std::free(memory);
+   }
+
+   unsigned char* data() const {
+      return memory + GUARD;
+   }
+
+   bool guards_whole() const {
+      if(!memory) {
+         return true;
+      }
+      for(size_t i = 0; i < GUARD; ++i) {
+         if(memory[i] != GUARD_BYTE || memory[GUARD + bytes + i] != GUARD_BYTE) {
+            return false;
+         }
+      }
+      return true;
+   }
+};
 
 struct TokenGeneratorState {
    Ort::Session* session = nullptr;   // retained in the session registry until release
@@ -57,7 +133,22 @@ struct TokenGeneratorState {
    int64_t cached = 0;                // how many of them the KV cache holds
    std::vector<Ort::Value> cache;     // the present tensors, in the order of past_names
    bool started = false;
+
+   // the KV cache written in place (see the top of the file); `cache` is then not used
+   bool shared = false;
+   bool on_device = false;            // DirectML: the buffers are the provider's memory
+   int device_id = 0;
+   int64_t fixed_length = 0;          // the graph's own KV length; 0 when it leaves it open
+   bool fixed_mask = false;           // attention_mask is declared with that length
+   bool one_token = false;            // input_ids is declared [1, 1]: one token a run
+   int64_t rows = 0;                  // the tokens the buffers hold room for
+   // the allocator is declared before the buffers, so that they are freed into it
+   std::unique_ptr<Ort::Allocator> device_allocator;
+   std::vector<SharedKvTensor> buffers;   // in the order of past_names; empty until a start
 };
+
+// the most tokens a KV buffer written in place is ever made for
+static constexpr int64_t MOST_SHARED_ROWS = 1 << 22;
 
 static constexpr HandleTable::Kind GENERATOR_KIND = HandleKind("onnx.generator");
 
@@ -93,6 +184,11 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    Ort::Session* session = generator.session;
    Ort::AllocatorWithDefaultOptions allocator;
    bool has_ids = false;
+   // with a KV buffer written in place, the lengths the graph fixes; 0 for one left open
+   int64_t ids_length = 0;
+   int64_t mask_length = 0;
+   int64_t positions_length = 0;
+   bool open_past = false;
 
    const size_t input_count = session->GetInputCount();
    for(size_t i = 0; i < input_count; ++i) {
@@ -118,14 +214,18 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
             return "the graph's input '" + name + "' has a fixed batch of " + std::to_string(shape[0]) +
                "; one sequence is run at a time";
          }
+         const int64_t length = generator.shared && shape[1] > 0 ? shape[1] : 0;
          if(name == "input_ids") {
             has_ids = true;
+            ids_length = length;
          }
          else if(name == "attention_mask") {
             generator.has_mask = true;
+            mask_length = length;
          }
          else {
             generator.has_positions = true;
+            positions_length = length;
          }
       }
       else if(name == "use_cache_branch") {
@@ -145,7 +245,23 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
             return "the graph's KV cache '" + name + "' has a fixed batch size above 1";
          }
          if(shape[2] > 0) {
-            return "the graph's KV cache '" + name + "' has a fixed length, which is not supported";
+            if(!generator.shared) {
+               return "the graph's KV cache '" + name + "' has a fixed length, which is not supported";
+            }
+            if(shape[2] > MOST_SHARED_ROWS) {
+               return "the graph's KV cache '" + name + "' has a fixed length of " + std::to_string(shape[2]) +
+                  " tokens, which is more than is run";
+            }
+            if(open_past || (generator.fixed_length > 0 && generator.fixed_length != shape[2])) {
+               return "the graph's KV cache '" + name + "' does not have the length of the ones before it";
+            }
+            generator.fixed_length = shape[2];
+         }
+         else if(generator.fixed_length > 0) {
+            return "the graph's KV cache '" + name + "' does not have the length of the ones before it";
+         }
+         else {
+            open_past = true;
          }
          const int64_t heads = shape[1] > 0 ? shape[1] : kv_heads;
          const int64_t size = shape[3] > 0 ? shape[3] : head_size;
@@ -170,6 +286,29 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    }
    if(!has_ids) {
       return "the graph has no 'input_ids' input, so it is not a text decoder this generator runs";
+   }
+   if(generator.past_names.empty()) {
+      generator.shared = false;   // there is no cache to write in place
+   }
+   if(generator.shared) {
+      if(ids_length > 1) {
+         return "the graph's 'input_ids' has a fixed length of " + std::to_string(ids_length) +
+            "; with a KV buffer written in place it is open or 1";
+      }
+      if(generator.has_positions && positions_length != ids_length) {
+         return "the graph's 'position_ids' does not have the length of its 'input_ids'";
+      }
+      if(mask_length > 0 && mask_length != generator.fixed_length) {
+         return "the graph's 'attention_mask' has a fixed length of " + std::to_string(mask_length) +
+            ", which is not its KV cache's";
+      }
+      if(generator.on_device && generator.fixed_length == 0) {
+         return "on DirectML a KV buffer written in place needs a graph whose KV length is fixed, and this graph's "
+            "is still open: its dimensions are not named as onnxruntime-genai names them. Fix them with the session's "
+            "free_dimension.<name> settings, or set kv_share_buffer to 0";
+      }
+      generator.one_token = ids_length == 1;
+      generator.fixed_mask = mask_length > 0;
    }
 
    bool has_logits = false;
@@ -218,10 +357,256 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    return std::string();
 }
 
+// The bytes of one tensor of a KV buffer of so many rows; 0 when that is not a size
+static size_t shared_tensor_bytes(const TokenGeneratorState& generator, size_t k, int64_t rows) {
+   if(rows < 1 || rows > MOST_SHARED_ROWS) {
+      return 0;
+   }
+   // heads <= 1024, size <= 65536 and rows <= 2^22: no more than 2^50
+   const uint64_t element = generator.past_types[k] == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4;
+   const uint64_t bytes = (uint64_t)generator.past_heads[k] * (uint64_t)rows * (uint64_t)generator.past_sizes[k] * element;
+   if(bytes > (uint64_t)(SIZE_MAX - 2 * SharedKvTensor::GUARD)) {
+      return 0;
+   }
+   return (size_t)bytes;
+}
+
+// Makes the buffers of a KV cache written in place, each of [1, heads, rows, size]. An empty
+// result, or why not. Nothing of the generator is changed.
+static std::string make_shared_buffers(TokenGeneratorState& generator, int64_t rows, std::vector<SharedKvTensor>& made) {
+   const size_t count = generator.past_names.size();
+   const std::string no_memory = "there is no memory for a KV buffer of " + std::to_string(rows) +
+      " tokens; ask for fewer with the session's kv_share_buffer setting, or set it to 0 for a cache that grows";
+   std::vector<SharedKvTensor> buffers(count);
+   try {
+      Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+      for(size_t k = 0; k < count; ++k) {
+         const size_t bytes = shared_tensor_bytes(generator, k, rows);
+         if(!bytes) {
+            return no_memory;
+         }
+         const int64_t shape[] = { 1, generator.past_heads[k], rows, generator.past_sizes[k] };
+         SharedKvTensor& buffer = buffers[k];
+         buffer.bytes = bytes;
+         if(generator.on_device) {
+            buffer.value = Ort::Value::CreateTensor(*generator.device_allocator, shape, 4, generator.past_types[k]);
+         }
+         else {
+            buffer.memory = (unsigned char*)std::calloc(bytes + 2 * SharedKvTensor::GUARD, 1);
+            if(!buffer.memory) {
+               return no_memory;
+            }
+            std::memset(buffer.memory, SharedKvTensor::GUARD_BYTE, SharedKvTensor::GUARD);
+            std::memset(buffer.memory + SharedKvTensor::GUARD + bytes, SharedKvTensor::GUARD_BYTE, SharedKvTensor::GUARD);
+            buffer.value = Ort::Value::CreateTensor(memory, buffer.data(), bytes, shape, 4, generator.past_types[k]);
+         }
+      }
+   }
+   catch(const std::exception& e) {
+      return no_memory + " (" + e.what() + ")";
+   }
+   made = std::move(buffers);
+   return std::string();
+}
+
+// Room for a sequence about to start: the graph's own length where it fixes one, else a
+// little more than the prompt. Buffers already long enough are kept: what they hold past
+// the tokens cached is never read.
+static std::string start_shared_buffers(TokenGeneratorState& generator, int64_t prompt) {
+   if(generator.fixed_length > 0 && prompt > generator.fixed_length) {
+      return "the prompt has " + std::to_string(prompt) + " tokens and the KV buffer holds " +
+         std::to_string(generator.fixed_length);
+   }
+   if(prompt > MOST_SHARED_ROWS - 16) {
+      return "the prompt has " + std::to_string(prompt) + " tokens, which is more than is run";
+   }
+   const int64_t wanted = generator.fixed_length > 0 ? generator.fixed_length : prompt + 16;
+   if(!generator.buffers.empty() && (generator.fixed_length > 0 ? generator.rows == wanted : generator.rows >= wanted)) {
+      return std::string();
+   }
+   if(generator.on_device && !generator.device_allocator) {
+      Ort::MemoryInfo device("DML", OrtDeviceAllocator, generator.device_id, OrtMemTypeDefault);
+      generator.device_allocator.reset(new Ort::Allocator(*generator.session, device));
+   }
+   std::vector<SharedKvTensor> made;
+   const std::string error = make_shared_buffers(generator, wanted, made);
+   if(!error.empty()) {
+      return error;
+   }
+   generator.buffers = std::move(made);
+   generator.rows = wanted;
+   return std::string();
+}
+
+// Longer buffers for a KV length the graph leaves open, on the CPU: the rows held are
+// copied, head by head. An empty result, or why not; the buffers are then as they were.
+static std::string grow_shared_buffers(TokenGeneratorState& generator, int64_t needed) {
+   if(generator.fixed_length > 0 || generator.on_device || needed > MOST_SHARED_ROWS || generator.rows < 1 ||
+      generator.cached > generator.rows || generator.buffers.size() != generator.past_names.size()) {
+      return "the KV buffer holds " + std::to_string(generator.rows) + " tokens and the sequence has reached " +
+         std::to_string(needed);
+   }
+   const int64_t rows = std::min<int64_t>(MOST_SHARED_ROWS, std::max<int64_t>(needed, generator.rows * 2));
+   std::vector<SharedKvTensor> made;
+   const std::string error = make_shared_buffers(generator, rows, made);
+   if(!error.empty()) {
+      return error;
+   }
+   for(size_t k = 0; k < made.size(); ++k) {
+      const size_t heads = (size_t)generator.past_heads[k];
+      const size_t old_head = generator.buffers[k].bytes / heads;   // the bytes of one head's rows
+      const size_t new_head = made[k].bytes / heads;
+      const size_t held = old_head / (size_t)generator.rows * (size_t)generator.cached;
+      for(size_t head = 0; head < heads; ++head) {
+         std::memcpy(made[k].data() + head * new_head, generator.buffers[k].data() + head * old_head, held);
+      }
+   }
+   generator.buffers = std::move(made);
+   generator.rows = rows;
+   return std::string();
+}
+
+// The logits of the last position of a run that was fed so many tokens. An empty result, or
+// why they are not what a decoder gives.
+static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<float>& logits) {
+   if(!value.IsTensor()) {
+      return "the graph did not give its outputs";
+   }
+   auto info = value.GetTensorTypeAndShapeInfo();
+   const std::vector<int64_t> shape = info.GetShape();
+   const ONNXTensorElementDataType type = info.GetElementType();
+   if(shape.size() != 3 || shape[0] != 1 || (shape[1] != fed && shape[1] != 1) || shape[2] < 1 ||
+      shape[2] > (int64_t)INT32_MAX) {
+      return "the graph's 'logits' came back with a shape that is not [1, sequence, vocabulary] or [1, 1, vocabulary]";
+   }
+   const size_t vocabulary = (size_t)shape[2];
+   const size_t offset = (size_t)(shape[1] - 1) * vocabulary;
+   logits.resize(vocabulary);
+   if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      const float* data = value.GetTensorData<float>() + offset;
+      std::copy(data, data + vocabulary, logits.begin());
+   }
+   else if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
+      const uint16_t* data = reinterpret_cast<const uint16_t*>(value.GetTensorRawData()) + offset;
+      for(size_t i = 0; i < vocabulary; ++i) {
+         logits[i] = half_to_float_u16(data[i]);
+      }
+   }
+   else {
+      return "the graph's 'logits' came back as neither FP32 nor FP16";
+   }
+   return std::string();
+}
+
+// One run of a graph whose KV cache is written in place: the tokens [first, first + count)
+// of the sequence, after which the buffers hold first + count tokens. The caller has made
+// sure that many fit. An empty result and the last position's logits, or why it failed.
+static std::string run_shared(TokenGeneratorState& generator, int64_t first, int64_t count, std::vector<float>& logits) {
+   const int64_t held = first + count;
+   if(first < 0 || count < 1 || held > generator.rows || held > (int64_t)generator.tokens.size() ||
+      generator.buffers.size() != generator.past_names.size()) {
+      return "the KV buffer holds " + std::to_string(generator.rows) + " tokens and the sequence has reached " +
+         std::to_string(held);
+   }
+
+   Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+   std::vector<int64_t> ids(generator.tokens.begin() + (size_t)first, generator.tokens.begin() + (size_t)held);
+   std::vector<int64_t> mask;
+   std::vector<int64_t> positions;
+   bool branch = first > 0;
+   const int64_t ids_shape[] = { 1, count };
+   const int64_t branch_shape[] = { 1 };
+
+   Ort::IoBinding binding(*generator.session);
+   binding.BindOutput("logits", memory);
+   Ort::Value ids_value = Ort::Value::CreateTensor<int64_t>(memory, ids.data(), ids.size(), ids_shape, 2);
+   binding.BindInput("input_ids", ids_value);
+   Ort::Value mask_value{ nullptr };
+   if(generator.has_mask) {
+      // a mask of the buffer's length where the graph fixes it: ones for the tokens held
+      const int64_t length = generator.fixed_mask ? generator.rows : held;
+      mask.assign((size_t)length, 0);
+      std::fill(mask.begin(), mask.begin() + (size_t)held, 1);
+      const int64_t mask_shape[] = { 1, length };
+      mask_value = Ort::Value::CreateTensor<int64_t>(memory, mask.data(), mask.size(), mask_shape, 2);
+      binding.BindInput("attention_mask", mask_value);
+   }
+   Ort::Value positions_value{ nullptr };
+   if(generator.has_positions) {
+      positions.resize((size_t)count);
+      for(int64_t i = 0; i < count; ++i) {
+         positions[(size_t)i] = first + i;
+      }
+      positions_value = Ort::Value::CreateTensor<int64_t>(memory, positions.data(), positions.size(), ids_shape, 2);
+      binding.BindInput("position_ids", positions_value);
+   }
+   Ort::Value branch_value{ nullptr };
+   if(generator.has_branch) {
+      branch_value = Ort::Value::CreateTensor(memory, &branch, sizeof(branch), branch_shape, 1,
+                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL);
+      binding.BindInput("use_cache_branch", branch_value);
+   }
+   // ONNX Runtime holds a bound output to the buffer's own shape: a graph that would give a
+   // cache of another length fails the run instead of writing it
+   for(size_t k = 0; k < generator.buffers.size(); ++k) {
+      binding.BindInput(generator.past_names[k].c_str(), generator.buffers[k].value);
+      binding.BindOutput(generator.present_names[k].c_str(), generator.buffers[k].value);
+   }
+
+   generator.session->Run(Ort::RunOptions{ nullptr }, binding);
+   binding.SynchronizeOutputs();
+
+   for(size_t k = 0; k < generator.buffers.size(); ++k) {
+      if(!generator.buffers[k].guards_whole()) {
+         return "the graph wrote outside the KV buffer of '" + generator.past_names[k] + "'";
+      }
+   }
+   std::vector<Ort::Value> outputs = binding.GetOutputValues();
+   if(outputs.size() != generator.buffers.size() + 1) {
+      return "the graph did not give its outputs";
+   }
+   return read_last_logits(outputs[0], count, logits);
+}
+
+// step_token_generator for a KV cache written in place
+static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
+   const int64_t total = (int64_t)generator.tokens.size();
+   if(total - generator.cached < 1) {
+      return "there is no token to run";
+   }
+
+   std::vector<float> logits;
+   while(generator.cached < total) {
+      const int64_t count = generator.one_token ? 1 : total - generator.cached;
+      const int64_t held = generator.cached + count;
+      if(held > generator.rows) {
+         const std::string full = grow_shared_buffers(generator, held);
+         if(!full.empty()) {
+            return full;
+         }
+      }
+      const std::string error = run_shared(generator, generator.cached, count, logits);
+      if(!error.empty()) {
+         return error;
+      }
+      generator.cached = held;
+   }
+
+   token = choose_token(logits, generator.tokens, generator.sampling, generator.random);
+   if(token < 0) {
+      return "the model gave no logit that is a number";
+   }
+   generator.tokens.push_back(token);
+   return std::string();
+}
+
 // One forward pass over what the cache does not hold yet, and the token chosen from
 // its last logits. An empty result, or why it failed. Touches nothing of the VM's, so
 // the calling thread can be parked.
 static std::string step_token_generator(TokenGeneratorState& generator, int64_t& token) {
+   if(generator.shared) {
+      return step_shared(generator, token);
+   }
    const size_t cache_count = generator.past_names.size();
    const bool use_cache = cache_count > 0;
    const int64_t total = (int64_t)generator.tokens.size();
@@ -282,33 +667,15 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
 
    std::vector<Ort::Value> outputs = generator.session->Run(Ort::RunOptions{ nullptr }, in_names.data(), inputs.data(),
                                                             inputs.size(), out_names.data(), out_names.size());
-   if(outputs.size() != out_names.size() || !outputs[0].IsTensor()) {
+   if(outputs.size() != out_names.size()) {
       return "the graph did not give its outputs";
    }
 
    // the logits of the last position
-   auto info = outputs[0].GetTensorTypeAndShapeInfo();
-   const std::vector<int64_t> shape = info.GetShape();
-   const ONNXTensorElementDataType type = info.GetElementType();
-   if(shape.size() != 3 || shape[0] != 1 || (shape[1] != fed && shape[1] != 1) || shape[2] < 1 ||
-      shape[2] > (int64_t)INT32_MAX) {
-      return "the graph's 'logits' came back with a shape that is not [1, sequence, vocabulary] or [1, 1, vocabulary]";
-   }
-   const size_t vocabulary = (size_t)shape[2];
-   const size_t offset = (size_t)(shape[1] - 1) * vocabulary;
-   std::vector<float> logits(vocabulary);
-   if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-      const float* data = outputs[0].GetTensorData<float>() + offset;
-      std::copy(data, data + vocabulary, logits.begin());
-   }
-   else if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-      const uint16_t* data = reinterpret_cast<const uint16_t*>(outputs[0].GetTensorRawData()) + offset;
-      for(size_t i = 0; i < vocabulary; ++i) {
-         logits[i] = half_to_float_u16(data[i]);
-      }
-   }
-   else {
-      return "the graph's 'logits' came back as neither FP32 nor FP16";
+   std::vector<float> logits;
+   const std::string unread = read_last_logits(outputs[0], fed, logits);
+   if(!unread.empty()) {
+      return unread;
    }
 
    // the cache for the next pass
@@ -346,7 +713,8 @@ static void generator_error(VMContext& context, const std::string& message) {
 
 // context: [0]=out handle (0 on failure), [1]=out error, [2]=session, [3]=kv_heads,
 // [4]=head_size, [5]=temperature, [6]=top_k, [7]=top_p, [8]=repetition_penalty,
-// [9]=seed, [10]=whether [9] is set, [11]=out the seed used, [12]=out 1 with a KV cache
+// [9]=seed, [10]=whether [9] is set, [11]=out the seed used, [12]=out 1 with a KV cache,
+// [13]=out 1 when that cache is written in place
 static void generator_new(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
@@ -384,6 +752,14 @@ static void generator_new(VMContext& context) {
       generator->seed = seed;
       generator->random.seed(seed);
 
+      // whether the session was opened for a KV buffer written in place
+      SessionRecord record;
+      if(registry_find(session, record) && record.kv_share_buffer > 0) {
+         generator->shared = true;
+         generator->on_device = record.ep == "dml";
+         generator->device_id = record.device_id;
+      }
+
       error = read_generator_graph(*generator, kv_heads, head_size);
       if(error.empty()) {
          if(!registry_retain(session)) {
@@ -391,10 +767,12 @@ static void generator_new(VMContext& context) {
          }
          else {
             const bool use_cache = !generator->past_names.empty();
+            const bool shared = generator->shared;
             const size_t handle = APITools_OpenHandle(GENERATOR_KIND, generator.release(), release_token_generator);
             APITools_SetIntValue(context, 0, handle);
             APITools_SetIntValue(context, 11, (size_t)seed);
             APITools_SetIntValue(context, 12, use_cache ? 1 : 0);
+            APITools_SetIntValue(context, 13, shared ? 1 : 0);
             if(!handle) {
                error = "too many generators are open";
             }
@@ -441,6 +819,10 @@ static void generator_start(VMContext& context) {
          if(ids[i] < 0 || (generator->vocabulary > 0 && ids[i] >= generator->vocabulary)) {
             error = "the prompt has the token id " + std::to_string(ids[i]) + ", which the model does not have";
          }
+      }
+      if(error.empty() && generator->shared) {
+         generator->cached = 0;   // nothing of the buffers is the new sequence's
+         error = start_shared_buffers(*generator, (int64_t)count);
       }
       if(error.empty()) {
          generator->tokens.assign(ids, ids + count);

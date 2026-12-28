@@ -712,14 +712,12 @@ reply->GetText()->PrintLine();
 			};
 
 			# A graph made for a KV cache written in place (GroupQueryAttention, as
-			# onnxruntime-genai runs it) is given a cache that grows instead. The CPU takes
-			# that; DirectML fails, or writes text that is wrong without saying so.
+			# onnxruntime-genai runs it) says so in its folder, and the session is told below:
+			# with a cache that grows DirectML writes text that is wrong without saying so.
+			share_buffer := false;
 			shared := Member(Member(genai, "search"), "past_present_share_buffer");
 			if(shared <> Nil) {
-				if(shared->GetType() = JsonElement->JsonType->TRUE & OnDirectML(config)) {
-					@error := "'{$@folder}' is built for a KV buffer written in place (genai_config.json's past_present_share_buffer), which is not supported on DirectML: open it with the \"ep\" setting \"cpu\"";
-					return;
-				};
+				share_buffer := shared->GetType() = JsonElement->JsonType->TRUE;
 			};
 
 			@tokenizer := TextTokenizer->New(@folder);
@@ -808,6 +806,10 @@ reply->GetText()->PrintLine();
 						options->Insert(pair->GetFirst(), pair->GetSecond());
 					};
 				};
+			};
+			# the context is how many tokens the KV buffer holds where its length is fixed (DirectML)
+			if(share_buffer & <>options->Has("kv_share_buffer")) {
+				options->Insert("kv_share_buffer", @context->ToString());
 			};
 			@session := Session->New(graph, options);
 			if(<>@session->IsOpen()) {
@@ -1099,27 +1101,6 @@ reply->GetText()->PrintLine();
 
 			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx; name the graph with the \"model\" option";
 			return Nil;
-		}
-
-		# whether the session would run on DirectML: the "ep" setting, else the library's default
-		function : private : OnDirectML(config : Map<String, String>) ~ Bool {
-			provider : String;
-			if(config <> Nil) {
-				keys := config->GetKeys()<String>;
-				each(key in keys) {
-					if(key->ToLower()->Equals("ep")) {
-						provider := config->Find(key);
-					};
-				};
-			};
-			if(provider = Nil) {
-				provider := OnnxRuntime->GetDefaultProvider();
-			};
-			if(provider = Nil) {
-				return false;
-			};
-			provider := provider->ToLower();
-			return provider->Has("dml") | provider->Has("directml");
 		}
 
 		function : private : IsRooted(path : String) ~ Bool {

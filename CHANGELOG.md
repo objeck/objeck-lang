@@ -791,9 +791,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder, images, and, on DirectML, a graph built for a KV buffer written in place
-  (`past_present_share_buffer`), which is refused with the reason. Guide: docs/libraries/local_models.md;
-  test `local_models_text_generator`.
+  encoder-decoder and images. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+- **Phi-3 runs on the GPU (DirectML).** A graph built for a KV buffer written in place (a folder whose
+  `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do) is run that
+  way by `TextGenerator`, on the CPU and on DirectML: one buffer is bound as each past input and its
+  present output. On DirectML, where these graphs write wrong text with a cache that grows, the session is
+  also given fixed shapes, which DirectML compiles once: Phi-3 Mini 4k wrote 245 tokens a second on an
+  RTX 4090. There the buffer holds the model's context (1.6 GB of GPU memory
+  a reply for 4,096 tokens) and the prompt is run a token at a time. Two session settings carry it, for any
+  `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
+  which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
+  generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.
+  Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
+  `programs/tests/local_models/kv_buffer_limits.obs` and `generator_parity` (a real folder).
 
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE

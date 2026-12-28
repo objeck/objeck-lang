@@ -195,6 +195,8 @@ The config map handed to a `Session` is one flat `String`-to-`String` map. The k
 | `execution_mode` | `sequential` or `parallel` |
 | `mem_pattern`, `cpu_mem_arena` | `0` or `1` |
 | `session_config.<key>` | a raw ONNX Runtime session config entry, `<key>` verbatim, e.g. `session_config.session.disable_prepacking=1` |
+| `free_dimension.<name>` | fixes a dimension the graph leaves open, by the name the graph gives it, e.g. `free_dimension.batch_size=1`; a name the graph does not have changes nothing |
+| `kv_share_buffer` | for a text decoder built to write its KV cache in place (`TokenGenerator`): how many tokens the buffer holds, or `0` for a cache that grows. On `cpu` the buffer grows and the number is only "on". On `dml` the graph is also given fixed shapes of one token a run and that many tokens of buffer, through onnxruntime-genai's dimension names, and runs one node after another. Other providers ignore it. `API.LocalModels.TextGenerator` sets it from the model's folder |
 | anything else | an option of the provider chosen by `ep` |
 
 A session option with a value it cannot read is **refused** (the session does not open and says why), exactly as a provider option ONNX Runtime does not know is (`Unknown provider option`, an invalid `device_id`): nothing is dropped silently. Key names are not case sensitive. What you ask for wins over this library's per-provider defaults (the CUDA provider defaults to the parallel executor with the memory pattern off).

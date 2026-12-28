@@ -11,6 +11,10 @@
 //   ep                              which provider (consumed by onnx.cpp)
 //   intra_op_threads, inter_op_threads, graph_optimization, execution_mode,
 //   mem_pattern, cpu_mem_arena      options of the SESSION, whichever provider runs it
+//   free_dimension.<name>           fixes a dimension the graph leaves open, by its name there
+//                                   (free_dimension.batch_size=1)
+//   kv_share_buffer                 how many tokens a text decoder's KV buffer holds when it is
+//                                   written in place; 0 for a cache that grows (see below)
 //   session_config.<key>            a raw ONNX Runtime session config entry, <key> verbatim
 //                                   (session_config.session.disable_prepacking, ...)
 //   everything else                 an option of the provider chosen by "ep"
@@ -19,6 +23,18 @@
 // value is not one it understands, exactly as a provider ONNX Runtime does not know is
 // refused; a provider option ONNX Runtime does not know is refused by ONNX Runtime
 // ("Unknown provider option"), never dropped.
+//
+// kv_share_buffer is for a decoder whose graph is built to read its past KV cache from, and
+// write its present one to, the same buffer (com.microsoft GroupQueryAttention, as
+// onnxruntime-genai's model builder writes it, with past_present_share_buffer in the folder's
+// genai_config.json). The generic generator (token_generator.h) then gives such a graph one
+// buffer for both. It takes effect on cpu and dml; on any other provider the cache grows, as
+// without it. On cpu the buffer grows as the sequence does and the number is only "on". On
+// dml the graph is also given fixed shapes of one token a run and that many tokens of KV
+// buffer and attention mask, through onnxruntime-genai's dimension names (batch_size,
+// sequence_length, past_sequence_length, total_sequence_length): DirectML compiles a graph of
+// fixed shapes once, and runs one of open shapes a node at a time, far slower. A
+// free_dimension.<name> of the program's own for one of those names wins.
 //
 // ep=tensorrt is described in append_tensorrt below.
 //
@@ -42,10 +58,12 @@ struct SessionTuning {
    int execution_mode;         // -1 unset, 0 sequential, 1 parallel
    int mem_pattern;            // -1 unset, 0 off, 1 on
    int cpu_mem_arena;          // -1 unset, 0 off, 1 on
+   int kv_share_buffer;        // 0 unset or off; else the tokens a KV buffer written in place holds
    std::vector<std::pair<std::string, std::string> > config_entries;
+   std::vector<std::pair<std::string, int> > free_dimensions;
 
    SessionTuning() : has_intra(false), intra(0), has_inter(false), inter(0), graph_optimization(-1),
-                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1) {}
+                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1), kv_share_buffer(0) {}
 };
 
 static std::string fold_key(const std::string& key) {
@@ -96,6 +114,8 @@ static void refuse_option(const std::string& key, const std::string& value, cons
 static bool extract_session_options(std::unordered_map<std::string, std::string>& options, SessionTuning& tuning) {
    static const char* const PREFIX = "session_config.";
    const size_t prefix_size = std::string(PREFIX).size();
+   static const char* const DIMENSION = "free_dimension.";
+   const size_t dimension_size = std::string(DIMENSION).size();
 
    std::vector<std::string> consumed;
    for(const auto& option : options) {
@@ -109,6 +129,26 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
             return false;
          }
          tuning.config_entries.push_back(std::make_pair(key.substr(prefix_size), value));
+         consumed.push_back(key);
+      }
+      else if(folded.compare(0, dimension_size, DIMENSION) == 0) {
+         int count = 0;
+         if(key.size() == dimension_size) {
+            refuse_option(key, value, "name the graph's dimension after free_dimension., for example free_dimension.batch_size");
+            return false;
+         }
+         if(!parse_count(value, count) || count < 1) {
+            refuse_option(key, value, "a whole number, 1 or more");
+            return false;
+         }
+         tuning.free_dimensions.push_back(std::make_pair(key.substr(dimension_size), count));
+         consumed.push_back(key);
+      }
+      else if(folded == "kv_share_buffer") {
+         if(!parse_count(value, tuning.kv_share_buffer)) {
+            refuse_option(key, value, "a whole number of tokens, 0 for a KV cache that grows");
+            return false;
+         }
          consumed.push_back(key);
       }
       else if(folded == "intra_op_threads") {
@@ -223,6 +263,39 @@ static void apply_session_options(Ort::SessionOptions& session_options, const Se
    }
    for(size_t i = 0; i < tuning.config_entries.size(); ++i) {
       session_options.AddConfigEntry(tuning.config_entries[i].first.c_str(), tuning.config_entries[i].second.c_str());
+   }
+}
+
+// Whether a KV buffer written in place is given on this provider (see the top of the file)
+static bool shares_kv_buffer(const std::string& ep, const SessionTuning& tuning) {
+   return tuning.kv_share_buffer > 0 && (ep == "cpu" || ep == "dml");
+}
+
+// The dimensions the session is opened with: the program's own, and on DirectML with a KV
+// buffer written in place, the fixed shapes of a graph by onnxruntime-genai's model builder.
+// A name the graph does not have changes nothing.
+static void apply_free_dimensions(Ort::SessionOptions& session_options, const std::string& ep, const SessionTuning& tuning) {
+   std::vector<std::pair<std::string, int> > dimensions = tuning.free_dimensions;
+   if(ep == "dml" && shares_kv_buffer(ep, tuning)) {
+      const std::pair<std::string, int> fixed[] = {
+         std::make_pair(std::string("batch_size"), 1),
+         std::make_pair(std::string("sequence_length"), 1),
+         std::make_pair(std::string("past_sequence_length"), tuning.kv_share_buffer),
+         std::make_pair(std::string("total_sequence_length"), tuning.kv_share_buffer)
+      };
+      for(size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); ++i) {
+         bool given = false;
+         for(size_t k = 0; k < tuning.free_dimensions.size(); ++k) {
+            given = given || tuning.free_dimensions[k].first == fixed[i].first;
+         }
+         if(!given) {
+            dimensions.push_back(fixed[i]);
+         }
+      }
+   }
+   for(size_t i = 0; i < dimensions.size(); ++i) {
+      Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(session_options, dimensions[i].first.c_str(),
+                                                                     (int64_t)dimensions[i].second));
    }
 }
 
