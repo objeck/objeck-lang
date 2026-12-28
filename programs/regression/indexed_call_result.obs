@@ -24,6 +24,7 @@ class Item {
 	method : public : Tones() ~ Tone[] { return IndexedCallResult->GetTones(); }
 	method : public : Twice(n : Int) ~ Item { return Item->New(@name + n->ToString()); }
 	method : public : Self() ~ Item { return @self; }
+	method : public : Callback() ~ (Int) ~ Int { return \(Int) ~ Int : (n) => n + 1; }
 	method : public : Apply(f : (Int) ~ Int) ~ Int { return f(4) + @name->Size(); }
 	method : public : Apply2(a : Int, f : (Int) ~ Int, b : Float) ~ Int { return f(a) + @name->Size() + b->As(Int); }
 	method : public : Apply3(f : (Int) ~ Int, g : (Int) ~ Int) ~ Int { return g(f(1)) + @name->Size(); }
@@ -226,6 +227,20 @@ class IndexedCallResult {
 		CheckInt("?? object element, two functions", (none ?? h)->GetItems()[1]->Apply3(inc, tenfold), 26);
 		CheckInt("conditional receiver, function argument", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply(inc), 11);
 		CheckInt("conditional receiver, two functions", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply3(inc, tenfold), 26);
+		# (a function that a chain of calls ends with: what the argument leaves
+		# is its last link's, and the first, an 'Item[]', was asked)
+		fn_guarded := h?->GetItems()[0]->Apply(h->GetItems()[1]->Callback());
+		CheckInt("?-> object element, a function a chain ends with", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply(h->GetItems()[1]->Self()->Twice(2)->Callback());
+		CheckInt("?-> object element, a function a longer chain ends with", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply3(h->GetItems()[1]->Callback(), (none ?? h)->GetItems()[0]->Callback());
+		CheckInt("?-> object element, two functions that chains end with", fn_guarded, 8);
+		fn_guarded := h?->GetItems()[0]->Apply2(h->GetItems()[1]->Callback()(4), h->GetItems()[1]->Callback(), 1.5);
+		CheckInt("?-> object element, a chain's function called and passed", fn_guarded, 12);
+		fn_guarded := h?->GetItems()[0]->Apply6(h->GetItems()[1]->Self(), inc);
+		CheckInt("?-> object element, a chain that ends with an object beside a function", fn_guarded, 16);
+		CheckInt("?? object element, a function a chain ends with", (none ?? h)->GetItems()[1]->Apply(h->GetItems()[0]->Callback()), 11);
+		CheckInt("conditional receiver, a function a chain ends with", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply(h->GetItems()[0]->Callback()), 11);
 		fn_plain := h?->GetItems()[0]->Self()->Apply(inc);
 		CheckInt("?-> call result, function argument", fn_plain, 10);
 

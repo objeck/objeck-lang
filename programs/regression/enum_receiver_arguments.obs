@@ -111,6 +111,8 @@ class EnumReceiverArguments {
 
 		# a call with no argument, and one that reads the same both ways
 		Check("no argument", tone->ToString()->Size(), 1);
+		Check("no argument, the value", tone->ToString()->Equals("2") ? 1 : 0, 1);
+		Check("no argument, the value as a number", tone->ToString()->ToInt(), 2);
 		Check("Max()", tone->Max(1), 2);
 
 		# inside a '?->' region and after a '??'
@@ -144,6 +146,8 @@ class EnumReceiverArguments {
 		kinds[0] := kind;
 		Check("library enum, local", kind->Pow(3), 8);
 		Check("library enum, no argument", kind->ToString()->Size(), 1);
+		Check("library enum, no argument, the value", kind->ToString()->Equals("2") ? 1 : 0, 1);
+		Check("library enum, no argument, the value as a number", kind->ToString()->ToInt(), 2);
 		Check("library enum, Max()", kind->Max(1), 2);
 		Check("library enum, element", kinds[0]->Pow(3), 8);
 		Check("library enum, field", lh->Field(), 8);

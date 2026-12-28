@@ -36263,6 +36263,23 @@ class Qb3102<T : PTh2 & PTh3 & PTh1> { @v : T; New(v : T) { @v := v; } method : 
   function : Run<T : Pup>(x : T) ~ Int { Pick := \(Pup) ~ Int : (p) => 3; return Pick(x); } }''',
      r'''    Qr4121->Run(Pup->New("p"))->PrintLine();''',
      '3', False),
+    # A lambda's parameter that is an enum of the class, 'Mode' for
+    # 'Demo#Mode': the function was written with the full name and looked up
+    # by the written one ("Undefined function/method call: '#{L0}#(..)'") once
+    # the names of type parameters were kept as written. Only those are.
+    ('r42_lambda_scoped_enum_parameter',
+     r'''class Qr4201 { enum Mode { OFF, ON }
+  function : Run() ~ String { f := \(Mode) ~ Int : (m) => m->As(Int); m := Mode->ON; g := \((Mode) ~ Int, Mode) ~ Int : (h, x) => h(x) + 10;
+    r := \(Mode) ~ Mode : (x) => x; return f(m)->ToString() + " " + g(f, Mode->ON)->ToString() + " " + r(Mode->ON)->As(Int)->ToString(); } }''',
+     r'''    Qr4201->Run()->PrintLine();''',
+     '1 11 1', False),
+    ('r42_lambda_scoped_enum_and_type_parameter',
+     r'''class Qr4202<T : Dog> { enum Kind { A, B } @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \(Kind, T) ~ String : (k, x) => x->Name() + k->As(Int)->ToString();
+    g := \((Kind) ~ Int, T) ~ Int : (h, x) => h(Kind->B) + x->Name()->Size();
+    return f(Kind->B, @v) + " " + g(\(Kind) ~ Int : (k) => k->As(Int) + 5, @v)->ToString(); } }''',
+     r'''    Qr4202->New(Dog->New("rex"))<Dog>->Run()->PrintLine();''',
+     'rex1 9', False),
     # (a cast still chooses, and what was chosen before is chosen as before)
     ('r32_type_parameter_argument_cast',
      r'''class Qr3209 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v->As(Animal)) + " " + PZo->Two(v->As(Mammal), v->As(Animal)) + " " + PZo->Two(v->As(Animal), v); } }''',

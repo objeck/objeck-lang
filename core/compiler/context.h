@@ -1237,6 +1237,7 @@ std::vector<std::wstring> alt_error_method_names;
 
   // maps lambda decelerations to parameter list
   std::wstring LambdaFunctionIdent(Type* func_type);
+  bool NamesClassTypeParameter(Type* type);
   ExpressionList* MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names = nullptr);
 
   // error processing

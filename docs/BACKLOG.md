@@ -31,6 +31,7 @@ goes on. Remove an entry in the change that fixes it.
 | An enum item's call cannot be an operand or an argument: `x := Tone->LOW->Pow(3)` is "Undefined class: 'Tone#LOW'". The statement `Tone->LOW->Pow(3)->PrintLine()` compiles | Compile error | Assign the item to a local first |
 | `Tone->LOW->As(Float)->Pow(3.0)` is 0 | A wrong result | Cast a variable, not the item |
 | An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
+| For an element of a call's result, a method of the first bound with a type parameter of several bounds, `Pick<U : Named & Aged>(x : U)`, is checked against the first of them only: for a value that is `Named` and not `Aged` the call stops at the first bound, and the second bound's `Pick(NameOnly)` is not looked at (as before 2026.12.1) | Compile error, "Type parameter 'U': 'NameOnly' does not meet its bound 'Aged'" | Store the element in a `T` local first |
 | The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
 
 ## Characters and saved data

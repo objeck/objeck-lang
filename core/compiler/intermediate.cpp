@@ -7889,7 +7889,14 @@ void IntermediateEmitter::EmitArgumentsUnderReceiver(MethodCall* method_call, Ex
   const std::vector<Expression*> arguments = method_call->GetCallingParameters()->GetExpressions();
   bool two_words = false;
   for(size_t i = 0; under_receiver && i < arguments.size(); ++i) {
-    frontend::Type* type = arguments[i]->GetCastType() ? arguments[i]->GetCastType() : arguments[i]->GetEvalType();
+    // what the argument leaves on the stack is its last link's: a
+    // 'h->Items()[1]->Callback()' starts with an 'Item[]' and ends with a
+    // function
+    Expression* last = arguments[i];
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    frontend::Type* type = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
     if(type && type->GetType() == frontend::FUNC_TYPE && type->GetDimension() == 0) {
       two_words = true;
     }

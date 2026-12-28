@@ -4474,15 +4474,20 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
     // bound's name, in place, and the reference to the function below was then
     // written with 'Dog' for a function encoded with 'T': a '\(T) ~ T' in a
     // 'G<T : Dog>' was "Undefined function/method call: '#{L0}#(..)'".
+    //
+    // Only those names are kept. Every other is read after the body, as it
+    // was, when it is the full one the signature has: an enum of the class,
+    // 'Mode' for 'Demo#Mode', kept as written here made a '\(Mode) ~ Int'
+    // undefined.
     std::vector<std::wstring> encoded_names;
     for(size_t i = 0; i < declarations.size(); ++i) {
       Type* declared = declarations[i]->GetEntry()->GetType();
       // (and a parameter that is a function naming one, '\((T) ~ T) ~ T')
       if(declared && declared->GetType() == FUNC_TYPE) {
-        encoded_names.push_back(LambdaFunctionIdent(declared));
+        encoded_names.push_back(NamesClassTypeParameter(declared) ? LambdaFunctionIdent(declared) : L"");
       }
       else {
-        encoded_names.push_back(declared && declared->GetType() == CLASS_TYPE ? declared->GetName() : L"");
+        encoded_names.push_back(declared && NamesClassTypeParameter(declared) ? declared->GetName() : L"");
       }
     }
 
@@ -4602,6 +4607,33 @@ std::wstring ContextAnalyzer::LambdaFunctionIdent(Type* func_type)
   }
 
   return L"m." + func_name;
+}
+
+/****************************
+ * Whether a type is a type parameter of the class being analyzed, or a
+ * function type that names one
+ ****************************/
+bool ContextAnalyzer::NamesClassTypeParameter(Type* type)
+{
+  if(!type || !current_class) {
+    return false;
+  }
+
+  if(type->GetType() == CLASS_TYPE) {
+    return current_class->GetGenericClass(type->GetName()) != nullptr;
+  }
+
+  if(type->GetType() == FUNC_TYPE) {
+    const std::vector<Type*> params = type->GetFunctionParameters();
+    for(size_t i = 0; i < params.size(); ++i) {
+      if(NamesClassTypeParameter(params[i])) {
+        return true;
+      }
+    }
+    return NamesClassTypeParameter(type->GetFunctionReturn());
+  }
+
+  return false;
 }
 
 ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names)
