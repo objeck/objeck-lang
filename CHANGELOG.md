@@ -995,6 +995,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`File->ModifiedTime`, `CreateTime` and `AccessedTime` give `Nil` for a time that cannot be read, and the
+  program goes on.** For a file that is not there, a link whose target is gone, a `Nil` name, or a file dated
+  at or before 1970-01-01 00:00:00 UTC, the VM stopped the call with `Runtime error calling system
+  instruction`, and a program that did not catch that ended. The return type could always carry `Nil`, and
+  the static file server and the query file stamps already tested for it. **If your program caught the error
+  with `try`**, test the result for `Nil` instead. The query library's URL cache clean-up (a file another process
+  deleted between the listing and the read) and `HubClient` no longer depend on the error. This needs both
+  the new VM and the new `lang.obl`.
+- **`File->Seek` is documented as what it does: the offset is counted from the current position.** The page
+  said only "seeks to a point in the file", which reads as a position from the start; the VM has always moved
+  the pointer by the offset (`fseek` with `SEEK_CUR`). Behaviour is unchanged, because a program that reads
+  and then skips ahead, or steps back with a negative offset, depends on it. For a position from the start
+  call `Rewind()` first; on a file just opened the two are the same, which is how the libraries use it.
 - **Linux ships ONNX Runtime 1.22.1, up from 1.19.0** (x64 and ARM64, Microsoft's CPU-only build). 1.19.0
   did not open the published SmolVLM-256M decoder: `Unrecognized attribute: softcap for operator
   GroupQueryAttention`. It needs no newer glibc or libstdc++ than before. **If you build `libobjk_onnx`

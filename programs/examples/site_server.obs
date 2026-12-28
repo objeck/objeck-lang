@@ -106,6 +106,10 @@ class SiteHandler from HttpRequestHandler {
 
 		# a validator from the size and modification time, so a revisit costs a 304
 		modified := File->ModifiedTime(file, true);
+		if(modified = Nil) {
+			response->SetCodeTypeContent(404, "text/plain", "Not found");
+			return true;
+		};
 		etag := "\"{$content->Size()}-{$modified->GetYear()}{$modified->GetMonth()}{$modified->GetDay()}{$modified->GetHours()}{$modified->GetMinutes()}\"";
 		response->SetHeader("ETag", etag);
 		response->SetHeader("Cache-Control", "public, max-age=300");

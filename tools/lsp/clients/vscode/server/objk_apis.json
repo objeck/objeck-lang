@@ -20400,7 +20400,7 @@
 					"descriptions": ["**Rewinds the seek pointer**\n\n```method : public : Rewind() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Seek": {
-					"descriptions": ["**Seeks to a point in the file**\n\n```method : public : Seek(p:Int) ~ Bool```\n\n\n\np: Int\n\nreturn: Bool"]
+					"descriptions": ["**Moves the seek pointer by an offset from where it is now, not from the start of the file: after reading 10 bytes, Seek(5) leaves it at byte 15. A negative offset moves it back. For a position counted from the start, call Rewind() first; on a file just opened the two are the same.**\n\n```method : public : Seek(p:Int) ~ Bool```\n\n\n\np: Int\n\nreturn: Bool"]
 				},
 				"Size": {
 					"descriptions": ["**Returns the size of the file**\n\n```function : Size(n:System.String) ~ Int```\n\n\n\nn: System.String\n\nreturn: Int\n\n```\nbytes := System.IO.File->Size(\"data.bin\");\n\"Size: {$bytes} bytes\"->PrintLine();\n```", "**Returns the size of the file**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]

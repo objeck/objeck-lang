@@ -1352,13 +1352,16 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			return Join(Join(Join(repo_dir, "verified"), commit), name);
 		}
 
-		# a file's modification time in seconds since 1970, or -1 when it cannot be read. The VM
-		# fails that read for a file that is gone, or dated at or before 1970, and a program that
-		# does not catch it ends
+		# a file's modification time in seconds since 1970, or -1 when it cannot be read: the
+		# file is gone, or dated at or before 1970. That read gives Nil; a VM before 2026.12.1
+		# failed it instead, and a program that did not catch that ended
 		function : ModifiedAt(path : String) ~ Int {
 			seconds := -1;
 			try {
-				seconds := File->ModifiedTime(path, true)->GetUnixTime();
+				modified := File->ModifiedTime(path, true);
+				if(modified <> Nil) {
+					seconds := modified->GetUnixTime();
+				};
 			}
 			on(e : System.Error) {
 				seconds := -1;

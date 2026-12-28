@@ -19667,14 +19667,18 @@ catalog->Load(source);
 
 			now := Date->New(true)->GetUnixTime();
 			grace := Grace();
-			if(now - File->ModifiedTime("{$entry}/current", true)->GetUnixTime() <= grace) {
+			# a time that cannot be read (the file went between the listing and here) is Nil,
+			# and nothing is deleted on a guess
+			noted := File->ModifiedTime("{$entry}/current", true);
+			if(noted = Nil | now - noted->GetUnixTime() <= grace) {
 				return;
 			};
 
 			each(name in names) {
 				if(<>name->Equals("current") & <>name->Equals(current) & <>name->Equals(keep)) {
 					path := "{$entry}/{$name}";
-					if(now - File->ModifiedTime(path, true)->GetUnixTime() > grace) {
+					changed := File->ModifiedTime(path, true);
+					if(changed <> Nil & now - changed->GetUnixTime() > grace) {
 						File->Delete(path);
 					};
 				};
