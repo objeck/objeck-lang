@@ -12460,7 +12460,27 @@ reply := stream->GetReply();
 			if(<>AiJs->IsArray(parts)) {
 				return Nil;
 			};
-			return parts->Size() > 0 ? parts : Nil;
+			return parts->Size() > 0 ? Objects(parts) : Nil;
+		}
+
+		# the parts with each call's arguments an object. The API takes no other kind: a list or a number the model
+		# wrote goes back as an empty object, the rest of its part (its signature, its id) as it was. The reply
+		# still holds what the model wrote
+		method : private : Objects(parts : JsonElement) ~ JsonElement {
+			sent := AiJs->Array();
+			each(i : parts->Size()) {
+				part := parts->Get(i);
+				call := GeminiChecks->CallOf(part);
+				args := AiJs->Child(call, "args");
+				if(args <> Nil) {
+					if(<>args->IsNull() & <>AiJs->IsObject(args)) {
+						name := AiJs->Child(part, "functionCall") <> Nil ? "functionCall" : "function_call";
+						part := With(part, name, With(call, "args", AiJs->Object()));
+					};
+				};
+				sent->Add(part);
+			};
+			return sent;
 		}
 
 		# a call with no reply of Gemini's to send back, its id with it: the result that answers it names the same one
@@ -12737,7 +12757,7 @@ reply := stream->GetReply();
 				if(<>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL) {
 					return reply;
 				};
-				# a call that may not run is not sent back, and arguments that are not an object go back as an empty one
+				# a call that may not run is not sent back
 				held := Sendable(candidate, reply->HasToolCalls());
 				if(held <> candidate) {
 					changed := true;
@@ -12887,9 +12907,9 @@ reply := stream->GetReply();
 				};
 			};
 			blocked := GeminiChecks->Blocked(candidate, prompt);
-			# these say the model's answer went wrong, not that it finished. (A reason matched here is safe to
-			# quote; any other is the server's text)
-			if(<>blocked & GeminiChecks->IsBroken(raw)) {
+			# these say the model's answer went wrong, not that it finished, whether or not a rating also blocks it.
+			# (A reason matched here is safe to quote; any other is the server's text)
+			if(GeminiChecks->IsBroken(raw)) {
 				return Unread("the model's answer is broken (finish reason {$raw}), so it is discarded");
 			};
 			# a candidate that was stopped says why; one with nothing in it and no reason is not an answer
@@ -15284,6 +15304,10 @@ model->Generate(request)->GetText()->PrintLine();
 			return @index;
 		}
 
+		method : public : IsBroken() ~ Bool {
+			return GeminiChecks->IsBroken(@finish);
+		}
+
 		method : public : IsFinished() ~ Bool {
 			return @finish <> Nil;
 		}
@@ -15658,6 +15682,12 @@ model->Generate(request)->GetText()->PrintLine();
 				};
 				if(@error <> Nil) {
 					return pieces;
+				};
+			};
+			# a broken answer fails the reply, so nothing of the event that says so is handed out, nor anything after
+			each(i : @candidates) {
+				if(@candidates->Get(i)->IsBroken()) {
+					return Vector->New()<AiPart>;
 				};
 			};
 			return pieces;

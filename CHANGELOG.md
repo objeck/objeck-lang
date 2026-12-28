@@ -162,7 +162,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     arrives split across pieces of a stream; such a reply is no longer refused.
   - A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.
   - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
-  - A tool call whose arguments are not an object has `GetArguments()` `Nil`.
+  - A tool call whose arguments are not an object has `GetArguments()` `Nil`. When `GeminiModel` sends that
+    turn back, the arguments go as an empty object, which is what the API takes; the reply keeps what the
+    model wrote.
   - `GeminiInteractionModel` has no way to turn thinking off, so `SetThinking(false)` fails the call.
   - `AiOptions->SetThinkingBudget` refuses -1, the API's dynamic budget. `GeminiModel` still sends it when
     set raw: `request->GetOptions()->Set("generationConfig", json {"thinkingConfig": {"thinkingBudget": -1}})`.

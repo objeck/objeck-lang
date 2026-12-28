@@ -139,7 +139,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li>A key a server echoes is struck from the reply as for every provider, a short one too, also when it arrives split across pieces of a stream; such a reply is no longer refused.</li>
      <li>A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.</li>
      <li>An <code>AiStream</code> closed before the body ended is a failed reply, and a chat does not keep the turn.</li>
-     <li>A tool call whose arguments are not an object has <code>GetArguments()</code> <code>Nil</code>.</li>
+     <li>A tool call whose arguments are not an object has <code>GetArguments()</code> <code>Nil</code>. When <code>GeminiModel</code> sends that turn back, the arguments go as an empty object, which is what the API takes; the reply keeps what the model wrote.</li>
      <li><code>GeminiInteractionModel</code> has no way to turn thinking off, so <code>SetThinking(false)</code> fails the call.</li>
      <li><code>AiOptions-&gt;SetThinkingBudget</code> refuses -1, the API's dynamic budget. <code>GeminiModel</code> still sends it when set raw: <code>request-&gt;GetOptions()-&gt;Set("generationConfig", json {"thinkingConfig": {"thinkingBudget": -1}})</code>.</li>
      <li>A tool call recorded from another provider carries no thought signature, which Gemini 3 and later models require of the calls in the history.</li>

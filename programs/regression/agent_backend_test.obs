@@ -571,7 +571,7 @@ class AgentBackendTest {
       & GivenArguments(gemini->ParseBody(body->ReplaceAll("@", ",\"args\":null")))->Equals("{}"));
     reply := gemini->ParseBody(body->ReplaceAll("@", ",\"args\":7"));
     Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("the turn goes back as the model wrote it", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "gemini"))), "contents.1.parts.0.functionCall.args"), "7"));
+    Check("the turn goes back with empty args, which Gemini takes", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "gemini"))), "contents.1.parts.0.functionCall.args"), "{}"));
     Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "openai"))), "contents.1.parts.0.functionCall.args"), "{}"));
 
     ollama := OllamaModel->New("m");

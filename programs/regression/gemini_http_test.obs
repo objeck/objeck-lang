@@ -833,6 +833,9 @@ class GeminiHttpTest {
 		TestPartOrder();
 		TestBrokenAnswers();
 		TestRawStream();
+		TestBrokenEvent();
+		TestBrokenAndBlocked();
+		TestReplayedArguments();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -3955,6 +3958,79 @@ class GeminiHttpTest {
 		reply := Create(request, "test-key");
 		Check("a whole call is read", reply->IsOk());
 		Check("and no stream is asked for", <>At(0, "stream")->Equals("true"));
+	}
+
+	function : TestBrokenEvent() ~ Nil {
+		"-- an event that declares the answer broken hands out nothing"->PrintLine();
+		first := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'before '}]}}]}");
+		reasons := ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE", "MISSING_THOUGHT_SIGNATURE"];
+		each(i : reasons) {
+			broken := Data("{'candidates':[{'content':{'parts':[{'text':'thinking it over','thought':true},{'text':'broken'}]},'finishReason':'" + reasons[i] + "'}]}");
+			Reset();
+			PushEvents(first + broken);
+			stream := Gem("test-key")->Stream(AiRequest->New("hi"));
+			Same("{$i}: only what came before", Handed(stream), "text:before ;");
+			Check("{$i}: and the reply fails", <>stream->GetReply()->IsOk());
+			Same("{$i}: recorded events too", Handed(Gem("test-key")->ParseStream(J(first + broken))), "text:before ;");
+		};
+
+		# of two answers, the one that broke first: nothing of the other follows it
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetCandidateCount(2);
+		Reset();
+		PushEvents(Data("{'candidates':[{'index':1,'finishReason':'MALFORMED_RESPONSE'}]}") +
+			Data("{'candidates':[{'index':0,'content':{'parts':[{'text':'later'}]},'finishReason':'STOP'}]}"));
+		Same("after the event too", Handed(Gem("test-key")->Stream(request)), "");
+	}
+
+	function : TestBrokenAndBlocked() ~ Nil {
+		"-- a broken answer fails as broken, also one a rating blocks"->PrintLine();
+		reasons := ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE", "MISSING_THOUGHT_SIGNATURE"];
+		each(i : reasons) {
+			body := "{'candidates':[{'content':{'parts':[{'text':'a'}]},'finishReason':'" + reasons[i] + "'," + Rating("true") + "}]}";
+			Reset();
+			Push(200, body);
+			Broken("{$i}: rated as blocked", Gem("test-key")->Generate(AiRequest->New("hi")), reasons[i]);
+			Reset();
+			PushEvents(Data(body));
+			Broken("{$i}: rated as blocked, streamed", Got(Gem("test-key")->Stream(AiRequest->New("hi"))), reasons[i]);
+		};
+	}
+
+	function : TestReplayedArguments() ~ Nil {
+		"-- a call's arguments go back as an object, which is what Gemini takes"->PrintLine();
+		kinds := ["[]", "[1]", "7", "'x'", "true"];
+		each(i : kinds) {
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'let me see'},{'functionCall':{'name':'f','id':'c1','args':" + kinds[i] +
+				"},'thoughtSignature':'sig-1'},{'functionCall':{'name':'g','id':'c2','args':{'a':1}}}]},'finishReason':'STOP'}]}");
+			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+			Check("{$i}: a reply", reply->IsOk() & Calls(reply) = 2);
+			conversation := AiConversation->New();
+			conversation->AddUser("hi");
+			conversation->AddAssistant(reply, "gemini");
+			conversation->AddToolResult("c1", "f", "the arguments must be a JSON object", true);
+			conversation->AddToolResult("c2", "g", "done", false);
+			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
+			Same("{$i}: an empty object goes back", Value(body, "contents/[1]/parts/[1]/functionCall/args"), "{}");
+			Same("{$i}: with its signature", Value(body, "contents/[1]/parts/[1]/thoughtSignature"), "sig-1");
+			Same("{$i}: its id", Value(body, "contents/[1]/parts/[1]/functionCall/id"), "c1");
+			Same("{$i}: the text before it", Value(body, "contents/[1]/parts/[0]/text"), "let me see");
+			Same("{$i}: the other call as it was", Value(body, "contents/[1]/parts/[2]/functionCall/args/a"), "1");
+			raw := reply->GetRaw();
+			Check("{$i}: the reply still says what the model wrote", <>Value(raw, "candidates/[0]/content/parts/[1]/functionCall/args")->Equals("{}"));
+		};
+
+		# the other spelling
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'function_call':{'name':'f','id':'c1','args':[]}}]},'finishReason':'STOP'}]}");
+		reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		conversation->AddAssistant(reply, "gemini");
+		conversation->AddToolResult("c1", "f", "no", true);
+		body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
+		Same("function_call too", Value(body, "contents/[1]/parts/[0]/function_call/args"), "{}");
 	}
 
 	function : TestStreamEdges() ~ Nil {
