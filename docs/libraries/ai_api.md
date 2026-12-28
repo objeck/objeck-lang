@@ -2,7 +2,7 @@
 
 **In plain words:** One way to ask any chat model, whoever makes it, and to get back an answer or a clear reason why there is none. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-`API.AI` asks Claude, OpenAI, Gemini, Ollama or a scripted stand-in through the same classes. A call always returns a reply that says whether it worked, a setting a model can't send makes the call fail instead of being dropped, and a log records calls so they replay with no model and no key. For a model that runs your functions on its own, add an [agent](agent.md).
+`API.AI` asks Claude, OpenAI, Gemini, Ollama, a model on your own machine or a scripted stand-in through the same classes. A call always returns a reply that says whether it worked, a setting a model can't send makes the call fail instead of being dropped, and a log records calls so they replay with no model and no key. For a model that runs your functions on its own, add an [agent](agent.md).
 
 | | |
 |---|---|
@@ -78,6 +78,7 @@ The request has more in it than some provider models send today. A call that ask
 | OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
 | Gemini | `GeminiModel->New(model, Nil)`, `GeminiInteractionModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, media, function and hosted tools, thinking, JSON schema, streaming ([below](#gemini)) |
 | Ollama | `OllamaModel->New(model)` | a local server | text, images, function tools, raw completion, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the penalties, `logprobs`, thinking, `effort`, JSON schema, `Set`, streaming ([Ollama](ollama.md)) |
+| A model on this machine | `LocalTextModel->New(folder)`, with `-lib @ai_api_local` | a model folder | text, completions, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the repetition penalty, streaming; no tools ([local models](local_models.md#a-local-model-as-an-aimodel)) |
 | Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
 
 Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI model yet. For those, use [the `openai` library](openai.md) for now.

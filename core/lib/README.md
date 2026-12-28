@@ -43,6 +43,7 @@ Each library typically consists of:
 - **agent_json.obs** - typed answers from an agent's model for a `class Name : json` class: `AgentAsk->Value(agent, prompt, schema)` (StructuredCall over the agent's model, with repair and retry); needs `gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api`
 - **ollama.obs** - Ollama server management (`API.Ollama`): models, pull and create, speech, decisions and Ollama Cloud services; asking a model is `OllamaModel` of `ai_api.obs`. Needs `ai_api,llm_util,regex,net,json,cipher,misc`
 - **rag.obs** - Retrieval-augmented generation kit (`System.ML.Rag`): `RagChunker` (size, paragraph, sentence), a hashing toy embedder (an `AiEmbedder`) and a stand-in model (an `AiModel`) for offline use, `RagIndex` (a `VectorIndex` with source and offset, `Store`/`Load`), grounded prompts that cite sources as [n], and `RagPipeline`. Needs `ml_vector` and `ai_api` with what it links (`-lib rag,ml_vector,@ai_api`)
+- **ai_api_local.obs** - `LocalTextModel` (`API.AI`): a text model on this machine as an `AiModel`, over `local_models`' `TextGenerator`; a library of its own so that `ai_api` links no ONNX Runtime (`-lib @ai_api_local`)
 - **rag_adapters.obs** - BERT and CLIP image embedders for the RAG kit, as `AiEmbedder`s that run a model in the program (`rag_adapters.obl`, after the libraries it links)
 - **opencv.obs** - OpenCV computer vision library
 - **models.obs** - Backend-neutral inference types shared by `onnx` and `inference`: `Tensor`, `TensorSpec`, `EndPoint`, `Engine` (`API.Models`)

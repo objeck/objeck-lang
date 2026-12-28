@@ -444,6 +444,10 @@ The generic design is final: the local classes are in `local_models` (bundle
 - **Two things to confirm before its stage 6,** not listed there: `TextStream`
   must give its final `TextReply` (else a streamed reply has no token counts),
   and `ChatPrompt` must take assistant turns.
+- **As built (2026-12-28).** `LocalTextModel` is in `ai_api_local`, constructed
+  from a folder. `Open(spec)` waits for `AiModels`, which is not written yet.
+  Image parts are refused until `local_models` has vision. A system prompt or user
+  message that the chat template does not write is refused too.
 - **Embeddings.** `rag_adapters` already links `local_models` under that design;
   its BERT embedder implements `AiEmbedder`.
 - **Model identity** in the log: repo and commit from the cache manifest or lock

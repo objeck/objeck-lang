@@ -97,6 +97,9 @@ $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -
 # management (lock file, cache). A library of its own, after nlp, onnx and ai_hub, so none
 # of them has to link another
 $OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/local_models_tokenizer.obs,lib_src/local_models_unicode.obs,lib_src/local_models_template.obs,lib_src/local_models_template_run.obs,lib_src/local_models_text.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
+# A text model on this machine as an AiModel (API.AI's LocalTextModel). After ai_api and local_models; its own library,
+# so that ai_api links no ONNX Runtime
+$OBC -src lib_src/ai_api_local.obs -lib gen_collect,ai_api,llm_util,regex,net,json,cipher,misc,local_models,models,opencv,onnx,nlp,ai_hub -tar lib -opt s3 -dest ../lib/ai_api_local.obl
 # Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline over an AiEmbedder and an AiModel. After ai_api
 $OBC -src lib_src/rag.obs -lib gen_collect,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/rag.obl
 # Adapters that make AiEmbedders of the models that run on this machine, BERT and CLIP. After every library it links

@@ -1,0 +1,285 @@
+#~
+LocalTextModel on a downloaded model folder, against the same reference as generator_parity.obs:
+a greedy loop over ONNX Runtime in Python, with transformers' chat template and tokenizer. Not
+part of the regression suite, which needs no download:
+
+  python -I -X utf8 generator_parity_reference.py <model folder> cases.json
+  obc -src ai_model_real.obs -lib cipher,collect,xml,json,@ai_api_local,agent -dest ai_model_real.obe
+  obr ai_model_real.obe <model folder> cases.json [cpu|cuda|dml]
+
+For each case the prompt the model was given, its token ids, its text, its stop reason and the
+text of its stream must be the reference's. Then the model is used as a program would use it: a
+chat, an agent, a structured call, a stop string, a log that is replayed with the model closed,
+and a deadline. What a model says there is printed and not judged, except where the call itself
+must work or fail. It exits with 1 when a check fails.
+~#
+
+use API.AI;
+use API.Agent;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class AiModelReal {
+	@bad : static : Int;
+
+	function : Check(name : String, cond : Bool) ~ Nil {
+		if(<>cond) {
+			"FAIL: {$name}"->PrintLine();
+			@bad += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 2) {
+			"usage: ai_model_real <model folder> <cases.json> [cpu|cuda|dml]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		parser := JsonParser->New(JsonParser->FileToText(args[1]));
+		if(<>parser->Parse()) {
+			"the cases did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		root := parser->GetRoot();
+
+		config := Map->New()<String, String>;
+		config->Insert("model", root->Get("graph")->GetString());
+		if(args->Size() > 2) {
+			config->Insert("ep", args[2]);
+		};
+		timer := System.Time.Timer->New(true);
+		model := LocalTextModel->New(args[0], config);
+		timer->End();
+		if(<>model->IsOpen()) {
+			model->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		leaving { model->Close(); };
+		seconds := timer->GetElapsedTime();
+		context := model->GetContextLength();
+		"opened in {$seconds} s; context {$context}"->PrintLine();
+
+		timer := System.Time.Timer->New(true);
+		settings := model->GetSettings();
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		"settings, with the files hashed, in {$seconds} s: {$settings}"->PrintLine();
+
+		Parity(model, root);
+		Uses(model);
+
+		"failures: {$@bad}"->PrintLine();
+		if(@bad > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Request(one : JsonElement, penalty : Float, limit : Int) ~ AiRequest {
+		request : AiRequest;
+		if(one->Has("messages")) {
+			conversation := AiConversation->New();
+			messages := one->Get("messages");
+			for(i := 0; i < messages->Size(); i += 1;) {
+				role := messages->Get(i)->Get("role")->GetString();
+				content := messages->Get(i)->Get("content")->GetString();
+				if(role->Equals("system")) {
+					conversation->SetSystem(content);
+				}
+				else if(role->Equals("user")) {
+					conversation->AddUser(content);
+				}
+				else {
+					conversation->AddAssistant(AiReply->Say(content), "local");
+				};
+			};
+			request := AiRequest->New(conversation);
+		}
+		else {
+			request := AiRequest->Completion(one->Get("prompt")->GetString());
+		};
+		request->GetOptions()->SetTemperature(0.0)->SetMaxTokens(limit)->Set("repetition_penalty", JsonElement->New(penalty));
+		return request;
+	}
+
+	function : Parity(model : LocalTextModel, root : JsonElement) ~ Nil {
+		penalty := root->Get("penalty")->GetFloat();
+		limit := root->Get("tokens")->GetInt();
+		cases := root->Get("cases");
+		count := cases->Size();
+		written := 0;
+		differences := 0;
+
+		timer := System.Time.Timer->New(true);
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			# a log so that the reply keeps what the model was given and what it wrote
+			model->SetLog(AiLog->New());
+			reply := model->Generate(Request(one, penalty, limit));
+			if(<>reply->IsOk()) {
+				error := reply->GetError();
+				"case {$i}: {$error}"->PrintLine();
+				differences += 1;
+				continue;
+			};
+			written += reply->GetOutputTokens();
+
+			differs := String->New();
+			asked := JsonParser->TextToElement(reply->GetRequestBody());
+			if(<>asked->Get("prompt")->GetString()->Equals(one->Get("prompt")->GetString())) {
+				differs->Append(" prompt");
+			};
+			if(reply->GetInputTokens() <> one->Get("ids")->Size()) {
+				differs->Append(" input-tokens");
+			};
+			ids := JsonParser->TextToElement(reply->GetResponseBody())->Get("token_ids");
+			expected := one->Get("written");
+			same := ids->Size() = expected->Size();
+			if(same) {
+				for(k := 0; k < ids->Size(); k += 1;) {
+					if(ids->Get(k)->GetInt() <> expected->Get(k)->GetInt()) {
+						same := false;
+					};
+				};
+			};
+			if(<>same) {
+				differs->Append(" ids");
+			};
+			if(<>reply->GetText()->Equals(one->Get("text")->GetString())) {
+				differs->Append(" text");
+			};
+			if(<>reply->GetStopReason()->Equals(one->Get("reason")->GetString())) {
+				differs->Append(" reason");
+			};
+
+			model->SetLog(Nil);
+			stream := model->Stream(Request(one, penalty, limit));
+			streamed := String->New();
+			pieces := 0;
+			while(stream->HasNext()) {
+				streamed->Append(stream->Next()->GetText());
+				pieces += 1;
+			};
+			whole := stream->GetReply();
+			stream->Close();
+			written += reply->GetOutputTokens();
+			if(<>whole->IsOk() | pieces < 1 | <>streamed->Equals(reply->GetText()) | <>whole->GetText()->Equals(reply->GetText())) {
+				differs->Append(" stream");
+			};
+
+			if(differs->Size() > 0) {
+				differences += 1;
+				"case {$i} differs:{$differs}"->PrintLine();
+			};
+		};
+		model->SetLog(Nil);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		rate := written->As(Float) / seconds;
+		"{$count} cases, whole and streamed: {$written} tokens in {$seconds} s ({$rate} tokens/s, prompts included)"->PrintLine();
+		"differences from the reference: {$differences}"->PrintLine();
+		Check("the replies are the reference's", differences = 0);
+	}
+
+	function : Show(name : String, reply : AiReply) ~ Nil {
+		if(<>reply->IsOk()) {
+			kind := reply->GetKindName();
+			error := reply->GetError();
+			"{$name}: failed ({$kind}): {$error}"->PrintLine();
+			return;
+		};
+		text := reply->GetText();
+		stop := reply->GetStopReason();
+		raw := reply->GetRawStopReason();
+		input := reply->GetInputTokens();
+		output := reply->GetOutputTokens();
+		"{$name}: [{$text}] stop={$stop}/{$raw} in={$input} out={$output}"->PrintLine();
+	}
+
+	function : Greedy(limit : Int) ~ AiOptions {
+		return AiOptions->New()->SetTemperature(0.0)->SetMaxTokens(limit);
+	}
+
+	function : Uses(model : LocalTextModel) ~ Nil {
+		chat := AiChat->New(model);
+		chat->SetSystem("Answer in one short sentence.");
+		chat->SetOptions(Greedy(40));
+		first := chat->Send("My name is Ada. Say hello.");
+		Show("chat", first);
+		second := chat->Send("What is my name?");
+		Show("chat", second);
+		Check("a chat keeps its history", first->IsOk() & second->IsOk() & second->GetInputTokens() > first->GetInputTokens());
+
+		model->SetOptions(Greedy(60));
+		result := Agent->New(model, ToolRegistry->New())->Run("What is 17 plus 25? Answer with the number only.");
+		answer := result->GetText();
+		status := result->GetStatus();
+		"agent, no tools: {$status} [{$answer}]"->PrintLine();
+		Check("an agent without tools runs", result->IsCompleted());
+		result := Agent->New(model, ToolRegistry->New()->Add(AgentTools->Calculator()))->Run("What is 17 plus 25?");
+		error := result->GetError();
+		"agent with a tool: {$error}"->PrintLine();
+		Check("an agent with tools is refused", <>result->IsCompleted());
+
+		schema := JsonParser->TextToElement("{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"additionalProperties\": false}");
+		asked := StructuredCall->New(model, schema)->Ask("What is the capital of France?");
+		if(asked->IsOk()) {
+			value := asked->GetValue()->ToString();
+			"structured: {$value}"->PrintLine();
+		}
+		else {
+			why := asked->GetError();
+			"structured: failed: {$why}"->PrintLine();
+		};
+
+		stop := AiRequest->New("Count from 1 to 10, separated by commas.");
+		stop->GetOptions()->SetStop([",5"]);
+		reply := model->Generate(stop);
+		Show("stop string", reply);
+		Check("a stop string is not in the text", reply->IsOk() & <>reply->GetText()->Has(",5"));
+
+		model->SetOptions(Nil);
+		drawn := model->Generate("Name a colour.");
+		Show("the folder's sampling", drawn);
+		Check("the folder's sampling answers", drawn->IsOk());
+
+		path := "ai_model_real_{$(Runtime->GetProcessId())}.jsonl";
+		log := AiLog->New();
+		model->SetLog(log);
+		request := AiRequest->New("Name three rivers.");
+		request->GetOptions()->SetMaxTokens(40);
+		recorded := model->Generate(request);
+		model->SetLog(Nil);
+		log->Save(path);
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+
+		late := AiRequest->New("Write a long story about a lighthouse.");
+		late->GetOptions()->SetTemperature(0.0)->SetMaxTokens(400);
+		model->SetDeadlineMs(1500);
+		timer := System.Time.Timer->New(true);
+		reply := model->Generate(late);
+		timer->End();
+		model->SetDeadlineMs(0);
+		seconds := timer->GetElapsedTime();
+		Show("deadline of 1.5 s", reply);
+		"  returned after {$seconds} s"->PrintLine();
+		Check("a deadline ends a long reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TIMEOUT);
+
+		Replay(model, path, request, recorded);
+		File->Delete(path);
+	}
+
+	# the same model, closed: nothing can run, so the answer is the log's
+	function : Replay(model : LocalTextModel, path : String, request : AiRequest, recorded : AiReply) ~ Nil {
+		model->Close();
+		loaded := AiLog->Load(path);
+		model->SetLog(loaded);
+		replayed := model->Generate(request);
+		Show("replayed with the model closed", replayed);
+		same := false;
+		if(replayed->IsOk() & recorded->IsOk()) {
+			same := replayed->GetText()->Equals(recorded->GetText());
+		};
+		Check("a replay gives what was recorded", same);
+	}
+}

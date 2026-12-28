@@ -83,6 +83,7 @@ eight libraries that group lists.
 | `@rag` | `rag`, `rag_adapters`, `ml_vector`, `gemini`, `openai`, `ollama`, `local_models`, `ai_hub`, `ml_clip`, `ml_verify`, `net_server`, `misc`, `net`, `models`, `opencv`, `onnx`, `nlp`, `json`, `cipher` | `System.ML.Rag` retrieval-augmented generation with every adapter; the offline kit alone needs only `-lib rag,ml_vector` |
 | `@plot` | `plot`, `plot_sdl`, `sdl2`, `gen_collect` | `System.Plot` charts in an SDL2 window or as PNG (SVG alone needs only `plot`) |
 | `@local_models` | `local_models`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `gen_collect` | local text models, the lock file and the model cache |
+| `@ai_api_local` | `ai_api_local`, `local_models`, `ai_api`, `llm_util`, `regex`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `misc`, `gen_collect` | a local text model as an `API.AI` model (`LocalTextModel`) |
 | `@vision` | `opencv`, `onnx`, `local_models`, `ml_clip`, `ml_verify`, `models`, `nlp`, `ai_hub`, `net`, `json`, `cipher` | OpenCV and ONNX inference, BERT text embeddings, CLIP image embeddings and face verification |
 | `@cnn` | `ml_cnn`, `ml`, `ml_lab`, `opencv`, `csv`, `json`, `cipher` | `System.ML.Cnn` convolutional networks with image loading and history tables |
 | `@game` | `sdl2`, `sdl_game`, `sdl_gl`, `json`, `gen_collect` | SDL2, the 2D game and 3D OpenGL frameworks |

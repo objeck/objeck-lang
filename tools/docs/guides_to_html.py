@@ -545,6 +545,7 @@ LIBS = {
     "opencv": (3, "OpenCV computer vision: load, transform and detect in images."),
     "ai_hub": (3, "Download models from the Hugging Face Hub into a local cache."),
     "local_models": (3, "Models that run on your machine: BERT-family embeddings and classification, a lock file for a project's models, and the model cache."),
+    "ai_api_local": (3, "A text model on your machine as an AiModel of API.AI: chat, streaming and agents with no provider."),
     "rag": (3, "Retrieval-augmented generation: chunking, retrieval and grounded prompts."),
     "rag_adapters": (3, "Adapters that connect the RAG kit to the embedding and chat libraries."),
     "ml": (4, "Matrices and neural networks, linear models, trees and forests, naive Bayes, nearest neighbours, clustering, SVMs, outlier detection and preprocessing."),

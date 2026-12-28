@@ -3917,6 +3917,7 @@ obc -src program.obs -lib @ai -dest program.obe
 | `@rag` | `rag`, `rag_adapters`, `ml_vector`, `ai_api` and what it needs, BERT, CLIP and their dependencies | `System.ML.Rag` with the BERT and CLIP embedders |
 | `@plot` | `plot`, `plot_sdl`, `sdl2` | charts in a window or as PNG (SVG alone needs only `plot`) |
 | `@local_models` | `local_models`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `gen_collect` | local text models, the lock file and the model cache |
+| `@ai_api_local` | `ai_api_local`, `local_models`, `ai_api`, `llm_util`, `regex`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `misc`, `gen_collect` | a local text model as an `API.AI` model (`LocalTextModel`) |
 | `@vision` | `opencv`, `onnx`, `local_models`, `ml_clip`, `ml_verify`, `models`, `nlp`, `ai_hub`, `net`, `json`, `cipher` | OpenCV and ONNX inference, BERT text embeddings, CLIP image embeddings and face verification |
 | `@cnn` | `ml_cnn`, `ml`, `ml_lab`, `opencv`, `csv`, `json`, `cipher` | `System.ML.Cnn` convolutional networks, image loading and history tables |
 | `@game` | `sdl2`, `sdl_game`, `sdl_gl`, `json`, `gen_collect` | SDL games, 2D and OpenGL |

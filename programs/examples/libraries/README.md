@@ -57,6 +57,7 @@ Run them from this folder. The first lines of each file say how to compile and r
 | [`nlp.obs`](nlp.obs) | Tokenize and analyze text. | `nlp` | nothing | [nlp](../../../docs/libraries/nlp.md) |
 | [`inference.obs`](inference.obs) | Call a model server. | `models,net,json,cipher,gen_collect,inference` | a model server | [inference](../../../docs/libraries/inference.md) |
 | [`ai_hub.obs`](ai_hub.obs) | Download a model from Hugging Face. | `gen_collect,cipher,json,net,ai_hub` | network the first time | [ai_hub](../../../docs/libraries/ai_hub.md) |
+| [`local_model.obs`](local_model.obs) | Chat with a model on your machine through `API.AI`, whole and streamed. | `@ai_api_local` | a model folder | [local_models](../../../docs/libraries/local_models.md) |
 | [`model_store.obs`](model_store.obs) | Pin a model in a lock file and check the model cache. | `@local_models` | network the first time | [local_models](../../../docs/libraries/local_models.md) |
 | [`telemetry.obs`](telemetry.obs) | Measure inference calls. | `telemetry,gen_collect,json` | nothing | [telemetry](../../../docs/libraries/telemetry.md) |
 

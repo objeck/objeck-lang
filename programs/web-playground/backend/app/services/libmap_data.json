@@ -38,6 +38,12 @@
     "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
+  "ai_api_local": {
+   "deps": ["gen_collect", "ai_api", "llm_util", "regex", "net", "json", "cipher", "misc", "local_models", "models", "opencv", "onnx", "nlp", "ai_hub"],
+   "bundles": {
+    "API.AI": ["LocalTextModel"]
+   }
+  },
   "ai_hub": {
    "deps": ["gen_collect", "cipher", "json", "net"],
    "bundles": {

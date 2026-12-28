@@ -120,6 +120,7 @@ set -o pipefail
   "$SRC/agent_json.obs" \
   "$SRC/rag.obs" \
   "$SRC/rag_adapters.obs" \
+  "$SRC/ai_api_local.obs" \
   "$SRC/json_rpc.obs" \
   "$SRC/models.obs" \
   "$SRC/opencv.obs" \

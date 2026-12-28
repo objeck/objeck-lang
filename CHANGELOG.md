@@ -780,6 +780,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **A local model as an `AiModel`** (`API.AI`, new library `ai_api_local`). `LocalTextModel->New(folder)` runs a
+  text model folder behind the same calls as a provider's model: `Generate`, `Stream`, `AiChat`,
+  `StructuredCall`, `AiLog` record and replay, and `API.Agent`; nothing is sent anywhere. It takes
+  `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the repetition penalty, system and chat turns,
+  completions and streaming. Tools, schemas, media and other options fail as `UNSUPPORTED` without running the
+  model, as does a system prompt or user message that the model's chat template does not write. A log
+  identifies the model by its repository and commit, or by the SHA-256 of its files. Compile with
+  `-lib @ai_api_local`. `TextGenerator` gains `StreamCompletion`, `HasChatTemplate` and `GetGraphPath`, and
+  `TextStream` gains `GetPrompt`. Guide: docs/libraries/local_models.md; example `local_model.obs`; test
+  `local_models_ai_model`.
+
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
   Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling

@@ -441,6 +441,43 @@ if(stream <> Nil) {
 		}
 
 		#~
+		What the model was given, as text: see TextReply's GetPrompt. It is known before the first
+		piece, so a program can look at what a chat template wrote before the model runs.
+		@return the prompt
+		~#
+		method : public : GetPrompt() ~ String {
+			return @prompt;
+		}
+
+		#~
+		@hidden
+		~#
+		# one token at most, for a caller that has its own clock: false once the stream is over.
+		# TakePiece gives the piece, when there is one
+		method : public : Advance() ~ Bool {
+			if(@closed | @done) {
+				return false;
+			};
+			if(@piece = Nil) {
+				Step();
+			};
+			return <>@done;
+		}
+
+		#~
+		@hidden
+		~#
+		# the piece Advance made, or Nil
+		method : public : TakePiece() ~ String {
+			if(@closed) {
+				return Nil;
+			};
+			piece := @piece;
+			@piece := Nil;
+			return piece;
+		}
+
+		#~
 		Why the stream ended early.
 		@return the reason, or Nil when nothing failed
 		~#
@@ -652,6 +689,7 @@ reply->GetText()->PrintLine();
 		@head_size : Int;
 		@stop_ids : Int[];
 		@defaults : TextOptions;
+		@graph : String;
 
 		#~
 		Opens the model of a folder. Test IsOpen before using it.
@@ -800,6 +838,7 @@ reply->GetText()->PrintLine();
 			@head_size := @head_size < 0 ? 0 : @head_size;
 
 			# the session
+			@graph := graph;
 			options := Map->New()<String, String>;
 			if(config <> Nil) {
 				pairs := config->GetKeyValues()<Pair<String, String>>;
@@ -882,6 +921,26 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
+		The graph that was opened, for a program that records which model it ran.
+		@return the path of the .onnx file, or Nil when the model is not open
+		~#
+		method : public : GetGraphPath() ~ String {
+			return @open ? @graph : Nil;
+		}
+
+		#~
+		Whether Chat can be used: the folder has a chat template that can be run, or one was given
+		with SetChatTemplate.
+		@return true when there is one
+		~#
+		method : public : HasChatTemplate() ~ Bool {
+			if(<>@open) {
+				return false;
+			};
+			return @template->IsOpen();
+		}
+
+		#~
 		Uses a chat template of the caller's in place of the folder's, for a model whose template
 		is missing or cannot be run. The folder's special tokens are given to it.
 		@param source the Jinja source
@@ -923,6 +982,16 @@ reply->GetText()->PrintLine();
 		@return the reply; Nil on failure (see GetError)
 		~#
 		method : public : Complete(prompt : String, options : TextOptions) ~ TextReply {
+			return Drain(StreamCompletion(prompt, options));
+		}
+
+		#~
+		Continues a text a piece at a time. Complete gives the same text.
+		@param prompt the text
+		@param options how to write the reply; Nil for the model's defaults
+		@return the stream, to be closed; Nil on failure (see GetError)
+		~#
+		method : public : StreamCompletion(prompt : String, options : TextOptions) ~ TextStream {
 			@error := Nil;
 			if(<>@open) {
 				@error := "the model is not open";
@@ -937,7 +1006,7 @@ reply->GetText()->PrintLine();
 				@error := @tokenizer->GetError();
 				return Nil;
 			};
-			return Drain(Start(prompt, ids, options));
+			return Start(prompt, ids, options);
 		}
 
 		#~

@@ -293,7 +293,9 @@ generator := TextGenerator->New(folder, config);
 | `Stream(chat, options)` | the same as `Chat`, a piece at a time |
 | `GetDefaultOptions()` | the options the folder asks for, a copy to change |
 | `SetChatTemplate(source)` | a template of your own, for a folder that has none or one that cannot run |
-| `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()` | what was read from the folder |
+| `StreamCompletion(text, options)` | the same as `Complete`, a piece at a time |
+| `HasChatTemplate()` | whether the folder gave a template that runs, so that `Chat` can answer |
+| `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()`, `GetGraphPath()` | what was read from the folder |
 | `GetError()` | why the model did not open, or the last call returned `Nil` |
 
 `options` may be `Nil` for the folder's defaults.
@@ -343,7 +345,7 @@ if(stream <> Nil) {
 };
 ```
 
-The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that a later token could still change, or that may be the start of a stop string, is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended.
+The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that a later token could still change, or that may be the start of a stop string, is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended, and `GetPrompt()` what the model was given, from the start.
 
 A model can have token ids its tokenizer has no text for. A reply that writes one fails, naming the id.
 
@@ -366,6 +368,63 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
 
+## A local model as an `AiModel`
+
+`LocalTextModel` (`API.AI`) is a model folder behind the same calls as [a provider's model](ai_api.md): `Generate`, `Stream`, `AiChat`, `StructuredCall`, `AiLog` and [`Agent`](agent.md). Nothing is sent anywhere and no key is needed. It is in a library of its own, `ai_api_local`, so that a program that only calls providers does not link ONNX Runtime. The program is [`local_model.obs`](../../programs/examples/libraries/local_model.obs):
+
+```ruby
+use API.AI;
+
+class Ask {
+  function : Main(args : String[]) ~ Nil {
+    model := LocalTextModel->New(args[0]);   # the model folder
+    if(<>model->IsOpen()) {
+      model->GetError()->ErrorLine();
+      return;
+    };
+    leaving { model->Close(); };
+
+    chat := AiChat->New(model);
+    chat->SetSystem("Answer in one short sentence.");
+    chat->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetMaxTokens(80));
+
+    reply := chat->Send("Why is the sky blue?");
+    text := reply->IsOk() ? reply->GetText() : reply->GetError();
+    text->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src ask.obs -lib @ai_api_local
+$ obr ask.obe models/qwen2.5-0.5b-instruct
+```
+
+`LocalTextModel->New(folder, config)` takes `TextGenerator`'s settings, such as `model`, `ep` and `intra_op_threads`. `SetMaxTokens` and `SetTemperature` set values for every call, and `SetChatTemplate` a template of your own. `Close()` frees the model; a stream that is open can still be read.
+
+| It takes | |
+|---|---|
+| options | `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, and the repetition penalty as `Set("repetition_penalty", value)` |
+| conversations | a system prompt, user and assistant turns, text parts |
+| completions | `AiRequest->Completion(text)`, which needs no chat template |
+| replies | whole and streamed, with the same text, stop reason and token counts |
+
+An option that is not set is the folder's own, as for `TextGenerator`. A reply stops with `end` at a stop token or stop string, and with `length` at `max_tokens` or a full context; `GetRawStopReason()` is `stop_token`, `stop_string`, `max_tokens` or `context_length`. `GetRaw()` holds the seed of the draws, whether the KV cache was used, and the stop string that ended the reply.
+
+What it can't do fails, and the model is not run:
+
+- **Tools.** A model folder does not say how a tool call is read back, so a request with tools, or a conversation with tool calls or results, fails as `UNSUPPORTED`. An `Agent` with no tools runs; one with tools fails.
+- **Schemas** are not sent to the model: `SetSchema` fails as `UNSUPPORTED`. `StructuredCall`, which puts the schema into the system prompt and checks the answer, works, and so does `reply->GetJson()` with a lenient request.
+- **Images, audio and documents**, and every option not in the table above. `SetLenient(true)` leaves out options only.
+- **A system prompt or user message that the chat template does not write** into the prompt: the model would answer without having seen it.
+- **`top_p` or `top_k` with no temperature** on a folder whose default is greedy: they would do nothing. That is `CONFIG`; set a temperature above 0 as well.
+
+A generation that breaks is a `PROTOCOL` failure, never a short reply that looks finished. A deadline (`SetDeadlineMs`, which `Agent` sets) is looked at between tokens; the first token, which reads the whole prompt, is not interrupted.
+
+One model can be shared by several threads; their tokens are written one at a time.
+
+**Which model answered.** `GetSettings()`, which an `AiLog` records, names the folder and identifies the model: the repository and commit for a snapshot that `ModelStore` fetched, else the SHA-256 of the graph, the weight files named after it, and the tokenizer and configuration files. The files are read the first time a call is recorded or replayed, which for a 2.7 GB model takes some seconds. A replay needs the same files in place and does not run the model.
+
 ## Main classes
 
 | Class | What you do with it |
@@ -378,10 +437,11 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
+| `LocalTextModel` (`API.AI`, library `ai_api_local`) | use a model folder as an `AiModel` |
 
 ## More
 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`ai_api_local.obs`](../../core/compiler/lib_src/ai_api_local.obs)
