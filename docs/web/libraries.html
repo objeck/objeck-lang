@@ -49,7 +49,7 @@
    <div class="content">
 <!-- content:start -->
     <h1 class="page-title">Libraries</h1>
-<p class="page-lead">64 libraries, generated from <code>core/compiler/build_libs.sh</code> and the sources. Pass them to <code>obc -lib</code>; a library's own dependencies are not added for you. <a href="https://www.objeck.org/api/latest/index.html" target="_blank" rel="noopener">API reference</a>.</p>
+<p class="page-lead">65 libraries, generated from <code>core/compiler/build_libs.sh</code> and the sources. Pass them to <code>obc -lib</code>; a library's own dependencies are not added for you. <a href="https://www.objeck.org/api/latest/index.html" target="_blank" rel="noopener">API reference</a>.</p>
 <pre class="cmd">obc -src app.obs -lib json,net,cipher</pre>
 <h2 id="in-practice">In practice</h2>
 <h3>JSON</h3><pre aria-label="Objeck example program"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">Data</span>.JSON;
@@ -187,6 +187,7 @@ $ obr threads.obe
   <tr><td data-label="Library"><code>-lib query_odbc</code></td><td data-label="What it gives you">A table or a query in a real database, read as a table.</td><td data-label="Namespaces" class="ns"><code>Query.Structured.Odbc</code></td></tr>
   <tr><td data-label="Library"><code>-lib query_server</code></td><td data-label="What it gives you">Publish tables over HTTP, read-only, with a SQL endpoint.</td><td data-label="Namespaces" class="ns"><code>Query.Structured.Server</code></td></tr>
   <tr><td data-label="Library"><code>-lib query_vision</code></td><td data-label="What it gives you">A folder of images, and what a detector found in them, as tables.</td><td data-label="Namespaces" class="ns"><code>Query.Structured.Vision</code></td></tr>
+  <tr><td data-label="Library"><code>-lib query_vision_local</code></td><td data-label="What it gives you">A model folder's object detector for the image tables of <code>query_vision</code>.</td><td data-label="Namespaces" class="ns"><code>Query.Structured.Vision</code></td></tr>
   <tr><td data-label="Library"><code>-lib xml</code></td><td data-label="What it gives you">Parse and build XML.</td><td data-label="Namespaces" class="ns"><code>Data.XML</code></td></tr>
  </tbody>
 </table>

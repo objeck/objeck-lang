@@ -144,3 +144,11 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Vision
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
+| YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
+| The deprecated `FaceSession->Recognize` returns no faces if the program never names `FaceResult` | Empty result with no error; older than 2026.12.1 | Name `FaceResult` in the program, or use `FaceEmbedder` |

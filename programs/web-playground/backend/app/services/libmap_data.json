@@ -337,6 +337,12 @@
     "Query.Structured.Vision": ["Detection", "Detector", "ImageHeader", "VisionSource", "YoloDetector"]
    }
   },
+  "query_vision_local": {
+   "deps": ["gen_collect", "models", "opencv", "onnx", "cipher", "json", "net", "regex", "csv", "xml", "misc", "query", "query_vision", "nlp", "ai_hub", "local_models"],
+   "bundles": {
+    "Query.Structured.Vision": ["ModelDetector"]
+   }
+  },
   "rag": {
    "deps": ["gen_collect", "ml_vector", "ai_api", "llm_util", "regex", "net", "json", "cipher", "misc"],
    "bundles": {

@@ -1,0 +1,118 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# The scores of API.Onnx's deprecated ResNetSession and YoloSession, on tiny graphs that answer
+# the same whatever they are fed (data/vision, made by gen_tiny_vision.py there). ResNetSession
+# names the class of the highest probability, and YoloSession gives a head of probabilities as
+# they are, and applies the sigmoid to a head of logits.
+#
+# Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
+#
+# EXTRA_LIBS: opencv,onnx,models,cipher,json
+~#
+
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class OnnxDeprecatedSessions {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Near(name : String, got : Float, want : Float) ~ Nil {
+		near := (got - want)->Abs() < 0.0001;
+		if(<>near) {
+			"{$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+		Report(name, near);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Cpu() ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		return config;
+	}
+
+	function : Classified(picture : Byte[]) ~ Nil {
+		session := ResNetSession->New("data/vision/session_resnet.onnx", Cpu());
+		Report("a ResNet session opens", session->IsOpen());
+		if(<>session->IsOpen()) {
+			return;
+		};
+		# logits of 2, 5 and 1: the first is above every probability
+		result := session->Inference(picture, 8, 8, ["first", "second", "third"]);
+		Report("it answers", result <> Nil);
+		if(result <> Nil) {
+			Report("the highest probability's class", result->GetId() = 1);
+			Report("and its name", result->GetName()->Equals("second"));
+			Near("and its probability", result->GetConfidence(), 5.0->Exp() / (2.0->Exp() + 5.0->Exp() + 1.0->Exp()));
+		};
+		session->Close();
+	}
+
+	function : Detected(model : String, picture : Byte[], score : Float) ~ Nil {
+		session := YoloSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		if(<>session->IsOpen()) {
+			return;
+		};
+		result := session->Inference(picture, 32, 32, 0.25, ["square", "other"]);
+		Report("{$model} answers", result <> Nil);
+		if(result <> Nil) {
+			found := result->GetClassifications();
+			count := found->Size();
+			if(count <> 1) {
+				"{$model}: {$count} boxes"->PrintLine();
+			};
+			Report("{$model}: the one box above the threshold", count = 1);
+			if(count > 0) {
+				Near("{$model}: its score", found[0]->GetConfidence(), score);
+				Report("{$model}: its class", found[0]->GetName()->Equals("square"));
+			};
+		};
+		session->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
+			return;
+		};
+		picture := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		if(picture = Nil) {
+			"FAIL: data/vision/pictures/scene.png not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Classified(picture);
+		# probabilities as the model gives them: 0.9 is kept and 0.1 is not
+		Detected("session_yolo", picture, 0.9);
+		# logits of 3 and -2: a sigmoid, as before
+		Detected("session_yolo_logits", picture, 1.0 / (1.0 + (0.0 - 3.0)->Exp()));
+
+		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

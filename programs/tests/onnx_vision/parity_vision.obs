@@ -11,6 +11,14 @@
 # "classify" takes a folder alone ("-" for the old model) for models the old class cannot
 # run, and prints the top five, to compare with another runtime.
 #
+# The exit code is 1 when a call fails or the two disagree by more than:
+#   classify  another top-1, or a score 0.001 apart
+#   detect    an old box with no box of its class within 4 pixels and 0.01 of its score, or a
+#             new box nothing of the old answers to that does not overlap a matched box of
+#             another class (which the old class, suppressing across classes, dropped)
+#   faces     another count, a box 4 pixels apart, a score 0.001 apart, or embeddings with a
+#             cosine under 0.95 (0.999 from the same landmarks)
+#
 # Compile with: obc -src parity_vision -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect
 # Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
 ~#
@@ -23,10 +31,17 @@ use System.IO.Filesystem;
 use System.Time;
 
 class ParityVision {
+	@failures : static : Int;
+
+	function : Disagree(what : String) ~ Nil {
+		"DIFFERS: {$what}"->PrintLine();
+		@failures += 1;
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() < 5) {
 			"usage: parity_vision classify|detect|faces <folder> <old model|det.json> <labels|rec.json> <images...>"->PrintLine();
-			return;
+			Runtime->Exit(1);
 		};
 		images := String->New[args->Size() - 4];
 		each(i : images) {
@@ -34,6 +49,8 @@ class ParityVision {
 		};
 
 		task := args[0];
+		ep := Provider();
+		"provider: {$ep}"->PrintLine();
 		if(task->Equals("classify")) {
 			Classify(args[1], args[2], args[3], images);
 		}
@@ -47,19 +64,35 @@ class ParityVision {
 			Faces(args[1], args[2], args[3], images);
 		}
 		else {
-			"unknown task"->PrintLine();
+			Disagree("unknown task {$task}");
 		};
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} disagreement(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
 	}
 
 	function : Config(description : String) ~ Map<String, String> {
 		config := Map->New()<String, String>;
-		ep := System.Runtime->GetEnvironmentVariable("OBJECK_PARITY_EP");
-		ep := ep ?? "cpu";
-		config->Insert("ep", ep);
+		config->Insert("ep", Provider());
 		if(description <> Nil) {
 			config->Insert("description", description);
 		};
 		return config;
+	}
+
+	# the provider both sides run on. A variable that is not set reads as an empty string, and
+	# an empty "ep" is the library's default provider (DirectML on Windows), not the CPU
+	function : Provider() ~ String {
+		ep := System.Runtime->GetEnvironmentVariable("OBJECK_PARITY_EP");
+		if(ep <> Nil) {
+			if(ep->Size() > 0) {
+				return ep;
+			};
+		};
+		return "cpu";
 	}
 
 	function : OldConfig() ~ Map<String, String> {
@@ -75,7 +108,7 @@ class ParityVision {
 	function : Classify(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
 		classifier := ImageClassifier->New(folder, Config(Nil));
 		if(<>classifier->IsOpen()) {
-			classifier->GetError()->PrintLine();
+			Disagree(classifier->GetError());
 			return;
 		};
 		old : ResNetSession;
@@ -93,7 +126,7 @@ class ParityVision {
 			top := classifier->Classify(bytes, 5);
 			if(top = Nil) {
 				reason := classifier->GetError();
-				"{$name}: {$reason}"->PrintLine();
+				Disagree("{$name}: {$reason}");
 				differ += 1;
 				continue;
 			};
@@ -126,6 +159,9 @@ class ParityVision {
 		if(old <> Nil) {
 			count := images->Size();
 			"old vs new over {$count} images: {$differ} with another top-1, largest score difference {$worst}"->PrintLine();
+			if(differ > 0 | <>(worst <= 0.001)) {
+				Disagree("the classifiers, by the line above");
+			};
 		};
 
 		bytes := FileReader->ReadBinaryFile(images[0]);
@@ -158,14 +194,14 @@ class ParityVision {
 		};
 		embedder := ImageEmbedder->New(folder, Config(description));
 		if(<>embedder->IsOpen()) {
-			embedder->GetError()->PrintLine();
+			Disagree(embedder->GetError());
 			return;
 		};
 		# the old-model argument is not used here
 		for(i := 1; i < images->Size(); i += 1;) {
 			values := embedder->Embed(FileReader->ReadBinaryFile(images[i]));
 			if(values = Nil) {
-				embedder->GetError()->PrintLine();
+				Disagree(embedder->GetError());
 				continue;
 			};
 			line := Name(images[i]);
@@ -182,7 +218,7 @@ class ParityVision {
 	function : Detect(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
 		detector := ObjectDetector->New(folder, Config(Nil));
 		if(<>detector->IsOpen()) {
-			detector->GetError()->PrintLine();
+			Disagree(detector->GetError());
 			return;
 		};
 		old := YoloSession->New(old_model, OldConfig());
@@ -194,7 +230,7 @@ class ParityVision {
 			boxes := detector->Detect(bytes, 0.25);
 			if(boxes = Nil) {
 				reason := detector->GetError();
-				"{$name}: {$reason}"->PrintLine();
+				Disagree("{$name}: {$reason}");
 				continue;
 			};
 			count := boxes->Size();
@@ -220,6 +256,7 @@ class ParityVision {
 				bottom := y + bounds->GetHeight();
 				"  old {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
 			};
+			Matched(name, boxes, classes);
 		};
 
 		bytes := FileReader->ReadBinaryFile(images[0]);
@@ -241,6 +278,63 @@ class ParityVision {
 		detector->Close();
 	}
 
+	# each old box has its box among the new ones; a new one over is one the old class dropped
+	# for overlapping a box of another class
+	function : Matched(name : String, boxes : ObjectBox[], classes : YoloClassification[]) ~ Nil {
+		taken := Bool->New[boxes->Size()];
+		each(c : classes) {
+			bounds := classes[c]->GetBounds();
+			found := -1;
+			each(b : boxes) {
+				box := boxes[b];
+				if(found < 0 & <>taken[b] & box->GetClassId() = classes[c]->GetId()) {
+					if((box->GetScore() - classes[c]->GetConfidence())->Abs() <= 0.01 &
+							(box->GetX() - bounds->GetX())->Abs() <= 4.0 & (box->GetY() - bounds->GetY())->Abs() <= 4.0 &
+							(box->GetWidth() - bounds->GetWidth())->Abs() <= 4.0 &
+							(box->GetHeight() - bounds->GetHeight())->Abs() <= 4.0) {
+						found := b;
+					};
+				};
+			};
+			if(found < 0) {
+				Disagree("{$name}: an old box with no new one");
+			}
+			else {
+				taken[found] := true;
+			};
+		};
+		each(b : boxes) {
+			if(<>taken[b]) {
+				box := boxes[b];
+				covered := false;
+				each(o : boxes) {
+					if(taken[o] & boxes[o]->GetClassId() <> box->GetClassId()) {
+						covered := covered | Overlap(box, boxes[o]) > 0.45;
+					};
+				};
+				if(<>covered) {
+					Disagree("{$name}: a new box with no old one");
+				};
+			};
+		};
+	}
+
+	function : Overlap(a : ObjectBox, b : ObjectBox) ~ Float {
+		left := a->GetX() > b->GetX() ? a->GetX() : b->GetX();
+		top := a->GetY() > b->GetY() ? a->GetY() : b->GetY();
+		a_right := a->GetX() + a->GetWidth();
+		b_right := b->GetX() + b->GetWidth();
+		a_bottom := a->GetY() + a->GetHeight();
+		b_bottom := b->GetY() + b->GetHeight();
+		right := a_right < b_right ? a_right : b_right;
+		bottom := a_bottom < b_bottom ? a_bottom : b_bottom;
+		if(right <= left | bottom <= top) {
+			return 0.0;
+		};
+		shared := (right - left) * (bottom - top);
+		return shared / (a->GetWidth() * a->GetHeight() + b->GetWidth() * b->GetHeight() - shared);
+	}
+
 	# ------------------------------------------------------------------------ faces
 	function : Faces(folder : String, detect_description : String, embed_description : String,
 			images : String[]) ~ Nil {
@@ -253,7 +347,7 @@ class ParityVision {
 		if(<>detector->IsOpen() | <>embedder->IsOpen()) {
 			reason := detector->GetError();
 			reason := reason ?? embedder->GetError();
-			reason->PrintLine();
+			Disagree(reason);
 			return;
 		};
 		old := FaceSession->New("{$folder}/det_10g.onnx", "{$folder}/w600k_r50.onnx", OldConfig());
@@ -269,7 +363,7 @@ class ParityVision {
 			boxes := detector->Detect(bytes, 0.5);
 			if(boxes = Nil) {
 				reason := detector->GetError();
-				"{$name}: {$reason}"->PrintLine();
+				Disagree("{$name}: {$reason}");
 				continue;
 			};
 			theirs := old->Recognize(bytes, 0.5)->GetResults();
@@ -278,6 +372,7 @@ class ParityVision {
 			"{$name}: new {$count} faces, old {$old_count}"->PrintLine();
 			if(count <> old_count) {
 				unmatched += 1;
+				Disagree("{$name}: {$count} faces and {$old_count}");
 			};
 
 			each(b : boxes) {
@@ -310,7 +405,7 @@ class ParityVision {
 				mine := embedder->Embed(bytes, box);
 				if(mine = Nil) {
 					reason := embedder->GetError();
-					"  {$reason}"->PrintLine();
+					Disagree("{$name}: {$reason}");
 					continue;
 				};
 				cosine := FaceEmbedder->Similarity(mine, theirs[best]->GetEmbedding());
@@ -325,6 +420,10 @@ class ParityVision {
 				same_points := embedder->Embed(bytes, ObjectBox->New(0, old_score, 0.0, 0.0, 1.0, 1.0, old_marks));
 				same := FaceEmbedder->Similarity(same_points, theirs[best]->GetEmbedding());
 				least_same := same < least_same ? same : least_same;
+				if(<>(d <= 4.0 & e <= 4.0 & f <= 4.0 & g <= 4.0) | <>((score - old_score)->Abs() <= 0.001) |
+						<>(cosine >= 0.95) | <>(same >= 0.999)) {
+					Disagree("{$name}: a face, by the lines here");
+				};
 
 				# how the new landmarks differ from the old, in the letterbox's own pixels: the old
 				# code took off half the padding, with its fraction, where the picture is pasted at a
@@ -351,9 +450,7 @@ class ParityVision {
 		timer->Start();
 		for(i := 0; i < 20; i += 1;) {
 			boxes := detector->Detect(bytes, 0.5);
-			each(b : boxes) {
-				embedder->Embed(bytes, boxes[b]);
-			};
+			embedder->EmbedAll(bytes, boxes);
 		};
 		timer->End();
 		new_time := timer->GetElapsedTime() * 50.0;

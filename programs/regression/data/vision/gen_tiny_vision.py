@@ -86,6 +86,16 @@ def identity(name, shape):
          [value_info("pixel_values", shape)], [value_info("logits", ["batch", "n"])])
 
 
+def typed_identity(name, kind):
+    """The input back, as FP32, from a graph that takes FP16 or UINT8."""
+    nodes = [
+        node("Cast", ["pixel_values"], "float", to=TensorProto.FLOAT),
+        node("Flatten", ["float"], "logits", axis=1),
+    ]
+    save(name, nodes, [value_info("pixel_values", ["batch", "channels", "height", "width"], kind)],
+         [value_info("logits", ["batch", "n"])])
+
+
 def means():
     nodes = [
         node("ReduceMean", ["pixel_values"], "means", axes=[2, 3], keepdims=0),
@@ -127,6 +137,42 @@ def embed():
         o.name = names.get(o.name, o.name)
     onnx.checker.check_model(model)
     onnx.save(model, path("embed.onnx"))
+
+
+def constant(name, value, input_name="pixel_values", side=4):
+    """A graph that answers 'value' whatever it is fed."""
+    value = np.asarray(value, dtype=np.float32)
+    nodes = [
+        node("ReduceMean", [input_name], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+        node("Add", ["value", "none"], "logits"),
+    ]
+    save(name, nodes, [value_info(input_name, [1, 3, side, side])],
+         [value_info("logits", list(value.shape))], [("nothing", floats(0).reshape(())), ("value", value)])
+
+
+def few_candidates():
+    """A YOLOv8 output of 80 classes and only six candidates, [1, 84, 6]: fewer candidates than
+    a candidate has numbers. One object, class 7, in the middle of the 32x32 input; the other
+    candidates score nothing."""
+    across = np.zeros((1, 84, 6), dtype=np.float32)
+    for k in range(6):
+        across[0, 0:4, k] = [4 + 4 * k, 6, 4, 4]
+    across[0, 0:4, 0] = [16, 16, 8, 6]
+    across[0, 4 + 7, 0] = 0.9
+    constant("yolo_few", across, "images", 32)
+
+
+def old_sessions():
+    """For API.Onnx's deprecated ResNetSession and YoloSession: logits whose first one is above
+    every probability, and a YOLO head of probabilities beside one of logits."""
+    constant("session_resnet", [[2.0, 5.0, 1.0]], "data", 8)
+    for name, high, low, none in (("session_yolo", 0.9, 0.1, 0.0), ("session_yolo_logits", 3.0, -2.0, -9.0)):
+        head = np.zeros((1, 6, 8), dtype=np.float32)
+        head[0, 4:, :] = none
+        head[0, :, 0] = [10, 10, 6, 6, high, none]
+        head[0, :, 1] = [22, 22, 6, 6, low, none]
+        constant(name, head, "images", 32)
 
 
 def rectangle(size):
@@ -512,7 +558,41 @@ def descriptions():
     write_json("face_resize.json", dict(embedder, image=dict(PLAIN, resize="stretch")))
 
 
+def review_descriptions():
+    """What the review of this stage found: one score, scores that all round to one, a resize
+    of "none", a resize over a processor's crop, and alignment points that are one point."""
+    stretched = dict(PLAIN, size=[4, 4], resize="stretch", filter="nearest")
+    write_json("one_logit.json", {"model": "one_logit.onnx", "image": stretched})
+    write_json("two_logits.json", {"model": "two_logits.onnx", "activation": "sigmoid", "image": stretched})
+    write_json("none_resize.json", {"model": "fixed.onnx", "activation": "none",
+                                    "image": dict(PLAIN, resize="none")})
+    write_json(os.path.join("processors", "noresize", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "do_resize": False, "do_rescale": False,
+                "do_normalize": False})
+    write_json(os.path.join("processors", "noresize_crop", "preprocessor_config.json"),
+               {"image_processor_type": "CLIPImageProcessor", "do_resize": False, "do_center_crop": True,
+                "crop_size": {"height": 4, "width": 4}, "do_rescale": False, "do_normalize": False})
+    write_json(os.path.join("processors", "resize_crop", "preprocessor_config.json"),
+               {"image_processor_type": "CLIPImageProcessor", "size": {"shortest_edge": 10}, "resample": 2,
+                "do_center_crop": True, "crop_size": {"height": 4, "width": 4}, "do_rescale": False,
+                "do_normalize": False})
+    write_json("over_crop.json", {"activation": "none", "image": {"resize": "stretch", "size": [8, 8]}})
+    write_json("yolo_few.json", {"task": "object-detection", "model": "yolo_few.onnx", "decoder": "yolo-v8",
+                                 "image": dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")})
+    write_json("nan_embed.json", {"model": "bad_nan.onnx", "image": stretched})
+    write_json("nan_face.json", {"model": "bad_nan.onnx", "align": [1, 1, 3, 1, 2, 2, 1, 3, 3, 3],
+                                 "image": dict(PLAIN, size=[4, 4])})
+    write_json("face_one_point.json", {"model": "face_embed.onnx", "align": [4, 4] * 5, "image": PLAIN})
+
+
 def main():
+    constant("one_logit", [[-4.0]])
+    constant("two_logits", [[40.0, 50.0]])
+    few_candidates()
+    typed_identity("open_fp16", TensorProto.FLOAT16)
+    typed_identity("open_uint8", TensorProto.UINT8)
+    old_sessions()
+    review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])
     # as Hugging Face exports them: nothing fixed
     identity("open", ["batch", "channels", "height", "width"])

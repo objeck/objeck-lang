@@ -293,6 +293,28 @@
    "reason": "libobjk_opencv or libobjk_onnx is not deployed"
   },
   {
+   "test": "onnx_deprecated_sessions",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
+   "test": "query_vision_local",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
    "test": "odbc_prepared_reuse",
    "class": "skip_allowed",
    "platforms": [

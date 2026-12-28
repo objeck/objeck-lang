@@ -49,6 +49,26 @@ class OneBox implements DetectionDecoder {
 	}
 }
 
+# a program's own decoder: boxes that reach past the input's left edge
+class PastTheEdge implements DetectionDecoder {
+	New() {}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[] {
+		boxes := ObjectBox->New[3];
+		# as the model sees them they barely overlap; cut to the picture they are the same
+		boxes[0] := ObjectBox->New(0, 0.9, -100.0, 8.0, 110.0, 8.0);
+		boxes[1] := ObjectBox->New(0, 0.8, 0.0, 8.0, 10.0, 8.0);
+		# wholly past the edge, which is no box
+		boxes[2] := ObjectBox->New(1, 0.7, -50.0, 8.0, 40.0, 8.0);
+		return boxes;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
 class LocalModelsVisionTasks {
 	@failed : static : Int;
 	@passed : static : Int;
@@ -262,6 +282,7 @@ class LocalModelsVisionTasks {
 		Report("bgr opens", bgr->IsOpen());
 		if(bgr->IsOpen()) {
 			hit := bgr->Classify(red);
+			Report("bgr answers", hit <> Nil);
 			if(hit <> Nil) {
 				AllNear("(pixel * scale - mean) / std, blue first", hit->GetScores(),
 					[2.0, 2.0, 15.25, 2.0, 15.25]);
@@ -585,11 +606,47 @@ class LocalModelsVisionTasks {
 		Report("landmarks at one place", embedder->Embed(wide, ObjectBox->New(0, 0.9, 1.0, 1.0, 4.0, 4.0, same)) = Nil);
 		Says("are said", embedder->GetError(), "alignment");
 		Report("a broken picture", embedder->Embed(Bytes("broken"), face) = Nil);
+
+		# a face turned and larger than the model's: a warp that is not a plain cut, against
+		# the same by AlignPoints and ToTensor
+		turned := [20.0, 9.0, 26.0, 11.0, 22.0, 14.0, 17.0, 16.0, 23.0, 18.0];
+		points := [2.0, 2.0, 5.0, 2.0, 3.5, 4.0, 2.0, 6.0, 5.0, 6.0];
+		cut := Image->LoadColor(wide)->AlignPoints(turned, points, 8, 8);
+		by_hand := cut->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		second := ObjectBox->New(0, 0.8, 16.0, 8.0, 12.0, 12.0, turned);
+		AllNear("a turned face's pixels", embedder->Embed(wide, second), by_hand);
+
+		# several faces in one call, each as alone
+		both := embedder->EmbedAll(wide, [face, second, face]);
+		Report("three faces, three rows", both <> Nil & both->Size() = 3);
+		if(both <> Nil & both->Size() = 3) {
+			AllNear("the first as alone", both->Get(0)->Get(), want);
+			AllNear("the second as alone", both->Get(1)->Get(), by_hand);
+			AllNear("the third as the first", both->Get(2)->Get(), want);
+		};
+		none := embedder->EmbedAll(wide, ObjectBox->New[0]);
+		Report("no faces, no rows", none <> Nil & none->Size() = 0);
+		Report("Nil faces", embedder->EmbedAll(wide, Nil) = Nil);
+		Report("a Nil face among them", embedder->EmbedAll(wide, [face, Nil]) = Nil);
+		Report("a face with no landmarks among them",
+			embedder->EmbedAll(wide, [face, ObjectBox->New(0, 0.9, 1.0, 1.0, 4.0, 4.0)]) = Nil);
+		Says("is said of them", embedder->GetError(), "landmarks");
+		Report("one that cannot be aligned",
+			embedder->EmbedAll(wide, [face, ObjectBox->New(0, 0.9, 1.0, 1.0, 4.0, 4.0, same)]) = Nil);
+		Says("and is said", embedder->GetError(), "alignment");
+		Report("a broken picture for them", embedder->EmbedAll(Bytes("broken"), [face]) = Nil);
+		Says("is said as for one", embedder->GetError(), "not an image");
 		embedder->Close();
 		Report("closed", embedder->Embed(wide, face) = Nil);
+		Report("closed for several", embedder->EmbedAll(wide, [face]) = Nil);
 
 		unit := FaceEmbedder->New("data/vision", Cpu("face_unit.json"));
 		if(unit->IsOpen()) {
+			rows := unit->EmbedAll(wide, [face, face]);
+			if(rows <> Nil & rows->Size() = 2) {
+				Near("each row of length 1", FaceEmbedder->Similarity(rows->Get(1)->Get(), unit->Embed(wide, face)), 1.0);
+			};
+			Report("rows of a normalizing embedder", rows <> Nil & rows->Size() = 2);
 			one := unit->Embed(wide, face);
 			Near("of length 1 by default", FaceEmbedder->Similarity(one, one), 1.0);
 			if(one <> Nil) {
@@ -612,6 +669,84 @@ class LocalModelsVisionTasks {
 		};
 	}
 
+	# ------------------------------------------------------------------------ edges
+	function : Edges() ~ Nil {
+		red := Bytes("red");
+
+		# one score and no label names: a sigmoid, not a softmax that makes every one certain
+		one := ImageClassifier->New("data/vision", Cpu("one_logit.json"));
+		Report("a classifier of one score opens", one->IsOpen());
+		if(one->IsOpen()) {
+			hit := one->Classify(red);
+			Report("it answers", hit <> Nil);
+			if(hit <> Nil) {
+				Near("its sigmoid", hit->GetScore(), 1.0 / (1.0 + 4.0->Exp()));
+			};
+		};
+		one->Close();
+
+		# 40 and 50 both have a sigmoid of 1.0: the logits rank them
+		two := ImageClassifier->New("data/vision", Cpu("two_logits.json"));
+		Report("two large logits open", two->IsOpen());
+		if(two->IsOpen()) {
+			hits := two->Classify(red, 2);
+			Report("the higher logit is first", hits <> Nil & hits[0]->GetIndex() = 1 & hits[1]->GetIndex() = 0);
+		};
+		two->Close();
+
+		embedder := ImageEmbedder->New("data/vision", Cpu("nan_embed.json"));
+		Report("a graph of no numbers opens", embedder->IsOpen());
+		Report("and embeds nothing", embedder->Embed(red) = Nil);
+		Says("which is said", embedder->GetError(), "not finite");
+		embedder->Close();
+
+		marks := [12.0, 8.0, 15.0, 8.0, 13.5, 10.0, 12.0, 12.0, 15.0, 12.0];
+		face := ObjectBox->New(0, 0.9, 10.0, 6.0, 8.0, 8.0, marks);
+		faces := FaceEmbedder->New("data/vision", Cpu("nan_face.json"));
+		Report("a face graph of no numbers opens", faces->IsOpen());
+		Report("and embeds no face", faces->Embed(Bytes("wide"), face) = Nil);
+		Says("which is said of it", faces->GetError(), "not finite");
+		faces->Close();
+
+		minus := 0.0 - 1.0;
+		nothing := minus->Sqrt();
+		Near("nothing to compare to what is no number", ImageEmbedder->Similarity([1.0, nothing], [1.0, 1.0]), 0.0);
+
+		point := FaceEmbedder->New("data/vision", Cpu("face_one_point.json"));
+		Report("alignment points at one place do not open", <>point->IsOpen());
+		Says("\"align\" is named", point->GetError(), "align");
+		point->Close();
+
+		# overlapping boxes are told apart as the model gave them, then cut to the picture
+		config := Cpu("yolo.json");
+		detector := ObjectDetector->New("data/vision", config, PastTheEdge->New()->As(DetectionDecoder));
+		Report("a decoder past the edge opens", detector->IsOpen());
+		if(detector->IsOpen()) {
+			boxes := detector->Detect(Bytes("scene"), 0.5);
+			Report("both boxes are kept", boxes <> Nil & boxes->Size() = 2);
+			if(boxes <> Nil & boxes->Size() = 2) {
+				Box("the wide one, cut", boxes[0], "square", 0.9, 0.0, 8.0, 20.0, 16.0);
+				Box("the narrow one", boxes[1], "square", 0.8, 0.0, 8.0, 20.0, 16.0);
+			};
+		};
+		detector->Close();
+
+		# 80 classes and 6 candidates, with no labels to say which dimension is which
+		few := Detector("yolo_few.json");
+		if(few->IsOpen()) {
+			boxes := few->Detect(Bytes("scene"), 0.5);
+			Report("few candidates are read", boxes <> Nil & boxes->Size() = 1);
+			if(boxes <> Nil & boxes->Size() = 1) {
+				Box("the object of class 7", boxes[0], "LABEL_7", 0.9, 24.0, 19.5, 16.0, 9.0);
+			}
+			else {
+				reason := few->GetError();
+				reason->PrintLine();
+			};
+		};
+		few->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -627,6 +762,7 @@ class LocalModelsVisionTasks {
 		Embedding();
 		Detection();
 		Faces();
+		Edges();
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {

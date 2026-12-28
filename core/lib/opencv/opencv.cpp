@@ -1819,7 +1819,8 @@ extern "C" {
 
       try {
          cv::Mat image = opencv_raw_read(image_obj, context);
-         if(image.empty() || image.type() != CV_8UC3) {
+         if(image.empty() || image.type() != CV_8UC3 ||
+            (long long)image.rows * (long long)image.cols > IMAGE_MOST_TENSOR_PIXELS) {
             return;
          }
 
@@ -1832,6 +1833,86 @@ extern "C" {
       catch(const std::exception&) {
          // the caller gets Nil
       }
+   }
+
+   // The plan of an input from its two arrays (image_input.h); false when they are not them
+   static bool opencv_read_plan(size_t* settings_array, size_t* factors_array, ImagePlan& plan) {
+      if(!settings_array || !factors_array || APITools_GetArraySize(settings_array) != IMAGE_SETTINGS ||
+         APITools_GetArraySize(factors_array) != IMAGE_FACTORS) {
+         return false;
+      }
+      image_read_plan(reinterpret_cast<const long long*>(settings_array + ARRAY_HEADER_OFFSET),
+                      reinterpret_cast<const double*>(factors_array + ARRAY_HEADER_OFFSET), plan);
+      return true;
+   }
+
+   // the tensor of the input made of 'pixels', or Nil with placed->status saying why
+   static void opencv_make_input(VMContext& context, cv::Mat& pixels, const ImagePlan& plan,
+                                 size_t* placed_array, size_t* output_holder) {
+      double* out_placed = reinterpret_cast<double*>(placed_array + ARRAY_HEADER_OFFSET);
+      ImagePlaced placed = {};
+      try {
+         image_place(pixels, plan, placed);
+         if(placed.status == IMAGE_OK) {
+            const size_t count = (size_t)placed.width * (size_t)placed.height * 3;
+            size_t* float_array = APITools_MakeFloatArray(context, count);
+            double* out = reinterpret_cast<double*>(float_array + ARRAY_HEADER_OFFSET);
+            image_tensor(pixels, plan.rgb, plan.planar, plan.scale, plan.mean, plan.deviation, out);
+            output_holder[0] = (size_t)float_array;
+         }
+      }
+      catch(const std::exception&) {
+         placed.status = IMAGE_NO_TENSOR;
+      }
+      image_write_placed(placed, out_placed);
+   }
+
+   // A model's input made of an image file's bytes, in one call: the pixels stay out of the
+   // VM's memory
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_input_from_bytes(VMContext& context) {
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
+      output_holder[0] = 0;
+
+      APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
+      APITOOLS_ARRAY(settings_array, 2, APITOOLS_INT_ARRAY);
+      APITOOLS_ARRAY(factors_array, 3, APITOOLS_FLOAT_ARRAY);
+      APITOOLS_ARRAY(placed_array, 4, APITOOLS_FLOAT_ARRAY);
+      APITOOLS_ARGS_OK;
+
+      ImagePlan plan = {};
+      if(!input_array || !opencv_read_plan(settings_array, factors_array, plan) || !placed_array ||
+         APITools_GetArraySize(placed_array) != IMAGE_PLACED) {
+         return;
+      }
+      cv::Mat pixels = image_decode((const unsigned char*)APITools_GetArray(input_array),
+                                    APITools_GetArraySize(input_array));
+      opencv_make_input(context, pixels, plan, placed_array, output_holder);
+   }
+
+   // The same of an image already read
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_input_from_image(VMContext& context) {
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
+      output_holder[0] = 0;
+
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_ARRAY(settings_array, 2, APITOOLS_INT_ARRAY);
+      APITOOLS_ARRAY(factors_array, 3, APITOOLS_FLOAT_ARRAY);
+      APITOOLS_ARRAY(placed_array, 4, APITOOLS_FLOAT_ARRAY);
+      APITOOLS_ARGS_OK;
+
+      ImagePlan plan = {};
+      if(!image_obj || !opencv_read_plan(settings_array, factors_array, plan) || !placed_array ||
+         APITools_GetArraySize(placed_array) != IMAGE_PLACED) {
+         return;
+      }
+      cv::Mat pixels = opencv_raw_read(image_obj, context);
+      opencv_make_input(context, pixels, plan, placed_array, output_holder);
    }
 
    // Warps an image so that the points 'from' land on the points 'to', by the similarity

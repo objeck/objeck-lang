@@ -43,7 +43,7 @@ Full class and method reference: <https://www.objeck.org/api/latest/>
 | `cipher.obs` | `cipher` | [encryption and hashing](../../../docs/libraries/cipher.md) |
 | `math.obs` | `math` | [exact arithmetic](../../../docs/libraries/math.md) |
 | `odbc.obs` | `odbc` | [ODBC](../../../docs/libraries/odbc.md) |
-| `query.obs`, `query_server.obs`, `query_ml.obs`, `query_vision.obs`, `query_odbc.obs` | one library each | [Query.Structured guide](../../../docs/guides/query.md) |
+| `query.obs`, `query_server.obs`, `query_ml.obs`, `query_vision.obs`, `query_vision_local.obs`, `query_odbc.obs` | one library each | [Query.Structured guide](../../../docs/guides/query.md) |
 | `net_common.obs`, `net.obs`, `net_secure.obs` | `net` | [HTTP guide](../../../docs/guides/http.md), [OAuth](../../../docs/libraries/oauth.md) |
 | `net_server.obs` | `net_server` | [HTTP guide](../../../docs/guides/http.md) |
 | `web_server.obs` | `web_server` | [web server](../../../docs/libraries/web_server.md) |

@@ -220,6 +220,18 @@ embedder->Close();
 
 `det` is a `Map<String, String>` with `det->Insert("description", "det.json")`, and `rec` likewise: one folder that holds two models names its two descriptions that way.
 
+For several faces of one picture, `EmbedAll` takes the faces `Detect` gave and reads the image once. It returns a `Vector<FloatArrayRef>`, a row for each face in the faces' order:
+
+```ruby
+found := faces->Detect(a, 0.5);
+rows := embedder->EmbedAll(a, found);
+if(rows <> Nil) {
+  each(i : rows) {
+    numbers := rows->Get(i)->Get();    # the face found[i]
+  };
+};
+```
+
 ### What is read from the folder
 
 | What | From |
@@ -227,7 +239,7 @@ embedder->Close();
 | the graph | the `model` setting, else the description's `model`, else `model.onnx`, else `onnx/model.onnx` |
 | how an image becomes the input | `preprocessor_config.json`; the description's `image` overrides it, field by field |
 | the labels | the description's `labels`, else `config.json`'s `id2label`, else `LABEL_0`, `LABEL_1`, ... |
-| how a classifier's numbers become scores | the description's `activation`, else `config.json`'s `problem_type` (softmax, or sigmoid for multi-label and one label) |
+| how a classifier's numbers become scores | the description's `activation`, else softmax, or a sigmoid where `config.json`'s `problem_type` says multi-label or the model gives one score |
 
 A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input.
 
@@ -266,7 +278,7 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `image` setting | Meaning |
 |---|---|
 | `size` | `[width, height]`; without it, the graph's own |
-| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none` |
+| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another) |
 | `crop` | `[width, height]` cut from the middle |
 | `pad` | the gray a letterbox is filled with, required for one |
 | `filter` | `opencv-linear` (the default), or Pillow's `nearest`, `bilinear`, `bicubic`, `box`, `hamming`, `lanczos` |
@@ -330,44 +342,24 @@ A graph of your own that is not a detector can be fed with `ImagePreprocessor`, 
 
 ### With `Query.Structured`
 
-`VisionSource` takes any `Detector`. This one runs an `ObjectDetector` (compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision`):
+`ModelDetector`, of the library `query_vision_local`, is a `Query.Structured.Vision.Detector` over an `ObjectDetector`, so the [image tables](../guides/query.md) can be filled by any detector in a model folder. Compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision,query_vision_local`:
 
 ```ruby
-use API.LocalModels, Query.Structured.Vision;
+use Query.Structured, Query.Structured.Vision;
 
-class ModelDetector implements Detector {
-  @detector : ObjectDetector;
-  @threshold : Float;
-
-  New(folder : String, threshold : Float) {
-    @detector := ObjectDetector->New(folder);
-    @threshold := threshold;
-  }
-
-  method : public : Detect(path : String, image : Byte[], width : Int, height : Int) ~ Detection[] {
-    boxes := @detector->Detect(image, @threshold);
-    if(boxes = Nil) {
-      return Nil;
-    };
-
-    found := Detection->New[boxes->Size()];
-    each(i : boxes) {
-      box := boxes[i];
-      found[i] := Detection->New(box->GetLabel(), box->GetClassId(), box->GetScore(),
-        box->GetX()->As(Int), box->GetY()->As(Int), box->GetWidth()->As(Int), box->GetHeight()->As(Int));
-    };
-    return found;
-  }
-
-  method : public : GetError() ~ String {
-    return @detector->GetError();
-  }
-
-  method : public : Close() ~ Nil {
-    @detector->Close();
-  }
-}
+detector := ModelDetector->New("models/yolo11n", 0.5);
+if(<>detector->IsOpen()) {
+  detector->GetError()->ErrorLine();
+  return;
+};
+source := VisionSource->New("camera_dumps", detector);
+catalog := Catalog->New();
+catalog->Load(source);
+catalog->Query("select label, count(*) as n from detections group by label")->ToCsv()->PrintLine();
+detector->Close();
 ```
+
+For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
 
 ### Moving from the `API.Onnx` classes
 
@@ -378,12 +370,11 @@ class ModelDetector implements Detector {
 | `ResNetSession->Inference(bytes, 224, 224, labels)` | `ImageClassifier->Classify(bytes)` |
 | `YoloSession->Inference(bytes, 640, 640, 0.5, labels)` | `ObjectDetector->Detect(bytes, 0.5)` |
 | `FaceSession->Detect(bytes, 0.5)` | `FaceDetector->Detect(bytes, 0.5)` |
-| `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->Embed(bytes, face)` for each face |
+| `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->EmbedAll(bytes, faces)` |
 | `FaceSession->Compare(a, b)` | `FaceEmbedder->Similarity(a, b)` |
 
-Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it. Two differences in the numbers:
+Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it. `ObjectDetector` suppresses overlapping boxes of one class, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same). One difference in the numbers:
 
-- `YoloSession` applies a sigmoid to class scores that an Ultralytics export has already turned into probabilities, so every score it gives is 0.5 or more and a threshold below that drops nothing. `ObjectDetector` uses the model's probabilities, as Ultralytics does.
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
 
 ## Tokenizers
@@ -618,4 +609,4 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs)

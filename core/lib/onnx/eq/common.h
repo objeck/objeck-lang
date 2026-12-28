@@ -1016,6 +1016,18 @@ static void yolo_image_inf(VMContext& context) {
          std::wcerr << L"Unexpected channels per candidate: " << c_total << std::endl;
       }
 
+      // A head gives each class (and objectness) as a probability, as Ultralytics exports do,
+      // or as a logit. A sigmoid belongs to the second only: it turns a probability into a
+      // number between 0.5 and 0.73, and every box then passes a threshold below that
+      bool logits = false;
+      const int64_t first_score = has_obj ? idx_obj : idx_cls0;
+      for(int64_t i = 0; i < num_candidates && !logits; ++i) {
+         const float* p = data_ptr + i * num_channels;
+         for(int64_t j = first_score; j < num_channels && !logits; ++j) {
+            logits = p[j] < 0.f || p[j] > 1.f;
+         }
+      }
+
       // collect candidates
       std::vector<cv::Rect> boxes;
       boxes.reserve((size_t)num_candidates);
@@ -1035,19 +1047,19 @@ static void yolo_image_inf(VMContext& context) {
             nc = max_classes_in_tensor;
          }
 
-         auto sigmoid = [](float x) {
-            return 1.f / (1.f + std::exp(-x));
+         auto probability = [logits](float x) {
+            return logits ? 1.f / (1.f + std::exp(-x)) : x;
          };
 
          int best = 0; float bestp = 0.f;
          for(int j = 0; j < nc; ++j) {
-            float pj = sigmoid(p[idx_cls0 + j]);   // ensure [0,1]
+            float pj = probability(p[idx_cls0 + j]);
             if(pj > bestp) { 
                bestp = pj; 
                best = j; 
             }
          }
-         float obj = has_obj ? sigmoid(p[idx_obj]) : 1.f;
+         float obj = has_obj ? probability(p[idx_obj]) : 1.f;
          float score = obj * bestp;
          // if/else instead of continue on confidence
          if(score >= (float)conf_threshold) {
@@ -1241,7 +1253,7 @@ static void resnet_image_inf(VMContext& context) {
 
       // find the top confidence
       size_t image_index = 0;
-      double top_confidence = output_data[0];
+      double top_confidence = output_array_buffer[0];
       for(size_t j = 1; j < output_len; j++) {
          if(output_array_buffer[j] > top_confidence) {
             top_confidence = output_array_buffer[j];

@@ -4637,6 +4637,9 @@
 				"Embed": {
 					"descriptions": ["**The embedding of one face of an image.**\n\n```method : public : Embed(image:Byte[], face:ObjectBox) ~ Float[]```\n\n\n\nimage: Byte[]\n\nface: ObjectBox\n\nreturn: Float[]"]
 				},
+				"EmbedAll": {
+					"descriptions": ["**The embeddings of several faces of one image. The image is read once for all of them, so this is faster than a call of Embed for each.**\n\n```method : public : EmbedAll(image:Byte[], faces:ObjectBox[]) ~ Vector&lt;FloatArrayRef&gt;```\n\n\n\nimage: Byte[]\n\nfaces: ObjectBox[]\n\nreturn: Vector&lt;FloatArrayRef&gt;"]
+				},
 				"GetError": {
 					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -4652,7 +4655,7 @@
 			}
 		},
 		"API.LocalModels.ImageClassifier": {
-			"description": "Names what is in a picture, with a model in a folder. It runs on this machine through ONNX Runtime and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else the description's \"model\", else model.onnx, else onnx/model.onnx | | how an image becomes the input | preprocessor_config.json; the description's \"image\" overrides it | | where the colors are | the description's \"layout\", else the graph's shape, else (with a preprocessor_config.json) before the height | | the labels | the description's \"labels\", else config.json's id2label, else LABEL_0, LABEL_1, ... | | how logits become scores | the description's \"activation\", else config.json's problem_type |\n\nA folder a Hugging Face export wrote needs nothing more. A model with no such files, as the ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the \"description\" option names):",
+			"description": "Names what is in a picture, with a model in a folder. It runs on this machine through ONNX Runtime and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else the description's \"model\", else model.onnx, else onnx/model.onnx | | how an image becomes the input | preprocessor_config.json; the description's \"image\" overrides it | | where the colors are | the description's \"layout\", else the graph's shape, else (with a preprocessor_config.json) before the height | | the labels | the description's \"labels\", else config.json's id2label, else LABEL_0, LABEL_1, ... | | how logits become scores | the description's \"activation\", else softmax; a sigmoid where config.json's problem_type says multi-label or there is one score |\n\nA folder a Hugging Face export wrote needs nothing more. A model with no such files, as the ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the \"description\" option names):",
 			"functions": {
 				"Classify": {
 					"descriptions": ["**The likeliest label of an image.**\n\n```method : public : Classify(image:Byte[]) ~ Prediction```\n\n\n\nimage: Byte[]\n\nreturn: Prediction", "**The likeliest labels of an image, best first.**\n\n```method : public : Classify(image:Byte[], top_k:Int) ~ Prediction[]```\n\n\n\nimage: Byte[]\n\ntop_k: Int\n\nreturn: Prediction[]"]
@@ -4719,7 +4722,7 @@
 					"descriptions": ["****\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"ToImageX": {
-					"descriptions": ["**Where a point of the model's input lies in the image. It is not held to the image's edges: a point of a letterbox's padding lies outside.**\n\n```method : public : ToImageX(x:Float) ~ Float```\n\n\n\nx: Float\n\nreturn: Float"]
+					"descriptions": ["**Where a point of the model's input lies in the image: (x - offset) * image width / resized width, where the resized size is what the image was actually resized to, in whole pixels, and the offset what padding added before it, less what a crop cut off. It is not held to the image's edges: a point of a letterbox's padding lies outside.**\n\n```method : public : ToImageX(x:Float) ~ Float```\n\n\n\nx: Float\n\nreturn: Float"]
 				},
 				"ToImageY": {
 					"descriptions": ["****\n\n```method : public : ToImageY(y:Float) ~ Float```\n\n\n\ny: Float\n\nreturn: Float"]
@@ -17373,6 +17376,26 @@
 				},
 				"Read": {
 					"descriptions": ["**Reads an image's header**\n\n```function : Read(bytes:Byte[]) ~ ImageHeader```\n\n\n\nbytes: Byte[]\n\nreturn: ImageHeader\n\n```\nheader := ImageHeader->Read(FileReader->ReadBinaryFile(\"photo.jpg\"));\n\"{$(header->GetWidth())} x {$(header->GetHeight())}\"->PrintLine();\n```"]
+				}
+			}
+		},
+		"Query.Structured.Vision.ModelDetector": {
+			"description": "A model folder's object detector as a Detector, so that VisionSource can use any model API.LocalModels' ObjectDetector reads. Boxes are in the image's pixels, their edges rounded to whole ones. Compile with -lib",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Detect": {
+					"descriptions": ["**Finds the objects in one image**\n\n```method : public : Detect(path:String, image:Byte[], width:Int, height:Int) ~ Detection[]```\n\n\n\npath: String\n\nimage: Byte[]\n\nwidth: Int\n\nheight: Int\n\nreturn: Detection[]"]
+				},
+				"GetError": {
+					"descriptions": ["**Gets why the last Detect, or opening the model, failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the model opened**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder, keeping boxes scoring 0.5 or more. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String, threshold:Float)```\n\n\n\nfolder: String\n\nthreshold: Float", "**Uses a detector the program opened, with settings or a decoder of its own for one. Close closes it.**\n\n```New(detector:ObjectDetector, threshold:Float)```\n\n\n\ndetector: ObjectDetector\n\nthreshold: Float"]
 				}
 			}
 		},
@@ -33721,6 +33744,12 @@
 				"file": "query_vision.obl"
 			}
 		],
+		"ModelDetector": [
+			{
+				"bundle": "Query.Structured.Vision",
+				"file": "query_vision_local.obl"
+			}
+		],
 		"VisionSource": [
 			{
 				"bundle": "Query.Structured.Vision",
@@ -38673,6 +38702,7 @@
 		"Errs": ["API.AI.AiLog"],
 		"EventTable": ["API.AI.AnthropicModel", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Expect": ["API.AI.AiReply"],
+		"Factors": ["API.LocalModels.ImagePreprocessor"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
 		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
@@ -38716,6 +38746,9 @@
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
+		"Input": ["API.LocalModels.ImagePreprocessor"],
+		"InputFrom": ["API.OpenCV.Image"],
+		"InputOf": ["API.OpenCV.Image"],
 		"Into": ["API.AI.AiHostedTool"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
@@ -38754,6 +38787,7 @@
 		"Keep": ["API.AI.AiChat"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
+		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
@@ -38814,6 +38848,7 @@
 		"PieceTail": ["API.Google.Gemini.EndPoint"],
 		"Pin": ["API.Agent.AgentScope"],
 		"Place": ["API.AI.AiLog"],
+		"Placed": ["API.LocalModels.ImagePreprocessor"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
 		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
@@ -38825,6 +38860,7 @@
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReadWaitMs": ["API.AI.AiModel"],
 		"ReaperTest": ["API.Agent.Agent"],
+		"Reason": ["API.LocalModels.ImagePreprocessor"],
 		"Rebuild": ["API.AI.AiReply"],
 		"Recall": ["API.AI.AiPart"],
 		"RecordEnd": ["API.AI.AiLog"],
@@ -38850,6 +38886,7 @@
 		"Retext": ["API.AI.AiPart"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
+		"RunImage": ["API.Onnx.Session"],
 		"RunScoped": ["API.Agent.Agent"],
 		"Runnable": ["API.AI.Redactor"],
 		"Running": ["API.AI.AiLog"],
@@ -38883,7 +38920,7 @@
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
-		"Settings": ["API.AI.AiLog"],
+		"Settings": ["API.AI.AiLog", "API.LocalModels.ImagePreprocessor"],
 		"Settle": ["API.AI.AiLog"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],

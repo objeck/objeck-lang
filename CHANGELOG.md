@@ -699,11 +699,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   your own is a `DetectionDecoder`; `ImagePreprocessor` makes a graph's input from an image's bytes.
   `API.OpenCV.Image` gains `LoadColor`, `Resample`, `Pad`, `ToTensor` and `AlignPoints`. They replace
   `YoloSession`, `ResNetSession`, `FaceSession` and their result classes of `API.Onnx`, which are
-  **deprecated**: they work in this release and are removed in the next. The new classes do not give
-  quite the old numbers: `YoloSession` applies a sigmoid to scores that are already probabilities, so none
-  is below 0.5, and `FaceSession` maps a face back half an input pixel off where the letterbox padding is
-  odd. Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
+  **deprecated**: they work in this release and are removed in the next. `FaceDetector` does not give
+  quite the numbers `FaceSession` does, which maps a face back half an input pixel off where the letterbox
+  padding is odd. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
+
+- **A model folder's detector for the image tables** (`Query.Structured.Vision`, new library
+  `query_vision_local`). `ModelDetector` is a `Detector` over `ObjectDetector`, so `VisionSource` can use
+  any detector `API.LocalModels` reads. It is a library of its own: a program compiled with
+  `query_vision` needs no change. Guide: docs/libraries/local_models.md#with-querystructured; test
+  `query_vision_local`.
 
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
@@ -783,6 +789,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
+  Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
+  score was not the model's. A sigmoid is now applied only to a model that gives logits. A program that
+  chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
+  from the first class's raw output, so when that was above every probability the first class won.
+  Test: `onnx_deprecated_sessions`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

@@ -1,0 +1,125 @@
+# Query.Structured's vision source over the models of API.LocalModels: an ObjectDetector as a
+# Detector. A library of its own so that a program using query_vision alone does not need the
+# local models, and the -lib lists it has keep working.
+
+use API.LocalModels;
+
+bundle Query.Structured.Vision {
+	#~
+	A model folder's object detector as a Detector, so that VisionSource can use any model
+	API.LocalModels' ObjectDetector reads. Boxes are in the image's pixels, their edges rounded
+	to whole ones. Compile with -lib
+	@local_models,misc,regex,csv,xml,query,query_vision,query_vision_local
+
+```
+detector := ModelDetector->New("models/yolo11n", 0.5);
+if(<>detector->IsOpen()) {
+  detector->GetError()->ErrorLine();
+  return;
+};
+source := VisionSource->New("camera_dumps", detector);
+catalog := Catalog->New();
+catalog->Load(source);
+detector->Close();
+```
+	~#
+	class ModelDetector implements Detector {
+		@detector : ObjectDetector;
+		@threshold : Float;
+		@error : String;
+
+		#~
+		Opens the model of a folder, keeping boxes scoring 0.5 or more. Test IsOpen before using
+		it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Init(ObjectDetector->New(folder), 0.5);
+		}
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		@param threshold the least score of a box, from 0 to 1
+		~#
+		New(folder : String, threshold : Float) {
+			Init(ObjectDetector->New(folder), threshold);
+		}
+
+		#~
+		Uses a detector the program opened, with settings or a decoder of its own for one. Close
+		closes it.
+		@param detector the detector
+		@param threshold the least score of a box, from 0 to 1
+		~#
+		New(detector : ObjectDetector, threshold : Float) {
+			Init(detector, threshold);
+		}
+
+		method : Init(detector : ObjectDetector, threshold : Float) ~ Nil {
+			@detector := detector;
+			@threshold := threshold;
+			@error := detector = Nil ? "no detector" : detector->GetError();
+		}
+
+		#~
+		Whether the model opened
+		@return true if it can detect
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @detector <> Nil & @detector->IsOpen();
+		}
+
+		#~
+		Finds the objects in one image
+		@param path the image's file
+		@param image the file's bytes, as encoded on disk
+		@param width image width, from its header
+		@param height image height, from its header
+		@return what was found, an empty array for nothing, Nil on failure (see GetError)
+		~#
+		method : public : Detect(path : String, image : Byte[], width : Int, height : Int) ~ Detection[] {
+			if(<>IsOpen()) {
+				# why it did not open, which says more than that it is not open
+				@error := @error ?? "the model is not open";
+				return Nil;
+			};
+
+			boxes := @detector->Detect(image, @threshold);
+			@error := @detector->GetError();
+			if(boxes = Nil) {
+				return Nil;
+			};
+
+			found := Detection->New[boxes->Size()];
+			each(i : boxes) {
+				box := boxes[i];
+				# round the edges rather than the sizes, so that a box stays within the picture
+				left := box->GetX()->Round()->As(Int);
+				top := box->GetY()->Round()->As(Int);
+				right := (box->GetX() + box->GetWidth())->Round()->As(Int);
+				bottom := (box->GetY() + box->GetHeight())->Round()->As(Int);
+				found[i] := Detection->New(box->GetLabel(), box->GetClassId(), box->GetScore(),
+					left, top, right - left, bottom - top);
+			};
+			return found;
+		}
+
+		#~
+		Gets why the last Detect, or opening the model, failed
+		@return error, Nil if none
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Closes the model
+		~#
+		method : public : Close() ~ Nil {
+			if(@detector <> Nil) {
+				@detector->Close();
+			};
+		}
+	}
+}
