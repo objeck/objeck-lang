@@ -94,6 +94,18 @@ class KvBufferDirectML {
 		text->Close();
 	}
 
+	# a prompt longer than a buffer of 64 tokens is refused
+	function : Longer(name : String, text : TextGenerator, prompt : String) ~ Nil {
+		error := text->GetError();
+		Report("{$name}: opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete(prompt, text->GetDefaultOptions()->SetMaxTokens(1));
+			Report("{$name}: a prompt of more than 64 tokens is refused", reply = Nil);
+			Says("{$name}: the buffer holds 64", text->GetError(), "KV buffer holds 64");
+		};
+		text->Close();
+	}
+
 	# how many of the first 'count' tokens after a prompt are the expected ones
 	function : Good(generator : TokenGenerator, prompt : Int[], expected : Int[], count : Int) ~ Int {
 		if(<>generator->Start(prompt) | expected->Size() < count) {
@@ -272,6 +284,37 @@ class KvBufferDirectML {
 		File->Delete("{$copied}/named.onnx");
 		File->Delete("{$copied}/genai_config.json");
 		Directory->Delete(copied);
+
+		# An export of a shorter context than its base model's config.json says: the buffer
+		# made unasked holds the export's, however the decoder is chosen
+		short := "kv_directml_short_{$Runtime->GetProcessId()}";
+		Directory->Create(short);
+		names := ["tokenizer.json", "tokenizer_config.json", "model.onnx"];
+		each(i : names) {
+			File->Delete("{$short}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$short}/{$names[i]}");
+		};
+		writer := FileWriter->New("{$short}/config.json");
+		writer->WriteString("{\"max_position_embeddings\": 128, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+		writer->Close();
+		writer := FileWriter->New("{$short}/genai_config.json");
+		writer->WriteString("{\"model\": {\"context_length\": 64, \"eos_token_id\": 258, \"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		long := "See";
+		for(i := 0; i < 30; i += 1;) {
+			long += "See";
+		};
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Longer("the export's context", TextGenerator->New(short, config), long);
+		config->Insert("model", "model.onnx");
+		Longer("the export's context, the decoder named", TextGenerator->New(short, config), long);
+		each(i : names) {
+			File->Delete("{$short}/{$names[i]}");
+		};
+		File->Delete("{$short}/config.json");
+		File->Delete("{$short}/genai_config.json");
+		Directory->Delete(short);
 
 		# The folder's word is about the decoder it names. Another graph is run as in any
 		# folder: one with no KV cache opens and writes its text.

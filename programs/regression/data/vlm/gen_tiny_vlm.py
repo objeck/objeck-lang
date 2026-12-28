@@ -158,15 +158,18 @@ def attention(name_in, mask, total, past, present):
                             kv_num_heads=1)
 
 
-def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None):
+def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, split=False):
     """inputs_embeds -> logits: the echo of the prompt, up to <|go|>. With 'gqa' the cache is a
     GroupQueryAttention node's ("graph"), or one inside a function of the model ("function");
     the operator wants heads of 8 or more, so its rows are the embeddings twice over. With 'room'
-    it takes embeddings that wide and reads the first 'width' of each."""
+    it takes embeddings that wide and reads the first 'width' of each. With 'split' the sequence
+    dimension has onnxruntime-genai's name and the first two rows are split apart (and add
+    nothing): a graph that does not open with that dimension fixed at 1."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
-    inputs = [info("inputs_embeds", element, [1, "n", room or width]), info("attention_mask", TensorProto.INT64, [1, "total"]),
-              info("position_ids", TensorProto.INT64, [1, "n"])]
+    length = "sequence_length" if split else "n"
+    inputs = [info("inputs_embeds", element, [1, length, room or width]),
+              info("attention_mask", TensorProto.INT64, [1, "total"]), info("position_ids", TensorProto.INT64, [1, length])]
     names = ["0.key", "0.value"] if cache else []
     held_width = 2 * width if gqa else width
     for name in names:
@@ -265,9 +268,21 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None):
     g.node("Unsqueeze", ["is_last", "axis1"], "is_last2")
     g.node("Where", ["is_last2", "row_logits", "wrong_logits"], "by_position")
     g.node("Unsqueeze", ["by_position", "axis0"], "logits_float")
-    g.node("Cast", ["logits_float"], "logits", to=element)
+    said = "logits_float"
+    if split:
+        g.constant("first_two", [2])
+        g.constant("halves", [1, 1])
+        g.constant("nothing", 0.0, np.float32)
+        g.node("Slice", [embeds, "axis0", "first_two", "axis1"], "first_rows")
+        g.nodes.append(helper.make_node("Split", ["first_rows", "halves"], ["row_a", "row_b"], axis=1))
+        g.node("Add", ["row_a", "row_b"], "both_rows")
+        g.node("ReduceSum", ["both_rows"], "rows_sum", keepdims=0)
+        g.node("Mul", ["rows_sum", "nothing"], "rows_nothing")
+        g.node("Add", ["logits_float", "rows_nothing"], "logits_split")
+        said = "logits_split"
+    g.node("Cast", [said], "logits", to=element)
 
-    outputs = [info("logits", element, [1, "n", VOCABULARY])]
+    outputs = [info("logits", element, [1, length, VOCABULARY])]
     for name in names:
         if not gqa:
             g.node("Identity", [f"all.{name}"], f"present.{name}")
@@ -723,6 +738,7 @@ def phi_folder():
     phi_vision(os.path.join(folder, "vision.onnx"))
     embedding(os.path.join(folder, "embed.onnx"))
     decoder(os.path.join(folder, "decoder.onnx"))
+    decoder(os.path.join(folder, "decoder_split.onnx"), split=True)
 
     # variants, chosen with a model description
     variants = {"vision_half": lambda p: phi_vision(p, half=True), "vision_short": lambda p: phi_vision(p, short=True),

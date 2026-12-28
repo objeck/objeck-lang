@@ -889,6 +889,15 @@ class LocalModelsTextGenerator {
 		config := Cpu(Nil);
 		config->Insert("free_dimension.", "1");
 		Report("and has a name", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		# a graph's dimension names are its own: two that differ in case are two
+		config := Cpu(Nil);
+		config->Insert("free_dimension.Length", "1");
+		config->Insert("free_dimension.length", "24");
+		Report("dimensions Length and length are both set", Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("free_dimension.length", "24");
+		config->Insert("Free_Dimension.length", "24");
+		Report("one dimension twice is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
 	}
 
 	# TextGenerator on a folder whose genai_config.json says past_present_share_buffer

@@ -227,10 +227,18 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
    }
 
    // One setting under two spellings ("kv_share_buffer" and "KV_Share_Buffer") is refused: which
-   // of the two values was read last would depend on the order of a hash table.
+   // of the two values was read last would depend on the order of a hash table. The dimension
+   // after free_dimension. is the graph's own name, where case tells two apart.
    for(size_t i = 0; i < consumed.size(); ++i) {
       for(size_t k = i + 1; k < consumed.size(); ++k) {
-         if(fold_key(consumed[i]) == fold_key(consumed[k])) {
+         std::string one = fold_key(consumed[i]), two = fold_key(consumed[k]);
+         if(one.compare(0, dimension_size, DIMENSION) == 0) {
+            one.replace(dimension_size, std::string::npos, consumed[i], dimension_size, std::string::npos);
+         }
+         if(two.compare(0, dimension_size, DIMENSION) == 0) {
+            two.replace(dimension_size, std::string::npos, consumed[k], dimension_size, std::string::npos);
+         }
+         if(one == two) {
             refuse_option(consumed[k], options[consumed[k]], ("given once; '" + consumed[i] + "' is the same setting").c_str());
             return false;
          }

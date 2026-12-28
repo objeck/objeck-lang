@@ -877,8 +877,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   way by `TextGenerator`, on the CPU and on DirectML: one buffer is bound as each past input and its
   present output. On DirectML, where these graphs write wrong text with a cache that grows, the session is
   also given fixed shapes, which DirectML compiles once, and the graph keeps its KV cache: Phi-3 Mini 4k
-  wrote 245 tokens a second on an RTX 4090. There the buffer holds the model's context (1.6 GB of GPU memory
-  a reply for 4,096 tokens) and the prompt is run a token at a time. Two session settings carry it, for any
+  wrote 245 tokens a second on an RTX 4090. There the buffer holds the model's context, or the export's
+  shorter one (`genai_config.json`'s `context_length`; 1.6 GB of GPU memory a reply for 4,096 tokens), and
+  the prompt is run a token at a time. Two session settings carry it, for any
   `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
   which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
   generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.

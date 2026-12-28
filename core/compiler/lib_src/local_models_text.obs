@@ -805,8 +805,19 @@ reply->GetText()->PrintLine();
 				# a context that cannot be read is said where the context is read, below
 				rows := ContextLength(model_config, genai_model);
 				@error := Nil;
-				options := DecoderOptions(asked, graph, in_place, rows);
+				options := DecoderOptions(asked, graph, in_place, rows, genai_model);
 				@session := VisionLanguage->Start(graph, options, asked);
+				# a decoder that takes embeddings may not open under the buffer's fixed shapes
+				if(<>@session->IsOpen() & options <> asked) {
+					plain := VisionLanguage->Start(graph, asked);
+					if(plain->IsOpen() & <>TakesIds(plain)) {
+						@session := plain;
+						options := asked;
+					}
+					else {
+						plain->Close();
+					};
+				};
 				if(<>@session->IsOpen()) {
 					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
 					return;
@@ -950,7 +961,7 @@ reply->GetText()->PrintLine();
 			if(@session = Nil) {
 				decoder_options := options;
 				if(<>has_vision) {
-					decoder_options := DecoderOptions(options, graph, in_place, @context);
+					decoder_options := DecoderOptions(options, graph, in_place, @context, genai_model);
 				};
 				@session := VisionLanguage->Start(graph, decoder_options, options);
 			};
@@ -1393,8 +1404,10 @@ reply->GetText()->PrintLine();
 
 		# The settings of the session on the decoder 'graph'. Where that is the decoder the folder
 		# says writes its KV cache in place ('in_place', its file name there), a copy of
-		# 'options' with the tokens of the buffer, 'rows', unless the caller said; else 'options'
-		method : DecoderOptions(options : Map<String, String>, graph : String, in_place : String, rows : Int) ~ Map<String, String> {
+		# 'options' with the tokens of the buffer, 'rows' and no more than the export's own context
+		# ('genai_model'), unless the caller said; else 'options'
+		method : DecoderOptions(options : Map<String, String>, graph : String, in_place : String, rows : Int,
+				genai_model : JsonElement) ~ Map<String, String> {
 			if(in_place = Nil | rows < 1) {
 				return options;
 			};
@@ -1412,7 +1425,16 @@ reply->GetText()->PrintLine();
 				copy->Insert(pair->GetFirst(), pair->GetSecond());
 			};
 			# The context is how many tokens the buffer holds where its length is fixed
-			# (DirectML): no more than the most tokens a buffer is ever made for (token_generator.h)
+			# (DirectML). config.json can keep the base model's, longer than the export's, and the
+			# whole buffer is allocated for the first reply: genai_config.json's context_length
+			# bounds it, as does the most tokens a buffer is ever made for (token_generator.h)
+			exported := Member(genai_model, "context_length");
+			if(exported <> Nil) {
+				length := Digits(exported);
+				if(length > 0 & length < rows) {
+					rows := length;
+				};
+			};
 			copy->Insert("kv_share_buffer", (rows > 4194304 ? 4194304 : rows)->ToString());
 			return copy;
 		}

@@ -838,6 +838,17 @@ class LocalModelsVlm {
 		each(i : configs) {
 			BufferWordReplies("the word beside objeck_model.json, {$i}", folder, configs[i], true);
 		};
+		if(DirectML()) {
+			config := Dml(Nil);
+			config->Insert("model", "decoder.onnx");
+			BufferWordReplies("the word beside objeck_model.json on DirectML", folder, config, true);
+			# one that does not open under the fixed shapes of a buffer written in place: its
+			# first two rows are split apart, so a sequence of length 1 cannot be (the reply
+			# runs the whole sequence, which is never that short)
+			Copy("data/vlm/phi3v/decoder_split.onnx", "{$folder}/decoder.onnx");
+			config->Insert("kv_cache", "off");
+			BufferWordReplies("an embedding decoder named on DirectML", folder, config, false);
+		};
 
 		each(i : names) {
 			File->Delete("{$folder}/{$names[i]}");
