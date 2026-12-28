@@ -294,6 +294,28 @@ class AnthropicMock from HttpsRequestHandler {
 			response->SetCodeContent(200, "{\"id\":\"msg_f\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Still. \"}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 			return false;
 		};
+		# the key echoed in two halves, one before the pause and one after it; "pause-halves" stays paused
+		if(key->Equals("pause-split") | key->Equals("pause-halves")) {
+			text := "It is pause-";
+			stop := "pause_turn";
+			block := ",{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}";
+			if(body->Find("srvtoolu_p") > -1) {
+				text := key->SubString(6, key->Size() - 6) + ".";
+				stop := key->Equals("pause-split") ? "end_turn" : "pause_turn";
+				block := "";
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_s\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{$text}\"}{$block}],\"stop_reason\":\"{$stop}\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# a turn whose continuation fails
+		if(key->Equals("pause-then-fail")) {
+			if(body->Find("srvtoolu_p") > -1) {
+				response->SetCodeContent(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"no\"}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"I found two records. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
 		if(key->Equals("pause-key")) {
 			if(body->Find("srvtoolu_p") > -1) {
 				response->SetCodeContent(200, "{\"id\":\"msg_q\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Done searching.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
@@ -1147,6 +1169,24 @@ class AnthropicHttpTest {
 		Check("a turn that stays paused ends at the step limit", Same(result->GetStopReason(), "budget_steps") & Has(error, "paused"));
 		Check("after that many calls", result->GetSteps()->Size() = 3 & result->GetModelCalls() = 3);
 		Check("with what the turn had said", Same(result->GetText(), "Still. Still. Still. "));
+
+		# what the turn had said is kept however the run ends
+		result := API.Agent.Agent->New(Model("pause-then-fail"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("a continuation that fails ends in an error", <>Same(result->GetStopReason(), "completed") & result->GetError() <> Nil);
+		Check("and keeps what was said before it", Same(result->GetText(), "I found two records. "));
+		agent := API.Agent.Agent->New(Model("pause-forever"), API.Agent.ToolRegistry->New());
+		agent->SetBudget(API.Agent.AgentBudget->New()->SetMaxSteps(2));
+		result := agent->Run("search");
+		Check("a budget's step limit keeps it too", Same(result->GetStopReason(), "budget_steps") &
+			Same(result->GetText(), "Still. Still. "));
+
+		# a key sent back in two halves, one each side of the pause, is whole only in the joined answer
+		result := API.Agent.Agent->New(Model("pause-split"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("a key split over a paused turn is struck", Same(result->GetText(), "It is [redacted]."));
+		agent := API.Agent.Agent->New(Model("pause-halves"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(2);
+		result := agent->Run("search");
+		Check("and when the turn stays paused", Same(result->GetText(), "It is [redacted]."));
 	}
 
 	function : TestRecordedStream() ~ Nil {

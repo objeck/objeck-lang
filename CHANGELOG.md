@@ -223,7 +223,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     holds no JSON object leaves `GetArguments()` `Nil` (an agent refuses to run it), as for the other
     providers; a streamed reply and `OpenAIModel` fail. So does a custom tool's call that gives no text.
   - A reply's response headers are not given (the rate-limit headers among them).
-  - A WebSocket goes to the endpoint's address, over `ws` for `http`, and cannot pin a certificate.
+  - A WebSocket goes to the endpoint's address, over `ws` for `http`, and cannot pin a certificate. A
+    `ResponsesSocket` given another endpoint once it is open fails each request.
+  - A `stream_options` set on an `OpenAIChatModel` stands; usage is asked for unless it says `include_usage`.
   - A reply with audio gives its transcript as the text and the sound as media.
   - `OpenAIChatModel` refuses a token count that is negative or not whole, as the other models do; it was
     read as 0.
@@ -240,7 +242,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **An agent goes on with a turn Claude paused** (`pause_turn`, a long turn of hosted tools) instead of
   ending with an error: the conversation goes back with the paused turn, and the answer is the whole turn's
   text. Each time counts as a step, so a turn that stays paused ends with `budget_steps`, and the run's budget
-  applies.
+  applies. A run that ends some other way with the turn still paused keeps what it had said.
+- **A key file's first line is the key, as documented** (`API.AI`, every provider). A file that started with a
+  blank line gave the next line that said something, which could be a key kept there after it was retired.
 - **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
   `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with

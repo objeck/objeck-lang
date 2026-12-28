@@ -46,6 +46,8 @@ class ApiKeyEnvironmentTest {
 		Check("OpenAI: a blank variable is not a key", OpenAiKey(Nil) = Nil);
 		Clear();
 
+		KeyFile();
+
 		Gemini();
 		Clear();
 
@@ -64,6 +66,34 @@ class ApiKeyEnvironmentTest {
 			Runtime->Exit(1);
 		};
 		"PASS: api_key_environment_test"->PrintLine();
+	}
+
+	# the file read when no variable is set: its first line, and nothing else of it. A file of its own,
+	# so that no real key file is touched
+	function : KeyFile() ~ Nil {
+		path := "api_key_environment_test.keyfile.tmp";
+		Check("key file: the first line", Same(FileKey(path, "  file-key-abcdef  \nold-key-123456\n"), "file-key-abcdef"));
+		Check("key file: with a carriage return", Same(FileKey(path, "file-key-abcdef\r\nold-key-123456\r\n"), "file-key-abcdef"));
+		Check("key file: a blank first line is no key", FileKey(path, "\nretired-key-123456\n") = Nil);
+		System.IO.Filesystem.File->Delete(path);
+	}
+
+	function : FileKey(path : String, content : String) ~ String {
+		System.IO.Filesystem.File->Delete(path);
+		writer := System.IO.Filesystem.FileWriter->New(path);
+		writer->WriteString(content);
+		writer->Close();
+		rest := API.AI.AiRest->New(API.AI.AiEndpoint->OpenAI(), "the OpenAI API", "OBJECK_TEST_UNSET_KEY", Nil, path,
+			"api.openai.com", "Authorization");
+		header := rest->KeyHeader();
+		if(<>header->IsOk()) {
+			return "failed";
+		};
+		if(header->Get()->Size() < 2) {
+			return Nil;
+		};
+		value := header->Get()->Get(1);
+		return value->SubString(7, value->Size() - 7);
 	}
 
 	# the key an OpenAI service would send, with 'key' set on its endpoint when there is one; looking it up

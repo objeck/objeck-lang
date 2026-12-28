@@ -416,6 +416,7 @@ class OpenAIFeaturesTest {
 	@messages : static : Vector<String>;
 	@upgrade : static : MockRequest;
 	@polls : static : Int;
+	@stalls : static : Int;
 	@attempts : static : Int;
 	@realtime_fails : static : Bool;
 	@realtime_odd : static : Int;
@@ -1004,6 +1005,9 @@ class OpenAIFeaturesTest {
 				if(@attempts = 1) {
 					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0.5");
 				};
+				if(body->Find("\"stream\":true") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamReply());
+				};
 				return MockReply->New(200, OkReply());
 			};
 			if(body->Find("m-date") > -1) {
@@ -1082,6 +1086,25 @@ class OpenAIFeaturesTest {
 		};
 		if(path->Equals("/v1/responses/resp_q")) {
 			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_q"));
+		};
+		# a key in two output blocks: whole only in the text they add up to
+		if(path->Equals("/v1/responses/resp_split")) {
+			part := "{\"type\":\"message\",\"id\":\"@\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"#\",\"annotations\":[]}]}";
+			first := part->ReplaceAll("@", "m1")->ReplaceAll("#", "Your key is echo-ec");
+			second := part->ReplaceAll("@", "m2")->ReplaceAll("#", "ho-echo.");
+			return MockReply->New(200, "{\"id\":\"resp_split\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{$first},{$second}]}");
+		};
+		# one that answers late: the first poll at once, or not even that
+		if(path->Equals("/v1/responses/resp_hang")) {
+			System.Concurrency.Thread->Sleep(4000);
+			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_hang"));
+		};
+		if(path->Equals("/v1/responses/resp_stall")) {
+			@stalls += 1;
+			if(@stalls > 1) {
+				System.Concurrency.Thread->Sleep(4000);
+			};
+			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_stall"));
 		};
 		if(path->Equals("/v1/responses/resp_done/cancel")) {
 			return MockReply->New(200, DoneReply()->ReplaceAll("resp_bg", "resp_done"));
@@ -1649,9 +1672,10 @@ class OpenAIFeaturesTest {
 		Check("a stream is not asked again before an hour asked for", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
 		@attempts := 0;
 		timer := System.Time.Timer->New(true);
-		Drain(Model("m-part")->Stream(AiRequest->New("x")), String->New(), String->New());
+		reply := Drain(Model("m-part")->Stream(AiRequest->New("x")), String->New(), String->New());
 		elapsed := timer->GetElapsedTime();
 		Check("and waits half a second when told", @attempts = 2 & elapsed >= 0.45 & elapsed < 0.95, "{$@attempts} times, {$elapsed} s");
+		Check("and the second answer is read", reply->IsOk() & Same(reply->GetText(), "Hello"), reply->GetError());
 
 		embedder := OpenAIEmbedder->New("text-embedding-3-small", "test-key");
 		embedder->SetEndpoint(Endpoint());
@@ -1831,6 +1855,24 @@ class OpenAIFeaturesTest {
 		waited := StoredResponse->Wait(Endpoint(), "resp_q", 100, 300);
 		Check("Wait gives up on one that does not finish, and hands back the last seen", waited->IsOk() &
 			Same(waited->GetRawStopReason(), "queued") & Same(waited->GetStopReason(), "other"), waited->GetError());
+
+		split := StoredResponse->Retrieve(Endpoint("echo-echo-echo"), "resp_split");
+		Check("a key split over two blocks of a stored response is struck", split->IsOk() &
+			Same(split->GetText(), "Your key is [redacted]."), split->GetText());
+
+		# the time given to Wait is the time it takes, a slow answer included
+		@stalls := 0;
+		timer := System.Time.Timer->New(true);
+		waited := StoredResponse->Wait(Endpoint(), "resp_stall", 100, 1500);
+		elapsed := timer->GetElapsedTime();
+		Check("a late poll does not hold Wait past its time", elapsed < 3.0, "{$elapsed} s");
+		Check("and the last reply seen is handed back", waited->IsOk() & Same(waited->GetRawStopReason(), "queued"), waited->GetError());
+		System.Concurrency.Thread->Sleep(3000);
+		timer := System.Time.Timer->New(true);
+		waited := StoredResponse->Wait(Endpoint(), "resp_hang", 100, 500);
+		elapsed := timer->GetElapsedTime();
+		Check("nor does a late first answer", elapsed < 3.0 & <>waited->IsOk(), "{$elapsed} s");
+		System.Concurrency.Thread->Sleep(3000);
 
 		fetched := StoredResponse->Retrieve(Endpoint(), "resp_q");
 		Sends("GET", "/v1/responses/resp_q");
@@ -2471,6 +2513,17 @@ class OpenAIFeaturesTest {
 			socket->Close();
 			gone := socket->Generate("x");
 			Check("a closed socket sends nothing", <>socket->IsOpen() & <>gone->IsOk() & Has(gone->GetError(), "closed"), gone->GetError());
+		};
+
+		# the connection stays where it was made: an endpoint set afterwards cannot be honoured
+		socket := Socket("m");
+		if(socket <> Nil) {
+			socket->SetEndpoint(Endpoint("other-key"));
+			before := @messages->Size();
+			moved := socket->Generate("x");
+			Check("a socket given another endpoint sends nothing", <>moved->IsOk() & moved->GetKind() = AiStatus->Kind->CONFIG &
+				@messages->Size() = before, moved->GetError());
+			socket->Close();
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them

@@ -36599,6 +36599,7 @@
 		"AddResult": ["API.Agent.AgentStep"],
 		"AddStep": ["API.Agent.AgentResult"],
 		"Adopt": ["API.AI.AiRequest"],
+		"After": ["API.AI.AiReply"],
 		"Answer": ["API.AI.AiLog"],
 		"AnswerEmbed": ["API.AI.AiLog"],
 		"Append": ["API.AI.AiLog"],
@@ -36686,7 +36687,7 @@
 		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
 		"Itemized": ["API.AI.AiReply"],
 		"Joined": ["API.AI.AiLog"],
-		"Keep": ["API.AI.AiChat"],
+		"Keep": ["API.AI.AiChat", "API.Agent.AgentResult"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
@@ -36836,6 +36837,7 @@
 		"WholeValue": ["System.AI.ProbValue"],
 		"With": ["API.AI.AiRequest"],
 		"WithOptions": ["API.AI.AiLog"],
+		"Within": ["API.AI.AiRest"],
 		"Without": ["Web.HTTP.KeyGuard"],
 		"WorkerChild": ["API.Agent.AgentScope"]
 	}

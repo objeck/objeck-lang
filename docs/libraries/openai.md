@@ -65,7 +65,7 @@ Every call takes the endpoint first (`Nil` for `AiEndpoint->OpenAI()`). One that
 | `Moderation`, `Models`, `DecisionRequest` | check text, list models, ask a decision model |
 | `Conversations` | history OpenAI keeps, for `AiRequest->SetConversationId` |
 | `StoredResponse` | read, wait for, cancel or delete a stored or background response |
-| `ResponsesSocket` | an `OpenAIModel` over one WebSocket |
+| `ResponsesSocket` | an `OpenAIModel` over one WebSocket, at the address it was opened with |
 
 ## Moving from the model calls
 

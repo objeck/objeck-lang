@@ -868,6 +868,19 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		#~
 		@hidden
 		~#
+		# what a paused turn had said when the run ended some other way than by its answer
+		method : public : Keep(said : String) ~ Nil {
+			if(@text <> Nil) {
+				if(<>@text->IsEmpty()) {
+					return;
+				};
+			};
+			@text := said;
+		}
+
+		#~
+		@hidden
+		~#
 		method : public : Halt(reason : String, message : String) ~ Nil {
 			Finish("", reason, message);
 		}
@@ -3987,7 +4000,7 @@ result->GetText()->PrintLine();
 							# conversation now, and the model is asked again, as the step limit and the budget allow
 							paused := <>reply->HasToolCalls() & IsPaused(reply);
 							if(paused) {
-								said += reply->GetText();
+								said := reply->After(said);
 							}
 							else if(reply->HasToolCalls() & cut = Nil) {
 								said := "";
@@ -4024,7 +4037,7 @@ result->GetText()->PrintLine();
 								if(cut <> Nil) {
 									AnswerCalls(step, reply, cut);
 								};
-								answer := said + reply->GetText();
+								answer := reply->After(said);
 								result->Finish(answer, "completed", Nil);
 								if(cut <> Nil) {
 									result->Finish(answer, "error", cut);
@@ -4047,6 +4060,9 @@ result->GetText()->PrintLine();
 					};
 				};
 			};
+
+			# a turn that was paused and then ended by an error or a limit keeps what it had said
+			result->Keep(said);
 
 			Reap();
 			if(@tape <> Nil) {

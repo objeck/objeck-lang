@@ -164,3 +164,10 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## OpenAI adapter
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A key a service echoes in two halves across a paused turn is masked in the result but stays in two pieces in each step's reply and in the log; replaying may join them | Only if a service echoes your key in pieces | Treat logs as sensitive |
+| `System.Time.Timer->GetElapsedTime` stops the timer on its first read, and its doc does not say so | A timing loop never ends | Use `System.Runtime->GetUptimeTicks` or a new timer |

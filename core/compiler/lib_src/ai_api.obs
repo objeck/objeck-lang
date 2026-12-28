@@ -1168,6 +1168,7 @@ request->GetConversation()->AddUserParts(parts);
 		@raw_stop : String;
 		@dropped : Vector<String>;
 		@schema : JsonElement;   # the schema the request asked the answer to fit, or Nil
+		@struck : Vector<String>; # what was struck from it (Strike), to strike again from text joined to it
 
 		#~
 		Constructor
@@ -1670,6 +1671,7 @@ request->GetConversation()->AddUserParts(parts);
 		@hidden
 		~#
 		method : public : Strike(secrets : Vector<String>) ~ Nil {
+			@struck := secrets;
 			each(i : secrets) {
 				secret := secrets->Get(i);
 				@text := Web.HTTP.WebCommon->Without(@text, secret);
@@ -1714,6 +1716,29 @@ request->GetConversation()->AddUserParts(parts);
 					@candidates->Get(i)->Strike(secrets);
 				};
 			};
+		}
+
+		#~
+		@hidden
+		~#
+		# the text of a turn that came in several replies: what stood before, and this one's. A key sent in two
+		# pieces, one in each, is whole only here, so what this reply was struck of is struck from the whole
+		method : public : After(before : String) ~ String {
+			if(before = Nil) {
+				return GetText();
+			};
+			if(before->IsEmpty()) {
+				return GetText();
+			};
+			joined := String->New();
+			joined->Append(before);
+			joined->Append(GetText());
+			if(@struck <> Nil) {
+				each(i : @struck) {
+					joined := Web.HTTP.WebCommon->Without(joined, @struck->Get(i));
+				};
+			};
+			return joined;
 		}
 
 		method : private : Rejoin(kind : AiPart->Kind, secret : String) ~ Nil {
@@ -7900,6 +7925,12 @@ model := ScriptedModel->New(script);
 		# header names one
 		function : Connect(endpoint : AiEndpoint, verb : String, url : String, headers : Vector<String>, data : Byte[], file : String,
 				content_type : String, accept : String, who : String, key : String, wait_ms : Int) ~ AiOutcome {
+			return Connect(endpoint, verb, url, headers, data, file, content_type, accept, who, key, wait_ms, 0);
+		}
+
+		# as Connect, in no more than 'limit_ms' when that is above 0 (AiRest->Within)
+		function : Connect(endpoint : AiEndpoint, verb : String, url : String, headers : Vector<String>, data : Byte[], file : String,
+				content_type : String, accept : String, who : String, key : String, wait_ms : Int, limit_ms : Int) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -7921,6 +7952,7 @@ model := ScriptedModel->New(script);
 			delay := 1000;
 			outcome : AiOutcome;
 			answer : String;
+			started := AiJs->Now();
 			while(outcome = Nil) {
 				stream := Web.HTTP.HttpStream->New(verb, address);
 				if(timeout_ms > 0) {
@@ -7929,6 +7961,11 @@ model := ScriptedModel->New(script);
 				}
 				else if(wait_ms > 0) {
 					stream->SetReadTimeout(wait_ms);
+				};
+				usual := timeout_ms > 0 ? timeout_ms : wait_ms;
+				if(limit_ms > 0 & (usual <= 0 | limit_ms < usual)) {
+					stream->SetConnectTimeout(limit_ms);
+					stream->SetReadTimeout(limit_ms);
 				};
 				i := 0;
 				while(headers <> Nil & i + 1 < headers->Size()) {
@@ -7987,6 +8024,11 @@ model := ScriptedModel->New(script);
 						};
 						busy := (status = 429 | status = 503) & <>Web.HTTP.WebCommon->IsBillingError(answer);
 						pause := busy ? Pause(stream->GetHeader("retry-after"), delay) : -1;
+						if(limit_ms > 0 & pause >= 0) {
+							if(AiJs->Now() - started + pause >= limit_ms) {
+								pause := -1;
+							};
+						};
 						if(retries < most & pause >= 0) {
 							System.Concurrency.Thread->Sleep(pause);
 							delay *= 2;
@@ -8471,6 +8513,7 @@ model := ScriptedModel->New(script);
 		@base : String;     # what a path follows
 		@carrier : String;  # the header the key goes in
 		@refused_address : String; # the upload address a refusal of Open named
+		@limit_ms : Int;           # the longest a request may take, 0 for the usual waits (Within)
 
 		#~
 		Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the
@@ -8520,6 +8563,16 @@ model := ScriptedModel->New(script);
 			if(@base->EndsWith(suffix)) {
 				@base := @base->SubString(0, @base->Size() - suffix->Size());
 			};
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		# cuts each request this one sends to fit in the time: the connect and each read wait no longer, and a
+		# 429 or a 503 is asked again only when the wait ends inside it
+		method : public : Within(millis : Int) ~ AiRest {
+			@limit_ms := millis;
 			return @self;
 		}
 
@@ -8734,7 +8787,7 @@ model := ScriptedModel->New(script);
 					headers->AddBack(more->Get(i));
 				};
 			};
-			return AiWire->Connect(@endpoint, verb, "{$@base}{$path}", headers, data, file, content_type, accept, @who, @key, 600000);
+			return AiWire->Connect(@endpoint, verb, "{$@base}{$path}", headers, data, file, content_type, accept, @who, @key, 600000, @limit_ms);
 		}
 
 		method : private : Whole(outcome : AiOutcome) ~ AiResult<AiData> {
@@ -9004,11 +9057,9 @@ model := ScriptedModel->New(script);
 					};
 				};
 				if(text <> Nil) {
-					value := text->Trim();
-					line_end := value->Find('\n');
-					if(line_end > -1) {
-						value := value->SubString(line_end)->Trim();
-					};
+					line_end := text->Find('\n');
+					value := line_end > -1 ? text->SubString(line_end) : text;
+					value := value->Trim();
 					if(value->IsEmpty()) {
 						value := Nil;
 					};
@@ -12125,15 +12176,35 @@ while(stream->HasNext()) {
 
 			# the call also says how the answer is read, so a raw member does not change it
 			if(request->IsStreamed()) {
-				usage := AiJs->Object();
-				usage->Insert("include_usage", true);
 				body->Insert("stream", true);
-				body->Insert("stream_options", usage);
+				AskUsage(body);
 			}
 			else if(body->Get("stream") <> Nil) {
 				body->Insert("stream", JsonElement->New(JsonElement->JsonType->FALSE));
 			};
 			return body;
+		}
+
+		# asks a stream for its token counts, unless the request already says something of include_usage (a
+		# gateway may refuse the request with it)
+		method : private : AskUsage(body : JsonElement) ~ Nil {
+			said := body->Get("stream_options");
+			if(said <> Nil) {
+				if(said->GetType() <> JsonElement->JsonType->OBJECT | said->Get("include_usage") <> Nil) {
+					return;
+				};
+			};
+			# a copy: the member may be the model's own option
+			usage := AiJs->Object();
+			if(said <> Nil) {
+				names := said->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					usage->Insert(name, said->Get(name));
+				};
+			};
+			usage->Insert("include_usage", true);
+			body->Insert("stream_options", usage);
 		}
 
 		method : private : Tool(tool : AiToolSpec) ~ JsonElement {

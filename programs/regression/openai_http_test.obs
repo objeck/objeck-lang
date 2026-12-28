@@ -880,6 +880,19 @@ class OpenAiHttpTest {
 		again := Read(Chat()->ParseStream(Q(events)));
 		Says("ParseStream reads the same", again->GetText(), "Hello");
 
+		# what a request says about stream_options stands; usage is asked for only when it says nothing of it
+		model := Chat();
+		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_usage\":false}"));
+		PushEvents(events);
+		Check("a stream with no usage asked for is read", Read(model->Stream("hi"))->IsOk());
+		Says("the caller's include_usage stands", At(Mock->Sent(), "stream_options/include_usage"), "false");
+		model := Chat();
+		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_obfuscation\":false}"));
+		PushEvents(events);
+		Read(model->Stream("hi"));
+		Says("another stream option keeps the usage", At(Mock->Sent(), "stream_options/include_usage"), "true");
+		Says("and goes with it", At(Mock->Sent(), "stream_options/include_obfuscation"), "false");
+
 		PushEvents(Chunk("{'role':'assistant','content':'Half'}", "null"));
 		reply := Read(Chat()->Stream("hi"));
 		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");

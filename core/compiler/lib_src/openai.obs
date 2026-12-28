@@ -500,11 +500,14 @@ if(opened->IsOk()) {
 		@socket : API.OpenAI.OpenAISocket;
 		@key : String;
 		@busy : Bool;
+		@bound : AiEndpoint;   # where the connection was made
 
-		New : private(model : String, key : String, socket : API.OpenAI.OpenAISocket) {
+		New : private(model : String, key : String, socket : API.OpenAI.OpenAISocket, endpoint : AiEndpoint) {
 			Parent(model, key);
 			@key := key;
 			@socket := socket;
+			@bound := endpoint;
+			SetEndpoint(endpoint);
 		}
 
 		#~
@@ -532,8 +535,7 @@ if(opened->IsOk()) {
 					key := value->SubString(7, value->Size() - 7);
 				};
 			};
-			made := ResponsesSocket->New(model, key, opened->Get());
-			made->SetEndpoint(endpoint);
+			made := ResponsesSocket->New(model, key, opened->Get(), endpoint);
 			return AiResult->New(made)<ResponsesSocket>;
 		}
 
@@ -546,6 +548,9 @@ if(opened->IsOk()) {
 			refused := Refused(request);
 			if(refused <> Nil) {
 				return refused;
+			};
+			if(GetEndpoint() <> @bound) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "a WebSocket stays where it was opened: open another for another endpoint; nothing was sent");
 			};
 			if(request->HasBackground()) {
 				if(request->IsBackground()) {
@@ -674,7 +679,13 @@ if(queued->IsOk()) {
 		progress in the background (GetRawStopReason says which); a failure for one that failed or was cancelled
 		~#
 		function : Retrieve(endpoint : AiEndpoint, id : String) ~ AiReply {
-			sent := Ask(endpoint, "GET", id, "");
+			return Read(endpoint, id, 0);
+		}
+
+		# Retrieve, in no more than 'limit_ms' when that is above 0
+		function : private : Read(endpoint : AiEndpoint, id : String, limit_ms : Int) ~ AiReply {
+			endpoint := API.OpenAI.OpenAIService->Endpoint(endpoint);
+			sent := Ask(endpoint, "GET", id, "", limit_ms);
 			if(<>sent->IsOk()) {
 				failed := AiReply->Failed(sent->GetKind(), sent->GetError());
 				failed->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
@@ -686,7 +697,9 @@ if(queued->IsOk()) {
 				reply := AiReply->Failed(AiStatus->Kind->PROTOCOL, "the reply holds a NUL byte or bytes that are not UTF-8");
 			}
 			else {
-				reply := OpenAIModel->New("stored", Nil)->ParseBody(text);
+				# a key the server sent in two blocks is whole only in the reply's text
+				rest := API.OpenAI.OpenAIService->Rest(endpoint);
+				reply := rest->Clean(OpenAIModel->New("stored", Nil)->ParseBody(text));
 			};
 			reply->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
 			return reply;
@@ -699,7 +712,7 @@ if(queued->IsOk()) {
 		@return ok when the service says it is cancelled
 		~#
 		function : Cancel(endpoint : AiEndpoint, id : String) ~ AiStatus {
-			sent := Ask(endpoint, "POST", id, "/cancel");
+			sent := Ask(endpoint, "POST", id, "/cancel", 0);
 			status := AiStatus->New();
 			if(<>sent->IsOk()) {
 				status->SetFailure(sent->GetKind(), sent->GetError());
@@ -746,16 +759,17 @@ if(queued->IsOk()) {
 		@param endpoint where to ask; Nil for AiEndpoint->OpenAI()
 		@param id response ID
 		@param interval_ms time between asks, at least 100
-		@param timeout_ms longest total wait
+		@param timeout_ms longest total wait. The requests are cut to fit in it, each given at least a second
 		@return the finished response, or the last one seen when the time ran out (its stop reason is then "other")
 		~#
 		function : Wait(endpoint : AiEndpoint, id : String, interval_ms : Int, timeout_ms : Int) ~ AiReply {
 			if(interval_ms < 100) {
 				interval_ms := 100;
 			};
-			waited := 0;
-			reply := Retrieve(endpoint, id);
-			while(reply->IsOk() & waited < timeout_ms) {
+			started := Now();
+			slept := 0;
+			reply := Read(endpoint, id, Int->Max(timeout_ms, 1000));
+			while(reply->IsOk() & Spent(started, slept) < timeout_ms) {
 				state := reply->GetRawStopReason();
 				pending := false;
 				if(state <> Nil) {
@@ -765,11 +779,35 @@ if(queued->IsOk()) {
 					return reply;
 				};
 
-				System.Concurrency.Thread->Sleep(interval_ms);
-				waited += interval_ms;
-				reply := Retrieve(endpoint, id);
+				pause := Int->Min(interval_ms, timeout_ms - Spent(started, slept));
+				System.Concurrency.Thread->Sleep(pause);
+				slept += pause;
+				left := timeout_ms - Spent(started, slept);
+				if(left <= 0) {
+					return reply;
+				};
+				next := Read(endpoint, id, Int->Max(left, 1000));
+				# one the time ran out on says nothing about the response: the last one seen stands
+				if(<>next->IsOk() & Spent(started, slept) >= timeout_ms) {
+					return reply;
+				};
+				reply := next;
 			};
 			return reply;
+		}
+
+		# the steady clock, in milliseconds since the runtime started; 0 if the runtime does not report it
+		function : private : Now() ~ Int {
+			text := Runtime->GetProperty("runtime.uptime_ms");
+			if(text = Nil | text->IsEmpty()) {
+				return 0;
+			};
+			return text->ToInt();
+		}
+
+		# how long a wait has taken: never less than it slept, so it ends without a clock too
+		function : private : Spent(started : Int, slept : Int) ~ Int {
+			return Int->Max(Now() - started, slept);
 		}
 
 		function : private : Unnamed(id : String) ~ String {
@@ -782,7 +820,7 @@ if(queued->IsOk()) {
 			return Nil;
 		}
 
-		function : private : Ask(endpoint : AiEndpoint, verb : String, id : String, after : String) ~ AiResult<AiData> {
+		function : private : Ask(endpoint : AiEndpoint, verb : String, id : String, after : String, limit_ms : Int) ~ AiResult<AiData> {
 			missing := Unnamed(id);
 			if(missing <> Nil) {
 				return AiResult->New(AiStatus->Kind->CONFIG, missing)<AiData>;
@@ -794,7 +832,7 @@ if(queued->IsOk()) {
 				data := Byte->New[0];
 				content_type := "application/json";
 			};
-			return API.OpenAI.OpenAIService->Send(endpoint, verb, path, data, content_type);
+			return API.OpenAI.OpenAIService->Send(endpoint, verb, path, data, content_type, limit_ms);
 		}
 	}
 }
@@ -1413,8 +1451,12 @@ bundle API.OpenAI {
 
 		# one request and the whole of its answer
 		function : Send(endpoint : AiEndpoint, verb : String, path : String, data : Byte[], content_type : String) ~ AiResult<AiData> {
+			return Send(endpoint, verb, path, data, content_type, 0);
+		}
+
+		function : Send(endpoint : AiEndpoint, verb : String, path : String, data : Byte[], content_type : String, limit_ms : Int) ~ AiResult<AiData> {
 			endpoint := Endpoint(endpoint);
-			rest := Rest(endpoint);
+			rest := Rest(endpoint)->Within(limit_ms);
 			missing := Missing(endpoint, rest);
 			if(missing <> Nil) {
 				return AiResult->New(AiStatus->Kind->CONFIG, missing)<AiData>;
