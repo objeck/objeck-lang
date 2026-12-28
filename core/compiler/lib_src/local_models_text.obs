@@ -1002,7 +1002,6 @@ reply->GetText()->PrintLine();
 					CloseSessions();
 					return;
 				};
-				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
 				@session->Close();
 				@session := VisionLanguage->Start(graph, options, options);
 				if(<>@session->IsOpen()) {
@@ -1011,12 +1010,14 @@ reply->GetText()->PrintLine();
 					return;
 				};
 				probe := NewGenerator(TextOptions->New());
+				# a graph that fixes its cache's length itself is run with the buffer or not at all
 				if(<>probe->IsOpen()) {
-					reason := probe->GetError();
-					@error := "the graph '{$graph}' cannot be run: {$reason}";
+					why := probe->GetError();
+					@error := "there is no memory for the KV buffer, and the graph '{$graph}' cannot be run without it ({$why}): free memory on the device, or set \"ep\" to \"cpu\"";
 					CloseSessions();
 					return;
 				};
+				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
 			};
 			probe->Close();
 

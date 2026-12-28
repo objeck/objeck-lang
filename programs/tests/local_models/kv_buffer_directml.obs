@@ -138,6 +138,7 @@ class KvBufferDirectML {
 	# With no memory for a buffer, a folder that asks for one is run as without it: on
 	# DirectML with no KV cache, on the CPU with one that grows. The caller's own is kept
 	function : NoMemory() ~ Nil {
+		FixedExport();
 		grown := Expected("see_grown");
 		config := Map->New()<String, String>;
 		config->Insert("ep", "dml");
@@ -168,6 +169,38 @@ class KvBufferDirectML {
 			Says("saying what to set", text->GetError(), "kv_share_buffer");
 		};
 		text->Close();
+	}
+
+	# An export whose graph fixes the cache's length itself (fixed.onnx) cannot be run without
+	# the buffer: with no memory for it the open says so, and announces no fallback
+	function : FixedExport() ~ Nil {
+		copied := "kv_directml_fixed_{$Runtime->GetProcessId()}";
+		Directory->Create(copied);
+		names := ["tokenizer.json", "tokenizer_config.json", "config.json"];
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/model.onnx");
+		File->Copy("{$@folder}/fixed.onnx", "{$copied}/model.onnx");
+		writer := FileWriter->New("{$copied}/genai_config.json");
+		writer->WriteString("{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		providers := ["dml", "cpu"];
+		each(i : providers) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", providers[i]);
+			text := TextGenerator->New(copied, config);
+			Report("no memory, a fixed export on {$providers[i]}: does not open", <>text->IsOpen());
+			Says("it needs that allocation", text->GetError(), "cannot be run without it");
+			text->Close();
+		};
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/model.onnx");
+		File->Delete("{$copied}/genai_config.json");
+		Directory->Delete(copied);
 	}
 
 	function : Main(args : String[]) ~ Nil {

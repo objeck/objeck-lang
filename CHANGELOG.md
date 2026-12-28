@@ -890,8 +890,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   refused with the `free_dimension.<name>` setting that fixes it. With `kv_share_buffer` `0` such a graph
   is run there without a KV cache, as above. The folder's word is about the decoder it names, however the
   `model` option spells its path (on Windows in any case): another graph of the folder is run as in any
-  folder. It is not read for a vision-language model, whose decoder takes embeddings. Setting names are
-  read without regard to case throughout, and a session option under two spellings is refused.
+  folder. It is not read for a vision-language model, whose decoder takes embeddings. The session options
+  the library reads itself (`kv_share_buffer`, the thread, optimization and memory settings), the
+  `free_dimension.` and `session_config.` prefixes and `ep` are read without regard to case, and one of
+  those session options under two spellings is refused (`ep` is not checked). The names after the prefixes,
+  provider options and `TextGenerator`'s own `model`, `description` and `kv_cache` are read as spelled:
+  `MODEL=` is not read.
   Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
   `core/lib/onnx/eq/test/test_kv_buffer.cpp` (guard bytes, shapes and masks, no ONNX Runtime),
   `programs/tests/local_models/kv_buffer_directml.obs` (the tiny decoder on DirectML),
