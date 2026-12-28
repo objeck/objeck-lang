@@ -109,10 +109,11 @@ class WavToMp3 {
     channels := Number(wav, 22, 2);
     rate := Number(wav, 24, 4);
 
-    # take the length the data chunk declares: other chunks may follow the samples
+    # take the length the data chunk declares: other chunks may follow the samples.
+    # It has to fit both the file and the RIFF chunk, whose length is at 4
     length := Number(wav, 40, 4);
-    if(length > wav->Size() - 44) {
-      "speech.wav is cut short"->ErrorLine();
+    if(length > wav->Size() - 44 | length > Number(wav, 4, 4) - 36) {
+      "speech.wav is cut short, or its lengths do not agree"->ErrorLine();
       return;
     };
 

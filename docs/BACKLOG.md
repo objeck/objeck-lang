@@ -61,6 +61,7 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | `lame_encode_test` reads the MP3 frame by frame but does not decode the audio, so damaged compressed data inside well-formed frames would pass it | Nothing known; a gap in what the test shows | None needed |
+| A clip of a few samples at a rate MP3 does not have (4 stereo frames at 96000 Hz) declares more playable samples in its tag than it was given: the delay and padding LAME reports are copied as they are | The clip plays a fraction of a millisecond long (8 samples where 2 were due, at 48000 Hz) | None needed |
 
 ## Model cache
 
