@@ -7321,10 +7321,10 @@
 			}
 		},
 		"API.Onnx.YoloSession": {
-			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.\n\nEach class's score is taken for its probability, as a standard Ultralytics export gives it. A model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the program's own, or an export with its sigmoid.",
+			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.\n\nEach class's score is taken for its probability, as a standard Ultralytics export gives it. A model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the program's own, or an export with its sigmoid.\n\nEvery class the model has is read. The labels name the classes in the model's order, and one past them is \"LABEL_\" and its number. A head of 5 + classes is read as YOLOv5's, with its objectness: the classes are counted by the model's \"names\" metadata, else by the labels.",
 			"functions": {
 				"Inference": {
-					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\nlabels := [\"person\", \"car\", \"dog\"];\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
+					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\n# the model's classes in order, one a line\nlabels := System.IO.Filesystem.FileReader->ReadFile(\"coco.names\")->Split(\"\\n\");\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Whether the model loaded.\n\nA session that failed to open is not an error at construction -- the constructor returns an object either way, and the reason was written to stderr while it happened. Test this before inferring: a closed session returns Nil from every inference method, which is otherwise indistinguishable from a model that found nothing.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -38789,6 +38789,7 @@
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
 		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
+		"Largest": ["API.LocalModels.ImagePreprocessor"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],

@@ -774,6 +774,9 @@ class OneBox implements DetectionDecoder {
 			else if(<>datatype->Equals("FP32") & <>datatype->Equals("FP16") & <>datatype->Equals("BF16")) {
 				return Fail("the graph's input is {$datatype}, which is not FP32, FP16 or UINT8");
 			};
+			if(datatype->Equals("FP16") & @preprocessor->Largest() > 65504.0) {
+				return Fail("scale, mean and std make pixels past 65504, the largest the graph's FP16 input holds");
+			};
 			return true;
 		}
 

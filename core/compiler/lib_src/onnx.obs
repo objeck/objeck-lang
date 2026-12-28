@@ -156,8 +156,13 @@ bundle API.Onnx {
 	model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the
 	program's own, or an export with its sigmoid.
 
+	Every class the model has is read. The labels name the classes in the model's order, and one
+	past them is "LABEL_" and its number. A head of 5 + classes is read as YOLOv5's, with its
+	objectness: the classes are counted by the model's "names" metadata, else by the labels.
+
 	```
-	labels := ["person", "bicycle", "car"];
+	# the model's classes in order, one a line
+	labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 	session := YoloSession->New("yolo11n.onnx");
 	result := session->Inference(image_bytes, 640, 640, 0.5, labels);
 	if(result <> Nil) {   # Nil when the image or the session is bad
@@ -270,10 +275,11 @@ bundle API.Onnx {
 		@param height image height
 		@param image width width
 		@param conf_threshold confidence threshold
-		@param labels classification labels
+		@param labels the model's class names, in its order
 
 ```
-labels := ["person", "car", "dog"];
+# the model's classes in order, one a line
+labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 session := YoloSession->New("yolo11n.onnx");
 image := FileReader->ReadBinaryFile("photo.jpg");
 result := session->Inference(image, 640, 640, 0.5, labels);

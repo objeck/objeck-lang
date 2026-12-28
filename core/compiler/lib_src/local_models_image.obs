@@ -499,6 +499,22 @@ if(input <> Nil) {
 		#~
 		@hidden
 		~#
+		# the largest magnitude a pixel can come to: pixels run from 0 to 255, so the two ends
+		# say. For settings Problem accepts
+		method : public : Largest() ~ Float {
+			largest := 0.0;
+			each(i : @mean) {
+				low := ((0.0 - @mean[i]) / @std[i])->Abs();
+				high := ((@scale * 255.0 - @mean[i]) / @std[i])->Abs();
+				largest := low > largest ? low : largest;
+				largest := high > largest ? high : largest;
+			};
+			return largest;
+		}
+
+		#~
+		@hidden
+		~#
 		# whether the size is one an input or an image can have
 		function : public : Fits(width : Int, height : Int) ~ Bool {
 			return width > 0 & height > 0 & width <= 32768 & height <= 32768 & width * height <= 16777216;
@@ -668,7 +684,12 @@ if(input <> Nil) {
 				if(size = Nil) {
 					return Fail("preprocessor_config.json has no size");
 				};
-				filter := Whole(config, "resample");
+				# without one, or with null, the processor's own: bicubic, but bilinear for ViT and
+				# MobileNet
+				filter := name->Equals("ViTImageProcessor") | mobilenet ? 2 : 3;
+				if(Member(config, "resample") <> Nil) {
+					filter := Whole(config, "resample");
+				};
 				if(filter < 0 | filter > 5) {
 					return Fail("preprocessor_config.json's resample is not one of Pillow's filters, 0 to 5");
 				};

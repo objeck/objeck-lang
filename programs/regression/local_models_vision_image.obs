@@ -261,6 +261,18 @@ class LocalModelsVisionImage {
 			};
 		};
 
+		# with no "resample", or a null one, each processor's own filter
+		sparse := ["vit", "siglip", "deit", "convnext", "clip", "mobilevit", "mobilenet"];
+		each(n : sparse) {
+			name := sparse[n];
+			each(p : pictures) {
+				picture := pictures[p];
+				got := Fed("data/vision/processors/sparse_{$name}", "../../identity.onnx", "../../none.json", picture);
+				Near("{$name} without resample on {$picture}", got,
+					Numbers("processors/sparse_{$name}/{$picture}.txt"), 0.000001);
+			};
+		};
+
 		# a graph that fixes no dimension, as Hugging Face's exports are: the config's models
 		# take the colors first
 		open_graph := Fed("data/vision/processors/vit", "../../open.onnx", "../../none.json", "wide");

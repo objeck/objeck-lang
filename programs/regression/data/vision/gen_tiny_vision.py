@@ -193,6 +193,32 @@ def old_sessions():
     typed("session_yolo_batch", [np.concatenate([head, head])], TensorProto.FLOAT, "images", 32)
 
 
+def names_classes(name, names):
+    """The "names" metadata an Ultralytics or a YOLOv5 export carries."""
+    model = onnx.load(path(name + ".onnx"))
+    helper.set_model_props(model, {"names": names})
+    onnx.save(model, path(name + ".onnx"))
+
+
+def old_heads():
+    """YOLO heads of one box for YoloSession, whose callers name fewer or more classes than the
+    model has."""
+    def head(*scores):
+        values = np.zeros((1, 4 + len(scores), 8), dtype=np.float32)
+        values[0, :, 0] = [10, 10, 6, 6, *scores]
+        return values
+
+    # three classes, the third found
+    constant("session_yolo_classes", head(0.1, 0.2, 0.9), "images", 32)
+    # two classes, which the model says, the second found: not a class and objectness
+    constant("session_yolo_named", head(0.0, 0.9), "images", 32)
+    names_classes("session_yolo_named", "{0: 'a', 1: \"b: c's\"}")
+    # objectness 0.8 and one class of 0.5, as YOLOv5 gives them, with and without its names
+    constant("session_yolo_v5", head(0.8, 0.5), "images", 32)
+    constant("session_yolo_v5_named", head(0.8, 0.5), "images", 32)
+    names_classes("session_yolo_v5_named", "{0: 'square'}")
+
+
 def typed(name, values, kind, input_name, side):
     """A graph that answers 'values', one output each and as 'kind', whatever it is fed."""
     nodes = [
@@ -328,6 +354,22 @@ def old_vision():
     save("session_phi3v_embed_short", [node("Identity", ["one"], "inputs_embeds")],
          [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
          [value_info("inputs_embeds", [1, 1, 3])], [("one", np.zeros((1, 1, 3), dtype=np.float32))])
+    # logits it cannot read, and a vocabulary that is gone by the second token
+    save("session_phi3v_decoder_int", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                       node("Cast", ["weighed"], "logits", to=TensorProto.INT32)],
+         [value_info("inputs_embeds", [1, "sequence", 3])],
+         [value_info("logits", [1, "sequence", 4], TensorProto.INT32)],
+         [("weights", np.zeros((3, 4), dtype=np.float32))])
+    # the prompt is four tokens: a vocabulary of 5 - tokens is one number, then none
+    save("session_phi3v_decoder_gone", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                        node("Shape", ["inputs_embeds"], "shape"),
+                                        node("Gather", ["shape", "one"], "tokens"),
+                                        node("Sub", ["five", "tokens"], "left"),
+                                        node("Slice", ["weighed", "zero", "left", "two"], "logits")],
+         [value_info("inputs_embeds", [1, "sequence", 3])],
+         [value_info("logits", [1, "sequence", "vocabulary"])],
+         [("weights", np.zeros((3, 4), dtype=np.float32)), ("one", ints(1)), ("five", ints(5)),
+          ("zero", ints(0)), ("two", ints(2))])
     save("session_phi3v_decoder", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
                                    node("Add", ["weighed", "bias"], "logits")],
          [value_info("inputs_embeds", [1, "sequence", 3])], [value_info("logits", [1, "sequence", 4])],
@@ -603,12 +645,24 @@ PROCESSORS = {
 }
 
 
+# written without "resample", or with null: each processor's own filter is the default
+SPARSE = {"vit": "vit", "siglip": "vit", "deit": "deit", "convnext": "convnext", "clip": "clip",
+          "mobilevit": "mobilevit", "mobilenet": "clip"}
+SPARSE_KINDS = {"siglip": "SiglipImageProcessor", "mobilenet": "MobileNetV2ImageProcessor"}
+for name, like in SPARSE.items():
+    kind, settings = PROCESSORS[like]
+    settings = {key: value for key, value in settings.items() if key != "resample"}
+    PROCESSORS["sparse_" + name] = (SPARSE_KINDS.get(name, kind), settings)
+
+
 def processors(images):
     import transformers
 
     for name, (kind, settings) in PROCESSORS.items():
-        write_json(os.path.join("processors", name, "preprocessor_config.json"),
-                   dict(settings, image_processor_type=kind))
+        written = dict(settings, image_processor_type=kind)
+        if name == "sparse_clip":
+            written["resample"] = None
+        write_json(os.path.join("processors", name, "preprocessor_config.json"), written)
         reference = kind.replace("FeatureExtractor", "ImageProcessor") + "Pil"
         arguments = dict(settings)
         arguments.pop("crop_pct", None)
@@ -720,6 +774,11 @@ def descriptions():
     write_json("wrong_size.json", {"model": "means.onnx", "image": dict(stretched, size=[8, 8])})
     write_json("shortest.json", {"model": "fixed.onnx",
                                  "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    for name, settings in (("fp16_over", {"scale": 512}), ("fp16_within", {"scale": 256}),
+                           # low end: (0 - 70000) / 1
+                           ("fp16_under_mean", {"mean": [70000, 0, 0]})):
+        write_json(name + ".json", {"model": "open_fp16.onnx",
+                                    "image": dict(stretched, layout="nchw", **settings)})
     write_json("shortest_never.json", {"model": "fixed.onnx",
                                        "image": dict(PLAIN, resize="shortest-edge", shortest_edge=5)})
     write_json("model_outside.json", {"model": "../vision/means.onnx", "image": stretched})
@@ -855,6 +914,7 @@ def main():
     old_segmenter()
     old_pose()
     old_vision()
+    old_heads()
     old_generator()
     review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])

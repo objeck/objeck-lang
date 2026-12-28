@@ -214,9 +214,9 @@ class OnnxDeprecatedSessions {
 	# Phi3VisionSession, which is not deprecated: an image tower that does not answer
 	# [1, tokens, hidden] is refused, as are a text embedding that does not answer one row of the
 	# same hidden size for each token
-	function : Saw(tower : String, embed : String, picture : Byte[], answers : Bool) ~ Nil {
+	function : Saw(tower : String, embed : String, decoder : String, picture : Byte[], answers : Bool) ~ Nil {
 		session := Phi3VisionSession->New("data/vision/{$tower}.onnx",
-			"data/vision/{$embed}.onnx", "data/vision/session_phi3v_decoder.onnx", Cpu());
+			"data/vision/{$embed}.onnx", "data/vision/{$decoder}.onnx", Cpu());
 		Report("{$tower} opens", session->IsOpen());
 		result := session->Generate(picture, [1], [3], 2, 0.0, [99]);
 		if(<>answers) {
@@ -272,6 +272,32 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
+	# every class the model has is read, however many the caller names
+	function : Found(model : String, picture : Byte[], labels : String[], score : Float, name : String) ~ Nil {
+		session := YoloSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, 32, 32, 0.25, labels);
+		Report("{$model} answers", result <> Nil);
+		if(result <> Nil) {
+			found := result->GetClassifications();
+			count := found->Size();
+			Report("{$model}: its box", count = 1);
+			if(count = 1) {
+				Near("{$model}: its score", found[0]->GetConfidence(), score);
+				got := found[0]->GetName();
+				named := got <> Nil;
+				if(named) {
+					named := got->Equals(name);
+				};
+				Report("{$model}: its name", named);
+				if(named) {
+					Report("{$model}: it prints", found[0]->ToString()->Has(name) & found[0]->ToJson()->ToString()->Has(name));
+				};
+			};
+		};
+		session->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -300,6 +326,12 @@ class OnnxDeprecatedSessions {
 		NotDetected("session_yolo_four", picture);
 		NotDetected("session_yolo_flat", picture);
 		NotDetected("session_yolo_batch", picture);
+
+		Found("session_yolo_classes", picture, ["square"], 0.9, "LABEL_2");
+		Found("session_yolo_named", picture, ["square"], 0.9, "LABEL_1");
+		Found("session_yolo_v5_named", picture, ["square", "other"], 0.4, "square");
+		# with no names in the model, a head of 5 + the labels has objectness
+		Found("session_yolo_v5", picture, ["square"], 0.4, "square");
 
 		Faces("session_face", "session_arc", picture);
 		Faces("session_face_fp16", "session_arc_fp16", picture);
@@ -334,12 +366,15 @@ class OnnxDeprecatedSessions {
 		NotPosed("session_openpose_small", picture);
 
 		embed := "session_phi3v_embed";
-		Saw("session_phi3v", embed, picture, true);
-		Saw("session_phi3v_flat", embed, picture, false);
-		Saw("session_phi3v_batch", embed, picture, false);
-		Saw("session_phi3v_narrow", embed, picture, false);
-		Saw("session_phi3v_wide", embed, picture, false);
-		Saw("session_phi3v", "session_phi3v_embed_short", picture, false);
+		decoder := "session_phi3v_decoder";
+		Saw("session_phi3v", embed, decoder, picture, true);
+		Saw("session_phi3v_flat", embed, decoder, picture, false);
+		Saw("session_phi3v_batch", embed, decoder, picture, false);
+		Saw("session_phi3v_narrow", embed, decoder, picture, false);
+		Saw("session_phi3v_wide", embed, decoder, picture, false);
+		Saw("session_phi3v", "session_phi3v_embed_short", decoder, picture, false);
+		Saw("session_phi3v", embed, "session_phi3v_decoder_int", picture, false);
+		Saw("session_phi3v", embed, "session_phi3v_decoder_gone", picture, false);
 
 		Generated("session_slm", true);
 		Generated("session_slm_int", false);

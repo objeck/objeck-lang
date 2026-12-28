@@ -852,6 +852,33 @@ static size_t* opencv_raw_write(cv::Mat& image, VMContext& context) {
 //
 
 // Process Yolo image using ONNX model
+// How many classes a model's "names" metadata lists, "{0: 'person', 1: 'bicycle'}" as
+// Ultralytics and YOLOv5 exports write it: a colon outside the quotes for each. 0 without it
+static int yolo_named_classes(Ort::Session& session) {
+   Ort::AllocatorWithDefaultOptions allocator;
+   const Ort::ModelMetadata metadata = session.GetModelMetadata();
+   const Ort::AllocatedStringPtr names = metadata.LookupCustomMetadataMapAllocated("names", allocator);
+   int count = 0;
+   char quote = 0;
+   for(const char* next = names ? names.get() : ""; *next; ++next) {
+      if(quote) {
+         if(*next == '\\' && next[1]) {
+            ++next;
+         }
+         else if(*next == quote) {
+            quote = 0;
+         }
+      }
+      else if(*next == '\'' || *next == '"') {
+         quote = *next;
+      }
+      else if(*next == ':') {
+         ++count;
+      }
+   }
+   return count;
+}
+
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
@@ -994,26 +1021,15 @@ static void yolo_image_inf(VMContext& context) {
          data_ptr = preds.data();
       }
 
-      // head layout
-      int c_total = (int)num_channels;
-      int nc_hint = (int)labels_size;
-      bool has_obj = false;
-      int idx_obj = -1;
-      int idx_cls0 = 4;
-
-      // determine layout
-      if(c_total == 4 + nc_hint) {
-         has_obj = false; idx_cls0 = 4;
-      }
-      else if(c_total == 5 + nc_hint) {
-         has_obj = true; idx_obj = 4; idx_cls0 = 5;
-      }
-      else if(c_total > 5) {
-         has_obj = false; idx_cls0 = 4; nc_hint = c_total - 4;
-      }
-      else {
-         std::wcerr << L"Unexpected channels per candidate: " << c_total << std::endl;
-      }
+      // head layout: a box's four numbers and a score for every class the model has, however
+      // many labels there are. YOLOv5 puts an objectness score before them, which a head of
+      // 5 + classes has; the model says how many classes it has, else the labels do
+      const int c_total = (int)num_channels;
+      const int named = yolo_named_classes(*session);
+      const bool has_obj = c_total == 5 + (named > 0 ? named : (int)labels_size);
+      const int idx_obj = 4;
+      const int idx_cls0 = has_obj ? 5 : 4;
+      const int nc = c_total - idx_cls0;
 
       // collect candidates
       std::vector<cv::Rect> boxes;
@@ -1026,13 +1042,6 @@ static void yolo_image_inf(VMContext& context) {
       for(int64_t i = 0; i < num_candidates; ++i) {
          const float* p = data_ptr + i * num_channels;
          float cx = p[0], cy = p[1], w = p[2], h = p[3];
-
-         // best class prob, head layout has set: num_channel, idx_cls0, has_obj, idx_obj, labels_size
-         int max_classes_in_tensor = (int)(num_channels - idx_cls0);
-         int nc = (int)labels_size;
-         if(nc <= 0 || nc > max_classes_in_tensor) {
-            nc = max_classes_in_tensor;
-         }
 
          // each class (and objectness) is a probability, as a standard Ultralytics export gives
          // it, and is used as it is
@@ -1099,10 +1108,15 @@ static void yolo_image_inf(VMContext& context) {
          size_t* class_result_obj = APITools_CreateObject(context, L"API.Onnx.YoloClassification");
          if(class_result_obj) {
             class_result_obj[0] = class_id;
+            // the label came in as an argument, so it may be young, as a made name is, while
+            // the result object is natively allocated and therefore old (#864). A class past
+            // the labels is named by its number
             if(class_id < labels_size) {
-               // the label came in as an argument, so it may be young, while the
-               // result object is natively allocated and therefore old (#864)
                class_result_obj[1] = labels_objs[class_id];
+               APITools_WriteBarrier(context, class_result_obj);
+            }
+            else {
+               class_result_obj[1] = (size_t)APITools_CreateStringObject(context, L"LABEL_" + std::to_wstring(class_id));
                APITools_WriteBarrier(context, class_result_obj);
             }
             *((double*)(&class_result_obj[2])) = confidence;
@@ -2671,6 +2685,9 @@ static void phi3_vision_inf(VMContext& context) {
 
          int vocab_size = 0;
          std::vector<float> last_logits = extract_last_logits(dec_outputs[0], vocab_size);
+         if(vocab_size < 1) {
+            throw output_refused("the model's logits are not [1, sequence, vocabulary] of FP32 or FP16");
+         }
          int64_t next_token = sample_token(last_logits.data(), vocab_size, temperature);
 
          // Save KV cache from prefill
@@ -2853,6 +2870,9 @@ static void phi3_vision_inf(VMContext& context) {
 
          int vocab_size = 0;
          std::vector<float> last_logits = extract_last_logits(dec_outputs[0], vocab_size);
+         if(vocab_size < 1) {
+            throw output_refused("the model's logits are not [1, sequence, vocabulary] of FP32 or FP16");
+         }
          int64_t next_token = sample_token(last_logits.data(), vocab_size, temperature);
 
          // Save KV cache

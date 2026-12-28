@@ -17,7 +17,9 @@
 #             new box nothing of the old answers to that does not overlap a matched box of
 #             another class (which the old class, suppressing across classes, dropped)
 #   faces     another count, a box 4 pixels apart, a score 0.001 apart, or embeddings with a
-#             cosine under 0.95 (0.999 from the same landmarks)
+#             cosine under 0.95 (0.999 from the same landmarks), or landmarks that are not the old
+#             ones moved by the half pixel the old padding can be off by
+#   embed     every picture the same embedding (there is no old class to compare with)
 #
 # Compile with: obc -src parity_vision -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect
 # Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
@@ -198,6 +200,9 @@ class ParityVision {
 			return;
 		};
 		# the old-model argument is not used here
+		first : Float[];
+		others := 0;
+		unlike := 0;
 		for(i := 1; i < images->Size(); i += 1;) {
 			values := embedder->Embed(FileReader->ReadBinaryFile(images[i]));
 			if(values = Nil) {
@@ -210,6 +215,18 @@ class ParityVision {
 				line += " {$value}";
 			};
 			line->PrintLine();
+			if(first = Nil) {
+				first := values;
+			}
+			else {
+				others += 1;
+				if(ImageEmbedder->Similarity(first, values) < 0.9999) {
+					unlike += 1;
+				};
+			};
+		};
+		if(others > 0 & unlike = 0) {
+			Disagree("every picture has the embedding of the first");
 		};
 		embedder->Close();
 	}
@@ -461,6 +478,10 @@ class ParityVision {
 					spread := d > spread ? d : spread;
 				};
 				"    with the old landmarks: cosine {$same}; new - old landmarks, input pixels: {$across} {$down}, spread {$spread}"->PrintLine();
+				# half a pixel at most, one way only, and every landmark by the same
+				if(<>(across >= -0.25 & across <= 0.75 & down >= -0.25 & down <= 0.75 & spread <= 0.1)) {
+					Disagree("{$name}: the landmarks moved, by the line above");
+				};
 			};
 		};
 		"{$faces} faces: largest box difference {$worst_box} px, least cosine {$least} ({$least_same} from the same landmarks); images with another count: {$unmatched}"->PrintLine();

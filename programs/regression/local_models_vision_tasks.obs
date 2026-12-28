@@ -343,6 +343,18 @@ class LocalModelsVisionTasks {
 		Refused("wrong_size.json", "8x8");
 		# a 4 x 4 graph: a shortest edge of 5 never gives that size, one of 4 does for a square
 		# picture
+		# a white pixel times 512 is past FP16's 65504, and times 256 is not
+		Refused("fp16_over.json", "FP16");
+		Refused("fp16_under_mean.json", "FP16");
+		within := ImageClassifier->New("data/vision", Cpu("fp16_within.json"));
+		Report("pixels FP16 holds open", within->IsOpen());
+		if(within->IsOpen()) {
+			Report("and run", within->Classify(Bytes("red"), 1) <> Nil);
+		}
+		else {
+			within->GetError()->PrintLine();
+		};
+		within->Close();
 		Refused("shortest_never.json", "shortest edge of 5");
 		square := ImageClassifier->New("data/vision", Cpu("shortest.json"));
 		Report("a shortest edge that can give the size opens", square->IsOpen());

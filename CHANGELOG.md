@@ -704,7 +704,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   padding is odd, and it can find another number of faces where two overlap by about the threshold:
   `FaceSession` measures the overlap on boxes cut to whole pixels. It also rounds a resized side as Python
   does (1280x721 becomes 640x360, where `FaceSession` makes 640x361), so scores and landmarks can differ a
-  little. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  little. Its boxes are cut to the picture, where `FaceSession`'s can reach past it. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
   Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
 
@@ -817,9 +817,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
   the reason and a `Nil` result; so is a `Phi3VisionSession` image tower that does not answer
   `[1, tokens, hidden]`, which was read past, and a text embedding whose hidden size or token count does not
-  fit the image's features, which was written past. `Phi3Session` likewise refuses logits it
+  fit the image's features, which was written past. A decoder whose logits it cannot read is refused, where
+  token 0 was generated. `Phi3Session` likewise refuses logits it
   cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
   `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read only as many classes as the labels named**: with three labels and a model of
+  80 classes, an object of any other class was never reported, and a two-class model with one label was read
+  as a class and an objectness score. Every class the model has is read; one past the labels is named
+  `LABEL_` and its number. Test: `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.
