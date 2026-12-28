@@ -127,6 +127,9 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A WAV file whose samples are inside a `LIST` chunk of type `wavl` (segments of `data` and `slnt`) is not read; only a top-level `data` chunk is | "The WAV file has no samples ('data' chunk)" for a segmented WAV file, which few programs write | Save it as an ordinary WAV file |
+| An 8-bit WAV of unstated length can end with its padding byte read as a sample | A click at the end of a piped 8-bit recording | Write 16-bit audio |
+| Two audio feature tests are loose: short resampling cases ignore NaN, and errors that cancel in row and frame sums pass | Nothing today |  |
+| `log_mel_window` trusts a hand-built `MelFilters` | Unreachable from audio files; only native callers | Use `make_mel_filters` |
 
 ## Generic cast check tests
 
