@@ -2967,6 +2967,11 @@ namespace frontend {
 
     void EncodeUserName();
 
+    // a parameter's type as EncodeSignature(klass, ..) writes it
+    std::wstring EncodeParameterType(Type* type, Class* klass, ParsedProgram* program, Linker* linker) {
+      return EncodeType(type, klass, program, linker);
+    }
+
     void EncodeSignature(Class* klass, ParsedProgram* program, Linker* linker) {
       encoded_return = EncodeType(return_type, klass, program, linker);
 

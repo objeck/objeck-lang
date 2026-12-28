@@ -1011,6 +1011,25 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Tone->LOW->Pow(3)`) and `tone->As(Int)->Pow(3)`; and with `f := \() ~ Int : () => 10`, `f()->Pow(2)` was
   1024, as was `f()[0]->Pow(2)` for an `Int[]`. Calls that read the same both ways (`Max`, `Min`, `+`) and
   calls with no argument were right. A program that relied on the exchanged order gets another result.
+- **Compiler: an enum or consts item that is converted and then called gives the right value.** For an
+  `enum Tone := 1 { LOW, MID, HIGH }`, `Tone->HIGH->As(Float)->Pow(3.0)` was 0 and
+  `Tone->HIGH->As(Float)->PrintLine();` printed 1.4822e-323: the item went to the `Float` method as an
+  `Int`. It is 27 and 3, as it was for a variable. The same held for an item of `consts`, with any call
+  after the conversion, in a statement, an assignment, an operand and an argument, and in 2026.12.0. A
+  conversion written after the call, `Tone->HIGH->Pow(2)->As(Float)`, converted the item instead of the
+  result and was refused when the program was loaded ("Invalid bytecode"); it is 9. A library's item
+  converted to a `Float`, `f := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Float)`, was not converted at
+  all (9.88131e-324 for 2), and an item converted to a `Byte` and stored, `b := Big->B->As(Byte)` for an
+  item of 301, kept 301 where it is now 45.
+- **Compiler: an enum or consts item's call is a value.** `x := Tone->LOW->Pow(3)` was "Undefined class:
+  'Tone#LOW'", as was the call in an operand, an argument, a `return`, a test and an array literal; only
+  the statement `Tone->LOW->Pow(3)->PrintLine();` compiled. A call on a library's item,
+  `x := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3)`, was "Undefined enum item". Both compile, and
+  `[Tone->HIGH->Pow(2), 1]` is an `Int[]`.
+- **Compiler: a lambda whose parameter is a function that names an enum of the class and a type parameter
+  of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
+  `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
+  '#{L0}#(..)'". 2026.12.0 compiled it.
 - **Compiler: a call on a variable of a library's enum loads.** With
   `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
   `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when
@@ -1589,7 +1608,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.
 - The condition of a `?:` may be an `Int` or an object as well as a `Bool`.
 - `each(Name : 2)` is refused when `Name` is a class. The other loops take the name.
-- These are refused, some with a message that does not say why: `?->` on an array of numbers, `Tone->LOW->ToString()`, two casts in a row without parentheses (`v->As(A)->As(B)`), `t->Fn()(4)->As(Float)`, `each(k : call())`, and `vector?->Get(0)->M()`, a call after a guarded one that returns a generic type.
+- These are refused, some with a message that does not say why: `?->` on an array of numbers, two casts in a row without parentheses (`v->As(A)->As(B)`), `t->Fn()(4)->As(Float)`, `each(k : call())`, and `vector?->Get(0)->M()`, a call after a guarded one that returns a generic type.
 
 ### Known limitations of probabilistic programs
 

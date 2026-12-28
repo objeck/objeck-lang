@@ -157,11 +157,12 @@ class EnumReceiverArguments {
 		Check("library enum, as arguments", Sub(kind->Pow(3), kind->Pow(2)), 4);
 		Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3)->PrintLine();
 
-		# An item written out. It is a receiver in a statement only ('x :=
-		# Tone->LOW->Pow(3)' is refused), so its value is printed here, 8, and
+		# An item written out: as a statement, whose value is printed, 8, and
 		# checked by 'r39_enum_item_receiver_arguments' in
-		# check_lib_generic_rules.py.
+		# check_lib_generic_rules.py, and as a value (enum_item_cast_call.obs).
 		Tone->LOW->Pow(3)->PrintLine();
+		Check("item written out", Tone->LOW->Pow(3), 8);
+		Check("library item written out", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3), 8);
 
 		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
 		if(@fail = 0) {

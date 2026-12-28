@@ -4482,9 +4482,12 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
     std::vector<std::wstring> encoded_names;
     for(size_t i = 0; i < declarations.size(); ++i) {
       Type* declared = declarations[i]->GetEntry()->GetType();
-      // (and a parameter that is a function naming one, '\((T) ~ T) ~ T')
+      // (and a parameter that is a function naming one, '\((T) ~ T) ~ T'. It is written as the
+      // signature above has it, by the signature's own encoder: beside the 'T' it may name an enum
+      // of the class, '\((Mode, T) ~ Int) ~ Int', that the signature has in full, 'Choice#Mode',
+      // and with that as written here the reference was to a function that does not exist.)
       if(declared && declared->GetType() == FUNC_TYPE) {
-        encoded_names.push_back(NamesClassTypeParameter(declared) ? LambdaFunctionIdent(declared) : L"");
+        encoded_names.push_back(NamesClassTypeParameter(declared) ? method->EncodeParameterType(declared, current_class, program, linker) : L"");
       }
       else {
         encoded_names.push_back(declared && NamesClassTypeParameter(declared) ? declared->GetName() : L"");
@@ -6588,6 +6591,13 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
   // check library enum reference; fully qualified name
   //
   LibraryEnum* lib_eenum = nullptr;
+  // The item is the next link's name where this one names the class and its enum, as the statement
+  // 'Runtime->ErrorKind->NONE->Pow(2)->PrintLine();' is read. Where this link names the whole enum,
+  // the item is its own second name and the link after it is the call on the item: a bundle's enum,
+  // 'Color->RED->Pow(2)', and in an expression a class's, whose names are joined ('Runtime#ErrorKind'
+  // and 'NONE' for 'x := Runtime->ErrorKind->NONE->Pow(2)'). The item was looked for under the
+  // call's name ("Undefined enum item: ..").
+  bool item_is_next = true;
   if(!scoped_eenum) {
     if(!scoped_name.empty()) {
       lib_eenum = SearchLibraryEnums(scoped_name, program->GetLibUses(current_class->GetFileName()));
@@ -6598,10 +6608,12 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
     }
     if(!lib_eenum) {
       lib_eenum = SearchLibraryEnums(variable_name, program->GetLibUses(current_class->GetFileName()));
+      item_is_next = !(lib_eenum && method_call->GetMethodCall() &&
+                       method_call->GetMethodCall()->GetCallType() != ENUM_CALL && lib_eenum->GetItem(method_name));
     }
   }
 
-  if(lib_eenum && method_call->GetMethodCall()) {
+  if(lib_eenum && method_call->GetMethodCall() && item_is_next) {
     const std::wstring item_name = method_call->GetMethodCall()->GetVariableName();
     ResolveEnumCall(lib_eenum, item_name, method_call);
   }
@@ -19723,8 +19735,15 @@ Type* ContextAnalyzer::GetExpressionType(Expression* expression, int depth)
   Type* type = nullptr;
 
   MethodCall* mthd_call = expression->GetMethodCall();
+  // An enum or consts item with a call on it, 'Tone->LOW->Pow(3)' or 'Tone->LOW->ToString()', is what
+  // its last call returns. Typed as the item, '[Tone->LOW->Pow(3), 1]' was refused as a mix of an
+  // enum and a number. (The call after an item holds the item: AnalyzeEnumCall.)
+  bool is_item_call = false;
+  for(MethodCall* link = mthd_call; link && !is_item_call; link = link->GetMethodCall()) {
+    is_item_call = link->GetCallType() != ENUM_CALL && (link->GetEnumItem() || link->GetLibraryEnumItem());
+  }
   // ('v->TypeOf(C)->ToString()' is typed by the end of its chain, as any other)
-  if(expression->GetExpressionType() == METHOD_CALL_EXPR &&
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !is_item_call &&
      static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL && !(mthd_call && expression->GetTypeOf())) {
     // favor casts
     if(expression->GetCastType()) {

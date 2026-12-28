@@ -1,0 +1,69 @@
+#~~
+# A lambda whose parameter is a function that names both an enum of the class
+# and a type parameter of the class: '\((Mode, T) ~ Int) ~ Int'.
+#
+# The reference to the lambda's function was written with the parameter as
+# the source spells it, '(Mode, T) ~ Int', and the function's signature has
+# the enum in full, 'Choice#Mode': "Undefined function/method call:
+# '#{L0}#(..)'". 2026.12.0 compiled it.
+~~#
+
+class Choice<T> {
+	enum Mode { OFF, ON }
+
+	New() {}
+
+	method : public : Run(value : T) ~ Int {
+		apply := \((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value);
+		return apply(\(Mode, T) ~ Int : (m, v) => m->As(Int));
+	}
+
+	# the function returns the type parameter
+	method : public : Pick(value : T) ~ T {
+		pick := \((Mode, T) ~ T) ~ T : (f) => f(Mode->OFF, value);
+		return pick(\(Mode, T) ~ T : (m, v) => v);
+	}
+
+	# the enum and the type parameter in separate parameters
+	method : public : Apart(value : T) ~ Int {
+		apply := \((Mode) ~ Int, T) ~ Int : (f, t) => f(Mode->ON) + 1;
+		return apply(\(Mode) ~ Int : (m) => m->As(Int), value);
+	}
+}
+
+class Bounded<T : String> {
+	enum Mode { OFF, ON }
+
+	New() {}
+
+	method : public : Run(value : T) ~ Int {
+		apply := \((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value);
+		return apply(\(Mode, T) ~ Int : (m, v) => m->As(Int) + v->Size());
+	}
+}
+
+class LambdaEnumAndTypeParameter {
+	function : Main(args : String[]) ~ Nil {
+		fail := 0;
+
+		a := Choice->New()<String>->Run("value");
+		if(a <> 1) { "FAIL: enum and type parameter: {$a}"->PrintLine(); fail += 1; };
+
+		b := Choice->New()<String>->Pick("value");
+		if(<>b->Equals("value")) { "FAIL: returns the type parameter: {$b}"->PrintLine(); fail += 1; };
+
+		c := Choice->New()<String>->Apart("value");
+		if(c <> 2) { "FAIL: separate parameters: {$c}"->PrintLine(); fail += 1; };
+
+		d := Bounded->New()<String>->Run("value");
+		if(d <> 6) { "FAIL: bounded type parameter: {$d}"->PrintLine(); fail += 1; };
+
+		if(fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
