@@ -1675,6 +1675,23 @@ class OpenAIFeaturesTest {
 		Is(sent, "input/1/type", "custom_tool_call");
 		Is(sent, "input/2/type", "custom_tool_call_output");
 		Is(sent, "input/2/output", "3 rows");
+
+		# a reply continued by its id, with no tool offered again: the call given with the result says which it was
+		conversation := AiConversation->New();
+		conversation->AddToolResult(AiToolCall->FromText("call_t", "run_sql", "SELECT 2"), "4 rows", false);
+		conversation->AddToolResult(AiToolCall->New("call_j", "get_weather", Json("{'city':'Oslo'}")), "cold", true);
+		Model("m")->Generate(AiRequest->New(conversation)->SetPreviousReplyId("resp_0"));
+		sent := Sent();
+		Is(sent, "input/0/type", "custom_tool_call_output");
+		Is(sent, "input/0/call_id", "call_t");
+		Is(sent, "input/0/output", "4 rows");
+		Is(sent, "input/1/type", "function_call_output");
+		Is(sent, "input/1/call_id", "call_j");
+		unnamed := AiConversation->New();
+		nothing : AiToolCall;
+		unnamed->AddToolResult(nothing, "x", false);
+		refused := Model("m")->Generate(AiRequest->New(unnamed)->SetPreviousReplyId("resp_0"));
+		Check("a result for no call is refused", <>refused->IsOk() & refused->GetKind() = AiStatus->Kind->CONFIG, refused->GetError());
 	}
 
 	function : TestErrors() ~ Nil {

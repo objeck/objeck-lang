@@ -2011,6 +2011,7 @@ if(value = Nil) {
 		@call_id : String;
 		@tool_name : String;
 		@is_error : Bool;
+		@text_input : Bool;   # a result of a call that gave its tool text
 		@parts : Vector<AiPart>;
 		@problem : String;
 
@@ -2097,6 +2098,21 @@ if(value = Nil) {
 			@calls := reply->GetToolCalls();
 			@raw := reply->GetRaw();
 			@provider := provider;
+		}
+
+		#~
+		@hidden
+		~#
+		# set for a result given with a call that gave its tool text
+		method : public : SetTextInput(text_input : Bool) ~ Nil {
+			@text_input := text_input;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsTextInput() ~ Bool {
+			return @text_input;
 		}
 
 		#~
@@ -2334,6 +2350,28 @@ if(value = Nil) {
 		method : public : AddToolResult(call_id : String, tool_name : String, content : String, is_error : Bool) ~ Nil {
 			entry := AiMessage->New("tool", content);
 			entry->SetResult(call_id, tool_name, is_error);
+			@entries->AddBack(entry);
+		}
+
+		#~
+		Adds the result of a call, given with the call itself. Use it when the conversation does not hold the
+		call, as when a stored reply is continued by its id (AiRequest->SetPreviousReplyId) and the tool is not
+		offered again: a model then knows from the call whether it gave its tool text (AiToolCall->IsTextInput).
+		@param call the call the model made (AiReply->GetToolCalls, or AiToolCall->New or FromText)
+		@param content what the tool returned
+		@param is_error true when the call failed
+		~#
+		method : public : AddToolResult(call : AiToolCall, content : String, is_error : Bool) ~ Nil {
+			if(call = Nil) {
+				# the call that would send it says what is wrong
+				entry := AiMessage->New("tool", "");
+				entry->SetProblem("the tool call is Nil");
+				@entries->AddBack(entry);
+				return;
+			};
+			entry := AiMessage->New("tool", content);
+			entry->SetResult(call->GetId(), call->GetName(), is_error);
+			entry->SetTextInput(call->IsTextInput());
 			@entries->AddBack(entry);
 		}
 
@@ -9161,8 +9199,8 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# the headers of an MCP server written out by hand, in any provider's form: each is one the server is
-		# sent, as those of AiHostedTool->AddHeader are. What its address holds that is secret is one too, as a
+		# the headers of an MCP server written out by hand, in any provider's form: those whose names say they
+		# hold a credential are secrets (Headers). What its address holds that is secret is one too, as a
 		# typed tool's is, so that it is also struck from what a server says back
 		function : private : ServerHeaders(server : JsonElement) ~ Nil {
 			kind := AiJs->Text(server, "type");
@@ -9173,7 +9211,8 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# registers the values of a JSON object of headers
+		# registers, of a JSON object of headers, the values whose names say they hold a credential. Any other is
+		# the server's routing, "X-Workspace: production" and the like, and its value an ordinary word
 		function : Headers(headers : JsonElement) ~ Nil {
 			if(<>AiJs->IsObject(headers)) {
 				return;
@@ -9181,8 +9220,8 @@ model := ScriptedModel->New(script);
 			names := headers->GetNames();
 			each(i : names) {
 				value := headers->Get(names->Get(i));
-				if(AiJs->IsString(value)) {
-					Header(names->Get(i), value->GetString());
+				if(AiJs->IsString(value) & AiEndpoint->IsCredentialName(names->Get(i))) {
+					Secret(value->GetString());
 				};
 			};
 		}
@@ -13459,10 +13498,10 @@ reply->GetText()->PrintLine();
 				}
 				else {
 					# a result for a call this conversation does not hold (the reply went on by its id) is what
-					# the request's tool of that name takes
+					# the call it was given with says, or else what the request's tool of that name takes
 					custom := Holds(texts, entry->GetCallId());
 					if(<>custom & <>Holds(called, entry->GetCallId())) {
-						custom := IsCustom(request, entry->GetToolName());
+						custom := entry->IsTextInput() | IsCustom(request, entry->GetToolName());
 					};
 					input->Add(Result(entry, custom));
 				};

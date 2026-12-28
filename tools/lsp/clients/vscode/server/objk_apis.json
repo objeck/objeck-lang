@@ -90,7 +90,7 @@
 					"descriptions": ["**Adds a provider's own item where the conversation has got to: computer or shell output, an approval of an MCP call and the like. It is sent only by a model that supports \"items\".**\n\n```method : public : AddItem(item:JsonElement) ~ Nil```\n\n\n\nitem: JsonElement\n\nreturn: Nil"]
 				},
 				"AddToolResult": {
-					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil", "**Adds the result of one tool call with media (AiPart->ToolResult, then AddPart). A result that holds media is sent only by a model that supports \"parts\"; one of text alone is the same as the other AddToolResult.**\n\n```method : public : AddToolResult(result:AiPart) ~ Nil```\n\n\n\nresult: AiPart\n\nreturn: Nil"]
+					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil", "**Adds the result of a call, given with the call itself. Use it when the conversation does not hold the call, as when a stored reply is continued by its id (AiRequest->SetPreviousReplyId) and the tool is not offered again: a model then knows from the call whether it gave its tool text (AiToolCall->IsTextInput).**\n\n```method : public : AddToolResult(call:AiToolCall, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall: AiToolCall\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil", "**Adds the result of one tool call with media (AiPart->ToolResult, then AddPart). A result that holds media is sent only by a model that supports \"parts\"; one of text alone is the same as the other AddToolResult.**\n\n```method : public : AddToolResult(result:AiPart) ~ Nil```\n\n\n\nresult: AiPart\n\nreturn: Nil"]
 				},
 				"AddUser": {
 					"descriptions": ["**Adds a user message**\n\n```method : public : AddUser(text:String) ~ Nil```\n\n\n\ntext: String\n\nreturn: Nil"]
@@ -36690,6 +36690,7 @@
 		"IsPlain": ["API.AI.AiReply"],
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsText": ["Web.HTTP.KeyGuard"],
+		"IsTextInput": ["API.AI.AiMessage"],
 		"IsUtf8": ["Web.HTTP.KeyGuard"],
 		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
 		"Itemized": ["API.AI.AiReply"],
@@ -36809,7 +36810,7 @@
 		"SetScaled": ["System.AI.ProbOutcome"],
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
-		"SetTextInput": ["API.AI.AiToolCall"],
+		"SetTextInput": ["API.AI.AiMessage", "API.AI.AiToolCall"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.AI.AiLog"],
 		"Settle": ["API.AI.AiLog"],

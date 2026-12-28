@@ -868,7 +868,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   with `openai`, `openai-chat`, `anthropic`, `gemini`, `gemini-interactions`, `ollama` and `replay:path`, and
   `AiModels->OpenEmbedder`. `AiToolSpec->SetTextInput()` makes a tool take free text (`SetGrammar` implies
   it): a call of it is made with `AiToolCall->FromText`, says `IsTextInput()`, and gives the text from
-  `GetInput()`. The OpenAI models send it as a custom tool.
+  `GetInput()`. The OpenAI models send it as a custom tool. When a stored reply is continued by its id
+  without offering the tool again, give the result with the call: `AiConversation->AddToolResult(call,
+  content, is_error)`.
 
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as

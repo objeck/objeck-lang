@@ -780,40 +780,40 @@ class AiModelTest {
   }
 
   # a key that goes beside the endpoint's header is struck as before
-  function : Beside(base : String, model : AiModel, key : String, path : String, header : String) ~ Nil {
+  function : Beside(base : String, model : AiModel, key : String, path : String, header : String, carried : String) ~ Nil {
     model->SetEndpoint(AiEndpoint->New("{$base}/{$key}{$path}")->AddHeader(header, "gateway-{$key}"));
     reply := model->Generate("hi");
     name := model->GetName();
-    Check("{$name}: and one sent beside another header is struck", reply->IsOk() & Mock->Saw(key) &
+    Check("{$name}: and one sent beside another header is struck", reply->IsOk() & Mock->Saw(carried) &
       <>Has(reply->GetText(), "path=/{$key}"));
   }
 
   function : TestUnsentKey(base : String) ~ Nil {
     "-- a key the endpoint's own header stands in for"->PrintLine();
     Mock->Refuse(0);
-    Placeheld(base, OpenAIChatModel->New("m", "placeholder-key-71"), "placeholder-key-71", "/v1", "Authorization");
-    Placeheld(base, AnthropicModel->New("c", "placeholder-key-72"), "placeholder-key-72", "/v1", "x-api-key");
-    Placeheld(base, GeminiModel->New("g", "placeholder-key-73"), "placeholder-key-73", "/v1beta", "x-goog-api-key");
-    Beside(base, OpenAIChatModel->New("m", "placeholder-key-74"), "placeholder-key-74", "/v1", "X-Api-Key");
-    Beside(base, AnthropicModel->New("c", "placeholder-key-75"), "placeholder-key-75", "/v1", "Authorization");
+    Placeheld(base, OpenAIChatModel->New("m", "not-real-71"), "not-real-71", "/v1", "Authorization");
+    Placeheld(base, AnthropicModel->New("c", "not-real-72"), "not-real-72", "/v1", "x-api-key");
+    Placeheld(base, GeminiModel->New("g", "not-real-73"), "not-real-73", "/v1beta", "x-goog-api-key");
+    Beside(base, OpenAIChatModel->New("m", "not-real-74"), "not-real-74", "/v1", "X-Api-Key", "Bearer not-real-74");
+    Beside(base, AnthropicModel->New("c", "not-real-75"), "not-real-75", "/v1", "Authorization", "x-api-key: not-real-75");
 
     ollama := OllamaModel->New("o");
-    ollama->SetEndpoint(AiEndpoint->New("{$base}/placeholder-key-76")->SetKey("placeholder-key-76")->AddHeader("Authorization", "Bearer gateway-ollama-76"));
+    ollama->SetEndpoint(AiEndpoint->New("{$base}/not-real-76")->SetKey("not-real-76")->AddHeader("Authorization", "Bearer gateway-ollama-76"));
     reply := ollama->Generate("hi");
-    Check("so for a key set on the endpoint", reply->IsOk() & Has(reply->GetText(), "path=/placeholder-key-76/api/chat"));
+    Check("so for a key set on the endpoint", reply->IsOk() & Has(reply->GetText(), "path=/not-real-76/api/chat"));
 
     # and the services' own requests
-    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("placeholder-key-77")->AddHeader("Authorization", "Bearer gateway-rest-77");
+    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("not-real-77")->AddHeader("Authorization", "Bearer gateway-rest-77");
     rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE_OBJECK", "localhost");
-    said := "use placeholder-key-77";
+    said := "use not-real-77";
     Check("so for a service call", rest->Struck(said)->Equals(said) & rest->StruckReply(said)->Equals(said));
-    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("placeholder-key-78")->AddHeader("x-goog-api-key", "gateway-rest-78");
+    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("not-real-78")->AddHeader("x-goog-api-key", "gateway-rest-78");
     rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE_OBJECK", Nil, Nil, "localhost", "x-goog-api-key");
-    said := "use placeholder-key-78";
+    said := "use not-real-78";
     Check("and one with a header of its own for the key", rest->Struck(said)->Equals(said) & rest->StruckReply(said)->Equals(said));
-    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("placeholder-key-79")->AddHeader("Authorization", "Bearer gateway-rest-79");
+    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("not-real-79")->AddHeader("Authorization", "Bearer gateway-rest-79");
     rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE_OBJECK", Nil, Nil, "localhost", "x-goog-api-key");
-    Check("and a key sent beside it is struck there too", <>Has(rest->StruckReply("use placeholder-key-79"), "placeholder-key-79"));
+    Check("and a key sent beside it is struck there too", <>Has(rest->StruckReply("use not-real-79"), "not-real-79"));
 
     # a header the program changes while the call is in flight: the one that went out is still struck
     endpoint := AiEndpoint->New("{$base}/rotate/v1")->AddHeader("Authorization", "Bearer first-token-6161");
@@ -828,7 +828,8 @@ class AiModelTest {
   # a tool call of the conversation is not a place a credential is configured
   function : Ordinary(base : String, model : AiModel, tag : String) ~ Nil {
     model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
-    model->SetLog(AiLog->New());
+    log := AiLog->New();
+    model->SetLog(log);
     color := "background-primary-{$tag}";
     calls := Vector->New()<AiToolCall>;
     calls->AddBack(AiToolCall->New("call_1", "paint", JsonParser->TextToElement("{\"token\":\"{$color}\"}")));
@@ -840,7 +841,7 @@ class AiModelTest {
     later := model->Generate("use {$color}");
     name := model->GetName();
     Check("{$name}: a tool call's argument is sent and is no secret", Has(first->GetRequestBody(), color) &
-      Has(later->GetRequestBody(), color));
+      Has(later->GetRequestBody(), color) & Has(log->ToString(), "use {$color}"));
   }
 
   function : TestEcho(base : String) ~ Nil {
@@ -982,7 +983,7 @@ class AiModelTest {
     Refreshed(base, GeminiModel->New("m", "local-cred-key-0001"), "tools",
       "[{\"mcpServers\":[{\"name\":\"raw\",\"streamableHttpTransport\":{\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"Ocp-Apim-Subscription-Key\":\"@1\"}}}]}]", "Ge");
     Refreshed(base, GeminiInteractionModel->New("m", "local-cred-key-0001"), "tools",
-      "[{\"type\":\"mcp_server\",\"name\":\"raw\",\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"X-Custom-Tenant\":\"@1\"}}]", "Gi");
+      "[{\"type\":\"mcp_server\",\"name\":\"raw\",\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"X-Custom-Token\":\"@1\"}}]", "Gi");
     Refreshed(base, OpenAIChatModel->New("m", "local-cred-key-0001"), "vendor_options",
       "{\"api_key\":\"@1\"}", "Ch");
 
@@ -1014,6 +1015,25 @@ class AiModelTest {
     Ordinary(base, GeminiModel->New("m", "local-cred-key-0001"), "ge");
     Ordinary(base, GeminiInteractionModel->New("m", "local-cred-key-0001"), "gi");
     Ordinary(base, OllamaModel->New("m"), "ol");
+
+    Routed(OpenAIModel->New("m", "local-cred-key-0001"), base, "tools",
+      "[{\"type\":\"mcp\",\"server_label\":\"raw\",\"server_url\":\"https://mcp.example.org/raw\",\"headers\":{\"X-Workspace\":\"@1\"}}]", "routed-oa");
+    Routed(GeminiModel->New("m", "local-cred-key-0001"), base, "tools",
+      "[{\"mcpServers\":[{\"name\":\"raw\",\"streamableHttpTransport\":{\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"X-Region\":\"@1\"}}}]}]", "routed-ge");
+    Routed(GeminiInteractionModel->New("m", "local-cred-key-0001"), base, "tools",
+      "[{\"type\":\"mcp_server\",\"name\":\"raw\",\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"X-Tenant\":\"@1\"}}]", "routed-gi");
+
+    # and on a typed tool
+    model := OpenAIModel->New("m", "local-cred-key-0001");
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    model->SetLog(AiLog->New());
+    tool := AiHostedTool->McpServer("docs", "https://mcp.example.org/sse");
+    tool->Set("headers", JsonParser->TextToElement("{\"X-Workspace\":\"routed-typed-52\"}"));
+    request := AiRequest->New("hi");
+    request->AddHostedTool(tool);
+    model->Generate(request);
+    reply := model->Generate("Deploy to routed-typed-52");
+    Check("nor one a typed tool is given as JSON", Mock->SawBody("routed-typed-52") & Has(reply->GetRequestBody(), "routed-typed-52"));
 
     # one rule for every address a request holds, wherever it was put: the user and password before the host and
     # the value of a parameter named for a credential are not kept
@@ -1138,6 +1158,20 @@ class AiModelTest {
         };
       };
     };
+  }
+
+  # a raw MCP header that only routes: its value is an ordinary word afterwards
+  function : Routed(model : AiModel, base : String, option : String, form : String, word : String) ~ Nil {
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->GetOptions()->Set(option, JsonParser->TextToElement(form->ReplaceAll("@1", word)));
+    model->Generate("hi");
+    sent := Mock->SawBody(word);
+    later := model->Generate("Deploy to {$word}");
+    name := model->GetName();
+    Check("{$name}: a routing header of a raw tool is no secret", sent & Has(later->GetRequestBody(), "Deploy to {$word}") &
+      Has(log->ToString(), "Deploy to {$word}"));
   }
 
   function : RawToolHeader(base : String, model : AiModel, secret : String, tools : String) ~ Nil {
