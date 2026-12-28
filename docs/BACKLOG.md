@@ -10,26 +10,28 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
-| `b->As(T)->Pick(1)` on a class type parameter is refused | Compile error | Assign to a local of type `T` first |
-| A lambda returning `T` in a class `G<T : Dog>` is refused with "Mismatch function return types" | Compile error | Return the bound type |
+| `b->As(T)->ToString()` on a class type parameter that has no bound is refused (one with a bound is called as its bound) | Compile error | Assign to a local of type `T` first |
+| What a call returns cannot be cast to a class type parameter: `c->Get()->As(T)` is "Undefined class: 'T'". Accepting it needs the cast checked against the object's own `T`, which no `As(T)` is yet | Compile error | Assign the result to a local, then cast it |
 | A generic class cannot be a type bound | Compile error | Bound by a plain class or interface |
-| `As(T)` for a method's own type parameter is not checked while the program runs | A wrong cast is found later than it should be | |
+| `As(T)` is checked against the bound of `T` only while the program runs, not against the type the object or the call gives `T`: a method's own type parameter, and a class's (`b->As(T)` in a `Box<T : Animal>` takes a `Cat` in a `Box<Dog>`; so does the chained `b->As(T)->Name()`, which compiles since 2026.12.1 and calls the bound's method) | A wrong cast is found later than it should be, or not at all where only the bound's methods are called | |
 | `Pick<T : Named>(Int) ~ T` wins `Pick(1)<Cat>` over `Pick(Float) ~ Cell<Cat>` though `Cat` is not `Named` | Compile error | `Pick(1.0)<Cat>` |
 | Named arguments stay ambiguous between overloads that differ only in the class of an array (`Dog[]`, `Cat[]`) | Compile error | Pass them by position |
 | Probing a library parent's overloads leaks small records inside the compiler | Nothing visible | |
 | A map literal's error for an indexed element names the array instead | Confusing message | |
 | A written type such as `Pick(1)<Dog>` does not choose between overloads that return `Cell[]` | Compile error | Write the argument's exact type |
 | A named call that fits no overload says it is ambiguous | Confusing message | |
-| `Pick<T>(T, T)` wins over `Pick(Animal, Animal)` for two type parameters with the same bound, then fails "Invalid cast between generics" | Compile error | Cast the arguments to the bound |
-| Among overloads that tie, those whose first parameters are the arguments' own types are picked by order of declaration: `Pick(Int, Mammal, Animal)` before `Pick(Int, Animal, Mammal)` for `(1, dog, dog)`. Without the `Int` the call is refused | The method declared first runs; from a library the order may be another | Cast an argument |
-| An overload of a child that ties with one of its parent's is not refused: the parent's is called (`Far(Animal, Mammal)` in the child, `Far(Mammal, Animal)` in the parent, two `Pup`s) | The parent's method runs | Cast an argument |
+| With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked. Ranking them by the bound was tried for 2026.12.1 and taken out: every such call that compiled already went somewhere, and the ranking moved it without a word (to a child's method from its parent's, to another overload from the first declared after a leading exact argument, to `Pick(Base)` through an interface bound, to an overload from a local function value of the same name, and among boxed and generic overloads). Doing it needs those calls refused or kept first, and a comparison of every call that compiles today against the old compiler | Compile error ("Undefined function/method call", or "Ambiguous function/method call" beside a boxed argument, a leading exact argument or a parent's method) | Cast the argument |
+| Among overloads that take a call's first arguments exactly, one that fits every argument at least as well as the other is called only where it was the one called before 2026.12.1 (the first declared): `Pick(1, ppp, pup)` with `Pick(Int, Mammal, Pup)` and `Pick(Int, Pup, Animal)` compiles with the first declared first and is refused the other way round | Compile error that depends on the order of declaration | Cast an argument |
+| A call that two overloads of one class take equally, with no method of a parent in play, says "Undefined function/method call ... none of which takes those arguments" (`Pick(pup, pup)`); with a leading exact argument or a parent's method it says "Ambiguous function/method call" | Unclear message | |
 | A written type does not choose between named calls whose argument orders differ | Compile error | Pass the arguments by position |
 | A cast of a generic object is checked for its type arguments (2026.12.1), except for an object made by reflection, a native library or the deserializer, one made from a method's own type parameter (`Cell->New(x)` with `x : U`) or in a function or lambda of a generic class from the class's type parameters, and an `As` on an array | Such an object passes as any `Cell<..>`. Closing the method type parameter gap needs a hidden argument at every generic method call (`docs/DESIGN_GENERIC_CAST_CHECK.md`) | Write the type arguments, `Cell->New(x)<Dog>`, where they are known |
 | `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
 | An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
-| `box->Items()[0]->Age()` fails when `Age` comes from the second bound of `T` | Compile error | Store the element in a `T` local first |
-| With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked | Compile error | Cast the argument |
 | A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
+| An enum item's call cannot be an operand or an argument: `x := Tone->LOW->Pow(3)` is "Undefined class: 'Tone#LOW'". The statement `Tone->LOW->Pow(3)->PrintLine()` compiles | Compile error | Assign the item to a local first |
+| `Tone->LOW->As(Float)->Pow(3.0)` is 0 | A wrong result | Cast a variable, not the item |
+| An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
+| For an element of a call's result, a method of the first bound with a type parameter of several bounds, `Pick<U : Named & Aged>(x : U)`, is checked against the first of them only: for a value that is `Named` and not `Aged` the call stops at the first bound, and the second bound's `Pick(NameOnly)` is not looked at (as before 2026.12.1) | Compile error, "Type parameter 'U': 'NameOnly' does not meet its bound 'Aged'" | Store the element in a `T` local first |
 | The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
 
 ## Characters and saved data
@@ -75,6 +77,12 @@ goes on. Remove an entry in the change that fixes it.
 | A streamed interaction hands out its pieces as they arrive, and its reply joins the steps in the order of their indices | When steps arrive out of order, what `Next()` gave reads in another order than `GetReply()->GetText()` | Use the text of `GetReply()` |
 | A Gemini reply ending with `ESCALATION` or `PUP_LIMITED_DISABLED` (and `NO_IMAGE`, `IMAGE_OTHER`, `CONTINUATION`) is a success with stop reason `other`, even with no content | A refused, account-limited or cut-off answer can look like an empty success | Check `GetRaw()` for `finishReason` when the reply is empty |
 | `gemini_http_test`: the raw `stream` checks would also pass for a wrong wire type or a stream that fails after its first piece | A regression there could go unnoticed | None |
+| A Gemini stream that fails (a broken answer, a cut, a bad event) keeps no answer body in a recorded call | What the provider sent, its token counts too, cannot be read back | Record the same request without streaming |
+| A recorded Gemini reply body keeps a key that the service sent back split across two parts | Only if the service echoes your key in pieces; the reply text is masked | Treat logs as sensitive |
+| `ParseStream` refuses a two-answer Gemini recording when one answer's token count arrives before the other answer ends | A complete answer fails to replay | None |
+| A live Gemini stream ignores an extra answer sent after `[DONE]` | Only from a broken service or gateway; the call reports success | None |
+| `GeminiModel->ParseStream` is not told how many candidates were asked for | A recording that lacks a later candidate altogether is read as a success, where the live call failed | Use the live call's reply |
+| `GeminiModel->ParseStream` expects the candidate count the model defaults to now, not the one the recorded call asked for | On a model that defaults to two, a complete one-answer recording made with an override fails as incomplete. Expecting one instead would read a cut two-answer recording as a success | Parse on a model with no default candidate count |
 | `AnthropicModel` and `OllamaModel`: a raw `messages`, `system` or `stream` set on the model replaces what the request says | The request's own turns or instructions are not the ones sent | Set those on the request, not raw on the model |
 | `AnthropicModel`: text that follows a tool call in one reply is listed ahead of the call, unless the reply also has thinking, citations or another kind of block | `GetParts()` and the next turn's history carry the text in another order than it was sent | `GetRaw()` keeps the order |
 | A Gemini thought part that carries inline image data is read as an empty thinking part | The image is not in `GetParts()` or `GetMedia()` | Read its bytes from `GetRaw()` |
@@ -157,3 +165,10 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Compiler batch
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A lambda whose callback type names both a scoped enum and a class type parameter is refused | A compile error that 2026.12.0 did not give | Put the enum and the type parameter in separate parameters |
+| The standalone enum regression does not check the value of a direct enum item call | Nothing today; the checker script covers it |  |

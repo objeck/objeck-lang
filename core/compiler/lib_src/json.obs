@@ -3694,7 +3694,7 @@ bundle Data.JSON.Scheme {
 					}
 
 					other {
-						items_obj_json->Insert("type", Nil);
+						items_obj_json->Insert("type", Nil->As(JsonElement));
 					}
 				};
 
@@ -3753,7 +3753,7 @@ bundle Data.JSON.Scheme {
 					}
 
 					other {
-						param_obj_json->Insert("type", Nil);
+						param_obj_json->Insert("type", Nil->As(JsonElement));
 					}
 				};
 			};

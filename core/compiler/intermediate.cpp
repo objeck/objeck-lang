@@ -4311,14 +4311,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       // a link whose receiver is parameter 0 gets its arguments from
       // EmitMethodCall, after the receiver (see ReceiverIsFirstParameter)
       if(!ReceiverIsFirstParameter(method_call)) {
-        const size_t count = method_call->GetCallingParameters()->GetExpressions().size();
-        EmitNamedArgumentTemps(method_call);
-        for(size_t i = 0; i < count; ++i) {
-          EmitCallArgument(method_call, i);
-          if(swap_under_receiver) {
-            imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-          }
-        }
+        EmitArgumentsUnderReceiver(method_call, expression, swap_under_receiver);
       }
       new_char_str_count = 0;
 
@@ -5386,14 +5379,7 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
       const bool is_instance_call = (method_call->GetMethod() && !method_call->GetMethod()->IsStatic()) ||
         (method_call->GetLibraryMethod() && !method_call->GetLibraryMethod()->IsStatic());
       new_char_str_count = 0;
-      const size_t count = method_call->GetCallingParameters()->GetExpressions().size();
-      EmitNamedArgumentTemps(method_call);
-      for(size_t i = 0; i < count; ++i) {
-        EmitCallArgument(method_call, i);
-        if(is_instance_call && !is_str_array) {
-          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-        }
-      }
+      EmitArgumentsUnderReceiver(method_call, expression, is_instance_call && !is_str_array);
       new_char_str_count = 0;
       DeferConditionalOperand(outer_post_statements, region_mark);
       arguments_emitted = true;
@@ -5616,14 +5602,7 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
       const bool is_instance_call = (tail_call->GetMethod() && !tail_call->GetMethod()->IsStatic()) ||
         (tail_call->GetLibraryMethod() && !tail_call->GetLibraryMethod()->IsStatic());
       new_char_str_count = 0;
-      const size_t count = tail_call->GetCallingParameters()->GetExpressions().size();
-      EmitNamedArgumentTemps(tail_call);
-      for(size_t i = 0; i < count; ++i) {
-        EmitCallArgument(tail_call, i);
-        if(is_instance_call && !is_str_array) {
-          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-        }
-      }
+      EmitArgumentsUnderReceiver(tail_call, expression, is_instance_call && !is_str_array);
       new_char_str_count = 0;
     }
 
@@ -7533,6 +7512,20 @@ void IntermediateEmitter::EmitCurriedCall(MethodCall* method_call)
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
 }
 
+/****************************
+ * True when a call is a function of one of the hidden '$' classes ($Int,
+ * $Float, ...), which takes the value it is called on as its first
+ * parameter. An enum's value is such a receiver though its type is written
+ * as a class: 'e->Pow(3)' is Int->Pow(e, 3). Taken for an object, its
+ * argument was emitted first and Pow computed 3^e.
+ ****************************/
+static bool CallsPrimitiveFunction(MethodCall* method_call)
+{
+  LibraryMethod* lib_method = method_call->GetLibraryMethod();
+  return lib_method && lib_method->IsStatic() && lib_method->GetLibraryClass() &&
+    lib_method->GetLibraryClass()->GetName().compare(0, 8, L"System.$") == 0;
+}
+
 bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
 {
   // A call written as 'v->Name(args)' on a primitive resolves to a static
@@ -7585,6 +7578,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     case frontend::FLOAT_TYPE:
       return true;
 
+    // an enum's value
+    case frontend::CLASS_TYPE:
+      return CallsPrimitiveFunction(method_call);
+
     default:
       return false;
     }
@@ -7602,6 +7599,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     if(prev_call->GetTypeOf()) {
       return false;
     }
+    // an enum's item, 'Tone->LOW->Pow(3)'
+    else if(prev_call->GetCallType() == ENUM_CALL && !prev_call->GetCastType()) {
+      return CallsPrimitiveFunction(method_call);
+    }
     else if(prev_call->GetCastType() && !(prev_call->GetVariable() && prev_call->GetVariable()->GetCastType() == prev_call->GetCastType())) {
       prev_type = prev_call->GetCastType();
     }
@@ -7615,13 +7616,23 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
     else if(prev_call->IsCurriedCall() && prev_call->GetFunctionalEntry() && prev_call->GetFunctionalEntry()->GetType()) {
       prev_type = prev_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
     }
+    // 'f()[0]->Pow(2)', 'f()->Pow(2)': what a function value returns. With no
+    // type found for it the receiver was taken for an object, and Pow
+    // computed 2^10 for an element of 10.
+    else if(prev_call->IsFunctionalCall() && prev_call->GetFunctionalEntry() && prev_call->GetFunctionalEntry()->GetType()) {
+      prev_type = prev_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
+    }
 
     // an array result is parameter 0 as any whole array is
-    if(prev_type && prev_type->GetDimension() > 0) {
+    // (one that is indexed is its element: 'Items()[i]->Add(5)' on an object
+    // is a call on an instance, its arguments emitted first. Taken for the
+    // array, the 5 was emitted after the element and was the call's receiver.)
+    const bool is_element = prev_call->GetCallIndices() != nullptr;
+    if(prev_type && prev_type->GetDimension() > 0 && !is_element) {
       return true;
     }
 
-    if(prev_type && prev_type->GetDimension() == 0) {
+    if(prev_type && (prev_type->GetDimension() == 0 || is_element)) {
       switch(prev_type->GetType()) {
       case frontend::BOOLEAN_TYPE:
       case frontend::BYTE_TYPE:
@@ -7629,6 +7640,12 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
       case frontend::INT_TYPE:
       case frontend::FLOAT_TYPE:
         return true;
+
+      // An enum's value is an Int: 'Tones()[0]->Pow(3)' and 'One()->Pow(3)' are
+      // Int->Pow(value, 3), a function of a hidden '$' class, which no call on
+      // an object is.
+      case frontend::CLASS_TYPE:
+        return CallsPrimitiveFunction(method_call);
 
       default:
         return false;
@@ -7657,6 +7674,10 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
   case frontend::INT_TYPE:
   case frontend::FLOAT_TYPE:
     return true;
+
+  // an enum's value
+  case frontend::CLASS_TYPE:
+    return CallsPrimitiveFunction(method_call);
 
   default:
     return false;
@@ -7852,6 +7873,55 @@ void IntermediateEmitter::EmitCallArgument(MethodCall* method_call, const size_t
 /****************************
  * Translates a method call
  ****************************/
+/****************************
+ * Emits the arguments of a call whose receiver is on the stack already (a
+ * link of a guarded chain, or one after a literal, a conditional or a '??'),
+ * and leaves the receiver above them, where an instance method takes its
+ * instance from ('under_receiver'; a static function's receiver is its first
+ * parameter and stays below).
+ *
+ * Each argument is swapped under the receiver. A function value is two words
+ * and a swap moves one, so 'h?->First()->Apply(f)' called Apply on a word of
+ * f: with such an argument the receiver waits in a local of its own instead.
+ ****************************/
+void IntermediateEmitter::EmitArgumentsUnderReceiver(MethodCall* method_call, Expression* expression, bool under_receiver)
+{
+  const std::vector<Expression*> arguments = method_call->GetCallingParameters()->GetExpressions();
+  bool two_words = false;
+  for(size_t i = 0; under_receiver && i < arguments.size(); ++i) {
+    // what the argument leaves on the stack is its last link's: a
+    // 'h->Items()[1]->Callback()' starts with an 'Item[]' and ends with a
+    // function
+    Expression* last = arguments[i];
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    frontend::Type* type = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
+    if(type && type->GetType() == frontend::FUNC_TYPE && type->GetDimension() == 0) {
+      two_words = true;
+    }
+  }
+
+  // (a local for each such call: an argument may hold another)
+  long receiver = -1;
+  if(two_words) {
+    receiver = NewHiddenLocal(OBJ_PARM, L"#receiver#", L"System.Base");
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, STOR_INT_VAR, receiver, LOCL));
+  }
+
+  EmitNamedArgumentTemps(method_call);
+  for(size_t i = 0; i < arguments.size(); ++i) {
+    EmitCallArgument(method_call, i);
+    if(under_receiver && !two_words) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
+    }
+  }
+
+  if(two_words) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INT_VAR, receiver, LOCL));
+  }
+}
+
 /****************************
  * Emits the subscript applied to a call's RESULT, as in 'GetItems()[0]'.
  *
@@ -8316,11 +8386,11 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
           default:
             break;
           }
-          // enum check
-          if(entry->GetType()->GetType() == frontend::CLASS_TYPE && !array_receiver_loaded &&
-             parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-            imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
-          }
+          // (A library's enum is loaded by the case above, as a program's
+          // is. It was loaded here a second time: every call on a variable
+          // of a library's enum, 'e->Pow(3)' or 'e->PrintLine()' for an 'e :=
+          // Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS', left a word on the
+          // stack, and the program was refused when it was loaded.)
         }
         // a scalar cast makes the receiver a scalar ('e->As(Int)->PrintLine()' on an enum variable)
         else if(!is_nested && (!variable || variable->GetEntry()->GetType()->GetType() != CLASS_TYPE ||

@@ -1188,9 +1188,11 @@ static std::wstring MethodSignature(const std::wstring &encoded_name)
 
 /****************************
  * The search in the parent has ended for a call that more than one method of
- * the class takes, none of them chosen. A method it found that is not one of
- * those is one they beat, and the call is refused. (One of them is called as
- * before; so is a function held by a variable, which is no method.)
+ * the class takes, none of them chosen. A method it found is one they beat,
+ * or one of them: the parent's 'Far(Mammal, Animal)' that ties with the
+ * child's 'Far(Animal, Mammal)' for two Pups was called, the parent having
+ * no other. The call is refused. (A function held by a variable, which is no
+ * method, is called as before.)
  ****************************/
 void ContextAnalyzer::RefuseBeatenByTied(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods, const std::set<std::wstring> &among)
 {
@@ -1202,7 +1204,7 @@ void ContextAnalyzer::RefuseBeatenByTied(MethodCall* method_call, const std::vec
     found = method_call->GetLibraryMethod()->GetName();
   }
 
-  if(!found.empty() && among.find(MethodSignature(found)) == among.end()) {
+  if(!found.empty()) {
     ProcessTiedCall(method_call, methods);
   }
 }
@@ -4467,6 +4469,28 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
     method->EncodeSignature(current_class, program, linker);
     current_class->AssociateMethod(method);
 
+    // The names the signature was just written with. Analyzing the body gives
+    // a parameter of a bounded type parameter of the class, 'T : Dog', its
+    // bound's name, in place, and the reference to the function below was then
+    // written with 'Dog' for a function encoded with 'T': a '\(T) ~ T' in a
+    // 'G<T : Dog>' was "Undefined function/method call: '#{L0}#(..)'".
+    //
+    // Only those names are kept. Every other is read after the body, as it
+    // was, when it is the full one the signature has: an enum of the class,
+    // 'Mode' for 'Demo#Mode', kept as written here made a '\(Mode) ~ Int'
+    // undefined.
+    std::vector<std::wstring> encoded_names;
+    for(size_t i = 0; i < declarations.size(); ++i) {
+      Type* declared = declarations[i]->GetEntry()->GetType();
+      // (and a parameter that is a function naming one, '\((T) ~ T) ~ T')
+      if(declared && declared->GetType() == FUNC_TYPE) {
+        encoded_names.push_back(NamesClassTypeParameter(declared) ? LambdaFunctionIdent(declared) : L"");
+      }
+      else {
+        encoded_names.push_back(declared && NamesClassTypeParameter(declared) ? declared->GetName() : L"");
+      }
+    }
+
     // check method and restore context; a lambda nested in a lambda body re-enters
     // here, so the enclosing lambda's capture state is saved and restored
     Lambda* prev_capture_lambda = capture_lambda;
@@ -4534,7 +4558,7 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
       // create method call
       MethodCall* method_call = TreeFactory::Instance()->MakeMethodCall(method->GetFileName(), method->GetLineNumber(), method->GetLinePosition(),
                                                                         -1, -1, method->GetEndLineNumber(), method->GetEndLinePosition(),
-                                                                        current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list));
+                                                                        current_class->GetName(), method_name, MapLambdaDeclarations(declaration_list, &encoded_names));
       method_call->SetFunctionalReturn(method->GetReturn());
       method_call->SetClassReceiver();   // this class, also where a variable has its name
       AnalyzeMethodCall(method_call, depth + 1);
@@ -4572,7 +4596,47 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
  * maps lambda decelerations
  * to parameter std::list
  ****************************/
-ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations)
+std::wstring ContextAnalyzer::LambdaFunctionIdent(Type* func_type)
+{
+  const std::wstring func_name = func_type->GetName();
+  if(func_name.empty()) {
+    return L"m." + EncodeFunctionType(func_type->GetFunctionParameters(), func_type->GetFunctionReturn());
+  }
+  else if(func_name.compare(0, 2, L"m.") == 0) {
+    return func_name;
+  }
+
+  return L"m." + func_name;
+}
+
+/****************************
+ * Whether a type is a type parameter of the class being analyzed, or a
+ * function type that names one
+ ****************************/
+bool ContextAnalyzer::NamesClassTypeParameter(Type* type)
+{
+  if(!type || !current_class) {
+    return false;
+  }
+
+  if(type->GetType() == CLASS_TYPE) {
+    return current_class->GetGenericClass(type->GetName()) != nullptr;
+  }
+
+  if(type->GetType() == FUNC_TYPE) {
+    const std::vector<Type*> params = type->GetFunctionParameters();
+    for(size_t i = 0; i < params.size(); ++i) {
+      if(NamesClassTypeParameter(params[i])) {
+        return true;
+      }
+    }
+    return NamesClassTypeParameter(type->GetFunctionReturn());
+  }
+
+  return false;
+}
+
+ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names)
 {
   ExpressionList* expressions = TreeFactory::Instance()->MakeExpressionList();
 
@@ -4606,7 +4670,8 @@ ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarat
       break;
 
     case CLASS_TYPE:
-      ident = dclr_type->GetName();
+      // (by the name the function's signature has: see BuildLambdaFunction)
+      ident = encoded_names && i < encoded_names->size() && !(*encoded_names)[i].empty() ? (*encoded_names)[i] : dclr_type->GetName();
       break;
 
     // A function-typed parameter, e.g. \((Int) ~ Int, Int) ~ Int : (fn, a) => ...
@@ -4615,18 +4680,8 @@ ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarat
     // reported undefined. Pass the `m.(...)~R` encoding instead, which
     // EncodeFunctionReference maps back to the function type; it matches the
     // "m." encoding Method::EncodeType gives the parameter in the signature.
-    case FUNC_TYPE: {
-      const std::wstring func_name = dclr_type->GetName();
-      if(func_name.empty()) {
-        ident = L"m." + EncodeFunctionType(dclr_type->GetFunctionParameters(), dclr_type->GetFunctionReturn());
-      }
-      else if(func_name.compare(0, 2, L"m.") == 0) {
-        ident = func_name;
-      }
-      else {
-        ident = L"m." + func_name;
-      }
-    }
+    case FUNC_TYPE:
+      ident = encoded_names && i < encoded_names->size() && !(*encoded_names)[i].empty() ? (*encoded_names)[i] : LambdaFunctionIdent(dclr_type);
       break;
 
     case ALIAS_TYPE:
@@ -7377,6 +7432,14 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, std::w
     else {
       type = expression->GetCastType();
     }
+    // A cast to a type parameter of this class, 'b->As(T)->Pick(1)': the call
+    // is looked up in what 'T' reads as, its bound, as a call on a variable of
+    // type 'T' is. The cast's type still had the parameter's name, which is no
+    // class, and the call was refused ("Undefined class reference").
+    if(type == expression->GetCastType() && type->GetType() == CLASS_TYPE && !type->IsResolved() && current_class &&
+       current_class->GetGenericClass(type->GetName()) && current_class->GetGenericClass(type->GetName())->HasGenericInterface()) {
+      ResolveClassEnumType(type);
+    }
   }
   // process non-cast
   // the answer of 'p->Me()->TypeOf(C)'
@@ -7672,6 +7735,7 @@ std::vector<LibraryMethod*> ContextAnalyzer::BoundLibraryMethods(Class* klass, L
 bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, bool &named)
 {
   std::vector<std::vector<Type*> > candidates;
+  std::vector<Method*> owners;
   // (with the methods a library class inherits, and those of the library
   // class a program's derives from: a 'Child' whose 'Pick(Int)' is its
   // parent's had none of the name, and the call went to another bound)
@@ -7679,6 +7743,7 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
     const std::vector<LibraryMethod*> methods = BoundLibraryMethods(klass, klass ? nullptr : lib_klass, method_call->GetMethodName());
     for(size_t i = 0; i < methods.size(); ++i) {
       candidates.push_back(methods[i]->GetDeclarationTypes());
+      owners.push_back(nullptr);
     }
   }
   if(klass) {
@@ -7690,6 +7755,7 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
         params.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
       }
       candidates.push_back(params);
+      owners.push_back(methods[i]);
     }
   }
   named = !candidates.empty();
@@ -7709,8 +7775,54 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
       }
       Type* argument = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
       Type* param = params[j];
-      // (not known yet, or the method's own type parameter: it may)
-      if(!argument || !param || param->HasMethodGeneric()) {
+      // (not known yet: it may)
+      if(!argument || !param) {
+        continue;
+      }
+      // The method's own type parameter: it may, but for a value that is not
+      // of its first bound. A 'Pick<U : Aged>(x : U)' of the first bound
+      // counted as taking a String, and the 'Pick(String)' of the second was
+      // not looked at for 'f()[0]->Pick("x")'.
+      if(param->HasMethodGeneric()) {
+        // (nor a primitive, which no type parameter takes unboxed: an
+        // unbounded 'Pick<U>(x : U)' of the first bound counted as taking a
+        // 7, and the second bound's 'Pick(Int)' was not looked at)
+        const bool bare = !param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0;
+        // (an element, 'numbers[0]', whose type keeps the array's dimension, is one)
+        if(bare && IsScalar(arguments[j])) {
+          switch(argument->GetType()) {
+          case BOOLEAN_TYPE:
+          case BYTE_TYPE:
+          case CHAR_TYPE:
+          case INT_TYPE:
+          case FLOAT_TYPE:
+            fits = false;
+            break;
+
+          default:
+            break;
+          }
+          if(!fits) {
+            continue;
+          }
+        }
+        std::wstring bound_name;
+        if(!param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0) {
+          if(owners[i]) {
+            std::map<std::wstring, std::vector<std::wstring> >::const_iterator found = owners[i]->GetGenericBounds().find(param->GetMethodGeneric());
+            if(found != owners[i]->GetGenericBounds().end() && !found->second.empty()) {
+              bound_name = found->second[0];
+            }
+          }
+          else if(param->GetName() != param->GetMethodGeneric()) {
+            bound_name = param->GetName();
+          }
+        }
+        if(bound_name.empty() || bound_name == L"System.Base" || bound_name == L"Base") {
+          continue;
+        }
+        Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, bound_name);
+        fits = ArgumentMayFit(bound, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
         continue;
       }
       fits = ArgumentMayFit(param, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
@@ -7740,11 +7852,11 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
  * is of, and the value is cast to it before the call
  * (IntermediateEmitter::EmitMethodCall).
  ****************************/
-void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
+void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element)
 {
   Class* first_klass = klass;
   LibraryClass* first_lib_klass = klass ? nullptr : lib_klass;
-  ChooseBoundClass(type, method_call, klass, lib_klass);
+  ChooseBoundClass(type, method_call, klass, lib_klass, element);
   if(klass != first_klass || (klass ? nullptr : lib_klass) != first_lib_klass) {
     method_call->SetBoundReceiver(klass, lib_klass);
   }
@@ -7753,14 +7865,16 @@ void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Clas
   }
 }
 
-void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
+void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element)
 {
   if(!type || type->GetType() != CLASS_TYPE || !current_class || (!klass && !lib_klass) || !method_call->GetCallingParameters()) {
     return;
   }
 
-  // (an array's own methods are not its elements')
-  if(type->GetDimension() > 0 && !(method_call->GetVariable() && method_call->GetVariable()->GetIndices())) {
+  // (an array's own methods are not its elements'. An element is an indexed
+  // variable, or what a call returns, indexed: 'box->Items()[0]->Age()' was
+  // looked up in the first bound alone, as the array's own would be)
+  if(type->GetDimension() > 0 && !element && !(method_call->GetVariable() && method_call->GetVariable()->GetIndices())) {
     return;
   }
 
@@ -7832,7 +7946,12 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
   // the first, and was the second's with the bounds written the other way.
   // (Where none is the one to choose, or an argument is a lambda that waits
   // for its method, it is the first bound that takes the call, as before.)
-  if(bounds_named > 1 && (params_analyzed == method_call || args_typed)) {
+  // (An element of what a call returns was the first bound's alone, so a
+  // call the first bound takes stays its own: 'Items(x)[0]->Pick(y)' with
+  // 'Pick(Base)' in the first bound and 'Pick(Right)' in the second was the
+  // first's, and compiled. Another bound is asked where the first refuses.)
+  const bool first_bound_first = element && type->GetDimension() > 0;
+  if(bounds_named > 1 && !first_bound_first && (params_analyzed == method_call || args_typed)) {
     std::vector<std::pair<Class*, LibraryClass*> > taking;
     bool first_named = false;
     if(BoundTakesCall(klass, klass ? nullptr : lib_klass, method_call, first_named)) {
@@ -7952,6 +8071,12 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
 
   bool named = false;
   if(BoundTakesCall(klass, klass ? nullptr : lib_klass, method_call, named)) {
+    return;
+  }
+  // (arguments written by name are compared here in the order written, not
+  // the parameters': 'f()[0]->Pick(s: "x", n: 7)' for a 'Pick(n : Int, s :
+  // String)' of the first bound, which took it, went on to the second)
+  if(first_bound_first && named && method_call->GetCallingParameters()->HasNames()) {
     return;
   }
 
@@ -8418,7 +8543,9 @@ void ContextAnalyzer::AnalyzeChainLink(Expression* expression, MethodCall* metho
           ProcessError(static_cast<Expression*>(method_call), L"Invalid class type or assignment");
       }
       method_call->SetEnumCall(is_enum_call);
-      SelectBoundClass(expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType(), method_call, klass, lib_klass);
+      SelectBoundClass(expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType(), method_call, klass, lib_klass,
+                       expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallIndices() &&
+                       !expression->GetCastType());
       // a call on a cast value, '(b)->As(Cell<Dog>)->Get()' or 'v->Get(0)->As(Cell<Dog>)->Get()', is on
       // what the cast says: its type arguments are the receiver's
       if(expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE && expression->GetCastType()->HasGenerics() &&
@@ -9374,6 +9501,19 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
     else if(found->second->GetName() != binding->GetName() || found->second->GetDimension() != binding->GetDimension()) {
       error = L"Type parameter '" + name + L"' is bound to both '" + FormatTypeString(found->second->GetName()) +
         L"' and '" + FormatTypeString(binding->GetName()) + L"'";
+      return false;
+    }
+    // Bound to a type parameter of the caller, 'A : Dog', it is that one alone:
+    // another parameter with the same bound, or the bound's class itself, is no
+    // 'A'. Both read as the bound, so 'Pick<T>(a : T, b : T)' took an 'A' and a
+    // 'B', was chosen before a 'Pick(Animal, Animal)' that takes them, and the
+    // call was refused for the second argument ("Invalid cast between
+    // generics"). (One of the two a class and not a type parameter is left to
+    // the check of the arguments, as before.)
+    else if(!found->second->GetScopeGeneric().empty() && !binding->GetScopeGeneric().empty() &&
+            found->second->GetScopeGeneric() != binding->GetScopeGeneric()) {
+      error = L"Type parameter '" + name + L"' is bound to both '" + found->second->GetScopeGeneric() + L"' and '" +
+        binding->GetScopeGeneric() + L"'";
       return false;
     }
     return true;
@@ -11625,7 +11765,9 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   }
   else {
     std::vector<Method*> alt_mthds = selector.GetAlternativeMethods();
-    Method* derived_method = DerivedLambdaFunction(alt_mthds);
+    // (not for a tie among methods the first declared was called of: the
+    // call is refused, and no other method is found for it here)
+    Method* derived_method = selector.IsLeadingTied() ? nullptr : DerivedLambdaFunction(alt_mthds);
     if(derived_method) {
       return derived_method;
     }
@@ -11652,6 +11794,11 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
           tied_methods.push_back(std::make_pair(parents->method, parents->lib_method));
           tied_signatures.insert(MethodSignature(parents->name));
         }
+      }
+      // (among methods the first declared was called of: AnalyzeMethodCall)
+      if(selector.IsLeadingTied() && !resolve_probe) {
+        leading_tied_call = method_call;
+        leading_tied_methods = tied_methods;
       }
     }
   }
@@ -11729,6 +11876,17 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
   tied_call = nullptr;
+  // (a tie among methods the first declared was called of is refused here,
+  // whatever a parent has; a value of a JSON literal that is no JSON value
+  // is refused as that, and not for the 'Insert' it would be given to)
+  if(leading_tied_call == method_call) {
+    leading_tied_call = nullptr;
+    if(json_value) {
+      ProcessError(json_value, json_error);
+      return;
+    }
+    ProcessTiedCall(method_call, leading_tied_methods);
+  }
   const std::map<const void*, std::wstring> generic_errors = unbound_generic_errors;
   if(!method && defer_to_library_parent) {
     // its library parent's method is nearer to the arguments
@@ -12356,7 +12514,9 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
   }
   else {
     std::vector<LibraryMethod*> alt_mthds = selector.GetAlternativeMethods();
-    LibraryMethod* derived_method = DerivedLambdaFunction(alt_mthds);
+    // (not for a tie among methods the first declared was called of: the
+    // call is refused, and no other method is found for it here)
+    LibraryMethod* derived_method = selector.IsLeadingTied() ? nullptr : DerivedLambdaFunction(alt_mthds);
     if(derived_method) {
       return derived_method;
     }
@@ -12376,6 +12536,11 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
           tied_methods.push_back(std::make_pair(static_cast<Method*>(nullptr), matches[i]->GetLibraryMethod()));
           tied_signatures.insert(MethodSignature(matches[i]->GetLibraryMethod()->GetName()));
         }
+      }
+      // (among methods the first declared was called of: AnalyzeMethodCall)
+      if(selector.IsLeadingTied() && !resolve_probe) {
+        leading_tied_call = method_call;
+        leading_tied_methods = tied_methods;
       }
     }
   }
@@ -12776,6 +12941,17 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
   tied_call = nullptr;
+  // (a tie among methods the first declared was called of is refused here,
+  // whatever a parent has; a value of a JSON literal that is no JSON value
+  // is refused as that, and not for the 'Insert' it would be given to)
+  if(leading_tied_call == method_call) {
+    leading_tied_call = nullptr;
+    if(json_value) {
+      ProcessError(json_value, json_error);
+      return;
+    }
+    ProcessTiedCall(method_call, leading_tied_methods);
+  }
   if(lib_method && json_value) {
     ProcessError(json_value, json_error);
   }
@@ -12816,7 +12992,15 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
       parent = SearchLibraryClasses(parent->GetParentName(), program->GetLibUses(current_class->GetFileName()));
     }
     tied_call = nullptr;
-    if(lib_method && tied && tied_among.find(MethodSignature(lib_method->GetName())) == tied_among.end()) {
+    // (a parent's own, see above)
+    if(leading_tied_call == method_call) {
+      leading_tied_call = nullptr;
+      if(!json_value) {
+        ProcessTiedCall(method_call, leading_tied_methods);
+      }
+    }
+    // (one of those that tie as well: see RefuseBeatenByTied)
+    if(lib_method && tied) {
       ProcessTiedCall(method_call, tied_with);
       return;
     }
@@ -13516,6 +13700,12 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
 
     // check return type
     Type* rtrn_type = method_call->GetFunctionalReturn();
+    // (a lambda's own function is referred to with the type it was built
+    // with, so there is nothing to compare; and its signature was written
+    // before its body was analyzed, which gives a bounded type parameter of
+    // the class its bound's name: a '\() ~ T' in a 'G<T : Dog>' was compared
+    // as 'Dog' with the 'T' of its own signature and refused)
+    const bool own_lambda = method->IsLambda() && rtrn_type == method->GetReturn();
     if(rtrn_type->GetType() != method->GetReturn()->GetType() || rtrn_type->GetDimension() != method->GetReturn()->GetDimension()) {
       ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
     }
@@ -13525,7 +13715,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
         // a reference to a function returning 'Vector<Thing>' never matched
         const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + EncodeResolvedGenerics(rtrn_type) +
           std::wstring(rtrn_type->GetDimension(), L'*');
-        if(rtrn_encoded_name != method->GetEncodedReturn()) {
+        if(!own_lambda && rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
       }
@@ -13540,7 +13730,7 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
       // arguments. Only that both were function types was looked at, and
       // 'Make() ~ () ~ Cell<Cat>' named a function returning '() ~ Cell<Dog>'.
       const std::wstring rtrn_encoded_name = L"m." + EncodeFunctionType(rtrn_type->GetFunctionParameters(), rtrn_type->GetFunctionReturn());
-      if(rtrn_encoded_name != method->GetEncodedReturn()) {
+      if(!own_lambda && rtrn_encoded_name != method->GetEncodedReturn()) {
         ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
       }
     }
@@ -21961,7 +22151,7 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
 
   // an argument is boxed or unboxed to fit: the method every argument fits
   // at least as well as it fits any other, or none
-  const int boxed_index = SelectBoxedMatch(valid_matches);
+  int boxed_index = SelectBoxedMatch(valid_matches);
   if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;
@@ -21998,10 +22188,23 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
       high_score = match_score;
     }
   }
+  // (more than one fits that many of its first arguments exactly, and the
+  // first declared was called: the one every argument fits best, where that
+  // is the one that was called, or none)
+  bool leading_tied = false;
+  if(match_index > -1) {
+    const int declared = SelectSpecificMatch(matches, match_index);
+    const int among = SelectAmongLeading(matches, high_score);
+    match_index = among > -1 && SelectSpecificMatch(matches, among) == declared ? among : -1;
+    leading_tied = is_leading_tied = match_index < 0;
+  }
 
-  if(match_index == -1) {
+  if(match_index == -1 && !leading_tied) {
     // none fits its first argument exactly: the one that fits every argument
-    // at least as well as each other, where there is one
+    // at least as well as each other, where there is one. (Not after a tie
+    // among those that do: the one found here is the one just set aside for
+    // not being the method that was called, 'Pick(Int, Animal, Pup)' where
+    // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
   }
   if(match_index == -1) {
@@ -22030,7 +22233,7 @@ Method* MethodCallSelector::GetSelection()
 
   // an argument is boxed or unboxed to fit: the method every argument fits
   // at least as well as it fits any other, or none
-  const int boxed_index = SelectBoxedMatch(valid_matches);
+  int boxed_index = SelectBoxedMatch(valid_matches);
   if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;
@@ -22068,10 +22271,23 @@ Method* MethodCallSelector::GetSelection()
       high_score = match_score;
     }
   }
+  // (more than one fits that many of its first arguments exactly, and the
+  // first declared was called: the one every argument fits best, where that
+  // is the one that was called, or none)
+  bool leading_tied = false;
+  if(match_index > -1) {
+    const int declared = SelectSpecificMatch(matches, match_index);
+    const int among = SelectAmongLeading(matches, high_score);
+    match_index = among > -1 && SelectSpecificMatch(matches, among) == declared ? among : -1;
+    leading_tied = is_leading_tied = match_index < 0;
+  }
 
-  if(match_index == -1) {
+  if(match_index == -1 && !leading_tied) {
     // none fits its first argument exactly: the one that fits every argument
-    // at least as well as each other, where there is one
+    // at least as well as each other, where there is one. (Not after a tie
+    // among those that do: the one found here is the one just set aside for
+    // not being the method that was called, 'Pick(Int, Animal, Pup)' where
+    // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
   }
   if(match_index == -1) {
