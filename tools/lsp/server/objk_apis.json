@@ -642,7 +642,7 @@
 					"descriptions": ["**Says what is wrong with the options**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Set": {
-					"descriptions": ["**Sets a member of the request that has no setter of its own, by the provider's name for it. A model merges it deeply into the request body. It is the option \"set:<name>\"; a model that supports \"set\" takes every one.**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiOptions"]
+					"descriptions": ["**Sets a member of the request that has no setter of its own, by the provider's name for it. A model merges it deeply into the request body. It is the option \"set:<name>\"; a model that supports \"set\" takes every one. One set on the model does not replace what a request fills itself: its history, system prompt and tools.**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiOptions"]
 				},
 				"SetCandidateCount": {
 					"descriptions": ["**Asks for more than one answer (AiReply->GetCandidates)**\n\n```method : public : SetCandidateCount(count:Int) ~ AiOptions```\n\n\n\ncount: Int\n\nreturn: AiOptions"]

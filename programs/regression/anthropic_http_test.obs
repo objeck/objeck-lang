@@ -734,6 +734,7 @@ class AnthropicHttpTest {
 		TestRefusedAndEmpty();
 		TestRetries();
 		TestThinking();
+		TestRawOptions();
 		TestPausedTurn();
 		TestRecordedStream();
 		TestCutAfterStop(key);
@@ -1169,6 +1170,36 @@ class AnthropicHttpTest {
 		AnthropicMock->ResetBusy();
 		reply := Drain(chat->Stream("hello"));
 		Check("a stream is retried the same way", reply->IsOk() & reply->GetAttempts() = 3 & AnthropicMock->GetBusy() = 3);
+	}
+
+	# the model's raw options never take the place of what the request filled
+	function : TestRawOptions() ~ Nil {
+		"-- the model's raw options and the request's tools"->PrintLine();
+		model := AnthropicModel->New("m", "k");
+		options := model->GetOptions();
+		options->Set("tools", JsonParser->TextToElement("[{\"name\":\"raw_one\",\"input_schema\":{\"type\":\"object\"}}]"));
+		options->Set("mcp_servers", JsonParser->TextToElement("[{\"type\":\"url\",\"url\":\"https://raw.example/sse\",\"name\":\"raw_server\"}]"));
+		options->Set("system", JsonElement->New("a raw system prompt"));
+		options->Set("messages", JsonParser->TextToElement("[]"));
+		options->Set("model", JsonElement->New("raw-model"));
+		options->Set("stream", JsonElement->New(JsonElement->JsonType->TRUE));
+		conversation := AiConversation->New();
+		conversation->SetSystem("the system prompt");
+		conversation->AddUser("hello there");
+		request := AiRequest->New(conversation);
+		request->AddTool(AiToolSpec->New("typed_one", "d", JsonParser->TextToElement("{\"type\":\"object\"}")));
+		request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse"));
+		body := model->BuildBody(request)->ToString();
+		Check("typed tools are sent, not the model's raw list", Has(body, "typed_one") & <>Has(body, "raw_one"));
+		Check("and the request's MCP server, not the model's", Has(body, "mcp.example.com") & <>Has(body, "raw.example"));
+		Check("nor do raw options replace the history, the system prompt, the model or the call's shape",
+			Has(body, "hello there") & Has(body, "the system prompt") & <>Has(body, "a raw system prompt") & <>Has(body, "raw-model") & <>Has(body, "\"stream\""));
+		body := model->BuildBody(AiRequest->New("hi"))->ToString();
+		Check("a request with none of its own gets the model's raw lists and system prompt",
+			Has(body, "raw_one") & Has(body, "raw.example") & Has(body, "a raw system prompt"));
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
+		body := model->BuildBody(request)->ToString();
+		Check("a request's own raw list takes its typed tools' place", Has(body, "own_raw") & <>Has(body, "typed_one"));
 	}
 
 	function : TestThinking() ~ Nil {

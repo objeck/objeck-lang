@@ -3324,7 +3324,8 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 		#~
 		Sets a member of the request that has no setter of its own, by the provider's name for it. A model
 		merges it deeply into the request body. It is the option "set:<name>"; a model that supports "set"
-		takes every one.
+		takes every one. One set on the model does not replace what a request fills itself: its history,
+		system prompt and tools.
 		@param name the member
 		@param value its value
 		@return self for chaining
@@ -9751,10 +9752,24 @@ reply := stream->GetReply();
 				body->Insert("stream", true);
 			};
 
+			# what the request filled, which a raw option of the model's does not replace
+			said := Vector->New()<String>;
+			said->AddBack("model");
+			said->AddBack("messages");
+			said->AddBack("stream");
+			if(conversation->GetSystem() <> Nil) {
+				said->AddBack("system");
+			};
+			if(tools->Size() > 0) {
+				said->AddBack("tools");
+			};
+			if(body->Get("mcp_servers") <> Nil) {
+				said->AddBack("mcp_servers");
+			};
 			AiJs->MergeRaw(body, options, ["max_tokens=max_tokens", "temperature=temperature", "top_p=top_p", "top_k=top_k",
 				"stop=stop_sequences", "service_tier=service_tier", "thinking=thinking", "thinking_budget=thinking",
 				"effort=output_config.effort", "schema=output_config.format", "tool_choice=tool_choice",
-				"parallel_tool_calls=tool_choice.disable_parallel_tool_use"]);
+				"parallel_tool_calls=tool_choice.disable_parallel_tool_use"], said);
 			return body;
 		}
 
@@ -24653,10 +24668,18 @@ while(stream->HasNext()) {
 				body->Insert("keep_alive", @keep_alive);
 			};
 
+			# what the request filled, which a raw option of the model's does not replace
+			said := Vector->New()<String>;
+			filled := ["model", "messages", "prompt", "suffix", "system", "raw", "tools", "stream"];
+			each(i : filled) {
+				if(body->Get(filled[i]) <> Nil) {
+					said->AddBack(filled[i]);
+				};
+			};
 			AiJs->MergeRaw(body, options, ["max_tokens=options.num_predict", "temperature=options.temperature",
 				"top_p=options.top_p", "top_k=options.top_k", "seed=options.seed", "stop=options.stop",
 				"frequency_penalty=options.frequency_penalty", "presence_penalty=options.presence_penalty", "effort=think",
-				"thinking=think", "schema=format", "logprobs=logprobs", "logprobs=top_logprobs"]);
+				"thinking=think", "schema=format", "logprobs=logprobs", "logprobs=top_logprobs"], said);
 			return body;
 		}
 
