@@ -669,8 +669,8 @@ class PKi implements PKa, PKb, PKc { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class PKr {
-  function : Run<T : PKa & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : PKb & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Run<T : PKa & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : PKb & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Mammal), PPp->New("d")); }
 }
 class PPair<PXa, out PYb> { @x : PXa; @y : PYb; New(x : PXa, y : PYb) { @x := x; @y := y; } method : public : Second() ~ PYb { return @y; } }
 class PVb { New() {}
@@ -840,6 +840,109 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : F() ~ String { return @v->As(Cat)->Purr(); }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
+}
+class PZo {
+  function : Pick(a : Mammal) ~ String { return "mammal"; }
+  function : Pick(a : Animal) ~ String { return "animal"; }
+  function : Pick(a : Base) ~ String { return "base"; }
+  function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Num(a : Mammal, n : Int) ~ String { return "mammal_int"; }
+  function : Num(a : Animal, n : Int) ~ String { return "animal_int"; }
+  function : Num(a : Animal, n : Float) ~ String { return "animal_float"; }
+  function : Side(a : Animal) ~ String { return "animal"; }
+  function : Side(a : Aged) ~ String { return "aged"; }
+  function : Same<T>(a : T, b : T) ~ String { return "generic"; }
+  function : Same(a : Animal, b : Animal) ~ String { return "animal"; }
+  function : Only<T>(a : T, b : T) ~ T { return b; }
+  function : Cells<T>(a : Cell<T>, b : Cell<T>) ~ String { return "generic"; }
+  function : Cells(a : Base, b : Base) ~ String { return "base"; }
+}
+class PZm { New() {}
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; }
+  method : public : Pick(a : Animal) ~ String { return "animal"; }
+}
+class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
+class PZc<T : Mammal> { New() {}
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
+}
+class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
+class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Wrap() ~ () ~ Cell<T> { return \() ~ Cell<T> : () => Cell->New(@v)<T>; }
+  method : public : First() ~ (T[]) ~ T { return \(T[]) ~ T : (x) => x[0]; }
+  method : public : Take(f : (T) ~ T) ~ T { return f(@v); }
+  method : public : Run() ~ String { f := Same(); g := Mk(); w := Wrap(); a := T->New[1]; a[0] := @v; h := First();
+    return f(@v)->Name() + g()->Name() + w()->Get()->Name() + h(a)->Name() + Take(\(T) ~ T : (x) => x)->Name(); }
+}
+class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
+}
+class PZt { New() {} function : Pick(a : Animal, r : IntRef) ~ String { return "animal"; } function : Pick(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  method : public : Take(a : Animal, r : IntRef) ~ String { return "animal"; } method : public : Take(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  function : Far(a : Animal, r : IntRef, b : Mammal) ~ String { return "animal"; } function : Far(a : Mammal, r : IntRef, b : Animal) ~ String { return "mammal"; }
+}
+interface PZf { method : virtual : public : Pick(a : Base) ~ String; method : virtual : public : Only(n : Int) ~ String; }
+interface PZs { method : virtual : public : Pick(a : PZs) ~ String; method : virtual : public : Other(n : Int) ~ String; }
+class PZh implements PZf, PZs { New() {}
+  method : public : Pick(a : Base) ~ String { return "first"; } method : public : Pick(a : PZs) ~ String { return "second"; }
+  method : public : Only(n : Int) ~ String { return "only" + n->ToString(); } method : public : Other(n : Int) ~ String { return "other" + n->ToString(); }
+}
+class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Mk() ~ ((T) ~ T) ~ T { return \((T) ~ T) ~ T : (g) => g(@v); }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
+    return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
+}
+class PZw { function : Pick(x : Mammal, n : IntRef) ~ String { return "mammal"; } function : Pick(x : Animal, n : IntRef) ~ String { return "animal"; }
+  function : Pick(x : Animal, n : FloatRef) ~ String { return "animal_float"; }
+  function : Far(x : Mammal, n : IntRef, y : Animal) ~ String { return "mammal"; } function : Far(x : Animal, n : IntRef, y : Mammal) ~ String { return "animal"; }
+  function : Far(x : Animal, n : FloatRef, y : Animal) ~ String { return "animal_float"; }
+}
+class PZq { New() {} method : public : Pick(n : Int, s : String) ~ String { return "first" + n->ToString() + s; } }
+interface PZv { method : virtual : public : Pick(s : String, n : Int) ~ String; method : virtual : public : Other(a : Int, b : Int) ~ Int; }
+class PZk from PZq implements PZv { New() { Parent(); } method : public : Pick(s : String, n : Int) ~ String { return "second"; } method : public : Other(a : Int, b : Int) ~ Int { return a - b; } }
+class PYo { New() {}
+  function : Pick(i : Int, a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Pick(i : Int, a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : One(i : Int, a : Animal) ~ String { return "animal"; }
+  function : One(i : Int, a : Mammal) ~ String { return "mammal"; }
+  method : public : Take(s : String, a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  method : public : Take(s : String, a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Any(x : Base) ~ String { return "base"; }
+  function : Any(x : Animal) ~ String { return "animal"; }
+  function : Box(x : Mammal, n : IntRef, s : String) ~ String { return "mammal"; }
+  function : Box<U>(x : Mammal, n : IntRef, s : U) ~ String { return "generic"; }
+  function : Box(x : Animal, n : IntRef, s : String) ~ String { return "animal"; }
+}
+class PYp { New() {}
+  method : public : Far(a : Mammal, b : Animal) ~ String { return "parent"; }
+  method : public : Same(a : Mammal) ~ String { return "parent_same"; }
+  method : public : Near(a : Animal) ~ String { return "parent_near"; }
+  method : public : Up(a : Animal) ~ String { return "parent_up"; }
+}
+class PYk from PYp { New() { Parent(); }
+  method : public : Far(a : Animal, b : Mammal) ~ String { return "child"; }
+  method : public : Same(a : Mammal) ~ String { return "child_same"; }
+  method : public : Near(a : Mammal) ~ String { return "child_near"; }
+  method : public : In(p : Pup) ~ String { return Far(p->As(Animal), p) + " " + Far(p->As(Mammal), p->As(Animal)); }
+}
+interface PYf { method : virtual : public : Pick<U : Aged>(x : U) ~ String; }
+interface PYs { method : virtual : public : Pick(x : String) ~ String; }
+class PYh implements PYf, PYs { New() {}
+  method : public : Pick<U : Aged>(x : U) ~ String { return "aged" + x->Age()->ToString(); }
+  method : public : Pick(x : String) ~ String { return "string"; }
+}
+interface PYu { method : virtual : public : Pick<U>(x : U) ~ Int; }
+interface PYv { method : virtual : public : Pick(x : Int) ~ Int; }
+class PYw implements PYu, PYv { New() {} method : public : Pick<U>(x : U) ~ Int { return 1; } method : public : Pick(x : Int) ~ Int { return 2; } }
+class PYx {
+  function : Sel(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
+  function : Sel(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -1464,8 +1567,8 @@ class PKi implements PKa, PKb, PKc { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class PKr {
-  function : Run<T : PKa & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : PKb & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Run<T : PKa & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : PKb & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Mammal), PPp->New("d")); }
 }
 class PPair<PXa, out PYb> { @x : PXa; @y : PYb; New(x : PXa, y : PYb) { @x := x; @y := y; } method : public : Second() ~ PYb { return @y; } }
 class PVb { New() {}
@@ -1635,6 +1738,109 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : F() ~ String { return @v->As(Cat)->Purr(); }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
+}
+class PZo {
+  function : Pick(a : Mammal) ~ String { return "mammal"; }
+  function : Pick(a : Animal) ~ String { return "animal"; }
+  function : Pick(a : Base) ~ String { return "base"; }
+  function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Num(a : Mammal, n : Int) ~ String { return "mammal_int"; }
+  function : Num(a : Animal, n : Int) ~ String { return "animal_int"; }
+  function : Num(a : Animal, n : Float) ~ String { return "animal_float"; }
+  function : Side(a : Animal) ~ String { return "animal"; }
+  function : Side(a : Aged) ~ String { return "aged"; }
+  function : Same<T>(a : T, b : T) ~ String { return "generic"; }
+  function : Same(a : Animal, b : Animal) ~ String { return "animal"; }
+  function : Only<T>(a : T, b : T) ~ T { return b; }
+  function : Cells<T>(a : Cell<T>, b : Cell<T>) ~ String { return "generic"; }
+  function : Cells(a : Base, b : Base) ~ String { return "base"; }
+}
+class PZm { New() {}
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; }
+  method : public : Pick(a : Animal) ~ String { return "animal"; }
+}
+class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
+class PZc<T : Mammal> { New() {}
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
+}
+class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
+class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Wrap() ~ () ~ Cell<T> { return \() ~ Cell<T> : () => Cell->New(@v)<T>; }
+  method : public : First() ~ (T[]) ~ T { return \(T[]) ~ T : (x) => x[0]; }
+  method : public : Take(f : (T) ~ T) ~ T { return f(@v); }
+  method : public : Run() ~ String { f := Same(); g := Mk(); w := Wrap(); a := T->New[1]; a[0] := @v; h := First();
+    return f(@v)->Name() + g()->Name() + w()->Get()->Name() + h(a)->Name() + Take(\(T) ~ T : (x) => x)->Name(); }
+}
+class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
+}
+class PZt { New() {} function : Pick(a : Animal, r : IntRef) ~ String { return "animal"; } function : Pick(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  method : public : Take(a : Animal, r : IntRef) ~ String { return "animal"; } method : public : Take(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  function : Far(a : Animal, r : IntRef, b : Mammal) ~ String { return "animal"; } function : Far(a : Mammal, r : IntRef, b : Animal) ~ String { return "mammal"; }
+}
+interface PZf { method : virtual : public : Pick(a : Base) ~ String; method : virtual : public : Only(n : Int) ~ String; }
+interface PZs { method : virtual : public : Pick(a : PZs) ~ String; method : virtual : public : Other(n : Int) ~ String; }
+class PZh implements PZf, PZs { New() {}
+  method : public : Pick(a : Base) ~ String { return "first"; } method : public : Pick(a : PZs) ~ String { return "second"; }
+  method : public : Only(n : Int) ~ String { return "only" + n->ToString(); } method : public : Other(n : Int) ~ String { return "other" + n->ToString(); }
+}
+class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Mk() ~ ((T) ~ T) ~ T { return \((T) ~ T) ~ T : (g) => g(@v); }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
+    return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
+}
+class PZw { function : Pick(x : Mammal, n : IntRef) ~ String { return "mammal"; } function : Pick(x : Animal, n : IntRef) ~ String { return "animal"; }
+  function : Pick(x : Animal, n : FloatRef) ~ String { return "animal_float"; }
+  function : Far(x : Mammal, n : IntRef, y : Animal) ~ String { return "mammal"; } function : Far(x : Animal, n : IntRef, y : Mammal) ~ String { return "animal"; }
+  function : Far(x : Animal, n : FloatRef, y : Animal) ~ String { return "animal_float"; }
+}
+class PZq { New() {} method : public : Pick(n : Int, s : String) ~ String { return "first" + n->ToString() + s; } }
+interface PZv { method : virtual : public : Pick(s : String, n : Int) ~ String; method : virtual : public : Other(a : Int, b : Int) ~ Int; }
+class PZk from PZq implements PZv { New() { Parent(); } method : public : Pick(s : String, n : Int) ~ String { return "second"; } method : public : Other(a : Int, b : Int) ~ Int { return a - b; } }
+class PYo { New() {}
+  function : Pick(i : Int, a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Pick(i : Int, a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : One(i : Int, a : Animal) ~ String { return "animal"; }
+  function : One(i : Int, a : Mammal) ~ String { return "mammal"; }
+  method : public : Take(s : String, a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  method : public : Take(s : String, a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  function : Any(x : Base) ~ String { return "base"; }
+  function : Any(x : Animal) ~ String { return "animal"; }
+  function : Box(x : Mammal, n : IntRef, s : String) ~ String { return "mammal"; }
+  function : Box<U>(x : Mammal, n : IntRef, s : U) ~ String { return "generic"; }
+  function : Box(x : Animal, n : IntRef, s : String) ~ String { return "animal"; }
+}
+class PYp { New() {}
+  method : public : Far(a : Mammal, b : Animal) ~ String { return "parent"; }
+  method : public : Same(a : Mammal) ~ String { return "parent_same"; }
+  method : public : Near(a : Animal) ~ String { return "parent_near"; }
+  method : public : Up(a : Animal) ~ String { return "parent_up"; }
+}
+class PYk from PYp { New() { Parent(); }
+  method : public : Far(a : Animal, b : Mammal) ~ String { return "child"; }
+  method : public : Same(a : Mammal) ~ String { return "child_same"; }
+  method : public : Near(a : Mammal) ~ String { return "child_near"; }
+  method : public : In(p : Pup) ~ String { return Far(p->As(Animal), p) + " " + Far(p->As(Mammal), p->As(Animal)); }
+}
+interface PYf { method : virtual : public : Pick<U : Aged>(x : U) ~ String; }
+interface PYs { method : virtual : public : Pick(x : String) ~ String; }
+class PYh implements PYf, PYs { New() {}
+  method : public : Pick<U : Aged>(x : U) ~ String { return "aged" + x->Age()->ToString(); }
+  method : public : Pick(x : String) ~ String { return "string"; }
+}
+interface PYu { method : virtual : public : Pick<U>(x : U) ~ Int; }
+interface PYv { method : virtual : public : Pick(x : Int) ~ Int; }
+class PYw implements PYu, PYv { New() {} method : public : Pick<U>(x : U) ~ Int { return 1; } method : public : Pick(x : Int) ~ Int { return 2; } }
+class PYx {
+  function : Sel(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
+  function : Sel(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -3125,11 +3331,11 @@ class MkI957 from Mk957 { New() { Parent(); } method : public : Make<U>(x : U) ~
      'a', False),
     ('iv_invalid_first_does_not_block_ok',
      r'''class Iv963 { function : F(a : String, b : String) ~ String { return "str"; } function : F(a : String, b : Int) ~ String { return "int"; } function : F(a : String, b : Float) ~ String { return "float"; } }''',
-     r'''    Iv963->F("x", 'q')->PrintLine();''',
+     r'''    Iv963->F("x", 'q'->As(Int))->PrintLine();''',
      'int', False),
     ('iv_invalid_last_does_not_block_ok',
      r'''class Iv964 { function : F(a : String, b : Int) ~ String { return "int"; } function : F(a : String, b : Float) ~ String { return "float"; } function : F(a : String, b : String) ~ String { return "str"; } }''',
-     r'''    Iv964->F("x", 'q')->PrintLine();''',
+     r'''    Iv964->F("x", 'q'->As(Int))->PrintLine();''',
      'int', False),
     ('iv_invalid_class_first_does_not_block_ok',
      r'''class Iv965 { function : F(a : Dog, b : Cat) ~ String { return "cat"; } function : F(a : Dog, b : Animal) ~ String { return "animal"; } }''',
@@ -11555,942 +11761,6 @@ class OAf1462 {
 }''',
      r'''    OSr1462->New()->MScore(Person->New())->PrintLine();''',
      'g', False),
-    ('r16_f2_three_generic_PTr0',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr0->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_generic_PTr1',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr1->Pick(1, p, "x", p)->PrintLine();''',
-     'u', False),
-    ('r16_f2_three_generic_PTr2',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr2->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_generic_PTr3',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr3->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_generic_OTr0',
-     r'''class OSc1471 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1471 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01471 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11471 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21471 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31471 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1471 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1471->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1471 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1471 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1471->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1471->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1471->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1471->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1471->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr01471->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_generic_OTr1',
-     r'''class OSc1472 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1472 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01472 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11472 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21472 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31472 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1472 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1472->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1472 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1472 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1472->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1472->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1472->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1472->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1472->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr11472->Pick(1, p, "x", p)->PrintLine();''',
-     'u', False),
-    ('r16_f2_three_generic_OTr2',
-     r'''class OSc1473 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1473 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01473 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11473 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21473 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31473 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1473 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1473->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1473 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1473 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1473->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1473->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1473->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1473->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1473->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr21473->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_generic_OTr3',
-     r'''class OSc1474 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1474 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01474 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11474 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21474 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31474 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1474 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1474->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1474 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1474 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1474->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1474->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1474->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1474->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1474->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr31474->Pick(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_PTr0',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr0->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_PTr1',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr1->Pn(1, p, "x", p)->PrintLine();''',
-     'u', False),
-    ('r16_f2_three_plain_PTr2',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr2->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_PTr3',
-     r'''''',
-     r'''    p := Pup->New("p"); PTr3->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_OTr0',
-     r'''class OSc1479 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1479 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01479 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11479 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21479 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31479 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1479 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1479->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1479 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1479 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1479->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1479->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1479->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1479->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1479->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr01479->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_OTr1',
-     r'''class OSc1480 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1480 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01480 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11480 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21480 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31480 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1480 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1480->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1480 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1480 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1480->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1480->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1480->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1480->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1480->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr11480->Pn(1, p, "x", p)->PrintLine();''',
-     'u', False),
-    ('r16_f2_three_plain_OTr2',
-     r'''class OSc1481 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1481 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01481 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11481 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21481 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31481 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1481 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1481->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1481 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1481 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1481->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1481->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1481->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1481->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1481->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr21481->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
-    ('r16_f2_three_plain_OTr3',
-     r'''class OSc1482 {
-  New() {}
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-}
-class OSr1482 {
-  New() {}
-  function : Score(x : Float) ~ String { return "f"; }
-  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Rv(x : Float) ~ String { return "f"; }
-  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
-  function : Tag(x : Float) ~ String { return "f"; }
-  function : Tag<T : Named>(x : T) ~ String { return "g"; }
-  function : Two(x : String) ~ String { return "s"; }
-  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Bd(x : Float) ~ String { return "f"; }
-  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
-  method : public : MScore(x : Float) ~ String { return "f"; }
-  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
-  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
-  function : One(a : Src<Dog>) ~ String { return "dog"; }
-  function : One(a : Src<Animal>) ~ String { return "animal"; }
-  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
-  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
-  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
-  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
-  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
-  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
-  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
-}
-class OTr01482 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr11482 {
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-}
-class OTr21482 {
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-}
-class OTr31482 {
-  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
-  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
-  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
-  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
-}
-class OMkv1482 {
-  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
-  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
-  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
-  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
-  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1482->W())<Cell<Cell<Dog>>>; }
-}
-alias OFns1482 {
-  Reader : () ~ Int,
-  Taker : (Int) ~ Int,
-  Deep : () ~ () ~ Int,
-  Cells : () ~ Cell<Dog>
-}
-class OAf1482 {
-  function : R0() ~ Int { return 7; }
-  function : R1() ~ () ~ Int { return OAf1482->R0() ~ Int; }
-  function : R2() ~ () ~ () ~ Int { return OAf1482->R1() ~ () ~ Int; }
-  function : R3() ~ () ~ () ~ () ~ Int { return OAf1482->R2() ~ () ~ () ~ Int; }
-  function : P1(f : () ~ Int) ~ Int { return f(); }
-  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
-  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
-  function : C1() ~ () ~ Cell<Dog> { return OAf1482->C0() ~ Cell<Dog>; }
-  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1482->C1() ~ () ~ Cell<Dog>; }
-}''',
-     r'''    p := Pup->New("p"); OTr31482->Pn(1, p, "x", p)->PrintLine();''',
-     't', False),
     ('r16_f2_mid_exact_PTr0',
      r'''''',
      r'''    a := Animal->New("a"); PTr0->Pn(1, a, "x", a)->PrintLine();''',
@@ -27657,11 +26927,6 @@ class OHg1881 from OHc1881 { New() { Parent(); }
      r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
     PQc->New()->One(m)->PrintLine();''',
      'child_mammal', False),
-    ('r19_mix_PQc_far_pup_pup',
-     r'''''',
-     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
-    PQc->New()->Far(p, p)->PrintLine();''',
-     'parent_mammal_animal', False),
     ('r19_mix_PQc_far_mammal_pup',
      r'''''',
      r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
@@ -27761,20 +27026,6 @@ class OQg1897 from OQc1897 { New() { Parent(); }
      r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
     OQc1897->New()->One(m)->PrintLine();''',
      'child_mammal', False),
-    ('r19_mix_OQc_far_pup_pup',
-     r'''class OQc1898 from PQp { New() { Parent(); }
-  method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
-  method : public : One(a : Mammal) ~ String { return "child_mammal"; }
-  method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
-  function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
-  method : public : Via(p : Pup) ~ String { return Pick(p, p); }
-}
-class OQg1898 from OQc1898 { New() { Parent(); }
-  method : public : Pick(a : Animal, b : Animal) ~ String { return "grand_animal_animal"; }
-}''',
-     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
-    OQc1898->New()->Far(p, p)->PrintLine();''',
-     'parent_mammal_animal', False),
     ('r19_mix_OQc_far_mammal_pup',
      r'''class OQc1899 from PQp { New() { Parent(); }
   method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
@@ -27901,20 +27152,6 @@ class OQg1907 from OQc1907 { New() { Parent(); }
      r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
     OQg1907->New()->One(m)->PrintLine();''',
      'child_mammal', False),
-    ('r19_mix_OQg_far_pup_pup',
-     r'''class OQc1908 from PQp { New() { Parent(); }
-  method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
-  method : public : One(a : Mammal) ~ String { return "child_mammal"; }
-  method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
-  function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
-  method : public : Via(p : Pup) ~ String { return Pick(p, p); }
-}
-class OQg1908 from OQc1908 { New() { Parent(); }
-  method : public : Pick(a : Animal, b : Animal) ~ String { return "grand_animal_animal"; }
-}''',
-     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
-    OQg1908->New()->Far(p, p)->PrintLine();''',
-     'parent_mammal_animal', False),
     ('r19_mix_OQg_far_mammal_pup',
      r'''class OQc1909 from PQp { New() { Parent(); }
   method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
@@ -32180,23 +31417,23 @@ class OKi2252 implements OKa2252, OKb2252, OKc2252, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2252 {
-  function : Run<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2252 & OKc2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2252 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2252 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2252 & OKb2252>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2252 & OKc2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2252 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2252 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2252 & OKb2252>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2252<T : OKa2252 & OKb2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2252<T : OKb2252 & OKa2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
-     r'''    OKall2252->New()->Pick(1, PPp->New("d"), PPp->New("d"))->PrintLine();''',
+class OKk2252<T : OKa2252 & OKb2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2252<T : OKb2252 & OKa2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
+     r'''    OKall2252->New()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d"))->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_one_class_two',
      r'''class OKall2253 { New() {}
@@ -32213,23 +31450,23 @@ class OKi2253 implements OKa2253, OKb2253, OKc2253, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2253 {
-  function : Run<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2253 & OKc2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2253 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2253 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2253 & OKb2253>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2253 & OKc2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2253 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2253 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2253 & OKb2253>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2253<T : OKa2253 & OKb2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2253<T : OKb2253 & OKa2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
-     r'''    OKall2253->New()->Pick(1, PPp->New("d"), Pup->New("d"))->PrintLine();''',
+class OKk2253<T : OKa2253 & OKb2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2253<T : OKb2253 & OKa2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
+     r'''    OKall2253->New()->Pick(1, PPp->New("d")->As(Pup), Pup->New("d"))->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_one_class_thr',
      r'''class OKall2254 { New() {}
@@ -32246,22 +31483,22 @@ class OKi2254 implements OKa2254, OKb2254, OKc2254, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2254 {
-  function : Run<T : OKa2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2254 & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2254 & OKc2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2254 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2254 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2254 & OKb2254>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2254 & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2254 & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2254 & OKc2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2254 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2254 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2254 & OKb2254>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2254 & OKb2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2254 & OKa2254>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2254 & OKb2254>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2254 & OKa2254>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2254<T : OKa2254 & OKb2254> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2254<T : OKb2254 & OKa2254> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2254<T : OKa2254 & OKb2254> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2254<T : OKb2254 & OKa2254> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKall2254->New()->Pick(1, Mammal->New("d"), PPp->New("d"))->PrintLine();''',
      'mammal_pup', False),
     ('r22_bm_Run',
@@ -32279,22 +31516,22 @@ class OKi2255 implements OKa2255, OKb2255, OKc2255, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2255 {
-  function : Run<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2255 & OKc2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2255 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2255 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2255 & OKb2255>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2255 & OKc2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2255 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2255 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2255 & OKb2255>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2255<T : OKa2255 & OKb2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2255<T : OKb2255 & OKa2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2255<T : OKa2255 & OKb2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2255<T : OKb2255 & OKa2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2255->Run(OKi2255->New())->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_RunR',
@@ -32312,24 +31549,24 @@ class OKi2256 implements OKa2256, OKb2256, OKc2256, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2256 {
-  function : Run<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2256 & OKc2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2256 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2256 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2256 & OKb2256>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2256 & OKc2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2256 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2256 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2256 & OKb2256>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2256<T : OKa2256 & OKb2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2256<T : OKb2256 & OKa2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2256<T : OKa2256 & OKb2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2256<T : OKb2256 & OKa2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2256->RunR(OKi2256->New())->PrintLine();''',
-     'mammal_pup', False),
+     'pup_animal', False),
     ('r22_bm_RunC',
      r'''class OKall2257 { New() {}
   method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
@@ -32345,22 +31582,22 @@ class OKi2257 implements OKa2257, OKb2257, OKc2257, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2257 {
-  function : Run<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2257 & OKc2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2257 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2257 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2257 & OKb2257>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2257 & OKc2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2257 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2257 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2257 & OKb2257>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2257<T : OKa2257 & OKb2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2257<T : OKb2257 & OKa2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2257<T : OKa2257 & OKb2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2257<T : OKb2257 & OKa2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2257->RunC(OKi2257->New())->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_RunCR',
@@ -32378,24 +31615,24 @@ class OKi2258 implements OKa2258, OKb2258, OKc2258, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2258 {
-  function : Run<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2258 & OKc2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2258 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2258 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2258 & OKb2258>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2258 & OKc2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2258 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2258 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2258 & OKb2258>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2258<T : OKa2258 & OKb2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2258<T : OKb2258 & OKa2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2258<T : OKa2258 & OKb2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2258<T : OKb2258 & OKa2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2258->RunCR(OKi2258->New())->PrintLine();''',
-     'mammal_pup', False),
+     'pup_animal', False),
     ('r22_bm_Mix',
      r'''class OKall2259 { New() {}
   method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
@@ -32411,22 +31648,22 @@ class OKi2259 implements OKa2259, OKb2259, OKc2259, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2259 {
-  function : Run<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2259 & OKc2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2259 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2259 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2259 & OKb2259>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2259 & OKc2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2259 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2259 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2259 & OKb2259>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2259<T : OKa2259 & OKb2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2259<T : OKb2259 & OKa2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2259<T : OKa2259 & OKb2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2259<T : OKb2259 & OKa2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2259->Mix(OKi2259->New())->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_MixR',
@@ -32444,24 +31681,24 @@ class OKi2260 implements OKa2260, OKb2260, OKc2260, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2260 {
-  function : Run<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2260 & OKc2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2260 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2260 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2260 & OKb2260>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2260 & OKc2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2260 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2260 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2260 & OKb2260>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2260<T : OKa2260 & OKb2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2260<T : OKb2260 & OKa2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2260<T : OKa2260 & OKb2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2260<T : OKb2260 & OKa2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2260->MixR(OKi2260->New())->PrintLine();''',
-     'mammal_pup', False),
+     'pup_animal', False),
     ('r22_bm_Mix2',
      r'''class OKall2261 { New() {}
   method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
@@ -32477,22 +31714,22 @@ class OKi2261 implements OKa2261, OKb2261, OKc2261, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2261 {
-  function : Run<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2261 & OKc2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2261 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2261 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2261 & OKb2261>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2261 & OKc2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2261 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2261 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2261 & OKb2261>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2261<T : OKa2261 & OKb2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2261<T : OKb2261 & OKa2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2261<T : OKa2261 & OKb2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2261<T : OKb2261 & OKa2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2261->Mix2(OKi2261->New())->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_Mix2R',
@@ -32510,24 +31747,24 @@ class OKi2262 implements OKa2262, OKb2262, OKc2262, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2262 {
-  function : Run<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2262 & OKc2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2262 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2262 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2262 & OKb2262>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2262 & OKc2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2262 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2262 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2262 & OKb2262>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2262<T : OKa2262 & OKb2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2262<T : OKb2262 & OKa2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2262<T : OKa2262 & OKb2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2262<T : OKb2262 & OKa2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2262->Mix2R(OKi2262->New())->PrintLine();''',
-     'mammal_pup', False),
+     'pup_animal', False),
     ('r22_bm_Two',
      r'''class OKall2263 { New() {}
   method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
@@ -32543,22 +31780,22 @@ class OKi2263 implements OKa2263, OKb2263, OKc2263, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2263 {
-  function : Run<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2263 & OKc2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2263 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2263 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2263 & OKb2263>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2263 & OKc2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2263 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2263 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2263 & OKb2263>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2263<T : OKa2263 & OKb2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2263<T : OKb2263 & OKa2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2263<T : OKa2263 & OKb2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2263<T : OKb2263 & OKa2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2263->Two(OKi2263->New())->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_TwoR',
@@ -32576,22 +31813,22 @@ class OKi2264 implements OKa2264, OKb2264, OKc2264, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2264 {
-  function : Run<T : OKa2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2264 & OKa2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2264 & OKc2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2264 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2264 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2264 & OKb2264>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2264 & OKa2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2264 & OKc2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2264 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2264 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2264 & OKb2264>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2264 & OKb2264>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : TwoR<T : OKb2264 & OKa2264>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
   function : Thr<T : OKa2264 & OKb2264>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2264 & OKa2264>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2264<T : OKa2264 & OKb2264> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2264<T : OKb2264 & OKa2264> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2264<T : OKa2264 & OKb2264> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2264<T : OKb2264 & OKa2264> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2264->TwoR(OKi2264->New())->PrintLine();''',
      'mammal_pup', False),
     ('r22_bm_Thr',
@@ -32609,22 +31846,22 @@ class OKi2265 implements OKa2265, OKb2265, OKc2265, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2265 {
-  function : Run<T : OKa2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2265 & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2265 & OKc2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2265 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2265 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2265 & OKb2265>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2265 & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2265 & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2265 & OKc2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2265 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2265 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2265 & OKb2265>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2265 & OKb2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2265 & OKa2265>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2265 & OKb2265>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2265 & OKa2265>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2265<T : OKa2265 & OKb2265> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2265<T : OKb2265 & OKa2265> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2265<T : OKa2265 & OKb2265> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2265<T : OKb2265 & OKa2265> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2265->Thr(OKi2265->New())->PrintLine();''',
      'mammal_pup', False),
     ('r22_bm_ThrR',
@@ -32642,22 +31879,22 @@ class OKi2266 implements OKa2266, OKb2266, OKc2266, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2266 {
-  function : Run<T : OKa2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2266 & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2266 & OKc2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2266 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2266 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2266 & OKb2266>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2266 & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2266 & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2266 & OKc2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2266 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2266 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2266 & OKb2266>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2266 & OKb2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2266 & OKa2266>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2266 & OKb2266>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2266 & OKa2266>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2266<T : OKa2266 & OKb2266> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2266<T : OKb2266 & OKa2266> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2266<T : OKa2266 & OKb2266> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2266<T : OKb2266 & OKa2266> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2266->ThrR(OKi2266->New())->PrintLine();''',
      'mammal_pup', False),
     ('r22_bm_Chain',
@@ -32675,22 +31912,22 @@ class OKi2267 implements OKa2267, OKb2267, OKc2267, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2267 {
-  function : Run<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2267 & OKc2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2267 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2267 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2267 & OKb2267>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2267 & OKc2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2267 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2267 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2267 & OKb2267>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2267<T : OKa2267 & OKb2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2267<T : OKb2267 & OKa2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2267<T : OKa2267 & OKb2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2267<T : OKb2267 & OKa2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKr2267->Chain(Cell->New(OKi2267->New())<OKi2267>)->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_class_param',
@@ -32708,22 +31945,22 @@ class OKi2268 implements OKa2268, OKb2268, OKc2268, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2268 {
-  function : Run<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2268 & OKc2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2268 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2268 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2268 & OKb2268>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2268 & OKc2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2268 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2268 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2268 & OKb2268>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2268<T : OKa2268 & OKb2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2268<T : OKb2268 & OKa2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2268<T : OKa2268 & OKb2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2268<T : OKb2268 & OKa2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKk2268->New(OKi2268->New())<OKi2268>->Run()->PrintLine();''',
      'pup_animal', False),
     ('r22_bm_class_param_r',
@@ -32741,24 +31978,24 @@ class OKi2269 implements OKa2269, OKb2269, OKc2269, PKa, PKb { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
 }
 class OKr2269 {
-  function : Run<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunC<T : OKc2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : RunCR<T : OKb2269 & OKc2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix<T : PKa & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : MixR<T : OKb2269 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2<T : OKa2269 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Mix2R<T : PKb & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Chain<T : OKa2269 & OKb2269>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
-  function : Two<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
-  function : TwoR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Run<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunC<T : OKc2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : RunCR<T : OKb2269 & OKc2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : MixR<T : OKb2269 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2<T : OKa2269 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Chain<T : OKa2269 & OKb2269>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); }
+  function : Two<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
+  function : TwoR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d")->As(Pup), Pup->New("d")); }
   function : Thr<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
   function : ThrR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
 }
-class OKk2269<T : OKa2269 & OKb2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
-class OKl2269<T : OKb2269 & OKa2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+class OKk2269<T : OKa2269 & OKb2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }
+class OKl2269<T : OKb2269 & OKa2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d")->As(Pup), PPp->New("d")); } }''',
      r'''    OKl2269->New(OKi2269->New())<OKi2269>->Run()->PrintLine();''',
-     'mammal_pup', False),
+     'pup_animal', False),
     ('r22_bm_lib_Run',
      r'''''',
      r'''    PKr->Run(PKi->New())->PrintLine();''',
@@ -33272,8 +32509,8 @@ class OPal2339 { New() {}
   method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
   method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
 }''',
-     r'''    OKrev2343->New()->Pick(1, PPp->New("d"), PPp->New("d"))->PrintLine();''',
-     'mammal_pup', False),
+     r'''    OKrev2343->New()->Pick(1, PPp->New("d")->As(Pup), PPp->New("d"))->PrintLine();''',
+     'pup_animal', False),
     ('r22_bm_one_class_declared_reverse_two',
      r'''class OKrev2344 { New() {}
   method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
@@ -37002,6 +36239,245 @@ class Qb3102<T : PTh2 & PTh3 & PTh1> { @v : T; New(v : T) { @v := v; } method : 
   function : RunR<T : PTl2 & PTl1>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p, \(Int) ~ Int : (n) => n + 1); } }''',
      r'''    (Qb3103->Run(PTl->New(), Pup->New("p")) + " " + Qb3103->RunR(PTl->New(), Pup->New("p")))->PrintLine();''',
      'animal_mammal_2 animal_mammal_2', False),
+    # An argument of a type parameter is as far from one class as from
+    # another by its own type, so 'Pick(Mammal)' and 'Pick(Animal)' are not
+    # ranked for a 'T : Pup' and the call is refused (the 'r41_' cases below).
+    # What chose a method without that still does: the only one that takes the
+    # value, the type parameter itself, the first bound's own class, a cast.
+    ('r32_type_parameter_argument_one_fits',
+     r'''class Qr3201 { function : RunB<T>(v : T) ~ String { return PZo->Pick(v); }
+  function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1.5) + " " + PZw->Pick(v, 1.5); }
+  function : RunR<T : Aged & Cat>(v : T) ~ String { return PZo->Side(v); } }''',
+     r'''    (Qr3201->RunB(Dog->New("d")) + " " + Qr3201->Run(Pup->New("p")) + " " + Qr3201->RunR(PZa->New("a")))->PrintLine();''',
+     'base animal_float animal_float aged', False),
+    ('r32_type_parameter_argument_own_parameter',
+     r'''class Qr3204<T : Pup> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(a : Mammal) ~ String { return "mammal"; } method : public : Pick(a : Animal) ~ String { return "animal"; } method : public : Pick(a : T) ~ String { return "t"; }
+  method : public : Run() ~ String { return Pick(@v) + " " + Pick(@v->As(Mammal)) + " " + Pick(@v->As(Animal)); } }''',
+     r'''    Qr3204->New(Pup->New("p"))<Pup>->Run()->PrintLine();''',
+     't mammal animal', False),
+    # (a function value of the same name is what such a call falls to: with
+    # the overloads ranked by the bound, 'Pick(Mammal)' was called instead)
+    ('r41_type_parameter_argument_local_function_value',
+     r'''class Qr4121 { function : Pick(x : Animal) ~ Int { return 1; } function : Pick(x : Mammal) ~ Int { return 2; }
+  function : Run<T : Pup>(x : T) ~ Int { Pick := \(Pup) ~ Int : (p) => 3; return Pick(x); } }''',
+     r'''    Qr4121->Run(Pup->New("p"))->PrintLine();''',
+     '3', False),
+    # A lambda's parameter that is an enum of the class, 'Mode' for
+    # 'Demo#Mode': the function was written with the full name and looked up
+    # by the written one ("Undefined function/method call: '#{L0}#(..)'") once
+    # the names of type parameters were kept as written. Only those are.
+    ('r42_lambda_scoped_enum_parameter',
+     r'''class Qr4201 { enum Mode { OFF, ON }
+  function : Run() ~ String { f := \(Mode) ~ Int : (m) => m->As(Int); m := Mode->ON; g := \((Mode) ~ Int, Mode) ~ Int : (h, x) => h(x) + 10;
+    r := \(Mode) ~ Mode : (x) => x; return f(m)->ToString() + " " + g(f, Mode->ON)->ToString() + " " + r(Mode->ON)->As(Int)->ToString(); } }''',
+     r'''    Qr4201->Run()->PrintLine();''',
+     '1 11 1', False),
+    ('r42_lambda_scoped_enum_and_type_parameter',
+     r'''class Qr4202<T : Dog> { enum Kind { A, B } @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \(Kind, T) ~ String : (k, x) => x->Name() + k->As(Int)->ToString();
+    g := \((Kind) ~ Int, T) ~ Int : (h, x) => h(Kind->B) + x->Name()->Size();
+    return f(Kind->B, @v) + " " + g(\(Kind) ~ Int : (k) => k->As(Int) + 5, @v)->ToString(); } }''',
+     r'''    Qr4202->New(Dog->New("rex"))<Dog>->Run()->PrintLine();''',
+     'rex1 9', False),
+    # (a cast still chooses, and what was chosen before is chosen as before)
+    ('r32_type_parameter_argument_cast',
+     r'''class Qr3209 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v->As(Animal)) + " " + PZo->Two(v->As(Mammal), v->As(Animal)) + " " + PZo->Two(v->As(Animal), v); } }''',
+     r'''    Qr3209->Run(Pup->New("p"))->PrintLine();''',
+     'animal mammal_animal animal_mammal', False),
+    # Two type parameters with one bound both read as it, so 'Same<T>(a : T,
+    # b : T)' took an 'A' and a 'B' as one 'T', was chosen before the
+    # 'Same(Animal, Animal)' that takes them, and the call was refused for the
+    # second argument. 'T' is one of them, not both.
+    ('r33_two_parameters_plain_overload',
+     r'''class Qr3301 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Same(a, b) + " " + PZo->Same(a, a) + " " + PZo->Same(b, b); } }
+class Qr3302<A : Dog, B : Dog> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; } method : public : Run() ~ String { return PZo->Same(@a, @b) + " " + PZo->Same(@b, @b); } }''',
+     r'''    (Qr3301->Run(Dog->New("d"), Dog->New("e")) + " " + Qr3302->New(Dog->New("d"), Dog->New("e"))<Dog, Dog>->Run())->PrintLine();''',
+     'animal generic generic animal generic', False),
+    ('r33_two_parameters_own_overload',
+     r'''class Qr3303 { function : Same<T>(a : T, b : T) ~ String { return "own_generic"; } function : Same(a : Animal, b : Animal) ~ String { return "own_animal"; }
+  function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return Same(a, b) + " " + Same(b, b); } }''',
+     r'''    Qr3303->Run(Dog->New("d"), Dog->New("e"))->PrintLine();''',
+     'own_animal own_generic', False),
+    ('r33_two_parameters_type_arguments',
+     r'''class Qr3304 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Cells(Cell->New(a)<A>, Cell->New(b)<B>) + " " + PZo->Cells(Cell->New(a)<A>, Cell->New(a)<A>); } }''',
+     r'''    Qr3304->Run(Dog->New("d"), Dog->New("e"))->PrintLine();''',
+     'base generic', False),
+    # (one type parameter twice, and a class with one of its own, are taken as before)
+    ('r33_one_parameter_twice',
+     r'''class Qr3305 { function : Run<A : Dog>(a : A, b : A, d : Dog) ~ String { return PZo->Only(a, b)->Name() + PZo->Only(b, a)->Name() + PZo->Only(d, a)->Name(); } }''',
+     r'''    Qr3305->Run(Dog->New("d"), Dog->New("e"), Dog->New("f"))->PrintLine();''',
+     'edd', False),
+    # A value cast to a type parameter of the class, then called:
+    # 'b->As(T)->Name()' was looked up in a class named 'T' ("Undefined class
+    # reference"). The call is the bound's, as it is on a variable of type
+    # 'T'. (What a call returns is not cast to one: see the refusals.)
+    ('r34_cast_parameter_call_library',
+     r'''''',
+     r'''    c := PZc->New()<Pup>; a := Base->New[1]; a[0] := Pup->New("e");
+    (c->Var(Pup->New("v")) + c->Elem(a) + PZn->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vepp3', False),
+    ('r34_cast_parameter_call_own',
+     r'''class Qr3401<T : Mammal> { @b : Base; New(b : Base) { @b := b; }
+  method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
+  method : public : Field() ~ String { return @b->As(T)->Name() + (@b)->As(T)->Name(); }
+  method : public : Give(b : Base) ~ T { return b->As(T); }
+  method : public : Local(c : Cell<Base>) ~ String { b := c->Get(); t : T := b->As(T); return t->Name() + Give(b)->Name(); } }
+class Qr3402<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }''',
+     r'''    g := Qr3401->New(Pup->New("f"))<Pup>;
+    (g->Var(Pup->New("v")) + g->Field() + g->Local(Cell->New(Pup->New("l")->As(Base))<Base>) + Qr3402->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vffllpp3', False),
+    # A lambda whose type names a type parameter of the class that has a
+    # bound: its function's signature was written with 'T' and looked up, or
+    # its return compared, with the bound's name ("Undefined function/method
+    # call: '#{L0}#(..)'", "Mismatch function return types").
+    ('r35_lambda_bounded_parameter_library',
+     r'''''',
+     r'''    l := PZl->New(Pup->New("p"))<Pup>; f := l->Same(); g := l->Mk(); w := l->Wrap(); h : () ~ Pup := l->Mk();
+    (l->Run() + " " + f(Pup->New("q"))->Label() + g()->Name() + w()->Get()->Name() + h()->Name())->PrintLine();''',
+     'ppppp pupppp', False),
+    ('r35_lambda_bounded_parameter_own',
+     r'''class Qr3501<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Same() ~ (T) ~ T { return \(T) ~ T : (x) => x; }
+  method : public : Mk() ~ () ~ T { return \() ~ T : () => @v; }
+  method : public : Up() ~ () ~ Mammal { return \() ~ T : () => @v; }
+  method : public : Run() ~ String { f : (T) ~ T := \(T) ~ T : (x) => x; g := \() ~ T : () => @v; n := \(T) ~ String : (x) => x->Name();
+    w := \(Int) ~ Cell<T> : (i) => Cell->New(@v)<T>; a := T->New[1]; a[0] := @v; h := \(T[]) ~ T : (x) => x[0];
+    return f(@v)->Name() + g()->Name() + n(@v) + w(1)->Get()->Name() + h(a)->Name(); } }
+class Qr3502<T : Named & Aged> { @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \(T) ~ T : (x) => x; g := \() ~ Cell<T> : () => Cell->New(@v)<T>; return f(@v)->Label() + f(@v)->Age()->ToString() + g()->Get()->Age()->ToString(); } }''',
+     r'''    q := Qr3501->New(Pup->New("p"))<Pup>; f := q->Same(); g := q->Mk(); u := q->Up();
+    (q->Run() + " " + f(Pup->New("q"))->Name() + g()->Label() + u()->Name() + " " + Qr3502->New(Person->New())<Person>->Run())->PrintLine();''',
+     'ppppp qpupp pp33', False),
+    # What a call returns, indexed, is an element: 'box->Items()[0]->Age()'
+    # was looked up in the first bound of 'T' alone, as a method of the array
+    # itself would be, and 'Age' of the second bound was "Undefined".
+    ('r36_indexed_result_second_bound',
+     r'''class Qr3601<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + @items[0]->Age()->ToString() + Items()->Size()->ToString(); } }
+class Qr3602 { function : Run<T : Named & Aged>(box : Qr3601<T>) ~ Int { return box->Items()[0]->Age() + box->Items()->Size(); }
+  function : Lib<T : Named & Aged>(box : PZb<T>) ~ Int { return box->Items()[0]->Age() + box->Items()->Size(); } }''',
+     r'''    box := Qr3601->New(Person->New())<Person>; lib := PZb->New(Person->New())<Person>;
+    (box->In() + " " + Qr3602->Run(box)->ToString() + " " + box->Items()[0]->Age()->ToString() + " " + lib->In() + " " + Qr3602->Lib(lib)->ToString())->PrintLine();''',
+     'pp331 4 3 pp31 4', False),
+    ('r36_indexed_result_bound_overloads',
+     r'''class Qr3603<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; }
+  method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p->As(Mammal), p->As(Animal)) + " " + Items()[0]->Pick(p->As(Animal), p); } }''',
+     r'''    Qr3603->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
+     'mammal_animal animal_mammal', False),
+    # (a parameter that is a function naming the type parameter)
+    ('r35_lambda_function_parameter',
+     r'''class Qr3521<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \(() ~ T, Cell<T>) ~ String : (g, c) => g()->Name() + c->Get()->Name();
+    return f(\(T) ~ T : (x) => x)->Name() + h(\() ~ T : () => @v, Cell->New(@v)<T>); } }''',
+     r'''    l := PZg->New(Pup->New("p"))<Pup>; m := l->Mk();
+    (l->Run() + m(\(Pup) ~ Pup : (x) => x)->Label() + " " + Qr3521->New(Pup->New("q"))<Pup>->Run())->PrintLine();''',
+     'pppup qqq', False),
+    # (a call the first bound takes is the first bound's, as it was while an
+    # element of a call's result was looked up there alone; another bound is
+    # asked where the first has no such method)
+    ('r36_indexed_result_first_bound_kept',
+     r'''class Qr3621<T : PZf & PZs> { New() {} method : public : Items(x : T) ~ T[] { a := T->New[1]; a[0] := x; return a; }
+  method : public : Run(x : T, y : T) ~ String { return Items(x)[0]->Pick(y) + " " + Items(x)[0]->Only(1) + " " + Items(x)[0]->Other(2); } }''',
+     r'''    h := PZh->New(); Qr3621->New()<PZh>->Run(h, h)->PrintLine();''',
+     'first only1 other2', False),
+    # (and where two bounds take the call alike it is the first bound's: a
+    # variable of type 'T' is refused for the same call)
+    ('r36_indexed_result_first_bound_of_two',
+     r'''class Qr3613<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
+     r'''    Qr3613->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
+     'mammal_animal', False),
+    # (arguments written by name are the first bound's where it has the
+    # method, in whatever order: compared in the order written they did not
+    # fit it, and the call went to the second bound, which refuses names)
+    ('r36_indexed_result_named_arguments',
+     r'''class Qr3631<T : PZq & PZv> { New() {} method : public : Items(x : T) ~ T[] { a := T->New[1]; a[0] := x; return a; }
+  method : public : Run(f : () ~ T[], x : T) ~ String { return f()[0]->Pick(s: "a", n: 7) + " " + Items(x)[0]->Pick(s: "b", n: 8) + " " + Items(x)[0]->Pick(n: 9, s: "c") + " " + f()[0]->Other(7, 1)->ToString(); } }''',
+     r'''    Qr3631->New()<PZk>->Run(\() ~ PZk[] : () => [PZk->New()], PZk->New())->PrintLine();''',
+     'first7a first8b first9c 6', False),
+    # Overloads that fit the same number of a call's first arguments exactly
+    # were chosen among by the order they are declared in, and those of a
+    # library by another. One that fits better is still the one called, and
+    # a cast chooses between two that tie.
+    ('r37_leading_exact_clear_winner',
+     r'''class Qr3701 { function : Pick(i : Int, a : Animal, b : Mammal) ~ String { return "own_animal_mammal"; } function : Pick(i : Int, a : Mammal, b : Animal) ~ String { return "own_mammal_animal"; }
+  function : One(i : Int, a : Animal) ~ String { return "own_animal"; } function : One(i : Int, a : Mammal) ~ String { return "own_mammal"; } }''',
+     r'''    p := Pup->New("p");
+    (PYo->One(1, p) + " " + PYo->One(1, p->As(Animal)) + " " + PYo->Pick(1, p->As(Mammal), p) + " " + PYo->Pick(1, p->As(Animal), p) + " " + PYo->Pick(1, p, p->As(Animal)) + " " + PYo->New()->Take("s", p, p->As(Animal)) + " " + PYo->New()->Take("s", p->As(Animal), p)
+      + " " + Qr3701->One(1, p) + " " + Qr3701->Pick(1, p->As(Mammal), p) + " " + Qr3701->Pick(1, p->As(Animal), p))->PrintLine();''',
+     'mammal animal mammal_animal animal_mammal mammal_animal mammal_animal animal_mammal own_mammal own_mammal_animal own_animal_mammal', False),
+    # A child's overload that ties with its parent's was not refused: the
+    # search went on to the parent, which has the one, and that was called.
+    # A method declared again, one that is nearer, and one a cast chooses
+    # are called as they were.
+    ('r38_child_parent_clear_winner',
+     r'''class Qr3801 from PYp { New() { Parent(); } method : public : Far(a : Animal, b : Mammal) ~ String { return "own"; } method : public : Same(a : Mammal) ~ String { return "own_same"; } method : public : Near(a : Mammal) ~ String { return "own_near"; }
+  method : public : In(p : Pup) ~ String { return Far(p->As(Animal), p) + " " + Far(p->As(Mammal), p->As(Animal)) + " " + Same(p) + " " + Up(p); } }''',
+     r'''    p := Pup->New("p"); k := PYk->New(); q := Qr3801->New();
+    (k->Same(p) + " " + k->Near(p) + " " + k->Up(p) + " " + k->Far(p->As(Animal), p) + " " + k->Far(p->As(Mammal), p->As(Animal)) + " " + k->In(p)
+      + " " + q->Same(p) + " " + q->Near(p) + " " + q->Up(p) + " " + q->Far(p->As(Animal), p) + " " + q->Far(p->As(Mammal), p->As(Animal)) + " " + q->In(p))->PrintLine();''',
+     'child_same child_near parent_up child parent child parent own_same own_near parent_up own parent own parent own_same parent_up', False),
+    # A method of the first bound that has a type parameter of its own does
+    # not take a value its bound refuses: the second bound's is the one.
+    ('r39_indexed_result_generic_first_bound',
+     r'''class Qr3911 { function : Items<T : PYf & PYs>(xs : T[]) ~ T[] { return xs; }
+  function : Run<T : PYf & PYs>(xs : T[]) ~ String { return Items(xs)[0]->Pick("x") + " " + Items(xs)[0]->Pick(PZa->New("a")); } }''',
+     r'''    a := PYh->New[1]; a[0] := PYh->New(); Qr3911->Run(a)->PrintLine();''',
+     'string aged17', False),
+    # (an enum's item written out: its call's arguments come after it, as
+    # they do for a variable of the enum. 'Qr39Tone->LOW->Pow(3)' was 3^2.)
+    ('r39_enum_item_receiver_arguments',
+     r'''enum Qr39Tone := 2 { LOW, MID, HIGH }''',
+     r'''    Qr39Tone->LOW->Pow(3)->PrintLine();''',
+     '8', False),
+    ('r39_enum_item_receiver_arguments_high',
+     r'''enum Qr39Tune := 2 { LOW, MID, HIGH }''',
+     r'''    Qr39Tune->HIGH->Pow(3)->PrintLine();''',
+     '64', False),
+    # (a Char or a Byte made an Int, and a Nil cast to its class, choose)
+    ('r37_leading_exact_primitive_cast',
+     r'''class Qr3751 { function : F(a : String, b : Float) ~ String { return "float"; } function : F(a : String, b : Int) ~ String { return "int"; }
+  function : G(a : String, b : Animal) ~ String { return b = Nil ? "animal_nil" : "animal"; } function : G(a : String, b : String) ~ String { return b = Nil ? "string_nil" : "string"; } }''',
+     r'''    b := 7->As(Byte); (Qr3751->F("x", 'q'->As(Int)) + " " + Qr3751->F("x", b->As(Float)) + " " + Qr3751->F("x", 3) + " " + Qr3751->G("x", Nil->As(Animal)) + " " + Qr3751->G("x", Nil->As(String)) + " " + Qr3751->G("x", "y"))->PrintLine();''',
+     'int float int animal_nil string_nil string', False),
+    # (a method of the first bound with a type parameter that has no bound
+    # takes no primitive: the second bound's 'Pick(Int)' is the one for a 7)
+    ('r40_indexed_result_unbounded_generic_first_bound',
+     r'''class Qr4001<T : PYu & PYv> { New() {} method : public : Items(xs : T[]) ~ T[] { return xs; }
+  method : public : Run(xs : T[]) ~ String { return Items(xs)[0]->Pick(7)->ToString() + " " + Items(xs)[0]->Pick("s")->ToString(); } }''',
+     r'''    Qr4001->New()<PYw>->Run([PYw->New()])->PrintLine();''',
+     '2 1', False),
+    # (an element of an array is such a primitive: its type keeps the
+    # array's dimension, and it was taken for an array)
+    ('r41_indexed_result_unbounded_generic_element_argument',
+     r'''class Qr4131<T : PYu & PYv> { New() {} method : public : Items(xs : T[]) ~ T[] { return xs; }
+  method : public : Run(xs : T[]) ~ String { numbers := [7, 8]; n := 1;
+    return Items(xs)[0]->Pick(numbers[0])->ToString() + " " + Items(xs)[0]->Pick(numbers[n])->ToString() + " " + Items(xs)[0]->Pick("s")->ToString(); } }''',
+     r'''    Qr4131->New()<PYw>->Run([PYw->New()])->PrintLine();''',
+     '2 2 1', False),
+    # (the overload every argument fits at least as well, declared first: it
+    # was the one called, and is)
+    ('r40_leading_exact_winner_declared_first',
+     r'''class Qr4011 { function : Pick(i : Int, a : Animal, b : Pup) ~ Int { return 2; } function : Pick(i : Int, a : Mammal, b : Animal) ~ Int { return 1; } }''',
+     r'''    p := Pup->New("p"); Qr4011->Pick(1, p, p)->PrintLine();''',
+     '2', False),
+    # A call on a value of a library's enum: the value was loaded twice, and
+    # the program refused when it was loaded.
+    ('r40_library_enum_variable',
+     r'''''',
+     r'''    e := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS; (e->Pow(3) + e->ToString()->Size())->PrintLine();''',
+     '9', False),
+    ('r40_library_enum_item',
+     r'''''',
+     r'''    Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3)->PrintLine();''',
+     '8', False),
+    ('r40_leading_exact_winner_declared_first_library',
+     r'''''',
+     r'''    p := Pup->New("p"); PYx->Les(1, p, p)->PrintLine();''',
+     '2', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -53147,6 +52623,1849 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      TIE,
      TIE),
+    # An argument of a type parameter, for two methods that take the call
+    # and neither nearer.
+    ('r32_type_parameter_argument_tie_refused',
+     r'''class Qr3211 { function : Run<T : Pup>(v : T) ~ String { return PZo->Two(v, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Two(..)'",
+     "Undefined function/method call: 'Two(..)'"),
+    ('r32_type_parameter_argument_own_tie_refused',
+     r'''class Qr3212 { function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
+  function : Run<T : Pup>(v : T) ~ String { return Two(v, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Two(..)'",
+     "Undefined function/method call: 'Two(..)'"),
+    # (a bound that is an interface is as near as the parent of the other
+    # bound's class)
+    ('r32_type_parameter_argument_bounds_tie_refused',
+     r'''class Qr3213 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Named) ~ String { return "named"; }
+  function : Run<T : Pup>(v : T) ~ String { return Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    # (no bound of the parameter is the class)
+    ('r32_type_parameter_argument_none_fits_refused',
+     r'''class Qr3214 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Cat) ~ String { return "cat"; }
+  function : Run<T : Dog>(v : T) ~ String { return Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    # Two type parameters with one bound are not one 'T'.
+    ('r33_two_parameters_refused',
+     r'''class Qr3311 { function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return PZo->Only(a, b)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    ('r33_two_class_parameters_refused',
+     r'''class Qr3312<A : Dog, B : Dog> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; } method : public : Run() ~ String { return PZo->Only(@a, @b)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    ('r33_two_parameters_type_arguments_refused',
+     r'''class Qr3313 { function : Both<T>(a : Cell<T>, b : Cell<T>) ~ T { return b->Get(); }
+  function : Run<A : Dog, B : Dog>(a : A, b : B) ~ String { return Both(Cell->New(a)<A>, Cell->New(b)<B>)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'T' is bound to both 'A' and 'B'",
+     "Type parameter 'T' is bound to both 'A' and 'B'"),
+    # (a parameter first and its bound's class after it, as before)
+    ('r33_parameter_then_class_refused',
+     r'''class Qr3314 { function : Run<A : Dog>(a : A, d : Dog) ~ String { return PZo->Only(a, d)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'A' and class/enum 'Dog'",
+     "Invalid cast between generic: 'A' and class/enum 'Dog'"),
+    # A call after a cast to a type parameter of the class is one of its
+    # bound's methods.
+    ('r34_cast_parameter_no_method_refused',
+     r'''class Qr3411<T : Mammal> { New() {} method : public : Run(b : Base) ~ String { return b->As(T)->Bark(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Bark(..)'",
+     "Undefined function/method call: 'Bark(..)'"),
+    # What a call returns is not cast to a type parameter: the cast is
+    # checked against the bound alone when it runs, so a 'Box<Dog>' would
+    # hand out an Animal as its 'T'. It is refused, as it was.
+    ('r34_cast_result_refused',
+     r'''class Qr3412<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ T { return c->Get()->As(T); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
+    ('r34_cast_result_call_refused',
+     r'''class Qr3413<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
+    ('r34_cast_own_result_refused',
+     r'''class Qr3414<T : Mammal> { New() {} method : public : Id(b : Base) ~ Base { return b; } method : public : Run(b : Base) ~ T { t : T := Id(b)->As(T); return t; } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
+    # A lambda's type parameter of the class is that one: not its bound, a
+    # class, or another parameter with the same bound.
+    ('r35_lambda_as_bound_refused',
+     r'''class Qr3511<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : (Mammal) ~ Mammal := \(T) ~ T : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(Mammal) ~ Mammal' and '(T) ~ T'",
+     "Incompatible generic type arguments: '(Mammal) ~ Mammal' and '(T) ~ T'"),
+    ('r35_lambda_from_bound_refused',
+     r'''class Qr3512<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : (T) ~ T := \(Mammal) ~ Mammal : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(T) ~ T' and '(Mammal) ~ Mammal'",
+     "Incompatible generic type arguments: '(T) ~ T' and '(Mammal) ~ Mammal'"),
+    ('r35_lambda_returns_bound_refused',
+     r'''class Qr3513<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \(T) ~ T : (x) => Mammal->New("m"); return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'",
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'"),
+    ('r35_lambda_takes_bound_refused',
+     r'''class Qr3514<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \(T) ~ T : (x) => x; return f(Mammal->New("m"))->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'",
+     "Invalid cast between generic: 'T' and class/enum 'Mammal'"),
+    ('r35_lambda_other_parameter_refused',
+     r'''class Qr3515<T : Mammal, U : Mammal> { @v : T; @u : U; New(v : T, u : U) { @v := v; @u := u; } method : public : Run() ~ String { f := \(T) ~ U : (x) => x; return f(@v)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generics: 'U' and 'T'",
+     "Invalid cast between generics: 'U' and 'T'"),
+    ('r35_lambda_result_other_class_refused',
+     r'''''',
+     r'''l := PZl->New(Pup->New("p"))<Pup>; h : () ~ Cat := l->Mk(); h()->Purr()->PrintLine();''',
+     "Invalid function type: expected () ~ Cat, found () ~ Pup",
+     "Invalid function type: expected () ~ Cat, found () ~ Pup"),
+    # An element of what a call returns has its bounds' methods, and the
+    # array has not.
+    ('r36_indexed_result_no_method_refused',
+     r'''class Qr3611<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In() ~ String { return Items()[0]->Purr(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Purr(..)'",
+     "Undefined function/method call: 'Purr(..)'"),
+    ('r36_array_result_no_bound_method_refused',
+     r'''class Qr3612<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In() ~ Int { return Items()->Age(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Age(..)'",
+     "Undefined function/method call: 'Age(..)'"),
+    # (a boxed argument beside it: none is the best)
+    ('r32_type_parameter_argument_boxed_tie_refused',
+     r'''class Qr3231 { function : Run<T : Pup>(v : T) ~ String { return PZt->Far(v, 1, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit"),
+    # (a function parameter of the lambda names the type parameter, not its bound)
+    ('r35_lambda_function_parameter_as_bound_refused',
+     r'''class Qr3531<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : ((Mammal) ~ Mammal) ~ Mammal := \((T) ~ T) ~ T : (g) => g(@v); return "x"; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '((Mammal) ~ Mammal) ~ Mammal' and '((T) ~ T) ~ T'",
+     "Incompatible generic type arguments: '((Mammal) ~ Mammal) ~ Mammal' and '((T) ~ T) ~ T'"),
+    ('r35_lambda_function_argument_of_bound_refused',
+     r'''class Qr3532<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); return f(\(Mammal) ~ Mammal : (x) => x)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'f(..)'",
+     "Undefined function/method call: 'f(..)'"),
+    # (the two that fit best by boxing tie)
+    ('r32_type_parameter_argument_boxed_worse_overload_tie_refused',
+     r'''class Qr3251 { function : Run<T : Pup>(v : T) ~ String { return PZw->Far(v, 1, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit"),
+    # (a name the first bound's method has not)
+    ('r36_indexed_result_named_unknown_refused',
+     r'''class Qr3641<T : PZq & PZv> { New() {} method : public : Run(f : () ~ T[]) ~ String { return f()[0]->Pick(q: "a", n: 7); } }''',
+     r'''"x"->PrintLine();''',
+     "No parameter named 'q'; the parameters are: n, s",
+     "No parameter named 'q'; the parameters are: n, s"),
+    # Overloads that tie are refused, whatever comes before the arguments
+    # they tie in and whichever is declared first.
+    ('r37_leading_exact_tie_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PYo->Pick(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_tie_method_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PYo->New()->Take("s", p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Take(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Take(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_tie_own_refused',
+     r'''class Qr3711 { function : Pick(i : Int, a : Mammal, b : Animal) ~ String { return "a"; } function : Pick(i : Int, a : Animal, b : Mammal) ~ String { return "b"; } }''',
+     r'''p := Pup->New("p"); Qr3711->Pick(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_tie_own_reversed_refused',
+     r'''class Qr3712 { function : Pick(i : Int, a : Animal, b : Mammal) ~ String { return "b"; } function : Pick(i : Int, a : Mammal, b : Animal) ~ String { return "a"; } }''',
+     r'''p := Pup->New("p"); Qr3712->Pick(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_tie_object_first_refused',
+     r'''class Qr3713 { function : Pick(d : Pup, a : Mammal, b : Animal) ~ String { return "a"; } function : Pick(d : Pup, a : Animal, b : Mammal) ~ String { return "b"; } }''',
+     r'''p := Pup->New("p"); Qr3713->Pick(p, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (nor is an argument of a type parameter measured from its bounds among
+    # them: the first declared was called, not the nearest)
+    ('r37_leading_exact_type_parameter_refused',
+     r'''class Qr3721 { function : Run<T : Pup>(v : T) ~ String { return PYo->One(1, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'One(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'One(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_type_parameter_own_refused',
+     r'''class Qr3722 { function : One(i : Int, a : Mammal) ~ String { return "m"; } function : One(i : Int, a : Animal) ~ String { return "a"; } function : Run<T : Pup>(v : T) ~ String { return One(1, v); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'One(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'One(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # A child's overload that ties with its parent's: the parent's was called.
+    ('r38_child_parent_tie_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PYk->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r38_child_parent_tie_own_child_refused',
+     r'''class Qr3811 from PYp { New() { Parent(); } method : public : Far(a : Animal, b : Mammal) ~ String { return "own"; } }''',
+     r'''p := Pup->New("p"); Qr3811->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r38_child_parent_tie_inside_refused',
+     r'''class Qr3812 from PYp { New() { Parent(); } method : public : Far(a : Animal, b : Mammal) ~ String { return "own"; } method : public : Run(p : Pup) ~ String { return Far(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r38_child_parent_tie_own_both_refused',
+     r'''class Qr3813 { New() {} method : public : Far(a : Mammal, b : Animal) ~ String { return "parent"; } }
+class Qr3814 from Qr3813 { New() { Parent(); } method : public : Far(a : Animal, b : Mammal) ~ String { return "child"; } }''',
+     r'''p := Pup->New("p"); Qr3814->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r38_child_parent_tie_three_levels_refused',
+     r'''class Qr3815 from PYk { New() { Parent(); } method : public : Other() ~ String { return "o"; } }''',
+     r'''p := Pup->New("p"); Qr3815->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (nor does an argument of a type parameter choose the child's by its
+    # bounds: the parent's was called for it)
+    ('r38_child_parent_type_parameter_refused',
+     r'''class Qr3821 { function : Run<T : Pup>(x : T) ~ String { return PYk->New()->Near(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Near(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Near(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r38_child_parent_type_parameter_own_refused',
+     r'''class Qr3822 { New() {} method : public : Pick(x : Animal) ~ String { return "parent"; } }
+class Qr3823 from Qr3822 { New() { Parent(); } method : public : Pick(x : Mammal) ~ String { return "child"; } }
+class Qr3824 { function : Run<T : Pup>(x : T) ~ String { return Qr3823->New()->Pick(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # Overloads that tie in the arguments after one they all take exactly were
+    # chosen among by the order they are declared in, or their bounds are
+    # written in (the cases of the same names above, where a cast chooses).
+    # One that every argument fits at least as well as the other, and that
+    # was the one called, is called as before ('r22_bm_TwoR',
+    # 'r22_bm_one_class_declared_reverse_two'); the same call where the other
+    # was called is refused, and no call goes to another method.
+    ('r22_bm_one_class_refused',
+     r'''class OKall2252 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2252 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2252 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2252 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2252 implements OKa2252, OKb2252, OKc2252, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2252 {
+  function : Run<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2252 & OKc2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2252 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2252 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2252 & OKb2252>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2252 & OKb2252>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2252 & OKa2252>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2252<T : OKa2252 & OKb2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2252<T : OKb2252 & OKa2252> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKall2252->New()->Pick(1, PPp->New("d"), PPp->New("d"))->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_one_class_two_refused',
+     r'''class OKall2253 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2253 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2253 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2253 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2253 implements OKa2253, OKb2253, OKc2253, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2253 {
+  function : Run<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2253 & OKc2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2253 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2253 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2253 & OKb2253>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2253 & OKb2253>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2253 & OKa2253>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2253<T : OKa2253 & OKb2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2253<T : OKb2253 & OKa2253> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKall2253->New()->Pick(1, PPp->New("d"), Pup->New("d"))->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Run_refused',
+     r'''class OKall2255 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2255 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2255 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2255 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2255 implements OKa2255, OKb2255, OKc2255, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2255 {
+  function : Run<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2255 & OKc2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2255 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2255 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2255 & OKb2255>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2255 & OKb2255>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2255 & OKa2255>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2255<T : OKa2255 & OKb2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2255<T : OKb2255 & OKa2255> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2255->Run(OKi2255->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_RunR_refused',
+     r'''class OKall2256 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2256 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2256 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2256 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2256 implements OKa2256, OKb2256, OKc2256, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2256 {
+  function : Run<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2256 & OKc2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2256 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2256 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2256 & OKb2256>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2256 & OKb2256>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2256 & OKa2256>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2256<T : OKa2256 & OKb2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2256<T : OKb2256 & OKa2256> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2256->RunR(OKi2256->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_RunC_refused',
+     r'''class OKall2257 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2257 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2257 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2257 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2257 implements OKa2257, OKb2257, OKc2257, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2257 {
+  function : Run<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2257 & OKc2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2257 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2257 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2257 & OKb2257>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2257 & OKb2257>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2257 & OKa2257>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2257<T : OKa2257 & OKb2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2257<T : OKb2257 & OKa2257> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2257->RunC(OKi2257->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_RunCR_refused',
+     r'''class OKall2258 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2258 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2258 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2258 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2258 implements OKa2258, OKb2258, OKc2258, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2258 {
+  function : Run<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2258 & OKc2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2258 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2258 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2258 & OKb2258>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2258 & OKb2258>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2258 & OKa2258>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2258<T : OKa2258 & OKb2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2258<T : OKb2258 & OKa2258> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2258->RunCR(OKi2258->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Mix_refused',
+     r'''class OKall2259 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2259 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2259 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2259 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2259 implements OKa2259, OKb2259, OKc2259, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2259 {
+  function : Run<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2259 & OKc2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2259 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2259 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2259 & OKb2259>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2259 & OKb2259>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2259 & OKa2259>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2259<T : OKa2259 & OKb2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2259<T : OKb2259 & OKa2259> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2259->Mix(OKi2259->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_MixR_refused',
+     r'''class OKall2260 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2260 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2260 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2260 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2260 implements OKa2260, OKb2260, OKc2260, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2260 {
+  function : Run<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2260 & OKc2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2260 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2260 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2260 & OKb2260>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2260 & OKb2260>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2260 & OKa2260>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2260<T : OKa2260 & OKb2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2260<T : OKb2260 & OKa2260> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2260->MixR(OKi2260->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Mix2_refused',
+     r'''class OKall2261 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2261 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2261 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2261 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2261 implements OKa2261, OKb2261, OKc2261, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2261 {
+  function : Run<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2261 & OKc2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2261 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2261 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2261 & OKb2261>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2261 & OKb2261>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2261 & OKa2261>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2261<T : OKa2261 & OKb2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2261<T : OKb2261 & OKa2261> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2261->Mix2(OKi2261->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Mix2R_refused',
+     r'''class OKall2262 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2262 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2262 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2262 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2262 implements OKa2262, OKb2262, OKc2262, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2262 {
+  function : Run<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2262 & OKc2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2262 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2262 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2262 & OKb2262>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2262 & OKb2262>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2262 & OKa2262>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2262<T : OKa2262 & OKb2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2262<T : OKb2262 & OKa2262> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2262->Mix2R(OKi2262->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Two_refused',
+     r'''class OKall2263 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2263 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2263 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2263 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2263 implements OKa2263, OKb2263, OKc2263, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2263 {
+  function : Run<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2263 & OKc2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2263 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2263 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2263 & OKb2263>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2263 & OKb2263>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2263 & OKa2263>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2263<T : OKa2263 & OKb2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2263<T : OKb2263 & OKa2263> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2263->Two(OKi2263->New())->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_Chain_refused',
+     r'''class OKall2267 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2267 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2267 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2267 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2267 implements OKa2267, OKb2267, OKc2267, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2267 {
+  function : Run<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2267 & OKc2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2267 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2267 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2267 & OKb2267>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2267 & OKb2267>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2267 & OKa2267>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2267<T : OKa2267 & OKb2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2267<T : OKb2267 & OKa2267> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKr2267->Chain(Cell->New(OKi2267->New())<OKi2267>)->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_class_param_refused',
+     r'''class OKall2268 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2268 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2268 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2268 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2268 implements OKa2268, OKb2268, OKc2268, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2268 {
+  function : Run<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2268 & OKc2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2268 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2268 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2268 & OKb2268>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2268 & OKb2268>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2268 & OKa2268>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2268<T : OKa2268 & OKb2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2268<T : OKb2268 & OKa2268> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKk2268->New(OKi2268->New())<OKi2268>->Run()->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_class_param_r_refused',
+     r'''class OKall2269 { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+interface OKa2269 { method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; }
+interface OKb2269 { method : virtual : public : Pick(i : Int, a : Mammal, b : Pup) ~ String; }
+interface OKc2269 { method : virtual : public : Pick(i : Int, a : Pup, b : Animal) ~ String; method : virtual : public : Pick(i : Int, a : Animal, b : Pup) ~ String; }
+class OKi2269 implements OKa2269, OKb2269, OKc2269, PKa, PKb { New() {}
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+}
+class OKr2269 {
+  function : Run<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunC<T : OKc2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : RunCR<T : OKb2269 & OKc2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix<T : PKa & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : MixR<T : OKb2269 & PKa>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2<T : OKa2269 & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Mix2R<T : PKb & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Chain<T : OKa2269 & OKb2269>(v : Cell<T>) ~ String { return v->Get()->Pick(1, PPp->New("d"), PPp->New("d")); }
+  function : Two<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : TwoR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, PPp->New("d"), Pup->New("d")); }
+  function : Thr<T : OKa2269 & OKb2269>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+  function : ThrR<T : OKb2269 & OKa2269>(v : T) ~ String { return v->Pick(1, Mammal->New("d"), PPp->New("d")); }
+}
+class OKk2269<T : OKa2269 & OKb2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }
+class OKl2269<T : OKb2269 & OKa2269> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''    OKl2269->New(OKi2269->New())<OKi2269>->Run()->PrintLine();''',
+     TIE,
+     TIE),
+    ('r22_bm_one_class_declared_reverse_refused',
+     r'''class OKrev2343 { New() {}
+  method : public : Pick(i : Int, a : Mammal, b : Pup) ~ String { return "mammal_pup"; }
+  method : public : Pick(i : Int, a : Animal, b : Pup) ~ String { return "animal_pup"; }
+  method : public : Pick(i : Int, a : Pup, b : Animal) ~ String { return "pup_animal"; }
+}''',
+     r'''    OKrev2343->New()->Pick(1, PPp->New("d"), PPp->New("d"))->PrintLine();''',
+     TIE,
+     TIE),
+    ('r37_bound_tie_library_bounds_refused',
+     r'''class Qr3731 { function : Run<T : PKa & PKb>(v : T) ~ String { return v->Pick(1, PPp->New("d"), PPp->New("d")); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    # Calls that compiled and called the method declared first, or the parent's
+    # (cases of the releases before 2026.12.1, where they were valid).
+    ('r16_f2_three_generic_PTr0_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr0->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_PTr1_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr1->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_PTr2_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr2->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_PTr3_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr3->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_OTr0_refused',
+     r'''class OSc1471 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1471 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01471 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11471 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21471 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31471 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1471 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1471->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1471 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1471 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1471->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1471->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1471->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1471->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1471->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr01471->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_OTr1_refused',
+     r'''class OSc1472 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1472 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01472 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11472 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21472 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31472 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1472 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1472->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1472 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1472 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1472->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1472->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1472->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1472->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1472->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr11472->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_OTr2_refused',
+     r'''class OSc1473 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1473 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01473 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11473 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21473 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31473 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1473 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1473->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1473 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1473 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1473->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1473->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1473->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1473->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1473->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr21473->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_generic_OTr3_refused',
+     r'''class OSc1474 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1474 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01474 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11474 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21474 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31474 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1474 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1474->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1474 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1474 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1474->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1474->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1474->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1474->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1474->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr31474->Pick(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_PTr0_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr0->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_PTr1_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr1->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_PTr2_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr2->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_PTr3_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); PTr3->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_OTr0_refused',
+     r'''class OSc1479 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1479 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01479 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11479 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21479 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31479 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1479 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1479->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1479 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1479 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1479->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1479->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1479->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1479->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1479->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr01479->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_OTr1_refused',
+     r'''class OSc1480 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1480 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01480 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11480 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21480 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31480 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1480 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1480->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1480 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1480 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1480->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1480->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1480->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1480->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1480->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr11480->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_OTr2_refused',
+     r'''class OSc1481 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1481 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01481 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11481 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21481 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31481 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1481 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1481->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1481 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1481 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1481->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1481->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1481->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1481->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1481->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr21481->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r16_f2_three_plain_OTr3_refused',
+     r'''class OSc1482 {
+  New() {}
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+}
+class OSr1482 {
+  New() {}
+  function : Score(x : Float) ~ String { return "f"; }
+  function : Score<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Rv(x : Float) ~ String { return "f"; }
+  function : Rv<T : Aged & Named>(x : T) ~ String { return "g"; }
+  function : Tag(x : Float) ~ String { return "f"; }
+  function : Tag<T : Named>(x : T) ~ String { return "g"; }
+  function : Two(x : String) ~ String { return "s"; }
+  function : Two<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Bd(x : Float) ~ String { return "f"; }
+  function : Bd<T : Dog>(x : T) ~ String { return "g"; }
+  method : public : MScore(x : Float) ~ String { return "f"; }
+  method : public : MScore<T : Named & Aged>(x : T) ~ String { return "g"; }
+  function : Pick(a : Src<Dog>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Pick(a : Src<Animal>, b : Float) ~ String { return "animal_float"; }
+  function : One(a : Src<Dog>) ~ String { return "dog"; }
+  function : One(a : Src<Animal>) ~ String { return "animal"; }
+  function : Sk(a : Sink<Animal>, b : IntRef) ~ String { return "animal_ref"; }
+  function : Sk(a : Sink<Dog>, b : Float) ~ String { return "dog_float"; }
+  function : Nest(a : Src<Src<Dog>>, b : IntRef) ~ String { return "dog_ref"; }
+  function : Nest(a : Src<Src<Animal>>, b : Float) ~ String { return "animal_float"; }
+  function : Mix(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Mix(a : Src<Animal>, b : Dog) ~ String { return "sa_dog"; }
+  function : Cb(a : Src<Dog>, b : Animal) ~ String { return "sd_animal"; }
+  function : Cb(a : Src<Animal>, b : Animal) ~ String { return "sa_animal"; }
+}
+class OTr01482 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr11482 {
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+}
+class OTr21482 {
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+}
+class OTr31482 {
+  function : Pick<T>(a : Int, b : Mammal, c : T, d : Animal) ~ String { return "t"; }
+  function : Pick<U>(a : Int, b : Animal, c : U, d : Mammal) ~ String { return "u"; }
+  function : Pick(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+  function : Pn(a : Int, b : Mammal, c : String, d : Animal) ~ String { return "t"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Mammal) ~ String { return "u"; }
+  function : Pn(a : Int, b : Animal, c : String, d : Animal) ~ String { return "mid"; }
+}
+class OMkv1482 {
+  function : Make() ~ Vector<Cell<Dog>> { v := Vector->New()<Cell<Dog>>; v->AddBack(Cell->New(Dog->New("d"))<Dog>); return v; }
+  function : Plain() ~ Vector<Dog> { v := Vector->New()<Dog>; v->AddBack(Dog->New("d")); return v; }
+  function : Duos() ~ Vector<Duo<Dog, Cat>> { v := Vector->New()<Duo<Dog, Cat>>; v->AddBack(Duo->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>); return v; }
+  function : W() ~ Cell<Cell<Dog>> { return Cell->New(Cell->New(Dog->New("d"))<Dog>)<Cell<Dog>>; }
+  function : WW() ~ Cell<Cell<Cell<Dog>>> { return Cell->New(OMkv1482->W())<Cell<Cell<Dog>>>; }
+}
+alias OFns1482 {
+  Reader : () ~ Int,
+  Taker : (Int) ~ Int,
+  Deep : () ~ () ~ Int,
+  Cells : () ~ Cell<Dog>
+}
+class OAf1482 {
+  function : R0() ~ Int { return 7; }
+  function : R1() ~ () ~ Int { return OAf1482->R0() ~ Int; }
+  function : R2() ~ () ~ () ~ Int { return OAf1482->R1() ~ () ~ Int; }
+  function : R3() ~ () ~ () ~ () ~ Int { return OAf1482->R2() ~ () ~ () ~ Int; }
+  function : P1(f : () ~ Int) ~ Int { return f(); }
+  function : RP() ~ (() ~ Int) ~ Int { return \(() ~ Int) ~ Int : (f) => f(); }
+  function : C0() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+  function : C1() ~ () ~ Cell<Dog> { return OAf1482->C0() ~ Cell<Dog>; }
+  function : C2() ~ () ~ () ~ Cell<Dog> { return OAf1482->C1() ~ () ~ Cell<Dog>; }
+}''',
+     r'''    p := Pup->New("p"); OTr31482->Pn(1, p, "x", p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pn(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r19_mix_PQc_far_pup_pup_refused',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PQc->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r19_mix_OQc_far_pup_pup_refused',
+     r'''class OQc1898 from PQp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
+  method : public : One(a : Mammal) ~ String { return "child_mammal"; }
+  method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
+  function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
+  method : public : Via(p : Pup) ~ String { return Pick(p, p); }
+}
+class OQg1898 from OQc1898 { New() { Parent(); }
+  method : public : Pick(a : Animal, b : Animal) ~ String { return "grand_animal_animal"; }
+}''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    OQc1898->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r19_mix_OQg_far_pup_pup_refused',
+     r'''class OQc1908 from PQp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
+  method : public : One(a : Mammal) ~ String { return "child_mammal"; }
+  method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
+  function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
+  method : public : Via(p : Pup) ~ String { return Pick(p, p); }
+}
+class OQg1908 from OQc1908 { New() { Parent(); }
+  method : public : Pick(a : Animal, b : Animal) ~ String { return "grand_animal_animal"; }
+}''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    OQg1908->New()->Far(p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (the bounds do not choose among the methods of a class and its parent's:
+    # the search goes on to the parent, and what it finds there is refused)
+    ('r32_type_parameter_argument_parent_refused',
+     r'''class Qr3207 from PZm { New() { Parent(); } method : public : Pick(a : Base) ~ String { return "child_base"; } }
+class Qr3208 { function : Run<T : Pup>(v : T) ~ String { return Qr3207->New()->Pick(v); } function : RunC<T : Cat>(v : T) ~ String { return Qr3207->New()->Pick(v); } }''',
+     r'''    (Qr3208->Run(Pup->New("p")) + " " + Qr3208->RunC(Cat->New("c")))->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (a Char or a Byte for an Int or a Float, and a Nil for one class or another)
+    ('r37_leading_exact_char_refused',
+     r'''class Qr3741 { function : F(a : String, b : Int) ~ String { return "int"; } function : F(a : String, b : Float) ~ String { return "float"; } }''',
+     r'''Qr3741->F("x", 'q')->PrintLine();''',
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_byte_refused',
+     r'''class Qr3742 { function : F(a : String, b : Float) ~ String { return "float"; } function : F(a : String, b : Int) ~ String { return "int"; } }''',
+     r'''b := 7->As(Byte); Qr3742->F("x", b)->PrintLine();''',
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r37_leading_exact_nil_refused',
+     r'''class Qr3743 { function : F(a : String, b : Animal) ~ String { return "animal"; } function : F(a : String, b : String) ~ String { return "string"; } }''',
+     r'''Qr3743->F("x", Nil)->PrintLine();''',
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (the overload every argument fits at least as well is not the one that
+    # was called, the first declared: neither is called. It was chosen after
+    # all, by the search for a call none fits in its first argument.)
+    ('r40_leading_exact_other_winner_refused',
+     r'''class Qr4021 { function : Pick(i : Int, a : Mammal, b : Animal) ~ Int { return 1; } function : Pick(i : Int, a : Animal, b : Pup) ~ Int { return 2; } }''',
+     r'''p := Pup->New("p"); Qr4021->Pick(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r40_leading_exact_other_winner_method_refused',
+     r'''class Qr4022 { New() {} method : public : Pick(s : String, a : Mammal, b : Animal) ~ Int { return 1; } method : public : Pick(s : String, a : Animal, b : Pup) ~ Int { return 2; } }''',
+     r'''p := Pup->New("p"); Qr4022->New()->Pick("s", p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r40_leading_exact_other_winner_library_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PYx->Sel(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # An argument of a type parameter does not choose among overloads by its
+    # bounds: 'Pick(Mammal)' and 'Pick(Animal)' take a 'T : Pup' alike. (They
+    # were ranked by the bound for a time, and calls that compiled went to
+    # another method: a parent's to a child's, the first declared to another,
+    # a function value of the same name to an overload. A cast chooses.)
+    ('r41_type_parameter_argument_function_refused',
+     r'''class Qr4101 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_other_bound_refused',
+     r'''class Qr4102 { function : Run<T : Dog>(v : T) ~ String { return PZo->Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_class_parameter_refused',
+     r'''class Qr4103<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZo->Pick(@v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_class_parameter_method_refused',
+     r'''class Qr4104<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZm->New()->Pick(@v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_own_overloads_refused',
+     r'''class Qr4105 { function : Pick(a : Mammal) ~ String { return "own_mammal"; } function : Pick(a : Animal) ~ String { return "own_animal"; }
+  function : Run<T : Pup>(v : T) ~ String { return Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_other_argument_refused',
+     r'''class Qr4106 { function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Num(..)'",
+     "Undefined function/method call: 'Num(..)'"),
+    ('r41_type_parameter_argument_second_bound_refused',
+     r'''class Qr4107 { function : Run<T : Cat & Aged>(v : T) ~ String { return PZo->Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    ('r41_type_parameter_argument_boxed_argument_refused',
+     r'''class Qr4108 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_object_refused',
+     r'''class Qr4109 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, IntRef->New(1)); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_boxed_method_refused',
+     r'''class Qr4110 { function : Run<T : Pup>(v : T) ~ String { return PZt->New()->Take(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Take(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Take(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_own_refused',
+     r'''class Qr4111<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Animal, r : IntRef) ~ String { return "own_animal"; } function : Own(a : Mammal, r : IntRef) ~ String { return "own_mammal"; }
+  method : public : Run() ~ String { return Own(@v, 2); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Own(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Own(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_worse_overload_refused',
+     r'''class Qr4112 { function : Run<T : Pup>(v : T) ~ String { return PZw->Pick(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_base_overload_refused',
+     r'''class Qr4113 { function : Run<T : Pup & Named>(x : T) ~ String { return PYo->Any(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Any(..)'",
+     "Undefined function/method call: 'Any(..)'"),
+    ('r41_type_parameter_argument_own_base_overload_refused',
+     r'''class Qr4114 { function : Own(x : Base) ~ String { return "own_base"; } function : Own(x : Animal) ~ String { return "own_animal"; }
+  function : Run<T : Pup & Named>(x : T) ~ String { return Own(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Own(..)'",
+     "Undefined function/method call: 'Own(..)'"),
+    ('r41_type_parameter_argument_boxed_generic_overload_refused',
+     r'''class Qr4115 { function : Run<T : Pup>(x : T) ~ String { return PYo->Box(x, 1, "x"); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Box(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Box(..)' boxes or unboxes an argument to fit"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

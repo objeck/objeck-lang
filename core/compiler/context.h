@@ -440,12 +440,56 @@ template<typename S> int SelectSpecificMatch(const std::vector<S*> &matches, int
   return chosen;
 }
 
+/****************************
+ * Among the methods that fit the most of a call's first arguments exactly
+ * ('count' of them), the one to call: the only one, or the one that fits
+ * every argument at least as well as each of the others and one better
+ * (SelectClosestMatch). -1 where they tie.
+ *
+ * The first declared was taken: 'Pick(Int, Mammal, Animal)' before
+ * 'Pick(Int, Animal, Mammal)' for a 1 and two Dogs, and the other from a
+ * library that lists its methods in another order. Without the Int the call
+ * was refused, as it is now with it. (The caller keeps a call for the one
+ * found here only where it is the one that was called, so that no call goes
+ * to another method without a word: GetSelection.)
+ ****************************/
+template<typename S> int SelectAmongLeading(const std::vector<S*> &matches, int count)
+{
+  std::vector<S*> leading;
+  std::vector<int> leading_at;
+  for(size_t i = 0; i < matches.size(); ++i) {
+    if(!matches[i]->IsValid()) {
+      continue;
+    }
+    const std::vector<int> ranks = matches[i]->GetParameterMatches();
+    int exact = 0;
+    while(exact < (int)ranks.size() && ranks[exact] == 0) {
+      ++exact;
+    }
+    if(exact == count) {
+      leading.push_back(matches[i]);
+      leading_at.push_back((int)i);
+    }
+  }
+
+  if(leading.empty()) {
+    return -1;
+  }
+  if(leading.size() == 1) {
+    return leading_at[0];
+  }
+
+  const int chosen = SelectClosestMatch(leading);
+  return chosen < 0 ? -1 : leading_at[chosen];
+}
+
 class LibraryMethodCallSelector {
   MethodCall* method_call;
   std::vector<LibraryMethodCallSelection*> matches;
   std::vector<LibraryMethodCallSelection*> valid_matches;
   bool is_ambiguous;
   bool is_tied = false;
+  bool is_leading_tied = false;
 
  public:
   LibraryMethodCallSelector(MethodCall* c, std::vector<LibraryMethodCallSelection*> &m) {
@@ -482,6 +526,12 @@ class LibraryMethodCallSelector {
   // them is the one to choose (GetSelection found none): a tie
   bool IsTied() {
     return is_tied;
+  }
+
+  // a tie among the methods that fit the most of the call's first arguments
+  // exactly, of which the first declared was called (SelectAmongLeading)
+  bool IsLeadingTied() {
+    return is_tied && is_leading_tied;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -637,6 +687,7 @@ class MethodCallSelector {
   MethodCallSelection* chosen = nullptr;
   bool is_ambiguous;
   bool is_tied = false;
+  bool is_leading_tied = false;
 
  public:
   MethodCallSelector(MethodCall* c, std::vector<MethodCallSelection*> &m) {
@@ -673,6 +724,12 @@ class MethodCallSelector {
   // them is the one to choose (GetSelection found none): a tie
   bool IsTied() {
     return is_tied;
+  }
+
+  // a tie among the methods that fit the most of the call's first arguments
+  // exactly, of which the first declared was called (SelectAmongLeading)
+  bool IsLeadingTied() {
+    return is_tied && is_leading_tied;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -1179,7 +1236,9 @@ std::vector<std::wstring> alt_error_method_names;
   }
 
   // maps lambda decelerations to parameter list
-  ExpressionList* MapLambdaDeclarations(DeclarationList* declarations);
+  std::wstring LambdaFunctionIdent(Type* func_type);
+  bool NamesClassTypeParameter(Type* type);
+  ExpressionList* MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names = nullptr);
 
   // error processing
   void ProcessError(const std::wstring& fn, int ln, int lp, const std::wstring& msg);
@@ -1391,6 +1450,10 @@ std::vector<std::wstring> alt_error_method_names;
   // is kept as it was made)
   typedef std::vector<std::pair<Method*, LibraryMethod*> > TiedMethods;
   MethodCall* tied_call = nullptr;
+  // the call a tie among methods that fit as many of its first arguments
+  // exactly was found for (SelectAmongLeading), and those methods
+  MethodCall* leading_tied_call = nullptr;
+  TiedMethods leading_tied_methods;
   TiedMethods tied_methods;
   std::set<std::wstring> tied_signatures;
   // the call handed on to the library parent, and how near each method of
@@ -1442,8 +1505,8 @@ std::vector<std::wstring> alt_error_method_names;
   std::wstring DescribeScopeType(Type* type, bool declared_here);
   bool TypeParametersAgree(Type* target, Type* source, int inner, bool declared_here);
   void CheckTypeParameters(Type* left, Expression* expression, const int depth, bool declared_here = true);
-  void SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass);
-  void ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass);
+  void SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element = false);
+  void ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass, bool element = false);
   std::vector<Type*> OtherBounds(Type* type, Class* scope = nullptr);
   bool OtherBoundMeets(Type* from, const std::wstring &to_name, Class* scope = nullptr);
   bool MayHoldTypeParameter(Class* klass, LibraryClass* lib_klass);

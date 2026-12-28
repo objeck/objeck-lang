@@ -448,7 +448,29 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   was the only one. The call is now a compile error ("Ambiguous function/method call") that lists the
   two; with no such method in a parent it was refused already. Cast an argument to choose
   (`Pick(pup->As(Mammal), pup->As(Animal))`). The same holds with the parent or the class in a library.
-  A call that ties with one of the parent's own methods still calls the parent's.
+- **Compiler: a call that two overloads take equally is a compile error wherever they are declared and
+  whatever comes before the arguments they tie in.** Two cases compiled and are now refused
+  ("Ambiguous function/method call", with the methods listed):
+  - *Overloads that take the call's first arguments exactly.* With `Pick(Int, Mammal, Animal)` and
+    `Pick(Int, Animal, Mammal)`, `Pick(1, pup, pup)` called the one declared first, and the other where
+    a library lists them in another order; without the `Int` the call was already refused. This
+    reaches calls that do not look like a tie: `Nil` for a parameter that is a class in two overloads
+    (`element->Insert("version", Nil)` on a `JsonElement`, which has `Insert(String, JsonElement)` and
+    `Insert(String, String)`), and a `Byte` or a `Char` where one overload takes an `Int` and another a
+    `Float` (`Put("n", b)`). An argument of a type parameter, `Pick(1, v)` for a `v : T` with
+    `T : Pup` and `Pick(Int, Mammal)`, `Pick(Int, Animal)`, is refused too: the one declared first was
+    called, not the nearer one.
+  - *An overload of a child and one of its parent.* With `Far(Animal, Mammal)` in the child and
+    `Far(Mammal, Animal)` in the parent, `child->Far(pup, pup)` called the parent's. So did a call
+    with an argument of a type parameter, for a child's `Pick(Mammal)` and a parent's `Pick(Animal)`.
+
+  Write the type you mean: cast an argument (`Pick(1, pup->As(Mammal), pup)`,
+  `child->Far(pup->As(Animal), pup)`, `element->Insert("version", Nil->As(JsonElement))`,
+  `Put("n", b->As(Int))`, `Pick(1, v->As(Mammal))`). A call that one overload fits better, a method
+  a child declares again with the same parameters, and a call a cast settles compile and call what
+  they called. Where one overload fits every argument at least as well as the other and is the one
+  that was called, the call still compiles; where the other was called it is refused, so that no
+  program calls another method than it did.
 - **Compiler: the order of a type parameter's bounds no longer chooses between two methods.** With
   `Pick(Mammal, Animal)` in one bound and `Pick(Animal, Mammal)` in the other, `v->Pick(pup, pup)` on a
   `T : Ba & Bb` called the first bound's, and the other's with the bounds written the other way. The
@@ -860,6 +882,35 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **Compiler: a call with arguments on an indexed call result is made on the element.**
+  `Names()[0]->Has("ph")` passed the element as the argument and the argument as the receiver. With an
+  argument of the element's class the program ran and gave the wrong answer (`Has`, `Find` and `StartsWith`
+  on a `String[]` result; `Equals` came out right only because it reads the same both ways); with any other
+  argument, `Items()[i]->Add(5)`, the program was refused when it was loaded ("Invalid bytecode"). A call
+  with no arguments, and one on an element of a number or an enum array, were right and are unchanged.
+- **Compiler: a call with arguments on an enum value, or on what a function value returns, passes them in
+  the right order.** For a `Tone` of 2, `tone->Pow(3)` was 9: the value was taken for an object and the
+  argument for the receiver. So were an element (`tones[0]->Pow(3)`), a field, a call's result, an item
+  (`Tone->LOW->Pow(3)`) and `tone->As(Int)->Pow(3)`; and with `f := \() ~ Int : () => 10`, `f()->Pow(2)` was
+  1024, as was `f()[0]->Pow(2)` for an `Int[]`. Calls that read the same both ways (`Max`, `Min`, `+`) and
+  calls with no argument were right. A program that relied on the exchanged order gets another result.
+- **Compiler: a call on a variable of a library's enum loads.** With
+  `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
+  `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when
+  the program was loaded ("Invalid bytecode: ... a return with 1 words on the operand stack"): the value
+  was pushed twice. An enum declared in the program was not affected.
+- **Compiler: a function passed to a call in a guarded chain reaches it.** `h?->First()->Apply(f)`,
+  `(a ?? b)->Apply(f)` and `(t ? a : b)->Apply(f)`, with a function value, a function reference or a lambda
+  for `f`, compiled and were refused when the program was loaded ("Invalid bytecode"): a function value is
+  two words, and the receiver on the stack was moved under one of them. A chain that starts at a variable
+  with no `?->` was right and is unchanged.
+- **Compiler: four calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
+  `b->As(T)->Bark()` is a call of the bound's method, and a lambda may name `T` in its type
+  (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`, `\((T) ~ T) ~ T : (g) => g(@v)`). `box->Items()[0]->Age()`
+  finds `Age` in another bound of `T` where the first has none; a call the first bound takes is still the
+  first bound's. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
+  `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
+  bound to both 'A' and 'B'". No call that compiled before chooses another method.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the
