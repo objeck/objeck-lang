@@ -165,7 +165,23 @@ class AiKeyTlsPolicyOff {
 
 	# the keys each library hands out, or Nil: one entry per library
 	function : OpenAI() ~ String { return API.OpenAI.EndPoint->GetApiKey(); }
-	function : Gemini() ~ String { return API.Google.Gemini.EndPoint->GetApiKey(); }
+
+	# a call of the gemini library with a key set on the endpoint; true from GeminiSends when the mock saw it
+	function : GeminiEndpoint(key : String) ~ AiEndpoint {
+		endpoint := AiEndpoint->New("https://localhost:{$@secure_port}/v1beta")->SetCertificate(@cert);
+		return endpoint->SetKey(key);
+	}
+
+	function : GeminiSends() ~ Bool {
+		before := Mock->Keyed();
+		API.Google.Gemini.Models->Get(GeminiEndpoint("sk-dummy-gemini"), "m");
+		return Mock->Keyed() > before;
+	}
+
+	# the reason a call of the gemini library with a key gives, or Nil
+	function : GeminiRefusal() ~ String {
+		return API.Google.Gemini.Models->Get(GeminiEndpoint("sk-dummy-gemini"), "m")->GetError();
+	}
 
 	# a call with a key set on the endpoint, as a program gives one; true from AnthropicSends when the mock saw it
 	function : AnthropicCall(url : String, key : String) ~ AiReply {
@@ -232,9 +248,9 @@ class AiKeyTlsPolicyOff {
 		API.OpenAI.EndPoint->SetApiKey(Nil);
 		Check("OpenAI reports no key, not a TLS refusal", API.OpenAI.EndPoint->GetApiKey() = Nil & NotRefusal(API.OpenAI.EndPoint->GetLastError()));
 
-		API.Google.Gemini.EndPoint->SetBaseUrl(closed);
-		API.Google.Gemini.EndPoint->SetApiKey(Nil);
-		Check("Gemini reports no key, not a TLS refusal", API.Google.Gemini.EndPoint->GetApiKey() = Nil & NotRefusal(API.Google.Gemini.EndPoint->GetLastError()));
+		listed := API.Google.Gemini.Models->List(AiEndpoint->New(closed));
+		Check("the gemini library reports no key, not a TLS refusal",
+			Has(listed->GetError(), "no API key") & NotRefusal(listed->GetError()) & listed->GetAttempts() = 0);
 
 		conversation := AiConversation->New();
 		conversation->AddUser("hi");
@@ -267,15 +283,12 @@ class AiKeyTlsPolicyOff {
 		url := "https://localhost:{$@secure_port}/v1";
 		API.OpenAI.EndPoint->SetBaseUrl(url);
 		API.OpenAI.EndPoint->SetApiKey("sk-dummy-openai");
-		API.Google.Gemini.EndPoint->SetBaseUrl(url);
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		API.Google.Gemini.EndPoint->SetApiKey("sk-dummy-gemini");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
 		Run();
 		Finish();
 	}
 
-	# a key the caller passes to a request, which GetApiKey never saw, is held to the same rule
+	# a key the caller passes to a request is held to the same rule
 	function : PassedKeys() ~ Nil {
 		"-- keys passed to the request"->PrintLine();
 		response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send("sk-dummy-passed");
@@ -287,8 +300,8 @@ class AiKeyTlsPolicyOff {
 		endpoint := AiEndpoint->New("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert);
 		stream := AnthropicModel->New("m", "sk-dummy-passed")->SetEndpoint(endpoint)->Stream("hi");
 		Check("and to stream with it", <>stream->HasNext() & Has(stream->GetReply()->GetError(), "refusing to use an API key"));
-		file := API.Google.Gemini.FileManager->Upload("a.txt", "a"->ToByteArray(), "text/plain", "sk-dummy-passed");
-		Check("Gemini refuses to upload with it", file = Nil & Has(API.Google.Gemini.EndPoint->GetLastError(), "refusing to use an API key"));
+		file := API.Google.Gemini.FileManager->Upload(GeminiEndpoint("sk-dummy-passed"), "a.txt", "a"->ToByteArray(), "text/plain");
+		Check("Gemini refuses to upload with it", <>file->IsOk() & Has(file->GetError(), "refusing to use an API key"));
 
 		# the model hub's token follows the same rule; the request still goes, without it
 		Runtime->SetEnvironmentVariable("HF_ENDPOINT", "https://localhost:{$@secure_port}");
@@ -324,7 +337,7 @@ class AiKeyTlsPolicyOff {
 
 		Check("Anthropic refuses its key", Has(AnthropicRefusal(), "refusing to use an API key") & Mock->Keyed() = 0);
 		Check("OpenAI refuses its key", OpenAI() = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
-		Check("Gemini refuses its key", Gemini() = Nil & Has(API.Google.Gemini.EndPoint->GetLastError(), "refusing to use an API key"));
+		Check("the gemini library refuses its key", Has(GeminiRefusal(), "refusing to use an API key") & Mock->Keyed() = 0);
 		Check("an agent backend refuses its key", <>AgentSends() & Has(AgentRefusal(), "refusing to use an API key"));
 		Check("and says certificate checking is off", Has(AgentRefusal(), "certificate checking off"));
 		Check("no request ever carried a key", Mock->Keyed() = 0);
@@ -335,7 +348,7 @@ class AiKeyTlsPolicyOff {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		Check("with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 Anthropic sends its key", AnthropicSends());
 		Check("with it OpenAI does", OpenAI() <> Nil);
-		Check("with it Gemini does", Gemini() <> Nil);
+		Check("with it the gemini library does", GeminiSends());
 		Check("with it an agent backend sends its key", AgentSends());
 	}
 }

@@ -128,7 +128,7 @@ The other providers differ in the adapter file, the `-lib` list and the key:
 |----------|---------|---------------|-----|
 | Anthropic | `adapter_anthropic.obs` | `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` |
 | OpenAI | `adapter_openai.obs` | `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` or `openai_api_key.dat` |
-| Gemini | `adapter_gemini.obs` | `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` or `gemini_api_key.dat` |
+| Gemini | `adapter_gemini.obs` | `net,cipher,misc,ai_api,llm_util,regex` | `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `gemini_api_key.dat` |
 | Ollama | `adapter_ollama.obs` | `net,cipher,misc,ai_api,llm_util,regex` | none (a local server) |
 | any command line | `adapter_command.obs` | nothing more | none |
 
@@ -188,7 +188,7 @@ The other two verdicts are `<model> is better than <model>` the other way round,
 
 `EvalReport->Markdown` writes, in order:
 
-- **Summary**: one row per model with the tasks, attempts per task, compile rate, pass@k for each requested k, the number of failed API calls, the mean latency of a call and the tokens in and out (`n/a` when the client does not say: the OpenAI and Gemini clients do not expose them).
+- **Summary**: one row per model with the tasks, attempts per task, compile rate, pass@k for each requested k, the number of failed API calls, the mean latency of a call and the tokens in and out (`n/a` when the client does not say: the OpenAI client does not expose them).
 - **Pass@1 by task category**: the mean over a category's tasks of the share of attempts that were correct.
 - **Compile errors**: the categories of the first compiler error of each attempt that did not compile, with a count and an example message. The categories are `undefined_class`, `undefined_variable`, `undefined_method`, `duplicate_definition`, `type_mismatch`, `generics`, `missing_return`, `virtual_methods`, `scope`, `syntax`, `array`, `string_interpolation` and `other`. Quoted names are replaced by `'_'` so messages that differ only in a name group together.
 - **Outcomes**: how many attempts ended in `pass`, `wrong_output`, `runtime_error`, `timeout`, `compile_error`, `no_code` (the answer had no code block) or `model_error`.

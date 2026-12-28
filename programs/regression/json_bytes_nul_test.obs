@@ -485,10 +485,9 @@ class JsonBytesTest {
 	}
 
 	function : Gemini(body : Byte[]) ~ Bool {
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
-		return candidates <> Nil;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+		model := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint);
+		return model->Generate("hi")->IsOk();
 	}
 
 	function : Ollama(body : Byte[]) ~ Bool {
@@ -615,8 +614,6 @@ class JsonBytesTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;
 
 		layouts := Layouts();

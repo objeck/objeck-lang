@@ -1,4 +1,4 @@
-# EXTRA_LIBS: net,net_server,misc,gemini
+# EXTRA_LIBS: net,net_server,misc,gemini,ai_api,llm_util,regex,json,cipher
 use Collection, Data.JSON, API.Google.Gemini;
 
 #~

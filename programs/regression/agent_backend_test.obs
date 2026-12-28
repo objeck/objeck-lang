@@ -624,12 +624,12 @@ class AgentBackendTest {
 
     "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
     reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
-    # the Anthropic and Ollama adapters read strictly: such a reply is not one
+    # the Anthropic, Gemini and Ollama adapters read strictly: such a reply is not one
     Check("Anthropic refuses it", <>reply->IsOk() & reply->GetError()->Find("token count") > -1);
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":-500,\"completion_tokens\":-7}}");
     Check("OpenAI", Counts(reply, 0, 0));
     reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"usageMetadata\":{\"promptTokenCount\":-500,\"candidatesTokenCount\":-7}}");
-    Check("Gemini", Counts(reply, 0, 0));
+    Check("Gemini refuses it", <>reply->IsOk() & reply->GetError()->ToLower()->Find("count") > -1);
     reply := ollama->ParseBody("{\"message\":{\"content\":\"a\"},\"prompt_eval_count\":-500,\"eval_count\":-7}");
     Check("Ollama refuses it", <>reply->IsOk() & reply->GetError()->Find("whole number") > -1);
     Check("a backend of one's own", Counts(AiReply->New("a", Nil, "end", -1, -2), 0, 0));

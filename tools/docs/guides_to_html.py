@@ -530,7 +530,7 @@ LIBS = {
     "net_server": (2, "An HTTP server framework: routes, static files, an MCP transport and OAuth helpers."),
     "web_server": (2, "A small embedded web server with typed access to the request."),
     "openai": (3, "OpenAI chat, responses, audio, embeddings, vision and more."),
-    "gemini": (3, "Google Gemini client, including streaming, tools, batches and corpora."),
+    "gemini": (3, "Google's own Gemini services: files, context caches, batches, File Search and corpora."),
     "ollama": (3, "Ollama server management: models, speech and Ollama Cloud services."),
     "llm_util": (3, "Prompt templates, token estimates, context windows and JSON Schema validation for model calls."),
     "ai_api": (3, "One way to ask any model: the provider-neutral model, request, reply and endpoint, with an adapter for each provider."),

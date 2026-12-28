@@ -19,12 +19,12 @@ All AI and ML capabilities are **standard library** — no third-party packages,
   - [Structured JSON output](#structured-json-output)
   - [Streaming](#streaming)
 - [Gemini](#gemini)
-  - [Generate Content](#generate-content)
-  - [Structured Output](#structured-output)
-  - [Search Grounding](#search-grounding)
+  - [Asking](#asking)
+  - [Streaming](#streaming-1)
+  - [JSON of a given shape](#json-of-a-given-shape)
+  - [Search grounding](#search-grounding)
   - [Embeddings](#embeddings-1)
-  - [Files API](#files-api)
-  - [Context Caching](#context-caching)
+  - [Files and context caching](#files-and-context-caching)
 - [Ollama (Local Models)](#ollama-local-models)
 - [ONNX Local Inference](#onnx-local-inference)
   - [Face Recognition](#face-recognition)
@@ -92,13 +92,9 @@ token := EndPoint->GetApiKey();
 Set the `ANTHROPIC_API_KEY` environment variable, or create `anthropic_api_key.dat` in your working directory: `AnthropicModel->New(model, Nil)` reads them, for Anthropic's own address only. Pass a key as the second argument to override them, or set one on an `AiEndpoint` for another address.
 
 ### Gemini
-Create `gemini_api_key.dat` in your working directory. Use the static helper:
-
-```ruby
-use API.Google.Gemini;
-
-token := EndPoint->GetApiKey();
-```
+`GeminiModel`, `GeminiInteractionModel`, `GeminiEmbedder` and the `gemini` library take a key in code, else read
+`GOOGLE_API_KEY`, `GEMINI_API_KEY` or `gemini_api_key.dat` in the working directory, and send such a key to
+`https://generativelanguage.googleapis.com` only.
 
 ### Ollama
 No authentication needed. Ollama runs locally at `http://localhost:11434` by default. Start it with `ollama serve`.
@@ -418,7 +414,7 @@ each(j in jobs) {
 
 ## Streamed replies: what reaches the result
 
-Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why; `OllamaModel` and `AnthropicModel` hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
+Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why; `OllamaModel`, `AnthropicModel` and the Gemini models hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
 
 What the rule means in practice:
 
@@ -426,7 +422,7 @@ What the rule means in practice:
 - **What a response is announced with is the response's.** Every member that `response.created`, `response.in_progress` or `response.queued` gives besides the progress of the response (its `id`, `object`, `status`, `output`, `error`, `incomplete_details` and `completed_at`) is held: the model, the creation time, `previous_response_id`, `conversation`, `usage`, `metadata` and the rest. The end carries a member it leaves out or sets to `null`; a member it says another way fails the stream, and so do two announcements that disagree. Three cases differ and are allowed: a model asked for by an alias and named at the end by its dated version (`gpt-x` and `gpt-x-2026-01-02`; only a `-YYYY-MM-DD` suffix counts, and the dated name is the one kept); a `service_tier`, which a request may ask for as `auto` and the end gives as served (a text for a text; a tier that changes its type fails); and a member an announcement gives empty (`null`, `""`, `[]`, `{}`, or a usage that is `null` or has fewer counts) that the end fills: the end's value is the reply's, and two non-empty values that differ fail. The output an announcement lists (a `response.in_progress` that carries items) is held too: an end that lists fewer items than were announced fails. A Gemini interaction is held the same way to what `interaction.created` gave (its `model`, `created`, `role`, `previous_interaction_id`); there is no alias rule there.
 - **A response that ends early keeps what it streamed, or fails.** `response.completed` and `response.incomplete` are held to the same rule: an item, a text or a tool call that was streamed and is missing from the response that ends the stream fails it (an `incomplete` response must list what it holds), and `response.failed` fails.
 - **A count is a count, in every usage of every provider.** A member of a usage whose name says token, count, request or duration (`prompt_tokens`, `cache_read_input_tokens`, `rejected_prediction_tokens`, `web_search_requests`, a detail object, at any depth) must be a whole number from 0 up: `3.5`, `-1`, `1e30` and `"7"` fail the reply and are not cut to a whole number (a Gemini count may be a string of digits, as protobuf JSON writes a 64-bit count). A number in a member with another name (a price) is not held to anything. A Boolean is not a count (`true` in `total_tokens` fails), a count written as text must be digits, and a count (a number or digits) must fit a 64-bit integer: `"9223372036854775808"` fails. Two usages of one OpenAI chat stream are put together (the members of each; a count they both give is the same); Anthropic, Gemini and Ollama counts may stay or grow from one chunk to the next, and a count that goes down fails. A Gemini `usageMetadata` is on every chunk of a stream and cumulative, so an equal count is legal; its lists of counts by modality (`promptTokensDetails` and the rest) are joined by `modality`, a modality a later chunk adds is added, and each modality's count follows the same rule. The durations of an Ollama line (`total_duration` and the rest) are measurements, not running totals: the last line's value is the reply's, and one that is smaller than an earlier line's is not an error (its counts are still held to the rule).
-- **The speaker is the assistant.** A chat delta (OpenAI) or a message (Ollama) that gives a `role` other than `assistant` fails the stream; an empty role states none, as a missing one does. A Gemini candidate's `role` is kept in its content (`Candidate->GetContentJson()`).
+- **The speaker is the assistant.** A chat delta (OpenAI) or a message (Ollama) that gives a `role` other than `assistant` fails the stream; an empty role states none, as a missing one does. A Gemini candidate's `role` is kept in its content (`reply->GetRaw()`).
 - **The members of a Gemini candidate that come in pieces are put together, not overwritten.** A `finishMessage` that is said again says the same; an `avgLogprobs` is the mean over the tokens so far, so the last one stands; `tokenCount` may grow; `safetyRatings` are joined by `category` (the more severe `probability` of two ratings of one category wins, `blocked` wins a tie, what only one says is added, and any other difference, or a word for the degree that is not NEGLIGIBLE, LOW, MEDIUM or HIGH, fails); `citationMetadata`, `groundingMetadata`, `urlContextMetadata` and `logprobsResult` are joined as before. `Candidate->GetJson()` holds the candidate with every one of these, and `UsageMetadata->GetJson()` the whole usage with its counts by modality. The OpenAI chat reply keeps what it carried too: `Completion->GetServiceTier()`, `GetSystemFingerprint()`, `Choice->GetLogprobs()` (the entries of every chunk), `reasoning_content` in the message object (as some services send it), and `TokenUsage->GetJson()` with every detail count; Anthropic's `Reply->GetUsageJson()` holds the whole usage (service tier, cache breakdown, server tool use), and `stop_sequence` of `message_start` is kept and must agree with the end's.
 - **After the end mark nothing new may come.** A chunk or event that follows the end of a reply (`[DONE]`, the finish reason, `message_stop`) may repeat, exactly, what the reply holds; an id, a model, a creation time, a candidate member (`citationMetadata` and the rest) or a count that the reply does not have, or says another way, is refused and not dropped. (A Gemini usage that grows while the stream is open is the reply's; once the end mark has come it must say what the reply holds.)
 - **An object that has a member twice is refused, wherever it is.** The JSON parser keeps the last of two members of one name, so `{"error":{"message":"x"},"error":null}` read as no error. Every reply, event and error body of the OpenAI, Anthropic, Gemini, Ollama and MCP-over-HTTP readers is scanned for it (`System.Utility.JsonDuplicates->Find`, linear in the size of the body, which decodes the escapes of a name) before it is parsed, and a body with a member twice at any depth is an error. The agent library's backends, the events that may follow a stream's end and every MCP message are read the same way. A tool call's arguments that a model wrote are read by the lenient reader, which refuses a duplicate too, and so does the validator behind `StructuredCall`, which sends the model the error to correct.
@@ -435,8 +431,8 @@ What the rule means in practice:
 - A member that a provider spells two ways (`thoughtSignature` and `thought_signature`, `inlineData` and `inline_data`, `fileData` and `file_data`, `functionCall` and `function_call`, and so on) fails the reply where the two spellings hold different values.
 - An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy `function_call` beside `tool_calls`, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both `response` and `message` (Ollama) each fail the reply.
 - A usage that follows the end mark: the readers read a usage that comes before `[DONE]`. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.
-- **A reply that was whole is held to what a streamed one is (gate 80).** `Completion->ParseCompletion`, `Completion->Complete` (OpenAI chat, which had no check of its own), `Model->ParseResponse` (Gemini) and `Reply->Parse` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
-- **A stream you close is not a stream you read to its end.** `Close()` on a Gemini or OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the candidate or completion says `IsComplete()` is `false`: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, `HasNext()` returning `false`, gives a reply that is complete. The same is `false` when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.
+- **A reply that was whole is held to what a streamed one is (gate 80).** `Completion->ParseCompletion`, `Completion->Complete` (OpenAI chat, which had no check of its own), `GeminiModel->ParseBody` (Gemini) and `Reply->Parse` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
+- **A stream you close is not a stream you read to its end.** An `AiStream` closed before the body ended is a failed reply. `Close()` on an OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the completion says `IsComplete()` is `false`: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, `HasNext()` returning `false`, gives a reply that is complete. The same is `false` when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.
 - **What an interaction was created with is kept.** A Gemini `interaction.created` that carries `usage` has it held and put together with the usage of `interaction.completed` (the end's counts are the same or larger, or the stream fails); a usage that only the start gave is the reply's. The steps are returned in the order of their `index`, whatever the order of the events, and an index that is missing (0 and 2 with no 1) fails.
 - **Members only an announcement or the first line gave are the reply's.** An Anthropic `container`, `stop_details` and `diagnostics` (from `message_start` or `message_delta`) reach `Reply->GetContainer()`, `GetContainerId()`, `GetStopDetails()` and `GetDiagnostics()`, and two that disagree fail; an empty `role` is accepted as a missing one. An Ollama `context` is in `GetRaw()` of the reply. An OpenAI chat `service_tier` is the last tier a chunk gave (a text, so `auto` then `default` stands) and a `system_fingerprint` that is empty may be filled by a later chunk; two different non-empty fingerprints fail.
 - **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is `Nil` with `GetLastError()` naming the member, instead of a record with a member read as 0 or left out (the `API.Ollama` calls and the `API.AI` models give a failed result that names the member). An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
@@ -552,193 +548,120 @@ The pieces arrive as the server writes them. `GetReply()` gives the whole reply,
 
 ## Gemini
 
-**Compile:** `obc -src your.obs -lib net,net_server,json,cipher,misc,gemini`
+A Gemini model is `GeminiModel` (`generateContent`) or `GeminiInteractionModel` (the Interactions API), both in `API.AI` ([library page](libraries/ai_api.md#gemini)). What is Google's own is in the `gemini` library ([library page](libraries/gemini.md)).
 
-### Generate Content
+**Compile:** `obc -src your.obs -lib ai_api,llm_util,regex,json,net,cipher,misc`, with `gemini,net_server` added for the library.
+
+### Asking
 
 ```ruby
-use API.Google.Gemini;
+use API.AI, Collection, System.IO.Filesystem;
 
-token := EndPoint->GetApiKey();
+model := GeminiModel->New("gemini-3.8-flash");
 
-# Simple text
-content := Content->New("user")->AddPart(TextPart->New("Why is the sky blue?"));
-candidates := Model->GenerateContent("models/gemini-3.8-flash", content, token);
-if(candidates <> Nil & <>candidates->IsEmpty()) {
-    candidates->First()->GetAllText()->PrintLine();
+# one question
+reply := model->Generate("Why is the sky blue?");
+if(reply->IsOk()) {
+    reply->GetText()->PrintLine();
+};
+
+# a chat with a system prompt keeps the history
+chat := AiChat->New(model);
+chat->SetSystem("You are a coding assistant.");
+chat->Send("What is a closure?")->GetText()->PrintLine();
+chat->Send("Show me an example in Objeck.")->GetText()->PrintLine();
+
+# an image with a question
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("Summarize this chart."));
+parts->AddBack(AiPart->Image("image/png", FileReader->ReadBinaryFile("chart.png")));
+chat->SendParts(parts)->GetText()->PrintLine();
+```
+
+### Streaming
+
+```ruby
+stream := model->Stream("Write a haiku about the sea.");
+while(stream->HasNext()) {
+    piece := stream->Next();
+    if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+    };
+};
+reply := stream->GetReply();   # the whole reply, or why it failed
+```
+
+### JSON of a given shape
+
+```ruby
+request := AiRequest->New("Top 3 programming languages by popularity.");
+schema := JsonParser->TextToElement("{\"type\":\"array\",\"items\":{\"type\":\"string\"}}");
+request->GetOptions()->SetSchema("languages", schema);
+reply := model->Generate(request);
+if(reply->IsOk()) {
+    reply->GetText()->PrintLine();
 };
 ```
 
-```ruby
-# With system instruction
-system := Content->New("system")->AddPart(TextPart->New("Reply only in haiku."));
-candidates := Model->GenerateContent("models/gemini-3.8-flash",
-    content, system, token);
-```
+### Search grounding
 
 ```ruby
-# Image + text
-bytes := System.IO.Filesystem.FileReader->ReadBinaryFile("chart.png");
-content := Content->New("user")
-    ->AddPart(TextPart->New("Summarize this chart."))
-    ->AddPart(BinaryPart->New(bytes, "image/png"));
-candidates := Model->GenerateContent("models/gemini-3.8-flash", content, token);
-```
-
-```ruby
-# Multi-turn chat session
-chat := Chat->New("models/gemini-3.8-flash", token);
-chat->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("You are a coding assistant.")));
-
-r1 := chat->SendPart(TextPart->New("What is a closure?"), "user");
-r1->GetAllText()->PrintLine();
-
-r2 := chat->SendPart(TextPart->New("Show me an example in Objeck."), "user");
-r2->GetAllText()->PrintLine();
-```
-
----
-
-### Structured Output
-
-Force the model to return valid JSON matching a schema.
-
-```ruby
-use API.Google.Gemini, Data.JSON.Scheme, Collection;
-
-content := Content->New("user")
-    ->AddPart(TextPart->New("Top 3 programming languages by popularity."));
-
-# Define schema: array of {name: string, rank: integer}
-schema := ParameterType->New(["name", "rank"], true);
-schema->AddProp("name", ParameterType->New(ParameterType->Type->STRING));
-schema->AddProp("rank", ParameterType->New(ParameterType->Type->INTEGER));
-resp_schema := Pair->New("application/json", schema)<String, ParameterType>;
-
-candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, resp_schema, token);
-if(candidates <> Nil & <>candidates->IsEmpty()) {
-    candidates->First()->GetAllText()->Trim()->PrintLine();
+request := AiRequest->New("What major AI models were released this month?");
+request->AddHostedTool(AiHostedTool->WebSearch());
+reply := model->Generate(request);
+if(reply->IsOk()) {
+    reply->GetText()->PrintLine();
+    each(source in reply->GetCitations()) {
+        source->GetUrl()->PrintLine();
+    };
 };
 ```
 
----
-
-### Search Grounding
-
-Connects the model to live Google Search for up-to-date answers.
-
-```ruby
-use API.Google.Gemini;
-
-content := Content->New("user")
-    ->AddPart(TextPart->New("What major AI models were released this month?"));
-
-candidates := Model->GenerateContentWithGrounding("models/gemini-3.8-flash", content, token);
-if(candidates <> Nil & <>candidates->IsEmpty()) {
-    candidates->First()->GetAllText()->PrintLine();
-};
-```
-
----
+`UrlContext()`, `CodeExecution()`, `FileSearch(stores)`, `Maps()`, `ComputerUse(width, height)` and `McpServer(name, url)` are offered the same way.
 
 ### Embeddings
 
 ```ruby
-use API.Google.Gemini, Collection;
+embedder := GeminiEmbedder->New("gemini-embedding-2", Nil);
+made := embedder->Embed(["Objeck is JIT-compiled", "Python uses an interpreter"]);
+if(made->IsOk()) {
+    vector := made->GetVector(0);
+};
 
-# Single embedding
-content := Content->New("user")->AddPart(TextPart->New("machine learning"));
-values := Model->EmbedContent(content, token);   # uses models/gemini-embedding-2
-dim := values->Size();
-"Dimensions: {$dim}"->PrintLine();   # 768
+# what the vector is for
+asked := AiEmbedRequest->New()->AddText("What is Objeck?")->SetTask(AiEmbedRequest->Task->QUERY);
+made := embedder->Embed(asked);
 ```
 
-```ruby
-# Batch — multiple texts in one round-trip
-texts := Vector->New()<String>;
-texts->AddBack("Objeck is JIT-compiled");
-texts->AddBack("Python uses an interpreter");
-texts->AddBack("Rust is memory-safe");
+### Files and context caching
 
-embeddings := Model->BatchEmbedContent("models/text-embedding-004", texts, token);
-each(i : embeddings) {
-    emb := embeddings->Get(i);
-    dim := emb->Size();
-    "  [{$i}] dim={$dim}"->PrintLine();
-};
-
-# Cosine similarity between first two
-a := embeddings->Get(0)->Get();
-b := embeddings->Get(1)->Get();
-```
+Keep a file or a long context on Google's side and refer to it in later requests (library `gemini`, `use API.Google.Gemini;`).
 
 ```ruby
-# Task-typed embedding (improves retrieval quality)
-content := Content->New("user")->AddPart(TextPart->New("What is Objeck?"));
-values := Model->EmbedContent(content, "FAQ title", Model->TaskType->RETRIEVAL_DOCUMENT, token);
-```
+endpoint := AiEndpoint->Gemini();
 
----
-
-### Files API
-
-Upload files once and reference them across multiple requests without re-uploading.
-
-```ruby
-use API.Google.Gemini, System.IO.Filesystem;
-
-# Upload
-data := FileReader->ReadBinaryFile("report.pdf");
-file := FileManager->Upload("Q1 Report", data, "application/pdf", token);
-if(file <> Nil & file->IsActive()) {
-    "URI: {$file->GetUri()}"->PrintLine();
-    "Name: {$file->GetName()}"->PrintLine();   # "files/abc123"
+uploaded := FileManager->Upload(endpoint, "Q1 Report", FileReader->ReadBinaryFile("report.pdf"), "application/pdf");
+if(uploaded->IsOk()) {
+    file := uploaded->Get();
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(file->ToPart());
+    parts->AddBack(AiPart->Text("Summarize the report."));
+    conversation := AiConversation->New();
+    conversation->AddUserParts(parts);
+    model->Generate(AiRequest->New(conversation))->GetText()->PrintLine();
+    FileManager->Delete(endpoint, file->GetName());
 };
 
-# List
-files := FileManager->List(token);
-each(f in files) {
-    name := f->GetName();
-    state := f->GetState();
-    "{$name}: {$state}"->PrintLine();
+# cache a long context for five minutes, then ask about it
+context := AiRequest->New(FileReader->ReadFile("legal_document.txt"));
+cached := CachedContent->Create(endpoint, model, context, 300, "legal-doc-cache");
+if(cached->IsOk()) {
+    item := cached->Get();
+    request := AiRequest->New("Which clauses mention notice periods?");
+    request->SetCachedContent(item->GetName());
+    model->Generate(request)->GetText()->PrintLine();
+    CachedContent->Delete(endpoint, item->GetName());
 };
-
-# Delete
-FileManager->Delete("files/abc123", token);
-```
-
----
-
-### Context Caching
-
-Cache large, reused content server-side to avoid paying re-tokenization costs on every request.
-
-```ruby
-use API.Google.Gemini, System.IO.Filesystem;
-
-# Cache a large system prompt or document for 5 minutes
-large_context := FileReader->ReadFile("legal_document.txt");
-content := Content->New("user")->AddPart(TextPart->New(large_context));
-
-item := CachedContent->Create(
-    "models/gemini-3.8-flash", content, 300, "legal-doc-cache", token);
-if(item <> Nil) {
-    "Name: {$item->GetName()}"->PrintLine();
-    tokens := item->GetTokenCount();
-    "Tokens cached: {$tokens}"->PrintLine();
-    "Expires: {$item->GetExpireTime()}"->PrintLine();
-};
-
-# List active caches
-items := CachedContent->List(token);
-each(item in items) {
-    name := item->GetName();
-    expires := item->GetExpireTime();
-    "{$name} — expires {$expires}"->PrintLine();
-};
-
-# Clean up
-CachedContent->Delete("cachedContents/abc123", token);
 ```
 
 ---
@@ -1261,8 +1184,9 @@ a call that was waiting for its result still is, and the next `Send` fails.
 
 **What the provider models send.** The API is wider than some provider models are so far.
 `AnthropicModel` sends parts, items, function and hosted tools, the options Claude has, and streams
-([library page](libraries/ai_api.md#claude)). `OllamaModel` sends text, images, function tools, Ollama's settings, a JSON schema and raw completions, whole replies and streams ([library page](libraries/ollama.md)). `GeminiModel` sends text, function tools,
-`max_tokens` and `temperature`; `OpenAIChatModel` sends those and `effort`. Anything a model does not send
+([library page](libraries/ai_api.md#claude)). `OllamaModel` sends text, images, function tools, Ollama's settings, a JSON schema and raw completions, whole replies and streams ([library page](libraries/ollama.md)). `GeminiModel` and `GeminiInteractionModel` send parts, function and
+hosted tools, their options and stream ([library page](libraries/ai_api.md#gemini)); `OpenAIChatModel` sends text,
+function tools, `max_tokens`, `temperature` and `effort`. Anything a model does not send
 fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
 `ScriptedModel` accepts all of it, so a program can be written and tested against the whole surface.
 
@@ -1973,7 +1897,7 @@ A client reaches a server through a transport: `McpClient->Http(url)` (streamabl
 
 ### Giving a server's tools to Claude, OpenAI and Gemini
 
-`McpToolBridge->New(client)` lists a connected server's tools and converts them: `GetTools()` gives each tool's name, description and input schema, which `AiToolSpec->New` takes as they are, `ToOpenAiJson()` is the `tools` array of the OpenAI API, `GetFunctions()` is the map `API.Google.Gemini.Model->GenerateContent` takes, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
+`McpToolBridge->New(client)` lists a connected server's tools and converts them: `GetTools()` gives each tool's name, description and input schema, which `AiToolSpec->New` takes as they are, `ToOpenAiJson()` is the `tools` array of the OpenAI API, `GetFunctions()` is the map the `API.OpenAI` chat calls take, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
 
 ```ruby
 use API.MCP, API.AI, Collection, Data.JSON;

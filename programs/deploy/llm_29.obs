@@ -1,13 +1,12 @@
 #~
-# compile: obc -src llm_29.obs -lib gemini,net,net_server,json,misc,cipher
+# compile: obc -src llm_29.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr llm_29.obe
 #          obr llm_29.obe "Your own question here"
 #
 # Talking to a large language model (LLM) from Objeck. The program sends one
-# prompt to Google's Gemini model over HTTPS and prints the reply. A request
-# is built from Content -- a "role" (the user is speaking) holding one or more
-# Parts (here, one piece of text; images and audio are Parts too) -- and
-# Model->GenerateContent returns the model's candidate answers.
+# prompt to Google's Gemini model over HTTPS and prints the reply. A model
+# object names the model and holds the key; Generate sends the prompt and
+# returns the reply, which says whether the call worked.
 #
 # Gemini needs an API key, a password-like string that identifies your
 # account. This program reads it from the GEMINI_API_KEY environment variable
@@ -17,7 +16,7 @@
 #   Windows:      set GEMINI_API_KEY=your-key
 #   Linux, macOS: export GEMINI_API_KEY=your-key
 #
-# The same idea works with other providers; only the class names change:
+# The same idea works with other providers; only the model class changes:
 #
 #   OpenAI (-lib openai,net,net_server,json,misc,cipher), key read the same
 #   way from OPENAI_API_KEY:
@@ -25,8 +24,8 @@
 #     reply := API.OpenAI.Chat.Completion->Complete("gpt-4o-mini", msg, key);
 #     reply->GetFirstChoice()->GetMessage()->GetSecond()->PrintLine();
 #
-#   Ollama (-lib @ai_api), a model running on your own computer with no key
-#   at all (install it from https://ollama.com):
+#   Ollama, a model running on your own computer with no key at all
+#   (install it from https://ollama.com):
 #     API.AI.OllamaModel->New("llama3")->Generate(prompt)->GetText()->PrintLine();
 #
 # output (without a key):
@@ -42,7 +41,7 @@
 #           scatter short blue wavelengths far more than long red ones. ...
 ~#
 
-use API.Google.Gemini;
+use API.AI;
 
 class AskModel {
   function : Main(args : String[]) ~ Nil {
@@ -59,28 +58,22 @@ class AskModel {
       PrintKeyHelp();
       return;
     };
-    key := key->Trim();
 
-    # build the request: one user message holding one text part
-    content := Content->New("user");
-    content->AddPart(TextPart->New(prompt));
-
-    # send it; GEMINI_2_5_FLASH is a fast, inexpensive model. The call waits
-    # for the whole reply, which can take a few seconds
+    # a fast, inexpensive model. The call waits for the whole reply, which can
+    # take a few seconds
+    model := GeminiModel->New("gemini-2.5-flash", key->Trim());
     "Prompt: {$prompt}"->PrintLine();
-    candidates := Model->GenerateContent(Model->GEMINI_2_5_FLASH(), content, key);
+    reply := model->Generate(prompt);
 
-    # a network failure, a bad key or a refused request gives no candidates;
-    # GetLastError says what the service reported
-    if(candidates = Nil | candidates->IsEmpty()) {
-      error := EndPoint->GetLastError();
-      "No reply from Gemini: {$error}"->ErrorLine();
+    # a network failure, a bad key or a refused request fails the reply, and
+    # GetError says what the service reported
+    if(<>reply->IsOk()) {
+      "No reply from Gemini: {$(reply->GetError())}"->ErrorLine();
       return;
     };
 
-    # a candidate is one possible answer; the first one is the usual choice
-    reply := candidates->First()->GetAllText()->Trim();
-    "Reply:  {$reply}"->PrintLine();
+    text := reply->GetText()->Trim();
+    "Reply:  {$text}"->PrintLine();
   }
 
   # what to do when there is no key yet

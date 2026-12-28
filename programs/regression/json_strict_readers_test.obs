@@ -428,36 +428,20 @@ class StrictReadersTest {
 			return "x";
 		};
 
-		if(provider = 3) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-			stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-			if(stream = Nil) {
-				return Nil;
+		if(provider = 3 | provider = 4) {
+			endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+			model : API.AI.AiModel;
+			if(provider = 3) {
+				model := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key");
+			}
+			else {
+				model := API.AI.GeminiInteractionModel->New("gemini-3.8-flash", "test-key");
 			};
+			stream := model->SetEndpoint(endpoint)->Stream("hi");
 			while(stream->HasNext()) {
 				stream->Next();
 			};
-			candidate := stream->GetCandidate();
-			if(candidate = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
-				return Nil;
-			};
-			return "x";
-		};
-
-		if(provider = 4) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-			stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
-			if(stream = Nil) {
-				return Nil;
-			};
-			pieces := "";
-			while(stream->HasNext()) {
-				pieces += stream->Next() + "~";
-			};
-			interaction := stream->GetInteraction();
-			if(interaction = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+			if(<>stream->GetReply()->IsOk()) {
 				return Nil;
 			};
 			return "x";
@@ -488,10 +472,9 @@ class StrictReadersTest {
 	}
 
 	function : Gemini(body : Byte[]) ~ Bool {
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
-		return candidates <> Nil;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+		model := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint);
+		return model->Generate("hi")->IsOk();
 	}
 
 	function : OllamaModelFor() ~ API.AI.OllamaModel {
@@ -972,8 +955,6 @@ class StrictReadersTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 
 		Replies();
 		Streams();

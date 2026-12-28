@@ -64,7 +64,7 @@
 
     <p>Lines refer to <code>core/compiler/lib_src/</code> at the commit that last edited this file; they drift as the libraries change, so check a reference with <code>grep -n &lt;symbol&gt;</code> before relying on it. The <code>lang.obs</code>, <code>ml_lab.obs</code> and <code>query.obs</code> references were re-checked against master on 2026-11-18, the others were refreshed the same day.</p>
     <h2 id="what-is-in-use">What is in use</h2>
-    <h3 id="1-a-process-wide-last-error-string-openai-gemini-inference">1. A process-wide "last error" string: OpenAI, Gemini, inference</h3>
+    <h3 id="1-a-process-wide-last-error-string-openai-geminis-corpus-inference">1. A process-wide "last error" string: OpenAI, Gemini's Corpus, inference</h3>
     <p>The failing call returns <code>Nil</code> or <code>false</code> and leaves the reason in a class variable that the next call overwrites.</p>
     <table class="ref-table">
      <thead>
@@ -72,12 +72,12 @@
      </thead>
      <tbody>
       <tr><td data-label="Library">OpenAI</td><td data-label="Where it is kept"><code>@last_message : static</code> (<code>openai.obs:6331</code>), <code>SetLastError</code> (<code>:6364</code>), <code>GetLastError</code> (<code>:6481</code>)</td><td data-label="Notes">returns the text <code>"&lt;none&gt;"</code> when nothing failed. <code>ParseBody</code> (<code>:6440</code>) records the reason for every parse failure</td></tr>
-      <tr><td data-label="Library">Gemini</td><td data-label="Where it is kept">two copies: <code>OAuthEndPoint</code> (<code>gemini.obs:15</code>, <code>GetLastError</code> <code>:97</code>) and <code>EndPoint</code> (<code>:2400</code>, <code>GetLastError</code> <code>:2523</code>)</td><td data-label="Notes">returns <code>Nil</code> when nothing failed. A call through the other class does not see the first one's error</td></tr>
+      <tr><td data-label="Library">Gemini, the Corpus classes only</td><td data-label="Where it is kept"><code>OAuthEndPoint</code> (<code>gemini.obs:21</code>, <code>GetLastError</code> <code>:109</code>)</td><td data-label="Notes">returns <code>Nil</code> when nothing failed. The rest of the <code>gemini</code> library returns an <code>AiResult&lt;T&gt;</code> or an <code>AiStatus</code></td></tr>
       <tr><td data-label="Library">Inference</td><td data-label="Where it is kept"><code>EndPoint-&gt;SetLastError</code> calls in <code>inference.obs</code> (21 of them; the first is <code>:50</code>)</td><td data-label="Notes">separate from <code>API.Models.EndPoint</code>, as its header says</td></tr>
       <tr><td data-label="Library">Models, MCP server</td><td data-label="Where it is kept"><code>models.obs:351</code>, <code>net_server.obs:4491</code> (<code>McpServer-&gt;GetLastError</code>)</td><td data-label="Notes">the same shape again; ONNX has its own</td></tr>
      </tbody>
     </table>
-    <p>Because the string is shared by every thread, two threads that fail at once can read each other's message. (<code>API.AI</code> and <code>API.Ollama</code> do not do this: their calls return a reply, an <code>AiResult&lt;T&gt;</code> or an <code>AiStatus</code> that carries the error.) The two AI libraries also differ on the "no error" value (<code>"&lt;none&gt;"</code> versus <code>Nil</code>), and until recently several legacy methods printed <code>### Error: ... ###</code> with <code>-&gt;ErrorLine()</code> and returned <code>Nil</code> without recording anything (<code>openai.obs:84</code>, <code>:170</code>; <code>grep -c '### Error'</code> finds 23 such lines in <code>gemini.obs</code> and 13 in <code>openai.obs</code>). A caller of those cannot ask why.</p>
+    <p>Because the string is shared by every thread, two threads that fail at once can read each other's message. (<code>API.AI</code> and <code>API.Ollama</code> do not do this: their calls return a reply, an <code>AiResult&lt;T&gt;</code> or an <code>AiStatus</code> that carries the error.) The two AI libraries also differ on the "no error" value (<code>"&lt;none&gt;"</code> versus <code>Nil</code>), and until recently several legacy methods printed <code>### Error: ... ###</code> with <code>-&gt;ErrorLine()</code> and returned <code>Nil</code> without recording anything (<code>grep -c '### Error'</code> finds 15 such lines in <code>gemini.obs</code>, all in its Corpus classes). A caller of those cannot ask why.</p>
     <h3 id="2-an-instance-error-ml-csv-json-xml-nlp-query-columns">2. An instance error: ML, CSV, JSON, XML, NLP, Query columns</h3>
     <p>The object remembers why <em>its</em> last call failed; a failed call leaves the object usable.</p>
     <ul>
@@ -121,7 +121,7 @@
     <h3 id="what-adopting-it-would-touch">What adopting it would touch</h3>
     <p>Nothing in this change. When the maintainer decides:</p>
     <ul>
-     <li>The OpenAI and Gemini <code>GetLastError</code> become thin readers of a per-thread map (the <code>static</code> name stays, as a function, so callers do not change), and settle on <code>Nil</code>.</li>
+     <li>The OpenAI and Gemini Corpus <code>GetLastError</code> become thin readers of a per-thread map (the <code>static</code> name stays, as a function, so callers do not change), and settle on <code>Nil</code>.</li>
      <li>ML's <code>GetError()</code> returns <code>Nil</code> instead of <code>""</code> (a compatibility decision for callers that compare against <code>""</code>).</li>
      <li>The <code>-&gt;ErrorLine()</code> lines that stand in for a recorded reason are replaced by <code>SetLastError</code>.</li>
      <li>New libraries follow rules 1 to 5 from the start.</li>

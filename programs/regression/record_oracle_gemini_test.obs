@@ -1,4 +1,4 @@
-# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A getter-differential oracle over the parsers of Gemini records, whole replies and listings (the lines of a stream are read in
@@ -27,31 +27,20 @@ written: a date, a name), '^path' (a null in it is a null of a getter that hands
 ~#
 use Collection;
 use Data.JSON;
-use API.Google.Gemini;
-# ORACLE-CLASS gemini.obs Model GetDescription,GetDisplayName,GetInputTokenLimit,GetName,GetOutputTokenLimit,GetGenerationMethods,GetTemperature,GetMaxTemperature,HasThinking,GetTopK,GetTopP,GetVersion
-# ORACLE-CLASS gemini.obs FileDataPart GetUri,GetMimeType,ToJson,GetThoughtSignature
+use API.AI, API.Google.Gemini;
+# ORACLE-CLASS gemini.obs ModelInfo GetDescription,GetDisplayName,GetInputTokenLimit,GetName,GetOutputTokenLimit,GetGenerationMethods,GetTemperature,GetMaxTemperature,HasThinking,GetTopK,GetTopP,GetVersion
 # ORACLE-CLASS gemini.obs GeminiFile GetName,GetDisplayName,GetMimeType,GetSizeBytes,GetCreateTime,GetUri,ToPart,GetState,IsActive
 # ORACLE-CLASS gemini.obs CachedContentItem GetName,GetDisplayName,GetModel,GetCreateTime,GetUpdateTime,GetExpireTime,GetTokenCount
 # ORACLE-CLASS gemini.obs GeminiOperation GetName,IsDone,GetError,GetResponse
 # ORACLE-CLASS gemini.obs FileSearchStore GetName,GetDisplayName,GetEmbeddingModel,GetActiveDocumentsCount,GetPendingDocumentsCount,GetFailedDocumentsCount
 # ORACLE-CLASS gemini.obs FileSearchDocument GetName,GetDisplayName,GetState,GetMimeType,GetSizeBytes,GetCreateTime
 # ORACLE-CLASS gemini.obs Webhook GetId,GetName,GetUri,GetState,GetSigningSecret,GetEvents
-# ORACLE-CLASS gemini.obs FunctionCallPart GetName,GetArgs,GetId,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs Citation GetStartIndex,GetEndIndex,GetUri,GetTitle,GetLicense
-# ORACLE-CLASS gemini.obs UsageMetadata GetJson,GetPromptTokens,GetCachedContentTokens,GetCandidatesTokens,GetToolUsePromptTokens,GetThoughtsTokens,GetTotalTokens,GetServiceTier
-# ORACLE-CLASS gemini.obs Interaction GetId,GetStatus,GetModel,GetJson,GetText,GetThoughts,GetFunctionCalls,GetCitations,GetUsage
 # ORACLE-CLASS gemini.obs GeminiBatch GetName,GetState,IsDone,GetError,GetResponsesFile,GetResponseCount
-# ORACLE-CLASS gemini.obs GroundingChunk GetKind,GetUri,GetTitle,GetText
-# ORACLE-CLASS gemini.obs GroundingSupport GetStartIndex,GetEndIndex,GetText,GetChunkIndices
-# ORACLE-CLASS gemini.obs TextPart GetText,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs ThoughtPart GetText,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs BinaryPart GetBase64Data,GetData,GetMimeType,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs AudioPart GetBase64Data,GetData,GetMimeType,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs FunctionResponsePart GetName,GetId,GetResponse,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs ExecutableCodePart GetCode,GetLanguage,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs CodeExecutionResultPart GetOutcome,GetOutput,ToJson,GetThoughtSignature
-# ORACLE-CLASS gemini.obs Part GetThoughtSignature
-# ORACLE-CLASS gemini.obs Candidate GetFinishMessage,GetSafetyRatings,GetContentJson,GetUsage,GetResponseId,GetModelVersion,GetCitations,GetGroundingChunks,GetGroundingSupports,GetSearchQueries,GetSearchEntryPoint,GetUrlRetrievals,GetAvgLogprobs,GetLogprobs,GetJson,IsComplete,GetCreateTime,GetParts,GetAllText,GetThoughts,GetFunctionCalls,GetFirstPart,GetRole,ToJson
+# ORACLE-CLASS ai_api.obs AiReply GetAttempts,GetCacheReadTokens,GetCacheWriteTokens,GetCandidates,GetCitations,GetDropped,GetElapsedMs,GetEndpoint,GetError,GetFingerprint,GetHttpStatus,GetId,GetInputTokens,GetJson,GetJsonError,GetKindName,GetLogprobs,GetMedia,GetModel,GetOutputTokens,GetPartial,GetParts,GetRaw,GetRawStopReason,GetReasoningTokens,GetRequestBody,GetRequestedModel,GetResponseBody,GetSource,GetStopReason,GetText,GetThinking,GetToolCalls,HasToolCalls,IsOk,IsPlain,Itemized
+# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetName
+# ORACLE-CLASS ai_api.obs AiPart GetCall,GetCallId,GetData,GetFileId,GetKindName,GetMediaType,GetParts,GetSignature,GetText,GetTitle,GetToolName,GetUrl,IsContent,IsError,Problem
+# ORACLE-CLASS ai_api.obs AiCitation GetEnd,GetSource,GetStart,GetText,GetTitle,GetUrl
+# ORACLE-CLASS ai_api.obs AiLogprob GetAlternatives,GetLogprob,GetToken
 class Node {
 	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
 	@whole : Bool;
@@ -751,9 +740,9 @@ class Oracle {
 	}
 
 	function : RawKeys() ~ String {
-		return "";
+		return "reply.GetRaw";
 	}
-	function : FpModel(b : String, p : String, o : API.Google.Gemini.Model) ~ Nil {
+	function : FpModel(b : String, p : String, o : ModelInfo) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -772,18 +761,7 @@ class Oracle {
 		Fp(b, p + ".GetVersion", o->GetVersion());
 	}
 
-	function : FpFileDataPart(b : String, p : String, o : API.Google.Gemini.FileDataPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetUri", o->GetUri());
-		Fp(b, p + ".GetMimeType", o->GetMimeType());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpFile(b : String, p : String, o : API.Google.Gemini.GeminiFile) ~ Nil {
+	function : FpFile(b : String, p : String, o : GeminiFile) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -794,12 +772,12 @@ class Oracle {
 		Fp(b, p + ".GetSizeBytes", o->GetSizeBytes());
 		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
 		Fp(b, p + ".GetUri", o->GetUri());
-		FpFileDataPart(b, p + ".ToPart", o->ToPart());
+		FpPart(b, p + ".ToPart", o->ToPart());
 		Fp(b, p + ".GetState", o->GetState());
 		Fp(b, p + ".IsActive", o->IsActive()->ToString());
 	}
 
-	function : FpCached(b : String, p : String, o : API.Google.Gemini.CachedContentItem) ~ Nil {
+	function : FpCached(b : String, p : String, o : CachedContentItem) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -813,7 +791,7 @@ class Oracle {
 		Fp(b, p + ".GetTokenCount", o->GetTokenCount()->ToString());
 	}
 
-	function : FpOperation(b : String, p : String, o : API.Google.Gemini.GeminiOperation) ~ Nil {
+	function : FpOperation(b : String, p : String, o : GeminiOperation) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -824,7 +802,7 @@ class Oracle {
 		FpRaw(b, p + ".GetResponse", Js(o->GetResponse()));
 	}
 
-	function : FpStore(b : String, p : String, o : API.Google.Gemini.FileSearchStore) ~ Nil {
+	function : FpStore(b : String, p : String, o : FileSearchStore) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -837,7 +815,7 @@ class Oracle {
 		Fp(b, p + ".GetFailedDocumentsCount", o->GetFailedDocumentsCount()->ToString());
 	}
 
-	function : FpDocument(b : String, p : String, o : API.Google.Gemini.FileSearchDocument) ~ Nil {
+	function : FpDocument(b : String, p : String, o : FileSearchDocument) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -850,7 +828,7 @@ class Oracle {
 		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
 	}
 
-	function : FpWebhook(b : String, p : String, o : API.Google.Gemini.Webhook) ~ Nil {
+	function : FpWebhook(b : String, p : String, o : Webhook) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -863,80 +841,7 @@ class Oracle {
 		Fp(b, p + ".GetEvents", Strs(o->GetEvents()));
 	}
 
-	function : FpFunctionCallPart(b : String, p : String, o : API.Google.Gemini.FunctionCallPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetName", o->GetName());
-		FpRaw(b, p + ".GetArgs", Js(o->GetArgs()));
-		Fp(b, p + ".GetId", o->GetId());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpCitation(b : String, p : String, o : API.Google.Gemini.Citation) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetStartIndex", o->GetStartIndex()->ToString());
-		Fp(b, p + ".GetEndIndex", o->GetEndIndex()->ToString());
-		Fp(b, p + ".GetUri", o->GetUri());
-		Fp(b, p + ".GetTitle", o->GetTitle());
-		Fp(b, p + ".GetLicense", o->GetLicense());
-	}
-
-	function : FpUsage(b : String, p : String, o : API.Google.Gemini.UsageMetadata) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
-		Fp(b, p + ".GetPromptTokens", o->GetPromptTokens()->ToString());
-		Fp(b, p + ".GetCachedContentTokens", o->GetCachedContentTokens()->ToString());
-		Fp(b, p + ".GetCandidatesTokens", o->GetCandidatesTokens()->ToString());
-		Fp(b, p + ".GetToolUsePromptTokens", o->GetToolUsePromptTokens()->ToString());
-		Fp(b, p + ".GetThoughtsTokens", o->GetThoughtsTokens()->ToString());
-		Fp(b, p + ".GetTotalTokens", o->GetTotalTokens()->ToString());
-		Fp(b, p + ".GetServiceTier", o->GetServiceTier());
-	}
-
-	function : FpInteraction(b : String, p : String, o : API.Google.Gemini.Interaction) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetId", o->GetId());
-		Fp(b, p + ".GetStatus", o->GetStatus());
-		Fp(b, p + ".GetModel", o->GetModel());
-		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
-		Fp(b, p + ".GetText", o->GetText());
-		Fp(b, p + ".GetThoughts", o->GetThoughts());
-		v_GetFunctionCalls := o->GetFunctionCalls();
-		if(v_GetFunctionCalls <> Nil) {
-			Fp(b, p + ".GetFunctionCalls.Size", v_GetFunctionCalls->Size()->ToString());
-			each(i : v_GetFunctionCalls) {
-				FpFunctionCallPart(b, p + ".GetFunctionCalls[{$i}]", v_GetFunctionCalls->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetFunctionCalls", Nil);
-		};
-		v_GetCitations := o->GetCitations();
-		if(v_GetCitations <> Nil) {
-			Fp(b, p + ".GetCitations.Size", v_GetCitations->Size()->ToString());
-			each(i : v_GetCitations) {
-				FpCitation(b, p + ".GetCitations[{$i}]", v_GetCitations->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetCitations", Nil);
-		};
-		FpUsage(b, p + ".GetUsage", o->GetUsage());
-	}
-
-	function : FpBatch(b : String, p : String, o : API.Google.Gemini.GeminiBatch) ~ Nil {
+	function : FpBatch(b : String, p : String, o : GeminiBatch) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
@@ -949,306 +854,185 @@ class Oracle {
 		Fp(b, p + ".GetResponseCount", o->GetResponseCount()->ToString());
 	}
 
-	function : FpGroundingChunk(b : String, p : String, o : API.Google.Gemini.GroundingChunk) ~ Nil {
+	function : FpCall(b : String, p : String, o : AiToolCall) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetKind", o->GetKind());
-		Fp(b, p + ".GetUri", o->GetUri());
-		Fp(b, p + ".GetTitle", o->GetTitle());
-		Fp(b, p + ".GetText", o->GetText());
-	}
-
-	function : FpGroundingSupport(b : String, p : String, o : API.Google.Gemini.GroundingSupport) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetStartIndex", o->GetStartIndex()->ToString());
-		Fp(b, p + ".GetEndIndex", o->GetEndIndex()->ToString());
-		Fp(b, p + ".GetText", o->GetText());
-		Fp(b, p + ".GetChunkIndices", Ints(o->GetChunkIndices()));
-	}
-
-	function : FpTextPart(b : String, p : String, o : API.Google.Gemini.TextPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetText", o->GetText());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpThoughtPart(b : String, p : String, o : API.Google.Gemini.ThoughtPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetText", o->GetText());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpBinaryPart(b : String, p : String, o : API.Google.Gemini.BinaryPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetBase64Data", o->GetBase64Data());
-		Fp(b, p + ".GetData", Bytes(o->GetData()));
-		Fp(b, p + ".GetMimeType", o->GetMimeType());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpAudioPart(b : String, p : String, o : API.Google.Gemini.AudioPart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetBase64Data", o->GetBase64Data());
-		Fp(b, p + ".GetData", Bytes(o->GetData()));
-		Fp(b, p + ".GetMimeType", o->GetMimeType());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpFunctionResponsePart(b : String, p : String, o : API.Google.Gemini.FunctionResponsePart) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetId", o->GetId());
-		FpRaw(b, p + ".GetResponse", Js(o->GetResponse()));
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+		Fp(b, p + ".GetName", o->GetName());
+		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
 	}
 
-	function : FpExecutableCodePart(b : String, p : String, o : API.Google.Gemini.ExecutableCodePart) ~ Nil {
+	function : FpCitation(b : String, p : String, o : AiCitation) ~ Nil {
+		Fp(b, p + ".GetStart", o->GetStart()->ToString());
+		Fp(b, p + ".GetEnd", o->GetEnd()->ToString());
+		Fp(b, p + ".GetSource", o->GetSource());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+	}
+
+	function : FpPart(b : String, p : String, o : AiPart) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetCode", o->GetCode());
-		Fp(b, p + ".GetLanguage", o->GetLanguage());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+		Fp(b, p + ".GetCallId", o->GetCallId());
+		Fp(b, p + ".GetFileId", o->GetFileId());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetMediaType", o->GetMediaType());
+		Fp(b, p + ".GetSignature", o->GetSignature());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetToolName", o->GetToolName());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+		Fp(b, p + ".IsContent", o->IsContent()->ToString());
+		Fp(b, p + ".IsError", o->IsError()->ToString());
+		Fp(b, p + ".Problem", o->Problem());
+		data := o->GetData();
+		Fp(b, p + ".GetData", data = Nil ? Nil : "{$data->Size()}");
+		FpCall(b, p + ".GetCall", o->GetCall());
+		FpParts(b, p + ".GetParts", o->GetParts());
 	}
 
-	function : FpCodeExecutionResultPart(b : String, p : String, o : API.Google.Gemini.CodeExecutionResultPart) ~ Nil {
+	function : FpParts(b : String, p : String, o : Vector<AiPart>) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetOutcome", o->GetOutcome());
-		Fp(b, p + ".GetOutput", o->GetOutput());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-	}
-
-	function : FpPart(b : String, p : String, o : API.Google.Gemini.Part) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
-		if(o->TypeOf(TextPart)) {
-			FpTextPart(b, p + ":TextPart", o->As(TextPart));
-		};
-		if(o->TypeOf(ThoughtPart)) {
-			FpThoughtPart(b, p + ":ThoughtPart", o->As(ThoughtPart));
-		};
-		if(o->TypeOf(BinaryPart)) {
-			FpBinaryPart(b, p + ":BinaryPart", o->As(BinaryPart));
-		};
-		if(o->TypeOf(AudioPart)) {
-			FpAudioPart(b, p + ":AudioPart", o->As(AudioPart));
-		};
-		if(o->TypeOf(FileDataPart)) {
-			FpFileDataPart(b, p + ":FileDataPart", o->As(FileDataPart));
-		};
-		if(o->TypeOf(FunctionCallPart)) {
-			FpFunctionCallPart(b, p + ":FunctionCallPart", o->As(FunctionCallPart));
-		};
-		if(o->TypeOf(FunctionResponsePart)) {
-			FpFunctionResponsePart(b, p + ":FunctionResponsePart", o->As(FunctionResponsePart));
-		};
-		if(o->TypeOf(ExecutableCodePart)) {
-			FpExecutableCodePart(b, p + ":ExecutableCodePart", o->As(ExecutableCodePart));
-		};
-		if(o->TypeOf(CodeExecutionResultPart)) {
-			FpCodeExecutionResultPart(b, p + ":CodeExecutionResultPart", o->As(CodeExecutionResultPart));
+		Fp(b, p + ".Size", o->Size()->ToString());
+		each(i : o) {
+			FpPart(b, p + "[{$i}]", o->Get(i));
 		};
 	}
 
-	function : FpCandidate(b : String, p : String, o : API.Google.Gemini.Candidate) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
+	function : FpReply(b : String, p : String, o : AiReply) ~ Nil {
+		Fp(b, p + ".GetAttempts", o->GetAttempts()->ToString());
+		Fp(b, p + ".GetCacheReadTokens", o->GetCacheReadTokens()->ToString());
+		Fp(b, p + ".GetCacheWriteTokens", o->GetCacheWriteTokens()->ToString());
+		Fp(b, p + ".GetElapsedMs", o->GetElapsedMs()->ToString());
+		Fp(b, p + ".GetHttpStatus", o->GetHttpStatus()->ToString());
+		Fp(b, p + ".GetInputTokens", o->GetInputTokens()->ToString());
+		Fp(b, p + ".GetOutputTokens", o->GetOutputTokens()->ToString());
+		Fp(b, p + ".GetReasoningTokens", o->GetReasoningTokens()->ToString());
+		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		Fp(b, p + ".IsOk", o->IsOk()->ToString());
+		Fp(b, p + ".IsPlain", o->IsPlain()->ToString());
+		Fp(b, p + ".Itemized", o->Itemized()->ToString());
+		Fp(b, p + ".GetEndpoint", o->GetEndpoint());
+		Fp(b, p + ".GetError", o->GetError());
+		Fp(b, p + ".GetFingerprint", o->GetFingerprint());
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetJsonError", o->GetJsonError());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetRawStopReason", o->GetRawStopReason());
+		Fp(b, p + ".GetRequestBody", o->GetRequestBody());
+		Fp(b, p + ".GetRequestedModel", o->GetRequestedModel());
+		Fp(b, p + ".GetResponseBody", o->GetResponseBody());
+		Fp(b, p + ".GetStopReason", o->GetStopReason());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetThinking", o->GetThinking());
+		Fp(b, p + ".GetDropped", Strs(o->GetDropped()));
+		Fp(b, p + ".GetSource", o->GetSource() = Nil ? Nil : "a source");
+		Fp(b, p + ".GetCandidates.Size", o->GetCandidates()->Size()->ToString());
+		Fp(b, p + ".GetLogprobs.Size", o->GetLogprobs()->Size()->ToString());
+		odds := o->GetLogprobs();
+		each(i : odds) {
+			one := odds->Get(i);
+			Fp(b, p + ".GetToken", one->GetToken());
+			Fp(b, p + ".GetLogprob", one->GetLogprob()->ToString());
+			Fp(b, p + ".GetAlternatives.Size", one->GetAlternatives()->Size()->ToString());
 		};
-		Fp(b, p + ".GetFinishMessage", o->GetFinishMessage());
-		pv_GetSafetyRatings := o->GetSafetyRatings();
-		if(pv_GetSafetyRatings <> Nil) {
-			each(i : pv_GetSafetyRatings) {
-				Fp(b, p + ".GetSafetyRatings[{$i}].First", pv_GetSafetyRatings->Get(i)->GetFirst());
-				Fp(b, p + ".GetSafetyRatings[{$i}].Second", pv_GetSafetyRatings->Get(i)->GetSecond());
-			};
-		}
-		else {
-			Fp(b, p + ".GetSafetyRatings", Nil);
-		};
-		FpRaw(b, p + ".GetContentJson", Js(o->GetContentJson()));
-		FpUsage(b, p + ".GetUsage", o->GetUsage());
-		Fp(b, p + ".GetResponseId", o->GetResponseId());
-		Fp(b, p + ".GetModelVersion", o->GetModelVersion());
-		v_GetCitations := o->GetCitations();
-		if(v_GetCitations <> Nil) {
-			Fp(b, p + ".GetCitations.Size", v_GetCitations->Size()->ToString());
-			each(i : v_GetCitations) {
-				FpCitation(b, p + ".GetCitations[{$i}]", v_GetCitations->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetCitations", Nil);
-		};
-		v_GetGroundingChunks := o->GetGroundingChunks();
-		if(v_GetGroundingChunks <> Nil) {
-			Fp(b, p + ".GetGroundingChunks.Size", v_GetGroundingChunks->Size()->ToString());
-			each(i : v_GetGroundingChunks) {
-				FpGroundingChunk(b, p + ".GetGroundingChunks[{$i}]", v_GetGroundingChunks->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetGroundingChunks", Nil);
-		};
-		v_GetGroundingSupports := o->GetGroundingSupports();
-		if(v_GetGroundingSupports <> Nil) {
-			Fp(b, p + ".GetGroundingSupports.Size", v_GetGroundingSupports->Size()->ToString());
-			each(i : v_GetGroundingSupports) {
-				FpGroundingSupport(b, p + ".GetGroundingSupports[{$i}]", v_GetGroundingSupports->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetGroundingSupports", Nil);
-		};
-		Fp(b, p + ".GetSearchQueries", Strs(o->GetSearchQueries()));
-		Fp(b, p + ".GetSearchEntryPoint", o->GetSearchEntryPoint());
-		pv_GetUrlRetrievals := o->GetUrlRetrievals();
-		if(pv_GetUrlRetrievals <> Nil) {
-			each(i : pv_GetUrlRetrievals) {
-				Fp(b, p + ".GetUrlRetrievals[{$i}].First", pv_GetUrlRetrievals->Get(i)->GetFirst());
-				Fp(b, p + ".GetUrlRetrievals[{$i}].Second", pv_GetUrlRetrievals->Get(i)->GetSecond());
-			};
-		}
-		else {
-			Fp(b, p + ".GetUrlRetrievals", Nil);
-		};
-		Fp(b, p + ".GetAvgLogprobs", o->GetAvgLogprobs()->ToString());
-		FpRaw(b, p + ".GetLogprobs", Js(o->GetLogprobs()));
 		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
-		Fp(b, p + ".IsComplete", o->IsComplete()->ToString());
-		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
-		v_GetParts := o->GetParts();
-		if(v_GetParts <> Nil) {
-			Fp(b, p + ".GetParts.Size", v_GetParts->Size()->ToString());
-			each(i : v_GetParts) {
-				FpPart(b, p + ".GetParts[{$i}]", v_GetParts->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetParts", Nil);
+		FpRaw(b, p + ".GetRaw", Js(o->GetRaw()));
+		FpParts(b, p + ".GetParts", o->GetParts());
+		FpParts(b, p + ".GetPartial", o->GetPartial());
+		FpParts(b, p + ".GetMedia", o->GetMedia());
+		cited := o->GetCitations();
+		Fp(b, p + ".GetCitations.Size", cited->Size()->ToString());
+		each(i : cited) {
+			FpCitation(b, p + ".GetCitations[{$i}]", cited->Get(i));
 		};
-		Fp(b, p + ".GetAllText", o->GetAllText());
-		Fp(b, p + ".GetThoughts", o->GetThoughts());
-		v_GetFunctionCalls := o->GetFunctionCalls();
-		if(v_GetFunctionCalls <> Nil) {
-			Fp(b, p + ".GetFunctionCalls.Size", v_GetFunctionCalls->Size()->ToString());
-			each(i : v_GetFunctionCalls) {
-				FpFunctionCallPart(b, p + ".GetFunctionCalls[{$i}]", v_GetFunctionCalls->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetFunctionCalls", Nil);
+		calls := o->GetToolCalls();
+		Fp(b, p + ".GetToolCalls.Size", calls->Size()->ToString());
+		each(i : calls) {
+			FpCall(b, p + ".GetToolCalls[{$i}]", calls->Get(i));
 		};
-		FpPart(b, p + ".GetFirstPart", o->GetFirstPart());
-		Fp(b, p + ".GetRole", o->GetRole());
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
 	function : Parse(kind : Int, text : String) ~ String {
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		b := String->New();
 		if(kind = 0) {
-			list0 := API.Google.Gemini.Model->ParseModels(text);
-			if(list0 = Nil) { return Nil; };
-			each(i : list0) { FpModel(b, "[{$i}]", list0->Get(i)); };
+			list0 := Models->ParseModels(text);
+			if(<>list0->IsOk()) { return Nil; };
+			models := list0->Get();
+			each(i : models) { FpModel(b, "[{$i}]", models->Get(i)); };
 		}
 		else if(kind = 1) {
-			one1 := API.Google.Gemini.Model->ParseModel(text);
-			if(one1 = Nil) { return Nil; };
-			FpModel(b, "model", one1);
-		}
-		else if(kind = 2) {
-			one2 := API.Google.Gemini.Model->ParseEmbedding(text);
-			if(one2 = Nil) { return Nil; };
-			Fp(b, "embedding", Flts(one2));
+			one1 := Models->ParseModel(text);
+			if(<>one1->IsOk()) { return Nil; };
+			FpModel(b, "model", one1->Get());
 		}
 		else if(kind = 3) {
-			list3 := API.Google.Gemini.Model->ParseBatchEmbeddings(text);
-			if(list3 = Nil) { return Nil; };
-			each(i : list3) { Fp(b, "[{$i}]", Flts(list3->Get(i)->Get())); };
+			list3 := GeminiEmbedder->New("m", "k")->ParseBody(text);
+			if(<>list3->IsOk()) { return Nil; };
+			Fp(b, "size", list3->GetSize()->ToString());
+			Fp(b, "tokens", list3->GetInputTokens()->ToString());
+			for(i := 0; i < list3->GetSize(); i += 1;) { Fp(b, "[{$i}]", Flts(list3->GetVector(i))); };
 		}
 		else if(kind = 4) {
-			count := API.Google.Gemini.Model->ParseTokenCount(text);
-			if(count < 0) { return Nil; };
-			Fp(b, "tokens", count->ToString());
+			counted := Models->ParseTokenCount(text);
+			if(<>counted->IsOk()) { return Nil; };
+			Fp(b, "tokens", counted->Get()->Get()->ToString());
 		}
 		else if(kind = 5) {
-			list5 := API.Google.Gemini.FileManager->ParseList(text);
-			if(list5 = Nil) { return Nil; };
-			each(i : list5) { FpFile(b, "[{$i}]", list5->Get(i)); };
+			list5 := FileManager->ParseList(text);
+			if(<>list5->IsOk()) { return Nil; };
+			files := list5->Get();
+			each(i : files) { FpFile(b, "[{$i}]", files->Get(i)); };
 		}
 		else if(kind = 6) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
-			if(json = Nil) { return Nil; };
-			FpFile(b, "file", API.Google.Gemini.GeminiFile->New(json));
+			one6 := FileManager->ParseFile(text);
+			if(<>one6->IsOk()) { return Nil; };
+			FpFile(b, "file", one6->Get());
 		}
 		else if(kind = 7) {
-			list7 := API.Google.Gemini.CachedContent->ParseList(text);
-			if(list7 = Nil) { return Nil; };
-			each(i : list7) { FpCached(b, "[{$i}]", list7->Get(i)); };
+			list7 := CachedContent->ParseList(text);
+			if(<>list7->IsOk()) { return Nil; };
+			cached := list7->Get();
+			each(i : cached) { FpCached(b, "[{$i}]", cached->Get(i)); };
 		}
 		else if(kind = 8) {
-			one8 := API.Google.Gemini.CachedContent->ParseItem(text);
-			if(one8 = Nil) { return Nil; };
-			FpCached(b, "cached", one8);
+			one8 := CachedContent->ParseItem(text);
+			if(<>one8->IsOk()) { return Nil; };
+			FpCached(b, "cached", one8->Get());
 		}
 		else if(kind = 9) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
-			if(json = Nil) { return Nil; };
-			FpOperation(b, "operation", API.Google.Gemini.GeminiOperation->New(json));
+			one9 := GeminiOperation->ParseOperation(text);
+			if(<>one9->IsOk()) { return Nil; };
+			FpOperation(b, "operation", one9->Get());
 		}
 		else if(kind = 10) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
-			if(json = Nil) { return Nil; };
-			FpStore(b, "store", API.Google.Gemini.FileSearchStore->New(json));
+			one10 := FileSearchStore->ParseStore(text);
+			if(<>one10->IsOk()) { return Nil; };
+			FpStore(b, "store", one10->Get());
 		}
 		else if(kind = 11) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
-			if(json = Nil) { return Nil; };
-			FpDocument(b, "document", API.Google.Gemini.FileSearchDocument->New(json));
+			one11 := FileSearchStore->ParseDocument(text);
+			if(<>one11->IsOk()) { return Nil; };
+			FpDocument(b, "document", one11->Get());
 		}
 		else if(kind = 12) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
-			if(json = Nil) { return Nil; };
-			FpWebhook(b, "webhook", API.Google.Gemini.Webhook->New(json));
+			one12 := Webhook->ParseWebhook(text);
+			if(<>one12->IsOk()) { return Nil; };
+			FpWebhook(b, "webhook", one12->Get());
 		}
 		else if(kind = 16) {
-			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			json := System.Utility.StrictJson->Parse(text);
 			if(json = Nil) { return Nil; };
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) { return Nil; };
 			results := API.Google.Gemini.Corpus.Corpus->ParseQueryResults(json);
 			if(results = Nil) { return Nil; };
 			each(i : results) {
@@ -1263,15 +1047,14 @@ class Oracle {
 			};
 		}
 		else if(kind = 17) {
-			one17 := API.Google.Gemini.Interaction->ParseInteraction(text);
-			if(one17 = Nil) { return Nil; };
-			FpInteraction(b, "interaction", one17);
+			reply := GeminiInteractionModel->New("m", "k")->ParseBody(text);
+			if(<>reply->IsOk()) { return Nil; };
+			FpReply(b, "reply", reply);
 		}
 		else if(kind = 18) {
-			list18 := API.Google.Gemini.Model->ParseCandidates(text);
-			if(list18 = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) { return Nil; };
-			Fp(b, "count", list18->Size()->ToString());
-			each(i : list18) { FpCandidate(b, "[{$i}]", list18->Get(i)); };
+			reply := GeminiModel->New("m", "k")->ParseBody(text);
+			if(<>reply->IsOk()) { return Nil; };
+			FpReply(b, "reply", reply);
 		};
 
 		return b;
@@ -1281,10 +1064,9 @@ class Oracle {
 		list := Vector->New()<Sample>;
 		list->AddBack(Sample->New("Gemini model list", 0, "{'models':[{'name':'models/gemini-x','version':'001','displayName':'Gemini X','description':'d','inputTokenLimit':1048576,'outputTokenLimit':8192,'supportedGenerationMethods':['generateContent','countTokens'],'temperature':1.0,'maxTemperature':2.0,'topP':0.95,'topK':40,'thinking':true}],'nextPageToken':'t'}", "name", "-.nextPageToken"));
 		list->AddBack(Sample->New("Gemini model", 1, "{'name':'models/gemini-x','version':'001','displayName':'Gemini X','description':'d','inputTokenLimit':1048576,'outputTokenLimit':8192,'supportedGenerationMethods':['generateContent','countTokens'],'temperature':1.0,'maxTemperature':2.0,'topP':0.95,'topK':40,'thinking':true}", "name", ""));
-		list->AddBack(Sample->New("Gemini embedding", 2, "{'embedding':{'values':[0.1,0.2,0.3]}}", "embedding,values", ""));
 		list->AddBack(Sample->New("Gemini batch embeddings", 3, "{'embeddings':[{'values':[0.1,0.2]},{'values':[0.3,0.4]}]}", "embeddings,values", ""));
 		list->AddBack(Sample->New("Gemini token count", 4, "{'totalTokens':42,'cachedContentTokenCount':0,'promptTokensDetails':[{'modality':'TEXT','tokenCount':42}]}", "totalTokens", ".promptTokensDetails,-.cachedContentTokenCount"));
-		list->AddBack(Sample->New("Gemini file list", 5, "{'files':[{'name':'files/f1','displayName':'d','mimeType':'text/plain','sizeBytes':'120','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expirationTime':'2026-01-03T00:00:00Z','sha256Hash':'aGk=','uri':'https://example.com/files/f1','downloadUri':'https://example.com/d','state':'ACTIVE','source':'UPLOADED'}],'nextPageToken':'t'}", "name", "-.files[0].downloadUri,-.files[0].expirationTime,-.files[0].sha256Hash,-.files[0].source,-.files[0].updateTime"));
+		list->AddBack(Sample->New("Gemini file list", 5, "{'files':[{'name':'files/f1','displayName':'d','mimeType':'text/plain','sizeBytes':'120','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expirationTime':'2026-01-03T00:00:00Z','sha256Hash':'aGk=','uri':'https://example.com/files/f1','downloadUri':'https://example.com/d','state':'ACTIVE','source':'UPLOADED'}],'nextPageToken':'t'}", "name", "-.nextPageToken,-.files[0].downloadUri,-.files[0].expirationTime,-.files[0].sha256Hash,-.files[0].source,-.files[0].updateTime"));
 		list->AddBack(Sample->New("Gemini file", 6, "{'name':'files/f1','displayName':'d','mimeType':'text/plain','sizeBytes':'120','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expirationTime':'2026-01-03T00:00:00Z','sha256Hash':'aGk=','uri':'https://example.com/files/f1','downloadUri':'https://example.com/d','state':'ACTIVE','source':'UPLOADED'}", "", "-.downloadUri,-.expirationTime,-.sha256Hash,-.source,-.updateTime"));
 		list->AddBack(Sample->New("Gemini cached content list", 7, "{'cachedContents':[{'name':'cachedContents/c1','model':'models/gemini-x','displayName':'d','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expireTime':'2026-01-02T00:00:00Z','usageMetadata':{'totalTokenCount':100}}],'nextPageToken':'t'}", "name", "-.nextPageToken"));
 		list->AddBack(Sample->New("Gemini cached content", 8, "{'name':'cachedContents/c1','model':'models/gemini-x','displayName':'d','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expireTime':'2026-01-02T00:00:00Z','usageMetadata':{'totalTokenCount':100}}", "name", ""));
@@ -1294,7 +1076,8 @@ class Oracle {
 		list->AddBack(Sample->New("Gemini webhook", 12, "{'id':'wh_1','name':'webhooks/wh_1','uri':'https://example.com/hook','state':'ENABLED','new_signing_secret':'sec','subscribed_events':['batch.succeeded','batch.failed']}", "", ""));
 		list->AddBack(Sample->New("Gemini query results", 16, "{'relevantChunks':[{'chunkRelevanceScore':0.5,'chunk':{'name':'corpora/c1/documents/d1/chunks/k1','data':{'stringValue':'text'},'customMetadata':[{'key':'a','stringValue':'b'}]}}]}", "", "-.relevantChunks[0].chunk.name"));
 		list->AddBack(Sample->New("Gemini interaction", 17, "{'id':'v1_w1','status':'requires_action','model':'mdl-w2','role':'model','steps':[{'type':'model_output','content':[{'type':'text','text':'Answer_w3'}]},{'type':'function_call','id':'call_w4','name':'fn_w5','arguments':{'z':7919}}],'usage':{'total_input_tokens':4243,'total_output_tokens':5167,'total_tokens':9410}}", "", ""));
-		list->AddBack(Sample->New("Gemini generated content", 18, "{'candidates':[{'content':{'role':'model','parts':[{'text':'Answer'},{'executableCode':{'language':'PYTHON','code':'code_w5'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'out_w6'}},{'fileData':{'mimeType':'image/png','fileUri':'gs://w7/file'}},{'functionCall':{'name':'fn_w8','args':{'a':7919},'id':'id_w9'}},{'functionResponse':{'name':'fn_w18','response':{'r':'res_w19'}}},{'inlineData':{'mimeType':'audio/wav','data':'QkJCQg=='}},{'text':'Vid_w20','videoMetadata':{'startOffset':'1s','endOffset':'2s'}}]},'index':0,'finishReason':'STOP','finishMessage':'done_w10','tokenCount':5167,'avgLogprobs':-0.5,'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://w11.example/','license':'lic_w12'}]},'groundingMetadata':{'webSearchQueries':['query_w13'],'groundingChunks':[{'web':{'uri':'https://w14.example/','title':'title_w15'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':6,'text':'Answer'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'searchEntryPoint':{'renderedContent':'<b>w16</b>'}},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://w17.example/','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]},'logprobsResult':{'topCandidates':[],'chosenCandidates':[{'token':'Answer','logProbability':-0.5}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410,'thoughtsTokenCount':77,'cachedContentTokenCount':79,'toolUsePromptTokenCount':83,'promptTokensDetails':[{'modality':'TEXT','tokenCount':4243}],'candidatesTokensDetails':[{'modality':'TEXT','tokenCount':5167}]},'responseId':'resp_w3','modelVersion':'mdl-w4','createTime':'2026-01-01T00:00:00Z'}", "", ""));
+		list->AddBack(Sample->New("Gemini generated content", 18, "{'candidates':[{'content':{'role':'model','parts':[{'text':'Answer'},{'executableCode':{'language':'PYTHON','code':'code_w5'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'out_w6'}},{'fileData':{'mimeType':'image/png','fileUri':'gs://w7/file'}},{'functionCall':{'name':'fn_w8','args':{'a':7919},'id':'id_w9'}},{'functionResponse':{'name':'fn_w18','response':{'r':'res_w19'}}},{'inlineData':{'mimeType':'audio/wav','data':'QkJCQg=='}},{'text':'Vid_w20','videoMetadata':{'startOffset':'1s','endOffset':'2s'}}]},'index':0,'finishReason':'STOP','finishMessage':'done_w10','tokenCount':5167,'avgLogprobs':-0.5,'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://w11.example/','license':'lic_w12'}]},'groundingMetadata':{'webSearchQueries':['query_w13'],'groundingChunks':[{'web':{'uri':'https://w14.example/','title':'title_w15'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':6,'text':'Answer'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'searchEntryPoint':{'renderedContent':'<b>w16</b>'}},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://w17.example/','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]},'logprobsResult':{'topCandidates':[],'chosenCandidates':[{'token':'Answer','logProbability':-0.5}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410,'thoughtsTokenCount':77,'cachedContentTokenCount':79,'toolUsePromptTokenCount':83,'promptTokensDetails':[{'modality':'TEXT','tokenCount':4243}],'candidatesTokensDetails':[{'modality':'TEXT','tokenCount':5167}]},'responseId':'resp_w3','modelVersion':'mdl-w4','createTime':'2026-01-01T00:00:00Z'}", "",
+			"~.candidates[0].content.parts[1],.candidates[0].logprobsResult,~.usageMetadata.promptTokenCount,~.usageMetadata.toolUsePromptTokenCount,~.usageMetadata.candidatesTokenCount"));
 		return list;
 	}
 

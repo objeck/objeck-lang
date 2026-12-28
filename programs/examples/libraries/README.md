@@ -45,7 +45,7 @@ Run them from this folder. The first lines of each file say how to compile and r
 | Program | What it does | `-lib` | Needs | Page |
 |---|---|---|---|---|
 | [`openai.obs`](openai.obs) | Ask an OpenAI model. | `openai,net,net_server,json,misc,cipher` | API key to send | [openai](../../../docs/libraries/openai.md) |
-| [`gemini.obs`](gemini.obs) | Ask a Gemini model. | `gemini,net,net_server,json,misc,cipher` | API key to send | [gemini](../../../docs/libraries/gemini.md) |
+| [`gemini.obs`](gemini.obs) | Ask a Gemini model and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | API key to send | [ai_api](../../../docs/libraries/ai_api.md) |
 | [`anthropic.obs`](anthropic.obs) | Ask a Claude model and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | API key to send | [ai_api](../../../docs/libraries/ai_api.md) |
 | [`ollama.obs`](ollama.obs) | Ask a model running on your machine and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | an Ollama server | [ollama](../../../docs/libraries/ollama.md) |
 | [`ai_api.obs`](ai_api.obs) | Ask any chat model the same way: options, chat and streaming. | `ai_api,llm_util,regex,json,net,cipher,misc` | nothing | [ai_api](../../../docs/libraries/ai_api.md) |

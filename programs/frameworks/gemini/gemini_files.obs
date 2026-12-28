@@ -12,17 +12,14 @@
 #        gemini_files delete files/<id>
 #
 
-use API.Google.Gemini;
+use API.AI, API.Google.Gemini;
 use System.IO.Filesystem;
 
 bundle Default {
 	class GeminiFiles {
 		function : Main(args : String[]) ~ Nil {
-			token := EndPoint->GetApiKey();
-			if(token = Nil) {
-				"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
-				Runtime->Exit(1);
-			};
+			# the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat
+			endpoint := AiEndpoint->Gemini();
 
 			command := "list";
 			if(args->Size() > 0) {
@@ -34,64 +31,67 @@ bundle Default {
 				mime_type := args[2];
 
 				data := FileReader->ReadBinaryFile(filename);
-				if(data = Nil | data->Size() = 0) {
+				if(data = Nil) {
 					"Error: unable to read '{$filename}'"->ErrorLine();
 					return;
 				};
 
-				"Uploading '{$filename}' ({$data->Size()} bytes)..."->PrintLine();
-				file := FileManager->Upload(filename, data, mime_type, token);
-				if(file <> Nil) {
-					"Uploaded: {$file->GetName()}"->PrintLine();
-					"URI: {$file->GetUri()}"->PrintLine();
-					"State: {$file->GetState()}"->PrintLine();
+				size := data->Size();
+				"Uploading '{$filename}' ({$size} bytes)..."->PrintLine();
+				uploaded := FileManager->Upload(endpoint, filename, data, mime_type);
+				if(uploaded->IsOk()) {
+					file := uploaded->Get();
+					"Uploaded: {$(file->GetName())}"->PrintLine();
+					"URI: {$(file->GetUri())}"->PrintLine();
+					"State: {$(file->GetState())}"->PrintLine();
 				}
 				else {
-					"Upload failed"->ErrorLine();
+					"Upload failed: {$(uploaded->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("list")) {
-				files := FileManager->List(token);
-				if(files <> Nil) {
+				listed := FileManager->List(endpoint);
+				if(listed->IsOk()) {
+					files := listed->Get();
 					count := files->Size();
 					"Files ({$count}):"->PrintLine();
 					each(file in files) {
 						name := file->GetName();
 						state := file->GetState();
-						size := file->GetSizeBytes();
+						size_text := file->GetSizeBytes();
 						mime := file->GetMimeType();
-						"  {$name}  {$mime}  state={$state}  bytes={$size}"->PrintLine();
+						"  {$name}  {$mime}  state={$state}  bytes={$size_text}"->PrintLine();
 					};
 				}
 				else {
-					"List failed"->ErrorLine();
+					"List failed: {$(listed->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("get") & args->Size() = 2) {
-				file_name := args[1];
-				file := FileManager->Get(file_name, token);
-				if(file <> Nil) {
-					"Name: {$file->GetName()}"->PrintLine();
-					"Display: {$file->GetDisplayName()}"->PrintLine();
-					"MIME: {$file->GetMimeType()}"->PrintLine();
-					"Size: {$file->GetSizeBytes()} bytes"->PrintLine();
-					"URI: {$file->GetUri()}"->PrintLine();
-					"State: {$file->GetState()}"->PrintLine();
+				got := FileManager->Get(endpoint, args[1]);
+				if(got->IsOk()) {
+					file := got->Get();
+					"Name: {$(file->GetName())}"->PrintLine();
+					"Display: {$(file->GetDisplayName())}"->PrintLine();
+					"MIME: {$(file->GetMimeType())}"->PrintLine();
+					"Size: {$(file->GetSizeBytes())} bytes"->PrintLine();
+					"URI: {$(file->GetUri())}"->PrintLine();
+					"State: {$(file->GetState())}"->PrintLine();
 					active := file->IsActive();
 					"Active: {$active}"->PrintLine();
 				}
 				else {
-					"Not found: {$file_name}"->ErrorLine();
+					"Not found: {$(got->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("delete") & args->Size() = 2) {
 				file_name := args[1];
-				ok := FileManager->Delete(file_name, token);
-				if(ok) {
+				status := FileManager->Delete(endpoint, file_name);
+				if(status->IsOk()) {
 					"Deleted: {$file_name}"->PrintLine();
 				}
 				else {
-					"Delete failed for: {$file_name}"->ErrorLine();
+					"Delete failed: {$(status->GetError())}"->ErrorLine();
 				};
 			}
 			else {

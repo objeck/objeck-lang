@@ -33,7 +33,7 @@ use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
 # for the classes the generic results hold
-use API.Google.Gemini, API.OpenAI.Chat;
+use API.OpenAI.Chat;
 
 # what a reply came to
 class Seen {
@@ -358,8 +358,6 @@ class AiMutationTest {
 
 		port := @port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 
 		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
 			before := @failures;
@@ -615,9 +613,9 @@ class AiMutationTest {
 					body := Change->Apply(json, path, kind);
 				};
 				if(body <> Nil) {
-					interaction := API.Google.Gemini.Interaction->ParseInteraction(body);
+					interaction := GeminiInteractionModel->New("m", "k")->ParseBody(body);
 					@checks += 1;
-					if(interaction <> Nil) {
+					if(interaction->IsOk()) {
 						words := interaction->GetText();
 						if(words = Nil | words->Size() = 0) {
 							@failures += 1;
@@ -631,7 +629,7 @@ class AiMutationTest {
 
 		call := "{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"f\",\"arguments\":{}}";
 		@checks += 1;
-		if(API.Google.Gemini.Interaction->ParseInteraction("{\"id\":\"v1\",\"status\":\"requires_action\",\"steps\":[{$call},{$call}]}") <> Nil) {
+		if(GeminiInteractionModel->New("m", "k")->ParseBody("{\"id\":\"v1\",\"status\":\"requires_action\",\"steps\":[{$call},{$call}]}")->IsOk()) {
 			@failures += 1;
 			"  [FAIL] Gemini interaction, two calls with one id are accepted"->PrintLine();
 		};
@@ -640,9 +638,9 @@ class AiMutationTest {
 		speakers := ["", "\"role\":\"model\",", "\"role\":\"user\",", "\"role\":\"assistant\","];
 		each(i : speakers) {
 			named := speakers[i];
-			whole := API.Google.Gemini.Interaction->ParseInteraction("{\"id\":\"v1\",{$named}\"status\":\"requires_action\",\"steps\":[{$call}]}");
+			whole := GeminiInteractionModel->New("m", "k")->ParseBody("{\"id\":\"v1\",{$named}\"status\":\"requires_action\",\"steps\":[{$call}]}");
 			@checks += 1;
-			if(<>(i < 2 ? whole <> Nil : whole = Nil)) {
+			if(whole->IsOk() <> (i < 2)) {
 				@failures += 1;
 				"  [FAIL] Gemini interaction, speaker {$i}: the whole reply"->PrintLine();
 			};
@@ -651,20 +649,14 @@ class AiMutationTest {
 			events += "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{$call}}\n\n";
 			events += "data: {\"event_type\":\"step.stop\",\"index\":0}\n\n";
 			events += "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"v1\",{$named}\"status\":\"requires_action\"}}\n\n";
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
 			Served->Set("text/event-stream", events);
-			stream := API.Google.Gemini.Interaction->Stream(API.Google.Gemini.InteractionRequest->New("m")->SetInput("hi"), "k");
-			streamed : API.Google.Gemini.Interaction := Nil;
-			if(stream <> Nil) {
-				while(stream->HasNext()) {
-					stream->Next();
-				};
-				if(API.Google.Gemini.EndPoint->GetLastError() = Nil) {
-					streamed := stream->GetInteraction();
-				};
+			endpoint := AiEndpoint->New("https://localhost:{$@port}/v1beta")->SetCertificate(@cert);
+			stream := GeminiInteractionModel->New("m", "k")->SetEndpoint(endpoint)->Stream("hi");
+			while(stream->HasNext()) {
+				stream->Next();
 			};
 			@checks += 1;
-			if(<>(i < 2 ? streamed <> Nil : streamed = Nil)) {
+			if(stream->GetReply()->IsOk() <> (i < 2)) {
 				@failures += 1;
 				"  [FAIL] Gemini interaction, speaker {$i}: the stream"->PrintLine();
 			};
@@ -1019,7 +1011,6 @@ class AiMutationTest {
 	# a whole reply, read
 	function : Whole(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
 
 		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
 			Served->Set("application/json", body);
@@ -1043,15 +1034,10 @@ class AiMutationTest {
 			Served->Set("application/json", body);
 			return OfReply(AiChat->New(Claude())->Send("hi"));
 		};
+		# the adapter through a conversation; the GeminiModel surface parses the body alone
 		if(surface = Surface->GEMINI->As(Int)) {
-			candidates := API.Google.Gemini.Model->ParseCandidates(body);
-			if(candidates = Nil) {
-				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
-			};
-			if(candidates->Size() = 0) {
-				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
-			};
-			return OfCandidate(candidates->Get(0));
+			Served->Set("application/json", body);
+			return OfReply(AiChat->New(Gemma())->Send("hi"));
 		};
 		# the adapter through a conversation; the OllamaModel surface parses the body alone
 		if(surface = Surface->OLLAMA->As(Int)) {
@@ -1191,25 +1177,9 @@ class AiMutationTest {
 		return seen;
 	}
 
-	function : OfCandidate(candidate : API.Google.Gemini.Candidate) ~ Seen {
-		input := 0;
-		output := 0;
-		usage := candidate->GetUsage();
-		if(usage <> Nil) {
-			input := usage->GetPromptTokens();
-			output := usage->GetCandidatesTokens();
-		};
-		seen := Seen->New(candidate->GetAllText(), candidate->GetFinishReason(), input, output);
-		made := candidate->GetFunctionCalls();
-		each(i : made) {
-			given := made->Get(i)->GetArgs();
-			arguments : String := Nil;
-			if(given <> Nil) {
-				arguments := given->ToString();
-			};
-			seen->Call(made->Get(i)->GetId(), made->Get(i)->GetName(), arguments);
-		};
-		return seen;
+	function : Gemma() ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@port}/v1beta")->SetCertificate(@cert);
+		return GeminiModel->New("gemini-test", "k")->SetEndpoint(endpoint);
 	}
 
 	function : Llama() ~ AiModel {
@@ -1220,7 +1190,6 @@ class AiMutationTest {
 	# a streamed reply, read to its end
 	function : Streamed(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		type := surface = Surface->STREAM_OLLAMA->As(Int) ? "application/x-ndjson" : "text/event-stream";
 		Served->Set(type, body);
 
@@ -1256,17 +1225,11 @@ class AiMutationTest {
 			return OfReply(stream->GetReply());
 		};
 		if(surface = Surface->STREAM_GEMINI->As(Int)) {
-			content := API.Google.Gemini.Content->New("user");
-			content->AddPart(API.Google.Gemini.TextPart->New("hi"));
-			stream := API.Google.Gemini.Model->StreamContent("gemini-test", content, "k");
-			if(stream = Nil) {
-				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
+			stream := Gemma()->Stream("hi");
+			while(stream->HasNext()) {
+				stream->Next();
 			};
-			candidate := stream->GetCandidate();
-			if(candidate = Nil) {
-				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
-			};
-			return OfCandidate(candidate);
+			return OfReply(stream->GetReply());
 		};
 
 		stream := Llama()->Stream("hi");

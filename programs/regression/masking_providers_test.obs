@@ -89,13 +89,16 @@ class MaskingProvidersTest {
 		Masked("Anthropic", reply->GetError());
 	}
 
+	# what the gemini library's requests go through (API.AI.AiRest), and a failure the library reads
 	function : Gemini() ~ Nil {
 		"-- Gemini"->PrintLine();
 		key := "abcdefghijkl";
-		API.Google.Gemini.EndPoint->SetApiKey(key);
-		API.Google.Gemini.EndPoint->SetLastError(Message());
-		Masked("Gemini", API.Google.Gemini.EndPoint->GetLastError());
-		Read("Gemini", API.Google.Gemini.EndPoint->StrikeKey(Document(key), key), key);
+		endpoint := API.AI.AiEndpoint->Gemini()->SetKey(key);
+		rest := API.AI.AiRest->New(endpoint, "the Gemini API", "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat",
+			"generativelanguage.googleapis.com", "x-goog-api-key");
+		Read("Gemini", rest->Struck(Document(key)), key);
+		made := API.Google.Gemini.Models->ParseModel("{\"error\":{\"message\":\"{$Message()}\"}}");
+		Masked("Gemini library", made->GetError());
 	}
 
 	# what the ollama library's requests go through (API.AI.AiRest), and a failure the library reads
@@ -119,6 +122,8 @@ class MaskingProvidersTest {
 		Masked("OpenAIChatModel", reply->GetError());
 		reply := API.AI.GeminiModel->New("m", "abcdefghijkl")->ParseBody(body);
 		Masked("GeminiModel", reply->GetError());
+		reply := API.AI.GeminiInteractionModel->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("GeminiInteractionModel", reply->GetError());
 		reply := API.AI.OllamaModel->New("m")->ParseBody("{\"error\":\"{$Message()}\"}");
 		Masked("OllamaModel", reply->GetError());
 		# said by the provider in a body that is not an error document

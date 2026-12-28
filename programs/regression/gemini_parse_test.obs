@@ -1,29 +1,23 @@
-# EXTRA_LIBS: gemini,misc,json,net,net_server,cipher
+# EXTRA_LIBS: gemini,misc,json,net,net_server,cipher,ai_api,llm_util,regex
 #~
-API.Google.Gemini response parsing, tested offline from recorded bodies that
-follow the public API reference (no key, no network). Each Parse* function is
-the half of an API call that turns the HTTP body into objects.
+Gemini response parsing, tested offline from recorded bodies that follow the public API reference (no
+key, no network): GeminiModel and GeminiEmbedder in API.AI, and the Parse* half of each call of the
+gemini library that turns a body into objects.
 
 Defects this guards:
-- A prompt blocked by a safety filter returns 'promptFeedback' and no
-  'candidates'; iterating the missing array dereferenced Nil.
-- A candidate stopped for SAFETY may carry no 'content'; reading its role
-  dereferenced Nil.
-- A functionCall part with no registered callback dereferenced the Nil callback
-  map, and an unmodelled part left a Nil part that GetAllText() dereferenced.
-- An API error was printed but never recorded, so GetLastError() returned Nil.
-- A model without 'description' or 'version' (both optional) dereferenced Nil.
-- An embedding body without 'embedding/values' dereferenced Nil.
-- GenerationConfig was an empty class and the 'config' argument was ignored.
+- A prompt blocked by a safety filter returns 'promptFeedback' and no 'candidates'.
+- A candidate stopped for SAFETY may carry no 'content'.
+- A functionCall part is a call, and leaves the text as it was.
+- An API error is a failure that says why, not an empty result.
+- A model without 'description' or 'version' (both optional) is read.
+- An embedding body without its values is a failure.
+- Each generation setting is sent, and none that was not set.
 
-It also checks which upload URLs FileManager->Upload may send a file to, the
-googleapis.com rule included, which no local server can stand in for.
-
-Embedding fixtures avoid exponent notation (real bodies often carry values such
-as -4.0583e-05); add such cases once the JSON lexer reads them.
+It also checks which upload URLs FileManager->Upload may send a file to, the googleapis.com rule
+included, which no local server can stand in for.
 ~#
 
-use Collection, API.Google.Gemini;
+use Collection, Data.JSON, API.AI, API.Google.Gemini;
 
 class GeminiParseTest {
   @failures : static : Int;
@@ -50,13 +44,16 @@ class GeminiParseTest {
     return a <> Nil & a->Equals(b);
   }
 
-  function : HasError(text : String) ~ Bool {
-    err := EndPoint->GetLastError();
-    return err <> Nil & err->Find(text) > -1;
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
   }
 
   function : ErrorBody() ~ String {
     return "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]}}";
+  }
+
+  function : Read(body : String) ~ AiReply {
+    return GeminiModel->New("m", "unused")->ParseBody(body);
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -82,124 +79,111 @@ class GeminiParseTest {
     "generateContent"->PrintLine();
 
     body := "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"The Eiffel Tower is a wrought-iron lattice tower in Paris.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"avgLogprobs\":-0.0849,\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"probability\":\"NEGLIGIBLE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"probability\":\"NEGLIGIBLE\"}]}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":14,\"totalTokenCount\":22,\"promptTokensDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":8}]},\"modelVersion\":\"gemini-2.0-flash\",\"responseId\":\"mBY0aPr2BJ2vz7IPsdHhgQ0\"}";
-    candidates := Model->ParseCandidates(body);
-    Check("a reply parses", candidates <> Nil & candidates->Size() = 1);
-    if(candidates <> Nil & candidates->Size() = 1) {
-      candidate := candidates->Get(0);
-      Check("text", Same(candidate->GetAllText(), "The Eiffel Tower is a wrought-iron lattice tower in Paris."));
-      Check("role", Same(candidate->GetRole(), "model"));
-      Check("finish reason", Same(candidate->GetFinishReason(), "STOP"));
-      ratings := candidate->GetSafetyRatings();
-      Check("safety ratings", ratings->Size() = 2 & Same(ratings->Get(0)->GetFirst(), "HARM_CATEGORY_HATE_SPEECH"));
-      Check("ToString does not crash", candidate->ToString() <> Nil);
-    };
+    reply := Read(body);
+    Check("a reply parses", reply->IsOk());
+    Check("text", Same(reply->GetText(), "The Eiffel Tower is a wrought-iron lattice tower in Paris."));
+    Check("finish reason", Same(reply->GetRawStopReason(), "STOP"));
+    Check("usage", reply->GetInputTokens() = 8 & reply->GetOutputTokens() = 14);
+    Check("model and id", Same(reply->GetModel(), "gemini-2.0-flash") & Same(reply->GetId(), "mBY0aPr2BJ2vz7IPsdHhgQ0"));
+    raw := reply->GetRaw();
+    Check("safety ratings are in the raw reply",
+      raw <> Nil & Same(raw->FindElements("candidates/[0]/safetyRatings/[0]/category")->GetString(), "HARM_CATEGORY_HATE_SPEECH"));
 
-    # several parts read as one text; a thinking model's reply has no safetyRatings
+    # several parts read as one text; thinking is counted with the output
     body := "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"First, \"},{\"text\":\"second.\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":4,\"totalTokenCount\":40,\"thoughtsTokenCount\":31},\"modelVersion\":\"gemini-2.5-flash\"}";
-    candidates := Model->ParseCandidates(body);
-    Check("a multi-part reply parses", candidates <> Nil & candidates->Size() = 1);
-    if(candidates <> Nil & candidates->Size() = 1) {
-      Check("parts concatenate", Same(candidates->Get(0)->GetAllText(), "First, second."));
-      Check("no safety ratings", candidates->Get(0)->GetSafetyRatings()->Size() = 0);
-    };
+    reply := Read(body);
+    Check("a multi-part reply parses", reply->IsOk());
+    Check("parts concatenate", Same(reply->GetText(), "First, second."));
+    Check("thoughts are counted, in the output too", reply->GetReasoningTokens() = 31 & reply->GetOutputTokens() = 35);
 
     # a blocked prompt: no candidates at all
-    EndPoint->SetLastError(Nil);
     body := "{\"promptFeedback\":{\"blockReason\":\"SAFETY\",\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"probability\":\"HIGH\"}]},\"usageMetadata\":{\"promptTokenCount\":12,\"totalTokenCount\":12},\"modelVersion\":\"gemini-2.0-flash\"}";
-    candidates := Model->ParseCandidates(body);
-    Check("a blocked prompt yields no candidates", candidates <> Nil & candidates->Size() = 0);
-    Check("a blocked prompt sets the last error", HasError("SAFETY"));
+    reply := Read(body);
+    Check("a blocked prompt is a refusal that says why",
+      <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED & Has(reply->GetError(), "SAFETY"));
 
     # a candidate stopped by a safety filter: no content
     body := "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"index\":0,\"safetyRatings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"probability\":\"NEGLIGIBLE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"probability\":\"HIGH\",\"blocked\":true}]}],\"usageMetadata\":{\"promptTokenCount\":9,\"totalTokenCount\":9},\"modelVersion\":\"gemini-1.5-flash\"}";
-    candidates := Model->ParseCandidates(body);
-    Check("a SAFETY candidate parses", candidates <> Nil & candidates->Size() = 1);
-    if(candidates <> Nil & candidates->Size() = 1) {
-      candidate := candidates->Get(0);
-      Check("a SAFETY candidate has no parts", candidate->GetParts()->Size() = 0 & Same(candidate->GetAllText(), ""));
-      Check("SAFETY finish reason", Same(candidate->GetFinishReason(), "SAFETY"));
-      Check("SAFETY ratings kept", candidate->GetSafetyRatings()->Size() = 2 & Same(candidate->GetSafetyRatings()->Get(1)->GetSecond(), "HIGH"));
-      Check("SAFETY ToString does not crash", candidate->ToString() <> Nil);
-    };
+    reply := Read(body);
+    Check("a SAFETY candidate is a filtered reply", <>reply->IsOk() & Same(reply->GetStopReason(), "filtered"));
+    Check("with no text", reply->GetText() = Nil | reply->GetText()->Size() = 0);
+    raw := reply->GetRaw();
+    Check("and its ratings in the raw reply",
+      raw <> Nil & Same(raw->FindElements("candidates/[0]/safetyRatings/[1]/probability")->GetString(), "HIGH"));
 
-    # a function call with no callbacks registered
+    # a function call
     body := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_current_weather\",\"args\":{\"location\":\"Boston\"}}}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":30,\"candidatesTokenCount\":8,\"totalTokenCount\":38}}";
-    candidates := Model->ParseCandidates(body);
-    Check("a function call reply parses", candidates <> Nil & candidates->Size() = 1);
-    if(candidates <> Nil & candidates->Size() = 1) {
-      Check("a function call has no text", Same(candidates->Get(0)->GetAllText(), ""));
-    };
+    reply := Read(body);
+    Check("a function call reply parses", reply->IsOk() & reply->GetToolCalls()->Size() = 1);
+    Check("a function call has no text", reply->GetText() = Nil | reply->GetText()->Size() = 0);
 
     # errors
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Model->ParseCandidates(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("API key not valid"));
-    Check("the error status is kept", HasError("INVALID_ARGUMENT"));
-    EndPoint->SetLastError(Nil);
-    Check("a non-JSON body yields Nil", Model->ParseCandidates("<html><body>503 Service Unavailable</body></html>") = Nil);
-    Check("a non-JSON body sets the last error", EndPoint->GetLastError() <> Nil);
-    Check("a Nil body yields Nil", Model->ParseCandidates(Nil) = Nil);
+    reply := Read(ErrorBody());
+    Check("an error body is a failure", <>reply->IsOk() & Has(reply->GetError(), "API key not valid"));
+    Check("the error status is kept", Has(reply->GetError(), "INVALID_ARGUMENT"));
+    reply := Read("<html><body>503 Service Unavailable</body></html>");
+    Check("a non-JSON body is a failure", <>reply->IsOk() & reply->GetError() <> Nil);
+    Check("a Nil body is a failure", <>Read(Nil)->IsOk());
   }
 
   function : TestModels() ~ Nil {
     "models"->PrintLine();
 
     body := "{\"models\":[{\"name\":\"models/gemini-2.5-flash\",\"version\":\"001\",\"displayName\":\"Gemini 2.5 Flash\",\"description\":\"Stable version of Gemini 2.5 Flash.\",\"inputTokenLimit\":1048576,\"outputTokenLimit\":65536,\"supportedGenerationMethods\":[\"generateContent\",\"countTokens\",\"createCachedContent\",\"batchGenerateContent\"],\"temperature\":1,\"topP\":0.95,\"topK\":64,\"maxTemperature\":2,\"thinking\":true},{\"name\":\"models/text-embedding-004\",\"version\":\"004\",\"displayName\":\"Text Embedding 004\",\"inputTokenLimit\":2048,\"outputTokenLimit\":1,\"supportedGenerationMethods\":[\"embedContent\"]}],\"nextPageToken\":\"Ch1tb2RlbHMvZ2VtaW5pLTIuNS1mbGFzaA==\"}";
-    models := Model->ParseModels(body);
-    Check("a model listing parses", models <> Nil & models->Size() = 2);
-    if(models <> Nil & models->Size() = 2) {
-      flash := models->Get(0);
+    listed := Models->ParseModels(body);
+    Check("a model listing parses", listed->IsOk() & listed->Get()->Size() = 2);
+    if(listed->IsOk() & listed->Get()->Size() = 2) {
+      flash := listed->Get()->Get(0);
       Check("model name", Same(flash->GetName(), "models/gemini-2.5-flash"));
       Check("display name", Same(flash->GetDisplayName(), "Gemini 2.5 Flash"));
       Check("token limits", flash->GetInputTokenLimit() = 1048576 & flash->GetOutputTokenLimit() = 65536);
       Check("generation methods", flash->GetGenerationMethods()->Size() = 4 & Same(flash->GetGenerationMethods()->Get(0), "generateContent"));
       Check("topK", flash->GetTopK() = 64);
       Check("topP", Near(flash->GetTopP(), 0.95));
-      embed := models->Get(1);
+      embed := listed->Get()->Get(1);
       Check("a model without a description", embed->GetDescription() = Nil & Same(embed->GetVersion(), "004"));
     };
 
-    model := Model->ParseModel("{\"name\":\"models/gemini-2.0-flash\",\"version\":\"2.0\",\"displayName\":\"Gemini 2.0 Flash\",\"description\":\"Gemini 2.0 Flash\",\"inputTokenLimit\":1048576,\"outputTokenLimit\":8192,\"supportedGenerationMethods\":[\"generateContent\"]}");
-    Check("a single model parses", model <> Nil & Same(model->GetVersion(), "2.0") & model->GetOutputTokenLimit() = 8192);
+    one := Models->ParseModel("{\"name\":\"models/gemini-2.0-flash\",\"version\":\"2.0\",\"displayName\":\"Gemini 2.0 Flash\",\"description\":\"Gemini 2.0 Flash\",\"inputTokenLimit\":1048576,\"outputTokenLimit\":8192,\"supportedGenerationMethods\":[\"generateContent\"]}");
+    Check("a single model parses", one->IsOk() & Same(one->Get()->GetVersion(), "2.0") & one->Get()->GetOutputTokenLimit() = 8192);
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Model->ParseModels("{\"error\":{\"code\":404,\"message\":\"models/gemini-9 is not found for API version v1.\",\"status\":\"NOT_FOUND\"}}") = Nil);
-    Check("an error body sets the last error", HasError("is not found"));
+    listed := Models->ParseModels("{\"error\":{\"code\":404,\"message\":\"models/gemini-9 is not found for API version v1.\",\"status\":\"NOT_FOUND\"}}");
+    Check("an error body is a failure that says why", <>listed->IsOk() & Has(listed->GetError(), "is not found"));
   }
 
   function : TestEmbeddings() ~ Nil {
     "embeddings"->PrintLine();
 
-    values := Model->ParseEmbedding("{\"embedding\":{\"values\":[0.013168523,-0.008711704,-0.046782672,0.00069968984]}}");
-    Check("an embedding parses", values <> Nil & values->Size() = 4);
-    if(values <> Nil & values->Size() = 4) {
+    embedder := GeminiEmbedder->New("gemini-embedding-2", "unused");
+    read := embedder->ParseBody("{\"embeddings\":[{\"values\":[0.013168523,-0.008711704,-0.046782672,0.00069968984]}]}");
+    Check("an embedding parses", read->IsOk() & read->GetSize() = 1 & read->GetDimension() = 4);
+    if(read->IsOk() & read->GetDimension() = 4) {
+      values := read->GetVector(0);
       Check("first value", Near(values[0], 0.013168523));
       Check("negative value", Near(values[2], -0.046782672));
       Check("small value", Near(values[3], 0.00069968984));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Model->ParseEmbedding(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("API key not valid"));
-    EndPoint->SetLastError(Nil);
-    Check("a body without values yields Nil", Model->ParseEmbedding("{\"embedding\":{}}") = Nil);
-    Check("a body without values sets the last error", HasError("no embedding"));
+    read := embedder->ParseBody(ErrorBody());
+    Check("an error body is a failure that says why", <>read->IsOk() & Has(read->GetError(), "API key not valid"));
+    Check("a body without values is a failure", <>embedder->ParseBody("{\"embeddings\":[{}]}")->IsOk());
 
-    batch := Model->ParseBatchEmbeddings("{\"embeddings\":[{\"values\":[0.1,0.2,0.3]},{\"values\":[-0.4,0.5,-0.6]}]}");
-    Check("a batch embedding parses", batch <> Nil & batch->Size() = 2);
-    if(batch <> Nil & batch->Size() = 2) {
-      Check("batch dimensions", batch->Get(0)->Size() = 3 & batch->Get(1)->Size() = 3);
-      Check("batch value", Near(batch->Get(1)->Get()[2], -0.6));
+    batch := embedder->ParseBody("{\"embeddings\":[{\"values\":[0.1,0.2,0.3]},{\"values\":[-0.4,0.5,-0.6]}]}");
+    Check("a batch embedding parses", batch->IsOk() & batch->GetSize() = 2);
+    if(batch->IsOk() & batch->GetSize() = 2) {
+      Check("batch dimensions", batch->GetDimension() = 3);
+      values := batch->GetVector(1);
+      Check("batch value", Near(values[2], -0.6));
     };
-    Check("a batch error body yields Nil", Model->ParseBatchEmbeddings(ErrorBody()) = Nil);
   }
 
   function : TestCountTokens() ~ Nil {
     "countTokens"->PrintLine();
 
-    Check("a token count parses", Model->ParseTokenCount("{\"totalTokens\":31,\"promptTokensDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":31}]}") = 31);
-    Check("an error body yields -1", Model->ParseTokenCount(ErrorBody()) = -1);
-    Check("a body without a count yields -1", Model->ParseTokenCount("{}") = -1);
+    counted := Models->ParseTokenCount("{\"totalTokens\":31,\"promptTokensDetails\":[{\"modality\":\"TEXT\",\"tokenCount\":31}]}");
+    Check("a token count parses", counted->IsOk() & counted->Get()->Get() = 31);
+    Check("an error body is a failure", <>Models->ParseTokenCount(ErrorBody())->IsOk());
+    Check("a body without a count is a failure", <>Models->ParseTokenCount("{}")->IsOk());
   }
 
   function : TestFiles() ~ Nil {
@@ -207,28 +191,31 @@ class GeminiParseTest {
 
     body := "{\"files\":[{\"name\":\"files/abc-123\",\"displayName\":\"report.pdf\",\"mimeType\":\"application/pdf\",\"sizeBytes\":\"53210\",\"createTime\":\"2026-10-01T12:00:00.000000Z\",\"updateTime\":\"2026-10-01T12:00:00.000000Z\",\"expirationTime\":\"2026-10-03T12:00:00.000000Z\",\"sha256Hash\":\"ZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NQ==\",\"uri\":\"https://generativelanguage.googleapis.com/v1beta/files/abc-123\",\"state\":\"ACTIVE\",\"source\":\"UPLOADED\"},{\"name\":\"files/def-456\",\"mimeType\":\"video/mp4\",\"state\":\"PROCESSING\"}]}";
     files := FileManager->ParseList(body);
-    Check("a file listing parses", files <> Nil & files->Size() = 2);
-    if(files <> Nil & files->Size() = 2) {
-      Check("file name", Same(files->Get(0)->GetName(), "files/abc-123"));
-      Check("file size", Same(files->Get(0)->GetSizeBytes(), "53210"));
-      Check("file uri", Same(files->Get(0)->GetUri(), "https://generativelanguage.googleapis.com/v1beta/files/abc-123"));
-      Check("active file", files->Get(0)->IsActive());
-      Check("processing file", <>files->Get(1)->IsActive() & files->Get(1)->GetDisplayName() = Nil);
+    Check("a file listing parses", files->IsOk() & files->Get()->Size() = 2);
+    if(files->IsOk() & files->Get()->Size() = 2) {
+      first := files->Get()->Get(0);
+      second := files->Get()->Get(1);
+      Check("file name", Same(first->GetName(), "files/abc-123"));
+      Check("file size", Same(first->GetSizeBytes(), "53210"));
+      Check("file uri", Same(first->GetUri(), "https://generativelanguage.googleapis.com/v1beta/files/abc-123"));
+      Check("active file", first->IsActive());
+      Check("processing file", <>second->IsActive() & second->GetDisplayName() = Nil);
     };
 
-    Check("an empty listing", FileManager->ParseList("{}") <> Nil & FileManager->ParseList("{}")->Size() = 0);
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", FileManager->ParseList(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("API key not valid"));
+    empty := FileManager->ParseList("{}");
+    Check("an empty listing", empty->IsOk() & empty->Get()->Size() = 0);
+    failed := FileManager->ParseList(ErrorBody());
+    Check("an error body is a failure that says why", <>failed->IsOk() & Has(failed->GetError(), "API key not valid"));
   }
 
   function : TestCache() ~ Nil {
     "cachedContents"->PrintLine();
 
     item_body := "{\"name\":\"cachedContents/4d2x8x1p5q7r\",\"model\":\"models/gemini-2.0-flash-001\",\"createTime\":\"2026-10-01T12:00:00.000000Z\",\"updateTime\":\"2026-10-01T12:00:00.000000Z\",\"expireTime\":\"2026-10-01T12:05:00.000000Z\",\"displayName\":\"sherlock-jr\",\"usageMetadata\":{\"totalTokenCount\":4512}}";
-    item := CachedContent->ParseItem(item_body);
-    Check("a cache entry parses", item <> Nil);
-    if(item <> Nil) {
+    read := CachedContent->ParseItem(item_body);
+    Check("a cache entry parses", read->IsOk());
+    if(read->IsOk()) {
+      item := read->Get();
       Check("cache name", Same(item->GetName(), "cachedContents/4d2x8x1p5q7r"));
       Check("cache model", Same(item->GetModel(), "models/gemini-2.0-flash-001"));
       Check("cache display name", Same(item->GetDisplayName(), "sherlock-jr"));
@@ -237,26 +224,30 @@ class GeminiParseTest {
     };
 
     items := CachedContent->ParseList("{\"cachedContents\":[" + item_body + "," + item_body + "]}");
-    Check("a cache listing parses", items <> Nil & items->Size() = 2);
+    Check("a cache listing parses", items->IsOk() & items->Get()->Size() = 2);
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", CachedContent->ParseItem("{\"error\":{\"code\":400,\"message\":\"Cached content is too small. total_token_count=12, min_total_token_count=4096\",\"status\":\"INVALID_ARGUMENT\"}}") = Nil);
-    Check("an error body sets the last error", HasError("too small"));
+    read := CachedContent->ParseItem("{\"error\":{\"code\":400,\"message\":\"Cached content is too small. total_token_count=12, min_total_token_count=4096\",\"status\":\"INVALID_ARGUMENT\"}}");
+    Check("an error body is a failure that says why", <>read->IsOk() & Has(read->GetError(), "too small"));
+  }
+
+  function : Body(options : AiOptions) ~ JsonElement {
+    request := AiRequest->New("Name three rivers.");
+    if(options <> Nil) {
+      request->SetOptions(options);
+    };
+    return GeminiModel->New("m", "unused")->BuildBody(request);
   }
 
   function : TestGenerationConfig() ~ Nil {
     "generationConfig"->PrintLine();
 
-    contents := Vector->New()<Content>;
-    contents->AddBack(Content->New("user")->AddPart(TextPart->New("Name three rivers.")));
-
-    request := Model->BuildGenerateRequest(contents, Nil, Nil, Nil, Nil, Nil);
-    Check("no config, no generationConfig", request <> Nil & <>request->Has("generationConfig"));
+    request := Body(Nil);
+    Check("no options, no generationConfig", request <> Nil & <>request->Has("generationConfig"));
     Check("the prompt is in the request", Same(request->FindElements("contents/[0]/parts/[0]/text")->GetString(), "Name three rivers."));
 
-    config := GenerationConfig->New()->SetTemperature(0.25)->SetTopP(0.9)->SetTopK(40)->SetMaxOutputTokens(256)->AddStopSequence("END");
-    request := Model->BuildGenerateRequest(contents, Nil, Nil, Nil, config, Nil);
-    Check("config is sent", request->Has("generationConfig"));
+    stop := ["END"];
+    request := Body(AiOptions->New()->SetTemperature(0.25)->SetTopP(0.9)->SetTopK(40)->SetMaxTokens(256)->SetStop(stop));
+    Check("the settings are sent", request->Has("generationConfig"));
     Check("temperature", Near(request->FindElements("generationConfig/temperature")->GetFloat(), 0.25));
     Check("topP", Near(request->FindElements("generationConfig/topP")->GetFloat(), 0.9));
     Check("topK", request->FindElements("generationConfig/topK")->GetInt() = 40);
@@ -265,11 +256,12 @@ class GeminiParseTest {
     Check("unset values are left out", <>request->Get("generationConfig")->Has("candidateCount") & <>request->Get("generationConfig")->Has("seed"));
 
     # a temperature of 0.0 is a real setting, not "unset"
-    request := Model->BuildGenerateRequest(contents, Nil, Nil, Nil, GenerationConfig->New()->SetTemperature(0.0), Nil);
+    request := Body(AiOptions->New()->SetTemperature(0.0));
     Check("a zero temperature is sent", request->FindElements("generationConfig/temperature") <> Nil);
   }
+
   function : Allowed(location : String, base_url : String) ~ Bool {
-    return EndPoint->IsUploadUrl(location, base_url);
+    return GeminiUpload->IsUploadUrl(location, base_url);
   }
 
   function : TestUploadUrls() ~ Nil {
@@ -280,6 +272,7 @@ class GeminiParseTest {
     Check("with its port written out", Allowed("https://generativelanguage.googleapis.com:443/u", google));
     Check("in any case", Allowed("https://Generativelanguage.GoogleAPIs.com/u", google));
     Check("another Google API host", Allowed("https://eu-generativelanguage.googleapis.com/u", google));
+    Check("from the address with its version", Allowed("{$google}/upload/v1beta/files?upload_id=a", "{$google}/v1beta"));
 
     Check("not over http", <>Allowed("http://generativelanguage.googleapis.com/u", google));
     Check("not on another port", <>Allowed("https://generativelanguage.googleapis.com:8443/u", google));

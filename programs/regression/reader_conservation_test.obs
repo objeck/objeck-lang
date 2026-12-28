@@ -33,7 +33,6 @@ use Collection;
 use System.IO.Filesystem;
 use System.IO.Net;
 use Data.JSON;
-use API.Google.Gemini;
 
 class Fixture {
 	@response : static : Byte[];
@@ -595,42 +594,24 @@ class ReaderConservationTest {
 		};
 
 		if(provider = 3) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-			stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-			if(stream = Nil) {
-				return Nil;
-			};
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			candidate := stream->GetCandidate();
-			if(candidate = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
-				return Nil;
-			};
-			return GeminiText(candidate);
+			reply := Streamed(provider)->GetReply();
+			return reply->IsOk() ? GeminiText(reply) : Nil;
 		};
 
 		if(provider = 4) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-			stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
-			if(stream = Nil) {
-				return Nil;
-			};
+			stream := Streamed(provider);
 			pieces := "";
 			while(stream->HasNext()) {
-				pieces += stream->Next() + "~";
+				piece := stream->Next();
+				if(piece->GetKind() = API.AI.AiPart->Kind->TEXT) {
+					pieces += piece->GetText() + "~";
+				};
 			};
-			interaction := stream->GetInteraction();
-			if(interaction = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+			reply := stream->GetReply();
+			if(<>reply->IsOk()) {
 				return Nil;
 			};
-			told := Sec("json", interaction->GetJson()->ToString()) + Sec("pieces", pieces);
-			if(interaction->GetUsage() <> Nil) {
-				told += Sec("usage", interaction->GetUsage()->ToString());
-			};
-			return told;
+			return InteractionText(reply) + Sec("pieces", pieces);
 		};
 
 		model := OllamaReader();
@@ -709,39 +690,118 @@ class ReaderConservationTest {
 	}
 
 	# the reply to a whole body, parsed
+	function : ParsedGemini(body : String) ~ API.AI.AiReply {
+		return API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->ParseBody(body);
+	}
+
 	function : Parsed(body : String) ~ API.AI.AiReply {
 		return API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->ParseBody(body);
 	}
 
-	function : GeminiText(candidate : API.Google.Gemini.Candidate) ~ String {
-		text := Sec("finish", candidate->GetFinishReason() ?? "") + Sec("response_id", candidate->GetResponseId() ?? "") + Sec("model_version", candidate->GetModelVersion() ?? "");
-		text += Sec("content", candidate->GetContentJson()->ToString()) + Sec("finish_message", candidate->GetFinishMessage() ?? "");
-		avg := candidate->GetAvgLogprobs();
-		cached := candidate->GetUsage() = Nil ? 0 : candidate->GetUsage()->GetCachedContentTokens();
-		text += Sec("avg", "{$avg}") + Sec("cached", "{$cached}");
-		safety := "";
-		for(i := 0; i < candidate->GetSafetyRatings()->Size(); i += 1;) {
-			safety += candidate->GetSafetyRatings()->Get(i)->GetFirst() + ":" + candidate->GetSafetyRatings()->Get(i)->GetSecond() + "|";
+	# a Gemini model at the test's server
+	function : Gemini(interactions : Bool) ~ API.AI.AiModel {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+		model : API.AI.AiModel;
+		if(interactions) {
+			model := API.AI.GeminiInteractionModel->New("gemini-3.8-flash", "test-key");
+		}
+		else {
+			model := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key");
 		};
-		text += Sec("safety", safety);
-		queries := "";
-		for(i := 0; i < candidate->GetSearchQueries()->Size(); i += 1;) {
-			queries += candidate->GetSearchQueries()->Get(i) + "|";
+		return model->SetEndpoint(endpoint);
+	}
+
+	function : Streamed(provider : Int) ~ API.AI.AiStream {
+		return Gemini(provider = 4)->Stream("hi");
+	}
+
+	# the raw member of an object, as text; "" when it is not there
+	function : RawText(json : JsonElement, name : String) ~ String {
+		if(json = Nil) {
+			return "";
 		};
-		text += Sec("queries", queries);
-		if(candidate->GetUsage() <> Nil) {
-			text += Sec("usage", candidate->GetUsage()->ToString());
-			if(candidate->GetUsage()->GetJson() <> Nil) {
-				text += Sec("usage_json", candidate->GetUsage()->GetJson()->ToString());
+		member := json->Get(name);
+		if(member = Nil) {
+			return "";
+		};
+		if(member->GetType() = JsonElement->JsonType->STRING) {
+			return member->GetString();
+		};
+		return member->ToString();
+	}
+
+	# what the reply's getters give, and what of the response they leave to GetRaw
+	function : GeminiText(reply : API.AI.AiReply) ~ String {
+		raw := reply->GetRaw();
+		candidates := raw->Get("candidates");
+		candidate : JsonElement := Nil;
+		if(candidates <> Nil) {
+			if(candidates->Size() > 0) {
+				candidate := candidates->Get(0);
 			};
 		};
-		cites := "";
-		for(i := 0; i < candidate->GetCitations()->Size(); i += 1;) {
-			cites += "|" + candidate->GetCitations()->Get(i)->ToString();
+
+		said := reply->GetText() + "|" + (reply->GetThinking() ?? "") + "|";
+		calls := reply->GetToolCalls();
+		each(i : calls) {
+			call := calls->Get(i);
+			said += call->GetId() + "|" + call->GetName() + "|" + call->GetArguments()->ToString() + "|";
 		};
-		text += Sec("citations", cites) + Sec("json", candidate->GetJson()->ToString()) + Sec("create_time", candidate->GetCreateTime() ?? "");
+		content := "";
+		if(candidate <> Nil) {
+			content := RawText(candidate, "content");
+		};
+		text := Sec("finish", reply->GetRawStopReason() ?? "") + Sec("response_id", reply->GetId() ?? "") + Sec("model_version", reply->GetModel() ?? "");
+		text += Sec("content", content + said) + Sec("finish_message", RawText(candidate, "finishMessage"));
+		cached := reply->GetCacheReadTokens();
+		text += Sec("avg", RawText(candidate, "avgLogprobs")) + Sec("cached", "{$cached}");
+		safety := "";
+		if(candidate <> Nil) {
+			ratings := candidate->Get("safetyRatings");
+			if(ratings <> Nil) {
+				each(i : ratings->Size()) {
+					safety += RawText(ratings->Get(i), "category") + ":" + RawText(ratings->Get(i), "probability") + "|";
+				};
+			};
+		};
+		text += Sec("safety", safety);
+		grounding : JsonElement := Nil;
+		if(candidate <> Nil) {
+			grounding := candidate->Get("groundingMetadata");
+		};
+		text += Sec("queries", RawText(grounding, "webSearchQueries"));
+		usage := raw->Get("usageMetadata");
+		if(usage <> Nil) {
+			input := reply->GetInputTokens();
+			output := reply->GetOutputTokens();
+			reasoning := reply->GetReasoningTokens();
+			total := RawText(usage, "totalTokenCount");
+			text += Sec("usage", "{$input}|{$output}|{$reasoning}|{$total}|" + usage->ToString()) + Sec("usage_json", usage->ToString());
+		};
+		cites := "";
+		citations := reply->GetCitations();
+		each(i : citations) {
+			citation := citations->Get(i);
+			first := citation->GetStart();
+			last := citation->GetEnd();
+			cites += "|" + (citation->GetUrl() ?? "") + "|{$first}|{$last}";
+		};
+		if(candidate <> Nil) {
+			cites += RawText(candidate, "citationMetadata");
+		};
+		text += Sec("citations", cites) + Sec("json", raw->ToString()) + Sec("create_time", RawText(raw, "createTime"));
 
 		return text;
+	}
+
+	function : InteractionText(reply : API.AI.AiReply) ~ String {
+		raw := reply->GetRaw();
+		told := Sec("json", raw->ToString());
+		usage := raw->Get("usage");
+		if(usage <> Nil) {
+			told += Sec("usage", usage->ToString());
+		};
+		return told;
 	}
 
 	# what a reply's getters and its own form (GetRaw, for what has no getter) hold, or Nil for a failure
@@ -1502,10 +1562,10 @@ class ReaderConservationTest {
 		Shows("12. the same value both ways stands", 3, Evs(same), "sigA");
 		media := "{'candidates':[{'content':{'role':'model','parts':[{'inlineData':{'mimeType':'image/png','data':'QUFBQQ=='},'inline_data':{'mime_type':'image/png','data':'QkJCQg=='}}]},'finishReason':'STOP'}]}";
 		Fails("12. media spelled two ways with two payloads", 3, Evs(media));
-		held := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigB\"}]},\"finishReason\":\"STOP\"}]}"));
-		Check("12. a whole reply with a signature spelled two ways with two values is refused", held->Size() = 0);
-		held := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigA\"}]},\"finishReason\":\"STOP\"}]}"));
-		Check("12. and with the same value both ways it stands", held->Size() = 1);
+		held := ParsedGemini(("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigB\"}]},\"finishReason\":\"STOP\"}]}"));
+		Check("12. a whole reply with a signature spelled two ways with two values is refused", <>held->IsOk());
+		held := ParsedGemini(("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"A\",\"thoughtSignature\":\"sigA\",\"thought_signature\":\"sigA\"}]},\"finishReason\":\"STOP\"}]}"));
+		Check("12. and with the same value both ways it stands", held->IsOk());
 	}
 
 	function : TestInteractions() ~ Nil {
@@ -1873,8 +1933,7 @@ class ReaderConservationTest {
 		Fails("14. an error object followed by a null one", 1, Evs("{'error':{'message':'boom'},'error':null,'choices':[{'index':0,'delta':{'content':'x'},'finish_reason':'stop'}]}"));
 		Check("14. Anthropic: a whole reply with a member twice", <>Parsed(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
 		Check("14. Ollama: a whole reply with a member twice", <>OllamaReader()->ParseCompletion(Q("{'model':'m','response':'A','response':'B','done':true}"))->IsOk());
-		Check("14. Gemini: a whole reply with a member twice", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'finishReason':'STOP'}]}")))->Size() = 1);
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		Check("14. Gemini: a whole reply with a member twice", ParsedGemini(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'finishReason':'STOP'}]}"))->IsOk());
 		Check("14. OpenAI: a whole completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);
 		Check("14. OpenAI: a body that is an error with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'error':{'message':'x','message':'y'}}")) = Nil);
 		Check("14. and its error says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("twice") > -1);
@@ -1955,53 +2014,31 @@ class ReaderConservationTest {
 		later := "{'error':{'message':'late_t80'}}";
 		Fails("12. read to its end, an error after the finish reason fails the reply", 3, Evs(GeminiChunk("A", "STOP", "") + "\n" + later));
 		closed := ClosedGemini(Evs(GeminiChunk("A", "STOP", "") + "\n" + later));
-		Check("12. closed after the finish reason it gives the reply it read", closed <> Nil);
-		if(closed <> Nil) {
-			Check("12. and says it was not read to its end", <>closed->IsComplete());
-		};
-		whole := Dump(3, Body(3, Evs(GeminiChunk("A", "STOP", ""))));
-		Check("12. a stream that was read to its end is complete", whole <> Nil);
+		Check("12. closed before its end was read, the reply is a TRANSPORT failure",
+			<>closed->IsOk() & closed->GetKind() = API.AI.AiStatus->Kind->TRANSPORT);
 		read := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
-		Check("12. and says so", read <> Nil);
-		if(read <> Nil) {
-			Check("12. its candidate is complete", read->IsComplete());
-		};
+		Check("12. a stream that is read to its end stands", read->IsOk());
 		Fixture->SetOpen(true, 0);
 		shut := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
-		Check("12. a candidate of a body that runs to the close and closes is complete", shut <> Nil & shut->IsComplete());
+		Check("12. a reply of a body that runs to the close and closes stands", shut->IsOk());
 		Fixture->SetOpen(true, 1500);
 		held := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
-		Check("12. one held open gives the candidate", held <> Nil);
-		Check("12. which says its end was not read", held <> Nil & <>held->IsComplete());
+		Check("12. and one of a body held open, whose end cannot show a cut, stands too", held->IsOk());
 		Fixture->SetOpen(false, 0);
 	}
 
-	function : ClosedGemini(events : Vector<String>) ~ API.Google.Gemini.Candidate {
+	function : ClosedGemini(events : Vector<String>) ~ API.AI.AiReply {
 		Fixture->Set(Frame(3, Body(3, events)));
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-		if(stream = Nil) {
-			return Nil;
-		};
-		if(<>stream->HasNext()) {
-			return Nil;
-		};
+		stream := Gemini(false)->Stream("hi");
+		stream->HasNext();
 		stream->Close();
 
-		return stream->GetCandidate();
+		return stream->GetReply();
 	}
 
-	function : ReadGemini(events : Vector<String>) ~ API.Google.Gemini.Candidate {
+	function : ReadGemini(events : Vector<String>) ~ API.AI.AiReply {
 		Fixture->Set(Frame(3, Body(3, events)));
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-		if(stream = Nil) {
-			return Nil;
-		};
-
-		return stream->GetCandidate();
+		return Gemini(false)->Stream("hi")->GetReply();
 	}
 
 	function : TestInteractions80() ~ Nil {
@@ -2269,7 +2306,7 @@ class ReaderConservationTest {
 
 		# Gemini
 		gemini_ok := "{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'index':0,'finishReason':'STOP'}],'usageMetadata':{'promptTokenCount':3,'totalTokenCount':4}}";
-		Check("4. a whole Gemini reply stands", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_ok)))->Size() = 1);
+		Check("4. a whole Gemini reply stands", ParsedGemini(Q(gemini_ok))->IsOk());
 		gemini_bad := [gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':'9223372036854775808'"), gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':true"),
 			gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':3.5"),
 			gemini_ok->ReplaceAll("'finishReason':'STOP'}", "'finishReason':'STOP'},{'index':0,'content':{'parts':[{'text':'B'}]}}"),
@@ -2277,10 +2314,9 @@ class ReaderConservationTest {
 			gemini_ok->ReplaceAll("'finishReason':'STOP'}", "'finishReason':'STOP'},{'index':1,'content':{'parts':'x'}}"),
 			gemini_ok->ReplaceAll("'candidates':", "'responseId':7,'candidates':")];
 		each(g : gemini_bad) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			Check("4. ParseResponse: a Gemini reply that is not whole: {$gemini_bad[g]}", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_bad[g])))->Size() = 0);
+			Check("4. ParseResponse: a Gemini reply that is not whole: {$gemini_bad[g]}", <>ParsedGemini(Q(gemini_bad[g]))->IsOk());
 		};
-		Check("4. a Gemini string count within the range", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q(gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':'9223372036854775807'"))))->Size() = 1);
+		Check("4. a Gemini string count within the range", ParsedGemini(Q(gemini_ok->ReplaceAll("'totalTokenCount':4", "'totalTokenCount':'9223372036854775807'")))->IsOk());
 	}
 
 	# ----- the parsers of whole replies, held to the same rule
@@ -2322,16 +2358,8 @@ class ReaderConservationTest {
 			return told;
 		};
 		if(provider = 4) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			interaction := API.Google.Gemini.Interaction->ParseInteraction(text);
-			if(interaction = Nil) {
-				return Nil;
-			};
-			told := Sec("json", interaction->GetJson()->ToString());
-			if(interaction->GetUsage() <> Nil) {
-				told += Sec("usage", interaction->GetUsage()->ToString());
-			};
-			return told;
+			reply := API.AI.GeminiInteractionModel->New("m", "test-key")->ParseBody(text);
+			return reply->IsOk() ? InteractionText(reply) : Nil;
 		};
 		if(provider = 1) {
 			API.OpenAI.EndPoint->SetLastError(Nil);
@@ -2345,12 +2373,8 @@ class ReaderConservationTest {
 			return AnthropicText(Parsed(text));
 		};
 		if(provider = 3) {
-			API.Google.Gemini.EndPoint->SetLastError(Nil);
-			found := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(text));
-			if(found->Size() = 0) {
-				return Nil;
-			};
-			return GeminiText(found->Get(0));
+			reply := ParsedGemini(text);
+			return reply->IsOk() ? GeminiText(reply) : Nil;
 		};
 
 		if(provider = 5) {
@@ -2557,7 +2581,7 @@ class ReaderConservationTest {
 			base := Dump(provider, Body(provider, events));
 			Check("{$name}: the stream is read", base <> Nil);
 			if(base = Nil) {
-				why := API.OpenAI.EndPoint->GetLastError() ?? (@anthropic_error ?? (@ollama_error ?? (API.Google.Gemini.EndPoint->GetLastError() ?? "")));
+				why := API.OpenAI.EndPoint->GetLastError() ?? (@anthropic_error ?? (@ollama_error ?? ""));
 				"     the stream failed: {$why}"->PrintLine();
 				continue;
 			};
@@ -2630,8 +2654,6 @@ class ReaderConservationTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 
 		only := Runtime->GetEnvironmentVariable("READER_CONSERVATION_ONLY") ?? "";
 		if(only->IsEmpty() | only->Equals("responses")) { TestResponses(); };

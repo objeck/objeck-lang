@@ -72,11 +72,7 @@ token <span class="t-op">:=</span> <span class="t-cls">EndPoint</span><span clas
     <h3 id="anthropic">Anthropic</h3>
     <p>Set the <code>ANTHROPIC_API_KEY</code> environment variable, or create <code>anthropic_api_key.dat</code> in your working directory: <code>AnthropicModel-&gt;New(model, Nil)</code> reads them, for Anthropic's own address only. Pass a key as the second argument to override them, or set one on an <code>AiEndpoint</code> for another address.</p>
     <h3 id="gemini">Gemini</h3>
-    <p>Create <code>gemini_api_key.dat</code> in your working directory. Use the static helper:</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini;
-
-token <span class="t-op">:=</span> <span class="t-cls">EndPoint</span><span class="t-op">-&gt;</span>GetApiKey();
-</code></pre>
+    <p><code>GeminiModel</code>, <code>GeminiInteractionModel</code>, <code>GeminiEmbedder</code> and the <code>gemini</code> library take a key in code, else read <code>GOOGLE_API_KEY</code>, <code>GEMINI_API_KEY</code> or <code>gemini_api_key.dat</code> in the working directory, and send such a key to <code>https://generativelanguage.googleapis.com</code> only.</p>
     <h3 id="ollama">Ollama</h3>
     <p>No authentication needed. Ollama runs locally at <code>http://localhost:11434</code> by default. Start it with <code>ollama serve</code>.</p>
     <hr class="section-end">
@@ -331,14 +327,14 @@ jobs <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t
 </code></pre>
     <hr class="section-end">
     <h2 id="streamed-replies-what-reaches-the-result">Streamed replies: what reaches the result</h2>
-    <p>Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (<code>GetReply()</code> and the like return <code>Nil</code>, and <code>EndPoint-&gt;GetLastError()</code> says why; <code>OllamaModel</code> and <code>AnthropicModel</code> hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.</p>
+    <p>Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (<code>GetReply()</code> and the like return <code>Nil</code>, and <code>EndPoint-&gt;GetLastError()</code> says why; <code>OllamaModel</code>, <code>AnthropicModel</code> and the Gemini models hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.</p>
     <p>What the rule means in practice:</p>
     <ul>
      <li>A value said twice (an id, a model, a creation time, a stop reason, a usage, a citation) must say the same both times. A value that is announced at the start of a response or an interaction and left out of its end is kept: the end carries what was announced. A contradiction fails the stream.</li>
      <li><strong>What a response is announced with is the response's.</strong> Every member that <code>response.created</code>, <code>response.in_progress</code> or <code>response.queued</code> gives besides the progress of the response (its <code>id</code>, <code>object</code>, <code>status</code>, <code>output</code>, <code>error</code>, <code>incomplete_details</code> and <code>completed_at</code>) is held: the model, the creation time, <code>previous_response_id</code>, <code>conversation</code>, <code>usage</code>, <code>metadata</code> and the rest. The end carries a member it leaves out or sets to <code>null</code>; a member it says another way fails the stream, and so do two announcements that disagree. Three cases differ and are allowed: a model asked for by an alias and named at the end by its dated version (<code>gpt-x</code> and <code>gpt-x-2026-01-02</code>; only a <code>-YYYY-MM-DD</code> suffix counts, and the dated name is the one kept); a <code>service_tier</code>, which a request may ask for as <code>auto</code> and the end gives as served (a text for a text; a tier that changes its type fails); and a member an announcement gives empty (<code>null</code>, <code>""</code>, <code>[]</code>, <code>{}</code>, or a usage that is <code>null</code> or has fewer counts) that the end fills: the end's value is the reply's, and two non-empty values that differ fail. The output an announcement lists (a <code>response.in_progress</code> that carries items) is held too: an end that lists fewer items than were announced fails. A Gemini interaction is held the same way to what <code>interaction.created</code> gave (its <code>model</code>, <code>created</code>, <code>role</code>, <code>previous_interaction_id</code>); there is no alias rule there.</li>
      <li><strong>A response that ends early keeps what it streamed, or fails.</strong> <code>response.completed</code> and <code>response.incomplete</code> are held to the same rule: an item, a text or a tool call that was streamed and is missing from the response that ends the stream fails it (an <code>incomplete</code> response must list what it holds), and <code>response.failed</code> fails.</li>
      <li><strong>A count is a count, in every usage of every provider.</strong> A member of a usage whose name says token, count, request or duration (<code>prompt_tokens</code>, <code>cache_read_input_tokens</code>, <code>rejected_prediction_tokens</code>, <code>web_search_requests</code>, a detail object, at any depth) must be a whole number from 0 up: <code>3.5</code>, <code>-1</code>, <code>1e30</code> and <code>"7"</code> fail the reply and are not cut to a whole number (a Gemini count may be a string of digits, as protobuf JSON writes a 64-bit count). A number in a member with another name (a price) is not held to anything. A Boolean is not a count (<code>true</code> in <code>total_tokens</code> fails), a count written as text must be digits, and a count (a number or digits) must fit a 64-bit integer: <code>"9223372036854775808"</code> fails. Two usages of one OpenAI chat stream are put together (the members of each; a count they both give is the same); Anthropic, Gemini and Ollama counts may stay or grow from one chunk to the next, and a count that goes down fails. A Gemini <code>usageMetadata</code> is on every chunk of a stream and cumulative, so an equal count is legal; its lists of counts by modality (<code>promptTokensDetails</code> and the rest) are joined by <code>modality</code>, a modality a later chunk adds is added, and each modality's count follows the same rule. The durations of an Ollama line (<code>total_duration</code> and the rest) are measurements, not running totals: the last line's value is the reply's, and one that is smaller than an earlier line's is not an error (its counts are still held to the rule).</li>
-     <li><strong>The speaker is the assistant.</strong> A chat delta (OpenAI) or a message (Ollama) that gives a <code>role</code> other than <code>assistant</code> fails the stream; an empty role states none, as a missing one does. A Gemini candidate's <code>role</code> is kept in its content (<code>Candidate-&gt;GetContentJson()</code>).</li>
+     <li><strong>The speaker is the assistant.</strong> A chat delta (OpenAI) or a message (Ollama) that gives a <code>role</code> other than <code>assistant</code> fails the stream; an empty role states none, as a missing one does. A Gemini candidate's <code>role</code> is kept in its content (<code>reply-&gt;GetRaw()</code>).</li>
      <li><strong>The members of a Gemini candidate that come in pieces are put together, not overwritten.</strong> A <code>finishMessage</code> that is said again says the same; an <code>avgLogprobs</code> is the mean over the tokens so far, so the last one stands; <code>tokenCount</code> may grow; <code>safetyRatings</code> are joined by <code>category</code> (the more severe <code>probability</code> of two ratings of one category wins, <code>blocked</code> wins a tie, what only one says is added, and any other difference, or a word for the degree that is not NEGLIGIBLE, LOW, MEDIUM or HIGH, fails); <code>citationMetadata</code>, <code>groundingMetadata</code>, <code>urlContextMetadata</code> and <code>logprobsResult</code> are joined as before. <code>Candidate-&gt;GetJson()</code> holds the candidate with every one of these, and <code>UsageMetadata-&gt;GetJson()</code> the whole usage with its counts by modality. The OpenAI chat reply keeps what it carried too: <code>Completion-&gt;GetServiceTier()</code>, <code>GetSystemFingerprint()</code>, <code>Choice-&gt;GetLogprobs()</code> (the entries of every chunk), <code>reasoning_content</code> in the message object (as some services send it), and <code>TokenUsage-&gt;GetJson()</code> with every detail count; Anthropic's <code>Reply-&gt;GetUsageJson()</code> holds the whole usage (service tier, cache breakdown, server tool use), and <code>stop_sequence</code> of <code>message_start</code> is kept and must agree with the end's.</li>
      <li><strong>After the end mark nothing new may come.</strong> A chunk or event that follows the end of a reply (<code>[DONE]</code>, the finish reason, <code>message_stop</code>) may repeat, exactly, what the reply holds; an id, a model, a creation time, a candidate member (<code>citationMetadata</code> and the rest) or a count that the reply does not have, or says another way, is refused and not dropped. (A Gemini usage that grows while the stream is open is the reply's; once the end mark has come it must say what the reply holds.)</li>
      <li><strong>An object that has a member twice is refused, wherever it is.</strong> The JSON parser keeps the last of two members of one name, so <code>{"error":{"message":"x"},"error":null}</code> read as no error. Every reply, event and error body of the OpenAI, Anthropic, Gemini, Ollama and MCP-over-HTTP readers is scanned for it (<code>System.Utility.JsonDuplicates-&gt;Find</code>, linear in the size of the body, which decodes the escapes of a name) before it is parsed, and a body with a member twice at any depth is an error. The agent library's backends, the events that may follow a stream's end and every MCP message are read the same way. A tool call's arguments that a model wrote are read by the lenient reader, which refuses a duplicate too, and so does the validator behind <code>StructuredCall</code>, which sends the model the error to correct.</li>
@@ -347,8 +343,8 @@ jobs <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t
      <li>A member that a provider spells two ways (<code>thoughtSignature</code> and <code>thought_signature</code>, <code>inlineData</code> and <code>inline_data</code>, <code>fileData</code> and <code>file_data</code>, <code>functionCall</code> and <code>function_call</code>, and so on) fails the reply where the two spellings hold different values.</li>
      <li>An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy <code>function_call</code> beside <code>tool_calls</code>, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both <code>response</code> and <code>message</code> (Ollama) each fail the reply.</li>
      <li>A usage that follows the end mark: the readers read a usage that comes before <code>[DONE]</code>. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.</li>
-     <li><strong>A reply that was whole is held to what a streamed one is (gate 80).</strong> <code>Completion-&gt;ParseCompletion</code>, <code>Completion-&gt;Complete</code> (OpenAI chat, which had no check of its own), <code>Model-&gt;ParseResponse</code> (Gemini) and <code>Reply-&gt;Parse</code> (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a <code>created</code> that is not whole; a choice index that comes twice; a message <code>role</code> other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); <code>groundingChunkIndices</code> that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic <code>container</code> that is not an object.</li>
-     <li><strong>A stream you close is not a stream you read to its end.</strong> <code>Close()</code> on a Gemini or OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the candidate or completion says <code>IsComplete()</code> is <code>false</code>: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, <code>HasNext()</code> returning <code>false</code>, gives a reply that is complete. The same is <code>false</code> when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.</li>
+     <li><strong>A reply that was whole is held to what a streamed one is (gate 80).</strong> <code>Completion-&gt;ParseCompletion</code>, <code>Completion-&gt;Complete</code> (OpenAI chat, which had no check of its own), <code>GeminiModel-&gt;ParseBody</code> (Gemini) and <code>Reply-&gt;Parse</code> (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a <code>created</code> that is not whole; a choice index that comes twice; a message <code>role</code> other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); <code>groundingChunkIndices</code> that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic <code>container</code> that is not an object.</li>
+     <li><strong>A stream you close is not a stream you read to its end.</strong> An <code>AiStream</code> closed before the body ended is a failed reply. <code>Close()</code> on an OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the completion says <code>IsComplete()</code> is <code>false</code>: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, <code>HasNext()</code> returning <code>false</code>, gives a reply that is complete. The same is <code>false</code> when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.</li>
      <li><strong>What an interaction was created with is kept.</strong> A Gemini <code>interaction.created</code> that carries <code>usage</code> has it held and put together with the usage of <code>interaction.completed</code> (the end's counts are the same or larger, or the stream fails); a usage that only the start gave is the reply's. The steps are returned in the order of their <code>index</code>, whatever the order of the events, and an index that is missing (0 and 2 with no 1) fails.</li>
      <li><strong>Members only an announcement or the first line gave are the reply's.</strong> An Anthropic <code>container</code>, <code>stop_details</code> and <code>diagnostics</code> (from <code>message_start</code> or <code>message_delta</code>) reach <code>Reply-&gt;GetContainer()</code>, <code>GetContainerId()</code>, <code>GetStopDetails()</code> and <code>GetDiagnostics()</code>, and two that disagree fail; an empty <code>role</code> is accepted as a missing one. An Ollama <code>context</code> is in <code>GetRaw()</code> of the reply. An OpenAI chat <code>service_tier</code> is the last tier a chunk gave (a text, so <code>auto</code> then <code>default</code> stands) and a <code>system_fingerprint</code> that is empty may be filled by a later chunk; two different non-empty fingerprints fail.</li>
      <li><strong>Every record of a whole reply is held to its kinds, not only the completions (gate 80).</strong> A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (<code>System.Utility.RowShape</code>): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (<code>true</code>, <code>3.5</code>, <code>-1</code>, <code>"7"</code> and <code>1e30</code> fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is <code>Nil</code> with <code>GetLastError()</code> naming the member, instead of a record with a member read as 0 or left out (the <code>API.Ollama</code> calls and the <code>API.AI</code> models give a failed result that names the member). An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced <code>Nil</code>. The test is <code>ai_records_test</code> (OpenAI and MCP), <code>ai_records_gemini_test</code> and <code>ai_records_ollama_test</code>; <code>reader_conservation_test</code> runs the whole Responses reply and the whole interaction through its conservation rule too.</li>
@@ -440,156 +436,99 @@ reply <span class="t-op">:=</span> stream<span class="t-op">-&gt;</span>GetReply
     <p><strong>Tested against local servers, not the live service.</strong> <code>anthropic_parse_test</code> reads recorded response bodies and event streams, <code>anthropic_http_test</code> runs the model against a local HTTPS server that speaks the same message shapes, and <code>ai_bad_server_test</code> and <code>ai_mutation_test</code> send it wrong, cut-off, out-of-order and oversized data. None calls api.anthropic.com. If a field or event the live API sends is not handled, the parse test is where to add a recorded case.</p>
     <hr class="section-end">
     <h2 id="gemini-1">Gemini</h2>
-    <p><strong>Compile:</strong> <code>obc -src your.obs -lib net,net_server,json,cipher,misc,gemini</code></p>
-    <h3 id="generate-content">Generate Content</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini;
+    <p>A Gemini model is <code>GeminiModel</code> (<code>generateContent</code>) or <code>GeminiInteractionModel</code> (the Interactions API), both in <code>API.AI</code> (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md#gemini" target="_blank" rel="noopener">library page</a>). What is Google's own is in the <code>gemini</code> library (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/gemini.md" target="_blank" rel="noopener">library page</a>).</p>
+    <p><strong>Compile:</strong> <code>obc -src your.obs -lib ai_api,llm_util,regex,json,net,cipher,misc</code>, with <code>gemini,net_server</code> added for the library.</p>
+    <h3 id="asking">Asking</h3>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-token <span class="t-op">:=</span> <span class="t-cls">EndPoint</span><span class="t-op">-&gt;</span>GetApiKey();
+model <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>);
 
-<span class="t-com"># Simple text</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Why is the sky blue?"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-<span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-    candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
+<span class="t-com"># one question</span>
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<span class="t-str">"Why is the sky blue?"</span>);
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+    reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+};
+
+<span class="t-com"># a chat with a system prompt keeps the history</span>
+chat <span class="t-op">:=</span> <span class="t-cls">AiChat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(model);
+chat<span class="t-op">-&gt;</span>SetSystem(<span class="t-str">"You are a coding assistant."</span>);
+chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"What is a closure?"</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"Show me an example in Objeck."</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+
+<span class="t-com"># an image with a question</span>
+parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"Summarize this chart."</span>));
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Image(<span class="t-str">"image/png"</span>, <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"chart.png"</span>)));
+chat<span class="t-op">-&gt;</span>SendParts(parts)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+</code></pre>
+    <h3 id="streaming-1">Streaming</h3>
+<pre class="line-numbers"><code class="language-objeck">stream <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Stream(<span class="t-str">"Write a haiku about the sea."</span>);
+<span class="t-kw">while</span>(stream<span class="t-op">-&gt;</span>HasNext()) {
+    piece <span class="t-op">:=</span> stream<span class="t-op">-&gt;</span>Next();
+    <span class="t-kw">if</span>(piece<span class="t-op">-&gt;</span>GetKindName()<span class="t-op">-&gt;</span>Equals(<span class="t-str">"text"</span>)) {
+        piece<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>Print();
+    };
+};
+reply <span class="t-op">:=</span> stream<span class="t-op">-&gt;</span>GetReply();   <span class="t-com"># the whole reply, or why it failed</span>
+</code></pre>
+    <h3 id="json-of-a-given-shape">JSON of a given shape</h3>
+<pre class="line-numbers"><code class="language-objeck">request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Top 3 programming languages by popularity."</span>);
+schema <span class="t-op">:=</span> <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"type\":\"array\",\"items\":{\"type\":\"string\"}}"</span>);
+request<span class="t-op">-&gt;</span>GetOptions()<span class="t-op">-&gt;</span>SetSchema(<span class="t-str">"languages"</span>, schema);
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(request);
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+    reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 };
 </code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># With system instruction</span>
-system <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Reply only in haiku."</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>,
-    content, system, token);
-</code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Image + text</span>
-bytes <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Filesystem</span>.<span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"chart.png"</span>);
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
-    <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Summarize this chart."</span>))
-    <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">BinaryPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(bytes, <span class="t-str">"image/png"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-</code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Multi-turn chat session</span>
-chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/gemini-3.8-flash"</span>, token);
-chat<span class="t-op">-&gt;</span>SetSystemInstruction(<span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"You are a coding assistant."</span>)));
-
-r1 <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>SendPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is a closure?"</span>), <span class="t-str">"user"</span>);
-r1<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
-
-r2 <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>SendPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Show me an example in Objeck."</span>), <span class="t-str">"user"</span>);
-r2<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
-</code></pre>
-    <hr class="section-end">
-    <h3 id="structured-output">Structured Output</h3>
-    <p>Force the model to return valid JSON matching a schema.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini, <span class="t-cls">Data</span>.<span class="t-cls">JSON</span>.Scheme, Collection;
-
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
-    <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Top 3 programming languages by popularity."</span>));
-
-<span class="t-com"># Define schema: array of {name: string, rank: integer}</span>
-schema <span class="t-op">:=</span> <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>([<span class="t-str">"name"</span>, <span class="t-str">"rank"</span>], <span class="t-const">true</span>);
-schema<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"name"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>STRING));
-schema<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"rank"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>INTEGER));
-resp_schema <span class="t-op">:=</span> <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"application/json"</span>, schema)&lt;<span class="t-type">String</span>, ParameterType&gt;;
-
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-cls">Model</span><span class="t-op">-&gt;</span>GEMINI_3_8_FLASH(), content, resp_schema, token);
-<span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-    candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>Trim()<span class="t-op">-&gt;</span>PrintLine();
+    <h3 id="search-grounding">Search grounding</h3>
+<pre class="line-numbers"><code class="language-objeck">request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What major AI models were released this month?"</span>);
+request<span class="t-op">-&gt;</span>AddHostedTool(<span class="t-cls">AiHostedTool</span><span class="t-op">-&gt;</span>WebSearch());
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(request);
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+    reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-kw">each</span>(source <span class="t-kw">in</span> reply<span class="t-op">-&gt;</span>GetCitations()) {
+        source<span class="t-op">-&gt;</span>GetUrl()<span class="t-op">-&gt;</span>PrintLine();
+    };
 };
 </code></pre>
-    <hr class="section-end">
-    <h3 id="search-grounding">Search Grounding</h3>
-    <p>Connects the model to live Google Search for up-to-date answers.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini;
-
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
-    <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What major AI models were released this month?"</span>));
-
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-<span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-    candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
-};
-</code></pre>
-    <hr class="section-end">
+    <p><code>UrlContext()</code>, <code>CodeExecution()</code>, <code>FileSearch(stores)</code>, <code>Maps()</code>, <code>ComputerUse(width, height)</code> and <code>McpServer(name, url)</code> are offered the same way.</p>
     <h3 id="embeddings-1">Embeddings</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini, Collection;
+<pre class="line-numbers"><code class="language-objeck">embedder <span class="t-op">:=</span> <span class="t-cls">GeminiEmbedder</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-embedding-2"</span>, <span class="t-const">Nil</span>);
+made <span class="t-op">:=</span> embedder<span class="t-op">-&gt;</span>Embed([<span class="t-str">"Objeck is JIT-compiled"</span>, <span class="t-str">"Python uses an interpreter"</span>]);
+<span class="t-kw">if</span>(made<span class="t-op">-&gt;</span>IsOk()) {
+    vector <span class="t-op">:=</span> made<span class="t-op">-&gt;</span>GetVector(<span class="t-num">0</span>);
+};
 
-<span class="t-com"># Single embedding</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"machine learning"</span>));
-values <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>EmbedContent(content, token);   <span class="t-com"># uses models/gemini-embedding-2</span>
-dim <span class="t-op">:=</span> values<span class="t-op">-&gt;</span>Size();
-<span class="t-str">"Dimensions: {$dim}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># 768</span>
+<span class="t-com"># what the vector is for</span>
+asked <span class="t-op">:=</span> <span class="t-cls">AiEmbedRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()<span class="t-op">-&gt;</span>AddText(<span class="t-str">"What is Objeck?"</span>)<span class="t-op">-&gt;</span>SetTask(<span class="t-cls">AiEmbedRequest</span><span class="t-op">-&gt;</span><span class="t-cls">Task</span><span class="t-op">-&gt;</span>QUERY);
+made <span class="t-op">:=</span> embedder<span class="t-op">-&gt;</span>Embed(asked);
 </code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Batch — multiple texts in one round-trip</span>
-texts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>&gt;;
-texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Objeck is JIT-compiled"</span>);
-texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Python uses an interpreter"</span>);
-texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Rust is memory-safe"</span>);
+    <h3 id="files-and-context-caching">Files and context caching</h3>
+    <p>Keep a file or a long context on Google's side and refer to it in later requests (library <code>gemini</code>, <code>use API.Google.Gemini;</code>).</p>
+<pre class="line-numbers"><code class="language-objeck">endpoint <span class="t-op">:=</span> <span class="t-cls">AiEndpoint</span><span class="t-op">-&gt;</span>Gemini();
 
-embeddings <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>BatchEmbedContent(<span class="t-str">"models/text-embedding-004"</span>, texts, token);
-<span class="t-kw">each</span>(i : embeddings) {
-    emb <span class="t-op">:=</span> embeddings<span class="t-op">-&gt;</span>Get(i);
-    dim <span class="t-op">:=</span> emb<span class="t-op">-&gt;</span>Size();
-    <span class="t-str">"  [{$i}] dim={$dim}"</span><span class="t-op">-&gt;</span>PrintLine();
+uploaded <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Upload(endpoint, <span class="t-str">"Q1 Report"</span>, <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"report.pdf"</span>), <span class="t-str">"application/pdf"</span>);
+<span class="t-kw">if</span>(uploaded<span class="t-op">-&gt;</span>IsOk()) {
+    file <span class="t-op">:=</span> uploaded<span class="t-op">-&gt;</span>Get();
+    parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+    parts<span class="t-op">-&gt;</span>AddBack(file<span class="t-op">-&gt;</span>ToPart());
+    parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"Summarize the report."</span>));
+    conversation <span class="t-op">:=</span> <span class="t-cls">AiConversation</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+    conversation<span class="t-op">-&gt;</span>AddUserParts(parts);
+    model<span class="t-op">-&gt;</span>Generate(<span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(conversation))<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Delete(endpoint, file<span class="t-op">-&gt;</span>GetName());
 };
 
-<span class="t-com"># Cosine similarity between first two</span>
-a <span class="t-op">:=</span> embeddings<span class="t-op">-&gt;</span>Get(<span class="t-num">0</span>)<span class="t-op">-&gt;</span>Get();
-b <span class="t-op">:=</span> embeddings<span class="t-op">-&gt;</span>Get(<span class="t-num">1</span>)<span class="t-op">-&gt;</span>Get();
-</code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Task-typed embedding (improves retrieval quality)</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is Objeck?"</span>));
-values <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>EmbedContent(content, <span class="t-str">"FAQ title"</span>, <span class="t-cls">Model</span><span class="t-op">-&gt;</span><span class="t-cls">TaskType</span><span class="t-op">-&gt;</span>RETRIEVAL_DOCUMENT, token);
-</code></pre>
-    <hr class="section-end">
-    <h3 id="files-api">Files API</h3>
-    <p>Upload files once and reference them across multiple requests without re-uploading.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
-
-<span class="t-com"># Upload</span>
-data <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"report.pdf"</span>);
-file <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Upload(<span class="t-str">"Q1 Report"</span>, data, <span class="t-str">"application/pdf"</span>, token);
-<span class="t-kw">if</span>(file <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; file<span class="t-op">-&gt;</span>IsActive()) {
-    <span class="t-str">"URI: {$file-&gt;GetUri()}"</span><span class="t-op">-&gt;</span>PrintLine();
-    <span class="t-str">"Name: {$file-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># "files/abc123"</span>
+<span class="t-com"># cache a long context for five minutes, then ask about it</span>
+context <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"legal_document.txt"</span>));
+cached <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(endpoint, model, context, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>);
+<span class="t-kw">if</span>(cached<span class="t-op">-&gt;</span>IsOk()) {
+    item <span class="t-op">:=</span> cached<span class="t-op">-&gt;</span>Get();
+    request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Which clauses mention notice periods?"</span>);
+    request<span class="t-op">-&gt;</span>SetCachedContent(item<span class="t-op">-&gt;</span>GetName());
+    model<span class="t-op">-&gt;</span>Generate(request)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Delete(endpoint, item<span class="t-op">-&gt;</span>GetName());
 };
-
-<span class="t-com"># List</span>
-files <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>List(token);
-<span class="t-kw">each</span>(f <span class="t-kw">in</span> files) {
-    name <span class="t-op">:=</span> f<span class="t-op">-&gt;</span>GetName();
-    state <span class="t-op">:=</span> f<span class="t-op">-&gt;</span>GetState();
-    <span class="t-str">"{$name}: {$state}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
-
-<span class="t-com"># Delete</span>
-<span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Delete(<span class="t-str">"files/abc123"</span>, token);
-</code></pre>
-    <hr class="section-end">
-    <h3 id="context-caching">Context Caching</h3>
-    <p>Cache large, reused content server-side to avoid paying re-tokenization costs on every request.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
-
-<span class="t-com"># Cache a large system prompt or document for 5 minutes</span>
-large_context <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"legal_document.txt"</span>);
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(large_context));
-
-item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(
-    <span class="t-str">"models/gemini-3.8-flash"</span>, content, <span class="t-num">300</span>, <span class="t-str">"legal-doc-cache"</span>, token);
-<span class="t-kw">if</span>(item <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-    <span class="t-str">"Name: {$item-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();
-    tokens <span class="t-op">:=</span> item<span class="t-op">-&gt;</span>GetTokenCount();
-    <span class="t-str">"Tokens cached: {$tokens}"</span><span class="t-op">-&gt;</span>PrintLine();
-    <span class="t-str">"Expires: {$item-&gt;GetExpireTime()}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
-
-<span class="t-com"># List active caches</span>
-items <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>List(token);
-<span class="t-kw">each</span>(item <span class="t-kw">in</span> items) {
-    name <span class="t-op">:=</span> item<span class="t-op">-&gt;</span>GetName();
-    expires <span class="t-op">:=</span> item<span class="t-op">-&gt;</span>GetExpireTime();
-    <span class="t-str">"{$name} — expires {$expires}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
-
-<span class="t-com"># Clean up</span>
-<span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Delete(<span class="t-str">"cachedContents/abc123"</span>, token);
 </code></pre>
     <hr class="section-end">
     <h2 id="ollama-local-models">Ollama (Local Models)</h2>
@@ -978,7 +917,7 @@ reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(
 };
 </code></pre>
     <p><strong>Starting a chat over.</strong> <code>AiChat-&gt;Clear()</code> forgets the history, the tool calls that still want a result and the results not yet sent; the system prompt stays. <code>GetConversation()-&gt;Clear()</code> empties the history alone, so a call that was waiting for its result still is, and the next <code>Send</code> fails.</p>
-    <p><strong>What the provider models send.</strong> The API is wider than some provider models are so far. <code>AnthropicModel</code> sends parts, items, function and hosted tools, the options Claude has, and streams (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md#claude" target="_blank" rel="noopener">library page</a>). <code>OllamaModel</code> sends text, images, function tools, Ollama's settings, a JSON schema and raw completions, whole replies and streams (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ollama.md" target="_blank" rel="noopener">library page</a>). <code>GeminiModel</code> sends text, function tools, <code>max_tokens</code> and <code>temperature</code>; <code>OpenAIChatModel</code> sends those and <code>effort</code>. Anything a model does not send fails the call with <code>UNSUPPORTED</code>, names what was asked and sends nothing. <code>ScriptedModel</code> accepts all of it, so a program can be written and tested against the whole surface.</p>
+    <p><strong>What the provider models send.</strong> The API is wider than some provider models are so far. <code>AnthropicModel</code> sends parts, items, function and hosted tools, the options Claude has, and streams (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md#claude" target="_blank" rel="noopener">library page</a>). <code>OllamaModel</code> sends text, images, function tools, Ollama's settings, a JSON schema and raw completions, whole replies and streams (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ollama.md" target="_blank" rel="noopener">library page</a>). <code>GeminiModel</code> and <code>GeminiInteractionModel</code> send parts, function and hosted tools, their options and stream (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md#gemini" target="_blank" rel="noopener">library page</a>); <code>OpenAIChatModel</code> sends text, function tools, <code>max_tokens</code>, <code>temperature</code> and <code>effort</code>. Anything a model does not send fails the call with <code>UNSUPPORTED</code>, names what was asked and sends nothing. <code>ScriptedModel</code> accepts all of it, so a program can be written and tested against the whole surface.</p>
     <p><strong>Embeddings.</strong> <code>OpenAIEmbedder</code>, <code>GeminiEmbedder</code> and <code>OllamaEmbedder</code> follow the models' rules for keys, addresses, masking, errors and logs, and take only what their API has: <code>SetDimensions</code> for all three, media, <code>SetTask</code> and <code>SetTitle</code> for Gemini, media and <code>SetTruncate</code> for Ollama (the <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md#embeddings" target="_blank" rel="noopener">library page</a> has the table).</p>
     <p><strong>Options.</strong> A request's own options win over the model's (<code>model-&gt;SetOptions</code>), which win over the older setters of a provider model (<code>SetMaxTokens</code>, <code>SetTemperature</code>, <code>SetReasoningEffort</code>). That holds for a raw member too (<code>Set</code>): what a request sets by name wins over one the model's options set in the same place, so <code>SetTemperature(0.1)</code> on a request beats a <code>temperature</code> inside the model's <code>Set("options", ...)</code>. A value out of range is a <code>CONFIG</code> failure. <code>SetLenient(true)</code> leaves out options a model can't send and names them in <code>reply-&gt;GetDropped()</code>; it never leaves out a part, a tool or server-side state. A request's <code>SetLenient(false)</code> wins over a model's <code>true</code>, and a tool's <code>SetStrict(false)</code> is sent as that, not left to the provider.</p>
     <p><strong>One content.</strong> A reply's text and tool calls are its parts read two ways: <code>GetParts()</code> has everything in order, <code>GetText()</code> is the text of its text parts and <code>GetToolCalls()</code> the calls the program answers. A call of a tool the provider ran is a <code>hosted_call</code> part and is not one of them.</p>
@@ -1450,7 +1389,7 @@ resource: Hello from a resource</pre>
 </code></pre>
     <p><strong>Verified with Claude Code, not with Claude Desktop.</strong> On 2026-11-24 Claude Code 2.1.323 connected to <code>mcp_server_demo.obs</code> over stdio on Windows x64, negotiated revision 2025-11-25, listed the tools, called <code>calculate</code> for <code>17 + 25</code> and got <code>42</code>. A tool error (<code>1/0</code>) and a call missing a required argument both came back as error results with a clear message, and the server stayed up. Not tried: Claude Desktop, the HTTP transport, resources and prompts calls from a real client, Linux and macOS. The server is also tested against a scripted client that speaks the specification's messages.</p>
     <h3 id="giving-a-servers-tools-to-claude-openai-and-gemini">Giving a server's tools to Claude, OpenAI and Gemini</h3>
-    <p><code>McpToolBridge-&gt;New(client)</code> lists a connected server's tools and converts them: <code>GetTools()</code> gives each tool's name, description and input schema, which <code>AiToolSpec-&gt;New</code> takes as they are, <code>ToOpenAiJson()</code> is the <code>tools</code> array of the OpenAI API, <code>GetFunctions()</code> is the map <code>API.Google.Gemini.Model-&gt;GenerateContent</code> takes, and <code>Run(name, input)</code> runs the call a model asked for and returns the text to give back (<code>"error: ..."</code> for a tool that failed). With Claude:</p>
+    <p><code>McpToolBridge-&gt;New(client)</code> lists a connected server's tools and converts them: <code>GetTools()</code> gives each tool's name, description and input schema, which <code>AiToolSpec-&gt;New</code> takes as they are, <code>ToOpenAiJson()</code> is the <code>tools</code> array of the OpenAI API, <code>GetFunctions()</code> is the map the <code>API.OpenAI</code> chat calls take, and <code>Run(name, input)</code> runs the call a model asked for and returns the text to give back (<code>"error: ..."</code> for a tool that failed). With Claude:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.MCP, <span class="t-cls">API</span>.AI, Collection, <span class="t-cls">Data</span>.JSON;
 
 <span class="t-com"># compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex</span>

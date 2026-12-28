@@ -7,7 +7,7 @@ is no object, or an event of a stream.
 
 The server is a local HTTPS listener with a certificate made by openssl.
 ~#
-use Collection, System.IO.Net, System.IO.Filesystem, Data.JSON;
+use Collection, System.IO.Net, System.IO.Filesystem, Data.JSON, API.AI;
 
 class Mock from System.Concurrency.Thread {
 	@server : TCPSecureSocketServer;
@@ -70,6 +70,7 @@ class AiKeyEchoTest {
 	@failures : static : Int;
 	@checks : static : Int;
 	@anthropic_url : static : String;
+	@gemini_url : static : String;
 
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
@@ -92,7 +93,7 @@ class AiKeyEchoTest {
 		port := server->GetPort();
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		@anthropic_url := "https://localhost:{$port}/v1";
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		@gemini_url := "https://localhost:{$port}/v1beta";
 
 		# a long key and one of three characters, which is struck as a word
 		keys := ["qa-secret-123456789", "q7z"];
@@ -223,8 +224,11 @@ class AiKeyEchoTest {
 
 	function : Gemini(key : String) ~ Nil {
 		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"code\":401,\"message\":\"Rejected credential {$key}\",\"status\":\"UNAUTHENTICATED\"}}");
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		Held("Gemini, an error", key, API.Google.Gemini.Model->CountTokens("models/m", content, key) < 1, API.Google.Gemini.EndPoint->GetLastError());
+		endpoint := AiEndpoint->New(@gemini_url)->SetKey(key);
+		counted := API.Google.Gemini.Models->CountTokens(endpoint, GeminiModel->New("m"), AiRequest->New("hi"));
+		Held("Gemini library, an error", key, <>counted->IsOk(), counted->GetError());
+		reply := GeminiModel->New("m")->SetEndpoint(endpoint)->Generate("hi");
+		Held("GeminiModel, an error", key, <>reply->IsOk(), reply->GetError());
 	}
 
 	# the two hex digits of an ASCII letter

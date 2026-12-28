@@ -1,4 +1,4 @@
-# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 #~
 Gemini records (gate 82): a listing names its entries by the member of its own endpoint, a list of text holds text, a position
 said in either spelling is read, a query result is read as it is made, and a status that comes before the interaction is
@@ -6,7 +6,7 @@ announced names the interaction that is announced (that stream case is in reader
 ~#
 use Collection;
 use Data.JSON;
-use API.Google.Gemini;
+use API.AI, API.Google.Gemini;
 use API.Google.Gemini.Corpus;
 
 class RecordGate82Gemini {
@@ -26,17 +26,20 @@ class RecordGate82Gemini {
 	}
 
 	function : Reads(text : String) ~ Bool {
-		EndPoint->SetLastError(Nil);
-		return EndPoint->ParseBody(Body(text)) <> Nil;
+		return GeminiRecords->ParseBody(Body(text))->IsOk();
+	}
+
+	function : Interaction(text : String) ~ AiReply {
+		return GeminiInteractionModel->New("m", "k")->ParseBody(Body(text));
 	}
 
 	function : Main(args : String[]) ~ Nil {
 		"-- a listing: each entry names its resource as the resource of the endpoint does"->PrintLine();
-		Check("models: an entry with a name", Model->ParseModels(Body("{'models':[{'name':'models/gemini-x'}]}")) <> Nil);
-		Check("models: an entry with an id and no name", Model->ParseModels(Body("{'models':[{'id':'unrelated-resource'}]}")) = Nil);
-		Check("models: an entry with a name that is empty", Model->ParseModels(Body("{'models':[{'name':''}]}")) = Nil);
-		Check("models: an entry with neither", Model->ParseModels(Body("{'models':[{'displayName':'x'}]}")) = Nil);
-		Check("models: an entry that is not an object", Model->ParseModels(Body("{'models':['models/x']}")) = Nil);
+		Check("models: an entry with a name", Models->ParseModels(Body("{'models':[{'name':'models/gemini-x'}]}"))->IsOk());
+		Check("models: an entry with an id and no name", <>Models->ParseModels(Body("{'models':[{'id':'unrelated-resource'}]}"))->IsOk());
+		Check("models: an entry with a name that is empty", <>Models->ParseModels(Body("{'models':[{'name':''}]}"))->IsOk());
+		Check("models: an entry with neither", <>Models->ParseModels(Body("{'models':[{'displayName':'x'}]}"))->IsOk());
+		Check("models: an entry that is not an object", <>Models->ParseModels(Body("{'models':['models/x']}"))->IsOk());
 		Check("files: an entry with a name", Reads("{'files':[{'name':'files/a'}]}"));
 		Check("files: an entry with an id and no name", <>Reads("{'files':[{'id':'a'}]}"));
 		Check("cached contents: an entry with an id and no name", <>Reads("{'cachedContents':[{'id':'a'}]}"));
@@ -65,22 +68,22 @@ class RecordGate82Gemini {
 		stand := "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'hello','annotations':[{POS,'url':'https://example.invalid/'}]}]}]}";
 		spellings := ["'startIndex':1,'endIndex':4", "'start_index':1,'end_index':4", "'startIndex':1,'end_index':4", "'start_index':1,'endIndex':4"];
 		each(s : spellings) {
-			interaction := Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", spellings[s])));
-			Check("positions spelled {$spellings[s]}: the interaction is read", interaction <> Nil);
-			if(interaction <> Nil) {
+			interaction := Interaction(stand->ReplaceAll("POS", spellings[s]));
+			Check("positions spelled {$spellings[s]}: the interaction is read", interaction->IsOk());
+			if(interaction->IsOk()) {
 				citations := interaction->GetCitations();
 				Check("positions spelled {$spellings[s]}: there is a citation", citations->Size() = 1);
 				if(citations->Size() = 1) {
-					Check("positions spelled {$spellings[s]}: it starts at 1", citations->Get(0)->GetStartIndex() = 1);
-					Check("positions spelled {$spellings[s]}: it ends at 4", citations->Get(0)->GetEndIndex() = 4);
+					Check("positions spelled {$spellings[s]}: it starts at 1", citations->Get(0)->GetStart() = 1);
+					Check("positions spelled {$spellings[s]}: it ends at 4", citations->Get(0)->GetEnd() = 4);
 				};
 			};
 		};
-		Check("a start said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':1,'endIndex':4"))) = Nil);
-		Check("a start said in both spellings, differently", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':2,'endIndex':4"))) = Nil);
-		Check("an end said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'end_index':4"))) = Nil);
-		Check("an address said in both spellings", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'uri':'https://other.invalid/'"))) = Nil);
-		Check("a position that is not whole", Interaction->ParseInteraction(Body(stand->ReplaceAll("POS", "'startIndex':1,'end_index':4.5"))) = Nil);
+		Check("a start said in both spellings", <>GeminiInteractionModel->New("m", "k")->ParseBody(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':1,'endIndex':4")))->IsOk());
+		Check("a start said in both spellings, differently", <>GeminiInteractionModel->New("m", "k")->ParseBody(Body(stand->ReplaceAll("POS", "'startIndex':1,'start_index':2,'endIndex':4")))->IsOk());
+		Check("an end said in both spellings", <>GeminiInteractionModel->New("m", "k")->ParseBody(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'end_index':4")))->IsOk());
+		Check("an address said in both spellings", <>GeminiInteractionModel->New("m", "k")->ParseBody(Body(stand->ReplaceAll("POS", "'startIndex':1,'endIndex':4,'uri':'https://other.invalid/'")))->IsOk());
+		Check("a position that is not whole", <>GeminiInteractionModel->New("m", "k")->ParseBody(Body(stand->ReplaceAll("POS", "'startIndex':1,'end_index':4.5")))->IsOk());
 
 		"-- the results of a query: a list of chunks, each read as it is made"->PrintLine();
 		good := Corpus->ParseQueryResults(JsonParser->TextToElement(Body("{'relevantChunks':[{'chunkRelevanceScore':0.5,'chunk':{'data':{'stringValue':'a'},'customMetadata':[{'key':'k','stringValue':'v'}]}},{'chunk':{'data':{'stringValue':'b'}}}]}")));

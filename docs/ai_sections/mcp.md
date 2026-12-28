@@ -292,17 +292,7 @@ a model asked for add(40, 2): 42
   reply->GetText()->PrintLine();
   ```
 
-* **Gemini.** `GetFunctions()` returns the map of tool name to a `FunctionType` and the function that calls the tool, which is what `Model->GenerateContent(model, content, funcs, key)` takes. Add `use Data.JSON.Scheme;` for the `FunctionType` name:
-
-  ```ruby
-  use API.MCP, API.Google.Gemini, Collection, Data.JSON, Data.JSON.Scheme;
-
-  # compile with -lib gemini,gen_collect,json,net,net_server,cipher,misc,mcp
-  bridge := McpToolBridge->New(client);
-  funcs := bridge->GetFunctions();
-  content := Content->New("user")->AddPart(TextPart->New("What is (2 + 3) * 4? Use the calculator."));
-  candidates := Model->GenerateContent("models/gemini-3.8-flash", content, funcs, EndPoint->GetApiKey());
-  ```
+* **Gemini.** As with Claude: give `GeminiModel->New(model)` or `GeminiInteractionModel->New(model)` one `AiToolSpec` for each tool of `GetTools()`, and answer its calls with `bridge->Run`.
 
 * **OpenAI.** `ToOpenAiJson()` is the `tools` array of function definitions, `ToFunctionType(tool)` builds the `FunctionType` the OpenAI classes take, and `Run` answers a call the model asked for. For Chat Completions, `Completion->CompleteWithTools(model, messages, bridge->ToOpenAiJson(), max_tokens, token)` sends the tools array and `Choice->GetToolCalls()` returns the calls to pass to `Run` (the loop is in [AI.md](../AI.md#openai)). The functions in `GetFunctions()` are the `Func2Ref<JsonElement, JsonElement>` the OpenAI conversation's `AddFunction` wraps (pass `pair->GetSecond()->Get()`).
 

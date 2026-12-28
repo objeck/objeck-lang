@@ -131,8 +131,10 @@ class JsonDuplicatesTest {
 		Check("OpenAI: a nested one", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','choices':[{'index':0,'message':{'role':'assistant','content':'x','content':'y'},'finish_reason':'stop'}]}")) = Nil);
 		Check("OpenAI: a completion with none stands", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','model':'m','created':1,'choices':[{'index':0,'message':{'role':'assistant','content':'x'},'finish_reason':'stop'}]}")) <> Nil);
 
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		Check("Gemini: a response with a member twice, as text", System.Utility.StrictJson->Parse(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A','text':'B'}]}}]}")) = Nil);
+		twice := Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A','text':'B'}]},'finishReason':'STOP'}]}");
+		Check("Gemini: a response with a member twice", <>API.AI.GeminiModel->New("m", "test-key")->ParseBody(twice)->IsOk());
+		once := Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'finishReason':'STOP'}]}");
+		Check("Gemini: a response with none stands", API.AI.GeminiModel->New("m", "test-key")->ParseBody(once)->IsOk());
 	}
 
 	# a body of many objects, scanned in a time that grows with its size

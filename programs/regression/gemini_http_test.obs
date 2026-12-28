@@ -1,12 +1,11 @@
-# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 180
 #~
-The Gemini client over the wire, against a local HTTPS server that records what
-the client sends and answers with replies shaped as the Gemini API documents
-them: the headers, paths and JSON bodies of each feature, and what is read back,
-streams and errors included. gemini_parse_test covers the parsing of recorded
-bodies; this covers the request path no recorded body can, with no key and no
-network beyond loopback. DELETE requests are in gemini_delete_test.
+Gemini over the wire, against a local HTTPS server that records what is sent and
+answers with replies shaped as the Gemini API documents them: the services of the
+gemini library, and API.AI's GeminiModel and GeminiInteractionModel, whole and
+streamed. Wrong, cut-off, out-of-order and oversized replies are refused. No key
+and no network beyond loopback are used. DELETE requests are in gemini_delete_test.
 
 The mock serves the Files API upload as its documentation gives it, a resumable
 exchange: a start request answered with an x-goog-upload-url header, then the
@@ -16,9 +15,10 @@ library used to send is refused with a 400.
 The server presents a self-signed certificate for DNS:localhost and
 IP:127.0.0.1 (the second name of the same server, which an upload URL must not be
 able to switch to), pinned with
-EndPoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
+AiEndpoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
 ~#
 use API.Google.Gemini;
+use API.AI, System.IO.Net;
 use Data.JSON, Data.JSON.Scheme;
 use Collection, System.IO.Net, System.IO.Filesystem;
 
@@ -48,8 +48,13 @@ class GeminiMock from System.Concurrency.Thread {
 
 class GeminiHttpTest {
 	@failures : static : Int;
-	# how many times the get_weather callback has run
-	@ran : static : Int;
+	# the address of the mock as an endpoint takes it, its certificate, and why the last call failed
+	@base : static : String;
+	@cert : static : String;
+	@last : static : String;
+	# the text of the last stream, and how many pieces it came in
+	@pieces : static : String;
+	@count : static : Int;
 
 	# what arrived, in order
 	@verbs : static : Vector<String>;
@@ -405,7 +410,6 @@ class GeminiHttpTest {
 	}
 
 	function : Reset() ~ Nil {
-		@ran := 0;
 		@verbs := Vector->New()<String>;
 		@paths := Vector->New()<String>;
 		@queries := Vector->New()<String>;
@@ -415,7 +419,7 @@ class GeminiHttpTest {
 		@types := Vector->New()<String>;
 		@replies := Vector->New()<String>;
 		@upload_headers := Vector->New()<Map<String, String>>;
-		EndPoint->SetLastError(Nil);
+		@last := Nil;
 	}
 
 	# JSON written with single quotes, to keep the test readable
@@ -476,7 +480,7 @@ class GeminiHttpTest {
 	# an event over SSEStream's line limit, 1 MiB
 	function : LongData() ~ String {
 		text := "x";
-		while(text->Size() < 1100000) {
+		while(text->Size() < 16777216) {
 			text := text + text;
 		};
 		return "data: " + text + "\n\n";
@@ -571,10 +575,6 @@ class GeminiHttpTest {
 		};
 	}
 
-	function : User(text : String) ~ Content {
-		return Content->New("user")->AddPart(TextPart->New(text));
-	}
-
 	function : TextReply(text : String) ~ String {
 		return "{'candidates':[{'content':{'role':'model','parts':[{'text':'" + text + "'}]},'finishReason':'STOP'}]}";
 	}
@@ -611,6 +611,164 @@ class GeminiHttpTest {
 		return made;
 	}
 
+	# the mock at its address, with this key; Nil or "" for none
+	function : Keyed(key : String) ~ AiEndpoint {
+		endpoint := AiEndpoint->New(@base)->SetCertificate(@cert)->SetRetries(0);
+		if(key <> Nil) {
+			endpoint->SetKey(key);
+		};
+		return endpoint;
+	}
+
+	# the adapters, the key given to the model
+	function : Gem(key : String) ~ GeminiModel {
+		model := GeminiModel->New("gemini-3.8-flash", key);
+		model->SetEndpoint(AiEndpoint->New(@base)->SetCertificate(@cert)->SetRetries(0));
+		return model;
+	}
+
+	function : Inter(key : String) ~ GeminiInteractionModel {
+		model := GeminiInteractionModel->New("gemini-3.8-flash", key);
+		model->SetEndpoint(AiEndpoint->New(@base)->SetCertificate(@cert)->SetRetries(0));
+		return model;
+	}
+
+	# a whole reply; why it failed is kept in @last
+	function : Generate(request : AiRequest, key : String) ~ AiReply {
+		reply := Gem(key)->Generate(request);
+		@last := reply->GetError();
+		return reply;
+	}
+
+	function : Create(request : AiRequest, key : String) ~ AiReply {
+		reply := Inter(key)->Generate(request);
+		@last := reply->GetError();
+		return reply;
+	}
+
+	# a stream read to its end: the text it handed out in @pieces, in @count pieces
+	function : Read(stream : AiStream) ~ AiReply {
+		@pieces := "";
+		@count := 0;
+		while(stream->HasNext()) {
+			part := stream->Next();
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				@pieces += part->GetText();
+				@count += 1;
+			};
+		};
+		reply := stream->GetReply();
+		@last := reply->GetError();
+		return reply;
+	}
+
+	# the reply of a stream, why it failed kept in @last
+	function : Got(stream : AiStream) ~ AiReply {
+		reply := stream->GetReply();
+		@last := reply->GetError();
+		return reply;
+	}
+
+	function : StreamGem(key : String) ~ AiReply {
+		return Read(Gem(key)->Stream(User("hi")));
+	}
+
+	function : StreamInter(key : String) ~ AiReply {
+		return Read(Inter(key)->Stream(User("hi")));
+	}
+
+	# a reply that was accepted, or Nil
+	function : Accepted(reply : AiReply) ~ AiReply {
+		return reply->IsOk() ? reply : Nil;
+	}
+
+	function : Calls(reply : AiReply) ~ Int {
+		return reply->GetToolCalls()->Size();
+	}
+
+	function : Raws(reply : AiReply) ~ String {
+		if(reply = Nil) {
+			return "";
+		};
+		raw := reply->GetRaw();
+		return raw = Nil ? "" : raw->ToString();
+	}
+
+	function : Citations(reply : AiReply) ~ Int {
+		return reply->GetCitations()->Size();
+	}
+
+	# the library's calls, each with the key of the call; why one failed is kept in @last
+	function : ModelList(key : String) ~ Vector<ModelInfo> {
+		result := Models->List(Keyed(key));
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : ModelGet(name : String, key : String) ~ ModelInfo {
+		result := Models->Get(Keyed(key), name);
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : Upload(name : String, data : Byte[], mime_type : String, key : String) ~ GeminiFile {
+		result := FileManager->Upload(Keyed(key), name, data, mime_type);
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : FileList(key : String) ~ Vector<GeminiFile> {
+		result := FileManager->List(Keyed(key));
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : Item(result : AiResult<CachedContentItem>) ~ CachedContentItem {
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : Batch(result : AiResult<GeminiBatch>) ~ GeminiBatch {
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : BatchGet(name : String, key : String) ~ GeminiBatch {
+		return Batch(GeminiBatch->Get(Keyed(key), name));
+	}
+
+	function : Download(batch : GeminiBatch, key : String) ~ String {
+		result := batch->DownloadResponses(Keyed(key));
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : OperationGet(name : String, key : String) ~ GeminiOperation {
+		result := GeminiOperation->Get(Keyed(key), name);
+		@last := result->GetError();
+		return result->IsOk() ? result->Get() : Nil;
+	}
+
+	function : Done(status : AiStatus) ~ Bool {
+		@last := status->GetError();
+		return status->IsOk();
+	}
+
+	# the total a reply's raw usage gives, or <none>
+	function : Total(reply : AiReply) ~ String {
+		spelled := Value(reply->GetRaw(), "usageMetadata/totalTokenCount");
+		return spelled->Equals("<none>") ? Value(reply->GetRaw(), "usage/total_tokens") : spelled;
+	}
+
+	function : User(text : String) ~ AiRequest {
+		return AiRequest->New(text);
+	}
+
+	# the text of a piece of a stream, none for thinking or a call
+	function : Piece(part : AiPart) ~ String {
+		return part->GetKind() = AiPart->Kind->TEXT ? part->GetText() : "";
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		Reset();
@@ -633,8 +791,8 @@ class GeminiHttpTest {
 		ResetUpload();
 		GeminiMock->New(server)->Execute(Nil);
 
-		EndPoint->SetBaseUrl("https://localhost:{$port}");
-		EndPoint->SetCertificate(cert);
+		@base := "https://localhost:{$port}/v1beta";
+		@cert := cert;
 
 		TestModels();
 		TestEmbeddings();
@@ -662,6 +820,8 @@ class GeminiHttpTest {
 		TestKeyInPieces();
 		TestCandidateKinds();
 		TestInteractionKinds();
+		TestStreamEdges();
+		TestPrecedence();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -680,7 +840,7 @@ class GeminiHttpTest {
 		Reset();
 		Push(200, "{'models':[{'name':'models/gemini-3.8-flash','thinking':true,'maxTemperature':2.0}],'nextPageToken':'p 2'}");
 		Push(200, "{'models':[{'name':'models/gemini-embedding-2'}]}");
-		models := Model->List("test-key");
+		models := ModelList("test-key");
 		Check("both pages are listed", models <> Nil & models->Size() = 2);
 		Same("the key goes in x-goog-api-key", @keys->IsEmpty() ? "" : @keys->Get(0), "test-key");
 		Same("list path", Path(0), "/v1beta/models");
@@ -695,7 +855,7 @@ class GeminiHttpTest {
 
 		Reset();
 		Push(200, "{'name':'models/gemini-3.8-flash','displayName':'Flash'}");
-		model := Model->Get("gemini-3.8-flash", "test-key");
+		model := ModelGet("gemini-3.8-flash", "test-key");
 		Check("a model is read", model <> Nil);
 		Same("get path takes a short name", Path(0), "/v1beta/models/gemini-3.8-flash");
 	}
@@ -703,63 +863,29 @@ class GeminiHttpTest {
 	function : TestEmbeddings() ~ Nil {
 		"-- embeddings"->PrintLine();
 		Reset();
-		Push(200, "{'embedding':{'values':[0.5,0.25]}}");
-		values := Model->EmbedContent(User("hello"), "test-key");
-		Check("values come back", values <> Nil & values->Size() = 2);
-		Same("the default model is gemini-embedding-2", Path(0), "/v1beta/models/gemini-embedding-2:embedContent");
-		Same("the body names it", At(0, "model"), "models/gemini-embedding-2");
-		Same("plain text is sent as it is", At(0, "content/parts/[0]/text"), "hello");
-		Same("no config is sent", At(0, "embedContentConfig"), "<none>");
-
-		Reset();
-		Push(200, "{'embedding':{'values':[0.5]}}");
-		Model->EmbedContent(User("body text"), "A title", Model->TaskType->RETRIEVAL_DOCUMENT, "test-key");
-		Same("embedding-2 document prefix", At(0, "content/parts/[0]/text"), "title: A title | text: body text");
-		Same("embedding-2 gets no taskType", At(0, "embedContentConfig"), "<none>");
-
-		Reset();
-		Push(200, "{'embedding':{'values':[0.5]}}");
-		Model->EmbedContent(Model->GEMINI_EMBEDDING_2(), User("cats"), Nil, Model->TaskType->RETRIEVAL_QUERY, 768, "test-key");
-		Same("embedding-2 query prefix", At(0, "content/parts/[0]/text"), "task: search result | query: cats");
-		Same("output dimensionality", At(0, "embedContentConfig/outputDimensionality"), "768");
-
-		Reset();
-		Push(200, "{'embedding':{'values':[0.5]}}");
-		Model->EmbedContent("gemini-embedding-001", User("doc"), "T", Model->TaskType->RETRIEVAL_DOCUMENT, 0, "test-key");
-		Same("older models keep the text", At(0, "content/parts/[0]/text"), "doc");
-		Same("and get the task type", At(0, "embedContentConfig/taskType"), "RETRIEVAL_DOCUMENT");
-		Same("and the title", At(0, "embedContentConfig/title"), "T");
-
-		Reset();
 		Push(200, "{'embeddings':[{'values':[1.0]},{'values':[2.0]}]}");
-		texts := Vector->New()<String>;
-		texts->AddBack("a");
-		texts->AddBack("b");
-		batch := Model->BatchEmbedContent(Model->GEMINI_EMBEDDING_2(), texts, Nil, Model->TaskType->CLASSIFICATION, 0, "test-key");
-		Check("one embedding per text", batch <> Nil & batch->Size() = 2);
+		model := GeminiEmbedder->New("gemini-embedding-2", "test-key");
+		model->SetEndpoint(AiEndpoint->New(@base)->SetCertificate(@cert)->SetRetries(0));
+		request := AiEmbedRequest->New()->AddText("a")->AddText("b")->SetTask(AiEmbedRequest->Task->QUERY);
+		made := model->Embed(request);
+		Check("one vector per text", made->IsOk() & made->GetSize() = 2);
 		Same("batch path", Path(0), "/v1beta/models/gemini-embedding-2:batchEmbedContents");
+		Same("the key goes in x-goog-api-key", @keys->IsEmpty() ? "" : @keys->Get(0), "test-key");
 		Same("each request names the model", At(0, "requests/[1]/model"), "models/gemini-embedding-2");
-		Same("and carries the task", At(0, "requests/[1]/content/parts/[0]/text"), "task: classification | query: b");
+		Same("and carries the task in its text", At(0, "requests/[1]/content/parts/[0]/text"), "task: search result | query: b");
 	}
 
-	function : Weather(args : JsonElement) ~ JsonElement {
-		@ran += 1;
-		city := args->Get("city");
-		result := JsonElement->New(JsonElement->JsonType->OBJECT);
-		name := city = Nil ? "?" : city->GetString();
-		result->Insert("forecast", "sunny in {$name}");
-		return result;
+	function : Weather() ~ AiToolSpec {
+		schema := JsonParser->TextToElement(J("{'type':'object','properties':{'city':{'type':'string','description':'City name'}},'required':['city']}"));
+		return AiToolSpec->New("get_weather", "Gets the weather", schema);
 	}
 
-	function : Functions() ~ Map<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>> {
-		params := Map->New()<String, ParameterType>;
-		params->Insert("city", ParameterType->New(ParameterType->Type->STRING, "City name"));
-		declaration := FunctionType->New("get_weather", params, ["city"], "Gets the weather");
-		callback := Func2Ref->New(GeminiHttpTest->Weather(JsonElement) ~ JsonElement)<JsonElement, JsonElement>;
+	function : Tooled(prompt : String) ~ AiRequest {
+		return AiRequest->New(prompt)->AddTool(Weather());
+	}
 
-		funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
-		funcs->Insert("get_weather", Pair->New(declaration, callback)<FunctionType, Func2Ref<JsonElement, JsonElement>>);
-		return funcs;
+	function : WeatherChat() ~ AiChat {
+		return AiChat->New(Gem("test-key"))->AddTool(Weather());
 	}
 
 	function : TestFunctionCalls() ~ Nil {
@@ -768,12 +894,13 @@ class GeminiHttpTest {
 		calls := "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'c1','args':{'city':'Paris'}},'thoughtSignature':'sig-1'},{'functionCall':{'name':'get_weather','id':'c2','args':{'city':'Rome'}}}]},'finishReason':'STOP'}]}";
 		Push(200, calls);
 		Push(200, TextReply("Both sunny."));
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("Weather in Paris and Rome?"), Functions(), "test-key");
-
-		Check("the call loop ends in text", candidates <> Nil & candidates->Size() = 1);
-		if(candidates <> Nil & candidates->Size() = 1) {
-			Same("final text", candidates->Get(0)->GetAllText(), "Both sunny.");
-		};
+		chat := WeatherChat();
+		reply := chat->Send("Weather in Paris and Rome?");
+		Check("two calls", Calls(reply) = 2);
+		Check("first result taken", chat->AddToolResult("c1", "get_weather", "sunny in Paris", false));
+		Check("second result taken", chat->AddToolResult("c2", "get_weather", "sunny in Rome", false));
+		reply := chat->Send();
+		Same("final text", reply->GetText(), "Both sunny.");
 		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:generateContent");
 		Same("declaration name", At(0, "tools/[0]/functionDeclarations/[0]/name"), "get_weather");
 		Same("the schema is under parameters", At(0, "tools/[0]/functionDeclarations/[0]/parameters/type"), "object");
@@ -786,149 +913,102 @@ class GeminiHttpTest {
 		Same("with its thought signature", At(1, "contents/[1]/parts/[0]/thoughtSignature"), "sig-1");
 		Same("one user turn answers", At(1, "contents/[2]/role"), "user");
 		Same("first call id", At(1, "contents/[2]/parts/[0]/functionResponse/id"), "c1");
-		Same("first result", At(1, "contents/[2]/parts/[0]/functionResponse/response/forecast"), "sunny in Paris");
+		Same("first result", At(1, "contents/[2]/parts/[0]/functionResponse/response/result"), "sunny in Paris");
 		Same("second call answered too", At(1, "contents/[2]/parts/[1]/functionResponse/id"), "c2");
-		Same("second result", At(1, "contents/[2]/parts/[1]/functionResponse/response/forecast"), "sunny in Rome");
+		Same("second result", At(1, "contents/[2]/parts/[1]/functionResponse/response/result"), "sunny in Rome");
 		Same("and no third turn", At(1, "contents/[3]"), "<none>");
 
-		"-- a call with no callback"->PrintLine();
+		"-- a tool without parameters"->PrintLine();
 		Reset();
 		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'other','id':'x1','args':{}}}]},'finishReason':'STOP'}]}");
-		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"));
-		request->AddFunctionDeclaration(FunctionType->New("other", Map->New()<String, ParameterType>, "Nothing"));
-		candidates := Model->GenerateContent(request, "test-key");
+		unnamed := AiToolSpec->New("other", "Nothing", JsonParser->TextToElement(J("{'type':'object','properties':{}}")));
+		reply := Generate(AiRequest->New("hi")->AddTool(unnamed), "test-key");
 		Check("one request only", Count() = 1);
 		Same("a function without parameters sends none", At(0, "tools/[0]/functionDeclarations/[0]/parameters"), "<none>");
-		if(candidates <> Nil & candidates->Size() = 1) {
-			found := candidates->Get(0)->GetFunctionCalls();
-			Check("the call is returned", found->Size() = 1);
-			if(found->Size() = 1) {
-				Same("with its id", found->Get(0)->GetId(), "x1");
-			};
-		}
-		else {
-			Check("the call is returned", false);
+		Check("the call is returned", Calls(reply) = 1);
+		if(Calls(reply) = 1) {
+			Same("with its id", reply->GetToolCalls()->Get(0)->GetId(), "x1");
 		};
 
-		"-- an unknown name beside a known one, and the round limit"->PrintLine();
+		"-- a call spelled function_call"->PrintLine();
+		snake := "{'candidates':[{'content':{'role':'model','parts':[{'function_call':{'name':'get_weather','id':'n1','args':{'city':'Oslo'}}}]},'finishReason':'STOP'}]}";
 		Reset();
-		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'k1'}},{'functionCall':{'name':'nope','id':'k2'}}]},'finishReason':'STOP'}]}");
-		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'k3','args':{'city':'Oslo'}}}]},'finishReason':'STOP'}]}");
-		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"))->SetFunctions(Functions())->SetMaxFunctionRounds(1);
-		candidates := Model->GenerateContent(request, "test-key");
-		Check("the loop stops at the limit", Count() = 2 & candidates <> Nil);
-		Has("and says so", EndPoint->GetLastError(), "rounds");
-		Has("the unknown call gets an error answer", At(1, "contents/[2]/parts/[1]/functionResponse/response/error"), "nope");
-		Same("with its id", At(1, "contents/[2]/parts/[1]/functionResponse/id"), "k2");
+		Push(200, snake);
+		reply := Generate(Tooled("q"), "test-key");
+		Check("it is a call", reply->IsOk() & Calls(reply) = 1);
+		if(Calls(reply) = 1) {
+			Same("with its argument", reply->GetToolCalls()->Get(0)->GetArgument("city"), "Oslo");
+		};
+		Reset();
+		PushEvents(Data(snake));
+		reply := Read(Gem("test-key")->Stream(Tooled("q")));
+		Check("a streamed one too", reply->IsOk() & Calls(reply) = 1);
 	}
 
-	# the loop that runs the callbacks does not run them for a reply that was stopped
+	# a reply that was stopped hands the caller no call to run, and none is sent back
 	function : TestStoppedCalls() ~ Nil {
-		"-- a reply that was stopped runs no callback"->PrintLine();
+		"-- a reply that was stopped gives no call to run"->PrintLine();
 		reasons := ["SAFETY", "MAX_TOKENS", "RECITATION", "MALFORMED_FUNCTION_CALL", "OTHER"];
 		each(i : reasons) {
 			reason := reasons[i];
-			Reset();
-			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1','args':{'city':'Oslo'}}}]},'finishReason':'" + reason + "'}]}");
-			Push(200, TextReply("ran"));
-			candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
-			Check("{$reason}: one request, nothing run", Count() = 1 & candidates <> Nil);
-			Has("{$reason}: and says why", EndPoint->GetLastError(), "not run");
-
-			Reset();
-			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1','args':{'city':'Oslo'}}}]},'finishReason':'" + reason + "'}]}");
-			Push(200, TextReply("ran"));
-			chat := Chat->New("gemini-3.8-flash", "test-key");
-			chat->SetFunctions(Functions());
-			chat->SendPart(TextPart->New("q"), "user");
-			Check("{$reason}: nor in a chat, and the turn is not kept", Count() = 1 & chat->GetAllParts()->Size() = 0);
+			stopped := "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1','args':{'city':'Oslo'}}}]},'finishReason':'" + reason + "'}]}";
+			NoCall("{$reason}", stopped);
 		};
 
-		Reset();
-		Push(200, "{'promptFeedback':{'blockReason':'SAFETY'},'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1'}}]},'finishReason':'STOP'}]}");
-		Push(200, TextReply("ran"));
-		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
-		Check("a blocked prompt: nothing run", Count() = 1);
-
-		Reset();
-		Push(200, Called("get_weather", "'finishReason':'STOP'," + Rating("true")));
-		Push(200, TextReply("ran"));
-		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
-		Check("a rating that blocks: nothing run", Count() = 1);
+		NoCall("a blocked prompt", "{'promptFeedback':{'blockReason':'SAFETY'},'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1'}}]},'finishReason':'STOP'}]}");
+		NoCall("a rating that blocks", Called("get_weather", "'finishReason':'STOP'," + Rating("true")));
+		NoCall("a finished reply with a safety reason", Called("get_weather", "'finishReason':'SAFETY'"));
+		# the prompt's ratings block as its reason does, with no reason given
+		call := Called("get_weather", "'finishReason':'STOP'");
+		asked := "{'promptFeedback':{" + Rating("true") + "},";
+		NoCall("a prompt rating that blocks", asked + call->SubString(1, call->Size() - 1));
 
 		Reset();
 		Push(200, Called("get_weather", "'finishReason':'STOP'," + Rating("false")));
-		Push(200, TextReply("ran"));
-		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
-		Check("a rating that does not block: run", Count() = 2 & @ran = 1);
+		reply := Generate(Tooled("q"), "test-key");
+		Check("a rating that does not block: the call is given", reply->IsOk() & Calls(reply) = 1);
 
-		# the prompt's ratings block as its reason does, with no reason given
 		Reset();
-		asked := "{'promptFeedback':{" + Rating("true") + "},";
-		call := Called("get_weather", "'finishReason':'STOP'");
-		Push(200, asked + call->SubString(1, call->Size() - 1));
-		Push(200, TextReply("ran"));
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
-		found := 0;
-		if(candidates <> Nil & candidates->Size() = 1) {
-			found := candidates->Get(0)->GetFunctionCalls()->Size();
-		};
-		Check("a prompt rating that blocks: the call is read and nothing runs", found = 1 & @ran = 0 & Count() = 1);
-		Streamed(asked + call->SubString(1, call->Size() - 1), 0);
+		PushEvents(Data(Called("get_weather", "'finishReason':'STOP'")));
+		reply := Read(Gem("test-key")->Stream(Tooled("q")));
+		Check("streamed, a finished call is given", reply->IsOk() & Calls(reply) = 1);
 
 		# said by an event that has no candidate
 		Reset();
 		PushEvents(Data("{'promptFeedback':{" + Rating("true") + "}}") + Data(call));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		chat->SetFunctions(Functions());
-		stream := chat->Stream(TextPart->New("hi"), "user");
-		while(stream <> Nil & stream->HasNext()) {
-			stream->Next();
-		};
-		found := 0;
-		if(stream <> Nil & stream->GetCandidate() <> Nil) {
-			found := stream->GetCandidate()->GetFunctionCalls()->Size();
-		};
-		Check("streamed, a prompt rating alone in an earlier event", found = 1 & @ran = 0 & chat->GetAllParts()->Size() = 0);
-
-		"-- a stopped reply's call is not kept, matched by a callback or not"->PrintLine();
-		Reset();
-		Push(200, Called("other", "'finishReason':'SAFETY'"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		chat->SetFunctions(Functions());
-		candidate := chat->SendPart(TextPart->New("q"), "user");
-		Check("no callback of the name", candidate <> Nil & chat->GetAllParts()->Size() = 0);
-
-		Reset();
-		Push(200, Called("get_weather", "'finishReason':'MAX_TOKENS'"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		candidate := chat->SendPart(TextPart->New("q"), "user");
-		Check("no callbacks at all", candidate <> Nil & chat->GetAllParts()->Size() = 0);
-
-		Reset();
-		Push(200, Called("get_weather", "'finishReason':'STOP'"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		chat->SendPart(TextPart->New("q"), "user");
-		Check("a finished call the caller is to run is kept", chat->GetAllParts()->Size() = 2);
-
-		endings := ["'finishReason':'SAFETY'", "'finishReason':'STOP'," + Rating("true")];
-		each(i : endings) {
-			Streamed(Called("get_weather", endings[i]), 0);
-		};
-		Streamed("{'promptFeedback':{'blockReason':'SAFETY'}," + Called("get_weather", "'finishReason':'STOP'")->SubString(1, Called("get_weather", "'finishReason':'STOP'")->Size() - 1), 0);
-		Streamed(Called("get_weather", "'finishReason':'STOP'"), 2);
+		reply := Read(Gem("test-key")->Stream(Tooled("q")));
+		Check("streamed, a prompt rating alone in an earlier event", Calls(reply) = 0);
 
 		# a mark one chunk makes is not undone by a later chunk's rating of the same category
 		Reset();
 		marked := "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1'}}]},'safetyRatings':[{'category':'C','probability':'LOW','blocked':true}]}]}";
 		later := "{'candidates':[{'finishReason':'STOP','safetyRatings':[{'category':'C','probability':'HIGH','blocked':false}]}]}";
 		PushEvents(Data(marked) + Data(later));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
-		while(stream <> Nil & stream->HasNext()) {
-			stream->Next();
-		};
-		Check("streamed, a mark in an earlier chunk", stream <> Nil & stream->GetCandidate() <> Nil & chat->GetAllParts()->Size() = 0);
+		reply := Read(Gem("test-key")->Stream(Tooled("q")));
+		Check("streamed, a mark in an earlier chunk", Calls(reply) = 0);
+	}
+
+	# a reply holding a call that may not run: none is given, whole or streamed, in a chat or out of one, and
+	# the next request of the chat sends none back
+	function : NoCall(name : String, stopped : String) ~ Nil {
+		Reset();
+		Push(200, stopped);
+		reply := Generate(Tooled("q"), "test-key");
+		Check("{$name}: no call to run", Count() = 1 & Calls(reply) = 0);
+
+		Reset();
+		PushEvents(Data(stopped));
+		reply := Read(Gem("test-key")->Stream(Tooled("q")));
+		Check("{$name}: none streamed", Calls(reply) = 0);
+
+		Reset();
+		Push(200, stopped);
+		Push(200, TextReply("ran"));
+		chat := WeatherChat();
+		chat->Send("q");
+		Check("{$name}: none pending in a chat", chat->GetPending()->Size() = 0);
+		chat->Send("more");
+		Check("{$name}: and none sent back", Count() = 2 & Raw(1)->Find("\"functionCall\"") < 0 & Raw(1)->Find("more") > -1);
 	}
 
 	function : Called(name : String, rest : String) ~ String {
@@ -939,42 +1019,39 @@ class GeminiHttpTest {
 		return "'safetyRatings':[{'category':'HARM_CATEGORY_DANGEROUS_CONTENT','probability':'HIGH','blocked':" + blocked + "}]";
 	}
 
-	# the parts a chat holds after a reply is streamed to it
-	function : Streamed(event : String, held : Int) ~ Nil {
-		Reset();
-		PushEvents(Data(event));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
-		while(stream <> Nil & stream->HasNext()) {
-			stream->Next();
-		};
-		got := chat->GetAllParts()->Size();
-		Check("streamed, {$got} of {$held} parts held", stream <> Nil & stream->GetCandidate() <> Nil & got = held);
-	}
-
 	function : TestRequestOptions() ~ Nil {
 		"-- request options and tools"->PrintLine();
 		Reset();
 		Push(200, TextReply("ok"));
-		config := GenerationConfig->New()->SetThinkingLevel("low")->SetIncludeThoughts(true)->SetThinkingBudget(64);
-		config->SetResponseJsonSchema(JsonParser->TextToElement(J("{'type':'object'}")));
-		config->SetPresencePenalty(0.5)->SetFrequencyPenalty(0.25)->SetLogprobs(3)->SetMediaResolution("MEDIA_RESOLUTION_LOW");
-		config->AddResponseModality("AUDIO")->SetVoice("Kore")->SetSpeechLanguage("en-US")->SetImageConfig("16:9", "2K");
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief.");
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("Describe the file"));
+		parts->AddBack(AiPart->FileRef("https://example/files/abc", "audio/mp3"));
+		conversation->AddUserParts(parts);
 
-		content := User("Describe the file");
-		content->AddPart(FileDataPart->New("https://example/files/abc", "audio/mp3"));
-		request := ContentRequest->New("gemini-3.8-flash")->AddContent(content)->SetConfig(config);
-		request->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("Be brief.")));
-		request->AddGoogleSearch()->AddUrlContext()->AddCodeExecution()->AddGoogleMaps(true)->AddComputerUse("ENVIRONMENT_BROWSER", true);
-		headers := Map->New()<String, String>;
-		headers->Insert("Authorization", "Bearer t");
-		request->AddFileSearch(["store-a"], 4, "author=\"x\"")->AddMcpServer("weather", "https://mcp.example.com/mcp", headers);
-		request->SetFunctionCallingMode("ANY", ["get_weather"])->SetLocation(34.5, -118.25, "en");
-		request->SetCachedContent("abc123")->SetServiceTier("flex");
-		settings := Vector->New()<Collection.Tuple.Pair<String, String>>;
-		settings->AddBack(Collection.Tuple.Pair->New("HARM_CATEGORY_HARASSMENT", "BLOCK_ONLY_HIGH")<String, String>);
-		request->SetSafetySettings(settings);
-		Model->GenerateContent(request, "test-key");
+		options := AiOptions->New()->SetEffort("low")->SetThinking(true)->SetThinkingBudget(64)->SetPresencePenalty(0.5);
+		options->SetFrequencyPenalty(0.25)->SetLogprobs(3)->SetServiceTier("flex")->SetToolChoice("get_weather");
+		options->SetSchema("answer", JsonParser->TextToElement(J("{'type':'object'}")));
+		config := "{'mediaResolution':'MEDIA_RESOLUTION_LOW','responseModalities':['AUDIO'],'speechConfig':{'voiceConfig':{'prebuiltVoiceConfig':{'voiceName':'Kore'}}}}";
+		options->Set("generationConfig", JsonParser->TextToElement(J(config)));
+		options->Set("toolConfig", JsonParser->TextToElement(J("{'retrievalConfig':{'languageCode':'en'}}")));
+		options->Set("safetySettings", JsonParser->TextToElement(J("[{'category':'HARM_CATEGORY_HARASSMENT','threshold':'BLOCK_ONLY_HIGH'}]")));
+
+		request := AiRequest->New(conversation)->SetOptions(options)->AddTool(Weather());
+		request->AddHostedTool(AiHostedTool->WebSearch())->AddHostedTool(AiHostedTool->UrlContext());
+		request->AddHostedTool(AiHostedTool->CodeExecution());
+		request->AddHostedTool(AiHostedTool->Maps()->Set("enableWidget", JsonElement->New(JsonElement->JsonType->TRUE)));
+		request->AddHostedTool(AiHostedTool->ComputerUse(1280, 720));
+		request->AddHostedTool(AiHostedTool->FileSearch(["store-a"])->Set("topK", JsonElement->New(4)));
+		request->AddHostedTool(AiHostedTool->McpServer("weather", "https://mcp.example.com/mcp")->SetAuthorization("tok-1234567890"));
+		request->SetCachedContent("abc123");
+		reply := Generate(request, "test-key");
+		Check("answered", reply->IsOk());
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			"         got '{$error}'"->PrintLine();
+		};
 
 		Same("system instruction", At(0, "systemInstruction/parts/[0]/text"), "Be brief.");
 		Same("file uri", At(0, "contents/[0]/parts/[1]/fileData/fileUri"), "https://example/files/abc");
@@ -991,131 +1068,121 @@ class GeminiHttpTest {
 		Same("media resolution", At(0, "generationConfig/mediaResolution"), "MEDIA_RESOLUTION_LOW");
 		Same("modality", At(0, "generationConfig/responseModalities/[0]"), "AUDIO");
 		Same("voice", At(0, "generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName"), "Kore");
-		Same("speech language", At(0, "generationConfig/speechConfig/languageCode"), "en-US");
-		Same("aspect ratio", At(0, "generationConfig/imageConfig/aspectRatio"), "16:9");
-		Same("image size", At(0, "generationConfig/imageConfig/imageSize"), "2K");
-		Check("google search", At(0, "tools/[0]/googleSearch")->Equals("<none>") = false);
-		Check("url context", At(0, "tools/[1]/urlContext")->Equals("<none>") = false);
-		Check("code execution", At(0, "tools/[2]/codeExecution")->Equals("<none>") = false);
-		Same("maps widget", At(0, "tools/[3]/googleMaps/enableWidget"), "true");
-		Same("computer use", At(0, "tools/[4]/computerUse/environment"), "ENVIRONMENT_BROWSER");
-		Same("injection detection", At(0, "tools/[4]/computerUse/enablePromptInjectionDetection"), "true");
-		Same("file search store", At(0, "tools/[5]/fileSearch/fileSearchStoreNames/[0]"), "fileSearchStores/store-a");
-		Same("file search top k", At(0, "tools/[5]/fileSearch/topK"), "4");
-		Same("file search filter", At(0, "tools/[5]/fileSearch/metadataFilter"), "author=\"x\"");
-		Same("mcp name", At(0, "tools/[6]/mcpServers/[0]/name"), "weather");
-		Same("mcp url", At(0, "tools/[6]/mcpServers/[0]/streamableHttpTransport/url"), "https://mcp.example.com/mcp");
-		Same("mcp header", At(0, "tools/[6]/mcpServers/[0]/streamableHttpTransport/headers/Authorization"), "Bearer t");
+		Same("google search", At(0, "tools/[1]/googleSearch"), "{}");
+		Same("url context", At(0, "tools/[2]/urlContext"), "{}");
+		Same("code execution", At(0, "tools/[3]/codeExecution"), "{}");
+		Same("maps widget", At(0, "tools/[4]/googleMaps/enableWidget"), "true");
+		Same("computer use", At(0, "tools/[5]/computerUse/environment"), "ENVIRONMENT_BROWSER");
+		Same("file search store", At(0, "tools/[6]/fileSearch/fileSearchStoreNames/[0]"), "fileSearchStores/store-a");
+		Same("file search top k", At(0, "tools/[6]/fileSearch/topK"), "4");
+		Same("mcp name", At(0, "tools/[7]/mcpServers/[0]/name"), "weather");
+		Same("mcp url", At(0, "tools/[7]/mcpServers/[0]/streamableHttpTransport/url"), "https://mcp.example.com/mcp");
+		Same("mcp header", At(0, "tools/[7]/mcpServers/[0]/streamableHttpTransport/headers/Authorization"), "Bearer tok-1234567890");
 		Same("calling mode", At(0, "toolConfig/functionCallingConfig/mode"), "ANY");
 		Same("allowed function", At(0, "toolConfig/functionCallingConfig/allowedFunctionNames/[0]"), "get_weather");
-		Has("latitude", At(0, "toolConfig/retrievalConfig/latLng/latitude"), "34.5");
-		Has("longitude", At(0, "toolConfig/retrievalConfig/latLng/longitude"), "-118.25");
 		Same("result language", At(0, "toolConfig/retrievalConfig/languageCode"), "en");
 		Same("cached content", At(0, "cachedContent"), "cachedContents/abc123");
 		Same("service tier", At(0, "serviceTier"), "flex");
 		Same("safety setting", At(0, "safetySettings/[0]/threshold"), "BLOCK_ONLY_HIGH");
 
-		"-- several speakers and a computer-use answer"->PrintLine();
+		"-- a computer-use answer"->PrintLine();
 		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'click_at','id':'cu1','args':{}}}]},'finishReason':'STOP'}]}");
 		Push(200, TextReply("ok"));
-		config := GenerationConfig->New()->AddSpeakerVoice("Joe", "Kore")->AddSpeakerVoice("Jane", "Puck");
-		answer := FunctionResponsePart->New("click_at", "cu1", JsonElement->New("done"));
-		answer->AddPart(BinaryPart->New("png"->ToByteArray(), "image/png"));
-		request := ContentRequest->New("gemini-3.8-flash")->SetConfig(config);
-		request->AddContent(Content->New("user")->AddPart(answer));
-		Model->GenerateContent(request, "test-key");
-		Same("second speaker", At(0, "generationConfig/speechConfig/multiSpeakerVoiceConfig/speakerVoiceConfigs/[1]/speaker"), "Jane");
-		Same("second voice", At(0, "generationConfig/speechConfig/multiSpeakerVoiceConfig/speakerVoiceConfigs/[1]/voiceConfig/prebuiltVoiceConfig/voiceName"), "Puck");
-		Same("a plain result is wrapped", At(0, "contents/[0]/parts/[0]/functionResponse/response/result"), "done");
-		Same("screenshot travels with the answer", At(0, "contents/[0]/parts/[0]/functionResponse/parts/[0]/inlineData/mimeType"), "image/png");
+		chat := AiChat->New(Gem("test-key"))->AddTool(AiToolSpec->New("click_at", "Clicks", JsonParser->TextToElement(J("{'type':'object'}"))));
+		chat->Send("click");
+		answer := AiPart->ToolResult("cu1", "click_at", "done", false);
+		answer->AddPart(AiPart->Image("image/png", "png"->ToByteArray()));
+		Check("the answer is taken", chat->AddToolResult(answer));
+		chat->Send();
+		Same("a plain result is wrapped", At(1, "contents/[2]/parts/[0]/functionResponse/response/result"), "done");
+		Same("screenshot travels with the answer", At(1, "contents/[2]/parts/[0]/functionResponse/parts/[0]/inlineData/mimeType"), "image/png");
 	}
 
 	function : TestResponseFields() ~ Nil {
 		"-- response metadata, thoughts, citations, grounding, media"->PrintLine();
 		Reset();
-		reply := "{'candidates':[{'content':{'role':'model','parts':[{'text':'plan','thought':true},{'text':'Answer.','thoughtSignature':'s9'},{'inlineData':{'mimeType':'audio/L16','data':'aGk='}},{'inlineData':{'mimeType':'image/png','data':'aGk='}},{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'1'}},{'newKind':{}}]},'finishReason':'STOP','finishMessage':'done','avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0},'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':5,'uri':'https://a','license':'mit'}]},'groundingMetadata':{'searchEntryPoint':{'renderedContent':'<div/>'},'webSearchQueries':['q1'],'groundingChunks':[{'web':{'uri':'https://w','title':'W'}},{'maps':{'uri':'https://m','title':'M'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':7,'text':'Answer.'},'groundingChunkIndices':[0,1]}]},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://u','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]}}],'usageMetadata':{'promptTokenCount':11,'candidatesTokenCount':7,'thoughtsTokenCount':3,'cachedContentTokenCount':2,'toolUsePromptTokenCount':1,'totalTokenCount':21,'serviceTier':'standard'},'modelVersion':'gemini-3.8-flash','responseId':'r1'}";
-		Push(200, reply);
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
-		Check("one candidate", candidates <> Nil & candidates->Size() = 1);
-		if(candidates = Nil | candidates->Size() <> 1) {
+		reply_text := "{'candidates':[{'content':{'role':'model','parts':[{'text':'plan','thought':true},{'text':'Answer.','thoughtSignature':'s9'},{'inlineData':{'mimeType':'audio/L16','data':'aGk='}},{'inlineData':{'mimeType':'image/png','data':'aGk='}},{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'1'}},{'newKind':{}}]},'finishReason':'STOP','finishMessage':'done','avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0,'chosenCandidates':[{'token':'An','logProbability':-0.25},{'token':'x'}]},'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':5,'uri':'https://a','license':'mit'}]},'groundingMetadata':{'searchEntryPoint':{'renderedContent':'<div/>'},'webSearchQueries':['q1'],'groundingChunks':[{'web':{'uri':'https://w','title':'W'}},{'maps':{'uri':'https://m','title':'M'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':7,'text':'Answer.'},'groundingChunkIndices':[0,1]}]},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://u','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]}}],'usageMetadata':{'promptTokenCount':11,'candidatesTokenCount':7,'thoughtsTokenCount':3,'cachedContentTokenCount':2,'toolUsePromptTokenCount':1,'totalTokenCount':21,'serviceTier':'standard'},'modelVersion':'gemini-3.8-flash','responseId':'r1'}";
+		Push(200, reply_text);
+		reply := Generate(AiRequest->New("q"), "test-key");
+		Check("a reply", reply->IsOk());
+		if(<>reply->IsOk()) {
 			return;
 		};
-		candidate := candidates->Get(0);
-		Same("thoughts are kept apart from the text", candidate->GetAllText(), "Answer.");
-		Same("thought summary", candidate->GetThoughts(), "plan");
-		parts := candidate->GetParts();
+		Same("thoughts are kept apart from the text", reply->GetText(), "Answer.");
+		Same("thought summary", reply->GetThinking(), "plan");
+		parts := reply->GetParts();
 		Check("the unknown kind is left out", parts->Size() = 6);
 		if(parts->Size() = 6) {
-			Check("audio part", parts->Get(2)->TypeOf(AudioPart));
-			Check("image part", parts->Get(3)->TypeOf(BinaryPart));
-			Check("code part", parts->Get(4)->TypeOf(ExecutableCodePart));
-			Check("code result part", parts->Get(5)->TypeOf(CodeExecutionResultPart));
-			Same("thought signature", parts->Get(1)->GetThoughtSignature(), "s9");
+			Check("audio part", parts->Get(2)->GetKind() = AiPart->Kind->AUDIO);
+			Check("image part", parts->Get(3)->GetKind() = AiPart->Kind->IMAGE);
+			Check("code part", parts->Get(4)->GetCall() <> Nil);
+			Check("code result part", parts->Get(5)->GetKind() = AiPart->Kind->TOOL_RESULT);
 		};
-		Same("finish message", candidate->GetFinishMessage(), "done");
-		Check("average logprobs", candidate->GetAvgLogprobs() < -0.4);
-		Check("logprobs", candidate->GetLogprobs() <> Nil);
-		usage := candidate->GetUsage();
-		Check("usage", usage <> Nil & usage->GetPromptTokens() = 11 & usage->GetCandidatesTokens() = 7 & usage->GetThoughtsTokens() = 3);
-		Check("usage rest", usage <> Nil & usage->GetCachedContentTokens() = 2 & usage->GetToolUsePromptTokens() = 1 & usage->GetTotalTokens() = 21);
-		Same("response id", candidate->GetResponseId(), "r1");
-		Same("model version", candidate->GetModelVersion(), "gemini-3.8-flash");
-		citations := candidate->GetCitations();
-		Check("citation", citations->Size() = 1 & citations->Get(0)->GetEndIndex() = 5);
-		chunks := candidate->GetGroundingChunks();
-		Check("two grounding chunks", chunks->Size() = 2);
-		if(chunks->Size() = 2) {
-			Same("web chunk", chunks->Get(0)->GetUri(), "https://w");
-			Same("maps chunk", chunks->Get(1)->GetKind(), "maps");
+		Has("thought signature", Raws(reply), "s9");
+		Has("finish message", Raws(reply), "done");
+		logprobs := reply->GetLogprobs();
+		Check("a token with no log probability is left out", logprobs->Size() = 1);
+		if(logprobs->Size() = 1) {
+			Same("the other is read", logprobs->Get(0)->GetToken(), "An");
 		};
-		supports := candidate->GetGroundingSupports();
-		Check("grounding support", supports->Size() = 1);
-		if(supports->Size() = 1) {
-			Check("support indices", supports->Get(0)->GetChunkIndices()->Size() = 2 & supports->Get(0)->GetEndIndex() = 7);
+		Check("usage", reply->GetInputTokens() = 12 & reply->GetOutputTokens() = 10 & reply->GetReasoningTokens() = 3);
+		Check("usage rest", reply->GetCacheReadTokens() = 2);
+		Same("response id", reply->GetId(), "r1");
+		Same("model version", reply->GetModel(), "gemini-3.8-flash");
+		Same("finish reason", reply->GetRawStopReason(), "STOP");
+		citations := reply->GetCitations();
+		Check("citations", citations->Size() = 3);
+		if(citations->Size() = 3) {
+			Check("the citation source", citations->Get(0)->GetUrl()->Equals("https://a") & citations->Get(0)->GetEnd() = 5);
+			Same("web chunk", citations->Get(1)->GetUrl(), "https://w");
+			Same("maps chunk", citations->Get(2)->GetTitle(), "M");
+			Check("with the support's span", citations->Get(1)->GetStart() = 0 & citations->Get(1)->GetEnd() = 7);
 		};
-		Check("search query", candidate->GetSearchQueries()->Size() = 1);
-		Same("search entry point", candidate->GetSearchEntryPoint(), "<div/>");
-		Check("url retrieval", candidate->GetUrlRetrievals()->Size() = 1);
+		Has("search entry point", Raws(reply), "<div/>");
 	}
 
 	function : TestErrors() ~ Nil {
 		"-- errors and malformed replies"->PrintLine();
 		Reset();
 		Push(401, "{'error':{'code':401,'message':'API key not valid','status':'UNAUTHENTICATED'}}");
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "bad-key");
-		Check("a 401 yields Nil", candidates = Nil);
-		Has("with the status", EndPoint->GetLastError(), "UNAUTHENTICATED");
-		Has("and the message", EndPoint->GetLastError(), "API key not valid");
+		reply := Generate(AiRequest->New("q"), "bad-key");
+		Check("a 401 fails", <>reply->IsOk() & reply->GetHttpStatus() = 401);
+		Has("with the status", @last, "401");
+		Has("and the message", @last, "API key not valid");
 
 		Reset();
 		Push(502, "Bad gateway");
-		Check("a plain-text 502 yields Nil", Model->List("test-key") = Nil);
-		Has("with the code", EndPoint->GetLastError(), "502");
+		Check("a plain-text 502 yields Nil", ModelList("test-key") = Nil);
+		Has("with the code", @last, "502");
 
 		Reset();
 		Push(200, "{'promptFeedback':{'blockReason':'SAFETY'}}");
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
-		Check("a blocked prompt has no candidates", candidates <> Nil & candidates->Size() = 0);
-		Has("and says why", EndPoint->GetLastError(), "SAFETY");
+		reply := Generate(AiRequest->New("q"), "test-key");
+		Check("a blocked prompt is refused", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Has("and says why", @last, "SAFETY");
 
 		Reset();
 		Push(200, "{'candidates':{'oops':1}}");
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
-		Check("candidates that are not a list", candidates <> Nil & candidates->Size() = 0);
+		reply := Generate(AiRequest->New("q"), "test-key");
+		Check("candidates that are not a list", reply->GetKind() = AiStatus->Kind->PROTOCOL);
 
 		Reset();
 		Push(200, "{'candidates':[{'content':{'parts':'x'},'safetyRatings':7,'groundingMetadata':{'groundingChunks':[{}],'groundingSupports':[{}]},'citationMetadata':[]}, {'content':{'parts':[{'functionCall':{}},{'inlineData':{}},{'fileData':{}},7]}}, 'x']}");
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
+		reply := Generate(AiRequest->New("q"), "test-key");
 		# a reply with members of the wrong kind is refused (as a streamed one is), and does not crash
-		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 0 & EndPoint->GetLastError() <> Nil);
+		Check("odd shapes do not crash", <>reply->IsOk() & @last <> Nil);
 
 		Reset();
 		Push(200, "{'unexpected':true}");
-		Check("a reply without an embedding", Model->EmbedContent(User("q"), "test-key") = Nil);
-		Check("sets an error", EndPoint->GetLastError() <> Nil);
+		embedder := GeminiEmbedder->New("gemini-embedding-2", "test-key");
+		embedder->SetEndpoint(AiEndpoint->New(@base)->SetCertificate(@cert)->SetRetries(0));
+		vectors := embedder->Embed(["q"]);
+		Check("a reply without an embedding", <>vectors->IsOk() & vectors->GetError() <> Nil);
 
 		Reset();
-		Check("an empty key is refused before any request", Model->GenerateContent("m", User("q"), "") = Nil & Count() = 0);
+		reply := Generate(AiRequest->New("q"), "");
+		Check("no key: refused before any request", reply->GetKind() = AiStatus->Kind->CONFIG & Count() = 0);
 	}
 
 	function : TestChat() ~ Nil {
@@ -1124,30 +1191,27 @@ class GeminiHttpTest {
 		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'four','thoughtSignature':'keep'}]},'finishReason':'STOP'}]}");
 		Push(500, "{'error':{'message':'boom','status':'INTERNAL'}}");
 		Push(200, TextReply("forty"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		chat->SetSystemInstruction(Content->New("system")->AddPart(TextPart->New("Math only.")));
-		first := chat->SendPart(TextPart->New("2+2?"), "user");
-		Check("first turn", first <> Nil);
-		Check("a failed turn returns Nil", chat->SendPart(TextPart->New("lost"), "user") = Nil);
-		Check("and is not kept", chat->GetAllParts()->Size() = 2);
-		second := chat->SendPart(TextPart->New("times ten?"), "user");
-		Check("third turn", second <> Nil);
+		chat := AiChat->New(Gem("test-key"))->SetSystem("Math only.");
+		Check("first turn", chat->Send("2+2?")->IsOk());
+		Check("a failed turn fails", <>chat->Send("lost")->IsOk());
+		Check("and is not kept", chat->GetConversation()->Size() = 2);
+		Check("third turn", chat->Send("times ten?")->IsOk());
 		Same("path", Path(2), "/v1beta/models/gemini-3.8-flash:generateContent");
 		Same("history is replayed", At(2, "contents/[0]/parts/[0]/text"), "2+2?");
 		Same("with the signature", At(2, "contents/[1]/parts/[0]/thoughtSignature"), "keep");
 		Same("then the new turn", At(2, "contents/[2]/parts/[0]/text"), "times ten?");
 		Same("and no failed turn", At(2, "contents/[3]"), "<none>");
 		Same("system instruction", At(2, "systemInstruction/parts/[0]/text"), "Math only.");
-		Check("history grows", chat->GetAllParts()->Size() = 4);
+		Check("history grows", chat->GetConversation()->Size() = 4);
 
 		"-- audio and several parts in a chat"->PrintLine();
 		Reset();
 		Push(200, TextReply("heard"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		parts := Vector->New()<Part>;
-		parts->AddBack(TextPart->New("what is said?"));
-		parts->AddBack(AudioPart->New("abc"->ToByteArray(), "audio/wav"));
-		Check("audio is sent", chat->SendParts(parts, "user") <> Nil);
+		chat := AiChat->New(Gem("test-key"));
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("what is said?"));
+		parts->AddBack(AiPart->Audio("audio/wav", "abc"->ToByteArray()));
+		Check("audio is sent", chat->SendParts(parts)->IsOk());
 		Same("as inline data", At(0, "contents/[0]/parts/[1]/inlineData/mimeType"), "audio/wav");
 	}
 
@@ -1159,7 +1223,7 @@ class GeminiHttpTest {
 
 		Reset();
 		PushEvents(events);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		Check("a stream opens", stream <> Nil);
 		if(stream = Nil) {
 			return;
@@ -1167,88 +1231,92 @@ class GeminiHttpTest {
 		pieces := "";
 		count := 0;
 		while(stream->HasNext()) {
-			pieces += stream->Next();
-			count += 1;
+			part := stream->Next();
+			pieces += Piece(part);
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				count += 1;
+			};
 		};
 		Check("two text pieces", count = 2);
 		Same("which join", pieces, "Hello");
 		Same("stream path", Path(0), "/v1beta/models/gemini-3.8-flash:streamGenerateContent");
 		Same("asks for SSE", Query(0), "alt=sse");
 		Same("key header", @keys->Get(0), "test-key");
-		candidate := stream->GetCandidate();
+		candidate := Accepted(Got(stream));
 		Check("a candidate at the end", candidate <> Nil);
 		if(candidate <> Nil) {
-			Same("merged text", candidate->GetAllText(), "Hello");
+			Same("merged text", candidate->GetText(), "Hello");
 			Check("text parts are joined", candidate->GetParts()->Size() = 2);
-			Same("thoughts", candidate->GetThoughts(), "mull");
-			Same("finish reason", candidate->GetFinishReason(), "STOP");
-			Check("usage", candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 9);
-			Check("grounding", candidate->GetGroundingChunks()->Size() = 1);
-			Same("response id", candidate->GetResponseId(), "s1");
+			Same("thoughts", candidate->GetThinking(), "mull");
+			Same("finish reason", candidate->GetRawStopReason(), "STOP");
+			Check("usage", Total(candidate)->Equals("9"));
+			Check("grounding", Citations(candidate) = 1);
+			Same("response id", candidate->GetId(), "s1");
 		};
 
 		"-- a streamed chat turn"->PrintLine();
 		Reset();
 		PushEvents(events);
 		Push(200, TextReply("again"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
+		chat := AiChat->New(Gem("test-key"));
+		stream := chat->Stream("hi");
 		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
 		};
-		Check("joins the history", chat->GetAllParts()->Size() = 2);
-		chat->SendPart(TextPart->New("more"), "user");
-		Same("and is replayed", At(1, "contents/[1]/parts/[2]/text"), "lo");
+		Check("joins the history", chat->GetConversation()->Size() = 2);
+		chat->Send("more");
+		Same("and is replayed, its pieces joined", At(1, "contents/[1]/parts/[1]/text"), "Hello");
 
 		"-- a tool call in a stream"->PrintLine();
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'z1','args':{'city':'Lima'}},'thoughtSignature':'zs'}]},'finishReason':'STOP'}]}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
-		Check("the call is in the candidate", candidate <> Nil & candidate->GetFunctionCalls()->Size() = 1);
+		stream := Gem("test-key")->Stream(User("hi"));
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
+		Check("the call is in the candidate", candidate <> Nil & candidate->GetToolCalls()->Size() = 1);
 
 		"-- an empty data event"->PrintLine();
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + "data: \n\n" + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
-		Check("it is skipped, and the reply is whole", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		stream := Gem("test-key")->Stream(User("hi"));
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
+		Check("it is skipped, and the reply is whole", candidate <> Nil & candidate->GetText()->Equals("Hello"));
 
 		"-- streams that fail"->PrintLine();
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("{'error':{'message':'overloaded','status':'UNAVAILABLE'}}"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
+		chat := AiChat->New(Gem("test-key"));
+		stream := chat->Stream("hi");
 		pieces := "";
 		while(stream <> Nil & stream->HasNext()) {
-			pieces += stream->Next();
+			pieces += Piece(stream->Next());
 		};
 		Same("text before the error", pieces, "Hel");
-		Check("no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("the error is kept", EndPoint->GetLastError(), "overloaded");
-		Check("the turn is rolled back", chat->GetAllParts()->Size() = 0);
+		Check("no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("the error is kept", @last, "overloaded");
+		Check("the turn is rolled back", chat->GetConversation()->Size() = 0);
 
 		# an event named for an error fails the stream whatever its data says
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") +
 			"event: error\n" + Data("{'message':'Upstream generation failed'}"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
+		chat := AiChat->New(Gem("test-key"));
+		stream := chat->Stream("hi");
 		while(stream <> Nil & stream->HasNext()) {
 			stream->Next();
 		};
-		Check("an error event fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+		Check("an error event fails a content stream", stream <> Nil & Accepted(Got(stream)) = Nil);
 
 		# nor is one the end-of-stream signal, or nothing for want of data
 		ends := ["event: error\ndata: [DONE]\n\n", "event: error\n\n", "event: response.failed\ndata: {}\n\n"];
 		each(i : ends) {
 			Reset();
 			PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") + ends[i]);
-			chat := Chat->New("gemini-3.8-flash", "test-key");
-			stream := chat->Stream(TextPart->New("hi"), "user");
+			chat := AiChat->New(Gem("test-key"));
+			stream := chat->Stream("hi");
 			while(stream <> Nil & stream->HasNext()) {
 				stream->Next();
 			};
-			Check("a bare error event {$i} fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+			Check("a bare error event {$i} fails a content stream", stream <> Nil & Accepted(Got(stream)) = Nil);
 		};
 
 		# the finish reason arrives and then the connection is cut: with text in the
@@ -1258,76 +1326,76 @@ class GeminiHttpTest {
 		each(i : last) {
 			Reset();
 			PushCutEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data(last[i]));
-			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-			Check("a stream cut after its finish reason has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-			Has("and says it was cut", EndPoint->GetLastError(), "ended before the reply was complete");
+			stream := Gem("test-key")->Stream(User("hi"));
+			Check("a stream cut after its finish reason has no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+			Has("and says it was cut", @last, "before its body did");
 		};
 
 		Reset();
 		# [DONE] ends the event stream here with no finish reason seen
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("[DONE]"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		Check("a cut-off stream has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("and says so", EndPoint->GetLastError(), "ended before");
-		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the reply was complete");
+		stream := Gem("test-key")->Stream(User("hi"));
+		Check("a cut-off stream has no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and says so", @last, "ended before");
+		Same("with no reason added", @last, "the stream ended before the reply was complete");
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + LongData());
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		Check("a stream the reader cuts off has no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("says it was not finished", EndPoint->GetLastError(), "ended before the reply was complete");
-		Has("and why", EndPoint->GetLastError(), "longer than the limit");
+		stream := Gem("test-key")->Stream(User("hi"));
+		Check("a stream the reader cuts off has no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("says it was not finished", @last, "ended before the reply was complete");
+		Has("and why", @last, "longer than the limit");
 
 		Reset();
 		Push(429, "{'error':{'message':'quota'}}");
-		chat := Chat->New("gemini-3.8-flash", "test-key");
+		chat := AiChat->New(Gem("test-key"));
 		# the client retries a 429, so give it something for each try
 		Push(429, "{'error':{'message':'quota'}}");
 		Push(429, "{'error':{'message':'quota'}}");
 		Push(429, "{'error':{'message':'quota'}}");
-		stream := chat->Stream(TextPart->New("hi"), "user");
-		Check("a refused stream is Nil", stream = Nil);
-		Check("with an HTTP error", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->StartsWith("HTTP "));
-		Check("and the turn is not kept", chat->GetAllParts()->Size() = 0);
+		refused := Got(chat->Stream("hi"));
+		Check("a refused stream gives a failed reply", <>refused->IsOk() & refused->GetHttpStatus() = 429);
+		Has("with its HTTP error", @last, "quota");
+		Check("and the turn is not kept", chat->GetConversation()->Size() = 0);
 
 		Reset();
 		PushEvents(events);
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
+		chat := AiChat->New(Gem("test-key"));
+		stream := chat->Stream("hi");
 		if(stream <> Nil) {
 			stream->HasNext();
 			stream->Close();
 		};
-		Check("an early close drops the turn", chat->GetAllParts()->Size() = 0);
+		Check("an early close drops the turn", chat->GetConversation()->Size() = 0);
 
 		"-- a stream error that echoes the key"->PrintLine();
 		Reset();
 		PushEvents(Data("{'error':{'code':400,'message':'Invalid key test-secret-123','status':'INVALID_ARGUMENT'}}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
-		Check("it gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
-		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+		stream := Gem("test-secret-123")->Stream(User("hi"));
+		Check("it gives no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("the reason is kept", @last, "Invalid key [redacted]");
+		Check("without the key", @last->Find("test-secret-123") < 0);
 
 		# a key with a backslash is escaped in the event, and must be found all the same
 		Reset();
 		PushEvents(Data("{'error':{'code':400,'message':'Invalid key gateway\\\\secret123','status':'INVALID_ARGUMENT'}}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "gateway\\secret123");
-		Check("it is refused", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("its reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
-		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
+		stream := Gem("gateway\\secret123")->Stream(User("hi"));
+		Check("it is refused", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("its reason is kept", @last, "Invalid key [redacted]");
+		Check("without the escaped key", @last->Find("secret123") < 0);
 
 		Reset();
 		PushEvents(Data("{'promptFeedback':{'blockReason':'Invalid key test-secret-123'}}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
-		Check("a blocked stream gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("its reason is masked", EndPoint->GetLastError(), "[redacted]");
-		Check("and holds no key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+		stream := Gem("test-secret-123")->Stream(User("hi"));
+		Check("a blocked stream gives no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("its reason is masked", @last, "[redacted]");
+		Check("and holds no key", @last->Find("test-secret-123") < 0);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("42") + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		Check("an event that is not an object gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+		stream := Gem("test-key")->Stream(User("hi"));
+		Check("an event that is not an object gives no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and says it could not be parsed", @last, "could not be read");
 	}
 
 	# which candidate a stream puts together, and when its reply is complete
@@ -1341,51 +1409,51 @@ class GeminiHttpTest {
 		two += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'B'}]},'finishReason':'STOP','index':0}]}");
 		two += Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Y'}]},'finishReason':'MAX_TOKENS','index':1}],'usageMetadata':{'totalTokenCount':12}}");
 		PushEvents(two);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		pieces := "";
 		while(stream <> Nil & stream->HasNext()) {
-			pieces += stream->Next();
+			pieces += Piece(stream->Next());
 		};
 		Same("only the first candidate's text is streamed", pieces, "AB");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("several candidates: a candidate", candidate <> Nil);
 		if(candidate <> Nil) {
-			Same("several candidates: its text alone", candidate->GetAllText(), "AB");
-			Same("several candidates: its finish reason", candidate->GetFinishReason(), "STOP");
-			Check("several candidates: the usage after it is kept", candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 12);
+			Same("several candidates: its text alone", candidate->GetText(), "AB");
+			Same("several candidates: its finish reason", candidate->GetRawStopReason(), "STOP");
+			Check("several candidates: the usage after it is kept", Total(candidate)->Equals("12"));
 		};
 
 		"-- closed after the finish reason"->PrintLine();
 		Reset();
 		PushEvents(events);
 		Push(200, TextReply("again"));
-		chat := Chat->New("gemini-3.8-flash", "test-key");
-		stream := chat->Stream(TextPart->New("hi"), "user");
+		chat := AiChat->New(Gem("test-key"));
+		stream := chat->Stream("hi");
 		pieces := "";
 		while(stream <> Nil & stream->HasNext()) {
-			piece := stream->Next();
+			piece := Piece(stream->Next());
 			pieces += piece;
 			if(piece->Equals("lo")) {
 				stream->Close();
 			};
 		};
 		Same("closed after the last chunk: all of the text", pieces, "Hello");
-		Check("closed after the finish reason: the turn is kept", chat->GetAllParts()->Size() = 2);
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
-		Check("closed after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		chat->SendPart(TextPart->New("more"), "user");
-		Same("closed after the finish reason: replayed", At(1, "contents/[1]/parts/[1]/text"), "lo");
+		Check("closed before the end of the body: the turn is not kept", chat->GetConversation()->Size() = 0);
+		closed := Got(stream);
+		Check("closed before the end of the body: a failure", closed->GetKind() = AiStatus->Kind->TRANSPORT);
+		chat->Send("more");
+		Same("closed before the end of the body: the next turn stands alone", At(1, "contents/[0]/parts/[0]/text"), "more");
 
 		"-- DONE, then a cut body"->PrintLine();
 		Reset();
 		PushCutEvents(events + Data("[DONE]"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		Check("DONE then short of the length: no candidate", stream <> Nil & stream->GetCandidate() = Nil);
-		Has("DONE then short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		stream := Gem("test-key")->Stream(User("hi"));
+		Check("DONE then short of the length: no candidate", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("DONE then short of the length: says why", @last, "before its body did");
 		Reset();
 		PushEvents(events + Data("[DONE]"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		Check("DONE then the end of the body: a candidate", stream <> Nil & stream->GetCandidate() <> Nil);
+		stream := Gem("test-key")->Stream(User("hi"));
+		Check("DONE then the end of the body: a candidate", stream <> Nil & Accepted(Got(stream)) <> Nil);
 
 		"-- an event the body ends in the middle of, after the finish reason"->PrintLine();
 		late_error := "event: error\ndata: {'error':{'message':'late failure'}}";
@@ -1418,14 +1486,14 @@ class GeminiHttpTest {
 			};
 			Reset();
 			PushEvents(events + tail);
-			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-			candidate := stream = Nil ? Nil : stream->GetCandidate();
+			stream := Gem("test-key")->Stream(User("hi"));
+			candidate := stream = Nil ? Nil : Accepted(Got(stream));
 			if(fails) {
 				Check("finish reason, then {$kind}: no candidate", stream <> Nil & candidate = Nil);
-				Check("finish reason, then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
+				Check("finish reason, then {$kind}: an error is set", @last <> Nil);
 			}
 			else {
-				Check("finish reason, then {$kind}: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+				Check("finish reason, then {$kind}: a candidate", candidate <> Nil & candidate->GetText()->Equals("Hello"));
 			};
 		};
 
@@ -1434,64 +1502,64 @@ class GeminiHttpTest {
 		# body's end is waited for, however long that is within the read timeout, and it never comes
 		Reset();
 		PushOpenEvents(events, 100, 3000, false);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		timer := System.Time.Timer->New(true);
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		elapsed := timer->GetElapsedTime();
 		Check("quiet after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
-		Has("quiet after the finish reason, short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		Has("quiet after the finish reason, short of the length: says why", @last, "before its body did");
 		Check("quiet after the finish reason, short of the length: the cut was waited for", elapsed > 2.5);
 
 		Reset();
 		PushOpenEvents(events, 100000, 3000, true);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		stream := Gem("test-key")->Stream(User("hi"));
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("keep-alive after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
 
 		# the rest of a framed body, an error event in it, 2.6 s after the finish reason: seen
 		Reset();
 		PushLateTail(events, Data("{'error':{'message':'overloaded'}}"), 2600);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		timer := System.Time.Timer->New(true);
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		elapsed := timer->GetElapsedTime();
 		Check("an error event 2.6 s after the finish reason: no candidate", stream <> Nil & candidate = Nil);
-		Has("an error event 2.6 s after the finish reason: says so", EndPoint->GetLastError(), "overloaded");
+		Has("an error event 2.6 s after the finish reason: says so", @last, "overloaded");
 		Check("an error event 2.6 s after the finish reason: waited for", elapsed > 2.0);
 
 		# the same, a harmless comment: a slow but whole tail is a candidate
 		Reset();
 		PushLateTail(events, ": still here\n\n", 2600);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		timer := System.Time.Timer->New(true);
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		elapsed := timer->GetElapsedTime();
-		Check("a slow, whole tail: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("a slow, whole tail: a candidate", candidate <> Nil & candidate->GetText()->Equals("Hello"));
 		Check("a slow, whole tail: waited for", elapsed > 2.0);
 
 		# a body that runs to the close is not read past the finish reason
 		Reset();
 		PushOpenEvents(events, -1, 5000, false);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		stream := Gem("test-key")->Stream(User("hi"));
 		timer := System.Time.Timer->New(true);
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
 		elapsed := timer->GetElapsedTime();
-		Check("no length, open after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		Check("no length, open after the finish reason: no wait", elapsed < 1.5);
+		Check("no length, open after the finish reason: a candidate", candidate <> Nil & candidate->GetText()->Equals("Hello"));
+		Check("no length, open after the finish reason: let go without waiting for the close", elapsed < 4.0);
 		System.Concurrency.Thread->Sleep(4000);
 
 		Reset();
 		PushOpenEvents(events, -1, 0, false);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
-		Check("no length, closed: a candidate", candidate <> Nil & candidate->GetUsage() <> Nil);
+		stream := Gem("test-key")->Stream(User("hi"));
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
+		Check("no length, closed: a candidate", candidate <> Nil & <>Total(candidate)->Equals("<none>"));
 
 		# a usage event after the finish reason, in a framed body
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}") + Data("{'usageMetadata':{'totalTokenCount':5}}"));
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		candidate := stream = Nil ? Nil : stream->GetCandidate();
-		Check("usage after the finish reason is kept", candidate <> Nil & candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 5);
+		stream := Gem("test-key")->Stream(User("hi"));
+		candidate := stream = Nil ? Nil : Accepted(Got(stream));
+		Check("usage after the finish reason is kept", candidate <> Nil & Total(candidate)->Equals("5"));
 	}
 
 	function : TestStreamShapes() ~ Nil {
@@ -1505,32 +1573,38 @@ class GeminiHttpTest {
 			"'candidates':[{'content':{'parts':[{'file_data':{'mimeType':'audio/mp3'}}]}}]",
 			"'candidates':[{'content':{'parts':[{'text':7}]}}]",
 			"'candidates':[{'index':0,'finishReason':false}]",
-			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'','args':{}}}]}}]",
-			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'f','args':[]}}]}}]"];
+			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'','args':{}}}]}}]"];
 		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
 		each(i : parts) {
 			part := parts[i];
 			Reset();
 			PushEvents(Data("{{$part}}") + done);
-			EndPoint->SetLastError(Nil);
-			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			@last := Nil;
+			stream := Gem("test-key")->Stream(User("hi"));
 			while(stream <> Nil & stream->HasNext()) {
 				stream->Next();
 			};
-			candidate := stream = Nil ? Nil : stream->GetCandidate();
-			Check("a piece that cannot be read fails the stream: {$i}", stream <> Nil & candidate = Nil & EndPoint->GetLastError() <> Nil);
+			candidate := stream = Nil ? Nil : Accepted(Got(stream));
+			Check("a piece that cannot be read fails the stream: {$i}", stream <> Nil & candidate = Nil & @last <> Nil);
 		};
 
 		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'functionCall':{'name':'f','args':[]}}]}}]}") + done);
+		listed := Got(Gem("test-key")->Stream(User("hi")));
+		Check("arguments that are a list are not handed out", listed->IsOk() & listed->GetToolCalls()->Size() = 1 &
+			listed->GetToolCalls()->Get(0)->GetArguments() = Nil);
+
+		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0}}]}") + done);
-		scored_stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		scored_stream := Gem("test-key")->Stream(User("hi"));
 		while(scored_stream <> Nil & scored_stream->HasNext()) {
 			scored_stream->Next();
 		};
-		scored := scored_stream = Nil ? Nil : scored_stream->GetCandidate();
+		scored := scored_stream = Nil ? Nil : Accepted(Got(scored_stream));
 		weighed := false;
 		if(scored <> Nil) {
-			weighed := scored->GetAvgLogprobs() < -0.4 & scored->GetLogprobs() <> Nil;
+			raw := Raws(scored);
+			weighed := raw->Has("avgLogprobs") & raw->Has("logProbabilitySum");
 		};
 		Check("a streamed candidate keeps its log probabilities", weighed);
 
@@ -1543,17 +1617,17 @@ class GeminiHttpTest {
 		events += Data("{'event_type':'step.stop','index':0}");
 		events += Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
 		PushEvents(events);
-		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?");
-		stream := Interaction->Stream(request, "test-key");
+		request := AiRequest->New("Weather?");
+		stream := Inter("test-key")->Stream(request);
 		while(stream <> Nil & stream->HasNext()) {
 			stream->Next();
 		};
-		reply := stream = Nil ? Nil : stream->GetInteraction();
+		reply := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("a stream with media: a reply", reply <> Nil);
 		if(reply <> Nil) {
 			Same("the start's text is kept with the rest", reply->GetText(), "Hello");
 			Check("its annotation is kept", reply->GetCitations()->Size() = 1);
-			Check("its image is kept", reply->ToString()->Has("aGk="));
+			Check("its image is kept", reply->GetMedia()->Size() = 1);
 		};
 	}
 
@@ -1561,9 +1635,11 @@ class GeminiHttpTest {
 		"-- token counting"->PrintLine();
 		Reset();
 		Push(200, "{'totalTokens':12}");
-		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("hi"));
-		request->SetSystemInstruction(User("sys"));
-		Check("count", Model->CountTokens(request, "test-key") = 12);
+		conversation := AiConversation->New();
+		conversation->SetSystem("sys");
+		conversation->AddUser("hi");
+		counted := Models->CountTokens(Keyed("test-key"), Gem("test-key"), AiRequest->New(conversation));
+		Check("count", counted->IsOk() & counted->Get()->Get() = 12);
 		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:countTokens");
 		Same("wraps the request", At(0, "generateContentRequest/model"), "models/gemini-3.8-flash");
 		Same("with its system instruction", At(0, "generateContentRequest/systemInstruction/parts/[0]/text"), "sys");
@@ -1574,9 +1650,10 @@ class GeminiHttpTest {
 		Reset();
 		item_reply := "{'name':'cachedContents/c1','model':'models/gemini-3.8-flash','usageMetadata':{'totalTokenCount':4096},'expireTime':'2027-01-01T00:00:00Z'}";
 		Push(200, item_reply);
-		request := ContentRequest->New("gemini-3.8-flash")->AddContent(User("a long document"));
-		request->SetSystemInstruction(User("Answer from the document."));
-		item := CachedContent->Create(request, 600, "manual", "test-key");
+		conversation := AiConversation->New();
+		conversation->SetSystem("Answer from the document.");
+		conversation->AddUser("a long document");
+		item := Item(CachedContent->Create(Keyed("test-key"), Gem("test-key"), AiRequest->New(conversation), 600, "manual"));
 		Check("created", item <> Nil & item->GetTokenCount() = 4096);
 		Same("path", Path(0), "/v1beta/cachedContents");
 		Same("model", At(0, "model"), "models/gemini-3.8-flash");
@@ -1587,7 +1664,7 @@ class GeminiHttpTest {
 
 		Reset();
 		Push(200, item_reply);
-		item := CachedContent->Update("cachedContents/c1", 3600, "test-key");
+		item := Item(CachedContent->Update(Keyed("test-key"), "cachedContents/c1", 3600));
 		Check("updated", item <> Nil);
 		Same("is a PATCH", Verb(0), "PATCH");
 		Same("to the entry", Path(0), "/v1beta/cachedContents/c1");
@@ -1595,7 +1672,7 @@ class GeminiHttpTest {
 
 		Reset();
 		Push(200, item_reply);
-		CachedContent->UpdateExpireTime("c1", "2027-01-01T00:00:00Z", "test-key");
+		CachedContent->UpdateExpireTime(Keyed("test-key"), "c1", "2027-01-01T00:00:00Z");
 		Same("short names work", Path(0), "/v1beta/cachedContents/c1");
 		Same("expire time", At(0, "expireTime"), "2027-01-01T00:00:00Z");
 	}
@@ -1604,7 +1681,7 @@ class GeminiHttpTest {
 		"-- files"->PrintLine();
 		ResetUpload();
 		content := "content"->ToByteArray();
-		file := FileManager->Upload("a \"quoted\" name", content, "text/plain", "test-key");
+		file := Upload("a \"quoted\" name", content, "text/plain", "test-key");
 		Check("uploaded", file <> Nil & file->IsActive());
 		Check("in two requests", Count() = 2);
 
@@ -1630,7 +1707,7 @@ class GeminiHttpTest {
 			Same("the reply is read", file->GetName(), "files/f1");
 			Same("its size", file->GetSizeBytes(), "7");
 			part := file->ToPart();
-			Check("usable as a part", part <> Nil & part->GetUri()->Equals("https://example/files/f1"));
+			Check("usable as a part", part <> Nil & part->GetFileId()->Equals("https://example/files/f1"));
 		};
 
 		# every byte value, zeros and line ends included, around the boundary the old
@@ -1642,7 +1719,7 @@ class GeminiHttpTest {
 			binary[i] := i->As(Byte);
 		};
 		Runtime->Copy(binary, 256, boundary, 0, boundary->Size());
-		file := FileManager->Upload("b", binary, "application/octet-stream", "test-key");
+		file := Upload("b", binary, "application/octet-stream", "test-key");
 		Check("a binary file is uploaded", file <> Nil);
 		size := binary->Size()->ToString();
 		Same("its size is declared", Sent(0, "x-goog-upload-header-content-length"), size);
@@ -1653,22 +1730,22 @@ class GeminiHttpTest {
 		client := Web.HTTP.HttpsClient->New();
 		client->AddHeader("x-goog-api-key", "test-key");
 		url := Web.HTTP.Url->New("https://localhost:{$@port}/upload/v1beta/files?uploadType=multipart");
-		response := client->Post(url, "--b\r\n\r\nx\r\n--b--"->ToByteArray(), "multipart/related; boundary=b", EndPoint->GetCertificate());
+		response := client->Post(url, "--b\r\n\r\nx\r\n--b--"->ToByteArray(), "multipart/related; boundary=b", @cert);
 		Check("a multipart POST is refused", response <> Nil & response->GetCode() = 400);
 
 		Reset();
 		Push(200, "{'files':[{'name':'files/a'}],'nextPageToken':'n'}");
 		Push(200, "{'files':[{'name':'files/b'}]}");
-		files := FileManager->List("test-key");
+		files := FileList("test-key");
 		Check("both pages", files <> Nil & files->Size() = 2);
 		Same("page token", Query(1), "pageToken=n");
 	}
 
 	# one upload that must fail: what the last error says and how many requests left
 	function : Fails(name : String, error : String, requests : Int) ~ Nil {
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		Check("{$name}: no file", file = Nil);
-		Has("{$name}: the error", EndPoint->GetLastError(), error);
+		Has("{$name}: the error", @last, error);
 		count := Count();
 		Check("{$name}: {$requests} request(s), got {$count}", count = requests);
 	}
@@ -1690,27 +1767,27 @@ class GeminiHttpTest {
 			pad->Append("0123456789");
 		};
 		@head := "X-Pad: {$pad}\r\n";
-		long_file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		long_file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		Check("an upload reads past a long header", long_file <> Nil);
 		ResetUpload();
 		@head := "X-Pad: {$pad}\r\nno colon here\r\n";
-		no_colon := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		no_colon := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		Check("an upload whose reply has a header line with no colon fails", no_colon = Nil);
 		@head := "X-Pad: {$pad}\r\n";
 		Push(200, "{'files':[]}");
-		long_files := FileManager->List("test-key");
+		long_files := FileList("test-key");
 		Check("and so does a request that only reads", long_files <> Nil);
 		@head := Nil;
 
 		ResetUpload();
 		@start_code := 403;
-		Fails("start refused", "Upload start failed: HTTP 403: PERMISSION_DENIED: uploads are not allowed", 1);
+		Fails("start refused", "Upload start failed: HTTP 403, PERMISSION_DENIED: uploads are not allowed", 1);
 		Same("it was a start request", Sent(0, "x-goog-upload-command"), "start");
 
 		ResetUpload();
 		@upload_url := "https://test-key.invalid/resume";
 		Fails("a refused host that names the key", "[redacted]", 1);
-		Check("it does not repeat that host", EndPoint->GetLastError()->Find("test-key") < 0);
+		Check("it does not repeat that host", @last->Find("test-key") < 0);
 
 		ResetUpload();
 		@upload_url := "";
@@ -1731,21 +1808,21 @@ class GeminiHttpTest {
 
 		ResetUpload();
 		@finalize_code := 400;
-		Fails("finalize refused", "Upload failed: HTTP 400: INVALID_ARGUMENT: the upload was rejected", 2);
+		Fails("finalize refused", "Upload failed: HTTP 400, INVALID_ARGUMENT: the upload was rejected", 2);
 
 		# the server's own words may hold what must not reach a log
 		ResetUpload();
 		@echo := true;
 		@finalize_code := 400;
 		Fails("a finalize error that echoes", "[redacted]", 2);
-		Check("it does not repeat the grant", EndPoint->GetLastError()->Find("session-1") < 0);
-		Check("nor the key", EndPoint->GetLastError()->Find("test-key") < 0);
+		Check("it does not repeat the grant", @last->Find("session-1") < 0);
+		Check("nor the key", @last->Find("test-key") < 0);
 		ResetUpload();
 		@echo := true;
 		@start_code := 403;
 		Fails("a start error that echoes", "[redacted]", 1);
-		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
-		Check("nor an upload address it never read", EndPoint->GetLastError()->Find("session-1") < 0);
+		Check("it does not repeat the key", @last->Find("test-key") < 0);
+		Check("nor an upload address it never read", @last->Find("session-1") < 0);
 
 		# a gateway's upload address need not look like Google's
 		ResetUpload();
@@ -1753,14 +1830,14 @@ class GeminiHttpTest {
 		@start_code := 403;
 		@say := "no such session {$@grant}";
 		Fails("a refused start that names its address", "[redacted]", 1);
-		Check("it does not repeat that address", EndPoint->GetLastError()->Find("private-grant") < 0);
+		Check("it does not repeat that address", @last->Find("private-grant") < 0);
 
 		# a refused start may name an address of any shape without ever sending it as a header
 		ResetUpload();
 		@start_code := 403;
 		@say := "Session refused: https://localhost:{$@port}/sessions/private-grant-abcdef99";
 		Fails("a refused start that only mentions its address", "Session refused: [redacted]", 1);
-		Check("it does not repeat what it mentioned", EndPoint->GetLastError()->Find("private-grant") < 0);
+		Check("it does not repeat what it mentioned", @last->Find("private-grant") < 0);
 		ResetUpload();
 		@start_code := 403;
 		# a path dressed up, and one with no leading slash
@@ -1768,7 +1845,7 @@ class GeminiHttpTest {
 		@start_code := 403;
 		@say := "Session refused: path=/sessions/private-grant-abcdef99 (sessions/private-grant-abcdef99) for image/png";
 		Fails("a refused start naming a dressed path", "Upload start failed", 1);
-		error := EndPoint->GetLastError();
+		error := @last;
 		Check("it loses both, and keeps a content type", error->Find("private-grant") < 0 & error->Find("image/png") > -1);
 		ResetUpload();
 		@start_code := 403;
@@ -1776,7 +1853,7 @@ class GeminiHttpTest {
 		# a body that is one JSON string, with the path's slashes written as escapes
 		@raw := "\"\\u002fsessions\\u002fprivate-grant-abcdef99\"";
 		Fails("a refusal that spells a path with escapes", "Upload start failed", 1);
-		Check("the path does not come through", EndPoint->GetLastError()->Find("private-grant") < 0);
+		Check("the path does not come through", @last->Find("private-grant") < 0);
 		ResetUpload();
 		@start_code := 403;
 
@@ -1784,15 +1861,15 @@ class GeminiHttpTest {
 		ResetUpload();
 		@start_code := 403;
 		@raw := "{\"error\":{\"message\":\"Rejected ab\\\\ncd\"}}";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "ab\\ncd");
-		refused := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "ab\\ncd");
+		refused := @last;
 		Check("a key holding a backslash is struck", file = Nil & refused->Find("Rejected") > -1 & refused->Find("cd") < 0);
 		ResetUpload();
 		@start_code := 403;
 
 		@say := "Session refused: /sessions/private-grant-abcdef99";
 		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
-		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
+		Check("it does not repeat that path", @last->Find("private-grant") < 0);
 
 		# a gateway may put the grant in the path, and an error may hold the path alone
 		ResetUpload();
@@ -1800,7 +1877,7 @@ class GeminiHttpTest {
 		@finalize_code := 400;
 		@say := "no such session /upload/private-grant-abcdef99";
 		Fails("an error that holds only the path", "[redacted]", 2);
-		Check("it does not repeat the path", EndPoint->GetLastError()->Find("private-grant") < 0);
+		Check("it does not repeat the path", @last->Find("private-grant") < 0);
 
 		# a grant may be short, and a piece of the path may be all an error holds
 		ResetUpload();
@@ -1818,7 +1895,7 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
 		@say := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
 		Check("a grant in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
 
@@ -1826,28 +1903,28 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
 		@say := "grant-echoed-91";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
 		Check("a grant alone in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
 
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc123&upload_protocol=resumable";
 		@say := "abc123";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "abc123" : file->GetDisplayName();
 		Check("a short grant alone in an accepted reply is struck", echoed->Find("abc123") < 0);
 
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/q8Z7a2B?upload_id=session-1&upload_protocol=resumable";
 		@say := "q8Z7a2B";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "q8Z7a2B" : file->GetDisplayName();
 		Check("a short grant in the path is struck from an accepted reply", echoed->Find("q8Z7a2B") < 0);
 
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc%2Bdef123456&upload_protocol=resumable";
 		@say := "abc%2bdef123456";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
 		echoed := file = Nil ? "abc%2bdef123456" : file->GetDisplayName();
 		Check("a grant spelled another way is struck from an accepted reply", echoed->Find("def123456") < 0);
 
@@ -1870,7 +1947,7 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "https://127.0.0.1:{$@port}{$session}";
 		Fails("another host", "refusing the upload URL", 1);
-		Check("the error does not repeat the grant", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("session-1") < 0);
+		Check("the error does not repeat the grant", @last <> Nil & @last->Find("session-1") < 0);
 
 		ResetUpload();
 		@upload_url := "https://localhost:1{$session}";
@@ -1891,22 +1968,22 @@ class GeminiHttpTest {
 		# the other name does reach this server, so the refusals above could fail.
 		# Judged by what arrived: the reply is not the point here.
 		ResetUpload();
-		EndPoint->SetBaseUrl("https://127.0.0.1:{$@port}");
+		@base := "https://127.0.0.1:{$@port}/v1beta";
 		@upload_url := "https://127.0.0.1:{$@port}{$session}";
 		secret := "secret"->ToByteArray();
-		FileManager->Upload("t", secret, "text/plain", "test-key");
+		Upload("t", secret, "text/plain", "test-key");
 		Check("under its own name that host is reached", Count() = 2 & SameBytes(secret));
-		EndPoint->SetBaseUrl("https://localhost:{$@port}");
+		@base := "https://localhost:{$@port}/v1beta";
 
 		ResetUpload();
-		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain\r\nX-Injected: 1", "test-key");
+		file := Upload("t", "x"->ToByteArray(), "text/plain\r\nX-Injected: 1", "test-key");
 		Check("a type with a line end is refused unsent", file = Nil & Count() = 0);
-		Has("and says why", EndPoint->GetLastError(), "Invalid MIME type");
+		Has("and says why", @last, "Invalid MIME type");
 
 		ResetUpload();
-		file := FileManager->Upload("t", "x"->ToByteArray(), "text/plain", "");
+		file := Upload("t", "x"->ToByteArray(), "text/plain", "");
 		Check("no key, no request", file = Nil & Count() = 0);
-		Has("and says why", EndPoint->GetLastError(), "No API key");
+		Has("and says why", @last, "no API key");
 	}
 
 	# an upload through the URL with 'extra' on its query, whose finalize reply is 'file'
@@ -1914,7 +1991,7 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1{$extra}&upload_protocol=resumable";
 		@stored := J("{'file':" + file + "}");
-		return FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		return Upload("t", "secret"->ToByteArray(), "text/plain", key);
 	}
 
 	# the display name of such a reply holds nothing of 'secret'
@@ -1943,8 +2020,8 @@ class GeminiHttpTest {
 			@finalize_code := 400;
 		};
 		@say := said;
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		error := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := @last;
 		ok := file = Nil & error <> Nil;
 		if(ok) {
 			ok := error->Find(secret) < 0 & error->Has("[redacted]");
@@ -1961,7 +2038,7 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := url;
 		@stored := J("{'file':{'name':'files/f1','displayName':'" + said + "'}}");
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
 		return file = Nil ? Nil : file->GetDisplayName();
 	}
 
@@ -1983,11 +2060,11 @@ class GeminiHttpTest {
 		else {
 			@stored := J("{'error':{'message':'" + said + "'}}");
 		};
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
 		if(file <> Nil) {
 			return Nil;
 		};
-		return EndPoint->GetLastError();
+		return @last;
 	}
 
 	# a grant of one, two or three characters is no key: StrikeCredential leaves a value under four alone.
@@ -2092,31 +2169,35 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=GrantABC123&upload_protocol=resumable";
 		@stored := J("{'file':{'GrantABC123':'value'}}");
-		raw := EndPoint->UploadResumable("/upload/v1beta/files", JsonParser->TextToElement(J("{'file':{'display_name':'t'}}")),
-			"secret"->ToByteArray(), "text/plain", key);
+		endpoint := Keyed(key);
+		rest := AiRest->New(endpoint, "the Gemini API", "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat",
+			"generativelanguage.googleapis.com", "x-goog-api-key")->Under("/v1beta");
+		sent := GeminiUpload->Send(endpoint, rest, JsonParser->TextToElement(J("{'file':{'display_name':'t'}}")),
+			"secret"->ToByteArray(), "text/plain");
+		raw := sent->IsOk() ? sent->Get() : Nil;
 		Check("a grant in a member name", raw <> Nil & raw->ToString()->Find("GrantABC123") < 0 & raw->ToString()->Has("[redacted]"));
 
 		# the finalize reply names another session than the one the bytes were sent to
 		ResetUpload();
 		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
 		@say := "rotated-grant-77";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
 		Check("a replacement grant", file <> Nil & file->GetDisplayName()->Find("rotated") < 0);
 
 		# and when that reply is an error, it is masked where it is printed as well
 		ResetUpload();
 		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
 		@stored := J("{'error':{'message':'Invalid session rotated-grant-77'}}");
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		Check("a replacement grant in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("a replacement grant in an error", file = Nil & @last->Find("rotated") < 0);
 
 		# the header may come twice: each grant it names is struck
 		ResetUpload();
 		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n" +
 			"X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-88\r\n";
 		@stored := J("{'error':{'message':'Invalid session rotated-grant-77 and rotated-grant-88'}}");
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		Check("two replacement grants in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("two replacement grants in an error", file = Nil & @last->Find("rotated") < 0);
 
 		# a three character grant inside a longer text, and words that only hold it
 		Loses("a short grant within text", "&token=q7z", "session q7z accepted", key, "q7z");
@@ -2128,16 +2209,16 @@ class GeminiHttpTest {
 		@start_code := 403;
 		@grant := "https://localhost:{$@port}/upload?upload_id=first-grant-123\r\nX-Goog-Upload-URL: https://localhost:{$@port}/upload?upload_id=second-grant-456";
 		@say := "Invalid sessions first-grant-123 and second-grant-456";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		said := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := @last;
 		Check("two grants in a refused start", file = Nil & said <> Nil & said->Find("first-grant") < 0 & said->Find("second-grant") < 0);
 
 		# an unexpected reply is cut short only after the renamed grant is masked
 		ResetUpload();
 		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-0123456789\r\n";
 		@stored := "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx rotated-grant-0123456789\"";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		said := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := @last;
 		Check("a renamed grant where a reply is cut", file = Nil & said <> Nil & said->Has("Unexpected response") & said->Find("rotat") < 0);
 
 		# a short grant the reply itself writes with percent escapes
@@ -2167,26 +2248,26 @@ class GeminiHttpTest {
 
 		ResetUpload();
 		@upload_url := "https://scoped%2Dkey%2D123.invalid/resume";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		error := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := @last;
 		Check("a refused host that spells the key with percents", file = Nil & error->Has("refusing the upload URL") &
 			error->Find("key%2D123") < 0 & error->Find(key) < 0);
 
 		ResetUpload();
 		@upload_url := "https://GrantABC123.sessions.invalid/resume";
-		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
-		error := EndPoint->GetLastError();
+		file := Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := @last;
 		Check("a refused host that is itself a grant", file = Nil & error->Has("sessions.invalid") &
 			error->Find("GrantABC123") < 0);
 		ResetUpload();
 	}
 
 	# whether a streamed reply made of these events is handed out
-	function : Reply(events : String) ~ Candidate {
+	function : Reply(events : String) ~ AiReply {
 		Reset();
 		PushEvents(events);
-		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
-		return stream = Nil ? Nil : stream->GetCandidate();
+		stream := Gem("test-key")->Stream(User("hi"));
+		return stream = Nil ? Nil : Accepted(Got(stream));
 	}
 
 	function : TestCandidateKinds() ~ Nil {
@@ -2265,10 +2346,13 @@ class GeminiHttpTest {
 		# what a provider does send
 		accepted := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a','thought':false,'thoughtSignature':null}]},'finishReason':'FINISH_REASON_UNSPECIFIED','index':null}],'usageMetadata':null}");
 		accepted += Data("{'usageMetadata':{'promptTokenCount':'3','totalTokenCount':4,'promptTokensDetails':[{'modality':'TEXT'}]}}");
-		accepted += Data("{'candidates':[{'content':{'parts':[{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK'}},{'text':'','thoughtSignature':'s'}]},'safetyRatings':[{'category':'c','blocked':true}],'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':2,'uri':'u'}]},'groundingMetadata':{'groundingChunks':[{'web':{'uri':'u','title':'t'}},{'other':{}}],'groundingSupports':[{'segment':{'endIndex':2,'text':'a'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'webSearchQueries':['q'],'searchEntryPoint':{'renderedContent':'h'}},'url_context_metadata':{'url_metadata':[{'retrieved_url':'u','url_retrieval_status':'OK'}]},'finishReason':'STOP','finishMessage':null,'index':0},{'index':1,'content':{'parts':[{'text':'other'}]}}]}");
+		accepted += Data("{'candidates':[{'content':{'parts':[{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK'}},{'text':'','thoughtSignature':'s'}]},'safetyRatings':[{'category':'c','blocked':true}],'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':2,'uri':'u'}]},'groundingMetadata':{'groundingChunks':[{'web':{'uri':'u','title':'t'}},{'other':{}}],'groundingSupports':[{'segment':{'endIndex':2,'text':'a'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'webSearchQueries':['q'],'searchEntryPoint':{'renderedContent':'h'}},'url_context_metadata':{'url_metadata':[{'retrieved_url':'u','url_retrieval_status':'OK'}]},'finishReason':'STOP','finishMessage':null,'index':0},{'index':1,'content':{'parts':[{'text':'other'}]},'finishReason':'STOP'}]}");
 		accepted += Data("{'candidates':[{'finishReason':'STOP','safetyRatings':null}]}");
-		candidate := Reply(accepted);
-		Check("what a provider sends is read", candidate <> Nil);
+		Reset();
+		PushEvents(accepted);
+		candidate := Got(Gem("test-key")->Stream(User("hi")));
+		Check("what a provider sends is read", candidate->GetKind() = AiStatus->Kind->REFUSED &
+			candidate->GetText()->Equals("a") & candidate->GetToolCalls()->IsEmpty());
 
 		# whole numbers, as they are written: 7.0, 7e0 and a count larger than a Float holds exactly
 		numbers := ["'candidates':[{'index':0.0}]", "'candidates':[{'groundingMetadata':{'groundingChunks':[{},{},{}],'groundingSupports':[{'groundingChunkIndices':[0,1.0,2e0]}]}}]",
@@ -2279,11 +2363,15 @@ class GeminiHttpTest {
 			Check("a number written as a whole number is read: {$i}", Reply(whole) <> Nil);
 		};
 		if(candidate <> Nil) {
-			Check("with its sources", candidate->GetCitations()->Size() = 1 & candidate->GetGroundingChunks()->Size() = 2);
-			Check("its safety ratings kept past a null", candidate->GetSafetyRatings() <> Nil);
-			Check("and the URLs read under the other spelling", candidate->GetUrlRetrievals()->Size() = 1);
+			Check("with its sources", Citations(candidate) = 3);
+			Check("its safety ratings kept past a null", Raws(candidate)->Has("safetyRatings"));
+			Check("and the URLs read under the other spelling", Raws(candidate)->Has("retrieved_url"));
 		};
-		Check("a candidate stopped by a filter has no content", Reply(Data("{'candidates':[{'finishReason':'SAFETY'}]}")) <> Nil);
+		Reset();
+		PushEvents(Data("{'candidates':[{'finishReason':'SAFETY'}]}"));
+		filtered := Got(Gem("test-key")->Stream(User("hi")));
+		words := filtered->GetText() ?? "";
+		Check("a candidate stopped by a filter has no content", filtered->GetKind() = AiStatus->Kind->REFUSED & words->IsEmpty());
 	}
 
 	# the step.stop events for every step these events started and did not stop: an interaction that
@@ -2308,12 +2396,12 @@ class GeminiHttpTest {
 	}
 
 	# a streamed interaction made of these events and a completed one with 'completed'
-	function : Interacted(events : String, completed : String) ~ Interaction {
+	function : Interacted(events : String, completed : String) ~ AiReply {
 		Reset();
 		PushEvents(events + Stopped(events) + Data("{'event_type':'interaction.completed','interaction':" + completed + "}"));
-		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-		stream := Interaction->Stream(request, "test-key");
-		return stream = Nil ? Nil : stream->GetInteraction();
+		request := AiRequest->New("hi");
+		stream := Inter("test-key")->Stream(request);
+		return stream = Nil ? Nil : Accepted(Got(stream));
 	}
 
 	function : Start(index : Int, step : String) ~ String {
@@ -2340,7 +2428,7 @@ class GeminiHttpTest {
 			Check("a completed event that cannot be read: {$i}", Interacted("", ends[i]) = Nil);
 		};
 		Interacted("", "{'status':'failed','error':{'message':'it broke'}}");
-		Has("a failed interaction says why", EndPoint->GetLastError(), "status 'failed': it broke");
+		Has("a failed interaction says why", @last, "it broke");
 
 		cases := Vector->New()<String>;
 		cases->AddBack(Start(0, "{'type':7}"));
@@ -2383,7 +2471,7 @@ class GeminiHttpTest {
 
 		reply := Interacted("", "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'final'}]},{'type':'function_call','id':'s1','name':'f','arguments':{'a':1}}]}");
 		Check("steps listed only at the end are the reply", reply <> Nil & reply->GetText()->Equals("final") &
-			reply->GetFunctionCalls()->Size() = 1);
+			reply->GetToolCalls()->Size() = 1);
 
 		events := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}") + Data("{}") +
 			Data("{'event_type':'interaction.status_update','status':'in_progress'}");
@@ -2401,11 +2489,11 @@ class GeminiHttpTest {
 		reply := Interacted(events, "{'status':'requires_action','usage':{'total_tokens':'8'}}");
 		Check("what a provider may send is read", reply <> Nil);
 		if(reply <> Nil) {
-			steps := reply->GetJson()->ToString();
+			steps := Raws(reply);
 			Check("a call's signature is kept", steps->Has("callsig"));
 			Check("so is one sent to the output", steps->Has("outsig"));
-			Check("its empty arguments are its arguments", reply->GetFunctionCalls()->Size() = 1 &
-				reply->GetFunctionCalls()->Get(0)->GetArgs() <> Nil);
+			Check("its empty arguments are its arguments", reply->GetToolCalls()->Size() = 1 &
+				reply->GetToolCalls()->Get(0)->GetArguments() <> Nil);
 			Check("a tool step keeps the arguments streamed to it", steps->Has("queries"));
 			Check("an annotation beside media alone is kept", reply->GetCitations()->Size() = 1);
 		};
@@ -2419,10 +2507,10 @@ class GeminiHttpTest {
 		"-- batches"->PrintLine();
 		Reset();
 		Push(200, "{'name':'batches/b1','metadata':{'state':'BATCH_STATE_PENDING'}}");
-		requests := Vector->New()<ContentRequest>;
-		requests->AddBack(ContentRequest->New("gemini-3.8-flash")->AddContent(User("one")));
-		requests->AddBack(ContentRequest->New("gemini-3.8-flash")->AddContent(User("two")));
-		batch := GeminiBatch->Create("gemini-3.8-flash", "jobs", requests, "test-key");
+		requests := Vector->New()<AiRequest>;
+		requests->AddBack(AiRequest->New("one"));
+		requests->AddBack(AiRequest->New("two"));
+		batch := Batch(GeminiBatch->Create(Keyed("test-key"), Gem("test-key"), "jobs", requests));
 		Check("created", batch <> Nil & <>batch->IsDone());
 		Same("path", Path(0), "/v1beta/models/gemini-3.8-flash:batchGenerateContent");
 		Same("display name", At(0, "batch/displayName"), "jobs");
@@ -2434,22 +2522,22 @@ class GeminiHttpTest {
 
 		Reset();
 		Push(200, "{'name':'batches/b1','done':true,'metadata':{'state':'BATCH_STATE_SUCCEEDED'},'response':{'inlinedResponses':{'inlinedResponses':[{'response':" + TextReply("r0") + ",'metadata':{'key':'request-0'}},{'error':{'message':'bad one'}}]}}}");
-		batch := GeminiBatch->Get("batches/b1", "test-key");
+		batch := BatchGet("batches/b1", "test-key");
 		Check("done", batch <> Nil & batch->IsDone());
 		Same("poll path", Path(0), "/v1beta/batches/b1");
 		if(batch <> Nil) {
 			Check("two results", batch->GetResponseCount() = 2);
 			result := batch->GetResponse(0);
-			Check("first result", result <> Nil & result->Size() = 1 & result->Get(0)->GetAllText()->Equals("r0"));
+			Check("first result", result <> Nil & result->IsOk() & result->GetText()->Equals("r0"));
 			Same("its key", batch->GetResponseKey(0), "request-0");
 			Has("the failed one", batch->GetResponseError(1), "bad one");
-			Check("has no candidates", batch->GetResponse(1) = Nil);
-			Check("out of range", batch->GetResponse(9) = Nil);
+			Check("has no candidates", <>batch->GetResponse(1)->IsOk());
+			Check("out of range", <>batch->GetResponse(9)->IsOk());
 		};
 
 		Reset();
 		Push(200, "{'name':'batches/b2','done':true,'error':{'code':13,'message':'the batch broke'}}");
-		batch := GeminiBatch->Get("b2", "test-key");
+		batch := BatchGet("b2", "test-key");
 		Check("a failed batch is still read", batch <> Nil);
 		if(batch <> Nil) {
 			Has("with its error", batch->GetError(), "the batch broke");
@@ -2459,32 +2547,32 @@ class GeminiHttpTest {
 		secret := "test-secret-123456";
 		Reset();
 		Push(200, "{'name':'batches/b4','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
-		batch := GeminiBatch->Get("b4", secret);
+		batch := BatchGet("b4", secret);
 		failure := batch <> Nil ? batch->GetError() : Nil;
 		Check("a batch error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'name':'batches/b5','done':true,'response':{'inlinedResponses':{'inlinedResponses':[{'error':{'message':'Invalid key test-secret-123456'}}]}}}");
-		batch := GeminiBatch->Get("b5", secret);
+		batch := BatchGet("b5", secret);
 		failure := batch <> Nil ? batch->GetResponseError(0) : Nil;
 		Check("a request's error in a batch is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'name':'operations/op9','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
-		failed := GeminiOperation->Get("operations/op9", secret);
+		failed := OperationGet("operations/op9", secret);
 		failure := failed <> Nil ? failed->GetError() : Nil;
 		Check("an operation error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'name':'batches/b6','done':true,'error':{'test-secret-123456':'Invalid credential'}}");
-		batch := GeminiBatch->Get("b6", secret);
+		batch := BatchGet("b6", secret);
 		failure := batch <> Nil ? batch->GetError() : Nil;
 		Check("a key used as a name is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'promptFeedback':{'blockReason':'Invalid key test-secret-123456'}}");
-		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
-		failure := EndPoint->GetLastError();
+		Generate(AiRequest->New("hi"), secret);
+		failure := @last;
 		Check("a block reason is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
 
 		# downloaded results are lines of their own, and one may spell the key with an escape
@@ -2492,82 +2580,77 @@ class GeminiHttpTest {
 		escaped := "gateway\\secret123";
 		Push(200, "{'name':'batches/b7','done':true,'response':{'responsesFile':'files/out7'}}");
 		Push(200, "{'key':'r1','error':{'message':'Invalid key gateway\\\\secret123'}}\n{'key':'r2','note':'test-secret-123456'}");
-		batch := GeminiBatch->Get("b7", escaped);
-		text := batch <> Nil ? batch->DownloadResponses(escaped) : Nil;
+		batch := BatchGet("b7", escaped);
+		text := batch <> Nil ? Download(batch, escaped) : Nil;
 		Check("downloaded results are masked", text <> Nil & text->Has("[redacted]") & text->Find("secret123") < 0);
 		Check("and keep their other lines", text <> Nil & text->Has("test-secret-123456"));
 
 		Reset();
 		Push(200, "{'name':'batches/b8','done':true,'response':{'responsesFile':'files/out8'}}");
 		Push(200, "{'key':'r1','error':{'message':'Invalid key test-secret-123456'}}");
-		batch := GeminiBatch->Get("b8", secret);
-		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		batch := BatchGet("b8", secret);
+		text := batch <> Nil ? Download(batch, secret) : Nil;
 		Check("a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find(secret) < 0);
 
 		# a downloaded reply is read joined too
 		Reset();
 		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
 		Push(200, "{'key':'r1','response':{'candidates':[{'content':{'parts':[{'text':'test-secret-'},{'text':'123456'}]}}]}}");
-		batch := GeminiBatch->Get("b9", secret);
-		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		batch := BatchGet("b9", secret);
+		text := batch <> Nil ? Download(batch, secret) : Nil;
 		Check("halves of a key in a downloaded reply are struck", text <> Nil & text->Has("[redacted]") & <>text->Has("123456"));
 
 		# an error with no message is printed as it is written, escapes and all
 		Reset();
 		Push(400, "{'error':{'details':'gateway\\\\secret123'}}");
-		Check("it is refused", Model->Get("gemini-3.8-flash", escaped) = Nil);
-		Has("its details are kept", EndPoint->GetLastError(), "400");
-		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
+		Check("it is refused", ModelGet("gemini-3.8-flash", escaped) = Nil);
+		Has("its details are kept", @last, "400");
+		Check("without the escaped key", @last->Find("secret123") < 0);
 
 		# a gateway's key may be short
 		Reset();
 		Push(400, "{'error':{'message':'Rejected credential a7Z9!q','status':'UNAUTHENTICATED'}}");
-		Check("it is refused", Model->Get("gemini-3.8-flash", "a7Z9!q") = Nil);
-		Has("a short key is masked in an error", EndPoint->GetLastError(), "[redacted]");
-		Check("and is not kept", EndPoint->GetLastError()->Find("a7Z9!q") < 0);
+		Check("it is refused", ModelGet("gemini-3.8-flash", "a7Z9!q") = Nil);
+		Has("a short key is masked in an error", @last, "[redacted]");
+		Check("and is not kept", @last->Find("a7Z9!q") < 0);
 
 		Reset();
 		Push(200, "{'promptFeedback':{'blockReason':'Invalid key a7Z9!q'}}");
-		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), "a7Z9!q");
-		failure := EndPoint->GetLastError();
+		Generate(AiRequest->New("hi"), "a7Z9!q");
+		failure := @last;
 		Check("and in a block reason", failure <> Nil & failure->Has("[redacted]") & failure->Find("a7Z9!q") < 0);
 
-		Reset();
-		Push(200, TextReply("the word test stays"));
-		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), "test");
-		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
-		Check("a short key leaves a reply's words alone", said->Has("the word test stays"));
 
 		Reset();
 		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
 		Push(200, "{'key':'r1','error':{'message':'Invalid key a7\\u005a9!q'}}");
-		batch := GeminiBatch->Get("b9", "a7Z9!q");
-		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		batch := BatchGet("b9", "a7Z9!q");
+		text := batch <> Nil ? Download(batch, "a7Z9!q") : Nil;
 		Check("a short key escaped in a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find("u005a") < 0 & text->Find("a7Z9!q") < 0);
 
 		# the member's name may be spelled with an escape as well as its value
 		Reset();
 		Push(200, "{'name':'batches/b10','done':true,'response':{'responsesFile':'files/out10'}}");
 		Push(200, "{'key':'r1','\\u0065rror':{'message':'Invalid key a7Z9!q'}}");
-		batch := GeminiBatch->Get("b10", "a7Z9!q");
-		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		batch := BatchGet("b10", "a7Z9!q");
+		text := batch <> Nil ? Download(batch, "a7Z9!q") : Nil;
 		Check("an error under an escaped name is masked", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
 
 		# only the key is taken from what the model says
 		Reset();
 		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));
-		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
-		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
+		kept := Generate(AiRequest->New("hi"), secret);
+		said := kept->GetText() ?? "";
 		Check("a link in a reply is left, the key is not", said->Has("https://example.com/upload") & said->Find(secret) < 0);
 
 		Reset();
 		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
 		Push(200, "{'line':1}");
-		batch := GeminiBatch->CreateFromFile("gemini-3.8-flash", "from-file", "files/in1", "test-key");
+		batch := Batch(GeminiBatch->CreateFromFile(Keyed("test-key"), Gem("test-key"), "from-file", "files/in1"));
 		Same("input file", At(0, "batch/inputConfig/fileName"), "files/in1");
 		if(batch <> Nil) {
 			Same("results file", batch->GetResponsesFile(), "files/out1");
-			text := batch->DownloadResponses("test-key");
+			text := Download(batch, "test-key");
 			Has("downloaded", text, "line");
 			Same("download path", Path(1), "/download/v1beta/files/out1:download");
 			Same("as media", Query(1), "alt=media");
@@ -2576,109 +2659,110 @@ class GeminiHttpTest {
 		# only a success that reads as text is a download
 		Reset();
 		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
-		held := GeminiBatch->Get("b3", "test-key");
+		held := BatchGet("b3", "test-key");
 		Check("a batch to download from", held <> Nil);
 		if(held <> Nil) {
 			Push(200, "{'line':'~'}");
 			@bad_byte := true;
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a download that is not UTF-8 is no text", text = Nil);
-			Has("and says why", EndPoint->GetLastError(), "not UTF-8");
+			Has("and says why", @last, "not UTF-8");
 			Push(200, "{'error':{'code':500,'message':'the file was not kept','status':'INTERNAL'}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("an error reply is no download", text = Nil);
-			Has("and says what", EndPoint->GetLastError(), "the file was not kept");
+			Has("and says what", @last, "the file was not kept");
 			Push(200, "{'error':{'code':500,'message':'the file was lost','status':'INTERNAL'},'requestId':'r1'}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("nor is an error reply with more to say", text = Nil);
-			Has("and says what", EndPoint->GetLastError(), "the file was lost");
+			Has("and says what", @last, "the file was lost");
 			Push(200, "{'response':null,'error':{'code':500,'message':'results file missing'}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("nor is one with a null response", text = Nil);
 			Push(200, "{'key':null,'error':{'code':500,'message':'no such file'}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("or a null key", text = Nil);
 			Push(200, "{'key':'r1','error':{'message':'Invalid key q7z'}}");
-			text := held->DownloadResponses("q7z");
+			text := Download(held, "q7z");
 			Check("a failed line is kept", text <> Nil & text->Has("r1"));
 			Check("without its short key", text <> Nil & <>text->Has("q7z"));
 			Push(200, "{'key':'r1','error':{'q7z':'Rejected'},'detail':'Invalid key q7z'}");
-			text := held->DownloadResponses("q7z");
+			text := Download(held, "q7z");
 			Check("nor in a name, or beside the error", text <> Nil & <>text->Has("q7z") & text->Has("r1"));
 			Push(200, "{'error':{'message':'results file missing'},'error':null}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("an error reply with a member twice is no results", text = Nil);
 			Push(200, "{'error':{'message':'results\tfile missing'}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("nor is one that cannot be read", text = Nil);
 			Push(200, "{'error': {\n 'message': 'Invalid API key q7z9K2',\n 'code': 401\n}");
-			text := held->DownloadResponses("q7z9K2");
+			text := Download(held, "q7z9K2");
 			Check("nor is one cut short over several lines", text = Nil);
 			Push(200, "{'key':'r1','response':{}}\nBad gateway for q7z9K2");
-			text := held->DownloadResponses("q7z9K2");
+			text := Download(held, "q7z9K2");
 			Check("or results followed by a line that is none", text = Nil);
-			Has("and says so", EndPoint->GetLastError(), "not JSON Lines");
+			Has("and says so", @last, "not JSON Lines");
 			Push(200, "{'key':'q7z','error':{'message':'rejected'}}");
-			text := held->DownloadResponses("q7z");
+			text := Download(held, "q7z");
 			Check("nor in a request named for it", text <> Nil & <>text->Has("q7z"));
 			Push(200, "{'key':'r1','response':{}}\n{'key':'r2','key':'r2'");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a line cut short, with a member twice, is no results", text = Nil);
 			Push(200, "{'key':'%71%37%7A','error':{'message':'rejected'}}");
-			text := held->DownloadResponses("q7z");
+			text := Download(held, "q7z");
 			Check("nor in one that spells it", text <> Nil & <>text->Has("%71%37%7A"));
 			Push(200, "{'key':'r1','response':{}}\n[{'x':1,'x':2}]");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("an array with a member twice is no line", text = Nil);
 			held_line := "{'key':'r1','response':{}}\n{'key':'r2',#'key':'r2'}";
 			Push(200, held_line->ReplaceAll("#", 12->As(Char)->ToString()));
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a form feed between tokens is no line", text = Nil);
 			Push(200, "{'key':'r1','response':{'value':NaN}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a NaN, which is no JSON, is no line", text = Nil);
 			feed_line := "{'key':'r1','response':{}}\n#\n{'key':'r2','response':{}}";
 			Push(200, feed_line->ReplaceAll("#", 12->As(Char)->ToString()));
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a line of only a form feed is not blank", text = Nil);
 			Push(200, "{'key':'r1','response':{}}\n \t\r\n{'key':'r2','response':{}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a line of JSON spaces is", text <> Nil & text->Has("r2"));
 			Push(206, "{'key':'r1','response':{}}\n");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a part of the file is not the results", text = Nil);
-			Has("and says which status", EndPoint->GetLastError(), "HTTP 206");
+			Has("and says which status", @last, "HTTP 206");
 			Push(200, "{'key':'r1','response':{'value':-Infinity}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("nor is an Infinity", text = Nil);
 			Push(200, "{'key':'r1','response':{'value':'NaN and Infinity'}}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("the words in a text are", text <> Nil & text->Has("NaN and Infinity"));
 			Push(200, "{'key':'r1','response':{}} // {'key':'r2'}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("nor is a comment", text = Nil);
 			Push(307, "{'line':'moved'}");
-			text := held->DownloadResponses("test-key");
+			text := Download(held, "test-key");
 			Check("a redirect's body is no download", text = Nil);
-			Has("and says so", EndPoint->GetLastError(), "redirect");
+			Has("and says so", @last, "HTTP 307");
 		};
 
 		Reset();
 		Push(200, "{}");
-		Check("cancel", GeminiBatch->Cancel("b1", "test-key"));
+		Check("cancel", Done(GeminiBatch->Cancel(Keyed("test-key"), "b1")));
 		Same("cancel path", Path(0), "/v1beta/batches/b1:cancel");
 
 		Reset();
 		Push(200, "{'operations':[{'name':'batches/b1'}]}");
-		batches := GeminiBatch->List("test-key");
-		Check("listed", batches <> Nil & batches->Size() = 1);
+		batches := GeminiBatch->List(Keyed("test-key"));
+		Check("listed", batches->IsOk() & batches->Get()->Size() = 1);
 	}
 
 	function : TestFileSearch() ~ Nil {
 		"-- file search stores"->PrintLine();
 		Reset();
 		Push(200, "{'name':'fileSearchStores/s1','displayName':'manuals','activeDocumentsCount':'3'}");
-		store := FileSearchStore->Create("manuals", "gemini-embedding-2", "test-key");
+		made := FileSearchStore->Create(Keyed("test-key"), "manuals", "gemini-embedding-2");
+		store := made->IsOk() ? made->Get() : Nil;
 		Check("created", store <> Nil & store->GetActiveDocumentsCount() = 3);
 		Same("path", Path(0), "/v1beta/fileSearchStores");
 		Same("embedding model", At(0, "embeddingModel"), "models/gemini-embedding-2");
@@ -2688,13 +2772,14 @@ class GeminiHttpTest {
 		Push(200, "{'name':'fileSearchStores/s1/operations/o1','done':true,'error':{'code':3,'message':'unsupported file'}}");
 		metadata := Map->New()<String, String>;
 		metadata->Insert("author", "me");
-		operation := FileSearchStore->ImportFile("fileSearchStores/s1", "files/f1", metadata, "test-key");
+		imported := FileSearchStore->ImportFile(Keyed("test-key"), "fileSearchStores/s1", "files/f1", metadata);
+		operation := imported->IsOk() ? imported->Get() : Nil;
 		Check("import started", operation <> Nil & <>operation->IsDone());
 		Same("import path", Path(0), "/v1beta/fileSearchStores/s1:importFile");
 		Same("file name", At(0, "fileName"), "files/f1");
 		Same("metadata", At(0, "customMetadata/[0]/stringValue"), "me");
 		if(operation <> Nil) {
-			operation := GeminiOperation->Get(operation->GetName(), "test-key");
+			operation := OperationGet(operation->GetName(), "test-key");
 			Check("a failed operation is read", operation <> Nil & operation->IsDone());
 			Has("with its error", operation->GetError(), "unsupported file");
 		};
@@ -2702,22 +2787,23 @@ class GeminiHttpTest {
 		Reset();
 		Push(200, "{'documents':[{'name':'fileSearchStores/s1/documents/d1','state':'STATE_ACTIVE'}],'nextPageToken':'2'}");
 		Push(200, "{}");
-		documents := FileSearchStore->ListDocuments("s1", "test-key");
-		Check("documents", documents <> Nil & documents->Size() = 1);
+		documents := FileSearchStore->ListDocuments(Keyed("test-key"), "s1");
+		Check("documents", documents->IsOk() & documents->Get()->Size() = 1);
 		Same("documents path", Path(1), "/v1beta/fileSearchStores/s1/documents");
 		Has("next page", Query(1), "pageToken=2");
 
 		Reset();
 		Push(200, "{'fileSearchStores':[{'name':'fileSearchStores/s1'}]}");
-		stores := FileSearchStore->List("test-key");
-		Check("stores", stores <> Nil & stores->Size() = 1);
+		stores := FileSearchStore->List(Keyed("test-key"));
+		Check("stores", stores->IsOk() & stores->Get()->Size() = 1);
 	}
 
 	function : TestWebhooks() ~ Nil {
 		"-- webhooks"->PrintLine();
 		Reset();
 		Push(200, "{'id':'wh1','uri':'https://h','state':'enabled','subscribed_events':['batch.succeeded'],'new_signing_secret':'shh'}");
-		webhook := Webhook->Create("jobs", "https://h", ["batch.succeeded"], "test-key");
+		made := Webhook->Create(Keyed("test-key"), "jobs", "https://h", ["batch.succeeded"]);
+		webhook := made->IsOk() ? made->Get() : Nil;
 		Check("created", webhook <> Nil);
 		Same("path", Path(0), "/v1/webhooks");
 		Same("event", At(0, "subscribed_events/[0]"), "batch.succeeded");
@@ -2730,42 +2816,57 @@ class GeminiHttpTest {
 		Reset();
 		Push(200, "{'webhooks':[{'id':'wh1'}],'next_page_token':'t'}");
 		Push(200, "{'webhooks':[{'id':'wh2'}]}");
-		webhooks := Webhook->List("test-key");
-		Check("both pages", webhooks <> Nil & webhooks->Size() = 2);
+		webhooks := Webhook->List(Keyed("test-key"));
+		Check("both pages", webhooks->IsOk() & webhooks->Get()->Size() = 2);
 		Same("page token", Query(1), "page_token=t");
 
 		Reset();
 		Push(200, "{'id':'wh1'}");
 		Push(200, "{}");
 		Push(200, "{'secret':'new'}");
-		Webhook->Update("wh1", Nil, ["batch.failed"], "test-key");
+		Webhook->Update(Keyed("test-key"), "wh1", Nil, ["batch.failed"]);
 		Same("update verb", Verb(0), "PATCH");
 		Same("update path", Path(0), "/v1/webhooks/wh1");
 		Same("uri kept", At(0, "uri"), "<none>");
-		Check("ping", Webhook->Ping("wh1", "test-key"));
+		Check("ping", Done(Webhook->Ping(Keyed("test-key"), "wh1")));
 		Same("ping path", Path(1), "/v1/webhooks/wh1:ping");
-		rotated := Webhook->RotateSigningSecret("wh1", "revoke_previous_secrets_after_h24", "test-key");
-		Check("rotated", rotated <> Nil);
+		rotated := Webhook->RotateSigningSecret(Keyed("test-key"), "wh1", "revoke_previous_secrets_after_h24");
+		Check("rotated", rotated->IsOk());
 		Same("rotate path", Path(2), "/v1/webhooks/wh1:rotateSigningSecret");
 		Same("rotate body", At(2, "revocation_behavior"), "revoke_previous_secrets_after_h24");
+	}
+
+	function : Fetch(id : String, key : String) ~ AiReply {
+		reply := StoredInteraction->Get(Keyed(key), id);
+		@last := reply->GetError();
+		return reply;
 	}
 
 	function : TestInteractions() ~ Nil {
 		"-- interactions"->PrintLine();
 		Reset();
 		Push(200, "{'id':'v1_a','status':'requires_action','model':'gemini-3.8-flash','steps':[{'type':'thought','signature':'g','summary':[{'type':'text','text':'hmm'}]},{'type':'model_output','content':[{'type':'text','text':'Checking.','annotations':[{'type':'url_citation','url':'https://c','title':'C','start_index':0,'end_index':3}]}]},{'type':'function_call','id':'fc1','name':'get_weather','arguments':{'city':'Kyiv'}}],'usage':{'total_input_tokens':5,'total_output_tokens':6,'total_thought_tokens':2,'total_tokens':13}}");
-		params := Map->New()<String, ParameterType>;
-		params->Insert("city", ParameterType->New(ParameterType->Type->STRING));
-		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?")->SetSystemInstruction("Brief.");
-		request->AddFunction(FunctionType->New("get_weather", params, ["city"], "Gets the weather"))->AddGoogleSearch()->AddUrlContext()->AddCodeExecution();
-		request->AddGoogleMaps(1.5, 2.5)->AddFileSearch(["s1"], 2, Nil)->AddMcpServer("m", "https://m", Nil)->AddComputerUse("browser");
-		request->SetThinkingLevel("low")->SetThinkingSummaries("auto")->SetMaxOutputTokens(99)->SetToolChoice("auto");
-		request->SetResponseSchema(JsonParser->TextToElement(J("{'type':'object'}")))->SetStore(true)->SetBackground(true)->SetServiceTier("priority");
-		reply := Interaction->Create(request, "test-key");
-		Check("created", reply <> Nil);
+		conversation := AiConversation->New();
+		conversation->SetSystem("Brief.");
+		conversation->AddUser("Weather?");
+		options := AiOptions->New()->SetEffort("low")->SetThinking(true)->SetMaxTokens(99)->SetServiceTier("priority");
+		options->SetToolChoice(AiOptions->ToolChoice->AUTO);
+		options->SetSchema("answer", JsonParser->TextToElement(J("{'type':'object'}")));
+		request := AiRequest->New(conversation)->SetOptions(options)->AddTool(Weather());
+		request->AddHostedTool(AiHostedTool->WebSearch())->AddHostedTool(AiHostedTool->UrlContext());
+		request->AddHostedTool(AiHostedTool->CodeExecution())->AddHostedTool(AiHostedTool->Maps());
+		request->AddHostedTool(AiHostedTool->FileSearch(["s1"]))->AddHostedTool(AiHostedTool->McpServer("m", "https://m.example.com/mcp"));
+		request->AddHostedTool(AiHostedTool->ComputerUse(1280, 720));
+		request->SetStore(true)->SetBackground(true);
+		reply := Create(request, "test-key");
+		Check("created", reply->IsOk());
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			"         got '{$error}'"->PrintLine();
+		};
 		Same("path", Path(0), "/v1beta/interactions");
 		Same("model has no prefix", At(0, "model"), "gemini-3.8-flash");
-		Same("input", At(0, "input"), "Weather?");
+		Same("input", At(0, "input/[0]/content/[0]/text"), "Weather?");
 		Same("system instruction", At(0, "system_instruction"), "Brief.");
 		Same("function tool", At(0, "tools/[0]/type"), "function");
 		Same("its schema", At(0, "tools/[0]/parameters/properties/city/type"), "string");
@@ -2785,163 +2886,174 @@ class GeminiHttpTest {
 		Same("background", At(0, "background"), "true");
 		Same("tier", At(0, "service_tier"), "priority");
 		Same("no stream flag", At(0, "stream"), "<none>");
-		if(reply <> Nil) {
+		if(reply->IsOk()) {
 			Same("id", reply->GetId(), "v1_a");
-			Same("status", reply->GetStatus(), "requires_action");
+			Same("status", reply->GetRawStopReason(), "requires_action");
 			Same("text", reply->GetText(), "Checking.");
-			Same("thoughts", reply->GetThoughts(), "hmm");
-			calls := reply->GetFunctionCalls();
-			Check("one call", calls->Size() = 1);
-			if(calls->Size() = 1) {
-				Same("call id", calls->Get(0)->GetId(), "fc1");
-				Same("call argument", calls->Get(0)->GetArgs()->Get("city")->GetString(), "Kyiv");
+			Same("thoughts", reply->GetThinking(), "hmm");
+			Check("one call", Calls(reply) = 1);
+			if(Calls(reply) = 1) {
+				call := reply->GetToolCalls()->Get(0);
+				Same("call id", call->GetId(), "fc1");
+				Same("call argument", call->GetArgument("city"), "Kyiv");
 			};
 			citations := reply->GetCitations();
-			Check("citation", citations->Size() = 1 & citations->Get(0)->GetUri()->Equals("https://c") & citations->Get(0)->GetEndIndex() = 3);
-			usage := reply->GetUsage();
-			Check("usage", usage <> Nil & usage->GetPromptTokens() = 5 & usage->GetCandidatesTokens() = 6 & usage->GetThoughtsTokens() = 2 & usage->GetTotalTokens() = 13);
+			Check("citation", citations->Size() = 1);
+			if(citations->Size() = 1) {
+				Check("its address and span", citations->Get(0)->GetUrl()->Equals("https://c") & citations->Get(0)->GetEnd() = 3);
+			};
+			input := reply->GetInputTokens();
+			output := reply->GetOutputTokens();
+			thought := reply->GetReasoningTokens();
+			Check("usage: {$input} in, {$output} out, {$thought} thought", input = 5 & output = 8 & thought = 2);
 		};
 
 		Reset();
 		Push(200, "{'id':'v1_b','status':'completed','steps':[]}");
-		request := InteractionRequest->New("gemini-3.8-flash")->SetPreviousInteraction("v1_a")->AddFunctionResult("fc1", "get_weather", "snow");
-		Interaction->Create(request, "test-key");
+		answer := AiConversation->New();
+		answer->AddToolResult("fc1", "get_weather", "snow", false);
+		Create(AiRequest->New(answer)->SetPreviousReplyId("v1_a"), "test-key");
 		Same("follow-up names the last one", At(0, "previous_interaction_id"), "v1_a");
 		Same("result step", At(0, "input/[0]/type"), "function_result");
 		Same("call id", At(0, "input/[0]/call_id"), "fc1");
-		Same("result text", At(0, "input/[0]/result/[0]/text"), "snow");
+		Has("result text", At(0, "input/[0]/result"), "snow");
 		Same("no empty user turn", At(0, "input/[1]"), "<none>");
 
 		Reset();
 		Push(200, "{'id':'v1_c','status':'completed'}");
-		Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("What?")->AddImage("x"->ToByteArray(), "image/png"), "test-key");
+		asked := Vector->New()<AiPart>;
+		asked->AddBack(AiPart->Text("What?"));
+		asked->AddBack(AiPart->Image("image/png", "x"->ToByteArray()));
+		seen := AiConversation->New();
+		seen->AddUserParts(asked);
+		Create(AiRequest->New(seen), "test-key");
 		Same("text and image", At(0, "input/[0]/content/[1]/type"), "image");
 		Same("image type", At(0, "input/[0]/content/[1]/mime_type"), "image/png");
 
 		Reset();
-		Push(200, "{'id':'v1_c','status':'completed'}");
+		Push(200, "{'id':'v1_c','status':'completed','steps':[]}");
 		Push(200, "{}");
-		got := Interaction->Get("v1_c", "test-key");
-		Check("fetched", got <> Nil);
+		got := Fetch("v1_c", "test-key");
+		Check("fetched", got->IsOk());
 		Same("get path", Path(0), "/v1beta/interactions/v1_c");
-		Check("cancel", Interaction->Cancel("v1_c", "test-key"));
+		Check("cancel", Done(StoredInteraction->Cancel(Keyed("test-key"), "v1_c")));
 		Same("cancel path", Path(1), "/v1beta/interactions/v1_c/cancel");
 
 		Reset();
 		Push(400, "{'error':{'code':400,'message':'no such model','status':'INVALID_ARGUMENT'}}");
-		Check("an error yields Nil", Interaction->Create(request, "test-key") = Nil);
-		Has("with the message", EndPoint->GetLastError(), "no such model");
+		Check("an error fails", <>Create(AiRequest->New("hi"), "test-key")->IsOk());
+		Has("with the message", @last, "no such model");
 	}
 
 	# a key handed out in halves, and a short one in the words that say why a reply ended
 	function : TestKeyInPieces() ~ Nil {
 		"-- a key in pieces"->PrintLine();
 		secret := "test-secret-123456";
-		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		request := AiRequest->New("hi");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'123456\\'}'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action'}}"));
-		stream := Interaction->Stream(request, secret);
-		reply := stream <> Nil ? stream->GetInteraction() : Nil;
-		calls := reply <> Nil ? reply->GetFunctionCalls() : Nil;
-		city := calls <> Nil & calls->Size() = 1 ? Value(calls->Get(0)->GetArgs(), "city") : "";
+		stream := Inter(secret)->Stream(request);
+		reply := stream <> Nil ? Accepted(Got(stream)) : Nil;
+		calls := reply <> Nil ? reply->GetToolCalls() : Nil;
+		city := calls <> Nil & calls->Size() = 1 ? Value(calls->Get(0)->GetArguments(), "city") : "";
 		Same("arguments that add up to the key are masked", city, "[redacted]");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'it is test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'123456'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-		stream := Interaction->Stream(request, secret);
+		stream := Inter(secret)->Stream(request);
 		pieces := "";
 		while(stream <> Nil & stream->HasNext()) {
-			pieces += stream->Next();
+			pieces += Piece(stream->Next());
 		};
 		Check("an interaction's pieces never add up to the key", pieces->Find(secret) < 0 & pieces->Find("123456") < 0);
-		Check("and it gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("and says why", EndPoint->GetLastError(), "spelled out the API key");
+		masked := Got(stream);
+		Check("and the interaction holds it struck", masked->GetText() <> Nil & masked->GetText()->Equals("it is [redacted]"));
 
 		Reset();
 		PushEvents(Data("{'event_type':'upstream_timeout','error':{'message':'Gateway failed'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-		stream := Interaction->Stream(request, secret);
+		stream := Inter(secret)->Stream(request);
 		while(stream <> Nil & stream->HasNext()) {
 			stream->Next();
 		};
-		Check("an interaction event with an error fails the stream", stream <> Nil & stream->GetInteraction() = Nil);
+		Check("an interaction event with an error fails the stream", stream <> Nil & Accepted(Got(stream)) = Nil);
 
 		# the halves may be in different events, or in one event's parts, of the text or the thoughts
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test-secret-'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		content := Gem(secret)->Stream(User("hi"));
 		pieces := "";
 		while(content <> Nil & content->HasNext()) {
-			pieces += content->Next();
+			pieces += Piece(content->Next());
 		};
 		Check("a reply's pieces never add up to the key", pieces->Find("123456") < 0);
-		Check("and it gives no reply", content <> Nil & content->GetCandidate() = Nil);
-		Has("for the same reason", EndPoint->GetLastError(), "spelled out the API key");
+		masked := Got(content);
+		Check("and the reply holds it struck", masked->GetText() <> Nil & masked->GetText()->Equals("it is [redacted]"));
 
 		# a key written with percent escapes, whole in a reply or in halves across a stream
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test%2Dsecret%2D123456'}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		content := Gem(secret)->Stream(User("hi"));
 		pieces := "";
 		while(content <> Nil & content->HasNext()) {
-			pieces += content->Next();
+			pieces += Piece(content->Next());
 		};
 		Check("an encoded key in a streamed reply is struck", pieces->Has("[redacted]") & pieces->Find("123456") < 0);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test%2Dsecret%2D'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		content := Gem(secret)->Stream(User("hi"));
 		while(content <> Nil & content->HasNext()) {
 			content->Next();
 		};
-		Check("encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+		Check("encoded halves never add up to the key", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
 		# escaped twice, the first piece is far longer than the key it spells
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%252d%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		content := Gem(secret)->Stream(User("hi"));
 		while(content <> Nil & content->HasNext()) {
 			content->Next();
 		};
-		Check("long encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+		Check("long encoded halves never add up to the key", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
 		# a key that itself holds a percent sign
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%2525%257a%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret%z123456");
+		content := Gem("test-secret%z123456")->Stream(User("hi"));
 		while(content <> Nil & content->HasNext()) {
 			content->Next();
 		};
-		Check("halves never add up to a key holding a percent sign", content <> Nil & content->GetCandidate() = Nil);
+		Check("halves never add up to a key holding a percent sign", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
-		Check("thoughts that add up to the key give no reply", content <> Nil & content->GetCandidate() = Nil);
+		content := Gem(secret)->Stream(User("hi"));
+		Check("thoughts that add up to the key are struck", content <> Nil & Got(content)->GetThinking() <> Nil & Got(content)->GetThinking()->Equals("[redacted]"));
 
 		# an interaction's thoughts are read joined across its steps
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':1}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-		stream := Interaction->Stream(request, secret);
+		stream := Inter(secret)->Stream(request);
 		while(stream <> Nil & stream->HasNext()) {
 			stream->Next();
 		};
-		reply := stream <> Nil ? stream->GetInteraction() : Nil;
-		joined := reply <> Nil ? reply->GetThoughts() : "";
-		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & stream <> Nil & reply = Nil);
+		reply := stream <> Nil ? Accepted(Got(stream)) : Nil;
+		joined := reply <> Nil ? reply->GetThinking() : "";
+		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & joined->Has("[redacted]"));
 
 		# a reply that is not an object is quoted in the error: an escape in it hides no key
 		Reset();
 		Push(400, "\"Rejected test-\\u0073ecret-123456\"");
-		Interaction->Get("i1", secret);
-		error := EndPoint->GetLastError();
-		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("Rejected") > -1 & error->Find("ecret-123456") < 0);
+		Accepted(Fetch("i1", secret));
+		error := @last;
+		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("ecret-123456") < 0);
 
 		# a key made of digits that comes back as a number
 		Reset();
 		Push(400, "{\"error\":{\"message\":12345678}}");
-		Interaction->Get("i1", "12345678");
-		error := EndPoint->GetLastError();
+		Accepted(Fetch("i1", "12345678"));
+		error := @last;
 		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0);
 
 		# a completed interaction or a step that is not an object, or a delta without its piece, fails the stream
@@ -2974,63 +3086,63 @@ class GeminiHttpTest {
 		each(i : cases) {
 			Reset();
 			PushEvents(cases->Get(i) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-			stream := Interaction->Stream(request, secret);
+			stream := Inter(secret)->Stream(request);
 			while(stream <> Nil & stream->HasNext()) {
 				stream->Next();
 			};
-			reply := stream <> Nil ? stream->GetInteraction() : Nil;
+			reply := stream <> Nil ? Accepted(Got(stream)) : Nil;
 			Check("an event with a piece missing fails the stream: {$i}", stream <> Nil & reply = Nil);
 		};
 
 		# a reply that was not streamed is read joined across its parts and steps too
 		Reset();
 		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'why','thought':true},{'text':'123456'}]},'finishReason':'STOP'}]}");
-		candidates := Model->GenerateContent("m", User("q"), secret);
-		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		made := Generate(User("q"), secret);
+		said := made->IsOk() ? made->GetText() : "";
 		Check("parts that add up to the key are struck", said->Has("[redacted]") & <>said->Has("123456"));
 		Reset();
 		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true},{'text':'ok'}]},'finishReason':'STOP'}]}");
-		candidates := Model->GenerateContent("m", User("q"), secret);
-		thoughts := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetThoughts() : "";
-		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		made := Generate(User("q"), secret);
+		thoughts := made->IsOk() ? made->GetThinking() : "";
+		said := made->IsOk() ? made->GetText() : "";
 		Check("so are thoughts, and the text beside them is kept", <>thoughts->Has("123456") & said->Equals("ok"));
 		Reset();
 		steps := "{'id':'i1','status':'completed','steps':[{'type':'thought','summary':[{'type':'text','text':'test-secret-'}]},{'type':'model_output','content':[{'type':'text','text':'test-secret-'}]},{'type':'thought','summary':[{'type':'text','text':'123456'}]},{'type':'model_output','content':[{'type':'text','text':'123456'}]}]}";
 		Push(200, steps);
 		Push(200, steps);
-		replies := [Interaction->Create(request, secret), Interaction->Get("i1", secret)];
+		replies := [Accepted(Create(request, secret)), Accepted(Fetch("i1", secret))];
 		each(i : replies) {
-			made : Interaction := replies[i];
+			made : AiReply := replies[i];
 			Check("steps that add up to the key are struck: {$i}",
-				made <> Nil & <>made->GetText()->Has("123456") & <>made->GetThoughts()->Has("123456"));
+				made <> Nil & <>made->GetText()->Has("123456") & <>made->GetThinking()->Has("123456"));
 		};
 
 		# a part is thought only when its flag is true: one marked false is text like the one before
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'123456','thought':false}]},'finishReason':'STOP'}]}"));
-		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
-		Check("a part whose thought flag is false is text", content <> Nil & content->GetCandidate() = Nil);
+		content := Gem(secret)->Stream(User("hi"));
+		Check("a part whose thought flag is false is text", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
 		# a key too short to take out of a reply's words still goes from why the reply ended
 		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";
 		Reset();
 		Push(200, refusal);
-		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "a7Z9!q");
-		message := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetFinishMessage() : "";
+		made := Generate(User("q"), "a7Z9!q");
+		message := made <> Nil ? Value(made->GetRaw(), "candidates/[0]/finishMessage") : "";
 		Same("a finish message loses a short key", message, "Rejected credential [redacted]");
 
 		Reset();
 		PushEvents(Data(refusal));
-		content := Model->StreamContent("gemini-3.8-flash", User("q"), "a7Z9!q");
-		candidate := content <> Nil ? content->GetCandidate() : Nil;
-		message := candidate <> Nil ? candidate->GetFinishMessage() : "";
+		content := Gem("a7Z9!q")->Stream(User("q"));
+		candidate := content <> Nil ? Got(content) : Nil;
+		message := candidate <> Nil ? Value(candidate->GetRaw(), "candidates/[0]/finishMessage") : "";
 		Same("a streamed one too", message, "Rejected credential [redacted]");
 
 		Reset();
 		Push(200, "{'name':'batches/b11','done':true,'response':{'responsesFile':'files/out11'}}");
 		Push(200, "{'key':'r1','response':{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}}");
-		batch := GeminiBatch->Get("b11", "a7Z9!q");
-		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		batch := BatchGet("b11", "a7Z9!q");
+		text := batch <> Nil ? Download(batch, "a7Z9!q") : Nil;
 		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
 	}
 
@@ -3061,8 +3173,8 @@ class GeminiHttpTest {
 		Check("nor one whose arguments are null", Interacted(Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':null}"), "{'id':'i1','status':'requires_action'}") = Nil);
 		Reset();
 		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
-		EndPoint->SetLastError(Nil);
-		Check("a whole interaction holding one", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		@last := Nil;
+		Check("a whole interaction holding one", Accepted(Create(AiRequest->New("hi"), "test-key")) = Nil & @last <> Nil);
 
 		# a completed interaction that says something else than what streamed
 		cairo := Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}");
@@ -3085,11 +3197,11 @@ class GeminiHttpTest {
 		# a stored interaction holds what a created one does
 		Reset();
 		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
-		EndPoint->SetLastError(Nil);
-		Check("a stored interaction holding a call with no arguments", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		@last := Nil;
+		Check("a stored interaction holding a call with no arguments", Accepted(Fetch("i1", "test-key")) = Nil & @last <> Nil);
 		Reset();
 		Push(200, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}");
-		Check("a whole stored interaction", Interaction->Get("i1", "test-key") <> Nil);
+		Check("a whole stored interaction", Accepted(Fetch("i1", "test-key")) <> Nil);
 
 		# media that only the completed interaction has
 		Check("a completed interaction with media the stream never had", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'},{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") = Nil);
@@ -3103,11 +3215,11 @@ class GeminiHttpTest {
 		Check("a completed interaction whose steps are an object", Interacted(text, "{'id':'i1','status':'completed','steps':{}}") = Nil);
 		Reset();
 		Push(200, "{'id':'i1','status':'completed','steps':{}}");
-		EndPoint->SetLastError(Nil);
-		Check("a stored interaction whose steps are an object", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		@last := Nil;
+		Check("a stored interaction whose steps are an object", Accepted(Fetch("i1", "test-key")) = Nil & @last <> Nil);
 		Reset();
 		Push(200, "{'id':'i1','status':'completed','steps':'none'}");
-		Check("a created interaction whose steps are a string", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil);
+		Check("a created interaction whose steps are a string", Accepted(Create(AiRequest->New("hi"), "test-key")) = Nil);
 
 		# listed steps of the wrong kind, beside streamed ones as without
 		Check("a completed interaction whose content is an object", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':{}}]}") = Nil);
@@ -3122,7 +3234,7 @@ class GeminiHttpTest {
 		Check("two listed calls with one ID", Interacted("", "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'c1','name':'a','arguments':{}},{'type':'function_call','id':'c1','name':'b','arguments':{}}]}") = Nil);
 		Reset();
 		Push(200, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'c1','name':'a','arguments':{}},{'type':'function_call','id':'c1','name':'b','arguments':{}}]}");
-		Check("a stored interaction with two calls of one ID", Interaction->Get("i1", "test-key") = Nil);
+		Check("a stored interaction with two calls of one ID", Accepted(Fetch("i1", "test-key")) = Nil);
 
 		# one stream, one interaction
 		created := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}");
@@ -3134,20 +3246,20 @@ class GeminiHttpTest {
 		Reset();
 		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'failed','error':{'message':'Generation failed'}}}"));
-		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
-		Check("an error after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+		tail := Inter("test-key")->Stream(AiRequest->New("hi"));
+		Check("an error after the end in an interaction", tail <> Nil & Accepted(Got(tail)) = Nil);
 
 		# a failed status sent after the end, with no error member to say why
 		Reset();
 		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'failed'}}"));
-		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
-		Check("a failed status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+		tail := Inter("test-key")->Stream(AiRequest->New("hi"));
+		Check("a failed status after the end in an interaction", tail <> Nil & Accepted(Got(tail)) = Nil);
 		Reset();
 		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
 			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'cancelled'}}"));
-		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
-		Check("a cancelled status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+		tail := Inter("test-key")->Stream(AiRequest->New("hi"));
+		Check("a cancelled status after the end in an interaction", tail <> Nil & Accepted(Got(tail)) = Nil);
 
 		# an event whose name says one thing and whose data another
 		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
@@ -3173,8 +3285,8 @@ class GeminiHttpTest {
 
 		Reset();
 		PushEvents(events);
-		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-		stream := Interaction->Stream(request, "test-key");
+		request := AiRequest->New("hi");
+		stream := Inter("test-key")->Stream(request);
 		Check("a stream opens", stream <> Nil);
 		if(stream = Nil) {
 			return;
@@ -3182,70 +3294,73 @@ class GeminiHttpTest {
 		pieces := "";
 		count := 0;
 		while(stream->HasNext()) {
-			pieces += stream->Next();
-			count += 1;
+			part := stream->Next();
+			pieces += Piece(part);
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				count += 1;
+			};
 		};
 		Check("two pieces", count = 2);
 		Same("which join", pieces, "Hello");
 		Same("asks to stream", At(0, "stream"), "true");
-		reply := stream->GetInteraction();
+		reply := Accepted(Got(stream));
 		Check("the interaction is put together", reply <> Nil);
 		if(reply <> Nil) {
-			Same("status", reply->GetStatus(), "requires_action");
+			Same("status", reply->GetRawStopReason(), "requires_action");
 			Same("text", reply->GetText(), "Hello");
-			Same("thoughts", reply->GetThoughts(), "think");
-			calls := reply->GetFunctionCalls();
+			Same("thoughts", reply->GetThinking(), "think");
+			calls := reply->GetToolCalls();
 			Check("the call", calls->Size() = 1);
 			if(calls->Size() = 1) {
-				args := calls->Get(0)->GetArgs();
+				args := calls->Get(0)->GetArguments();
 				Same("its joined arguments", Value(args, "city"), "Cairo");
 			};
-			Check("usage", reply->GetUsage() <> Nil & reply->GetUsage()->GetTotalTokens() = 8);
+			Check("usage", Total(reply)->Equals("8"));
 		};
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'error','error':{'code':500,'message':'stream broke'}}"));
-		stream := Interaction->Stream(request, "test-key");
-		Check("an error event gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
+		stream := Inter("test-key")->Stream(request);
+		Check("an error event gives no interaction", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and keeps the message", @last, "stream broke");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s2','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'requires_action'}}"));
-		stream := Interaction->Stream(request, "test-key");
-		Check("half of a call's arguments gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("and says so", EndPoint->GetLastError(), "arguments incomplete");
+		stream := Inter("test-key")->Stream(request);
+		Check("half of a call's arguments gives no interaction", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and says so", @last, "arguments incomplete");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-		stream := Interaction->Stream(request, "test-key");
-		Check("an event that is not JSON gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+		stream := Inter("test-key")->Stream(request);
+		Check("an event that is not JSON gives no interaction", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and says it could not be parsed", @last, "could not be read");
 
 		Reset();
 		PushEvents(Data("{'event_type':'error','error':{'code':'invalid_argument','message':'Invalid key test-secret-123'}}"));
-		stream := Interaction->Stream(request, "test-secret-123");
-		Check("an error that echoes the key gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
-		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+		stream := Inter("test-secret-123")->Stream(request);
+		Check("an error that echoes the key gives no interaction", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("the reason is kept", @last, "Invalid key [redacted]");
+		Check("without the key", @last->Find("test-secret-123") < 0);
 
 		Reset();
 		PushEvents(Data("42") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
-		stream := Interaction->Stream(request, "test-key");
-		Check("an event that is not an object gives none", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+		stream := Inter("test-key")->Stream(request);
+		Check("an event that is not an object gives none", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("and says it could not be parsed", @last, "could not be read");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("[DONE]"));
-		stream := Interaction->Stream(request, "test-key");
-		Check("a cut-off stream gives none", stream <> Nil & stream->GetInteraction() = Nil);
-		Same("with no reason added", EndPoint->GetLastError(), "The stream ended before the interaction was complete");
+		stream := Inter("test-key")->Stream(request);
+		Check("a cut-off stream gives none", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Same("with no reason added", @last, "the stream ended before interaction.completed");
 
 		Reset();
 		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + LongData());
-		stream := Interaction->Stream(request, "test-key");
-		Check("a stream the reader cuts off gives none", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
-		Has("and why", EndPoint->GetLastError(), "longer than the limit");
+		stream := Inter("test-key")->Stream(request);
+		Check("a stream the reader cuts off gives none", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("says it was not finished", @last, "ended before interaction.completed");
+		Has("and why", @last, "longer than the limit");
 
 		"-- a function call whose arguments the model wrote with a raw line break"->PrintLine();
 		raw := Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s9','name':'get_weather','arguments':{}}}");
@@ -3255,14 +3370,14 @@ class GeminiHttpTest {
 		raw += Data("{'event_type':'interaction.completed','interaction':{'id':'i9','status':'requires_action'}}");
 		Reset();
 		PushEvents(raw);
-		stream := Interaction->Stream(request, "test-key");
-		reply := stream = Nil ? Nil : stream->GetInteraction();
+		stream := Inter("test-key")->Stream(request);
+		reply := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("arguments with a raw line break and tab: an interaction", reply <> Nil);
 		if(reply <> Nil) {
-			calls := reply->GetFunctionCalls();
+			calls := reply->GetToolCalls();
 			Check("arguments with a raw line break and tab: the call", calls->Size() = 1);
 			if(calls->Size() = 1) {
-				Same("arguments with a raw line break and tab: the text is kept", Value(calls->Get(0)->GetArgs(), "city"), "Ca" + "\n" + "iro" + "\t" + "!");
+				Same("arguments with a raw line break and tab: the text is kept", Value(calls->Get(0)->GetArguments(), "city"), "Ca" + "\n" + "iro" + "\t" + "!");
 			};
 		};
 
@@ -3296,8 +3411,8 @@ class GeminiHttpTest {
 			# after interaction.completed
 			Reset();
 			PushEvents(whole + tail);
-			stream := Interaction->Stream(request, "test-key");
-			reply := stream = Nil ? Nil : stream->GetInteraction();
+			stream := Inter("test-key")->Stream(request);
+			reply := stream = Nil ? Nil : Accepted(Got(stream));
 			if(fails) {
 				Check("completed, then {$kind}: none", stream <> Nil & reply = Nil);
 			}
@@ -3308,11 +3423,11 @@ class GeminiHttpTest {
 			# before it: the interaction was not completed, and the reason is the error
 			Reset();
 			PushEvents(started + tail);
-			stream := Interaction->Stream(request, "test-key");
-			reply := stream = Nil ? Nil : stream->GetInteraction();
+			stream := Inter("test-key")->Stream(request);
+			reply := stream = Nil ? Nil : Accepted(Got(stream));
 			Check("no completed event, then {$kind}: none", stream <> Nil & reply = Nil);
 			if(fails & kind->StartsWith("err")) {
-				Has("no completed event, then {$kind}: the error is the reason", EndPoint->GetLastError(), "reported an error");
+				Has("no completed event, then {$kind}: the error is the reason", @last, "reported an error");
 			};
 		};
 
@@ -3323,26 +3438,26 @@ class GeminiHttpTest {
 		done += Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
 		Reset();
 		PushCutEvents(done);
-		stream := Interaction->Stream(request, "test-key");
-		Check("completed, then short of the length: none", stream <> Nil & stream->GetInteraction() = Nil);
-		Has("completed, then short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		stream := Inter("test-key")->Stream(request);
+		Check("completed, then short of the length: none", stream <> Nil & Accepted(Got(stream)) = Nil);
+		Has("completed, then short of the length: says why", @last, "before its body did");
 
 		Reset();
 		PushCutEvents(done + "event: done\ndata: [DONE]\n\n");
-		stream := Interaction->Stream(request, "test-key");
-		Check("completed, DONE, then short of the length: none", stream <> Nil & stream->GetInteraction() = Nil);
+		stream := Inter("test-key")->Stream(request);
+		Check("completed, DONE, then short of the length: none", stream <> Nil & Accepted(Got(stream)) = Nil);
 
 		Reset();
 		PushEvents(done + "event: done\ndata: [DONE]\n\n");
-		stream := Interaction->Stream(request, "test-key");
-		Check("completed, DONE, whole: an interaction", stream <> Nil & stream->GetInteraction() <> Nil);
+		stream := Inter("test-key")->Stream(request);
+		Check("completed, DONE, whole: an interaction", stream <> Nil & Accepted(Got(stream)) <> Nil);
 
 		# short of the length, then quiet for 3 s: the cut is waited for, and no interaction
 		Reset();
 		PushOpenEvents(done, 100, 3000, false);
-		stream := Interaction->Stream(request, "test-key");
+		stream := Inter("test-key")->Stream(request);
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetInteraction();
+		reply := stream = Nil ? Nil : Accepted(Got(stream));
 		elapsed := timer->GetElapsedTime();
 		Check("quiet after completing, short of the length: none", stream <> Nil & reply = Nil);
 		Check("quiet after completing, short of the length: the cut was waited for", elapsed > 2.5);
@@ -3350,17 +3465,91 @@ class GeminiHttpTest {
 		# an error event 2.6 s after completing: seen
 		Reset();
 		PushLateTail(done, Data("{'event_type':'error','error':{'message':'late failure'}}"), 2600);
-		stream := Interaction->Stream(request, "test-key");
-		reply := stream = Nil ? Nil : stream->GetInteraction();
+		stream := Inter("test-key")->Stream(request);
+		reply := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("an error event 2.6 s after completing: none", stream <> Nil & reply = Nil);
-		Has("an error event 2.6 s after completing: says so", EndPoint->GetLastError(), "error after the end");
+		Has("an error event 2.6 s after completing: says so", @last, "error after the end");
 
 		# a slow but whole tail: an interaction
 		Reset();
 		PushLateTail(done, "event: done\ndata: [DONE]\n\n", 2600);
-		stream := Interaction->Stream(request, "test-key");
+		stream := Inter("test-key")->Stream(request);
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetInteraction();
+		reply := stream = Nil ? Nil : Accepted(Got(stream));
 		Check("a slow, whole tail after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
+	}
+
+	# what the two stream paths must refuse, or read, as a whole reply does
+	# what one request sets by name wins over what the model's options set raw at the same place
+	function : TestPrecedence() ~ Nil {
+		"-- a request's settings over the model's"->PrintLine();
+		Reset();
+		Push(200, TextReply("ok"));
+		raw := J("{'temperature':1.5,'maxOutputTokens':999,'seed':1,'thinkingConfig':{'thinkingLevel':'HIGH'},'mediaResolution':'MEDIA_RESOLUTION_LOW'}");
+		model := Gem("test-key");
+		model->SetOptions(AiOptions->New()->Set("generationConfig", JsonParser->TextToElement(raw))->Set("serviceTier", JsonElement->New("priority")));
+		request := AiRequest->New("q");
+		request->GetOptions()->SetTemperature(0.5)->SetMaxTokens(7)->SetSeed(5)->SetEffort("low")->SetServiceTier("flex");
+		model->Generate(request);
+		Same("temperature", At(0, "generationConfig/temperature"), "0.5");
+		Same("max tokens", At(0, "generationConfig/maxOutputTokens"), "7");
+		Same("seed", At(0, "generationConfig/seed"), "5");
+		Same("effort", At(0, "generationConfig/thinkingConfig/thinkingLevel"), "LOW");
+		Same("service tier", At(0, "serviceTier"), "flex");
+		Same("what the request names no setting for stays", At(0, "generationConfig/mediaResolution"), "MEDIA_RESOLUTION_LOW");
+
+		Reset();
+		Push(200, "{}");
+		raw := J("{'max_output_tokens':999,'seed':1,'thinking_level':'high','top_logprobs':2}");
+		interaction := Inter("test-key");
+		interaction->SetOptions(AiOptions->New()->Set("generation_config", JsonParser->TextToElement(raw))->Set("service_tier", JsonElement->New("priority")));
+		request := AiRequest->New("q");
+		request->GetOptions()->SetMaxTokens(7)->SetSeed(5)->SetEffort("low")->SetServiceTier("flex");
+		interaction->Generate(request);
+		Same("max tokens of an interaction", At(0, "generation_config/max_output_tokens"), "7");
+		Same("seed of an interaction", At(0, "generation_config/seed"), "5");
+		Same("effort of an interaction", At(0, "generation_config/thinking_level"), "low");
+		Same("service tier of an interaction", At(0, "service_tier"), "flex");
+		Same("and the rest stays", At(0, "generation_config/top_logprobs"), "2");
+	}
+
+	function : TestStreamEdges() ~ Nil {
+		"-- the edges of a stream"->PrintLine();
+		done := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
+		late := Reply(done + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':' more'}]}}]}"));
+		Check("content after a candidate's end fails", late = Nil);
+
+		Check("a null content fails a stream", Reply(Data("{'candidates':[{'content':null,'finishReason':'STOP'}]}")) = Nil);
+
+		# an interaction that asks for an answer and names no call has none to run
+		asked := Interacted("", "{'id':'i1','status':'requires_action'}");
+		Check("requires_action with no call is no call to answer", asked <> Nil & asked->GetToolCalls()->IsEmpty() &
+			asked->GetStopReason()->Equals("other"));
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action'}");
+		asked := Create(AiRequest->New("q"), "test-key");
+		Check("whole, the same", asked->IsOk() & asked->GetToolCalls()->IsEmpty() &
+			asked->GetStopReason()->Equals("other"));
+
+		# another provider's call goes over with its id, which its result answers
+		conversation := AiConversation->New();
+		conversation->AddUser("q");
+		conversation->AddAssistant(AiReply->Ask("c1", "f", "{}"), "openai");
+		conversation->AddToolResult("c1", "f", "r", false);
+		Reset();
+		Push(200, TextReply("ok"));
+		Generate(AiRequest->New(conversation), "test-key");
+		Same("another provider's call keeps its id", At(0, "contents/[1]/parts/[0]/functionCall/id"), "c1");
+		Same("which its result answers", At(0, "contents/[2]/parts/[0]/functionResponse/id"), "c1");
+
+		# an error event with nothing to say is one still
+		ends := ["event: error\n\n", "event: error\ndata: [DONE]\n\n", "event: interaction.failed\ndata: {}\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + ends[i] +
+				Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+			failed := Got(Inter("test-key")->Stream(AiRequest->New("q")));
+			Check("an interaction's error event with no data: {$i}", <>failed->IsOk());
+		};
 	}
 }

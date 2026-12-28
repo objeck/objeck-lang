@@ -2,26 +2,20 @@
 # Gemini Batch Embedding example
 #
 # batchEmbedContents sends multiple texts in one round-trip and returns
-# a vector of float embeddings for each, useful for semantic search,
-# clustering, and similarity comparisons.
+# a vector of floats for each, useful for semantic search, clustering and
+# similarity comparisons.
 #
 # Usage:
 #   gemini_embed                          — run demo with sample texts
 #   gemini_embed "text1" "text2" ...      — embed custom texts
 #
 
-use API.Google.Gemini, Collection;
+use API.AI, Collection;
 
 bundle Default {
 	class GeminiEmbed {
 		function : Main(args : String[]) ~ Nil {
-			token := EndPoint->GetApiKey();
-			if(token = Nil) {
-				"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
-			model := Model->GEMINI_EMBEDDING_2();
+			name := "gemini-embedding-2";
 			texts := Vector->New()<String>;
 
 			if(args->Size() > 0) {
@@ -37,43 +31,42 @@ bundle Default {
 			};
 
 			count := texts->Size();
-			"Embedding {$count} text(s) with model '{$model}'..."->PrintLine();
+			"Embedding {$count} text(s) with model '{$name}'..."->PrintLine();
 
-			embeddings := Model->BatchEmbedContent(model, texts, token);
-			if(embeddings <> Nil) {
-				"Got {$embeddings->Size()} embedding vector(s):"->PrintLine();
-				each(i : embeddings) {
-					emb := embeddings->Get(i);
-					values := emb->Get();
-					dim := emb->Size();
-					# show first 5 dimensions as a preview
-					preview := "";
-					limit := 5;
-					if(dim < limit) {
-						limit := dim;
-					};
-					each(j : limit) {
-						if(j > 0) {
-							preview += ", ";
-						};
-						v := values[j];
-						preview += "{$v}";
-					};
-					text := texts->Get(i);
-					"  [{$i}] dim={$dim}  first=[{$preview}...]  text='{$text}'"->PrintLine();
-				};
+			# the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat
+			embeddings := GeminiEmbedder->New(name, Nil)->Embed(texts);
+			if(<>embeddings->IsOk()) {
+				"Batch embed failed: {$(embeddings->GetError())}"->ErrorLine();
+				return;
+			};
 
-				# compute cosine similarity between first two if we have at least two
-				if(embeddings->Size() >= 2) {
-					""->PrintLine();
-					a := embeddings->Get(0)->Get();
-					b := embeddings->Get(1)->Get();
-					sim := CosineSimilarity(a, b);
-					"Cosine similarity [0] vs [1]: {$sim}"->PrintLine();
+			size := embeddings->GetSize();
+			"Got {$size} embedding vector(s):"->PrintLine();
+			each(i : size) {
+				values := embeddings->GetVector(i);
+				dim := values->Size();
+				# show the first 5 dimensions as a preview
+				preview := "";
+				limit := 5;
+				if(dim < limit) {
+					limit := dim;
 				};
-			}
-			else {
-				"Batch embed failed"->ErrorLine();
+				each(j : limit) {
+					if(j > 0) {
+						preview += ", ";
+					};
+					v := values[j];
+					preview += "{$v}";
+				};
+				text := texts->Get(i);
+				"  [{$i}] dim={$dim}  first=[{$preview}...]  text='{$text}'"->PrintLine();
+			};
+
+			# compare the first two, if there are two
+			if(size >= 2) {
+				""->PrintLine();
+				sim := CosineSimilarity(embeddings->GetVector(0), embeddings->GetVector(1));
+				"Cosine similarity [0] vs [1]: {$sim}"->PrintLine();
 			};
 		}
 

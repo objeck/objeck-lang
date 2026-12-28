@@ -789,25 +789,21 @@ class AiErrorShapesTest {
 	}
 
 	function : RunGeminiContent() ~ Bool {
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$@port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-		if(stream = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@port}/v1beta")->SetCertificate(@cert);
+		stream := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		return stream->GetCandidate() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : RunGeminiInteraction() ~ Bool {
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$@port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
-		if(stream = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@port}/v1beta")->SetCertificate(@cert);
+		stream := API.AI.GeminiInteractionModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		return stream->GetInteraction() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : RunOllama() ~ Bool {

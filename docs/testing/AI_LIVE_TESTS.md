@@ -34,10 +34,10 @@ from the variable above and skips without it. `ollama_live` also reads `OLLAMA_M
 | 2 | OpenAI | Responses streaming with one function call | the call is received, answered, and a final reply follows |
 | 3 | OpenAI | Conversation across two turns | the second reply uses the first turn |
 | 4 | OpenAI | `VectorStore->Create` with a file, then search | the file is in the store and search finds it |
-| 5 | Gemini | `StreamContent` | text arrives in pieces; usage is reported |
+| 5 | Gemini | `GeminiModel->Stream` | text arrives in pieces; usage is reported |
 | 6 | Gemini | Function calling with two parallel calls | both are answered and the final reply uses both |
-| 7 | Gemini | `FileManager->Upload`, then ask about the file | the reply shows it read the content |
-| 8 | Gemini | `EmbedContent` | a vector comes back |
+| 7 | Gemini | `FileManager->Upload`, then ask `GeminiModel` about the file | the reply shows it read the content |
+| 8 | Gemini | `GeminiEmbedder->Embed` | a vector comes back |
 | 9 | Ollama | Chat and generate streaming | text arrives in pieces and ends cleanly |
 | 10 | Ollama | A tool loop | the call id is accepted and a final reply follows |
 | 11 | Anthropic | `AnthropicModel` (library `ai_api`): a streamed chat with a tool | the call is received, answered, and a final reply follows; the adapter replaces the `anthropic` library |
@@ -48,7 +48,7 @@ from the variable above and skips without it. `ollama_live` also reads `OLLAMA_M
 |---|---|---|
 | 12 | OpenAI | a background call, polled to completion |
 | 13 | OpenAI | `LiveSession` (Realtime): one text exchange |
-| 14 | Gemini | Interactions API, streamed |
+| 14 | Gemini | `GeminiInteractionModel`, streamed |
 | 15 | Gemini | image output, speech output, JSON schema |
 | 16 | Gemini | File Search store: create, add, query, delete |
 | 17 | Ollama | Ollama Cloud over HTTPS with a key |

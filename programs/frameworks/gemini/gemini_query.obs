@@ -1,35 +1,50 @@
-use API.Google.Gemini;
+use API.AI;
 use Data.JSON;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
-		token := EndPoint->GetApiKey();
-		query := args[0];
-		
-		content := Content->New("user")->AddPart(TextPart->New(query));
-		candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, token);
+		if(args->Size() <> 1) {
+			"Usage: gemini_query \"<question>\""->ErrorLine();
+			return;
+		};
 
-		if(candidates->Size() > 0) {
-			json := ParseDoc(candidates->First()->GetAllText());
+		# the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat
+		model := GeminiModel->New("gemini-3.8-flash");
+		reply := model->Generate(args[0]);
+		if(<>reply->IsOk()) {
+			"Error: {$(reply->GetError())}"->ErrorLine();
+			return;
+		};
+
+		json := ParseDoc(reply->GetText());
+		if(json <> Nil) {
 			each(elem in json) {
 				elem->Get("desc")->GetString()->PrintLine();
 				elem->Get("length")->GetString()->PrintLine();
 				"---"->PrintLine();
 			};
+		}
+		else {
+			reply->GetText()->PrintLine();
 		};
 	}
 
+	# the JSON inside a ```json block of the model's text, or Nil
 	function : ParseDoc(doc : String) ~ JsonElement {
 		start := doc->Find("```json\n");
+		if(start < 0) {
+			return Nil;
+		};
 		start += "```json\n"->Size();
-		
+
 		end := doc->Find(start, "```");
-		text := doc->SubString(start, end - start);
+		if(end < 0) {
+			return Nil;
+		};
 
 		# the model's text arrives decoded: no escapes to undo by hand
-		text := text->Trim();
-
-text->PrintLine();		
+		text := doc->SubString(start, end - start)->Trim();
+		text->PrintLine();
 		return JsonParser->TextToElement(text);
 	}
 }

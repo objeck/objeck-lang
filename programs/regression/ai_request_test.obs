@@ -429,7 +429,10 @@ class AiRequestTest {
     ollama->SetEndpoint(endpoint);
     Refuses(anthropic, " top_p top_k stop thinking thinking_budget service_tier tool_choice parallel_tool_calls schema set:extra parts items hosted_tools strict_tools effort stream ");
     Refuses(openai, " effort ");
-    Refuses(gemini, " ");
+    Refuses(gemini, " top_p top_k seed stop thinking thinking_budget frequency_penalty presence_penalty logprobs candidate_count service_tier tool_choice schema set:extra parts items hosted_tools cached_content effort stream ");
+    interactions := GeminiInteractionModel->New("m", "test-key-not-real");
+    interactions->SetEndpoint(endpoint);
+    Refuses(interactions, " seed stop thinking service_tier tool_choice schema set:extra parts items hosted_tools previous_reply_id store background effort stream ");
     Refuses(ollama, " top_p top_k seed stop thinking frequency_penalty presence_penalty logprobs schema set:extra parts items completion effort stream ");
   }
 
