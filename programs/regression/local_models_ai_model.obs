@@ -151,6 +151,9 @@ class LocalModelsAiModel {
 		FolderControls();
 		FolderTopK();
 		FolderLimits();
+		Caps();
+		Table();
+		Asked();
 		EmptySystem();
 		SettingsKept();
 		SpecialStops();
@@ -639,6 +642,17 @@ class LocalModelsAiModel {
 		Report("is not a setting", <>model->GetSettings()->Has("max_length"));
 		model->Close();
 
+		each(vast in ["2147483647", "1000000000000000019884624838656"]) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": {$vast}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Report("a max_length of {$vast} opens", model->IsOpen());
+			if(model->IsOpen()) {
+				Answers("and limits nothing", model->Generate(Text("H")), "ello, world!");
+				Report("and is not a setting", <>model->GetSettings()->Has("max_length"));
+			};
+			model->Close();
+		};
+
 		# as ONNX Runtime GenAI writes it
 		File->Delete(file);
 		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"max_length\": 8}}");
@@ -671,7 +685,7 @@ class LocalModelsAiModel {
 		Draws(folder, silent, "\"do_sample\": false, \"temperature\": 0.7, \"top_k\": 20", 0.0, 20, 1.0, 1.0,
 			"a search that does not sample");
 		Draws(folder, "{$silent}, \"do_sample\": true", search, 1.0, 50, 1.0, 1.0, "a file that says it samples takes nothing");
-		Draws(folder, "{$silent}, \"do_sample\": false", search, 0.0, 0, 1.0, 1.0, "nor one that says it does not");
+		Draws(folder, "{$silent}, \"do_sample\": false", search, 0.0, 50, 1.0, 1.0, "nor one that says it does not");
 
 		file_of := "{$folder}/generation_config.json";
 		Write(file_of, "{{$silent}}");
@@ -813,6 +827,220 @@ class LocalModelsAiModel {
 		generator->Close();
 	}
 
+	# the cap that holds is seen in what is drawn: one seed and temperature give other text under
+	# another cap
+	function : Caps() ~ Nil {
+		folder := Scratch("local_models_test_ai_caps", Files());
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		none := Under(generator, 0);
+		one := Under(generator, 1);
+		three := Under(generator, 3);
+		twenty := Under(generator, 20);
+		fifty := Under(generator, 50);
+		generator->Close();
+		texts := [none, one, three, twenty, fifty];
+		apart := true;
+		for(i := 0; i < texts->Size(); i += 1;) {
+			for(j := i + 1; j < texts->Size(); j += 1;) {
+				if(texts[i]->Equals(texts[j])) {
+					apart := false;
+				};
+			};
+		};
+		Report("each cap draws its own text", apart);
+
+		Cap(folder, "\"do_sample\": false", Nil, fifty, "no top_k");
+		Cap(folder, "\"do_sample\": false, \"top_k\": null", Nil, fifty, "a null top_k");
+		Cap(folder, "\"do_sample\": false, \"top_k\": null", "\"do_sample\": true, \"top_k\": 1", fifty,
+			"a null top_k beside a search's");
+		Cap(folder, "\"top_k\": null", "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 1", fifty,
+			"a null top_k the search turns sampling on for");
+		Cap(folder, Nil, "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", twenty, "the search's top_k");
+		Cap(folder, "\"top_k\": 3", "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", three,
+			"its own top_k before the search's");
+		Cap(folder, "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", "\"top_k\": 3", twenty,
+			"a file that samples before the search");
+		Discard(folder);
+	}
+
+	# what is drawn for "H" at temperature 100 from the 'top_k' likeliest
+	function : Under(generator : TextGenerator, top_k : Int) ~ String {
+		options := TextOptions->New()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12)->SetTopK(top_k);
+		written := generator->Complete("H", options);
+		return written = Nil ? "nothing {$top_k}" : written->GetText();
+	}
+
+	function : Cap(folder : String, generation : String, search : String, text : String, name : String) ~ Nil {
+		File->Delete("{$folder}/genai_config.json");
+		body := "\"eos_token_id\": [258]";
+		if(generation <> Nil) {
+			body := "{$body}, {$generation}";
+		};
+		Write("{$folder}/generation_config.json", "{{$body}}");
+		if(search <> Nil) {
+			Write("{$folder}/genai_config.json", "{\"search\": {{$search}}}");
+		};
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		request := Text("H");
+		request->GetOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12);
+		Answers("{$name}: drawn", model->Generate(request), text);
+		stream := model->Stream(request);
+		streamed := String->New();
+		while(stream->HasNext()) {
+			streamed->Append(stream->Next()->GetText());
+		};
+		Same("{$name}: streamed", streamed, text);
+		stream->Close();
+		model->Close();
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		options := generator->GetDefaultOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12);
+		written := generator->Complete("H", options);
+		Same("{$name}: by the generator", written = Nil ? "nothing" : written->GetText(), text);
+		generator->Close();
+	}
+
+	# The table of the sampling settings. Each of top_k, top_p, temperature and the repetition penalty
+	# is left out, null or a value, in generation_config.json and in genai_config.json's search, with
+	# do_sample said each way in each, and with either file not there. One rule covers it:
+	#   the folder's file is generation_config.json, else the search alone
+	#   a key the file names is its own, null included; one it leaves out is the search's, when the file
+	#     does not name do_sample
+	#   null and left out are the default: top_k 50, top_p 1, temperature 1, penalty 1
+	#   the folder draws when do_sample is true; else its temperature is 0 and its limits wait for a call
+	function : Table() ~ Nil {
+		folder := Scratch("local_models_test_ai_table", Files());
+		# do_sample: 0 left out, 1 true, 2 false, 3 null; the settings: 0 left out, 1 null, 2 a value;
+		# -1 for a file that is not there
+		for(do_main := -1; do_main < 4; do_main += 1;) {
+			for(keys_main := 0; keys_main < 3; keys_main += 1;) {
+				if(do_main >= 0 | keys_main = 0) {
+					Cell(folder, do_main, keys_main, -1, 0);
+					for(do_search := 0; do_search < 4; do_search += 1;) {
+						for(keys_search := 0; keys_search < 3; keys_search += 1;) {
+							Cell(folder, do_main, keys_main, do_search, keys_search);
+						};
+					};
+				};
+			};
+		};
+		Discard(folder);
+	}
+
+	function : Members(first : String, do_sample : Int, keys : Int, values : String) ~ String {
+		body := first->Clone();
+		if(do_sample = 1) {
+			body->Append(", \"do_sample\": true");
+		}
+		else if(do_sample = 2) {
+			body->Append(", \"do_sample\": false");
+		}
+		else if(do_sample = 3) {
+			body->Append(", \"do_sample\": null");
+		};
+		if(keys = 1) {
+			body->Append(", \"top_k\": null, \"top_p\": null, \"temperature\": null, \"repetition_penalty\": null");
+		}
+		else if(keys = 2) {
+			body->Append(values);
+		};
+		return body;
+	}
+
+	function : Files(folder : String, do_main : Int, keys_main : Int, do_search : Int, keys_search : Int) ~ Nil {
+		File->Delete("{$folder}/generation_config.json");
+		File->Delete("{$folder}/genai_config.json");
+		if(do_main >= 0) {
+			body := Members("\"eos_token_id\": [258]", do_main, keys_main,
+				", \"top_k\": 3, \"top_p\": 0.6, \"temperature\": 0.5, \"repetition_penalty\": 1.2");
+			Write("{$folder}/generation_config.json", "{{$body}}");
+		};
+		if(do_search >= 0) {
+			body := Members("\"num_beams\": 1", do_search, keys_search,
+				", \"top_k\": 7, \"top_p\": 0.8, \"temperature\": 0.7, \"repetition_penalty\": 1.5");
+			Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {{$body}}}");
+		};
+	}
+
+	function : Cell(folder : String, do_main : Int, keys_main : Int, do_search : Int, keys_search : Int) ~ Nil {
+		Files(folder, do_main, keys_main, do_search, keys_search);
+		name := "do_sample {$do_main} keys {$keys_main} beside do_sample {$do_search} keys {$keys_search}";
+
+		# the rule
+		alone := do_main < 0;
+		gap := do_main = 0 & do_search >= 0;
+		sampling := alone ? do_search = 1 : (do_main = 1 | (gap & do_search = 1));
+		from_search := alone | (keys_main = 0 & gap);
+		given := from_search ? keys_search = 2 : keys_main = 2;
+		top_k := 50;
+		top_p := 1.0;
+		temperature := 1.0;
+		penalty := 1.0;
+		if(given) {
+			top_k := from_search ? 7 : 3;
+			top_p := from_search ? 0.8 : 0.6;
+			temperature := from_search ? 0.7 : 0.5;
+			penalty := from_search ? 1.5 : 1.2;
+		};
+		if(<>sampling) {
+			temperature := 0.0;
+		};
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		options := generator->GetDefaultOptions();
+		got := "{$(options->GetTemperature())} {$(options->GetTopK())} {$(options->GetTopP())} {$(options->GetRepetitionPenalty())}";
+		Same(name, got, "{$temperature} {$top_k} {$top_p} {$penalty}");
+		generator->Close();
+	}
+
+	# what a call sets goes before the folder's, one setting at a time
+	function : Asked() ~ Nil {
+		folder := Scratch("local_models_test_ai_asked", Files());
+		for(do_main := 1; do_main < 3; do_main += 1;) {
+			for(keys := 0; keys < 3; keys += 1;) {
+				Files(folder, do_main, keys, -1, 0);
+				top_k := keys = 2 ? 3 : 50;
+				top_p := keys = 2 ? 0.6 : 1.0;
+				temperature := do_main = 2 ? 0.0 : (keys = 2 ? 0.5 : 1.0);
+				model := LocalTextModel->New(folder, Cpu(Nil));
+				name := "do_sample {$do_main} keys {$keys}";
+				Sent("{$name}, nothing asked", model, AiOptions->New(), temperature, top_k, top_p);
+				Sent("{$name}, a temperature", model, AiOptions->New()->SetTemperature(0.9), 0.9, top_k, top_p);
+				Sent("{$name}, and a top_k", model, AiOptions->New()->SetTemperature(0.9)->SetTopK(5), 0.9, 5, top_p);
+				Sent("{$name}, and a top_p", model, AiOptions->New()->SetTemperature(0.9)->SetTopP(0.3), 0.9, top_k, 0.3);
+				Sent("{$name}, temperature 0", model, AiOptions->New()->SetTemperature(0.0), 0.0, top_k, top_p);
+				model->Close();
+			};
+		};
+		Discard(folder);
+	}
+
+	function : Sent(name : String, model : LocalTextModel, options : AiOptions, temperature : Float, top_k : Int,
+			top_p : Float) ~ Nil {
+		request := Text("H");
+		request->SetOptions(options->SetMaxTokens(1));
+		model->SetLog(AiLog->New());
+		reply := model->Generate(request);
+		model->SetLog(Nil);
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		sent := JsonParser->TextToElement(reply->GetRequestBody());
+		drawn_at := sent->Get("temperature")->GetFloat();
+		likeliest := sent->Get("top_k")->GetInt();
+		share := sent->Get("top_p")->GetFloat();
+		got := "{$drawn_at} {$likeliest} {$share}";
+		Same(name, got, "{$temperature} {$top_k} {$top_p}");
+	}
+
 	# a folder that samples and names no top_k gets 50, which is the default of transformers and of
 	# ONNX Runtime GenAI
 	function : FolderTopK() ~ Nil {
@@ -822,8 +1050,8 @@ class LocalModelsAiModel {
 		TopK(folder, "\"do_sample\": true, \"top_k\": null", 50, "a null one");
 		TopK(folder, "\"do_sample\": true, \"top_k\": 0", 0, "0 is no limit");
 		TopK(folder, "\"do_sample\": true, \"top_k\": 7", 7, "its own");
-		TopK(folder, "\"do_sample\": false", 0, "a folder that does not sample");
-		TopK(folder, "\"temperature\": 0.5", 0, "one that does not say");
+		TopK(folder, "\"do_sample\": false", 50, "a folder that does not sample, for a call that does");
+		TopK(folder, "\"temperature\": 0.5", 50, "one that does not say");
 
 		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258]}");
 		model := LocalTextModel->New(folder, Cpu(Nil));
@@ -848,7 +1076,7 @@ class LocalModelsAiModel {
 		generator->Close();
 		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": false}}");
 		generator := TextGenerator->New(folder, Cpu(Nil));
-		Report("and one that does not sample", generator->GetDefaultOptions()->GetTopK() = 0);
+		Report("and one that does not sample", generator->GetDefaultOptions()->GetTopK() = 50);
 		generator->Close();
 		Discard(folder);
 	}

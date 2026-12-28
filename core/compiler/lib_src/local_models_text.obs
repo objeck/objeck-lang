@@ -1098,7 +1098,8 @@ reply->GetText()->PrintLine();
 
 		#~
 		The options the model's folder asks for, a copy to change. With do_sample false, or no
-		such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them.
+		such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them;
+		top_k is 50 when the folder names none.
 		@return the options; Nil when the model is not open
 		~#
 		method : public : GetDefaultOptions() ~ TextOptions {
@@ -1605,20 +1606,23 @@ reply->GetText()->PrintLine();
 
 		# the sampling a folder's file asks for; Nil with the reason in @error. 'search' is that of
 		# genai_config.json beside a generation_config.json: it gives the length limit, the stop strings and
-		# (when that file does not say do_sample) the sampling it leaves unset, and is held to the same about
-		# what is not applied
+		# (when that file does not name do_sample) the sampling it leaves out, and is held to the same about
+		# what is not applied. For the sampling, a key the file names is its own, null included, and null or
+		# left out is the default: top_k 50 for any draw, top_p 1, temperature 1 and penalty 1
 		method : Defaults(element : JsonElement, file : String, search : JsonElement) ~ TextOptions {
 			options := TextOptions->New();
+			# the folder's cap on a draw when it names none, also for a call that turns sampling on
+			options->SetTopK(50);
 			if(element = Nil) {
 				return options;
 			};
 
-			# a file that does not say do_sample has not said how to sample: the search fills what it leaves
+			# a file that does not name do_sample has not said how to sample: the search fills what it leaves out
 			draws := search;
-			if(Member(element, "do_sample") <> Nil) {
+			if(Named(element, "do_sample")) {
 				draws := Nil;
 			};
-			penalty := Asked(element, file, draws, "repetition_penalty", 1.0);
+			penalty := Asked(element, file, Unnamed(element, draws, "repetition_penalty"), "repetition_penalty", 1.0);
 			options->SetRepetitionPenalty(penalty);
 			lengths := element;
 			lengths_file := file;
@@ -1632,7 +1636,11 @@ reply->GetText()->PrintLine();
 			};
 
 			# the prompt and the reply together; one that the context is under anyway says nothing
-			max_length := Whole(lengths, lengths_file, "max_length");
+			# one of more digits than are read as a number is above any context
+			max_length := 0;
+			if(<>Vast(Member(lengths, "max_length"))) {
+				max_length := Whole(lengths, lengths_file, "max_length");
+			};
 			if(max_length > 0 & max_length < @context) {
 				options->SetMaxLength(max_length);
 			};
@@ -1674,11 +1682,12 @@ reply->GetText()->PrintLine();
 			};
 
 			# the draws' settings are read, and their types checked, also when nothing is drawn
-			temperature := Asked(element, file, draws, "temperature", 1.0);
-			top_p := Asked(element, file, draws, "top_p", 1.0);
+			temperature := Asked(element, file, Unnamed(element, draws, "temperature"), "temperature", 1.0);
+			top_p := Asked(element, file, Unnamed(element, draws, "top_p"), "top_p", 1.0);
 			top_k : Int;
-			if(Member(element, "top_k") = Nil & Member(draws, "top_k") <> Nil) {
-				top_k := Whole(draws, "genai_config.json", "top_k");
+			capped := Unnamed(element, draws, "top_k");
+			if(Member(capped, "top_k") <> Nil) {
+				top_k := Whole(capped, "genai_config.json", "top_k");
 			}
 			else {
 				top_k := Whole(element, file, "top_k");
@@ -1697,10 +1706,6 @@ reply->GetText()->PrintLine();
 						@error := "{$source}: temperature {$temperature} is too small to draw at with do_sample: give 0.000001 or more, or set do_sample false";
 					};
 					options->SetTemperature(temperature);
-					# one that is not named is 50, the default of transformers and of ONNX Runtime GenAI
-					if(top_k < 0) {
-						top_k := 50;
-					};
 				}
 				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
 					source := file;
@@ -1713,6 +1718,7 @@ reply->GetText()->PrintLine();
 
 			# the limits of a draw hold also for a call that turns sampling on; at temperature 0 they do nothing
 			options->SetTopP(top_p);
+			# 50 is the default of transformers and of ONNX Runtime GenAI; 0 is no limit
 			if(top_k >= 0) {
 				options->SetTopK(top_k);
 			};
@@ -1787,6 +1793,46 @@ reply->GetText()->PrintLine();
 					options->SetNoDraw("{$source}: {$limit} limits a draw and is not applied here: take it out to draw with this model");
 				};
 			};
+		}
+
+		# whether an object has a member of this name, a null one included
+		function : private : Named(element : JsonElement, name : String) ~ Bool {
+			if(element = Nil) {
+				return false;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			return element->Get(name) <> Nil;
+		}
+
+		# the search, for a setting the file leaves out; a null the file names keeps the search's value out
+		function : private : Unnamed(element : JsonElement, draws : JsonElement, name : String) ~ JsonElement {
+			return Named(element, name) ? Nil : draws;
+		}
+
+		# a whole number of more digits than Digits reads
+		function : private : Vast(value : JsonElement) ~ Bool {
+			if(value = Nil) {
+				return false;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+			text := value->GetString();
+			if(text = Nil) {
+				return false;
+			};
+			if(text->Size() <= 9) {
+				return false;
+			};
+			each(i : text) {
+				c := text->Get(i);
+				if(c < '0' | c > '9') {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# the file's setting, else the one of genai_config.json's search beside it

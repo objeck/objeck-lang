@@ -126,7 +126,7 @@ class LocalModelsTextGenerator {
 		Report("the stop tokens are generation_config.json's and the tokenizer's, once",
 			stops->Size() = 1 & stops[0] = 258);
 		defaults := generator->GetDefaultOptions();
-		Report("do_sample false is greedy", defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 0 &
+		Report("do_sample false is greedy, with the default cap for a call that draws", defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 50 &
 			defaults->GetTopP() = 1.0 & defaults->GetRepetitionPenalty() = 1.0 & <>defaults->HasSeed() &
 			defaults->GetMaxTokens() = 0);
 
