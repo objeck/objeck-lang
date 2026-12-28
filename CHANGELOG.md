@@ -802,6 +802,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Tone->LOW->Pow(3)`) and `tone->As(Int)->Pow(3)`; and with `f := \() ~ Int : () => 10`, `f()->Pow(2)` was
   1024, as was `f()[0]->Pow(2)` for an `Int[]`. Calls that read the same both ways (`Max`, `Min`, `+`) and
   calls with no argument were right. A program that relied on the exchanged order gets another result.
+- **Compiler: a call on a variable of a library's enum loads.** With
+  `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
+  `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when
+  the program was loaded ("Invalid bytecode: ... a return with 1 words on the operand stack"): the value
+  was pushed twice. An enum declared in the program was not affected.
 - **Compiler: five calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
   `b->As(T)->Bark()` is a call of the bound's method, and a lambda may name `T` in its type
   (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`, `\((T) ~ T) ~ T : (g) => g(@v)`). `box->Items()[0]->Age()`

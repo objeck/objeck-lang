@@ -935,6 +935,15 @@ class PYh implements PYf, PYs { New() {}
   method : public : Pick<U : Aged>(x : U) ~ String { return "aged" + x->Age()->ToString(); }
   method : public : Pick(x : String) ~ String { return "string"; }
 }
+interface PYu { method : virtual : public : Pick<U>(x : U) ~ Int; }
+interface PYv { method : virtual : public : Pick(x : Int) ~ Int; }
+class PYw implements PYu, PYv { New() {} method : public : Pick<U>(x : U) ~ Int { return 1; } method : public : Pick(x : Int) ~ Int { return 2; } }
+class PYx {
+  function : Sel(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
+  function : Sel(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
+}
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
 class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
@@ -1823,6 +1832,15 @@ interface PYs { method : virtual : public : Pick(x : String) ~ String; }
 class PYh implements PYf, PYs { New() {}
   method : public : Pick<U : Aged>(x : U) ~ String { return "aged" + x->Age()->ToString(); }
   method : public : Pick(x : String) ~ String { return "string"; }
+}
+interface PYu { method : virtual : public : Pick<U>(x : U) ~ Int; }
+interface PYv { method : virtual : public : Pick(x : Int) ~ Int; }
+class PYw implements PYu, PYv { New() {} method : public : Pick<U>(x : U) ~ Int { return 1; } method : public : Pick(x : Int) ~ Int { return 2; } }
+class PYx {
+  function : Sel(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
+  function : Sel(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Animal, b : Pup) ~ Int { return 2; }
+  function : Les(i : Int, a : Mammal, b : Animal) ~ Int { return 1; }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -36445,6 +36463,33 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
   function : G(a : String, b : Animal) ~ String { return b = Nil ? "animal_nil" : "animal"; } function : G(a : String, b : String) ~ String { return b = Nil ? "string_nil" : "string"; } }''',
      r'''    b := 7->As(Byte); (Qr3751->F("x", 'q'->As(Int)) + " " + Qr3751->F("x", b->As(Float)) + " " + Qr3751->F("x", 3) + " " + Qr3751->G("x", Nil->As(Animal)) + " " + Qr3751->G("x", Nil->As(String)) + " " + Qr3751->G("x", "y"))->PrintLine();''',
      'int float int animal_nil string_nil string', False),
+    # (a method of the first bound with a type parameter that has no bound
+    # takes no primitive: the second bound's 'Pick(Int)' is the one for a 7)
+    ('r40_indexed_result_unbounded_generic_first_bound',
+     r'''class Qr4001<T : PYu & PYv> { New() {} method : public : Items(xs : T[]) ~ T[] { return xs; }
+  method : public : Run(xs : T[]) ~ String { return Items(xs)[0]->Pick(7)->ToString() + " " + Items(xs)[0]->Pick("s")->ToString(); } }''',
+     r'''    Qr4001->New()<PYw>->Run([PYw->New()])->PrintLine();''',
+     '2 1', False),
+    # (the overload every argument fits at least as well, declared first: it
+    # was the one called, and is)
+    ('r40_leading_exact_winner_declared_first',
+     r'''class Qr4011 { function : Pick(i : Int, a : Animal, b : Pup) ~ Int { return 2; } function : Pick(i : Int, a : Mammal, b : Animal) ~ Int { return 1; } }''',
+     r'''    p := Pup->New("p"); Qr4011->Pick(1, p, p)->PrintLine();''',
+     '2', False),
+    # A call on a value of a library's enum: the value was loaded twice, and
+    # the program refused when it was loaded.
+    ('r40_library_enum_variable',
+     r'''''',
+     r'''    e := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS; (e->Pow(3) + e->ToString()->Size())->PrintLine();''',
+     '9', False),
+    ('r40_library_enum_item',
+     r'''''',
+     r'''    Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3)->PrintLine();''',
+     '8', False),
+    ('r40_leading_exact_winner_declared_first_library',
+     r'''''',
+     r'''    p := Pup->New("p"); PYx->Les(1, p, p)->PrintLine();''',
+     '2', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -54332,6 +54377,24 @@ class Qr3208 { function : Run<T : Pup>(v : T) ~ String { return Qr3207->New()->P
      r'''Qr3743->F("x", Nil)->PrintLine();''',
      "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest",
      "Ambiguous function/method call: 'F(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # (the overload every argument fits at least as well is not the one that
+    # was called, the first declared: neither is called. It was chosen after
+    # all, by the search for a call none fits in its first argument.)
+    ('r40_leading_exact_other_winner_refused',
+     r'''class Qr4021 { function : Pick(i : Int, a : Mammal, b : Animal) ~ Int { return 1; } function : Pick(i : Int, a : Animal, b : Pup) ~ Int { return 2; } }''',
+     r'''p := Pup->New("p"); Qr4021->Pick(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r40_leading_exact_other_winner_method_refused',
+     r'''class Qr4022 { New() {} method : public : Pick(s : String, a : Mammal, b : Animal) ~ Int { return 1; } method : public : Pick(s : String, a : Animal, b : Pup) ~ Int { return 2; } }''',
+     r'''p := Pup->New("p"); Qr4022->New()->Pick("s", p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    ('r40_leading_exact_other_winner_library_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PYx->Sel(1, p, p)->PrintLine();''',
+     "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest",
+     "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

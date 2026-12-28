@@ -37,6 +37,22 @@ class Holder {
 	method : public : Sum() ~ Int { sum := @tone->Pow(3) + 1; return sum; }
 }
 
+# A library's enum (Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS is 2)
+class LibraryHolder {
+	@kind : Runtime->ErrorKind;
+	@kinds : Runtime->ErrorKind[];
+
+	New() {
+		@kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS;
+		@kinds := Runtime->ErrorKind->New[2];
+		@kinds[1] := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS;
+	}
+
+	method : public : Get() ~ Runtime->ErrorKind { return @kind; }
+	method : public : Field() ~ Int { return @kind->Pow(3); }
+	method : public : Element() ~ Int { return @kinds[1]->Pow(3); }
+}
+
 class EnumReceiverArguments {
 	@pass : Int;
 	@fail : Int;
@@ -118,6 +134,24 @@ class EnumReceiverArguments {
 		n := 10;
 		Check("Int local", n->Pow(2), 100);
 		Check("Int after ??", (n ?? 3)->Pow(2), 100);
+
+		# A library's enum. A call on a variable of one loaded the value twice:
+		# a word was left on the stack, and the program was refused when it
+		# was loaded, whatever the call ('kind->PrintLine()' too).
+		kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS;
+		lh := LibraryHolder->New();
+		kinds := Runtime->ErrorKind->New[1];
+		kinds[0] := kind;
+		Check("library enum, local", kind->Pow(3), 8);
+		Check("library enum, no argument", kind->ToString()->Size(), 1);
+		Check("library enum, Max()", kind->Max(1), 2);
+		Check("library enum, element", kinds[0]->Pow(3), 8);
+		Check("library enum, field", lh->Field(), 8);
+		Check("library enum, field element", lh->Element(), 8);
+		Check("library enum, call result", lh->Get()->Pow(3), 8);
+		Check("library enum, cast to Int", kind->As(Int)->Pow(3), 8);
+		Check("library enum, as arguments", Sub(kind->Pow(3), kind->Pow(2)), 4);
+		Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3)->PrintLine();
 
 		# An item written out. It is a receiver in a statement only ('x :=
 		# Tone->LOW->Pow(3)' is refused), so its value is printed here, 8, and

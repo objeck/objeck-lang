@@ -7752,6 +7752,27 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
       // counted as taking a String, and the 'Pick(String)' of the second was
       // not looked at for 'f()[0]->Pick("x")'.
       if(param->HasMethodGeneric()) {
+        // (nor a primitive, which no type parameter takes unboxed: an
+        // unbounded 'Pick<U>(x : U)' of the first bound counted as taking a
+        // 7, and the second bound's 'Pick(Int)' was not looked at)
+        const bool bare = !param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0;
+        if(bare && IsScalar(arguments[j]) && argument->GetDimension() == 0) {
+          switch(argument->GetType()) {
+          case BOOLEAN_TYPE:
+          case BYTE_TYPE:
+          case CHAR_TYPE:
+          case INT_TYPE:
+          case FLOAT_TYPE:
+            fits = false;
+            break;
+
+          default:
+            break;
+          }
+          if(!fits) {
+            continue;
+          }
+        }
         std::wstring bound_name;
         if(!param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0) {
           if(owners[i]) {
@@ -11821,7 +11842,9 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   }
   else {
     std::vector<Method*> alt_mthds = selector.GetAlternativeMethods();
-    Method* derived_method = DerivedLambdaFunction(alt_mthds);
+    // (not for a tie among methods the first declared was called of: the
+    // call is refused, and no other method is found for it here)
+    Method* derived_method = selector.IsLeadingTied() ? nullptr : DerivedLambdaFunction(alt_mthds);
     if(derived_method) {
       return derived_method;
     }
@@ -12571,7 +12594,9 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
   }
   else {
     std::vector<LibraryMethod*> alt_mthds = selector.GetAlternativeMethods();
-    LibraryMethod* derived_method = DerivedLambdaFunction(alt_mthds);
+    // (not for a tie among methods the first declared was called of: the
+    // call is refused, and no other method is found for it here)
+    LibraryMethod* derived_method = selector.IsLeadingTied() ? nullptr : DerivedLambdaFunction(alt_mthds);
     if(derived_method) {
       return derived_method;
     }
@@ -22261,9 +22286,12 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
     leading_tied = is_leading_tied = match_index < 0;
   }
 
-  if(match_index == -1) {
+  if(match_index == -1 && !leading_tied) {
     // none fits its first argument exactly: the one that fits every argument
-    // at least as well as each other, where there is one
+    // at least as well as each other, where there is one. (Not after a tie
+    // among those that do: the one found here is the one just set aside for
+    // not being the method that was called, 'Pick(Int, Animal, Pup)' where
+    // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
   }
   // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before
@@ -22377,9 +22405,12 @@ Method* MethodCallSelector::GetSelection()
     leading_tied = is_leading_tied = match_index < 0;
   }
 
-  if(match_index == -1) {
+  if(match_index == -1 && !leading_tied) {
     // none fits its first argument exactly: the one that fits every argument
-    // at least as well as each other, where there is one
+    // at least as well as each other, where there is one. (Not after a tie
+    // among those that do: the one found here is the one just set aside for
+    // not being the method that was called, 'Pick(Int, Animal, Pup)' where
+    // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
   }
   // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before

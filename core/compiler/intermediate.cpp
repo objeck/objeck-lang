@@ -8358,11 +8358,11 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
           default:
             break;
           }
-          // enum check
-          if(entry->GetType()->GetType() == frontend::CLASS_TYPE && !array_receiver_loaded &&
-             parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-            imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
-          }
+          // (A library's enum is loaded by the case above, as a program's
+          // is. It was loaded here a second time: every call on a variable
+          // of a library's enum, 'e->Pow(3)' or 'e->PrintLine()' for an 'e :=
+          // Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS', left a word on the
+          // stack, and the program was refused when it was loaded.)
         }
         // a scalar cast makes the receiver a scalar ('e->As(Int)->PrintLine()' on an enum variable)
         else if(!is_nested && (!variable || variable->GetEntry()->GetType()->GetType() != CLASS_TYPE ||

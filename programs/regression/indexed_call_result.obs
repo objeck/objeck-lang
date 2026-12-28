@@ -118,7 +118,10 @@ class IndexedCallResult {
 		# ran with the two exchanged: 'GetStrs()[0]->Has("ph")' asked whether "ph"
 		# has "alpha" in it, and was false.
 		Check("String[] element Has()", GetStrs()[0]->Has("ph")->ToString(), "true");
-		Check("String[] element Has() an element", GetStrs()[0]->Has(GetStrs()[1])->ToString(), "false");
+		# (both of them elements of what a call returns: "alpha" has "ph", and
+		# "ph" has no "alpha")
+		Check("String[] element Has() an element", Names()[0]->Has(Names()[1])->ToString(), "true");
+		Check("String[] element Has() an element, the other way", Names()[1]->Has(Names()[0])->ToString(), "false");
 		CheckInt("String[] element Find()", GetStrs()[1]->Find("ta"), 2);
 		Check("String[] element StartsWith()", GetStrs()[i]->StartsWith("be")->ToString(), "true");
 		Check("object element, argument of its class", h->GetItems()[0]->Before(h->GetItems()[1]), "first<second");
@@ -186,6 +189,7 @@ class IndexedCallResult {
 	}
 
 	function : GetStrs() ~ String[] { return ["alpha", "beta"]; }
+	function : Names() ~ String[] { return ["alpha", "ph"]; }
 	function : GetInts() ~ Int[] { return [10, 20, 30]; }
 	function : GetFloats() ~ Float[] { return [1.5, 2.5]; }
 	function : GetBytes() ~ Byte[] {
