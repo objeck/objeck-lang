@@ -305,7 +305,7 @@ generator := TextGenerator->New(folder, config);
 
 | Setter | Meaning | A new `TextOptions` |
 |---|---|---|
-| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full |
+| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full; the folder's default options also stop at its `max_length`, prompt and reply together, which `SetMaxTokens` replaces |
 | `SetTemperature(t)` | 0 is greedy: always the likeliest token | 0 |
 | `SetTopK(k)` | draw from the `k` likeliest; 0 is no limit | 0 |
 | `SetTopP(p)` | draw from the likeliest that together have probability `p` | 1 |
@@ -324,7 +324,7 @@ The order of the sampling steps is that of Hugging Face's `transformers`: repeti
 | `GetText()` | the text, without the stop token or stop string |
 | `GetPrompt()` | what the model was given, as the template wrote it |
 | `GetInputTokens()`, `GetOutputTokens()`, `GetTokenIds()` | the counts and the ids written |
-| `GetStopReason()` | `end` (a stop token or stop string) or `length` (max tokens or a full context) |
+| `GetStopReason()` | `end` (a stop token or stop string) or `length` (max tokens, the folder's `max_length` or a full context) |
 | `GetStopString()` | the stop string that ended it, or `Nil` |
 | `GetSeed()` | the seed of the draws, set or drawn |
 | `IsKvCacheUsed()` | false when the graph has no KV cache and ran the whole sequence for each token |
@@ -359,7 +359,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
 | the context length | `config.json`, else `genai_config.json` |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
-| default options | `generation_config.json` (its sampling, `max_new_tokens` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy |
+| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy |
 
 A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. Images are not read yet.
 
@@ -413,7 +413,7 @@ A setting that would not be applied stops the open: ONNX Runtime's cpu provider 
 | completions | `AiRequest->Completion(text)`, which needs no chat template; with `SetRaw(true)`, without the start token the tokenizer puts in front of a text |
 | replies | whole and streamed, with the same text, stop reason and token counts |
 
-An option that is not set is the folder's own, as for `TextGenerator`. A reply stops with `end` at a stop token or stop string, and with `length` at `max_tokens` or a full context; `GetRawStopReason()` is `stop_token`, `stop_string`, `max_tokens` or `context_length`. `GetRaw()` holds the seed of the draws, whether the KV cache was used, and the stop string that ended the reply.
+An option that is not set is the folder's own, as for `TextGenerator`. A reply stops with `end` at a stop token or stop string, and with `length` at `max_tokens`, the folder's `max_length` or a full context; `GetRawStopReason()` is `stop_token`, `stop_string`, `max_tokens`, `max_length` or `context_length`. `GetRaw()` holds the seed of the draws, whether the KV cache was used, and the stop string that ended the reply.
 
 What it can't do fails, and the model is not run:
 

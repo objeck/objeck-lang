@@ -37,7 +37,8 @@ slow.onnx is model.onnx with work added to every step, so that a step takes long
 deadline to pass while it runs.
 
 part_nan.onnx is model.onnx but for the N row, where the end token has a score and nothing else does.
-part_inf.onnx is model.onnx but for the N row, where the end token's score is +Inf.
+part_inf.onnx is model.onnx but for the N row, which says "ok" and then has +Inf as the end token's
+score, so that a generation breaks after some of its text.
 
 external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
 as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
@@ -105,6 +106,9 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
           long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False):
     rows, second, of_token = script()
+    if part_inf:
+        rows = rows.copy()
+        rows[7, :2] = [ord("o"), ord("k")]
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
     heads = "heads" if open_shape else HEADS

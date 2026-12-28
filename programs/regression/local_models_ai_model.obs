@@ -146,6 +146,7 @@ class LocalModelsAiModel {
 		LockWait();
 		Elapsed();
 		FolderStops();
+		FolderLength();
 		Covered();
 		Closed();
 		Reread();
@@ -540,8 +541,13 @@ class LocalModelsAiModel {
 		Answers("beside an infinite score it is the decoder", model->Generate(Text("H")), "ello, world!");
 		Fails("an infinite score", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "+Inf");
 		request := Text("N");
-		request->GetOptions()->SetTemperature(1.0);
+		request->GetOptions()->SetTemperature(1.0)->SetSeed(1);
 		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "+Inf");
+		# a break after some of the text
+		stream := model->Stream(Text("N"));
+		Same("the text before the break is streamed", Read(stream, IntRef->New(0)), "ok");
+		Fails("and the reply is no finished one", stream->GetReply(), AiStatus->Kind->PROTOCOL, "+Inf");
+		stream->Close();
 		model->Close();
 	}
 
@@ -578,6 +584,54 @@ class LocalModelsAiModel {
 		slow->Close();
 	}
 
+	# the folder's max_length is the most tokens of the prompt and the reply together
+	function : FolderLength() ~ Nil {
+		folder := Scratch("local_models_test_ai_length", Files());
+		file := "{$folder}/generation_config.json";
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Text("H"));
+		Answers("the folder's max_length", reply, "ello,");
+		Report("ends the reply", reply->GetStopReason()->Equals("length") & reply->GetRawStopReason()->Equals("max_length"));
+		Report("the prompt counted in it", reply->GetInputTokens() = 1 & reply->GetOutputTokens() = 5);
+		Report("and the settings say it", model->GetSettings()->Has("\"max_length\":6"));
+		Fails("a prompt that fills it", model->Generate(Text("Hello!")), AiStatus->Kind->CONFIG, "max_length");
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(8);
+		Answers("a request's max_tokens instead", model->Generate(request), "ello, wo");
+		request := Text("Hello!");
+		request->GetOptions()->SetMaxTokens(2);
+		Report("also for a longer prompt", model->Generate(request)->IsOk());
+		model->Close();
+
+		generator := TextGenerator->New(folder);
+		written := generator->Complete("H", Nil);
+		Report("the generator stops there too", written <> Nil & written->GetText()->Equals("ello,"));
+		written := generator->Complete("H", generator->GetDefaultOptions());
+		Report("and with a copy of its options", written <> Nil & written->GetText()->Equals("ello,"));
+		generator->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6, \"max_new_tokens\": 8}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("max_new_tokens goes before it", model->Generate(Text("H")), "ello, wo");
+		model->Close();
+
+		# one that the context is under anyway changes nothing, the settings included
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 64}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("a max_length of the whole context", model->Generate(Text("H")), "ello, world!");
+		Report("is not a setting", <>model->GetSettings()->Has("max_length"));
+		model->Close();
+
+		# as ONNX Runtime GenAI writes it
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"max_length\": 8}}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("genai_config.json's max_length", model->Generate(Text("H")), "ello, w");
+		model->Close();
+		Discard(folder);
+	}
+
 	# the folder's stop_strings are its own, as its sampling is: a call's replace them
 	function : FolderStops() ~ Nil {
 		folder := Scratch("local_models_test_ai_stops", Files());
@@ -599,6 +653,12 @@ class LocalModelsAiModel {
 		generator := TextGenerator->New(folder);
 		written := generator->Complete("H", Nil);
 		Report("the generator ends there too", written <> Nil & written->GetText()->Equals("ell"));
+		# a copy of the defaults is the caller's to change
+		copy := generator->GetDefaultOptions()->GetStop();
+		copy[0]->Append("!");
+		Same("a changed copy leaves the folder's stop strings", generator->GetDefaultOptions()->GetStop()[0], "o, ");
+		written := generator->Complete("H", Nil);
+		Report("and later calls", written <> Nil & written->GetText()->Equals("ell"));
 		generator->Close();
 
 		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": \"o, \"}");

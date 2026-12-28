@@ -4057,7 +4057,7 @@
 			}
 		},
 		"API.LocalModels.TextGenerator": {
-			"description": "A text model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults and stop strings | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nThe KV cache of a reply is freed when the reply is done, or when its stream is closed. A tokenizer caches what it has merged, so one generator is not to be used by two threads at once.",
+			"description": "A text model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nThe KV cache of a reply is freed when the reply is done, or when its stream is closed. A tokenizer caches what it has merged, so one generator is not to be used by two threads at once.",
 			"functions": {
 				"Chat": {
 					"descriptions": ["**Answers a conversation, written out by the model's chat template.**\n\n```method : public : Chat(chat:ChatPrompt, options:TextOptions) ~ TextReply```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextReply"]
@@ -4140,7 +4140,7 @@
 					"descriptions": ["****\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full, or, with the folder's default options, until the prompt and the reply together reach the folder's max_length.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
 				},
 				"SetRepetitionPenalty": {
 					"descriptions": ["**Sets the repetition penalty: the score of a token already in the prompt or the reply is divided by it (a negative score is multiplied)**\n\n```method : public : SetRepetitionPenalty(penalty:Float) ~ TextOptions```\n\n\n\npenalty: Float\n\nreturn: TextOptions"]
@@ -37547,6 +37547,7 @@
 		"GetFirstLookDone": ["API.Agent.Agent"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
+		"GetMaxLength": ["API.LocalModels.TextOptions"],
 		"GetPartial": ["API.AI.AiReply"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
@@ -37707,6 +37708,7 @@
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetItem": ["API.AI.AiMessage"],
 		"SetLastReply": ["API.OpenAI.EndPoint"],
+		"SetMaxLength": ["API.LocalModels.TextOptions"],
 		"SetParent": ["API.Agent.AgentScope"],
 		"SetParts": ["API.AI.AiMessage"],
 		"SetProblem": ["API.AI.AiMessage"],

@@ -40,7 +40,8 @@ bundle API.AI {
 	writes other text around them depending on what they say, is UNSUPPORTED.
 
 	A reply stops with "end" at a stop token or a stop string and "length" at max_tokens or a full
-	context. GetRawStopReason says which: stop_token, stop_string, max_tokens or context_length.
+	context. GetRawStopReason says which: stop_token, stop_string, max_tokens, max_length (the
+	folder's, over the prompt and the reply) or context_length.
 	GetRaw is a JSON object with the seed of the draws, whether the KV cache was used, and the stop
 	string when one ended the reply.
 
@@ -879,6 +880,9 @@ reply->GetText()->PrintLine();
 			json->Insert("top_p", JsonElement->New(options->GetTopP()));
 			json->Insert("repetition_penalty", JsonElement->New(options->GetRepetitionPenalty()));
 			json->Insert("max_tokens", options->GetMaxTokens());
+			if(options->GetMaxLength() > 0) {
+				json->Insert("max_length", options->GetMaxLength());
+			};
 			# only when there are some, so that a log of a folder without them still answers
 			stop := options->GetStop();
 			if(stop <> Nil) {
@@ -1287,6 +1291,10 @@ reply->GetText()->PrintLine();
 			}
 			else if(@max_tokens > 0 & generated->GetOutputTokens() >= @max_tokens) {
 				raw := "max_tokens";
+			}
+			else if(@options->GetMaxLength() > 0 &
+					generated->GetInputTokens() + generated->GetOutputTokens() >= @options->GetMaxLength()) {
+				raw := "max_length";
 			};
 			reply->SetRawStopReason(raw);
 

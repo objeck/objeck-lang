@@ -30,6 +30,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 	class TextOptions {
 		@max_tokens : Int;
 		@has_max_tokens : Bool;
+		@max_length : Int;           # the folder's, prompt and reply together; 0 for none
 		@temperature : Float;
 		@top_k : Int;
 		@top_p : Float;
@@ -46,7 +47,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 
 		#~
 		Sets the most tokens the reply may have, the stop token included. Without it, the reply
-		may run until the model's context is full.
+		may run until the model's context is full, or, with the folder's default options, until the
+		prompt and the reply together reach the folder's max_length.
 		@param max_tokens 1 or more
 		@return self
 		~#
@@ -54,6 +56,21 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			@max_tokens := max_tokens;
 			@has_max_tokens := true;
 			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetMaxLength(max_length : Int) ~ Nil {
+			@max_length := max_length;
+		}
+
+		#~
+		@hidden
+		~#
+		# the limit on the prompt and the reply together: none once max_tokens says how long a reply may be
+		method : public : GetMaxLength() ~ Int {
+			return @has_max_tokens ? 0 : @max_length;
 		}
 
 		#~
@@ -187,6 +204,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			if(@has_max_tokens) {
 				copy->SetMaxTokens(@max_tokens);
 			};
+			copy->SetMaxLength(@max_length);
 			copy->SetTemperature(@temperature);
 			copy->SetTopK(@top_k);
 			copy->SetTopP(@top_p);
@@ -199,7 +217,9 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 				if(@stop <> Nil) {
 					stop := String->New[@stop->Size()];
 					each(i : @stop) {
-						stop[i] := @stop[i];
+						if(@stop[i] <> Nil) {
+							stop[i] := @stop[i]->Clone();
+						};
 					};
 				};
 				copy->SetStop(stop);
@@ -651,7 +671,7 @@ if(stream <> Nil) {
 	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
 	| context length | config.json, else genai_config.json |
 	| stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token |
-	| sampling defaults and stop strings | generation_config.json, else genai_config.json's search, else greedy |
+	| sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy |
 
 	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
 	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
@@ -1153,6 +1173,14 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			limit := context - count;
+			max_length := settings->GetMaxLength();
+			if(max_length > 0 & max_length < context) {
+				if(count >= max_length) {
+					@error := "the prompt is {$count} tokens and the folder's max_length, the prompt and the reply together, is {$max_length}: set max_tokens to say how long the reply may be";
+					return Nil;
+				};
+				limit := max_length - count;
+			};
 			max_tokens := settings->GetMaxTokens();
 			if(max_tokens > 0 & max_tokens < limit) {
 				limit := max_tokens;
@@ -1425,6 +1453,12 @@ reply->GetText()->PrintLine();
 			max_new := Whole(element, file, "max_new_tokens");
 			if(max_new > 0) {
 				options->SetMaxTokens(max_new);
+			};
+
+			# the prompt and the reply together; one that the context is under anyway says nothing
+			max_length := Whole(element, file, "max_length");
+			if(max_length > 0 & max_length < @context) {
+				options->SetMaxLength(max_length);
 			};
 
 			# one string or a list of them, and an empty list is none
