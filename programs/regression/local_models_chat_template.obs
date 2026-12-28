@@ -374,7 +374,7 @@ class Test {
 	}
 
 	function : Folders() ~ Nil {
-		folder := "local_models_chat_template_tmp";
+		folder := "local_models_test_chat_{$Runtime->GetProcessId()}";
 		Directory->Create(folder);
 		config := "{$folder}/tokenizer_config.json";
 		jinja := "{$folder}/chat_template.jinja";

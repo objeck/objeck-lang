@@ -26,7 +26,7 @@ class Test {
 
 	function : Main(args : String[]) ~ Nil {
 		@ok := true;
-		@folder := "local_models_tokenizer_tmp";
+		@folder := "local_models_test_tok_{$Runtime->GetProcessId()}";
 
 		Recorded();
 		Surface();

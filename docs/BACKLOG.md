@@ -111,7 +111,7 @@ goes on. Remove an entry in the change that fixes it.
 | A log made by an earlier 2026.12.1 build with a link credential in a prompt no longer replays, and the mismatch shows the recorded text | The replay stops; the credential was already in that log | Record again |
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
 | A tool argument named `token` beside a number named `logprob` is taken for a log probability | The value is saved in the log as written | Name the argument otherwise |
-| `local_models_chat_template` exited 1 once under `OBJECK_GC_VERIFY=1 --gc-threshold=1m --jit=1`; 160 later runs passed and the output was not kept | A rare memory or JIT fault is not ruled out | None; rerun with the whole output saved |
+| `local_models_chat_template` exited 1 once under `OBJECK_GC_VERIFY=1 --gc-threshold=1m --jit=1`; 160 later runs on Windows and 800 on macOS passed. Two copies sharing one scratch folder, since fixed, give the same exit | A rare memory or JIT fault is not ruled out | Rerun with the whole output saved |
 | A tool call whose arguments are not an object is a successful reply with `Nil` arguments, in all four adapters, and goes back in history as `{}` except to Gemini | A program that runs tools itself can run one with no arguments | Check `GetArguments()` for `Nil`; the agent already does |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)

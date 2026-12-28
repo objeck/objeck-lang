@@ -597,7 +597,7 @@ class LocalModelsTextGenerator {
 		none := TextGenerator->New("");
 		Says("an empty name is not the current directory", none->GetError(), "no model folder");
 
-		folder := "tg_folder";
+		folder := "local_models_test_gen_{$Runtime->GetProcessId()}";
 		Directory->Create(folder);
 		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
 			"chat_template.jinja", "genai_config.json", "model.onnx", "open_shape.onnx"];
