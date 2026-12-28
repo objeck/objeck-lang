@@ -356,7 +356,29 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   was the only one. The call is now a compile error ("Ambiguous function/method call") that lists the
   two; with no such method in a parent it was refused already. Cast an argument to choose
   (`Pick(pup->As(Mammal), pup->As(Animal))`). The same holds with the parent or the class in a library.
-  A call that ties with one of the parent's own methods still calls the parent's.
+- **Compiler: a call that two overloads take equally is a compile error wherever they are declared and
+  whatever comes before the arguments they tie in.** Two cases compiled and are now refused
+  ("Ambiguous function/method call", with the methods listed):
+  - *Overloads that take the call's first arguments exactly.* With `Pick(Int, Mammal, Animal)` and
+    `Pick(Int, Animal, Mammal)`, `Pick(1, pup, pup)` called the one declared first, and the other where
+    a library lists them in another order; without the `Int` the call was already refused. This
+    reaches calls that do not look like a tie: `Nil` for a parameter that is a class in two overloads
+    (`element->Insert("version", Nil)` on a `JsonElement`, which has `Insert(String, JsonElement)` and
+    `Insert(String, String)`), and a `Byte` or a `Char` where one overload takes an `Int` and another a
+    `Float` (`Put("n", b)`). An argument of a type parameter, `Pick(1, v)` for a `v : T` with
+    `T : Pup` and `Pick(Int, Mammal)`, `Pick(Int, Animal)`, is refused too: the one declared first was
+    called, not the nearer one.
+  - *An overload of a child and one of its parent.* With `Far(Animal, Mammal)` in the child and
+    `Far(Mammal, Animal)` in the parent, `child->Far(pup, pup)` called the parent's. So did a call
+    with an argument of a type parameter, for a child's `Pick(Mammal)` and a parent's `Pick(Animal)`.
+
+  Write the type you mean: cast an argument (`Pick(1, pup->As(Mammal), pup)`,
+  `child->Far(pup->As(Animal), pup)`, `element->Insert("version", Nil->As(JsonElement))`,
+  `Put("n", b->As(Int))`, `Pick(1, v->As(Mammal))`). A call that one overload fits better, a method
+  a child declares again with the same parameters, and a call a cast settles compile and call what
+  they called. Where one overload fits every argument at least as well as the other and is the one
+  that was called, the call still compiles; where the other was called it is refused, so that no
+  program calls another method than it did.
 - **Compiler: the order of a type parameter's bounds no longer chooses between two methods.** With
   `Pick(Mammal, Animal)` in one bound and `Pick(Animal, Mammal)` in the other, `v->Pick(pup, pup)` on a
   `T : Ba & Bb` called the first bound's, and the other's with the bounds written the other way. The

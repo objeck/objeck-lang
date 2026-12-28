@@ -119,6 +119,12 @@ class EnumReceiverArguments {
 		Check("Int local", n->Pow(2), 100);
 		Check("Int after ??", (n ?? 3)->Pow(2), 100);
 
+		# An item written out. It is a receiver in a statement only ('x :=
+		# Tone->LOW->Pow(3)' is refused), so its value is printed here, 8, and
+		# checked by 'r39_enum_item_receiver_arguments' in
+		# check_lib_generic_rules.py.
+		Tone->LOW->Pow(3)->PrintLine();
+
 		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
 		if(@fail = 0) {
 			"PASSED"->PrintLine();

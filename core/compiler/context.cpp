@@ -1188,9 +1188,11 @@ static std::wstring MethodSignature(const std::wstring &encoded_name)
 
 /****************************
  * The search in the parent has ended for a call that more than one method of
- * the class takes, none of them chosen. A method it found that is not one of
- * those is one they beat, and the call is refused. (One of them is called as
- * before; so is a function held by a variable, which is no method.)
+ * the class takes, none of them chosen. A method it found is one they beat,
+ * or one of them: the parent's 'Far(Mammal, Animal)' that ties with the
+ * child's 'Far(Animal, Mammal)' for two Pups was called, the parent having
+ * no other. The call is refused. (A function held by a variable, which is no
+ * method, is called as before.)
  ****************************/
 void ContextAnalyzer::RefuseBeatenByTied(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods, const std::set<std::wstring> &among)
 {
@@ -1202,7 +1204,7 @@ void ContextAnalyzer::RefuseBeatenByTied(MethodCall* method_call, const std::vec
     found = method_call->GetLibraryMethod()->GetName();
   }
 
-  if(!found.empty() && among.find(MethodSignature(found)) == among.end()) {
+  if(!found.empty()) {
     ProcessTiedCall(method_call, methods);
   }
 }
@@ -7701,6 +7703,7 @@ std::vector<LibraryMethod*> ContextAnalyzer::BoundLibraryMethods(Class* klass, L
 bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, bool &named)
 {
   std::vector<std::vector<Type*> > candidates;
+  std::vector<Method*> owners;
   // (with the methods a library class inherits, and those of the library
   // class a program's derives from: a 'Child' whose 'Pick(Int)' is its
   // parent's had none of the name, and the call went to another bound)
@@ -7708,6 +7711,7 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
     const std::vector<LibraryMethod*> methods = BoundLibraryMethods(klass, klass ? nullptr : lib_klass, method_call->GetMethodName());
     for(size_t i = 0; i < methods.size(); ++i) {
       candidates.push_back(methods[i]->GetDeclarationTypes());
+      owners.push_back(nullptr);
     }
   }
   if(klass) {
@@ -7719,6 +7723,7 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
         params.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
       }
       candidates.push_back(params);
+      owners.push_back(methods[i]);
     }
   }
   named = !candidates.empty();
@@ -7738,8 +7743,32 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
       }
       Type* argument = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
       Type* param = params[j];
-      // (not known yet, or the method's own type parameter: it may)
-      if(!argument || !param || param->HasMethodGeneric()) {
+      // (not known yet: it may)
+      if(!argument || !param) {
+        continue;
+      }
+      // The method's own type parameter: it may, but for a value that is not
+      // of its first bound. A 'Pick<U : Aged>(x : U)' of the first bound
+      // counted as taking a String, and the 'Pick(String)' of the second was
+      // not looked at for 'f()[0]->Pick("x")'.
+      if(param->HasMethodGeneric()) {
+        std::wstring bound_name;
+        if(!param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0) {
+          if(owners[i]) {
+            std::map<std::wstring, std::vector<std::wstring> >::const_iterator found = owners[i]->GetGenericBounds().find(param->GetMethodGeneric());
+            if(found != owners[i]->GetGenericBounds().end() && !found->second.empty()) {
+              bound_name = found->second[0];
+            }
+          }
+          else if(param->GetName() != param->GetMethodGeneric()) {
+            bound_name = param->GetName();
+          }
+        }
+        if(bound_name.empty() || bound_name == L"System.Base" || bound_name == L"Base") {
+          continue;
+        }
+        Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, bound_name);
+        fits = ArgumentMayFit(bound, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
         continue;
       }
       fits = ArgumentMayFit(param, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
@@ -7938,6 +7967,9 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       // bound chooses among those.
       const std::vector<MethodCallSelection*> listed = matches;
       MethodCallSelector selector(method_call, matches);
+      // (the methods of the bounds, which are not one class's: a tie among
+      // them is refused below, so the bounds of an argument may choose)
+      selector.RankByBoundsAcross();
       selector.GetSelection();
       calling_params->SetExpressions(expr_params);
       MethodCallSelection* chosen = selector.GetChosen();
@@ -9203,6 +9235,13 @@ int ContextAnalyzer::ClassSteps(const std::wstring &from_name, const std::wstrin
     return -1;
   }
 
+  // (Base is the farthest of all, however it is reached: an interface's
+  // parent is Base, so by a bound that is an interface it was two steps away,
+  // and 'Pick(Base)' was chosen before 'Pick(Animal)' for a 'T : Pup & Tagged')
+  if(to_name == L"System.Base") {
+    return (klass ? klass->GetName() : lib_klass->GetName()) == to_name ? 0 : 1000;
+  }
+
   for(int steps = 0; steps < 256 && (klass || lib_klass); ++steps) {
     if((klass ? klass->GetName() : lib_klass->GetName()) == to_name) {
       return steps;
@@ -9232,7 +9271,7 @@ int ContextAnalyzer::ClassSteps(const std::wstring &from_name, const std::wstrin
     }
   }
 
-  return to_name == L"System.Base" ? 1000 : -1;
+  return -1;
 }
 
 /****************************
@@ -11810,6 +11849,11 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
           tied_signatures.insert(MethodSignature(parents->name));
         }
       }
+      // (among methods the first declared was called of: AnalyzeMethodCall)
+      if(selector.IsLeadingTied() && !resolve_probe) {
+        leading_tied_call = method_call;
+        leading_tied_methods = tied_methods;
+      }
     }
   }
 
@@ -11886,6 +11930,17 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
   tied_call = nullptr;
+  // (a tie among methods the first declared was called of is refused here,
+  // whatever a parent has; a value of a JSON literal that is no JSON value
+  // is refused as that, and not for the 'Insert' it would be given to)
+  if(leading_tied_call == method_call) {
+    leading_tied_call = nullptr;
+    if(json_value) {
+      ProcessError(json_value, json_error);
+      return;
+    }
+    ProcessTiedCall(method_call, leading_tied_methods);
+  }
   const std::map<const void*, std::wstring> generic_errors = unbound_generic_errors;
   if(!method && defer_to_library_parent) {
     // its library parent's method is nearer to the arguments
@@ -12537,6 +12592,11 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
           tied_signatures.insert(MethodSignature(matches[i]->GetLibraryMethod()->GetName()));
         }
       }
+      // (among methods the first declared was called of: AnalyzeMethodCall)
+      if(selector.IsLeadingTied() && !resolve_probe) {
+        leading_tied_call = method_call;
+        leading_tied_methods = tied_methods;
+      }
     }
   }
 
@@ -12936,6 +12996,17 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
   tied_call = nullptr;
+  // (a tie among methods the first declared was called of is refused here,
+  // whatever a parent has; a value of a JSON literal that is no JSON value
+  // is refused as that, and not for the 'Insert' it would be given to)
+  if(leading_tied_call == method_call) {
+    leading_tied_call = nullptr;
+    if(json_value) {
+      ProcessError(json_value, json_error);
+      return;
+    }
+    ProcessTiedCall(method_call, leading_tied_methods);
+  }
   if(lib_method && json_value) {
     ProcessError(json_value, json_error);
   }
@@ -12976,7 +13047,15 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
       parent = SearchLibraryClasses(parent->GetParentName(), program->GetLibUses(current_class->GetFileName()));
     }
     tied_call = nullptr;
-    if(lib_method && tied && tied_among.find(MethodSignature(lib_method->GetName())) == tied_among.end()) {
+    // (a parent's own, see above)
+    if(leading_tied_call == method_call) {
+      leading_tied_call = nullptr;
+      if(!json_value) {
+        ProcessTiedCall(method_call, leading_tied_methods);
+      }
+    }
+    // (one of those that tie as well: see RefuseBeatenByTied)
+    if(lib_method && tied) {
       ProcessTiedCall(method_call, tied_with);
       return;
     }
@@ -22171,15 +22250,45 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
       high_score = match_score;
     }
   }
+  // (more than one fits that many of its first arguments exactly, and the
+  // first declared was called: the one every argument fits best, where that
+  // is the one that was called, or none)
+  bool leading_tied = false;
+  if(match_index > -1) {
+    const int declared = SelectSpecificMatch(matches, match_index);
+    const int among = SelectAmongLeading(matches, high_score);
+    match_index = among > -1 && SelectSpecificMatch(matches, among) == declared ? among : -1;
+    leading_tied = is_leading_tied = match_index < 0;
+  }
 
   if(match_index == -1) {
     // none fits its first argument exactly: the one that fits every argument
     // at least as well as each other, where there is one
     match_index = SelectClosestMatch(matches);
   }
-  if(match_index == -1) {
-    // an argument of a type parameter, by its bounds: 'Pick(Mammal)' before
-    // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused.
+  // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before
+  // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused: not
+  // among methods the first declared was called of (SelectAmongLeading), nor
+  // among those of more than one class, where the search went on to the
+  // parent and its 'Pick(Animal)' was called, not the child's 'Pick(Mammal)'.
+  // Both are refused as the ties they were found to be.
+  bool by_bounds = match_index == -1 && !leading_tied;
+  {
+    const void* declared_in = nullptr;
+    bool any_declared = false;
+    for(size_t i = 0; by_bounds && i < matches.size(); ++i) {
+      if(!matches[i]->IsValid()) {
+        continue;
+      }
+      const void* in_class = matches[i]->GetLibraryMethod() ? matches[i]->GetLibraryMethod()->GetLibraryClass() : nullptr;
+      if(!in_class || (any_declared && in_class != declared_in)) {
+        by_bounds = false;
+      }
+      declared_in = in_class;
+      any_declared = true;
+    }
+  }
+  if(by_bounds) {
     const int bound_index = SelectByBounds(matches);
     if(bound_index > -1) {
       method_call->GetCallingParameters()->SetExpressions(matches[bound_index]->GetCallingParameters());
@@ -22257,15 +22366,45 @@ Method* MethodCallSelector::GetSelection()
       high_score = match_score;
     }
   }
+  // (more than one fits that many of its first arguments exactly, and the
+  // first declared was called: the one every argument fits best, where that
+  // is the one that was called, or none)
+  bool leading_tied = false;
+  if(match_index > -1) {
+    const int declared = SelectSpecificMatch(matches, match_index);
+    const int among = SelectAmongLeading(matches, high_score);
+    match_index = among > -1 && SelectSpecificMatch(matches, among) == declared ? among : -1;
+    leading_tied = is_leading_tied = match_index < 0;
+  }
 
   if(match_index == -1) {
     // none fits its first argument exactly: the one that fits every argument
     // at least as well as each other, where there is one
     match_index = SelectClosestMatch(matches);
   }
-  if(match_index == -1) {
-    // an argument of a type parameter, by its bounds: 'Pick(Mammal)' before
-    // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused.
+  // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before
+  // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused: not
+  // among methods the first declared was called of (SelectAmongLeading), nor
+  // among those of more than one class, where the search went on to the
+  // parent and its 'Pick(Animal)' was called, not the child's 'Pick(Mammal)'.
+  // Both are refused as the ties they were found to be.
+  bool by_bounds = match_index == -1 && !leading_tied;
+  {
+    const void* declared_in = nullptr;
+    bool any_declared = false;
+    for(size_t i = 0; by_bounds && !bounds_across && i < matches.size(); ++i) {
+      if(!matches[i]->IsValid()) {
+        continue;
+      }
+      const void* in_class = matches[i]->GetMethod() ? matches[i]->GetMethod()->GetClass() : nullptr;
+      if(!in_class || (any_declared && in_class != declared_in)) {
+        by_bounds = false;
+      }
+      declared_in = in_class;
+      any_declared = true;
+    }
+  }
+  if(by_bounds) {
     const int bound_index = SelectByBounds(matches);
     if(bound_index > -1) {
       chosen = matches[bound_index];

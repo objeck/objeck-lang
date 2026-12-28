@@ -515,6 +515,53 @@ template<typename S> int SelectByBounds(const std::vector<S*> &matches)
 }
 
 /****************************
+ * Among the methods that fit the most of a call's first arguments exactly
+ * ('count' of them), the one to call: the only one, or the one that fits
+ * every argument at least as well as each of the others and one better
+ * (SelectClosestMatch). -1 where they tie.
+ *
+ * The first declared was taken: 'Pick(Int, Mammal, Animal)' before
+ * 'Pick(Int, Animal, Mammal)' for a 1 and two Dogs, and the other from a
+ * library that lists its methods in another order. Without the Int the call
+ * was refused, as it is now with it. (The caller keeps a call for the one
+ * found here only where it is the one that was called, so that no call goes
+ * to another method without a word: GetSelection.)
+ ****************************/
+template<typename S> int SelectAmongLeading(const std::vector<S*> &matches, int count)
+{
+  std::vector<S*> leading;
+  std::vector<int> leading_at;
+  for(size_t i = 0; i < matches.size(); ++i) {
+    if(!matches[i]->IsValid()) {
+      continue;
+    }
+    const std::vector<int> ranks = matches[i]->GetParameterMatches();
+    int exact = 0;
+    while(exact < (int)ranks.size() && ranks[exact] == 0) {
+      ++exact;
+    }
+    if(exact == count) {
+      leading.push_back(matches[i]);
+      leading_at.push_back((int)i);
+    }
+  }
+
+  if(leading.empty()) {
+    return -1;
+  }
+  if(leading.size() == 1) {
+    return leading_at[0];
+  }
+
+  // (an argument of a type parameter is not measured from its bounds here,
+  // as it is for a call that was refused, SelectByBounds: the 'Pick(Int,
+  // Animal)' declared before a 'Pick(Int, Mammal)' was called for a 'T : Pup',
+  // and the call would go to the other without a word)
+  const int chosen = SelectClosestMatch(leading);
+  return chosen < 0 ? -1 : leading_at[chosen];
+}
+
+/****************************
  * Where boxing leaves no method the best ('Pick(Animal, IntRef)' and
  * 'Pick(Mammal, IntRef)' for a 'T : Dog' and a 1) and every method boxes
  * and converts its arguments alike, an argument of a type parameter is
@@ -563,8 +610,43 @@ template<typename S> int SelectBoxedByBounds(const std::vector<S*> &valid)
     }
   }
 
-  const int chosen = SelectByBounds(best);
-  return chosen < 0 ? -1 : (int)best_at[chosen];
+  // (nor one that another is written closer to the arguments than, as
+  // SelectSpecificMatch has it: a 'Pick<U>(Mammal, IntRef, U)' beside the
+  // 'Pick(Mammal, IntRef, String)' is as near by the bounds, and kept it from
+  // being chosen before a 'Pick(Animal, IntRef, String)')
+  std::vector<S*> closest;
+  std::vector<size_t> closest_at;
+  for(size_t i = 0; i < best.size(); ++i) {
+    const std::vector<int> details = best[i]->GetParameterDetails();
+    bool beaten = false;
+    for(size_t j = 0; !beaten && j < best.size(); ++j) {
+      const std::vector<int> other_details = best[j]->GetParameterDetails();
+      if(i == j || other_details.size() != details.size()) {
+        continue;
+      }
+      bool as_close = true;
+      bool closer = false;
+      for(size_t k = 0; as_close && k < details.size(); ++k) {
+        if(other_details[k] > details[k]) {
+          as_close = false;
+        }
+        else if(other_details[k] < details[k]) {
+          closer = true;
+        }
+      }
+      beaten = as_close && closer;
+    }
+    if(!beaten) {
+      closest.push_back(best[i]);
+      closest_at.push_back(best_at[i]);
+    }
+  }
+  if(closest.size() < 2) {
+    return -1;
+  }
+
+  const int chosen = SelectByBounds(closest);
+  return chosen < 0 ? -1 : (int)closest_at[chosen];
 }
 
 class LibraryMethodCallSelector {
@@ -573,6 +655,7 @@ class LibraryMethodCallSelector {
   std::vector<LibraryMethodCallSelection*> valid_matches;
   bool is_ambiguous;
   bool is_tied = false;
+  bool is_leading_tied = false;
 
  public:
   LibraryMethodCallSelector(MethodCall* c, std::vector<LibraryMethodCallSelection*> &m) {
@@ -609,6 +692,12 @@ class LibraryMethodCallSelector {
   // them is the one to choose (GetSelection found none): a tie
   bool IsTied() {
     return is_tied;
+  }
+
+  // a tie among the methods that fit the most of the call's first arguments
+  // exactly, of which the first declared was called (SelectAmongLeading)
+  bool IsLeadingTied() {
+    return is_tied && is_leading_tied;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -776,6 +865,8 @@ class MethodCallSelector {
   MethodCallSelection* chosen = nullptr;
   bool is_ambiguous;
   bool is_tied = false;
+  bool is_leading_tied = false;
+  bool bounds_across = false;
 
  public:
   MethodCallSelector(MethodCall* c, std::vector<MethodCallSelection*> &m) {
@@ -812,6 +903,19 @@ class MethodCallSelector {
   // them is the one to choose (GetSelection found none): a tie
   bool IsTied() {
     return is_tied;
+  }
+
+  // a tie among the methods that fit the most of the call's first arguments
+  // exactly, of which the first declared was called (SelectAmongLeading)
+  bool IsLeadingTied() {
+    return is_tied && is_leading_tied;
+  }
+
+  // The methods are those of a type parameter's bounds (SelectBoundClass),
+  // not of one class and its parents: the bounds of an argument choose among
+  // them, where a call that ties is refused by the caller.
+  void RankByBoundsAcross() {
+    bounds_across = true;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -1534,6 +1638,10 @@ std::vector<std::wstring> alt_error_method_names;
   // is kept as it was made)
   typedef std::vector<std::pair<Method*, LibraryMethod*> > TiedMethods;
   MethodCall* tied_call = nullptr;
+  // the call a tie among methods that fit as many of its first arguments
+  // exactly was found for (SelectAmongLeading), and those methods
+  MethodCall* leading_tied_call = nullptr;
+  TiedMethods leading_tied_methods;
   TiedMethods tied_methods;
   std::set<std::wstring> tied_signatures;
   // the call handed on to the library parent, and how near each method of
