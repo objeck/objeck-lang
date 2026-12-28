@@ -75,6 +75,7 @@ struct TokenGeneratorState {
    EmbedderGraph embedder;
    ONNXTensorElementDataType embeds_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
    int64_t embeds_width = 0;          // 0: the graph does not say
+   int64_t feature_width = 0;         // of the features the sequence started with, 0: none
    int64_t width = 0;                 // of the rows kept
    std::vector<uint8_t> embeds;       // in the decoder's type, a row for each of 'embedded' tokens
    int64_t embedded = 0;
@@ -271,7 +272,8 @@ static std::string embed_new_tokens(TokenGeneratorState& generator) {
    std::vector<int64_t> ids(generator.tokens.begin() + (size_t)generator.embedded, generator.tokens.end());
    std::vector<float> rows;
    int64_t width = 0;
-   const std::string error = run_embedder(generator.embedder, ids, std::vector<float>(), 0, generator.width, rows, width);
+   const std::string error = run_embedder(generator.embedder, ids, std::vector<float>(), 0, generator.feature_width, rows,
+                                          width);
    if(!error.empty()) {
       return error;
    }
@@ -731,6 +733,7 @@ static std::string embed_prompt(TokenGeneratorState& generator, const std::vecto
       }
    }
    generator.width = width;
+   generator.feature_width = feature_width;
    generator.embeds.resize(rows.size() * embedding_element_size(generator.embeds_type));
    floats_to(rows.data(), generator.embeds_type, rows.size(), generator.embeds.data());
    generator.embedded = (int64_t)prompt.size();

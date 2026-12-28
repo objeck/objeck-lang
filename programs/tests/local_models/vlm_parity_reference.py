@@ -27,8 +27,8 @@ Only the ONNX files are the same as TextGenerator's. The graphs run on the CPU p
 A picture is turned as its EXIF orientation says before anything else, as TextGenerator
 reads it (and as a person sees it). The publishers' processors leave that to the caller.
 
-Besides the replies, <out.json> holds each prompt's ids and image positions, and the vision
-graph's inputs go to <out.json>.<case>.<picture>.<input>.bin beside it, 8 bytes a number.
+Besides the replies, <out.json> holds each prompt's ids, image positions and the shapes of the
+vision graph's inputs, and those inputs go to <out.json>.<case>.<picture>.<input>.bin beside it, 8 bytes a number.
 """
 
 import argparse
@@ -316,9 +316,10 @@ def main():
         written = decode(model.embed, model.decoder, embeds, past, model.stops, args.tokens)
         kept = written[:-1] if written[-1] in model.stops else written
         text = model.tokenizer.decode(kept, skip_special_tokens=True)
-        files = []
+        files, shapes = [], []
         for index, inputs in enumerate(model.inputs):
             names = []
+            shapes.append([list(np.asarray(value).shape) for value in inputs.values()])
             for name, value in inputs.items():
                 names.append(f"{os.path.basename(args.out)}.{number}.{index}.{name}.bin")
                 np.asarray(value, np.float64).tofile(os.path.join(os.path.dirname(args.out) or ".", names[-1]))
@@ -326,7 +327,7 @@ def main():
         cases.append({"messages": [{"role": role, "content": content, "pictures": names}
                                    for role, content, names in messages],
                       "input_tokens": len(ids), "written": written, "text": text,
-                      "ids": [int(token) for token in ids], "positions": [int(at) for at in model.at], "inputs": files})
+                      "ids": [int(token) for token in ids], "positions": [int(at) for at in model.at], "inputs": files, "shapes": shapes})
         print(number, len(ids), "in,", len(written), "out,", round(time.time() - started, 1), "s:", text, flush=True)
 
     with open(args.out, "w", encoding="utf-8") as handle:

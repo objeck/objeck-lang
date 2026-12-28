@@ -643,7 +643,8 @@ $ obr look.obe models/phi3v street.jpg
 - The pictures are prepared and run one at a time, so memory does not grow with the pixels of every picture at once.
 - A picture given to a text-only model is an error.
 - Each call runs the vision graph again for every picture in the conversation.
-- With pictures in two or more messages, an `idefics3` chat template has to write each message's text, with that message's pictures beside it, in the conversation's order: its picture marks do not say whose they are. A template that reorders the messages, gathers the pictures in one place or leaves out an earlier message's text is refused.
+- In a conversation of more than one message, an `idefics3` chat template has to write each message's pictures beside that message's text: its picture marks do not say whose they are. A template that writes the pictures at another turn, reorders the messages or leaves out the text of a message that has pictures is refused. A Phi-3 Vision template that writes a picture's message twice is refused too.
+- The pictures' features are held together until the reply starts, at most 2^28 numbers (1 GB). A conversation past that is refused once the first picture has shown how wide they are.
 - A folder that would need more than 2^26 numbers (512 MB) for one picture's tensor, by its `crop_size` and `num_crops` or its tile size, is refused when it is opened.
 - An embedding graph that takes `image_features` itself has to put each row at its own image position. This is checked at the start of every reply, and a graph that does otherwise is refused.
 

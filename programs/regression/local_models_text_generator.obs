@@ -720,7 +720,10 @@ class LocalModelsTextGenerator {
 		shared := generator->IsOpen();
 		Report("an in-place KV buffer flag keeps no folder from DirectML", plain = shared);
 		if(shared) {
-			Same("which replies there", generator->Complete("H", Nil)->GetText(), "ello, world!");
+			reply := generator->Complete("H", Nil);
+			Same("which replies there", reply->GetText(), "ello, world!");
+			# only a GroupQueryAttention graph goes without its cache
+			Report("keeping its KV cache", reply->IsKvCacheUsed());
 		};
 		generator->Close();
 		generator := TextGenerator->New(folder, Cpu(Nil));

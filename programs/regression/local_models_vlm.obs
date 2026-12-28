@@ -556,6 +556,14 @@ class LocalModelsVlm {
 			short->Close();
 		};
 
+		# a Phi-3 template that writes a turn twice writes its picture mark twice
+		repeating := Open("data/vlm/phi3v", Cpu());
+		if(repeating <> Nil) {
+			repeating->SetChatTemplate("{% for message in messages %}<|im_start|>{{ message.content }}<|im_end|>{% endfor %}<|im_start|>{{ messages[0].content }}<|im_end|>{% if add_generation_prompt %}<|go|>{% endif %}");
+			Refused("a picture's mark written twice", repeating, History(), "twice");
+			repeating->Close();
+		};
+
 		# a template that writes the turns in another order than the conversation's
 		reversed := "{% for message in messages | reverse %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% else %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
 		folder := Idefics3Copy("vlm_reversed", "onnx/decoder_model_merged.onnx");
@@ -581,6 +589,38 @@ class LocalModelsVlm {
 				Report("{$names[i]}: one picture's turn needs no order", generator->Chat(OnePicture("wide"), Nil) <> Nil);
 				generator->Close();
 			};
+		};
+		# One message with pictures is no surer than several: in a longer conversation the
+		# template can still write them at another turn. This one writes them all at the last
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if loop.last %}{% for other_message in messages %}{% if other_message.content is not string %}{% for part in other_message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}{% endfor %}{% endif %}{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		follow := ChatPrompt->New();
+		follow->AddUser("a");
+		follow->AddImage(Picture("wide"));
+		follow->AddAssistant("b");
+		follow->AddUser("c");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Refused("one picture written at a later turn", generator, follow, "order");
+			Report("alone it has one place", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+			generator->Close();
+		};
+		# Messages that hold no picture may be left out, and the system's words may be written
+		# inside the first turn
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}{% if message.role == 'user' %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% if loop.index0 == 1 %}{{ messages[0].content }}{% endif %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endif %}{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		brief := ChatPrompt->New();
+		brief->AddSystem("s");
+		brief->AddUser("a");
+		brief->AddImage(Picture("wide"));
+		brief->AddAssistant("b");
+		brief->AddUser("c");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			reply := generator->Chat(brief, Nil);
+			error := generator->GetError();
+			Report("a template that leaves out answers and moves the system's words is accepted: {$error}", reply <> Nil);
+			generator->Close();
 		};
 		# the pictures of a turn after its text are as good as before it
 		Write("{$folder}/chat_template.jinja",
@@ -632,6 +672,17 @@ class LocalModelsVlm {
 		# with no text decoder, what the folder lacks is named
 		File->Delete("{$folder}/model.onnx");
 		NotOpened("a vision graph alone", folder, Cpu(), "embed_tokens.onnx");
+		# with a vision and an embedding graph but no decoder of theirs, naming the text
+		# decoder is as good as leaving it to the folder
+		Copy("data/decoder/model.onnx", "{$folder}/model.onnx");
+		Copy("data/vlm/idefics3/onnx/embed_tokens.onnx", "{$folder}/onnx/embed_tokens.onnx");
+		configs := [Cpu(), Cpu("model", "model.onnx"), Cpu("model", "./model.onnx")];
+		each(i : configs) {
+			generator := TextGenerator->New(folder, configs[i]);
+			error := generator->GetError();
+			Report("text graphs left beside a text decoder: {$error}", generator->IsOpen() & <>generator->AcceptsImages());
+			generator->Close();
+		};
 		Remove(folder);
 	}
 
@@ -887,6 +938,28 @@ class LocalModelsVlm {
 			Replies("and with a picture", joining, OnePicture("wide"), "phi3v", "wide");
 			bare->Close();
 			joining->Close();
+		};
+		# the features of all the pictures together have a limit, known once one picture has
+		# been run: 17 rows of 2^21 numbers a picture, so eight pictures are too many
+		huge := Open("data/vlm/phi3v", Cpu("description", "huge.json"));
+		if(huge <> Nil) {
+			many := ChatPrompt->New();
+			many->AddUser("a");
+			for(i := 0; i < 8; i += 1;) {
+				many->AddImage(Picture("wide"));
+			};
+			Refused("more features than can be held", huge, many, "would be");
+			huge->Close();
+		};
+		# a graph that projects features of a width it does not declare is given that width
+		# at the later steps too, where it takes none
+		projecting := Open("data/vlm/phi3v", Cpu("description", "project.json"));
+		if(projecting <> Nil) {
+			reply := projecting->Chat(OnePicture("wide"), Nil);
+			error := projecting->GetError();
+			Report("a projecting embedding graph goes on past the first token: {$error}",
+				reply <> Nil & reply->GetOutputTokens() > 1);
+			projecting->Close();
 		};
 		swapped := Open("data/vlm/phi3v", Cpu("description", "swapped.json"));
 		if(swapped <> Nil) {

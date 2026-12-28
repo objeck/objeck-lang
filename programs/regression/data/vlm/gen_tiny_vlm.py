@@ -88,12 +88,13 @@ def info(name, kind, shape):
 
 
 def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, reverse=False, scale=None,
-              concat=False):
+              concat=False, project=None):
     """input_ids -> inputs_embeds: a token's row is [id, 0, 0, 0]. With 'features' the graph
     takes image_features too and puts them over the rows of the <|image|> tokens itself --
     with 'reverse' last row first, which is wrong, and with 'scale' each row times that. With
     'concat' it joins the features to the token rows first, so they have to be as wide, though
-    the graph does not say how wide."""
+    the graph does not say how wide. With 'project' it takes features that wide, without
+    declaring it, and projects them to its rows' width."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     table = np.zeros((VOCABULARY, width), np.float32)
@@ -104,13 +105,17 @@ def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, r
     if extra_input:
         inputs.append(info(extra_input, TensorProto.INT64, [1]))
     if features:
-        inputs.append(info("image_features", TensorProto.FLOAT, ["m", "w" if concat else width]))
+        inputs.append(info("image_features", TensorProto.FLOAT, ["m", "w" if concat or project else width]))
         g.constant("pad", PAD)
         g.node("Equal", ["input_ids", "pad"], "is_pad")
         g.node("NonZero", ["is_pad"], "where")
         g.node("Transpose", ["where"], "indices", perm=[1, 0])
         given = "image_features"
         base = "rows"
+        if project:
+            g.constant("projection", np.eye(project, width), np.float32)
+            g.node("MatMul", [given, "projection"], "projected")
+            given = "projected"
         if concat:
             g.constant("batch_axis", [0])
             g.constant("start", [0])
@@ -353,6 +358,20 @@ def phi_vision(path, half=False, short=False, width=WIDTH, nudge=0.0):
            [info("pixel_values", element, ["images", "crops", 3, "h", "w"]),
             info("image_sizes", TensorProto.INT64, ["images", 2])],
            [info("visual_features", element, [1, "rows", width])])
+
+
+def huge_vision(path, width):
+    """phi_vision's rows, each as many numbers as 'width': a picture's features are large"""
+    small = os.path.join(os.path.dirname(path), "vision.onnx")
+    graph = onnx.load(small)
+    nodes = graph.graph.node
+    nodes[-1].output[0] = "narrow_features"
+    graph.graph.initializer.append(numpy_helper.from_array(np.array([1, 1, width], np.int64), "every_width"))
+    graph.graph.initializer.append(numpy_helper.from_array(np.array([2], np.int64), "last_axis"))
+    nodes.append(helper.make_node("ReduceSum", ["narrow_features", "last_axis"], ["one_each"], keepdims=1))
+    nodes.append(helper.make_node("Expand", ["one_each", "every_width"], ["visual_features"]))
+    graph.graph.output[0].type.tensor_type.shape.dim[2].dim_value = width
+    onnx.save(graph, path)
 
 
 def idefics_vision(path, half=False):
@@ -697,6 +716,8 @@ def phi_folder():
                 "embed_takes": lambda p: embedding(p, features=True), "embed_wide": lambda p: embedding(p, width=5),
                 "embed_swapped": lambda p: embedding(p, features=True, reverse=True),
                 "embed_concat": lambda p: embedding(p, features=True, concat=True),
+                "embed_project": lambda p: embedding(p, features=True, project=3),
+                "vision_huge": lambda p: huge_vision(p, 1 << 21),
                 "embed_scaled": lambda p: embedding(p, features=True, scale=2.0),
                 "embed_scaled_swapped": lambda p: embedding(p, features=True, reverse=True, scale=2.0),
                 "embed_extra": lambda p: embedding(p, extra_input="other"),
@@ -718,6 +739,8 @@ def phi_folder():
     description("takes", embed="embed_takes")
     description("swapped", embed="embed_swapped")
     description("concat", embed="embed_concat")
+    description("project", vision="vision_narrow", embed="embed_project")
+    description("huge", vision="vision_huge")
     description("no_cache", decode="decoder_nocache")
     description("nudged", vision="vision_nudged", embed="embed_half", decode="decoder_half")
     description("gqa", decode="decoder_gqa")

@@ -761,10 +761,16 @@ reply->GetText()->PrintLine();
 			# a vision graph makes this a vision-language model, and names its decoder
 			pictures := VisionLanguage->New();
 			decoder_given := false;
+			text_named := false;
 			if(config <> Nil) {
-				decoder_given := config->Find("model") <> Nil;
+				given := config->Find("model");
+				decoder_given := given <> Nil;
+				if(decoder_given) {
+					given := given->ReplaceAll("\\", "/")->ReplaceAll("./", "");
+					text_named := given->Equals("model.onnx") | given->Equals("onnx/model.onnx");
+				};
 			};
-			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
+			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given, text_named);
 			if(graphs = Nil) {
 				@error := pictures->GetError();
 				return;

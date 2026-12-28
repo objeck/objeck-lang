@@ -217,6 +217,7 @@ class VlmParity {
 		files := one->Get("inputs");
 		at := 2;
 		worst := 0.0;
+		unlike := 0;
 		for(picture := 0; picture < files->Size(); picture += 1;) {
 			names := files->Get(picture);
 			for(k := 0; k < names->Size(); k += 1;) {
@@ -228,6 +229,18 @@ class VlmParity {
 				};
 				want := Byte->ToFloats(bytes);
 				got := tensors->Get(at)->AsFloats();
+				# the same numbers in another shape are another picture
+				shape := tensors->Get(at)->GetShape();
+				wanted_shape := one->Get("shapes")->Get(picture)->Get(k);
+				same_shape := shape->Size() = wanted_shape->Size();
+				if(same_shape) {
+					each(i : shape) {
+						same_shape := same_shape & shape[i] = wanted_shape->Get(i)->GetInt();
+					};
+				};
+				if(<>same_shape) {
+					differs->Append(" vision-inputs ({$name}: another shape)");
+				};
 				at += 1;
 				if(got->Size() <> want->Size()) {
 					size := got->Size();
@@ -237,12 +250,16 @@ class VlmParity {
 				};
 				each(i : got) {
 					difference := (got[i] - want[i])->Abs();
+					# a number that is not one compares as neither larger nor smaller
+					if(<>(difference <= 0.0001)) {
+						unlike += 1;
+					};
 					worst := difference > worst ? difference : worst;
 				};
 			};
 		};
 		"vision inputs differ by at most {$worst}"->PrintLine();
-		if(at <> tensors->Size() | worst > 0.0001) {
+		if(at <> tensors->Size() | unlike > 0) {
 			differs->Append(" vision-inputs");
 		};
 	}

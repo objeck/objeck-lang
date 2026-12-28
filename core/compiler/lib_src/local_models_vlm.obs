@@ -334,6 +334,11 @@ bundle API.LocalModels {
 					@error := "the chat template left out a picture's message, or wrote the turns in another order";
 					return Nil;
 				};
+				after := at + mark->Size();
+				if(rest->SubString(after, rest->Size() - after)->Find(mark) >= 0) {
+					@error := "the chat template wrote a picture's mark twice, as one that writes a message twice does: the second would be read as text";
+					return Nil;
+				};
 				if(<>Tokens(rest->SubString(0, at), tokenizer, ids)) {
 					return Nil;
 				};
@@ -601,59 +606,77 @@ bundle API.LocalModels {
 
 		# Whether the template writes each message's pictures at that message. Its image_token
 		# does not say whose it is, so this renders the chat with a character of its own before
-		# the text of each message with pictures and a number of pictures of its own in each
-		# (1, 2, 3...), and counts the tokens between one character and the next. All the
-		# characters must be there, in order: what cannot be seen is not taken on trust
+		# the text of each message and a number of pictures of its own in each that has them
+		# (1, 2, 3...), and counts the tokens between one character and the next. A message with
+		# pictures has to be seen; another may be left out, but not moved. The system's, which
+		# never has pictures, may be written anywhere
 		method : WritesInPlace(chat : ChatPrompt, template : ChatTemplate) ~ Bool {
+			# the pictures of the only message can only be its own
+			if(chat->Size() < 2) {
+				return true;
+			};
 			marked := ChatPrompt->New();
 			marks := Vector->New()<String>;
+			counts := IntVector->New();
+			pictured := 0;
 			for(i := 0; i < chat->Size(); i += 1;) {
+				role := chat->GetRole(i);
 				content := chat->GetContent(i);
-				has_pictures := chat->GetImageCount(i) > 0;
-				if(has_pictures) {
-					# more messages than this hold more pictures than any context does
-					if(marks->Size() = 512) {
+				count := 0;
+				if(chat->GetImageCount(i) > 0) {
+					pictured += 1;
+					count := pictured;
+				};
+				if(<>role->Equals("system")) {
+					# more than these: no context holds such a conversation
+					if(marks->Size() = 6000 | pictured > 512) {
 						return false;
 					};
 					mark := String->New();
 					# a private use character: no filter changes it
 					mark->Append((0xE000 + marks->Size())->As(Char));
 					marks->AddBack(mark);
+					counts->AddBack(count);
 					content := "{$mark}{$content}";
 				};
-				marked->AddMessage(chat->GetRole(i), content);
-				if(has_pictures) {
-					for(j := 0; j < marks->Size(); j += 1;) {
-						marked->AddImage(chat->GetImage(i, 0));
-					};
+				marked->AddMessage(role, content);
+				for(j := 0; j < count; j += 1;) {
+					marked->AddImage(chat->GetImage(i, 0));
 				};
 			};
-			# the pictures of one message can only be its own
-			if(marks->Size() < 2) {
+			if(pictured = 0) {
 				return true;
 			};
-			rest := template->Render(marked, true);
-			if(rest = Nil) {
+			text := template->Render(marked, true);
+			if(text = Nil) {
 				return false;
 			};
 
 			between := IntVector->New();
-			each(k : marks) {
+			seen := IntVector->New();
+			rest := text;
+			for(k := 0; k < marks->Size(); k += 1;) {
 				at := rest->Find(marks->Get(k));
 				if(at < 0) {
-					return false;
+					# not there at all, or written before an earlier message
+					if(counts->Get(k) > 0 | text->Find(marks->Get(k)) >= 0) {
+						return false;
+					};
+				}
+				else {
+					between->AddBack(Marks(rest->SubString(0, at)));
+					seen->AddBack(counts->Get(k));
+					rest := rest->SubString(at + 1, rest->Size() - at - 1);
 				};
-				between->AddBack(Marks(rest->SubString(0, at)));
-				rest := rest->SubString(at + 1, rest->Size() - at - 1);
 			};
 			between->AddBack(Marks(rest));
 
 			# all before their message's text, or all after it
-			before := between->Get(marks->Size()) = 0;
+			before := between->Get(seen->Size()) = 0;
 			after := between->Get(0) = 0;
-			for(k := 0; k < marks->Size(); k += 1;) {
-				before := before & (between->Get(k) = k + 1);
-				after := after & (between->Get(k + 1) = k + 1);
+			for(k := 0; k < seen->Size(); k += 1;) {
+				before := before & (between->Get(k) = seen->Get(k));
+				after := after & (between->Get(k + 1) = seen->Get(k));
 			};
 			return before | after;
 		}
@@ -735,9 +758,10 @@ bundle API.LocalModels {
 		# genai_config.json's, else the names Hugging Face exports use. An array of the vision,
 		# embedding and decoder paths; an empty array for a folder with no vision graph; Nil
 		# with the reason. With 'decoder_given' the caller has a decoder of its own, so the
-		# folder's is not looked for and its place in the array is Nil
+		# folder's is not looked for and its place in the array is Nil; 'text_named' says it has
+		# the name of a text model's decoder
 		method : public : Find(folder : String, description : JsonElement, description_name : String,
-				genai_model : JsonElement, decoder_given : Bool) ~ String[] {
+				genai_model : JsonElement, decoder_given : Bool, text_named : Bool) ~ String[] {
 			keys := ["vision", "embedding", "decoder"];
 			names := String->New[3];
 			source : String;
@@ -761,7 +785,10 @@ bundle API.LocalModels {
 				names := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
 				# A vision-language export has all three. A folder without them that has a
 				# text decoder is a text model's, with a vision graph left in it
-				complete := File->Exists("{$folder}{$names[1]}") & (decoder_given | File->Exists("{$folder}{$names[2]}"));
+				# A decoder of the caller's own stands in for the third, unless it is named as a
+				# text model's is: that one opens as it would with no setting
+				decoder := File->Exists("{$folder}{$names[2]}") | (decoder_given & <>text_named);
+				complete := File->Exists("{$folder}{$names[1]}") & decoder;
 				if(<>complete & (decoder_given | HasTextDecoder(folder, genai_model))) {
 					return String->New[0];
 				};
@@ -852,6 +879,15 @@ bundle API.LocalModels {
 					return Nil;
 				};
 				written->Add(rows);
+				# the features of all the pictures are held until the reply starts, so their size
+				# is judged as soon as one picture tells how wide they are: 2^28 numbers, as the
+				# native library takes
+				numbers := written->GetPositions()->Size() * rows->GetWidth();
+				if(numbers > 268435456) {
+					@error := "the features of the conversation's pictures would be {$numbers} numbers, more than can be held (268435456): send fewer pictures";
+					written->Close();
+					return Nil;
+				};
 				if(rows->GetRows() <> picture->GetTokens()) {
 					@error := "the vision graph gave {$rows->GetRows()} rows of features for a picture the processor writes {$picture->GetTokens()} image tokens for";
 					written->Close();
