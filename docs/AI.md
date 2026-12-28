@@ -1462,6 +1462,9 @@ What a log covers, and what it does not:
   replayed** (`model call 1: the reply held a credential in a link, ...`), and neither can an embedding call
   whose error held one. The live call is not changed. A value kept with `log->Keep` comes back as it was,
   its links included.
+- What a call sends as a credential in its body (a hosted tool's token or header, a value under a
+  credential's name) is found in that call's record as a registered key is, and not in any other call's.
+  A replay works it out from the request, so it needs nothing registered.
 - What can't be found is a key that is cut in pieces which are written in different values (half in one
   argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
   Nothing in such text says a key is there, so it can't be refused either.

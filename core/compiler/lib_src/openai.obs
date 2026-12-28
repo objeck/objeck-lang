@@ -515,11 +515,21 @@ if(opened->IsOk()) {
 		# the credentials among the headers a handshake carries: those whose names say they hold one, the key's included
 		method : private : Credentials(headers : Vector<String>) ~ String {
 			held := String->New();
+			seen := Vector->New()<String>;
 			for(i := 0; i + 1 < headers->Size(); i += 2;) {
 				name := headers->Get(i)->ToLower();
 				if(AiEndpoint->IsSecretName(name)) {
 					value := headers->Get(i + 1);
-					held->Append("\n{$name}: {$value}");
+					line := "\n{$name}: {$value}";
+					# a header given twice with one value goes out once
+					given := false;
+					each(j : seen) {
+						given := given | seen->Get(j)->Equals(line);
+					};
+					if(<>given) {
+						seen->AddBack(line);
+						held->Append(line);
+					};
 				};
 			};
 			return held->ToString();
@@ -592,6 +602,9 @@ if(opened->IsOk()) {
 			if(exposed <> Nil) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$exposed}: nothing was sent");
 			};
+			# what this response's events must not hand back
+			found := Credentials(body, request);
+			@socket->Sends(found);
 			sent := JsonElement->New(JsonElement->JsonType->OBJECT);
 			sent->Insert("type", "response.create");
 			names := body->GetNames();
@@ -608,7 +621,7 @@ if(opened->IsOk()) {
 			};
 
 			@busy := true;
-			source := Source(ResponsesFeed->New(@self, @socket), GetEndpoint(), @key);
+			source := Source(ResponsesFeed->New(@self, @socket), GetEndpoint(), @key, found);
 			if(request->IsStreamed()) {
 				return AiReply->Streaming(source);
 			};
@@ -2181,6 +2194,14 @@ bundle API.OpenAI {
 
 		method : public : SetSent(sent : Vector<String>) ~ Nil {
 			@sent := sent;
+		}
+
+		#~
+		@hidden
+		~#
+		# the credentials of the request whose events are read next
+		method : public : Sends(secrets : Vector<String>) ~ Nil {
+			@rest->Sends(secrets);
 		}
 
 		# the headers a handshake with an endpoint carries: the program's, and the key's unless one of them

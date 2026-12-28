@@ -965,7 +965,8 @@ else {
 			read := GeminiService->Call(endpoint, "POST", "/{$name}:countTokens", body);
 			made : AiResult<IntRef>;
 			if(<>read->IsOk()) {
-				made := AiResult->New(read->GetKind(), read->GetError())<IntRef>;
+				error := model->StrikeSent(read->GetError(), body, request);
+				made := AiResult->New(read->GetKind(), error)<IntRef>;
 			}
 			else {
 				made := Counted(read->Get());
@@ -1406,7 +1407,14 @@ if(cache->IsOk()) {
 			if(display_name <> Nil) {
 				body->Insert("displayName", JsonElement->New(display_name));
 			};
-			return One(GeminiService->Call(endpoint, "POST", "/cachedContents", body));
+			read := GeminiService->Call(endpoint, "POST", "/cachedContents", body);
+			if(read->IsOk()) {
+				return One(read);
+			};
+			error := model->StrikeSent(read->GetError(), body, request);
+			made := AiResult->New(read->GetKind(), error)<CachedContentItem>;
+			made->SetTransport(read->GetHttpStatus(), read->GetAttempts());
+			return made;
 		}
 
 		#~
@@ -1587,7 +1595,17 @@ while(made->IsOk()) {
 			inlined_json->Insert("requests", requests_json);
 			input_json := GeminiService->NewObject();
 			input_json->Insert("requests", inlined_json);
-			return Submit(endpoint, model, display_name, input_json);
+			sent := Submit(endpoint, model, display_name, input_json);
+			if(sent->IsOk()) {
+				return sent;
+			};
+			error := sent->GetError();
+			each(i : requests) {
+				error := model->StrikeSent(error, input_json, requests->Get(i));
+			};
+			made := AiResult->New(sent->GetKind(), error)<GeminiBatch>;
+			made->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
+			return made;
 		}
 
 		#~

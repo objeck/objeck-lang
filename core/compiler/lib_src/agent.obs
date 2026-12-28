@@ -3659,6 +3659,14 @@ result->GetText()->PrintLine();
 		}
 
 		#~
+		@hidden
+		~#
+		# the log given with SetLog, for a call made on the agent's behalf outside a run (AgentAsk)
+		method : public : GetTape() ~ AiLog {
+			return @tape;
+		}
+
+		#~
 		Gets the cancellation token
 		@return the token, or Nil
 		~#

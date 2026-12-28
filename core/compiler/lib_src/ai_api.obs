@@ -1177,6 +1177,7 @@ request->GetConversation()->AddUserParts(parts);
 		@dropped : Vector<String>;
 		@schema : JsonElement;   # the schema the request asked the answer to fit, or Nil
 		@struck : Vector<String>; # what was struck from it (Strike), to strike again from text joined to it
+		@sends : Vector<String>;  # the credentials its call sent beside the key and the endpoint's (AiKeys->Sent)
 
 		#~
 		Constructor
@@ -1673,6 +1674,21 @@ request->GetConversation()->AddUserParts(parts);
 		~#
 		method : public : SetDropped(dropped : Vector<String>) ~ Nil {
 			@dropped := dropped;
+		}
+
+		#~
+		@hidden
+		~#
+		# what the call sent as credentials, which is taken out of this reply and of its record, and of no other
+		method : public : Sends(secrets : Vector<String>) ~ Nil {
+			@sends := secrets;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetSends() ~ Vector<String> {
+			return @sends;
 		}
 
 		#~
@@ -2221,6 +2237,14 @@ if(value = Nil) {
 		#~
 		@hidden
 		~#
+		# the item the program added, or Nil for any other entry
+		method : public : GetItem() ~ JsonElement {
+			return @role <> Nil & @role->Equals("item") ? @raw : Nil;
+		}
+
+		#~
+		@hidden
+		~#
 		# what is wrong with a message made of parts, or with an item; a message of plain text is as it was
 		method : public : Problem() ~ String {
 			if(@problem <> Nil) {
@@ -2328,7 +2352,6 @@ if(value = Nil) {
 		@param item the item, a JSON object in the provider's form
 		~#
 		method : public : AddItem(item : JsonElement) ~ Nil {
-			AiKeys->Given(Nil, item);
 			entry := AiMessage->New("item", "");
 			entry->SetItem(item);
 			@entries->AddBack(entry);
@@ -2753,14 +2776,18 @@ request->AddHostedTool(server);
 				return @self;
 			};
 			@authorization := AiKeys->Bare(token);
-			AiKeys->Secret(@authorization);
+			AiKeys->Register(@authorization);
 			return @self;
 		}
 
 		#~
 		Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its
 		value. A value whose name says it holds a credential, or one of 8 characters or more under a name
-		of your own, is also masked wherever else it is written.
+		of your own, is also taken out of the reply, the errors and the record of each call that sends the
+		tool, and of no other call: Redactor->Add hides it everywhere. A request with a header under any name
+		but Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, User-Agent and
+		Idempotency-Key goes over plain http to this machine only, unless
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.
 		@param name header name
 		@param value header value
 		@return self for chaining
@@ -2783,7 +2810,6 @@ request->AddHostedTool(server);
 			};
 			@headers->AddBack(name);
 			@headers->AddBack(value);
-			AiKeys->Header(name, value);
 			return @self;
 		}
 
@@ -2804,10 +2830,6 @@ request->AddHostedTool(server);
 			};
 			if(@extra = Nil) {
 				@extra := Map->New()<String, JsonElement>;
-			};
-			AiKeys->Given(name, value);
-			if(@kind = AiHostedTool->Kind->MCP_SERVER & name->Equals("headers")) {
-				AiKeys->Headers(value);
 			};
 			@extra->Remove(name);
 			@extra->Insert(name, value);
@@ -2888,6 +2910,14 @@ request->AddHostedTool(server);
 				return Vector->New()<String>;
 			};
 			return @headers;
+		}
+
+		#~
+		@hidden
+		~#
+		# what Set gave the tool, by member name, or Nil
+		method : public : GetExtra() ~ Map<String, JsonElement> {
+			return @extra;
 		}
 
 		#~
@@ -3341,7 +3371,6 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 			else if(value = Nil) {
 				problem := "Set needs a value for '{$name}'";
 			};
-			AiKeys->Given(name, value);
 			return Put("set:{$name}", value, problem);
 		}
 
@@ -4688,6 +4717,44 @@ class Echo from AiModel {
 		}
 
 		#~
+		@hidden
+		~#
+		# Generate for a call made on behalf of an agent that has a log (AgentAsk): recorded in that log, and
+		# answered from it when it replays, as a call of the program's own on a model with that log is. A log
+		# the model has of its own records or replays the call as it does in an agent's run. 'log' may be Nil
+		method : public : GenerateFor(request : AiRequest, log : AiLog) ~ AiReply {
+			if(log = Nil | log = @log) {
+				return Generate(request);
+			};
+
+			# 0: the call is part of an agent's run on this log; 1: a call of the program's own; 2: a run has
+			# the log on another thread
+			place := log->Place();
+			if(place = 2) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the agent's log is in use by an agent's run on another thread, so this call can be neither replayed nor recorded and is not sent: wait for the run");
+			};
+			if(place = 0) {
+				if(log->IsReplaying()) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, "the agent's log is replaying a run, which did not record what its callbacks asked a model, so this call can't be replayed and is not sent");
+				};
+				return Generate(request);
+			};
+
+			log->Settle();
+			name := GetName();
+			settings := log->WithOptions(name, GetSettings(), @options);
+			if(log->IsReplaying()) {
+				return log->Replay(name, settings, request, @options);
+			};
+			asked := log->Ask(request, @options);
+			reply := Generate(request);
+			if(<>log->Answer(asked, name, settings, reply)) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the call was sent and answered, but an agent's run used its log on another thread meanwhile, so the call could not be recorded and its answer is not given: wait for the run");
+			};
+			return reply;
+		}
+
+		#~
 		Sends a request and returns the reply a piece at a time: see AiStream. It is checked as a Generate
 		call is, and recorded and replayed as one; a model that does not support "stream" gives a stream
 		that has failed with kind UNSUPPORTED.
@@ -4951,11 +5018,11 @@ class Echo from AiModel {
 				name := GetName();
 				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
-					recorded := log->Replay(name, settings, request);
+					recorded := log->Replay(name, settings, request, @options);
 					recorded->Expect(schema);
 					return recorded;
 				};
-				asked := log->Ask(request);
+				asked := log->Ask(request, @options);
 			};
 
 			if(stream <> Nil) {
@@ -6566,7 +6633,24 @@ class Lengths from AiEmbedder {
 				return Nil;
 			};
 
-			until := Reaches(text);
+			until := Reaches(text, Nil);
+			if(until = Nil) {
+				return text;
+			};
+			return Struck(text, until);
+		}
+
+		#~
+		@hidden
+		~#
+		# Scrub, with the credentials of one call beside the registered keys: they are found as registered ones are,
+		# and are not kept
+		function : Scrub(text : String, more : Vector<String>) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			until := Reaches(text, more);
 			if(until = Nil) {
 				return text;
 			};
@@ -6577,9 +6661,9 @@ class Lengths from AiEmbedder {
 		#~
 		@hidden
 		~#
-		function : Spans(text : String) ~ Bool[] {
+		function : Spans(text : String, more : Vector<String>) ~ Bool[] {
 			marks := Bool->New[text->Size()];
-			until := Reaches(text);
+			until := Reaches(text, more);
 			if(until <> Nil) {
 				covered := 0;
 				for(i := 0; i < text->Size(); i += 1;) {
@@ -6594,11 +6678,33 @@ class Lengths from AiEmbedder {
 
 		# for each position where a key starts, how far it reaches; Nil when the text holds none.
 		# Everything is looked for in the text as it is: a key taken out first would hide another
-		# that holds it or runs into it
-		function : private : Reaches(text : String) ~ Int[] {
+		# that holds it or runs into it. 'more' is looked for as registered keys are, or Nil
+		function : private : Reaches(text : String, more : Vector<String>) ~ Int[] {
 			until := Int->New[text->Size()];
 			found := false;
 			secrets := @secrets;
+			brief := @short;
+			forms := @forms;
+			if(more <> Nil) {
+				if(<>more->IsEmpty()) {
+					secrets := Copied(secrets);
+					brief := Copied(brief);
+					forms := Copied(forms);
+					each(i : more) {
+						held := more->Get(i);
+						if(held->Size() >= 8) {
+							secrets->AddBack(held);
+							Forms(held, forms);
+						}
+						else if(held->Size() > 0) {
+							brief->AddBack(held);
+							if(held->Size() > 3) {
+								Forms(held, forms);
+							};
+						};
+					};
+				};
+			};
 			if(secrets <> Nil) {
 				i := 0;
 				while(i < secrets->Size()) {
@@ -6615,16 +6721,15 @@ class Lengths from AiEmbedder {
 				};
 			};
 
-			brief := @short;
 			if(brief <> Nil) {
 				each(i : brief) {
 					found := MarkWord(text, brief->Get(i), until) | found;
 				};
 			};
 			found := MarkHeaders(text, until) | found;
-			found := MarkBase64(text, until) | found;
+			found := MarkBase64(text, until, forms) | found;
 			if(text->Has('%')) {
-				found := MarkPercent(text, until) | found;
+				found := MarkPercent(text, until, secrets, brief) | found;
 			};
 
 			# which characters those keys take: a token right after one starts a word
@@ -6641,6 +6746,16 @@ class Lengths from AiEmbedder {
 			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
 			found := MarkBearer(text, until, taken) | found;
 			return found ? until : Nil;
+		}
+
+		function : private : Copied(list : Vector<String>) ~ Vector<String> {
+			copy := Vector->New()<String>;
+			if(list <> Nil) {
+				each(i : list) {
+					copy->AddBack(list->Get(i));
+				};
+			};
+			return copy;
 		}
 
 		# a short key, where no letter or digit stands against it
@@ -6788,8 +6903,7 @@ class Lengths from AiEmbedder {
 		}
 
 		# a key written in base64: the whole stretch of base64 it is in goes
-		function : private : MarkBase64(text : String, until : Int[]) ~ Bool {
-			forms := @forms;
+		function : private : MarkBase64(text : String, until : Int[], forms : Vector<String>) ~ Bool {
 			if(forms = Nil) {
 				return false;
 			};
@@ -6821,7 +6935,7 @@ class Lengths from AiEmbedder {
 		}
 
 		# a key written with percent escapes, as in a URL, once or twice over
-		function : private : MarkPercent(text : String, until : Int[]) ~ Bool {
+		function : private : MarkPercent(text : String, until : Int[], secrets : Vector<String>, brief : Vector<String>) ~ Bool {
 			size := text->Size();
 			begins := Int->New[size];
 			ends := Int->New[size];
@@ -6862,7 +6976,7 @@ class Lengths from AiEmbedder {
 				ends := next_ends;
 
 				for(kind := 0; kind < 2; kind += 1;) {
-					keys := kind = 0 ? @secrets : @short;
+					keys := kind = 0 ? secrets : brief;
 					if(keys <> Nil) {
 						each(k : keys) {
 							key := keys->Get(k);
@@ -7713,6 +7827,7 @@ model := ScriptedModel->New(script);
 		@response_text : String;
 		@stream : Web.HTTP.HttpStream;   # of an answer that is read as it arrives
 		@upload_address : String;        # the upload address a refusal named
+		@sends : Vector<String>;         # the credentials the request sent beside the key and the endpoint's
 
 		#~
 		Constructor for a body that was read
@@ -7820,6 +7935,16 @@ model := ScriptedModel->New(script);
 
 		method : public : SetStream(stream : Web.HTTP.HttpStream) ~ Nil {
 			@stream := stream;
+		}
+
+		# the credentials the request sent: they are taken out of its error here, and go with its reply
+		method : public : Sends(secrets : Vector<String>) ~ Nil {
+			@sends := secrets;
+			@error := Redactor->Scrub(@error, secrets);
+		}
+
+		method : public : GetSends() ~ Vector<String> {
+			return @sends;
 		}
 
 		method : public : SetUploadAddress(address : String) ~ Nil {
@@ -7957,13 +8082,14 @@ model := ScriptedModel->New(script);
 		@param who the server's name for error messages
 		@param key the key the request goes out with, or Nil; it is taken out of the answer, as are the endpoint's header credentials
 		@param keep true to keep the request and the answer as they went over the wire, for a call that is recorded
+		@param request what the body was made from, or Nil: it tells which of the body's values are credentials
 		@return the outcome: the body of a successful answer, else an error for no response, a time limit, a failure status or a body that is not JSON
 		~#
 		# POST a JSON body; headers holds name, value, name, value, ...
 		# A 429 or a 503 that is not about billing is retried as often as the endpoint says (three times unless
 		# it is told otherwise), after 1, 2 and 4 seconds, as the HTTP clients do on their own. It is done here,
 		# with their retries off, so that it can be counted
-		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
+		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int, request : AiRequest) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -7979,11 +8105,10 @@ model := ScriptedModel->New(script);
 			if(exposed <> Nil) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, exposed);
 			};
-			# a tool's JSON is the program's, and may hold another credential than when it was set: what the body
-			# holds now is a secret, as what the server must not hand back and what is kept is judged by it
-			AiKeys->Configured(body);
+			# what this call sends as credentials: it is what the server must not hand back and what is not kept
+			found := AiKeys->Sent(body, request);
 			# what the server must not hand back: it may quote what it was sent
-			sent := All(endpoint, key);
+			sent := All(endpoint, key, found);
 			limit : String;
 
 			response : Response;
@@ -8082,8 +8207,9 @@ model := ScriptedModel->New(script);
 				outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$limit}")->Sent(0, retries + 1);
 			}
 			else {
-				outcome := Answer(response, who, sent, Sent(endpoint, key))->Sent(status, retries + 1);
+				outcome := Answer(response, who, sent, Sent(endpoint, key, found))->Sent(status, retries + 1);
 			};
+			outcome->Sends(found);
 			if(keep) {
 				each(i : sent) {
 					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
@@ -8091,9 +8217,9 @@ model := ScriptedModel->New(script);
 				# what an error quotes is struck as its message is: a hosted tool's credential too
 				answered := AnswerText(response, sent);
 				if(answered <> Nil & <>outcome->IsOk()) {
-					answered := Redactor->Scrub(answered);
+					answered := Redactor->Scrub(answered, found);
 				};
-				outcome->Wire(KeptRequest(written), answered);
+				outcome->Wire(KeptRequest(written, found), answered);
 			};
 			return outcome;
 		}
@@ -8103,24 +8229,25 @@ model := ScriptedModel->New(script);
 		retries and what an answer that failed says are those of Post
 		@return the outcome: the open stream of a successful answer (GetStream), else an error as Post gives it
 		~#
-		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool) ~ AiOutcome {
-			return Open(endpoint, url, headers, body, who, key, keep, 0);
+		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, request : AiRequest) ~ AiOutcome {
+			return Open(endpoint, url, headers, body, who, key, keep, 0, request);
 		}
 
 		# 'wait_ms' is how long a read waits when the endpoint names no limit, 0 for the stream's own
-		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
-			# as for Post: the credentials are those the body holds now
-			AiKeys->Configured(body);
+		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int, request : AiRequest) ~ AiOutcome {
+			# as for Post
+			found := AiKeys->Sent(body, request);
 			written := body->ToString();
 			data := written->ToByteArray();
-			outcome := Connect(endpoint, "POST", url, headers, data, Nil, "application/json", "text/event-stream", who, key, wait_ms);
+			outcome := Connect(endpoint, "POST", url, headers, data, Nil, "application/json", "text/event-stream", who, key, wait_ms, 0, found);
+			outcome->Sends(found);
 			# a request that was refused here never went out, and nothing of it is kept
 			if(keep & outcome->GetAttempts() > 0) {
-				sent := All(endpoint, key);
+				sent := All(endpoint, key, found);
 				each(i : sent) {
 					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
 				};
-				outcome->Wire(KeptRequest(written), outcome->GetResponseText());
+				outcome->Wire(KeptRequest(written, found), outcome->GetResponseText());
 			};
 			return outcome;
 		}
@@ -8195,7 +8322,8 @@ model := ScriptedModel->New(script);
 			if(AiJs->IsObject(headers)) {
 				names := headers->GetNames();
 				each(i : names) {
-					if(AiEndpoint->IsSecretName(names->Get(i)) & AiJs->IsString(headers->Get(names->Get(i)))) {
+					# a name that is not known to be another thing may be a credential, so it goes where one may go
+					if(<>AiKeys->IsPlainHeader(names->Get(i)) & AiJs->IsString(headers->Get(names->Get(i)))) {
 						return true;
 					};
 				};
@@ -8206,15 +8334,10 @@ model := ScriptedModel->New(script);
 		# one request over a stream, sent again after a 429 or a 503 that is not about billing as often as the
 		# endpoint says. The outcome holds the open stream of a 2xx answer, else what failed and, as the response
 		# text, the body of the answer. The body sent is 'data', or the bytes of 'file'; 'accept' is sent unless a
-		# header names one
+		# header names one. It takes no more than 'limit_ms' when that is above 0 (AiRest->Within), and 'found' is what
+		# the body holds that is a credential (AiKeys->Sent)
 		function : Connect(endpoint : AiEndpoint, verb : String, url : String, headers : Vector<String>, data : Byte[], file : String,
-				content_type : String, accept : String, who : String, key : String, wait_ms : Int) ~ AiOutcome {
-			return Connect(endpoint, verb, url, headers, data, file, content_type, accept, who, key, wait_ms, 0);
-		}
-
-		# as Connect, in no more than 'limit_ms' when that is above 0 (AiRest->Within)
-		function : Connect(endpoint : AiEndpoint, verb : String, url : String, headers : Vector<String>, data : Byte[], file : String,
-				content_type : String, accept : String, who : String, key : String, wait_ms : Int, limit_ms : Int) ~ AiOutcome {
+				content_type : String, accept : String, who : String, key : String, wait_ms : Int, limit_ms : Int, found : Vector<String>) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -8234,7 +8357,7 @@ model := ScriptedModel->New(script);
 					};
 				};
 			};
-			sent := All(endpoint, key);
+			sent := All(endpoint, key, found);
 
 			scheme := plain ? "http" : "https";
 			address := Url->New(scheme + url->SubString(scheme->Size(), url->Size() - scheme->Size()));
@@ -8345,7 +8468,7 @@ model := ScriptedModel->New(script);
 							if(cut) {
 								outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "{$who} answered HTTP {$status} and its body did not come in time")->Sent(status, retries + 1);
 							};
-							outcome->Wire(Nil, answer <> Nil ? Redactor->Scrub(answer) : Nil);
+							outcome->Wire(Nil, answer <> Nil ? Redactor->Scrub(answer, found) : Nil);
 							outcome->SetUploadAddress(granted);
 						};
 					};
@@ -8391,6 +8514,7 @@ model := ScriptedModel->New(script);
 				reply->SetServed(Named(json, served), Named(json, id), Named(json, fingerprint));
 			};
 			reply->SetWire(endpoint->GetUrl(), model, outcome->GetRequestText(), outcome->GetResponseText());
+			reply->Sends(outcome->GetSends());
 			return reply;
 		}
 
@@ -8407,6 +8531,11 @@ model := ScriptedModel->New(script);
 		# as a key or in a header: it is a stand-in a local server ignores ("ollama", "test"), and an answer that
 		# says the word would be damaged
 		function : Sent(endpoint : AiEndpoint, key : String) ~ Vector<String> {
+			return Sent(endpoint, key, Nil);
+		}
+
+		# with the credentials the call sent beside them ('more', or Nil), by the same rule
+		function : Sent(endpoint : AiEndpoint, key : String, more : Vector<String>) ~ Vector<String> {
 			sent := Vector->New()<String>;
 			if(key <> Nil) {
 				if(key->Size() >= 8) {
@@ -8420,6 +8549,13 @@ model := ScriptedModel->New(script);
 				};
 			};
 			InAddress(endpoint, sent);
+			if(more <> Nil) {
+				each(i : more) {
+					if(<>StandIn(more->Get(i))) {
+						sent->AddBack(more->Get(i));
+					};
+				};
+			};
 			return sent;
 		}
 
@@ -8442,6 +8578,10 @@ model := ScriptedModel->New(script);
 		# what a request goes out with: the key, of any length, and the endpoint's header credentials. It is struck
 		# from errors and from what a log keeps
 		function : All(endpoint : AiEndpoint, key : String) ~ Vector<String> {
+			return All(endpoint, key, Nil);
+		}
+
+		function : All(endpoint : AiEndpoint, key : String, more : Vector<String>) ~ Vector<String> {
 			sent := Vector->New()<String>;
 			if(key <> Nil & key->Size() > 0) {
 				sent->AddBack(key);
@@ -8451,6 +8591,11 @@ model := ScriptedModel->New(script);
 				sent->AddBack(secrets->Get(i));
 			};
 			InAddress(endpoint, sent);
+			if(more <> Nil) {
+				each(i : more) {
+					sent->AddBack(more->Get(i));
+				};
+			};
 			return sent;
 		}
 
@@ -8485,6 +8630,13 @@ model := ScriptedModel->New(script);
 			each(i : held) {
 				Redactor->Add(held->Get(i));
 			};
+		}
+
+		#~
+		@hidden
+		~#
+		function : LinkSecrets(url : String) ~ Vector<String> {
+			return UrlSecrets(url, true);
 		}
 
 		# what an address holds that is secret, as Web.HTTP.WebCommon->MaskedUrl judges it: the user and password
@@ -8592,18 +8744,27 @@ model := ScriptedModel->New(script);
 		@return the reply
 		~#
 		function : Clean(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
-			reply->Strike(Sent(endpoint, key));
+			more := reply->GetSends();
+			reply->Strike(Sent(endpoint, key, more));
 			# what was too short to strike from an answer's words still goes from what is kept of the wire, and from a
 			# reply that failed: that is an error, and is masked whole
-			all := All(endpoint, key);
+			all := All(endpoint, key, more);
 			each(i : all) {
 				secret := all->Get(i);
 				if(secret->Size() > 0 & (secret->Size() < 8 | StandIn(secret))) {
 					if(<>reply->IsOk()) {
-						reply->Strike(All(endpoint, key));
+						reply->Strike(all);
 						reply->SetFailure(reply->GetKind(), Web.HTTP.WebCommon->Without(reply->GetError(), secret));
 					};
 					reply->StrikeWire(secret);
+				};
+			};
+			if(<>reply->IsOk()) {
+				error := Redactor->Scrub(reply->GetError(), more);
+				if(error <> Nil) {
+					if(<>error->Equals(reply->GetError())) {
+						reply->SetFailure(reply->GetKind(), error);
+					};
 				};
 			};
 			return Hidden(reply);
@@ -8798,12 +8959,12 @@ model := ScriptedModel->New(script);
 			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
 		}
 
-		# a request body as it is kept. A credential can go in the body itself: a hosted tool's token or header,
-		# which are registered with the redactor and not with the endpoint, and one inside an address, wherever the
+		# a request body as it is kept. A credential can go in the body itself: a hosted tool's token or header
+		# ('found', see AiKeys->Sent), and one inside an address, wherever the
 		# address was put (a typed or raw tool, an image or file, a raw member, a message). Every link in the body
 		# has its user, password and credential parameters struck here, so that no place needs a rule of its own
-		function : private : KeptRequest(written : String) ~ String {
-			return Web.HTTP.WebCommon->MaskedLinks(Redactor->Scrub(written));
+		function : private : KeptRequest(written : String, found : Vector<String>) ~ String {
+			return Web.HTTP.WebCommon->MaskedLinks(Redactor->Scrub(written, found));
 		}
 
 		# whether a transport's error says a time limit was reached
@@ -8940,6 +9101,7 @@ model := ScriptedModel->New(script);
 		@carrier : String;  # the header the key goes in
 		@refused_address : String; # the upload address a refusal of Open named
 		@limit_ms : Int;           # the longest a request may take, 0 for the usual waits (Within)
+		@sends : Vector<String>;   # the credentials the last request's body held (AiKeys->Sent)
 
 		#~
 		Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the
@@ -9020,6 +9182,9 @@ model := ScriptedModel->New(script);
 		@return the reply
 		~#
 		method : public : Clean(reply : AiReply) ~ AiReply {
+			if(reply->GetSends() = Nil) {
+				reply->Sends(@sends);
+			};
 			return AiWire->Clean(reply, @endpoint, @key);
 		}
 
@@ -9141,13 +9306,21 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
+		@hidden
+		~#
+		# the credentials of a request that goes out another way than through this object, over a WebSocket
+		method : public : Sends(secrets : Vector<String>) ~ Nil {
+			@sends := secrets;
+		}
+
+		#~
 		Takes what a request went out with out of a text the server sent
 		@param text the text, or Nil
 		@return the text with keys and header credentials struck
 		~#
 		method : public : Struck(text : String) ~ String {
 			if(text <> Nil) {
-				sent := AiWire->All(@endpoint, @key);
+				sent := AiWire->All(@endpoint, @key, @sends);
 				each(i : sent) {
 					text := Web.HTTP.WebCommon->StrikeJson(text, sent->Get(i));
 				};
@@ -9164,7 +9337,7 @@ model := ScriptedModel->New(script);
 		~#
 		method : public : StruckReply(text : String) ~ String {
 			if(text <> Nil) {
-				sent := AiWire->Sent(@endpoint, @key);
+				sent := AiWire->Sent(@endpoint, @key, @sends);
 				each(i : sent) {
 					text := Web.HTTP.WebCommon->StrikeJson(text, sent->Get(i));
 				};
@@ -9221,7 +9394,20 @@ model := ScriptedModel->New(script);
 					headers->AddBack(more->Get(i));
 				};
 			};
-			return AiWire->Connect(@endpoint, verb, "{$@base}{$path}", headers, data, file, content_type, accept, @who, @key, 600000, @limit_ms);
+			# what a JSON body holds that is a credential is struck from what this request brings back
+			found : Vector<String> := Nil;
+			if(data <> Nil & content_type <> Nil) {
+				if(content_type->StartsWith("application/json")) {
+					text := JsonParser->BytesToReplyText(data);
+					if(text <> Nil) {
+						found := AiKeys->Sent(System.Utility.StrictJson->Parse(text), Nil);
+					};
+				};
+			};
+			@sends := found;
+			outcome := AiWire->Connect(@endpoint, verb, "{$@base}{$path}", headers, data, file, content_type, accept, @who, @key, 600000, @limit_ms, found);
+			outcome->Sends(found);
+			return outcome;
 		}
 
 		method : private : Whole(outcome : AiOutcome) ~ AiResult<AiData> {
@@ -9310,17 +9496,139 @@ model := ScriptedModel->New(script);
 
 	# API keys: where they come from, and the guards against sending one over a connection that is not checked or not encrypted
 	class : private : AiKeys {
-		# what a program puts under a name that says it holds a credential (see AiLog->IsHeaderName) is a
-		# secret from then on, so that it is also taken out of what a server says back. 'name' is the name the
-		# value sits under, or Nil
-		function : Given(name : String, value : JsonElement) ~ Nil {
-			Given(name, value, false);
+		#~
+		@hidden
+		~#
+		# What a call sends as credentials, beside the key and what the endpoint holds, which are known already: the
+		# values of its body under names that say they hold one. It is struck from this call's reply, from what is
+		# kept of it, from its error and from its record, and from no other call's. 'body' is the request as it goes
+		# out and 'request' what it was made from, or Nil.
+		#
+		# One rule of names, for a tool written with AiHostedTool and for one written by hand: a member named for a
+		# credential (AiLog->IsHeaderName), and a header of a hosted server named for one (AiEndpoint->IsSecretName).
+		# A header given with AiHostedTool->AddHeader under another name holds one too when it is 8 characters or more
+		function : Sent(body : JsonElement, request : AiRequest) ~ Vector<String> {
+			found := Vector->New()<String>;
+			Configured(body, found);
+			if(request <> Nil) {
+				Carried(request, found);
+			};
+			return found;
+		}
+
+		#~
+		@hidden
+		~#
+		# the same, of a request before its body is built, as a log reads it to record the call or to compare it
+		function : Credentials(request : AiRequest) ~ Vector<String> {
+			found := Vector->New()<String>;
+			if(request = Nil) {
+				return found;
+			};
+			hosted := request->GetHostedTools();
+			each(i : hosted) {
+				tool := hosted->Get(i);
+				server := AiJs->Object();
+				server->Insert("type", tool->GetKindName());
+				url := tool->GetUrl();
+				if(url <> Nil) {
+					server->Insert("url", url);
+				};
+				token := tool->GetAuthorization();
+				if(token <> Nil) {
+					server->Insert("authorization", token);
+				};
+				headers := tool->GetHeaders();
+				if(headers->Size() > 0) {
+					named := AiJs->Object();
+					for(j := 0; j + 1 < headers->Size(); j += 2;) {
+						named->Insert(headers->Get(j), headers->Get(j + 1));
+					};
+					server->Insert("headers", named);
+				};
+				Given(Nil, server, found);
+				extra := tool->GetExtra();
+				if(extra <> Nil) {
+					names := extra->GetKeys()<String>;
+					each(j : names) {
+						name := names->Get(j);
+						Given(name, extra->Find(name), found);
+						if(name->Equals("headers")) {
+							Headers(extra->Find(name), found);
+						};
+					};
+				};
+			};
+			Carried(request, found);
+			Credentials(request->PeekOptions(), found);
+			return found;
+		}
+
+		#~
+		@hidden
+		~#
+		# the same, of the values written by hand among a model's options or a request's
+		function : Credentials(options : AiOptions) ~ Vector<String> {
+			found := Vector->New()<String>;
+			Credentials(options, found);
+			return found;
+		}
+
+		function : private : Credentials(options : AiOptions, found : Vector<String>) ~ Nil {
+			if(options = Nil) {
+				return;
+			};
+			given := AiJs->Child(options->ToJson(), "set");
+			if(AiJs->IsObject(given)) {
+				names := given->GetNames();
+				each(i : names) {
+					Given(names->Get(i), given->Get(names->Get(i)), found);
+				};
+			};
+		}
+
+		# what a request holds that its body does not tell apart: the items the program added to the conversation,
+		# and the headers of a hosted server under a name of the program's own
+		function : private : Carried(request : AiRequest, found : Vector<String>) ~ Nil {
+			conversation := request->GetConversation();
+			if(conversation <> Nil) {
+				entries := conversation->GetEntries();
+				each(i : entries) {
+					item := entries->Get(i)->GetItem();
+					if(item <> Nil) {
+						Given(Nil, item, found);
+					};
+				};
+			};
+			hosted := request->GetHostedTools();
+			each(i : hosted) {
+				headers := hosted->Get(i)->GetHeaders();
+				for(j := 0; j + 1 < headers->Size(); j += 2;) {
+					name := headers->Get(j);
+					value := headers->Get(j + 1)->Trim();
+					if(<>AiEndpoint->IsSecretName(name) & <>IsPlainHeader(name) & value->Size() >= 8) {
+						Add(value, found);
+					};
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# whether a header of a hosted server is known to hold no credential. One under any other name may, so it
+		# goes over plain http to this machine only
+		function : IsPlainHeader(name : String) ~ Bool {
+			lower := name->Trim()->ToLower();
+			return lower->Equals("accept") | lower->Equals("accept-encoding") | lower->Equals("accept-language")
+				| lower->Equals("cache-control") | lower->Equals("content-type") | lower->Equals("user-agent")
+				| lower->Equals("idempotency-key") | lower->Equals("x-idempotency-key");
 		}
 
 		# the credentials of a request body, where a program configures them: every member but the conversation,
 		# and the tools an item of the conversation brings. What was said, a tool call's arguments and a tool's
 		# result among it, holds no credential of the request's, whatever its members are called
-		function : Configured(body : JsonElement) ~ Nil {
+		function : private : Configured(body : JsonElement, found : Vector<String>) ~ Nil {
 			if(<>AiJs->IsObject(body)) {
 				return;
 			};
@@ -9334,19 +9642,24 @@ model := ScriptedModel->New(script);
 							item := value->Get(j);
 							if(AiJs->IsObject(item)) {
 								if(item->Has("tools")) {
-									Given("tools", item->Get("tools"));
+									Given("tools", item->Get("tools"), found);
 								};
 							};
 						};
 					};
 				}
 				else {
-					Given(name, value);
+					Given(name, value, found);
 				};
 			};
 		}
 
-		function : private : Given(name : String, value : JsonElement, credential : Bool) ~ Nil {
+		# what stands under a name that says it holds a credential. 'name' is the name the value sits under, or Nil
+		function : private : Given(name : String, value : JsonElement, found : Vector<String>) ~ Nil {
+			Given(name, value, false, found);
+		}
+
+		function : private : Given(name : String, value : JsonElement, credential : Bool, found : Vector<String>) ~ Nil {
 			if(value = Nil) {
 				return;
 			};
@@ -9355,7 +9668,7 @@ model := ScriptedModel->New(script);
 			};
 
 			if(AiJs->IsObject(value)) {
-				ServerHeaders(value);
+				ServerHeaders(value, found);
 				# a JSON Schema says what a member is, and its words are not secrets
 				schema := IsSchema(value);
 				names := value->GetNames();
@@ -9364,13 +9677,13 @@ model := ScriptedModel->New(script);
 					# nor is the word that says what kind a credential is, which would be struck wherever it is written
 					kind := member->Equals("type") & AiJs->IsString(value->Get(member));
 					under := credential & <>schema & <>kind;
-					Given(member, value->Get(member), under);
+					Given(member, value->Get(member), under, found);
 				};
 				return;
 			};
 			if(AiJs->IsArray(value)) {
 				for(i := 0; i < value->Size(); i += 1;) {
-					Given(Nil, value->Get(i), credential);
+					Given(Nil, value->Get(i), credential, found);
 				};
 				return;
 			};
@@ -9379,41 +9692,47 @@ model := ScriptedModel->New(script);
 			};
 
 			if(value->GetType() = JsonElement->JsonType->STRING) {
-				Secret(value->GetString());
+				Secret(value->GetString(), found);
 			}
 			else {
 				if(value->GetType() = JsonElement->JsonType->NUMBER) {
 					written := value->ToString();
 					if(written->Size() >= 8) {
-						Redactor->Add(written);
+						Add(written, found);
 					};
 				};
 			};
 		}
 
-		# the headers of an MCP server written out by hand, in any provider's form: those whose names say they
-		# hold a credential are secrets (Headers). What its address holds that is secret is one too, as a
-		# typed tool's is, so that it is also struck from what a server says back
-		function : private : ServerHeaders(server : JsonElement) ~ Nil {
+		# the headers of an MCP server, in any provider's form: those whose names say they hold a credential are
+		# secrets (Headers), and so is what its address holds that is secret. That of an address is masked from here
+		# on wherever it is written, as a link's credential is (see AiWire->HoldLink)
+		function : private : ServerHeaders(server : JsonElement, found : Vector<String>) ~ Nil {
 			kind := AiJs->Text(server, "type");
 			if(AiJs->Same(kind, "mcp") | AiJs->Same(kind, "mcp_server") | server->Has("url") | server->Has("server_url")) {
-				Headers(server->Get("headers"));
-				AiWire->HoldLink(AiJs->Text(server, "url"));
-				AiWire->HoldLink(AiJs->Text(server, "server_url"));
+				Headers(server->Get("headers"), found);
+				urls := [AiJs->Text(server, "url"), AiJs->Text(server, "server_url")];
+				each(i : urls) {
+					AiWire->HoldLink(urls[i]);
+					held := AiWire->LinkSecrets(urls[i]);
+					each(j : held) {
+						Add(held->Get(j), found);
+					};
+				};
 			};
 		}
 
-		# registers, of a JSON object of headers, the values whose names say they hold a credential. Any other is
-		# the server's routing, "X-Workspace: production" and the like, and its value an ordinary word
-		function : Headers(headers : JsonElement) ~ Nil {
+		# of a JSON object of headers, the values whose names say they hold a credential. Any other is the server's
+		# routing, "X-Workspace: production" and the like, and its value an ordinary word
+		function : private : Headers(headers : JsonElement, found : Vector<String>) ~ Nil {
 			if(<>AiJs->IsObject(headers)) {
 				return;
 			};
 			names := headers->GetNames();
 			each(i : names) {
 				value := headers->Get(names->Get(i));
-				if(AiJs->IsString(value) & AiEndpoint->IsCredentialName(names->Get(i))) {
-					Secret(value->GetString());
+				if(AiJs->IsString(value) & AiEndpoint->IsSecretName(names->Get(i))) {
+					Secret(value->GetString(), found);
 				};
 			};
 		}
@@ -9446,7 +9765,7 @@ model := ScriptedModel->New(script);
 		}
 
 		# a credential, and its token without the scheme before it
-		function : Secret(value : String) ~ Nil {
+		function : private : Secret(value : String, found : Vector<String>) ~ Nil {
 			if(value = Nil) {
 				return;
 			};
@@ -9455,25 +9774,32 @@ model := ScriptedModel->New(script);
 			if(value->Size() = 0 | value->StartsWith("[REDACTED")) {
 				return;
 			};
-			Redactor->Add(value);
+			Add(value, found);
 			space := value->FindLast(' ');
 			if(space > -1 & space + 1 < value->Size()) {
-				Redactor->Add(value->SubString(space + 1, value->Size() - space - 1));
+				Add(value->SubString(space + 1, value->Size() - space - 1), found);
 			};
 		}
 
-		# the value of a header an MCP server is sent. A log marks every one; one whose name says it holds a
-		# credential is a secret, and so is one long enough to be one under a name of the program's own
-		function : Header(name : String, value : String) ~ Nil {
-			if(AiEndpoint->IsCredentialName(name)) {
-				Secret(value);
-				return;
+		function : private : Add(value : String, found : Vector<String>) ~ Nil {
+			each(i : found) {
+				if(found->Get(i)->Equals(value)) {
+					return;
+				};
 			};
-			lower := name->Trim()->ToLower();
-			usual := lower->Equals("accept") | lower->Equals("accept-encoding") | lower->Equals("accept-language")
-				| lower->Equals("cache-control") | lower->Equals("content-type") | lower->Equals("user-agent");
-			if(<>usual & value->Trim()->Size() >= 8) {
-				Redactor->Add(value->Trim());
+			found->AddBack(value);
+		}
+
+		#~
+		@hidden
+		~#
+		# a key the program hands over as one (AiHostedTool->SetAuthorization) is masked from here on wherever it
+		# is written, with its token without a scheme before it
+		function : Register(value : String) ~ Nil {
+			held := Vector->New()<String>;
+			Secret(value, held);
+			each(i : held) {
+				Redactor->Add(held->Get(i));
 			};
 		}
 
@@ -10665,14 +10991,14 @@ reply := stream->GetReply();
 			url := "{$endpoint->GetUrl()}/messages";
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(AnthropicSource->New(@self, opened, endpoint, @model, key));
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -10692,7 +11018,7 @@ reply := stream->GetReply();
 			if(content = Nil) {
 				return reply;
 			};
-			secrets := AiWire->Sent(endpoint, key);
+			secrets := AiWire->Sent(endpoint, key, reply->GetSends());
 			Unsplit(content, "text", "text", secrets);
 			Unsplit(content, "thinking", "thinking", secrets);
 			return reply;
@@ -11440,6 +11766,7 @@ reply := stream->GetReply();
 		@message : AnthropicMessage;
 		@sse : AiSse;
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@reply : AiReply;
 		@over : Bool;
 
@@ -11460,7 +11787,10 @@ reply := stream->GetReply();
 			@endpoint := endpoint;
 			@model := model;
 			@key := key;
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 			@message := AnthropicMessage->New();
 			@sse := AiSse->New(@body);
 		}
@@ -11553,6 +11883,7 @@ reply := stream->GetReply();
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
 
@@ -13250,7 +13581,7 @@ while(stream->HasNext()) {
 			spoken := SpokenType(body);
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
@@ -13259,7 +13590,7 @@ while(stream->HasNext()) {
 				return AiReply->Streaming(source);
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, url, headers, body, "the OpenAI API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -13432,8 +13763,15 @@ reply->GetText()->PrintLine();
 		# under a credential's name is a secret from here on, as it is for a request. Why it must not go to
 		# this endpoint, or Nil
 		method : public : HoldCredentials(body : JsonElement, endpoint : AiEndpoint) ~ String {
-			AiKeys->Configured(body);
 			return AiWire->Exposes(endpoint, body);
+		}
+
+		#~
+		@hidden
+		~#
+		# what such a body sends as credentials, as a request of this model's does (AiKeys->Sent)
+		method : public : Credentials(body : JsonElement, request : AiRequest) ~ Vector<String> {
+			return AiKeys->Sent(body, request);
 		}
 
 		#~
@@ -14000,8 +14338,8 @@ reply->GetText()->PrintLine();
 		@hidden
 		~#
 		# the source of a reply read from somewhere else, such as a WebSocket: see API.OpenAI.ResponsesSocket
-		method : public : Source(feed : AiEventFeed, endpoint : AiEndpoint, key : String) ~ AiSource {
-			return OpenAIResponsesSource->New(@self, feed, endpoint, @model, key);
+		method : public : Source(feed : AiEventFeed, endpoint : AiEndpoint, key : String, sends : Vector<String>) ~ AiSource {
+			return OpenAIResponsesSource->New(@self, feed, endpoint, @model, key, sends);
 		}
 
 		#~
@@ -14267,14 +14605,14 @@ reply->GetText()->PrintLine();
 			url := "{$endpoint->GetUrl()}/responses";
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(OpenAIResponsesSource->New(@self, opened, endpoint, @model, key));
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -14308,7 +14646,7 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
-			secrets := AiWire->Sent(endpoint, key);
+			secrets := AiWire->Sent(endpoint, key, reply->GetSends());
 			struck := joined;
 			each(i : secrets) {
 				struck := Web.HTTP.WebCommon->Without(struck, secrets->Get(i));
@@ -14362,6 +14700,7 @@ reply->GetText()->PrintLine();
 		@key : String;
 		@events : OpenAIChatEvents;
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@reply : AiReply;
 		@over : Bool;
 		@said : Int;
@@ -14387,7 +14726,10 @@ reply->GetText()->PrintLine();
 			@endpoint := endpoint;
 			@model := model;
 			@key := key;
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 			@events := OpenAIChatEvents->New(@body);
 		}
 
@@ -14467,6 +14809,7 @@ reply->GetText()->PrintLine();
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Label(@reply, @spoken);
 
@@ -14496,6 +14839,7 @@ reply->GetText()->PrintLine();
 		@key : String;
 		@events : OpenAIResponseEvents;
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@reply : AiReply;
 		@over : Bool;
 		@said : Bool;    # text has been handed out
@@ -14515,17 +14859,22 @@ reply->GetText()->PrintLine();
 			Set(endpoint, model, Nil);
 		}
 
-		New(reader : OpenAIModel, feed : AiEventFeed, endpoint : AiEndpoint, model : String, key : String) {
+		New(reader : OpenAIModel, feed : AiEventFeed, endpoint : AiEndpoint, model : String, key : String, sends : Vector<String>) {
 			@reader := reader;
 			@feed := feed;
 			Set(endpoint, model, key);
+			@sends := sends;
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, sends));
 		}
 
 		method : private : Set(endpoint : AiEndpoint, model : String, key : String) ~ Nil {
 			@endpoint := endpoint;
 			@model := model;
 			@key := key;
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 			@events := OpenAIResponseEvents->New(@body);
 		}
 
@@ -14639,6 +14988,7 @@ reply->GetText()->PrintLine();
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
 
@@ -19264,6 +19614,15 @@ reply := stream->GetReply();
 		}
 
 		#~
+		@hidden
+		~#
+		# 'text', the error of a service call of library gemini that sent 'body', made from 'request', without what
+		# that call sent as credentials
+		method : public : StrikeSent(text : String, body : JsonElement, request : AiRequest) ~ String {
+			return Redactor->Scrub(text, AiKeys->Sent(body, request));
+		}
+
+		#~
 		Builds the request body for a conversation, public so it can be inspected without a server. It holds
 		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
 		that asks for that. CachedContent and GeminiBatch of library gemini send what it builds.
@@ -20274,14 +20633,14 @@ reply := stream->GetReply();
 
 			if(request->IsStreamed()) {
 				body := BuildBody(request);
-				opened := AiWire->Open(endpoint, "{$base}:streamGenerateContent?alt=sse", headers, body, "the Gemini API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, "{$base}:streamGenerateContent?alt=sse", headers, body, "the Gemini API", key, KeepsWire(request), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(GeminiSource->New(@self, opened, endpoint, @model, key, Expected(body)));
 			};
 
-			outcome := AiWire->Post(endpoint, "{$base}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, "{$base}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -20299,7 +20658,7 @@ reply := stream->GetReply();
 		method : public : Unsplit(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
 			candidates := AiJs->Child(reply->GetRaw(), "candidates");
 			if(AiJs->IsArray(candidates)) {
-				secrets := AiWire->Sent(endpoint, key);
+				secrets := AiWire->Sent(endpoint, key, reply->GetSends());
 				each(i : candidates->Size()) {
 					parts := AiJs->Child(AiJs->Child(candidates->Get(i), "content"), "parts");
 					if(AiJs->IsArray(parts)) {
@@ -21220,14 +21579,14 @@ model->Generate(request)->GetText()->PrintLine();
 			url := "{$endpoint->GetUrl()}/interactions";
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the Gemini API", key, KeepsWire(request));
+				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(InteractionSource->New(@self, opened, endpoint, @model, key));
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -21245,7 +21604,7 @@ model->Generate(request)->GetText()->PrintLine();
 		method : public : Unsplit(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
 			steps := GeminiChecks->ArrayOf(reply->GetRaw(), "steps");
 			if(steps <> Nil) {
-				secrets := AiWire->Sent(endpoint, key);
+				secrets := AiWire->Sent(endpoint, key, reply->GetSends());
 				Unsplit(steps, "model_output", "content", secrets);
 				Unsplit(steps, "thought", "summary", secrets);
 			};
@@ -23034,6 +23393,7 @@ model->Generate(request)->GetText()->PrintLine();
 		@bounded : Bool;
 		@done : Bool;                # the end mark [DONE] has been read
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@reply : AiReply;
 		@error : String;
 		@over : Bool;
@@ -23060,7 +23420,10 @@ model->Generate(request)->GetText()->PrintLine();
 			@message := GeminiMessage->New();
 			@tail := System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->GEMINI);
 			@body->Follow(@tail);
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 		}
 
 		method : public : Next() ~ AiPart {
@@ -23189,6 +23552,7 @@ model->Generate(request)->GetText()->PrintLine();
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
 
@@ -24396,6 +24760,7 @@ model->Generate(request)->GetText()->PrintLine();
 		@key : String;
 		@message : AiInteraction;
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@reply : AiReply;
 		@over : Bool;
 
@@ -24419,7 +24784,10 @@ model->Generate(request)->GetText()->PrintLine();
 			@body->Follow(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->INTERACTIONS));
 			@sse := AiSse->New(@body);
 			@message := AiInteraction->New();
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 		}
 
 		method : public : Next() ~ AiPart {
@@ -24516,6 +24884,7 @@ model->Generate(request)->GetText()->PrintLine();
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
 
@@ -25241,14 +25610,14 @@ while(stream->HasNext()) {
 				headers->AddBack("accept");
 				headers->AddBack("application/x-ndjson");
 				# the server says nothing while it loads a model, so a read waits as it does for a whole reply
-				opened := AiWire->Open(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs());
+				opened := AiWire->Open(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs(), request);
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(OllamaSource->New(@self, AiBody->New(opened->GetStream()), opened, endpoint, @model, key, completion));
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs());
+			outcome := AiWire->Post(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -25563,6 +25932,7 @@ while(stream->HasNext()) {
 		@key : String;
 		@completion : Bool;
 		@out : AiHandout;
+		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@text : String;
 		@thinking : String;
 		@calls : JsonElement;
@@ -25586,7 +25956,10 @@ while(stream->HasNext()) {
 			@model := model;
 			@key := key;
 			@completion := completion;
-			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			if(@opened <> Nil) {
+				@sends := @opened->GetSends();
+			};
+			@out := AiHandout->New(AiWire->Sent(endpoint, key, @sends));
 			@text := String->New();
 			@thinking := String->New();
 			@calls := AiJs->Array();
@@ -25897,6 +26270,7 @@ while(stream->HasNext()) {
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
+			@reply->Sends(@sends);
 			AiWire->Clean(@reply, @endpoint, @key);
 
 			# a call is handed out once the reply says it stopped to call it, and an image once it is all here
@@ -26196,7 +26570,7 @@ made := embedder->Embed(["red apples"]);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/embeddings", headers, BuildBody(request), "the OpenAI API", key, false, 0);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/embeddings", headers, BuildBody(request), "the OpenAI API", key, false, 0, Nil);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
@@ -26413,7 +26787,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				headers->AddBack(key);
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:batchEmbedContents", headers, BuildBody(request), "the Gemini API", key, false, 0);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:batchEmbedContents", headers, BuildBody(request), "the Gemini API", key, false, 0, Nil);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
@@ -26577,7 +26951,7 @@ made := embedder->Embed(["red apples", "green pears"]);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}/api/embed", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, false, 0);
+			outcome := AiWire->Post(endpoint, "{$url}/api/embed", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, false, 0, Nil);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
@@ -26764,6 +27138,7 @@ else {
 		@send_schema : Bool;
 		@instruction : String;
 		@listed : Int;
+		@kept_in : AiLog;   # the log of the agent the question is asked for, or Nil
 
 		#~
 		Constructor
@@ -26810,6 +27185,15 @@ else {
 		~#
 		method : public : SetNativeSchema(send : Bool) ~ StructuredCall {
 			@send_schema := send;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		# the log of the agent this is asked for (AgentAsk): each call is recorded there, or replayed from it
+		method : public : KeptIn(log : AiLog) ~ StructuredCall {
+			@kept_in := log;
 			return @self;
 		}
 
@@ -26929,7 +27313,7 @@ else {
 			while(attempt <= @retries) {
 				attempt += 1;
 
-				answer := @model->Generate(Request(turns));
+				answer := @model->GenerateFor(Request(turns), @kept_in);
 				outcome->Asked(answer);
 				if(<>answer->IsOk()) {
 					reason := answer->GetError();
@@ -27021,7 +27405,9 @@ else {
 	recorded (see Redactor): each is replaced with a mark of its own, "[REDACTED:" and sixteen digits of a
 	hash of the key and of a random salt the log keeps. So a request with another key, or with the text
 	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
-	Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the
+	Redactor->Add has to be added for the replay too. What a call sends as a credential in its body, a hosted
+	tool's token or header and a value under a credential's name, is taken out of that call's record in the
+	same way and of no other call's; a replay works it out from the request. The marks are made of the keys: someone who has the
 	log can try candidates for a short or guessable key against them. A log also holds prompts, replies
 	and tool results in full. Keep the file as private as those; Save() makes it readable by its owner
 	alone.
@@ -27098,6 +27484,8 @@ if(log->GetMismatch() <> Nil) {
 		@asked : Int;
 		@owner : Int;
 		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
+		@call_secrets : Vector<String>;   # what the call being recorded or compared sends as credentials (AiKeys->Credentials)
+		@model_secrets : Vector<String>;  # of those, what the model's own options hold, for an agent's run
 		@version : Int;                  # 3, or 2 for a tape that was loaded
 		@lock : ThreadMutex;             # direct calls come from any thread
 		@running : Bool;                 # an agent's run is on: it writes the model calls
@@ -27667,6 +28055,8 @@ if(log->GetMismatch() <> Nil) {
 			@next := 0;
 			@asked := 0;
 			@mismatch := Nil;
+			@call_secrets := Nil;
+			@model_secrets := Nil;
 			@head := Nil;
 			@held := false;
 			@owner := Thread->GetCurrentId();
@@ -27746,7 +28136,10 @@ if(log->GetMismatch() <> Nil) {
 				json := AiJs->Object();
 				json->Insert("provider", name);
 			};
-			json->Insert("ai_options", Masked(options->ToJson()));
+			critical(@lock) {
+				@call_secrets := AiKeys->Credentials(options);
+				json->Insert("ai_options", Masked(options->ToJson()));
+			};
 			return json->ToString();
 		}
 
@@ -27755,6 +28148,8 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# what the model of an agent's run asks with, taken before each call
 		method : public : Asks(name : String, settings : String, options : AiOptions) ~ Nil {
+			@model_secrets := AiKeys->Credentials(options);
+			@call_secrets := @model_secrets;
 			full := WithOptions(name, settings, options);
 			if(full <> Nil) {
 				Settings(full);
@@ -28907,7 +29302,7 @@ if(log->GetMismatch() <> Nil) {
 		# replay must find what the log handed it as it was. A stretch that reaches past a mark
 		# on either side takes the mark with it
 		method : private : Taken(text : String) ~ Bool[] {
-			spans := Redactor->Spans(text);
+			spans := Redactor->Spans(text, @call_secrets);
 			if(<>@plain_links) {
 				Linked(text, spans);
 			};
@@ -29903,8 +30298,25 @@ if(log->GetMismatch() <> Nil) {
 			Asked(request);
 		}
 
+		# 'first' with what is in 'second' added, either of which may be Nil
+		function : private : Together(first : Vector<String>, second : Vector<String>) ~ Vector<String> {
+			both := Vector->New()<String>;
+			if(first <> Nil) {
+				each(i : first) {
+					both->AddBack(first->Get(i));
+				};
+			};
+			if(second <> Nil) {
+				each(i : second) {
+					both->AddBack(second->Get(i));
+				};
+			};
+			return both;
+		}
+
 		# reads the request that is about to go out, whichever thread asks
 		method : private : Asked(request : AiRequest) ~ Nil {
+			@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
 			@sent_same := Int->New[1];
 			@sent := Messages(request, @sent_same);
 			@sent_head := Head(request);
@@ -29941,6 +30353,9 @@ if(log->GetMismatch() <> Nil) {
 				return;
 			};
 			critical(@lock) {
+				if(answered <> Nil) {
+					@call_secrets := Together(@call_secrets, answered->GetSends());
+				};
 				Push(ModelEvent(reply, provider, failure, halt, why, http_retries, refused, answered)->ToString());
 			};
 		}
@@ -30817,6 +31232,9 @@ if(log->GetMismatch() <> Nil) {
 				@run_thread := Thread->GetCurrentId();
 				if(running) {
 					@runs += 1;
+					# what an earlier call sent is not this run's
+					@call_secrets := Nil;
+					@model_secrets := Nil;
 				};
 			};
 		}
@@ -30898,9 +31316,10 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# a direct call that is about to go out: the system prompt and the tools, then each message, as a replay
 		# compares them. Read before the model is asked, which is handed the conversation itself
-		method : public : Ask(request : AiRequest) ~ Vector<String> {
+		method : public : Ask(request : AiRequest, options : AiOptions) ~ Vector<String> {
 			asked := Vector->New()<String>;
 			critical(@lock) {
+				@call_secrets := Together(AiKeys->Credentials(request), AiKeys->Credentials(options));
 				gave_up := @gave_up;
 				head := Head(request);
 				messages := Described(request);
@@ -30909,6 +31328,11 @@ if(log->GetMismatch() <> Nil) {
 				asked->AddBack(head);
 				# and the runs of an agent the log has seen: one that starts while the call is out is in its way
 				asked->AddBack(@runs->ToString());
+				# then what the call sends as credentials, for its record, and the messages
+				asked->AddBack(@call_secrets->Size()->ToString());
+				each(i : @call_secrets) {
+					asked->AddBack(@call_secrets->Get(i));
+				};
 				each(i : messages) {
 					asked->AddBack(messages->Get(i));
 				};
@@ -30932,15 +31356,21 @@ if(log->GetMismatch() <> Nil) {
 					written := false;
 				}
 				else {
+					first := 4 + asked->Get(3)->ToInt();
+					held := Vector->New()<String>;
+					for(i := 4; i < first; i += 1;) {
+						held->AddBack(asked->Get(i));
+					};
+					@call_secrets := Together(held, reply->GetSends());
 					SettingsOf(name, settings);
 					@sent_head := asked->Get(1);
 					@sent := Vector->New()<String>;
 					@sent_same := Int->New[1];
 					agreeing := true;
-					for(i := 3; i < asked->Size(); i += 1;) {
+					for(i := first; i < asked->Size(); i += 1;) {
 						message := asked->Get(i);
 						@sent->AddBack(message);
-						if(agreeing & i - 3 < @seen->Size() & message->Equals(@seen->Get(i - 3))) {
+						if(agreeing & i - first < @seen->Size() & message->Equals(@seen->Get(i - first))) {
 							@sent_same[0] += 1;
 						}
 						else {
@@ -30975,9 +31405,11 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# the recorded answer to a direct call, never Nil: a failure of the kind CONFIG when the call is not
 		# the one the recording has
-		method : public : Replay(name : String, settings : String, request : AiRequest) ~ AiReply {
+		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions) ~ AiReply {
 			reply : AiReply;
 			critical(@lock) {
+				@model_secrets := AiKeys->Credentials(options);
+				@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
 				SettingsOf(name, settings);
 				event : JsonElement;
 				why : String;
@@ -31024,6 +31456,9 @@ if(log->GetMismatch() <> Nil) {
 		method : public : AskEmbed(request : AiEmbedRequest) ~ Vector<String> {
 			asked := Vector->New()<String>;
 			critical(@lock) {
+				# an embedding call sends no credential in its body, and an earlier call's are not its own
+				@call_secrets := Nil;
+				@model_secrets := Nil;
 				gave_up := @gave_up;
 				text := Embedding(request);
 				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
@@ -31062,6 +31497,7 @@ if(log->GetMismatch() <> Nil) {
 					written := false;
 				}
 				else {
+					@call_secrets := Nil;
 					SettingsOf(name, settings);
 					event := AiJs->Object();
 					event->Insert("event", "embed");
@@ -31160,6 +31596,8 @@ if(log->GetMismatch() <> Nil) {
 		method : public : ReplayEmbed(name : String, settings : String, request : AiEmbedRequest) ~ AiEmbeddings {
 			made : AiEmbeddings;
 			critical(@lock) {
+				@call_secrets := Nil;
+				@model_secrets := Nil;
 				SettingsOf(name, settings);
 				asked := Embedding(request);
 				event : JsonElement;
@@ -31632,6 +32070,7 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : NextModel(request : AiRequest) ~ JsonElement {
+			@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
 			@asked += 1;
 			call := @asked;
 			event := Take("model", "the model is asked (call {$call})");

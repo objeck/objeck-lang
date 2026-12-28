@@ -2038,7 +2038,8 @@ class OpenAIFeaturesTest {
 		waited := StoredResponse->Wait(Endpoint(), "resp_sick", 100, 900);
 		elapsed := timer->GetElapsedTime();
 		Check("Wait keeps the last reply when an error body outlasts the time", waited->IsOk() &
-			Same(waited->GetRawStopReason(), "queued") & @sick >= 2 & elapsed >= 0.8, "{$@sick} {$elapsed} {$waited->GetError()}");
+			Same(waited->GetRawStopReason(), "queued") & @sick >= 2 & elapsed >= 0.8 & elapsed < 2.5,
+			"{$@sick} {$elapsed} {$waited->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 
 		# an error's body that does not come is a timeout with no overall limit too
@@ -2814,6 +2815,9 @@ class OpenAIFeaturesTest {
 			endpoint->AddHeader("X-Trace", "t1");
 			moved := socket->Generate("x");
 			Check("a header that is no credential leaves the socket in use", moved->IsOk(), moved->GetError());
+			endpoint->AddHeader("Authorization", "Bearer tenant-a-token");
+			moved := socket->Generate("x");
+			Check("and so does the same credential header given twice", moved->IsOk(), moved->GetError());
 			@messages := Vector->New()<String>;
 			endpoint->GetHeaders()->Set("Bearer tenant-b-token", 1);
 			moved := socket->Generate("x");

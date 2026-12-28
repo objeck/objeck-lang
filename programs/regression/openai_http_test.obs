@@ -154,6 +154,8 @@ class OpenAiHttpTest {
 		RawChoice();
 		Unstruck();
 		Cleartext();
+		PerCall();
+		PerCallService();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -316,10 +318,21 @@ class OpenAiHttpTest {
 
 		# a server with no credential, and one reached on this machine, go out as before
 		request := AiRequest->New("hi");
-		request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse")->AddHeader("x-team", "blue"));
+		plain := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		plain->AddHeader("Accept", "text/event-stream")->AddHeader("User-Agent", "objeck-test")->AddHeader("Idempotency-Key", "order-7");
+		request->AddHostedTool(plain);
 		reply := model->Generate(request);
-		error := reply->GetError() ?? "";
-		Check("a server with no credential is not held back", <>reply->IsOk() & reply->GetKind() <> AiStatus->Kind->CONFIG);
+		Check("a server with no credential is not held back: it is tried",
+			<>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & reply->GetAttempts() > 0);
+		unfamiliar := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		unfamiliar->AddHeader("X-Subscription", "sub-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(unfamiliar);
+		Fails("a header whose name is not known", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		Fails("streamed", Read(model->Stream(request)), AiStatus->Kind->CONFIG, "hosted server's credential");
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'s','server_url':'https://mcp.example.com/sse','headers':{'X-Subscription':'x'}}]")));
+		Fails("and written by hand", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
 		request := AiRequest->New("hi");
 		request->AddHostedTool(token);
 		Push(Response("[" + Message("ok") + "]"));
@@ -334,6 +347,163 @@ class OpenAiHttpTest {
 		Push(Response("[" + Message("Order order-1042 shipped, session-7788") + "]"));
 		reply := model->Generate("Where is order-1042?");
 		Says("an idempotency key is not struck, a session token is", reply->GetText(), "Order order-1042 shipped, [redacted]");
+	}
+
+	# what a call sends as a credential is hidden in that call's outputs: the reply, its pieces, the kept bodies, an
+	# error, the saved log and its replay. What it does not send as one is left as it is, and so is a later call
+	function : PerCall() ~ Nil {
+		"-- what a call sends as a credential is hidden, from that call alone"->PrintLine();
+		echoed := "h=call-only-header-aaaa c=call-only-custom-bbbb v=call-only-value-cccc w=routing-east-1 o=order-1042";
+		hidden := "h=[redacted] c=[redacted] v=[redacted] w=routing-east-1 o=order-1042";
+		path := "openai_http_test_call.jsonl";
+		File->Delete(path);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(echoed) + "]"));
+		reply := model->Generate(Guarded());
+		Says("the reply", reply->GetText(), hidden);
+		Sifted("the kept request", reply->GetRequestBody());
+		Sifted("the kept answer", reply->GetResponseBody());
+		Check("saved", log->Save(path));
+		saved := System.IO.Filesystem.FileReader->ReadFile(path);
+		Sifted("the saved log", saved);
+		replay := Responses();
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate(Guarded());
+		Check("it replays", reply->IsOk() & again->GetMismatch() = Nil);
+		Sifted("the replayed reply", reply->GetText());
+		File->Delete(path);
+
+		# in pieces, each value cut in two
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		cuts := ["h=call-only-hea", "der-aaaa c=call-only-cus", "tom-bbbb v=call-only-val", "ue-cccc w=routing-east-1 o=order-1042"];
+		each(i : cuts) {
+			cut := cuts[i];
+			events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'{$cut}'");
+		};
+		said := Message(echoed);
+		events += Event("response.output_item.done", "'output_index':0,'item':{$said}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m','output':[{$said}],'usage':{'input_tokens':5,'output_tokens':6}}");
+		model := Responses();
+		model->SetLog(AiLog->New());
+		PushEvents(events);
+		reply := Read(model->Stream(Guarded()));
+		Says("the streamed pieces", @pieces, hidden);
+		Says("the streamed reply", reply->GetText(), hidden);
+		Sifted("the streamed call's request", reply->GetRequestBody());
+		Sifted("the streamed call's answer", reply->GetResponseBody());
+
+		# an error that quotes them, also as base64 has one
+		encoded := Cipher.Encrypt->Base64("call-only-header-aaaa"->ToByteArray())->Trim();
+		refused := "{'error':{'message':'bad {$echoed} b={$encoded}','type':'invalid_request_error'}}";
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Mock->Push(400, "application/json", Q(refused));
+		reply := model->Generate(Guarded());
+		error := reply->GetError() ?? "";
+		Sifted("the error", error);
+		Check("nor as base64: {$error}", <>error->Has(encoded));
+		Sifted("the refused answer", reply->GetResponseBody());
+		Sifted("the log of a failure", log->ToString());
+		Mock->Push(400, "application/json", Q(refused));
+		reply := Read(Responses()->Stream(Guarded()));
+		Sifted("a streamed call's error", reply->GetError());
+		PushEvents(Event("error", "'message':'bad {$echoed}','code':'x'"));
+		reply := Read(Responses()->Stream(Guarded()));
+		Sifted("an error event", reply->GetError());
+
+		# one written by hand among the model's own options is the call's too
+		token := "call-only-model-eeee";
+		options := Q("[{'type':'mcp','server_label':'m','server_url':'https://mcp.example.com/m','authorization':'{$token}'}]");
+		path := "openai_http_test_call.jsonl";
+		log := AiLog->New();
+		model := Responses();
+		model->GetOptions()->Set("tools", JsonParser->TextToElement(options));
+		model->SetLog(log);
+		Push(Response("[" + Message("t={$token}") + "]"));
+		reply := model->Generate("is it {$token}?");
+		Says("the model's own: the reply", reply->GetText(), "t=[redacted]");
+		Check("and its log", <>log->ToString()->Has(token) & log->Save(path));
+		replay := Responses();
+		replay->GetOptions()->Set("tools", JsonParser->TextToElement(options));
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate("is it {$token}?");
+		Check("which replays", reply->IsOk() & again->GetMismatch() = Nil);
+		File->Delete(path);
+
+		# and one in an item the program added to the conversation
+		held := "call-only-item-ffff";
+		asks := AiRequest->New("approve");
+		asks->GetConversation()->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_2','approve':true,'api_key':'{$held}'}")));
+		Push(Response("[" + Message("i={$held}") + "]"));
+		reply := Responses()->Generate(asks);
+		Says("an added item: the reply", reply->GetText(), "i=[redacted]");
+
+		# a later call that sends none of them is left as it is written
+		later := "call-only-header-aaaa call-only-custom-bbbb call-only-value-cccc call-only-item-ffff";
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(later) + "]"));
+		reply := model->Generate("say {$later}");
+		Says("a later reply", reply->GetText(), later);
+		request_body := reply->GetRequestBody() ?? "";
+		response_body := reply->GetResponseBody() ?? "";
+		Check("a later call's request", request_body->Has(later));
+		Check("its answer", response_body->Has(later));
+		written := log->ToString();
+		Check("and its log", written->Has("say {$later}") & <>written->Has("[REDACTED"));
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no {$later}','type':'t'}}"));
+		reply := Responses()->Generate("x");
+		error := reply->GetError() ?? "";
+		Check("and its error: {$error}", error->Has(later));
+	}
+
+	# a hosted server with a header the credential rule names, one under a name of the program's own, and, written
+	# by hand, a token beside routing headers
+	function : Guarded() ~ AiRequest {
+		request := AiRequest->New("Where is order-1042, by routing-east-1?");
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("x-session-token", "call-only-header-aaaa");
+		server->AddHeader("x-subscription", "call-only-custom-bbbb");
+		request->AddHostedTool(server);
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'r','server_url':'https://mcp.example.com/r','authorization':'call-only-value-cccc','headers':{'x-workspace':'routing-east-1','idempotency-key':'order-1042'}}]")));
+		return request;
+	}
+
+	# no credential of Guarded's is in a text, and its routing is where the text holds anything of the call
+	function : Sifted(what : String, text : String) ~ Nil {
+		held := text ?? "";
+		pass := held->Size() > 0 & <>held->Has("call-only-header-aaaa") & <>held->Has("call-only-custom-bbbb")
+			& <>held->Has("call-only-value-cccc");
+		if(held->Has("Where is ")) {
+			pass := pass & held->Has("Where is order-1042, by routing-east-1?");
+		};
+		if(<>pass) {
+			"  got: {$held}"->PrintLine();
+		};
+		Check(what, pass);
+	}
+
+	# a service's call, with a credential in its body: its error, and a later call's
+	function : PerCallService() ~ Nil {
+		"-- a service call's credentials"->PrintLine();
+		rest := AiRest->New(Endpoint(), "the service", "OPENAI_HTTP_TEST_NO_KEY", "api.example.invalid");
+		body := Q("{'tools':[{'type':'mcp','server_url':'https://mcp.example.com','authorization':'call-only-service-dddd'}]}");
+		refused := "{'error':{'message':'bad call-only-service-dddd','type':'t'}}";
+		Mock->Push(400, "application/json", Q(refused));
+		sent := rest->Send("POST", "/things", body->ToByteArray(), "application/json");
+		error := sent->GetError() ?? "";
+		Check("struck from the error: {$error}", error->Has("bad ") & <>error->Has("call-only-service-dddd"));
+		Mock->Push(400, "application/json", Q(refused));
+		sent := rest->Send("POST", "/things", "{}"->ToByteArray(), "application/json");
+		error := sent->GetError() ?? "";
+		Check("not from a later one's: {$error}", error->Has("bad call-only-service-dddd"));
 	}
 
 	# whether the call worked, and what its tool_choice said at each path

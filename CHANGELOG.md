@@ -240,6 +240,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   failed, and a service's answer or a downloaded line that reports an `error`), the secrets in an address and
   what an `AiLog` keeps are masked as before, a short key included, so a log of such a run holds `[redacted]`
   where the reply said the word.
+- **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
+  holds under a credential's name, a hosted tool's token and headers among them, are taken out of that call's
+  reply, stream pieces, errors, kept request and answer, and log record. Only what the program hands over as a
+  key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,
+  `AiHostedTool->SetAuthorization`, `Redactor->Add`, and what an address holds that is secret. So a hosted
+  tool's password that a later call repeats is left as written there; give it to `Redactor->Add` to hide it
+  everywhere.
+- **A hosted tool's header under a name of your own goes over plain `http` to this machine only** (`API.AI`).
+  Any name but `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`,
+  `Content-Type`, `User-Agent` and `Idempotency-Key` may hold a credential. Use `https`, or set
+  `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1` for testing.
 - **An agent goes on with a turn Claude paused** (`pause_turn`, a long turn of hosted tools) instead of
   ending with an error: the conversation goes back with the paused turn, and the answer is the whole turn's
   text. Each time counts as a step, so a turn that stays paused ends with `budget_steps`, and the run's budget
@@ -939,7 +950,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   four agent backends say which provider, model, address, token limit and temperature they ask with
   (`GetSettings()`), a tape records it with each model call, and a replay with another model or setting
   stops with `replay_mismatch` and names both. `SetCheckSettings(false)` turns that off.
-- **Record and replay for agents** (`AiLog`, `Agent->SetLog`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
+- **Record and replay for agents** (`AiLog`, `Agent->SetLog`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where. A typed question asked of the agent (`Weather->Ask(agent, prompt)`) is recorded and replayed with its runs.
 - **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
 - **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
 - **Let Cord, the tennis example, chooses a shot by what the ball should do.** Topspin is the attacking ball and goes away from the other player, or passes at an angle or down the line when they are at the net; slice slows the point and buys time to get back; flat goes for the winner, harder and lower over the net, and misses more; a lob goes over a player at the net. The computer chooses the same way, and the in-game guide says what each shot is for. The game also has a knockout tournament of eight, and tessellation shaders for the players and the net on a 4.1 context, with a plain path without them.

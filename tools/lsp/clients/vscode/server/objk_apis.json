@@ -333,7 +333,7 @@
 			"description": "A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only by a model that supports \"hosted_tools\".",
 			"functions": {
 				"AddHeader": {
-					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential, or one of 8 characters or more under a name of your own, is also masked wherever else it is written.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
+					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential, or one of 8 characters or more under a name of your own, is also taken out of the reply, the errors and the record of each call that sends the tool, and of no other call: Redactor->Add hides it everywhere. A request with a header under any name but Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, User-Agent and Idempotency-Key goes over plain http to this machine only, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
 				},
 				"CodeExecution": {
 					"descriptions": ["**Running code on the provider's machines**\n\n```function : CodeExecution() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
@@ -398,7 +398,7 @@
 			}
 		},
 		"API.AI.AiLog": {
-			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nA credential in a link is taken out too, registered or not: the user and password before the host and the value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the like, such as api_key). A prompt that held one replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
+			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. What a call sends as a credential in its body, a hosted tool's token or header and a value under a credential's name, is taken out of that call's record in the same way and of no other call's; a replay works it out from the request. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nA credential in a link is taken out too, registered or not: the user and password before the host and the value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the like, such as api_key). A prompt that held one replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
 				"Add": {
 					"descriptions": ["**Appends text to a buffer**\n\n```function : Add(buffer:String, value:String) ~ Nil```\n\n\n\nbuffer: String\n\nvalue: String\n\nreturn: Nil"]
@@ -1686,10 +1686,10 @@
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AiReply&gt;)```\n\n\n\nscript: Vector&lt;AiReply&gt;", "**Constructor for a body that was read**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement", "**Constructor for a failure**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]
 				},
 				"Open": {
-					"descriptions": ["**POSTs a JSON body and leaves a good answer to be read as it arrives. The checks, the headers, the retries and what an answer that failed says are those of Post**\n\n```function : Open() ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nreturn: AiOutcome"]
+					"descriptions": ["**POSTs a JSON body and leaves a good answer to be read as it arrives. The checks, the headers, the retries and what an answer that failed says are those of Post**\n\n```function : Open() ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nrequest: AiRequest\n\nreturn: AiOutcome"]
 				},
 				"Post": {
-					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool, ) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nwait_ms: Int\n\nreturn: AiOutcome"]
+					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool, request:AiRequest) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nwait_ms: Int\n\nrequest: AiRequest\n\nreturn: AiOutcome"]
 				},
 				"Sent": {
 					"descriptions": ["**Says what the transport saw**\n\n```method : public : Sent(http_status:Int, attempts:Int) ~ AiOutcome```\n\n\n\nhttp_status: Int\n\nattempts: Int\n\nreturn: AiOutcome"]
@@ -36628,6 +36628,7 @@
 		"ComparesFiles": ["API.AI.AiEmbedder"],
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
+		"Credentials": ["API.AI.AiRest", "API.AI.OpenAIModel"],
 		"DecodePart": ["API.LocalModels.TextTokenizer"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
 		"DropLock": ["System.AI.Hub.HubClient"],
@@ -36645,10 +36646,13 @@
 		"Finished": ["API.OpenAI.Responses.ResponsesSocket"],
 		"FirstProvider": ["API.AI.AiLog"],
 		"GaveUp": ["API.AI.AiLog"],
+		"GenerateFor": ["API.AI.AiModel"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
+		"GetExtra": ["API.AI.AiHostedTool"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
+		"GetItem": ["API.AI.AiMessage"],
 		"GetPartial": ["API.AI.AiReply"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
@@ -36657,8 +36661,10 @@
 		"GetRelativeError": ["System.AI.ProbOutcome"],
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
+		"GetSends": ["API.AI.AiReply"],
 		"GetShare": ["System.AI.ProbOutcome"],
 		"GetSource": ["API.AI.AiReply"],
+		"GetTape": ["API.Agent.Agent"],
 		"GetThread": ["API.AI.AiStream"],
 		"GetTrace": ["API.Agent.Agent"],
 		"GetWeight": ["System.AI.ProbTrace"],
@@ -36692,6 +36698,7 @@
 		"IsOriginAllowed": ["API.MCP.McpService"],
 		"IsOwn": ["API.AI.AiOptions"],
 		"IsPlain": ["API.AI.AiReply"],
+		"IsPlainHeader": ["API.AI.AiRest"],
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsSecretName": ["API.AI.AiEndpoint"],
 		"IsText": ["Web.HTTP.KeyGuard"],
@@ -36703,11 +36710,13 @@
 		"Keep": ["API.AI.AiChat", "API.Agent.AgentResult"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
+		"KeptIn": ["API.AI.StructuredCall"],
 		"Label": ["API.AI.OpenAIChatModel"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"LinkCredentials": ["Web.HTTP.KeyGuard"],
+		"LinkSecrets": ["API.AI.ScriptedModel"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
 		"Locations": ["API.LocalModels.ModelStore"],
 		"LockBusy": ["System.AI.Hub.HubClient"],
@@ -36771,6 +36780,7 @@
 		"RecordUnreplayable": ["API.AI.AiLog"],
 		"Refusal": ["API.AI.AiModel"],
 		"Refused": ["API.AI.OpenAIModel", "API.Agent.Agent"],
+		"Register": ["API.AI.AiRest"],
 		"Relabel": ["API.AI.AiPart"],
 		"Release": ["API.MCP.McpService"],
 		"Remove": ["API.AI.AiOptions"],
@@ -36788,7 +36798,8 @@
 		"Running": ["API.AI.AiLog"],
 		"Salted": ["API.AI.AiLog"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
-		"Sent": ["API.AI.AiLog"],
+		"Sends": ["API.AI.AiReply", "API.AI.AiRest"],
+		"Sent": ["API.AI.AiLog", "API.AI.AiRest"],
 		"SetArguments": ["API.AI.AiToolCall"],
 		"SetArmDelayMs": ["API.Agent.Agent"],
 		"SetAssistant": ["API.AI.AiMessage"],
@@ -36830,6 +36841,7 @@
 		"Streamed": ["API.AI.AiRequest"],
 		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
+		"StrikeSent": ["API.AI.GeminiModel"],
 		"StrikeShortKey": ["Web.HTTP.KeyGuard"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
 		"StrikeWire": ["API.AI.AiReply"],

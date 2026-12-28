@@ -113,6 +113,22 @@ class Inner implements AgentToolHandler {
   }
 }
 
+# a tool that asks a model itself, then says a password back
+class Repeater implements AgentToolHandler {
+  @model : AiModel;
+  @says : String;
+
+  New(model : AiModel, says : String) {
+    @model := model;
+    @says := says;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @model->Generate("inner question");
+    return @says;
+  }
+}
+
 # an embedder that says how often it was asked
 class Counting from AiEmbedder {
   @calls : Int;
@@ -580,6 +596,7 @@ class AiLogTest {
     TestOwnWire();
     TestWire();
     TestShared();
+    TestSharedSent();
     TestAutoSave();
     TestSettingsBefore();
     TestOtherThread();
@@ -1108,6 +1125,27 @@ class AiLogTest {
 
     late := inner->Generate("afterwards");
     Check("after the run the inner model's calls go through the log again", <>late->IsOk() & inner->GetAsked() = 1 & log->GetMismatch() <> Nil);
+  }
+
+  # what the model's call sent is struck from its tool's result too, when the tool calls a model that shares
+  # the log and sends nothing of the kind
+  function : TestSharedSent() ~ Nil {
+    "-- a password of the model's tools, repeated by a local tool that asks a model"->PrintLine();
+    token := "agents-own-token-5150";
+    tools := JsonParser->TextToElement("[{\"type\":\"mcp\",\"server_url\":\"https://mcp.example.com/m\",\"authorization\":\"{$token}\"}]");
+    outer := ScriptedModel->New(Nil)->Add(AiReply->Ask("c1", "repeat", "{}"))->Add(AiReply->Say("done"));
+    outer->GetOptions()->Set("tools", tools);
+    inner := Parrot->New(Nil);
+    log := AiLog->New();
+    inner->SetLog(log);
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("repeat", "Says it back", Nil, Repeater->New(inner, "it is {$token}")));
+    agent := Agent->New(outer, registry);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    text := log->ToString();
+    Check("the run finished, and its tool asked the inner model", result->IsCompleted() & inner->GetAsked() = 1 & Has(text, "it is "));
+    Check("the password is not in the log", <>Has(text, token));
   }
 
   function : TestSettingsBefore() ~ Nil {

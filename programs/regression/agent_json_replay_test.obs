@@ -1,0 +1,117 @@
+# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json
+#~
+A typed question, 'Weather->Ask(agent, prompt)', asked of an agent that has a log: the call is recorded in the
+log, and a replay of that log answers from it without asking the model. Scripted models, so no key and no
+network.
+~#
+use API.Agent, API.AI, API.LlmUtil, API.AgentJson, Data.JSON, Collection;
+
+class Person : json {
+  @name : String;
+
+  New() {
+  }
+
+  method : public : GetName() ~ String {
+    return @name;
+  }
+}
+
+class AgentJsonReplayTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Script(name : String) ~ ScriptedModel {
+    script : Vector<AiReply> := [AiReply->Say(json {"name": name}->ToString())];
+    return ScriptedModel->New(script);
+  }
+
+  function : Name(name : String) ~ AiReply {
+    return AiReply->Say(json {"name": name}->ToString());
+  }
+
+  # typed questions and a plain run in one log, one of them asked twice because its first answer was no JSON
+  function : Mixed() ~ Nil {
+    log := AiLog->New();
+    script : Vector<AiReply> := [AiReply->Say("nobody"), Name("first"), AiReply->Say("in the run"), Name("last")];
+    agent := Agent->New(ScriptedModel->New(script), Nil);
+    agent->SetLog(log);
+    one := Person->Ask(agent, "Who?")->GetName();
+    two := agent->Run("Say something.")->GetText();
+    three := Person->Ask(agent, "And now?")->GetName();
+    Check("a retry, a run and another question are recorded", one->Equals("first") & two->Equals("in the run") & three->Equals("last"));
+
+    log->Rewind();
+    live := ScriptedModel->New(Nil);
+    agent := Agent->New(live, Nil);
+    agent->SetLog(log);
+    one := Person->Ask(agent, "Who?")->GetName();
+    two := agent->Run("Say something.")->GetText();
+    three := Person->Ask(agent, "And now?")->GetName();
+    Check("and replay in order", one->Equals("first") & two->Equals("in the run") & three->Equals("last") & log->GetMismatch() = Nil);
+    Check("without asking the model", live->GetAskedCount() = 0);
+
+    log->Rewind();
+    raised := false;
+    try {
+      Person->Ask(agent, "Somebody else?");
+    }
+    on(e : Error) {
+      raised := true;
+    };
+    Check("another question is not answered, and not sent", raised & log->GetMismatch() <> Nil & live->GetAskedCount() = 0);
+  }
+
+  # a model with a log of its own is replayed by it, and the agent's log records what it hands back
+  function : BothLogs() ~ Nil {
+    own := AiLog->New();
+    first := Script("kept by the model");
+    first->SetLog(own);
+    Person->Ask(Agent->New(first, Nil), "Who?");
+
+    own->Rewind();
+    live := Script("live");
+    live->SetLog(own);
+    log := AiLog->New();
+    agent := Agent->New(live, Nil);
+    agent->SetLog(log);
+    name := Person->Ask(agent, "Who?")->GetName();
+    Check("the model's log answers", name->Equals("kept by the model") & live->GetAskedCount() = 0);
+    Check("and the agent's log records the call", log->Size() = 1);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    log := AiLog->New();
+    agent := Agent->New(Script("recorded"), Nil);
+    agent->SetLog(log);
+    person := Person->Ask(agent, "Who?");
+    Check("the answer of the recorded run", person->GetName()->Equals("recorded"));
+    Check("the call is in the agent's log", log->Size() = 1);
+
+    log->Rewind();
+    live := Script("live");
+    agent := Agent->New(live, Nil);
+    agent->SetLog(log);
+    person := Person->Ask(agent, "Who?");
+    Check("the replay answers from the log", person->GetName()->Equals("recorded"));
+    Check("the replay does not ask the model", live->GetAskedCount() = 0);
+
+    Mixed();
+    BothLogs();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s)"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS"->PrintLine();
+  }
+}

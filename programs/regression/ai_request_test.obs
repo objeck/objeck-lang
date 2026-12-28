@@ -1783,24 +1783,24 @@ class AiRequestTest {
     text := log->ToString();
     Check("none of them is in the log, echoed by the reply or not", live->IsOk() & <>Has(text, by_option) & <>Has(text, by_list)
       & <>Has(text, by_tool) & <>Has(text, by_hosted));
-    Check("each is registered", <>Has(Redactor->Scrub(by_option), "harbor") & <>Has(Redactor->Scrub(by_list), "field")
-      & <>Has(Redactor->Scrub(by_tool), "river"));
+    Check("and none is kept once the call is over", Has(Redactor->Scrub(by_option), "harbor") & Has(Redactor->Scrub(by_list), "field")
+      & Has(Redactor->Scrub(by_tool), "river"));
     Check("the word that says what kind it is, is not", Same(Redactor->Scrub("a static_grant or a basic_grant"), "a static_grant or a basic_grant"));
 
     # a schema under such a name is still a schema: its words are no secrets
     words := "plain words of a schema one";
     more := "plain words of a schema two";
     upper := "plain words of a schema three";
+    said := "{$words} / {$more} / {$upper}";
     log := AiLog->New();
-    model := Script(["ok"]);
+    model := Script([said]);
     model->SetLog(log);
     request := AiRequest->New("hello");
     request->GetOptions()->Set("shape", Json("{\"password\":{\"type\":\"string\",\"description\":\"{$words}\"}}"));
     request->GetOptions()->Set("form", Json("{\"token\":{\"type\":[\"string\",\"null\"],\"description\":\"{$more}\"}}"));
     request->GetOptions()->Set("kind", Json("{\"secret\":{\"type\":\"STRING\",\"description\":\"{$upper}\"}}"));
     model->Generate(request);
-    Check("a schema's words are not registered", Same(Redactor->Scrub(words), words) & Same(Redactor->Scrub(more), more)
-      & Same(Redactor->Scrub(upper), upper));
+    Check("a schema's words are not struck from a reply that says them", Has(log->ToString(), said));
   }
 
   # an image, file or MCP server address is not the model's own: its parameters are judged as a link's in
