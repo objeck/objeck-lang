@@ -34,7 +34,7 @@ bundle API.LocalModels {
 	  code it is left as written. So is "¥", which may be yen or yuan.
 	- A sentence with money, a scale somewhere and a number without one of its own ("$5 to
 	  $10 million", "$5, 10, and 20 million", "In 2024 they raised $5 million") keeps all its
-	  numbers as written. A sentence ends at a blank line, or at ".", "!" or "?" before a
+	  numbers as written; a percentage cannot take a scale, and does not count. A sentence ends at a blank line, or at ".", "!" or "?" before a
 	  capital.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
@@ -409,7 +409,10 @@ bundle API.LocalModels {
 			bare := false;
 			for(i := first; i <= last & <>(scaled & bare); i += 1;) {
 				if(Numeric(i)) {
-					if(Carries(i)) {
+					if(IsPercent(i)) {
+						# it cannot take a scale, so it shares none
+					}
+					else if(Carries(i)) {
 						scaled := true;
 					}
 					else {
@@ -470,6 +473,20 @@ bundle API.LocalModels {
 				};
 			};
 			return false;
+		}
+
+		# whether the number at i is written with "%", on it or after a space: "12%", "12 %"
+		method : private : IsPercent(i : Int) ~ Bool {
+			if(IsMoney(i)) {
+				return false;
+			};
+			if(Stripped(@words->Get(i))->EndsWith("%")) {
+				return true;
+			};
+			if(i + 1 >= @words->Size() | <>SameLine(i + 1)) {
+				return false;
+			};
+			return Stripped(@words->Get(i + 1))->Equals("%");
 		}
 
 		# whether the number at i is a sum of money, by its symbol

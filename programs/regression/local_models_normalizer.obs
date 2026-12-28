@@ -173,7 +173,16 @@ class Test {
 		Kept("Prices start at $5 and the fund holds millions.");
 		Reads("It cost $5 approx. 10 million in all.", "It cost $5 approximately 10 million in all.");
 		Kept("In 2024 they raised $5 million.");
-		Kept("Revenue rose 12% to $5.2 billion, up from $4.8 billion.");
+		# a percentage cannot take a scale, so it holds nothing back
+		Reads("Revenue rose 12% to $5.2 billion, up from $4.8 billion.",
+			"Revenue rose twelve percent to five point two billion dollars, up from four point eight billion dollars.");
+		Reads("$5 million (12%), **5%** and 3.5%.", "five million dollars (twelve percent), **5%** and three point five percent.");
+		Reads("5-10% of $5 million", "5-10% of five million dollars");
+		Reads("-3% on $2 billion", "minus three percent on two billion dollars");
+		Reads("$5 million at 5 % interest", "five million dollars at five % interest");
+		# what stands beside it still does
+		Kept("$5 rose 12% to $10 million.");
+		Kept("In 2024 it rose 12% to $5 million.");
 		Reads("$5 million for one and $10 million for the other.", "five million dollars for one and ten million dollars for the other.");
 		Reads("It costs $5. The fund holds $10 million.", "It costs five dollars. The fund holds ten million dollars.");
 		Reads("It costs $5!\n\n10 million saw it", "It costs five dollars!\n\nten million saw it");
