@@ -2034,9 +2034,11 @@ class OpenAIFeaturesTest {
 		Check("a response that went away while Wait waited is not still queued", <>waited->IsOk() & waited->GetHttpStatus() = 404, waited->GetError());
 
 		# the time runs out while an error's body is being read: that says nothing about the response either
+		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_sick", 100, 900);
+		elapsed := timer->GetElapsedTime();
 		Check("Wait keeps the last reply when an error body outlasts the time", waited->IsOk() &
-			Same(waited->GetRawStopReason(), "queued"), waited->GetError());
+			Same(waited->GetRawStopReason(), "queued") & @sick >= 2 & elapsed >= 0.8, "{$@sick} {$elapsed} {$waited->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 
 		# an error's body that does not come is a timeout with no overall limit too
@@ -2053,7 +2055,8 @@ class OpenAIFeaturesTest {
 			streamed->GetAttempts() = 1, "{$streamed->GetAttempts()} {$streamed->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 		whole := model->Generate("hi");
-		Check("and a whole call", whole->GetKind() = AiStatus->Kind->TIMEOUT, "{$whole->GetHttpStatus()} {$whole->GetError()}");
+		Check("and a whole call", whole->GetKind() = AiStatus->Kind->TIMEOUT & whole->GetAttempts() = 1,
+			"{$whole->GetAttempts()} {$whole->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 
 		# a gateway that takes the connection and says nothing: the open waits no longer than it was told
@@ -2825,6 +2828,20 @@ class OpenAIFeaturesTest {
 		}
 		else {
 			Check("a responses socket opens for the header change", false, opened->GetError());
+		};
+
+		endpoint := Endpoint("test-key")->AddHeader("Idempotency-Key", "order-1");
+		opened := ResponsesSocket->Open(endpoint, "m");
+		@messages := Vector->New()<String>;
+		if(opened->IsOk()) {
+			socket := opened->Get();
+			endpoint->GetHeaders()->Set("order-2", 1);
+			moved := socket->Generate("x");
+			Check("a changed idempotency key leaves the socket in use", moved->IsOk(), moved->GetError());
+			socket->Close();
+		}
+		else {
+			Check("a responses socket opens for the idempotency key", false, opened->GetError());
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them

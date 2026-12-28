@@ -153,6 +153,7 @@ class OpenAiHttpTest {
 		Echoed();
 		RawChoice();
 		Unstruck();
+		Cleartext();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -281,6 +282,49 @@ class OpenAiHttpTest {
 		Push(Response(said));
 		reply := Responses()->Generate(request);
 		Chose("both lists go out", reply, ["tool_choice/name", "tools/0/name", "tools/1/name", "tools/2/name"], "true get_weather get_weather raw_query raw_weather");
+	}
+
+	# a hosted server's credential goes only where the model's key may go: not over http to another machine,
+	# also when the call itself carries no key
+	function : Cleartext() ~ Nil {
+		remote := AiEndpoint->New("http://gateway.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		model := OpenAIModel->New("m", Nil);
+		model->SetEndpoint(remote);
+		token := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		token->SetAuthorization("tool-only-credential-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Fails("an MCP token over http to another machine", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		Fails("streamed too", Read(model->Stream(request)), AiStatus->Kind->CONFIG, "hosted server's credential");
+
+		header := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		header->AddHeader("x-api-key", "tool-only-header-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(header);
+		Fails("an MCP server's credential header", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		anthropic := AnthropicModel->New("m", Nil);
+		anthropic->SetEndpoint(remote);
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Fails("Anthropic's MCP servers", anthropic->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		gemini := GeminiModel->New("m", Nil);
+		gemini->SetEndpoint(remote);
+		Fails("Gemini's, with the token in a header", gemini->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'s','server_url':'https://mcp.example.com/sse?token=tool-only-in-the-address'}]")));
+		Fails("one in a raw server's address", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+
+		# a server with no credential, and one reached on this machine, go out as before
+		request := AiRequest->New("hi");
+		request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse")->AddHeader("x-team", "blue"));
+		reply := model->Generate(request);
+		error := reply->GetError() ?? "";
+		Check("a server with no credential is not held back", <>reply->IsOk() & reply->GetKind() <> AiStatus->Kind->CONFIG);
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Push(Response("[" + Message("ok") + "]"));
+		reply := Responses()->Generate(request);
+		Check("nor is a token sent to this machine", reply->IsOk());
 	}
 
 	# a header that sounds like a credential and is none: its value is an ordinary word of the answer

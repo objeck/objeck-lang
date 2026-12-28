@@ -4294,14 +4294,26 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		#~
 		@hidden
 		~#
+		# a header whose value is a credential: by its name (IsCredentialName), but for an idempotency key,
+		# where "key" means another thing
+		function : IsSecretName(name : String) ~ Bool {
+			if(<>IsCredentialName(name)) {
+				return false;
+			};
+			lower := name->Trim()->ToLower();
+			return <>lower->Equals("idempotency-key") & <>lower->Equals("x-idempotency-key");
+		}
+
+		#~
+		@hidden
+		~#
 		method : public : GetSecrets() ~ Vector<String> {
 			# read from the headers as they are now: the program may have changed one since it was added. What one
 			# held before stays a secret: a request that went out with it may still be on its way
 			secrets := @secrets;
 			for(i := 0; i + 1 < @headers->Size(); i += 2;) {
-				# "key" in Idempotency-Key is not a credential's: its value is an ordinary word, and stays in the reply
-				lower := @headers->Get(i)->Trim()->ToLower();
-				if(IsCredentialName(lower) & <>lower->Equals("idempotency-key") & <>lower->Equals("x-idempotency-key")) {
+				# an idempotency key's value is an ordinary word, and stays in the reply
+				if(IsSecretName(@headers->Get(i))) {
 					whole := @headers->Get(i + 1)->Trim();
 					if(whole->Size() > 0) {
 						secrets := Held(secrets, whole);
@@ -4335,7 +4347,10 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		}
 
 		#~
-		Sets how long a request may wait to connect and to read the answer. With none set, a model's call
+		Sets how long a request may wait to connect, and how long each read of the answer may wait. It is not
+		a limit on the whole call: a 429 or a 503 is sent again after a wait (see SetRetries), each time with
+		the full limit, and an answer that keeps arriving may take longer than it. To end a call by a given
+		time, give an agent the limit (AgentBudget->SetMaxWallMs) and SetBoundedModelCalls. With none set, a model's call
 		that is not streamed waits 10 minutes for the answer, since a model may think that long before its
 		first byte (less when the model has a shorter deadline, but at least 30 seconds); a streamed call
 		waits 30 seconds for each read, an embedder over plain http 30 seconds and over https 300
@@ -4349,7 +4364,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 
 		#~
 		Sets how often a request is sent again when the server answers 429 or 503 (not for a billing
-		error), after 1, 2, 4 ... seconds. Any other status, a 500 among them, is the answer at once. The
+		error), after 1, 2, 4 ... seconds, or after the wait the server's Retry-After asks for, up to 60
+		seconds (one that asks for longer is the answer). The waits are not counted against SetTimeoutMs.
+		Any other status, a 500 among them, is the answer at once. The
 		default is 3. The transport's own retries are off, so AiStatus->GetAttempts counts every request it
 		was asked to send; a redirect it follows inside one is not counted.
 		@param retries 0 for none, at most 10
@@ -5060,7 +5077,8 @@ class Echo from AiModel {
 		#~
 		Says how long the next call may take. An agent sets it before each model call; a model that can
 		honor a total deadline returns promptly with a TIMEOUT failure when the time passes, and one
-		that cannot ignores it.
+		that cannot ignores it. The provider models are of the second kind: it only shortens how long a
+		call that is not streamed waits for its answer (never below 30 seconds), and retries go on.
 		@param millis limit in milliseconds, 0 for none
 		~#
 		method : public : SetDeadlineMs(millis : Int) ~ Nil {
@@ -7957,6 +7975,10 @@ model := ScriptedModel->New(script);
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
 				};
 			};
+			exposed := Exposes(endpoint, body);
+			if(exposed <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->CONFIG, exposed);
+			};
 			# a tool's JSON is the program's, and may hold another credential than when it was set: what the body
 			# holds now is a secret, as what the server must not hand back and what is kept is judged by it
 			AiKeys->Configured(body);
@@ -8103,6 +8125,84 @@ model := ScriptedModel->New(script);
 			return outcome;
 		}
 
+		# why a request body must not be sent to this endpoint, or Nil: a hosted server's credential in it goes
+		# only where the model's key may go
+		function : Exposes(endpoint : AiEndpoint, body : JsonElement) ~ String {
+			refusal := AiKeys->Refusal(endpoint);
+			if(refusal = Nil) {
+				return Nil;
+			};
+			if(<>Carries(body)) {
+				return Nil;
+			};
+			return "the request holds a hosted server's credential: {$refusal}";
+		}
+
+		# whether JSON hands a hosted server a credential: a list of "tools" or of MCP servers, at any depth,
+		# that names one with its token, a header that holds one, or an address that does
+		function : private : Carries(value : JsonElement) ~ Bool {
+			if(value = Nil) {
+				return false;
+			};
+			if(AiJs->IsArray(value)) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					if(Carries(value->Get(i))) {
+						return true;
+					};
+				};
+				return false;
+			};
+			if(<>AiJs->IsObject(value)) {
+				return false;
+			};
+			names := value->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				member := value->Get(name);
+				if((name->Equals("tools") | name->Equals("mcp_servers") | name->Equals("mcpServers")) & AiJs->IsArray(member)) {
+					for(j := 0; j < member->Size(); j += 1;) {
+						entry := member->Get(j);
+						if(HandsCredential(entry) | HandsCredential(AiJs->Child(entry, "streamableHttpTransport"))) {
+							return true;
+						};
+					};
+				};
+				if(Carries(member)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : HandsCredential(server : JsonElement) ~ Bool {
+			if(<>AiJs->IsObject(server)) {
+				return false;
+			};
+			kind := AiJs->Text(server, "type");
+			url := AiJs->Text(server, "url");
+			url := url ?? AiJs->Text(server, "server_url");
+			if(<>AiJs->Same(kind, "mcp") & <>AiJs->Same(kind, "mcp_server") & url = Nil) {
+				return false;
+			};
+			token := AiJs->Text(server, "authorization");
+			token := token ?? AiJs->Text(server, "authorization_token");
+			if(token <> Nil) {
+				if(token->Size() > 0) {
+					return true;
+				};
+			};
+			headers := AiJs->Child(server, "headers");
+			if(AiJs->IsObject(headers)) {
+				names := headers->GetNames();
+				each(i : names) {
+					if(AiEndpoint->IsSecretName(names->Get(i)) & AiJs->IsString(headers->Get(names->Get(i)))) {
+						return true;
+					};
+				};
+			};
+			return UrlSecrets(url, true)->Size() > 0;
+		}
+
 		# one request over a stream, sent again after a 429 or a 503 that is not about billing as often as the
 		# endpoint says. The outcome holds the open stream of a 2xx answer, else what failed and, as the response
 		# text, the body of the answer. The body sent is 'data', or the bytes of 'file'; 'accept' is sent unless a
@@ -8123,6 +8223,15 @@ model := ScriptedModel->New(script);
 				refusal := AiKeys->Refusal(endpoint);
 				if(refusal <> Nil) {
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
+				};
+			};
+			# a stream's and a service call's JSON body, read back only when the address may not take a key
+			if(data <> Nil & content_type <> Nil) {
+				if(content_type->StartsWith("application/json") & AiKeys->Refusal(endpoint) <> Nil) {
+					exposed := Exposes(endpoint, System.Utility.StrictJson->Parse(JsonParser->BytesToReplyText(data)));
+					if(exposed <> Nil) {
+						return AiOutcome->New(AiStatus->Kind->CONFIG, exposed);
+					};
 				};
 			};
 			sent := All(endpoint, key);
@@ -13320,9 +13429,11 @@ reply->GetText()->PrintLine();
 		@hidden
 		~#
 		# a body that goes out another way than a request of this model does, over a WebSocket: what it holds
-		# under a credential's name is a secret from here on, as it is for a request
-		method : public : HoldCredentials(body : JsonElement) ~ Nil {
+		# under a credential's name is a secret from here on, as it is for a request. Why it must not go to
+		# this endpoint, or Nil
+		method : public : HoldCredentials(body : JsonElement, endpoint : AiEndpoint) ~ String {
 			AiKeys->Configured(body);
+			return AiWire->Exposes(endpoint, body);
 		}
 
 		#~

@@ -3911,6 +3911,8 @@ result->GetText()->PrintLine();
 			said := "";
 			# and what such turns had said before their tool steps, for a run that ends without an answer
 			held := "";
+			# the reply before this one was paused in the middle of the turn
+			in_paused := false;
 			paused := false;
 			while(running) {
 				stop := BeforeModel(step_number);
@@ -4003,6 +4005,7 @@ result->GetText()->PrintLine();
 							paused := <>reply->HasToolCalls() & IsPaused(reply);
 							if(paused) {
 								said := reply->After(said);
+								in_paused := true;
 							}
 							else if(reply->HasToolCalls() & cut = Nil) {
 								# what a paused turn had said is part of this turn, whose text the run keeps if it ends here
@@ -4024,9 +4027,11 @@ result->GetText()->PrintLine();
 									skip := "the step limit was reached";
 								};
 								AnswerCalls(step, reply, skip);
-								if(before->Size() > 0) {
+								# also of a pause that said nothing: this reply goes on with that turn
+								if(in_paused) {
 									held := reply->After("{$held}{$before}");
 								};
+								in_paused := false;
 								if(@halt <> Nil) {
 									Stop(result, @halt);
 									running := false;

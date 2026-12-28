@@ -529,6 +529,17 @@ class AgentBackendTest {
       Check("a reply stopped for {$cut} after a tool step follows what was said", Same(result->GetStopReason(), "error")
         & Same(result->GetText(), "Let me look. Looking. I found"));
     };
+    # a turn paused in its hosted tools before it said anything is a paused turn still: what it says next is
+    # kept when the run ends at the tool step
+    silent := anthropic->ParseBody("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"s1\",\"name\":\"web_search\",\"input\":{}}],\"stop_reason\":\"pause_turn\"}");
+    script := Vector->New()<AiReply>;
+    script->AddBack(silent);
+    script->AddBack(AiReply->New("I found two records.", calls, "tool_calls", 0, 0));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(2);
+    result := agent->Run("look");
+    Check("a silent pause's continuation keeps its words at the step limit", silent->IsOk()
+      & Same(result->GetStopReason(), "budget_steps") & Same(result->GetText(), "I found two records."));
     # paused again after the tool step: both stretches are kept, by an error and by the step limit
     script := Vector->New()<AiReply>;
     script->AddBack(reply);
