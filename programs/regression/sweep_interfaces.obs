@@ -1,0 +1,79 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Two interfaces, an inherited implementation, TypeOf and As between interfaces and classes.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+interface Shape {
+  method : public : virtual : Area() ~ Float;
+  method : public : virtual : Name() ~ String;
+}
+interface Scalable {
+  method : public : virtual : Scale(f : Float) ~ Nil;
+}
+class Circle implements Shape, Scalable {
+  @r : Float;
+  New(r : Float) { @r := r; }
+  method : public : Area() ~ Float { return 3.0 * @r * @r; }
+  method : public : Name() ~ String { return "circle"; }
+  method : public : Scale(f : Float) ~ Nil { @r *= f; }
+  method : public : GetR() ~ Float { return @r; }
+}
+class Rect implements Shape, Scalable {
+  @w : Float; @h : Float;
+  New(w : Float, h : Float) { @w := w; @h := h; }
+  method : public : Area() ~ Float { return @w * @h; }
+  method : public : Name() ~ String { return "rect"; }
+  method : public : Scale(f : Float) ~ Nil { @w *= f; @h *= f; }
+}
+class Square from Rect {
+  New(s : Float) { Parent(s, s); }
+  method : public : Name() ~ String { return "square"; }
+}
+class G03 {
+  function : Total(shapes : Vector<Shape>) ~ Float {
+    t := 0.0;
+    each(i : shapes) { t += shapes->Get(i)->Area(); };
+    return t;
+  }
+  function : Main(args : String[]) ~ Nil {
+    v := Vector->New()<Shape>;
+    v->AddBack(Circle->New(1.0));
+    v->AddBack(Rect->New(2.0, 3.0));
+    v->AddBack(Square->New(4.0));
+    Chk->P(Total(v));
+    each(i : v) {
+      s := v->Get(i);
+      Chk->P("{$s->Name()}={$s->Area()}");
+      if(s->TypeOf(Scalable)) {
+        s->As(Scalable)->Scale(2.0);
+      };
+      if(s->TypeOf(Circle)) { Chk->P(s->As(Circle)->GetR()); };
+      if(s->TypeOf(Rect)) { Chk->P("is rect"); };
+      if(s->TypeOf(Square)) { Chk->P("is square"); };
+    };
+    Chk->P(Total(v));
+    sc : Scalable := Square->New(1.0);
+    sc->Scale(3.0);
+    Chk->P(sc->As(Shape)->Area());
+    Chk->P(sc->As(Square)->Name());
+    b : Base := sc;
+    Chk->P(b->As(Rect)->Area());
+    Chk->Done("sweep_interfaces", "25.000000|circle=3.000000|2.000000|rect=6.000000|is rect|square=16.000000|is rect|is square|100.000000|9.000000|square|9.000000|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

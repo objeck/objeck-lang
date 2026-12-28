@@ -1,0 +1,72 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Functions that return functions, captures of every kind, a lambda held in a field, nested lambdas.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Btn {
+  @on_click : FuncRef<String>;
+  @label : String;
+  @hits : Int;
+  New(lbl : String) { @label := lbl; @hits := 0; }
+  method : public : Wire() ~ Nil { @on_click := \() => { @hits += 1; return @label + "#" + @hits->ToString(); }; }
+  method : public : Click() ~ String { f := @on_click; return f(); }
+  method : public : GetHits() ~ Int { return @hits; }
+}
+class G13 {
+  function : MakeAdder(n : Int) ~ (Int) ~ Int { return \(Int) ~ Int : (a) => a + n; }
+  function : MakeScale(f : Float) ~ (Float) ~ Float { return \(Float) ~ Float : (a) => a * f; }
+  function : MakeJoin(sep : String) ~ (String, String) ~ String { return \(String, String) ~ String : (a, b) => a + sep + b; }
+  function : Fold(v : Int[], init : Int, f : (Int, Int) ~ Int) ~ Int {
+    acc := init;
+    each(i : v) { acc := f(acc, v[i]); };
+    return acc;
+  }
+  function : Main(args : String[]) ~ Nil {
+    add3 := MakeAdder(3);
+    Chk->P(add3(4));
+    Chk->P(MakeScale(1.5)(4.0));
+    j := MakeJoin("-");
+    Chk->P(j("a", j("b", "c")));
+    Chk->P(Fold([1, 2, 3, 4], 0, \(Int, Int) ~ Int : (a, b) => a + b));
+    Chk->P(Fold([1, 2, 3, 4], 1, \(Int, Int) ~ Int : (a, b) => a * b));
+    base := 100; fl := 0.5; name := "cap"; arr := [7, 8, 9]; ref := IntRef->New(1);
+    mix := \(Int) ~ Int : (a) => a + base + arr[1] + name->Size() + ref->Get();
+    Chk->P(mix(1));
+    fm := \(Float) ~ Float : (a) => a * fl + base;
+    Chk->P(fm(3.0));
+    b := Btn->New("ok");
+    b->Wire();
+    b->Click(); b->Click();
+    Chk->P(b->Click());
+    Chk->P(b->GetHits());
+    outer := \(Int) ~ Int : (a) => {
+      inner := \(Int) ~ Int : (c) => c * 2;
+      return inner(a) + 1;
+    };
+    Chk->P(outer(10));
+    t := 0;
+    for(i := 0; i < 30; i += 1;) { ad := MakeAdder(i); t += ad(i); };
+    Chk->P(t);
+    fs := Vector->New()<FuncRef<String>>;
+    words := ["x", "yy", "zzz"];
+    each(i : words) { w := words[i]; fs->AddBack(\() => w + w); };
+    each(i : fs) { f := fs->Get(i); Chk->P(f()); };
+    Chk->Done("sweep_closure_types", "7|6.000000|a-b-c|10|24|113|101.500000|ok#3|3|21|870|xx|yyyy|zzzzzz|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

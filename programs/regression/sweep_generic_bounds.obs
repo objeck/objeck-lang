@@ -1,0 +1,100 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Generic classes bounded by an interface and by Compare, a generic linked chain.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+interface Scored { method : public : virtual : Score() ~ Int; }
+class Item implements Scored, Compare {
+  @s : Int; @n : String;
+  New(n : String, s : Int) { @n := n; @s := s; }
+  method : public : Score() ~ Int { return @s; }
+  method : public : GetName() ~ String { return @n; }
+  method : public : Compare(c : Compare) ~ Int {
+    o := c->As(Item);
+    if(@s < o->Score()) { return -1; };
+    if(@s > o->Score()) { return 1; };
+    return 0;
+  }
+  method : public : HashID() ~ Int { return @s; }
+}
+class Gold from Item {
+  New(n : String) { Parent(n, 1000); }
+  method : public : Shine() ~ String { return "*{$GetName()}*"; }
+}
+class Best<T : Scored> {
+  @best : T;
+  @n : Int;
+  New() { @n := 0; }
+  method : public : Offer(x : T) ~ Nil {
+    @n += 1;
+    if(@best = Nil) { @best := x; }
+    else if(x->Score() > @best->Score()) { @best := x; };
+  }
+  method : public : Get() ~ T { return @best; }
+  method : public : BestScore() ~ Int { return @best->Score(); }
+  method : public : Count() ~ Int { return @n; }
+}
+class Sorted<T : Compare> {
+  @v : CompareVector<T>;
+  New() { @v := CompareVector->New()<T>; }
+  method : public : Add(x : T) ~ Sorted<T> { @v->AddBack(x); @v->Sort(); return @self; }
+  method : public : Min() ~ T { return @v->Get(0); }
+  method : public : Max() ~ T { return @v->Get(@v->Size() - 1); }
+  method : public : Size() ~ Int { return @v->Size(); }
+}
+class Chain<T> {
+  @v : T; @next : Chain<T>;
+  New(v : T) { @v := v; }
+  method : public : Push(v : T) ~ Chain<T> { c := Chain->New(v)<T>; c->SetNext(@self); return c; }
+  method : public : SetNext(n : Chain<T>) ~ Nil { @next := n; }
+  method : public : Next() ~ Chain<T> { return @next; }
+  method : public : Value() ~ T { return @v; }
+  method : public : Len() ~ Int { if(@next = Nil) { return 1; }; return 1 + @next->Len(); }
+}
+class G12 {
+  function : Main(args : String[]) ~ Nil {
+    b := Best->New()<Item>;
+    b->Offer(Item->New("a", 3)); b->Offer(Item->New("b", 9)); b->Offer(Item->New("c", 4));
+    Chk->P(b->Get()->GetName());
+    Chk->P(b->BestScore());
+    Chk->P(b->Count());
+    g := Best->New()<Gold>;
+    g->Offer(Gold->New("au"));
+    Chk->P(g->Get()->Shine());
+    s := Sorted->New()<Item>;
+    s->Add(Item->New("m", 5))->Add(Item->New("x", 1))->Add(Gold->New("g"));
+    Chk->P(s->Min()->GetName());
+    Chk->P(s->Max()->GetName());
+    Chk->P(s->Size());
+    ss := Sorted->New()<String>;
+    ss->Add("pear")->Add("apple");
+    Chk->P(ss->Min());
+    c := Chain->New("a")<String>;
+    c := c->Push("b")->Push("c");
+    Chk->P(c->Value());
+    Chk->P(c->Next()->Next()->Value());
+    Chk->P(c->Len());
+    ci := Chain->New(IntRef->New(1))<IntRef>;
+    for(i := 2; i < 30; i += 1;) { ci := ci->Push(IntRef->New(i)); };
+    t := 0; p := ci;
+    while(p <> Nil) { t += p->Value()->Get(); p := p->Next(); };
+    Chk->P(t);
+    Chk->Done("sweep_generic_bounds", "b|9|3|*au*|x|g|3|apple|c|a|3|435|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

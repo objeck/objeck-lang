@@ -1,0 +1,66 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Numbers boxed into IntRef, FloatRef and CharRef by collections: Vector, Map, Hash, Stack, CompareVector.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class G24 {
+  function : Sum(v : Vector<IntRef>) ~ Int { t := 0; each(i : v) { t += v->Get(i)->Get(); }; return t; }
+  function : Main(args : String[]) ~ Nil {
+    v := Vector->New()<IntRef>;
+    v->AddBack(1); v->AddBack(2); v->AddBack(IntRef->New(3));
+    Chk->P(Sum(v));
+    fv := Vector->New()<FloatRef>;
+    fv->AddBack(1.5); fv->AddBack(FloatRef->New(2.5));
+    Chk->P((fv->Get(0)->Get() + fv->Get(1)->Get()));
+    m := Map->New()<IntRef, String>;
+    m->Insert(3, "three"); m->Insert(1, "one"); m->Insert(IntRef->New(2), "two");
+    Chk->P(m->Find(2));
+    Chk->P(m->Find(IntRef->New(3)));
+    ks := m->GetKeys()<IntRef>;
+    t := "";
+    each(i : ks) { t += ks->Get(i)->Get(); };
+    Chk->P(t);
+    h := Hash->New()<String, IntRef>;
+    h->Insert("a", 1); h->Insert("b", 2);
+    Chk->P((h->Find("a")->Get() + h->Find("b")->Get()));
+    sm := Map->New()<String, FloatRef>;
+    sm->Insert("pi", 3.14);
+    Chk->P(sm->Find("pi")->Get());
+    cm := Map->New()<CharRef, IntRef>;
+    cm->Insert('a', 1); cm->Insert('b', 2);
+    Chk->P(cm->Find('b')->Get());
+    a := IntRef->New(5); b := IntRef->New(5);
+    Chk->P((a->Get() = b->Get()));
+    Chk->P(a->Compare(b));
+    a->Set(a->Get() + 1);
+    Chk->P(a->Compare(b));
+    br := BoolRef->New(true);
+    Chk->P(br->Get());
+    cv := CompareVector->New()<IntRef>;
+    cv->AddBack(9); cv->AddBack(4); cv->AddBack(7);
+    cv->Sort();
+    Chk->P(cv->Get(0)->Get());
+    st := Stack->New()<IntRef>;
+    for(i := 0; i < 10; i += 1;) { st->Push(i); };
+    x := 0;
+    while(st->Size() > 0) { x := x * 2 + st->Pop()->Get(); };
+    Chk->P(x);
+    Chk->Done("sweep_boxing", "6|4.000000|two|three|123|3|3.140000|2|true|0|1|true|4|8194|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

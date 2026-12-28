@@ -1,0 +1,54 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Default arguments on constructors, methods and functions; constructor chains through three classes.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class Shape {
+  @w : Int; @h : Int; @name : String; @scale : Float; @fill : Bool;
+  New(w : Int, h : Int := 2, name : String := "box", scale : Float := 1.5, fill : Bool := true) { @w := w; @h := h; @name := name; @scale := scale; @fill := fill; }
+  method : public : Desc() ~ String { return "{$@name} {$@w}x{$@h} *{$@scale} {$@fill}"; }
+  method : public : Grow(by : Int := 1, times : Int := 2) ~ Shape { @w += by * times; @h += by; return @self; }
+  function : Area(w : Int, h : Int := 10) ~ Int { return w * h; }
+}
+class Plain {
+  @x : Int;
+  New() {}
+  method : public : Get() ~ Int { return @x; }
+  method : public : Inc() ~ Plain { @x += 1; return @self; }
+}
+class Top { @t : String; New() { @t := "top"; } New(t : String) { @t := t; } method : public : T() ~ String { return @t; } }
+class Mid from Top { @m : Int; New(m : Int) { Parent("mid{$m}"); @m := m; } New() { Parent(); @m := -1; } method : public : M() ~ Int { return @m; } }
+class Bot from Mid { New() { Parent(7); } New(s : String) { Parent(); } }
+class G33 {
+  function : Main(args : String[]) ~ Nil {
+    Chk->P(Shape->New(1)->Desc());
+    Chk->P(Shape->New(1, 3)->Desc());
+    Chk->P(Shape->New(1, 3, "r")->Desc());
+    Chk->P(Shape->New(1, 3, "r", 0.5)->Desc());
+    Chk->P(Shape->New(1, 3, "r", 0.5, false)->Desc());
+    s := Shape->New(4);
+    Chk->P(s->Grow()->Grow(2)->Grow(1, 5)->Desc());
+    Chk->P(Shape->Area(3)); Chk->P(Shape->Area(3, 4));
+    p := Plain->New();
+    Chk->P(p->Inc()->Inc()->Inc()->Get());
+    Chk->P(Bot->New()->T()); Chk->P(Bot->New()->M());
+    Chk->P(Bot->New("x")->T()); Chk->P(Bot->New("x")->M());
+    Chk->P(Mid->New(3)->T());
+    Chk->Done("sweep_ctor_defaults", "box 1x2 *1.500000 true|box 1x3 *1.500000 true|r 1x3 *1.500000 true|r 1x3 *0.500000 true|r 1x3 *0.500000 false|box 15x6 *1.500000 true|30|12|3|mid7|7|top|-1|mid3|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

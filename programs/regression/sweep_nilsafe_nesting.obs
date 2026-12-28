@@ -1,0 +1,77 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): ?-> and ?? nested in call arguments, arithmetic, indexes, loop conditions and a lambda.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class N {
+  @v : Int; @f : Float; @s : String; @next : N; @arr : Int[]; @ref : IntRef;
+  New(v : Int) { @v := v; @f := v * 0.5; @s := "s{$v}"; @arr := [v, v + 1]; @ref := IntRef->New(v * 2); }
+  method : public : V() ~ Int { return @v; }
+  method : public : F() ~ Float { return @f; }
+  method : public : S() ~ String { return @s; }
+  method : public : Next() ~ N { return @next; }
+  method : public : Link(n : N) ~ N { @next := n; return @self; }
+  method : public : Arr() ~ Int[] { return @arr; }
+  method : public : Ref() ~ IntRef { return @ref; }
+  method : public : Add(a : Int, b : Int) ~ Int { return @v + a + b; }
+  method : public : Cat(a : String, b : String) ~ String { return @s + a + b; }
+  method : public : Mix(a : Int, f : Float, s : String) ~ String { return "{$a}/{$f}/{$s}"; }
+}
+class G20 {
+  function : Three(a : Int, b : Int, c : Int) ~ Int { return a * 100 + b * 10 + c; }
+  function : Str(a : String, b : String) ~ String { return a + "|" + b; }
+  function : Main(args : String[]) ~ Nil {
+    a := N->New(1); b := N->New(2); a->Link(b);
+    z : N;
+    Chk->P(Three(1, a?->Next()?->V() ?? 9, 3));
+    Chk->P(Three(a?->Next()?->Next()?->V() ?? 7, b?->Next()?->V() ?? 8, z?->V() ?? 9));
+    Chk->P(Str(a?->Next()?->S() ?? "x", z?->S() ?? "nil"));
+    Chk->P(Str("a" + (z?->S() ?? "n"), (b?->Next()?->S() ?? "m") + "b"));
+    Chk->P(a->Add(z?->V() ?? 5, a?->Next()?->Add(1, z?->V() ?? 2) ?? 0));
+    Chk->P(a->Cat(z?->S() ?? "-", a->Next()->Cat(z?->S() ?? "+", "!")));
+    Chk->P(a->Mix(z?->V() ?? 4, z?->F() ?? 1.25, z?->S() ?? "dflt"));
+    Chk->P(a->Mix(b?->V() ?? 4, b?->F() ?? 1.25, b?->S() ?? "dflt"));
+    x := (z?->V() ?? 1) + (a?->V() ?? 100) * (b?->Next()?->V() ?? 3);
+    Chk->P(x);
+    fl := (z?->F() ?? 0.5) + (b?->F() ?? 9.0);
+    Chk->P(fl);
+    arr := [10, 20, 30];
+    Chk->P(arr[z?->V() ?? 2]);
+    arr[a?->V() ?? 0] := z?->V() ?? 77;
+    Chk->P(arr[1]);
+    Chk->P("v={$x} w={$fl}");
+    r := a?->Next()?->Ref();
+    Chk->P((r?->Get() ?? -1));
+    r2 := b?->Next()?->Ref();
+    Chk->P((r2 = Nil));
+    t := 0;
+    for(i := 0; i < 30; i += 1;) {
+      p := i % 3 = 0 ? a : z;
+      t += Three(p?->V() ?? 0, p?->Next()?->V() ?? 0, i % 2);
+      if((p?->Next()?->Next()?->V() ?? -1) > 0) { t += 1000; };
+    };
+    Chk->P(t);
+    k := 0;
+    while((z?->V() ?? k) < 5) { k += 1; };
+    Chk->P(k);
+    f := \(Int) ~ Int : (q) => (z?->V() ?? q) + (a?->V() ?? 0);
+    Chk->P(f(40));
+    Chk->Done("sweep_nilsafe_nesting", "123|789|s2|nil|an|mb|11|s1-s2+!|4/1.250000/dflt|2/1.000000/s2|4|1.500000|30|77|v=4 w=1.500000|4|true|1215|5|41|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

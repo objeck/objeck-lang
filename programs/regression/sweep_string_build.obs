@@ -1,0 +1,72 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): String building: interpolation of getters, nested concatenation, loops, characters, number formatting.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class Person {
+  @first : String; @last : String; @age : Int;
+  New(f : String, l : String, a : Int) { @first := f; @last := l; @age := a; }
+  method : public : GetFirst() ~ String { return @first; }
+  method : public : GetLast() ~ String { return @last; }
+  method : public : GetAge() ~ Int { return @age; }
+  method : public : Full() ~ String { return "{$@first} {$@last}"; }
+  method : public : Card() ~ String { return "[" + Full() + ", " + @age->ToString() + "]"; }
+  method : public : ToString() ~ String { return "P({$GetFirst()},{$GetAge()})"; }
+}
+class G15 {
+  function : Rep(s : String, n : Int) ~ String { r := ""; for(i := 0; i < n; i += 1;) { r += s; }; return r; }
+  function : Wrap(s : String) ~ String { return "<" + s + ">"; }
+  function : Main(args : String[]) ~ Nil {
+    p := Person->New("Ada", "Lovelace", 36);
+    Chk->P(p->Full());
+    Chk->P(p->Card());
+    Chk->P(p->ToString());
+    Chk->P("{$p->GetFirst()} is {$p->GetAge()} and {$p->GetLast()->Size()} long");
+    Chk->P(Wrap(Wrap(p->GetFirst()) + Wrap(p->GetLast())));
+    Chk->P(("a" + Wrap("b" + Wrap("c" + "d")) + "e"));
+    Chk->P(Rep("ab", 4));
+    Chk->P(Rep(Rep("x", 2) + "-", 3)->Size());
+    s := "";
+    for(i := 0; i < 6; i += 1;) { s += "{$i}:" + Rep("*", i) + ";"; };
+    Chk->P(s);
+    t := "x={$p->GetAge() * 2} y={$p->GetAge()}";
+    Chk->P(t);
+    c := 'a';
+    u := "";
+    for(i := 0; i < 5; i += 1;) { u += c; c += 1; };
+    Chk->P(u);
+    n := 0;
+    each(i : u) { n += u->Get(i)->As(Int); };
+    Chk->P(n);
+    w := "The quick brown fox";
+    parts := w->Split(" ");
+    acc := "";
+    for(i := parts->Size() - 1; i >= 0; i -= 1;) { acc += parts[i]; if(i > 0) { acc += " "; }; };
+    Chk->P(acc);
+    Chk->P((w->ToUpper()->ToLower()->Equals(w->ToLower())));
+    Chk->P(1.0->ToString()); Chk->P(0.1->ToString()); Chk->P(100000.0->ToString());
+    Chk->P((1.0 / 3.0)->ToString()); Chk->P(1.0e10->ToString()); Chk->P(255->ToHexString());
+    Chk->P((-5)->ToString());
+    Chk->P("tab\tnew\\n \"q\" \u00e9");
+    Chk->P(""->Size());
+    nul : String;
+    Chk->P((nul = Nil));
+    Chk->P(("abc" = "abc"));
+    Chk->Done("sweep_string_build", "Ada Lovelace|[Ada Lovelace, 36]|P(Ada,36)|Ada is 36 and 8 long|<<Ada><Lovelace>>|a<b<cd>>e|abababab|9|0:;1:*;2:**;3:***;4:****;5:*****;|x=72 y=36|abcde|495|fox brown quick The|true|1.000000|0.100000|100000.000000|0.333333|10000000000.000000|0xff|-5|tab\tnew\\n \"q\" é|0|true|false|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

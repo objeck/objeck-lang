@@ -1,0 +1,62 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Casts and TypeOf up and down a hierarchy, through Base, of Nil, and between primitives.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class A { New() {} method : public : Who() ~ String { return "A"; } method : public : OnlyA() ~ Int { return 1; } }
+class B from A { New() { Parent(); } method : public : Who() ~ String { return "B"; } method : public : OnlyB() ~ Int { return 2; } }
+class C from B { New() { Parent(); } method : public : Who() ~ String { return "C"; } method : public : OnlyC() ~ Int { return 3; } }
+class G10 {
+  function : Id(a : A) ~ A { return a; }
+  function : Main(args : String[]) ~ Nil {
+    a : A := C->New();
+    Chk->P(a->Who());
+    Chk->P(a->As(B)->OnlyB());
+    Chk->P(a->As(C)->OnlyC());
+    Chk->P((a->As(B))->As(C)->OnlyC());
+    Chk->P((a->As(C))->As(A)->OnlyA());
+    Chk->P(Id(a)->As(C)->OnlyC());
+    Chk->P(Id(Id(a)->As(B))->As(C)->Who());
+    Chk->P(a->TypeOf(A)); Chk->P(a->TypeOf(B)); Chk->P(a->TypeOf(C));
+    b : A := B->New();
+    Chk->P(b->TypeOf(C));
+    base : Base := b;
+    Chk->P(base->As(A)->Who());
+    Chk->P(base->TypeOf(String));
+    i := 65;
+    Chk->P(i->As(Char));
+    f := 3.99;
+    Chk->P(f->As(Int));
+    Chk->P((i->As(Float) / 2.0));
+    c := 'c';
+    Chk->P((c->As(Int) + 1));
+    by := 300->As(Byte);
+    Chk->P(by->As(Int));
+    Chk->P((7 / 2));
+    Chk->P((7->As(Float) / 2));
+    Chk->P((-7 % 3));
+    n : A;
+    Chk->P((n = Nil));
+    Chk->P((n->As(B))->TypeOf(B));
+    s : Base := "text";
+    Chk->P(s->As(String)->Size());
+    r : Base := IntRef->New(9);
+    Chk->P((r->As(IntRef)->Get() + 1));
+    Chk->Done("sweep_casts", "A|2|3|3|1|3|C|true|true|true|false|A|false|A|3|32.500000|100|44|3|3.500000|-1|true|false|4|10|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

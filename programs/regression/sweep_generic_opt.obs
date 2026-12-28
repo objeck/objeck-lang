@@ -1,0 +1,58 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Generic classes that hold a Vector<T> and an optional value, chained calls that return the instance.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Drain<T> {
+  @out : Vector<T>;
+  New() { @out := Vector->New()<T>; }
+  method : public : From(s : Vector<T>) ~ Drain<T> { each(i : s) { @out->AddBack(s->Get(i)); }; return @self; }
+  method : public : Get() ~ Vector<T> { return @out; }
+  method : public : Last() ~ T { return @out->Get(@out->Size() - 1); }
+}
+class Opt<T> {
+  @v : T;
+  New() {}
+  New(v : T) { @v := v; }
+  method : public : Has() ~ Bool { return @v <> Nil; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Or(d : T) ~ T { if(@v = Nil) { return d; }; return @v; }
+}
+class G22 {
+  function : Main(args : String[]) ~ Nil {
+    iv := Vector->New()<IntRef>; for(i := 1; i <= 5; i += 1;) { iv->AddBack(IntRef->New(i)); };
+    d := Drain->New()<IntRef>;
+    d->From(iv);
+    Chk->P(d->Get()->Size());
+    Chk->P(d->Last()->Get());
+    sv : Vector<String> := ["x", "yy"];
+    w := Drain->New()<String>;
+    Chk->P(w->From(sv)->From(sv)->Last()->Size());
+    Chk->P(w->Get()->Size());
+    o := Opt->New()<String>;
+    Chk->P(o->Has());
+    Chk->P(o->Or("dflt"));
+    p := Opt->New("val")<String>;
+    Chk->P(p->Or("dflt"));
+    Chk->P(p->Get()->Size());
+    oi := Opt->New(IntRef->New(3))<IntRef>;
+    Chk->P((oi->Or(IntRef->New(0))->Get() + 1));
+    Chk->Done("sweep_generic_opt", "5|5|2|4|false|dflt|val|3|4|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

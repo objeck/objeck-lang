@@ -1,0 +1,64 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Field accessor modifiers, constructor field promotion, default arguments, collection literals, match.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Pt {
+  @x : get set : Int;
+  @y : get set : Int;
+  @name : get : String;
+  @live : get set : Bool;
+  New(@x : Int, @y : Int, @name : String := "pt") { @live := true; }
+  method : public : Sum() ~ Int { return GetX() + GetY(); }
+  method : public : Moved(dx : Int) ~ Pt { return Pt->New(@x + dx, @y, @name); }
+}
+class G23 {
+  function : Twice(n : Int) ~ Int { return n * 2; }
+  function : Main(args : String[]) ~ Nil {
+    p := Pt->New(1, 2);
+    Chk->P(p->Sum());
+    Chk->P(p->GetName());
+    p->SetX(p->GetX() + p->GetY() * 3);
+    Chk->P(p->GetX());
+    Chk->P(p->IsLive());
+    p->SetLive(false);
+    Chk->P(p->IsLive());
+    q := Pt->New(5, 6, "q");
+    Chk->P(q->Moved(10)->Moved(10)->GetX());
+    Chk->P(q->Moved(1)->GetName());
+    v : Vector<IntRef> := [IntRef->New(1), IntRef->New(2), IntRef->New(3)];
+    Chk->P(v->Size());
+    s : Vector<String> := ["a", "bb"];
+    Chk->P(s->Get(1)->Size());
+    iv : IntVector := [3, 1, 2];
+    iv->Sort();
+    Chk->P(iv->Get(0));
+    match p->GetX() {
+      7 => { Chk->P("seven"); }
+      1 | 2 => { Chk->P("small"); }
+      other => { Chk->P("other"); }
+    };
+    tot := 0;
+    for(i := 0; i < 20; i += 1;) { r := Pt->New(i, i * 2); r->SetY(r->GetY() + r->GetX()); tot += r->Sum(); };
+    Chk->P(tot);
+    d := v->Map(\(e) => IntRef->New(Twice(e->Get())));
+    Chk->P(d->Get(2)->Get());
+    Chk->Done("sweep_sugar", "3|pt|7|true|false|25|q|3|2|1|seven|760|6|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

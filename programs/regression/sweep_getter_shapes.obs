@@ -1,0 +1,105 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Getters and setters of a bounded generic class and a plain class whose declared types are the type parameter, its bound, an interface, Base, a vector and an array; each result stored to a typed local.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+interface Named { method : public : virtual : Name() ~ String; }
+class Animal implements Named { @n : String; New(n : String) { @n := n; } method : public : Name() ~ String { return @n; } }
+class Dog from Animal { New(n : String) { Parent(n); } method : public : Bark() ~ String { return "woof"; } }
+class Hold<T : Animal> {
+  @v : T; @any : Animal; @nm : Named; @b : Base; @list : Vector<T>; @arr : T[]; @count : Int; @other : Hold<T>;
+  New(v : T) { @v := v; @any := v; @nm := v; @b := v; @list := Vector->New()<T>; @list->AddBack(v); @arr := T->New[1]; @arr[0] := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : GetAny() ~ Animal { return @any; }
+  method : public : SetAny(a : Animal) ~ Nil { @any := a; }
+  method : public : GetNamed() ~ Named { return @nm; }
+  method : public : SetNamed(n : Named) ~ Nil { @nm := n; }
+  method : public : GetBase() ~ Base { return @b; }
+  method : public : SetBase(b : Base) ~ Nil { @b := b; }
+  method : public : GetList() ~ Vector<T> { return @list; }
+  method : public : GetArr() ~ T[] { return @arr; }
+  method : public : GetCount() ~ Int { return @count; }
+  method : public : SetCount(c : Int) ~ Nil { @count := c; }
+  method : public : GetOther() ~ Hold<T> { return @other; }
+  method : public : SetOther(o : Hold<T>) ~ Nil { @other := o; }
+  method : public : AsAnimal() ~ Animal { return @v; }
+  method : public : AsNamed() ~ Named { return @v; }
+  method : public : AsBase() ~ Base { return @v; }
+  method : public : SetFromAny(a : Animal) ~ Nil { @any := a; @nm := a; @b := a; }
+  method : public : SetAll(v : T) ~ Nil { @v := v; @any := v; @nm := v; @b := v; }
+  method : public : Me() ~ Hold<T> { return @self; }
+}
+class Plain {
+  @d : Dog; @a : Animal; @n : Named; @s : String; @h : Hold<Dog>;
+  New(d : Dog) { @d := d; @a := d; @n := d; @s := d->Name(); @h := Hold->New(d)<Dog>; }
+  method : public : GetDog() ~ Dog { return @d; }
+  method : public : DogAsAnimal() ~ Animal { return @d; }
+  method : public : DogAsNamed() ~ Named { return @d; }
+  method : public : DogAsBase() ~ Base { return @d; }
+  method : public : StrAsBase() ~ Base { return @s; }
+  method : public : GetHold() ~ Hold<Dog> { return @h; }
+  method : public : SetAnimal(a : Animal) ~ Nil { @a := a; }
+  method : public : GetAnimal() ~ Animal { return @a; }
+  method : public : SetNamed(n : Named) ~ Nil { @n := n; }
+  method : public : GetNamed() ~ Named { return @n; }
+}
+class G40 {
+  function : Main(args : String[]) ~ Nil {
+    d := Dog->New("rex"); e := Dog->New("fido");
+    h := Hold->New(d)<Dog>;
+    Chk->P(h->Get()->Bark());
+    x : Dog := h->Get(); Chk->P(x->Name());
+    a : Animal := h->Get(); Chk->P(a->Name());
+    n : Named := h->Get(); Chk->P(n->Name());
+    b : Base := h->Get(); Chk->P(b->TypeOf(Dog));
+    h->Set(e); Chk->P(h->Get()->Name());
+    h->SetAny(d); Chk->P(h->GetAny()->Name());
+    h->SetAny(h->Get()); Chk->P(h->GetAny()->Name());
+    h->SetNamed(e); Chk->P(h->GetNamed()->Name());
+    h->SetNamed(h->GetAny()); Chk->P(h->GetNamed()->Name());
+    h->SetBase(h->Get()); Chk->P(h->GetBase()->As(Dog)->Bark());
+    h->SetBase("str"); Chk->P(h->GetBase()->As(String)->Size());
+    Chk->P(h->GetList()->Get(0)->Bark());
+    Chk->P(h->GetArr()[0]->Name());
+    h->SetCount(h->GetCount() + h->GetList()->Size() + h->GetArr()->Size()); Chk->P(h->GetCount());
+    h->SetOther(Hold->New(d)<Dog>); Chk->P(h->GetOther()->Get()->Name());
+    h->GetOther()->SetOther(h); Chk->P(h->GetOther()->GetOther()->GetOther()->Get()->Bark());
+    Chk->P(h->AsAnimal()->Name()); Chk->P(h->AsNamed()->Name()); Chk->P(h->AsBase()->As(Animal)->Name());
+    aa : Animal := h->AsAnimal(); nn : Named := h->AsNamed(); bb : Base := h->AsBase();
+    Chk->P(aa->Name()); Chk->P(nn->Name()); Chk->P(bb->TypeOf(Named));
+    h->SetFromAny(d); Chk->P(h->GetNamed()->Name());
+    h->SetAll(d); Chk->P(h->GetAny()->Name());
+    Chk->P(h->Me()->Me()->Get()->Name());
+    p := Plain->New(e);
+    Chk->P(p->GetDog()->Bark());
+    pa : Animal := p->DogAsAnimal(); pn : Named := p->DogAsNamed(); pb : Base := p->DogAsBase(); ps : Base := p->StrAsBase();
+    Chk->P(pa->Name()); Chk->P(pn->Name()); Chk->P(pb->As(Dog)->Bark()); Chk->P(ps->As(String));
+    Chk->P(p->GetHold()->Get()->Bark());
+    pd : Dog := p->GetHold()->Get(); Chk->P(pd->Name());
+    p->SetAnimal(p->GetDog()); Chk->P(p->GetAnimal()->Name());
+    p->SetAnimal(p->GetHold()->Get()); Chk->P(p->GetAnimal()->Name());
+    p->SetNamed(p->GetAnimal()); Chk->P(p->GetNamed()->Name());
+    p->SetNamed(p->GetHold()->GetAny()); Chk->P(p->GetNamed()->Name());
+    t := 0;
+    for(i := 0; i < 30; i += 1;) { h->Set(i % 2 = 0 ? d : e); h->SetAny(h->Get()); h->SetNamed(h->GetAny()); t += h->GetNamed()->Name()->Size(); q : Dog := h->Get(); t += q->Bark()->Size(); };
+    Chk->P(t);
+    Chk->Done("sweep_getter_shapes", "woof|rex|rex|rex|true|fido|rex|fido|fido|fido|woof|3|woof|rex|2|rex|woof|fido|fido|fido|fido|fido|true|rex|rex|rex|woof|fido|fido|woof|fido|woof|fido|fido|fido|fido|fido|225|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

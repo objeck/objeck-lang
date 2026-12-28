@@ -1,0 +1,79 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): try blocks around returns, loops, floats and nested tries; recovered calls inside expressions.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class R {
+  @n : Int;
+  New(n : Int) { @n := n; }
+  method : public : Get() ~ Int { return @n; }
+  method : public : Boom() ~ Int { a := Int->New[1]; return a[@n]; }
+  method : public : Self() ~ R { return @self; }
+}
+class G21 {
+  function : A(r : R) ~ Int {
+    try { return r->Boom() + 1; } on(e : Error) { return -1; };
+    return -2;
+  }
+  function : B(r : R) ~ String {
+    s := "start";
+    try { s += r->Boom(); s += "ok"; } on(e : Error) { s += "err"; };
+    return s;
+  }
+  function : C(n : Int) ~ Int {
+    t := 0;
+    for(i := 0; i < n; i += 1;) {
+      try { r := R->New(i % 2); t += r->Boom() + 10; } on(e : Error) { t += 1; };
+    };
+    return t;
+  }
+  function : D(r : R) ~ Float {
+    f := 1.5;
+    try { f *= r->Boom()->As(Float) + 2.0; } on(e : Error) { f := -f; };
+    return f;
+  }
+  function : E(r : R) ~ R {
+    try { r->Boom(); return r; } on(e : Error) { return Nil; };
+    return r;
+  }
+  function : Nested(r : R) ~ Int {
+    try {
+      try { return r->Boom(); } on(e : Error) { x : R; return x->Get(); };
+    } on(e : NilError) { return 55; };
+    return 0;
+  }
+  function : InExpr(r : R) ~ Int {
+    return 100 + (r?->Self()?->Boom() ?? 7) * 2;
+  }
+  function : Main(args : String[]) ~ Nil {
+    ok := R->New(0); bad := R->New(1);
+    Chk->P(A(ok)); Chk->P(A(bad));
+    Chk->P(B(ok)); Chk->P(B(bad));
+    Chk->P(C(21));
+    Chk->P(D(ok)); Chk->P(D(bad));
+    Chk->P((E(ok) = ok)); Chk->P((E(bad) = Nil));
+    Chk->P(Nested(ok)); Chk->P(Nested(bad));
+    Chk->P(InExpr(ok));
+    z : R;
+    Chk->P(InExpr(z));
+    t := 0;
+    for(i := 0; i < 40; i += 1;) { t += A(i % 2 = 0 ? ok : bad); t += Nested(bad); };
+    Chk->P(t);
+    Chk->Done("sweep_try_shapes", "1|-1|start0ok|starterr|120|3.000000|-1.500000|true|true|0|55|100|114|2200|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

@@ -1,0 +1,89 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): select on a String, a Char with shared labels, sparse and dense Int labels, in a loop.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class G31 {
+  function : Word(s : String) ~ Int {
+    select(s) {
+      label "one": { return 1; }
+      label "two": { return 2; }
+      label "three": { return 3; }
+      other: { return -1; }
+    };
+    return -2;
+  }
+  function : Ch(c : Char) ~ String {
+    select(c) {
+      label 'a':
+      label 'e':
+      label 'i': { return "vowel"; }
+      label ' ': { return "space"; }
+      other: { return "cons"; }
+    };
+    return "?";
+  }
+  function : Sparse(n : Int) ~ String {
+    r := "";
+    select(n) {
+      label -100: { r := "neg"; }
+      label 0: { r := "zero"; }
+      label 7: { r := "seven"; }
+      label 1000: { r := "k"; }
+      label 1000000: { r := "m"; }
+      other: { r := "o"; }
+    };
+    return r;
+  }
+  function : Dense(n : Int) ~ Int {
+    v := 0;
+    select(n) {
+      label 0: { v := 10; }
+      label 1: { v := 11; }
+      label 2: { v := 12; }
+      label 3: { v := 13; }
+      label 4: { v := 14; }
+      label 5: { v := 15; }
+      label 6: { v := 16; }
+      label 7: { v := 17; }
+    };
+    return v;
+  }
+  function : Main(args : String[]) ~ Nil {
+    Chk->P(Word("two")); Chk->P(Word("three")); Chk->P(Word("zzz")); Chk->P(Word(""));
+    t := ""; src := "a big tie";
+    each(i : src) { t += Ch(src->Get(i))->Get(0); };
+    Chk->P(t);
+    Chk->P(Sparse(-100)); Chk->P(Sparse(7)); Chk->P(Sparse(1000000)); Chk->P(Sparse(8)); Chk->P(Sparse(0));
+    s := 0;
+    for(i := -2; i < 60; i += 1;) { s += Dense(i % 10); s += Word(i % 2 = 0 ? "one" : "tw" + "o"); s += Sparse(i * 7)->Size(); };
+    Chk->P(s);
+    w := "x";
+    r := 0;
+    for(i := 0; i < 5; i += 1;) {
+      select(w->Size()) {
+        label 1: { w += "y"; r += 1; }
+        label 2: { w += "zz"; r += 20; }
+        label 4: { w := ""; r += 300; }
+        other: { w := "x"; r += 4000; }
+      };
+    };
+    Chk->P(r);
+    Chk->Done("sweep_select_kinds", "2|3|-1|-1|vscvcscvv|neg|seven|m|o|zero|810|4322|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

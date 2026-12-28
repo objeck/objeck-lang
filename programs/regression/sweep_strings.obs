@@ -1,0 +1,72 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Ordinary String methods, conversions, interpolation, concatenation and non-ASCII text.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class G08 {
+  function : Main(args : String[]) ~ Nil {
+    s := "Hello, World";
+    Chk->P(s->Size());
+    Chk->P(s->ToUpper());
+    Chk->P(s->ToLower());
+    Chk->P(s->SubString(7, 5));
+    Chk->P(s->Find("World"));
+    Chk->P(s->Find('z'));
+    Chk->P(s->StartsWith("Hell"));
+    Chk->P(s->EndsWith("x"));
+    Chk->P(s->Get(4));
+    Chk->P(s->Reverse());
+    Chk->P(s->ReplaceAll("l", "L"));
+    parts := "a,b,,c"->Split(",");
+    Chk->P(parts->Size());
+    each(i : parts) { Chk->P("[{$parts[i]}]"); };
+    t := "";
+    for(i := 0; i < 5; i += 1;) { t += i; t += '-'; };
+    Chk->P(t);
+    Chk->P("  pad "->Trim()->Size());
+    Chk->P("42"->ToInt());
+    Chk->P("3.25"->ToFloat());
+    Chk->P("ff"->ToInt(16));
+    Chk->P(123->ToString()->Size());
+    Chk->P(1.5->ToString());
+    Chk->P(true->ToString());
+    Chk->P('q'->ToString());
+    Chk->P(("abc" + "def"));
+    Chk->P(("abc"->Equals("abc")));
+    Chk->P(("abc"->Compare("abd")));
+    u := "héllo ✓";
+    Chk->P(u->Size());
+    Chk->P(u);
+    n := 5; f := 2.5; w := "x";
+    Chk->P("n={$n} f={$f} w={$w} sum={$n}{$w}");
+    cs := s->ToCharArray();
+    Chk->P(cs->Size());
+    Chk->P(String->New(cs));
+    b := "x"; b->Append("y"); b->Append(1); b->Append('z'); b->Append(2.5);
+    Chk->P(b);
+    h := "hash"->HashID();
+    Chk->P((h = "hash"->HashID()));
+    Chk->P("a b  c"->Split(" ")->Size());
+    Chk->P(s->Find(3, "o"));
+    Chk->P(s->FindLast("o"));
+    Chk->P("x"->IsEmpty());
+    Chk->P(""->IsEmpty());
+    Chk->Done("sweep_strings", "12|HELLO, WORLD|hello, world|World|7|-1|true|false|o|dlroW ,olleH|HeLLo, WorLd|4|[a]|[b]|[]|[c]|0-1-2-3-4-|3|42|3.250000|255|3|1.500000|true|q|abcdef|true|-1|7|héllo ✓|n=5 f=2.500000 w=x sum=5x|12|Hello, World|xy1z2.500000|true|4|4|8|false|true|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

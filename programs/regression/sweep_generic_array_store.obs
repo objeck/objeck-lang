@@ -1,0 +1,71 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Generic containers that keep their items in a T[]: a ring buffer and a growing stack.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Ring<T> {
+  @items : T[]; @head : Int; @n : Int;
+  New(cap : Int) { @items := T->New[cap]; @head := 0; @n := 0; }
+  method : public : Push(v : T) ~ Nil { @items[(@head + @n) % @items->Size()] := v; if(@n < @items->Size()) { @n += 1; } else { @head := (@head + 1) % @items->Size(); }; }
+  method : public : Get(i : Int) ~ T { return @items[(@head + i) % @items->Size()]; }
+  method : public : Size() ~ Int { return @n; }
+  method : public : ToArray() ~ T[] { r := T->New[@n]; for(i := 0; i < @n; i += 1;) { r[i] := Get(i); }; return r; }
+  method : public : First() ~ T { return @items[@head]; }
+}
+class Stk<T> {
+  @a : T[]; @n : Int;
+  New() { @a := T->New[2]; @n := 0; }
+  method : public : Push(v : T) ~ Stk<T> {
+    if(@n = @a->Size()) { b := T->New[@n * 2]; each(i : @a) { b[i] := @a[i]; }; @a := b; };
+    @a[@n] := v; @n += 1; return @self;
+  }
+  method : public : Pop() ~ T { @n -= 1; v := @a[@n]; @a[@n] := Nil; return v; }
+  method : public : Peek() ~ T { return @a[@n - 1]; }
+  method : public : Size() ~ Int { return @n; }
+  method : public : IsEmpty() ~ Bool { return @n = 0; }
+}
+class G30 {
+  function : Main(args : String[]) ~ Nil {
+    r := Ring->New(3)<String>;
+    r->Push("a"); r->Push("b"); r->Push("c"); r->Push("d"); r->Push("e");
+    Chk->P(r->Size());
+    Chk->P(r->First());
+    Chk->P(r->Get(2));
+    arr := r->ToArray();
+    Chk->P(arr->Size());
+    Chk->P(arr[1]);
+    ri := Ring->New(4)<IntRef>;
+    for(i := 0; i < 10; i += 1;) { ri->Push(IntRef->New(i)); };
+    t := 0; for(i := 0; i < ri->Size(); i += 1;) { t += ri->Get(i)->Get(); };
+    Chk->P(t);
+    s := Stk->New()<String>;
+    s->Push("x")->Push("y")->Push("z")->Push("w")->Push("v");
+    Chk->P(s->Size());
+    Chk->P(s->Pop()); Chk->P(s->Peek());
+    o := "";
+    while(<>s->IsEmpty()) { o += s->Pop(); };
+    Chk->P(o);
+    sf := Stk->New()<FloatRef>;
+    for(i := 0; i < 20; i += 1;) { sf->Push(FloatRef->New(i * 0.5)); };
+    f := 0.0;
+    while(sf->Size() > 0) { f += sf->Pop()->Get(); };
+    Chk->P(f);
+    Chk->Done("sweep_generic_array_store", "3|c|e|3|d|30|5|v|w|wzyx|95.000000|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}
