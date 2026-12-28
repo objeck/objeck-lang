@@ -729,6 +729,13 @@ class LocalModelsAiModel {
 			plain->Close();
 		};
 
+		# a switch of ONNX Runtime's written another way would not be applied: the model does not open
+		switched := Cpu(Nil);
+		switched->Insert("session_config.session.disable_prepacking", "true");
+		unread := LocalTextModel->New("data/decoder", switched);
+		Report("a switch ONNX Runtime would not read does not open", <>unread->IsOpen());
+		unread->Close();
+
 		# an empty cache directory only turns the cache off: a CoreML build still goes on to the cpu
 		if(OnnxRuntime->GetDefaultProvider()->Equals("coreml")) {
 			config := Map->New()<String, String>;

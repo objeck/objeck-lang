@@ -67,7 +67,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		}
 
 		#~
-		Sets how many of the likeliest tokens a draw is made from
+		Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at
+		the cut, those with the lower ids
 		@param top_k 0 for no limit
 		@return self
 		~#

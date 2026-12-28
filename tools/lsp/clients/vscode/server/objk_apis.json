@@ -1351,7 +1351,7 @@
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Which files those are is settled when the model opens. They are read the first time this is asked, which is when a call is recorded or replayed; if one has changed since the model opened, the identity says so and the recorded or replayed call fails.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Which files those are is settled when the model opens. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the model opened, the identity says so and the recorded or replayed call fails. A file changed later is not looked at again.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -4155,7 +4155,7 @@
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ TextOptions```\n\n\n\ntemperature: Float\n\nreturn: TextOptions"]
 				},
 				"SetTopK": {
-					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at the cut, those with the lower ids**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
 				},
 				"SetTopP": {
 					"descriptions": ["**Sets nucleus sampling: a draw is made from the likeliest tokens that together have this share of the probability**\n\n```method : public : SetTopP(top_p:Float) ~ TextOptions```\n\n\n\ntop_p: Float\n\nreturn: TextOptions"]

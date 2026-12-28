@@ -67,6 +67,8 @@ class AiModelReal {
 		"settings, with the files hashed, in {$seconds} s: {$settings}"->PrintLine();
 
 		Parity(model, root);
+		Sampling(model, args[0]);
+		# closes the model
 		Uses(model);
 
 		"failures: {$@bad}"->PrintLine();
@@ -194,6 +196,28 @@ class AiModelReal {
 
 	function : Greedy(limit : Int) ~ AiOptions {
 		return AiOptions->New()->SetTemperature(0.0)->SetMaxTokens(limit);
+	}
+
+	# a call that sets nothing draws as the folder asks, read here from the folder itself
+	function : Sampling(model : LocalTextModel, folder : String) ~ Nil {
+		path := "{$folder}/generation_config.json";
+		if(<>System.IO.Filesystem.File->Exists(path)) {
+			return;
+		};
+		asks := JsonParser->TextToElement(JsonParser->FileToText(path));
+		if(<>asks->Has("do_sample") | <>asks->Has("temperature")) {
+			return;
+		};
+		if(asks->Get("do_sample")->GetType() <> JsonElement->JsonType->TRUE) {
+			return;
+		};
+
+		model->SetOptions(Nil);
+		model->SetLog(AiLog->New());
+		sent := JsonParser->TextToElement(model->Generate("Name a colour.")->GetRequestBody());
+		model->SetLog(Nil);
+		Check("the folder's temperature is used",
+			(sent->Get("temperature")->GetFloat() - asks->Get("temperature")->GetFloat())->Abs() < 0.0001);
 	}
 
 	function : Uses(model : LocalTextModel) ~ Nil {

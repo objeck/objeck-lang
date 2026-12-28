@@ -194,7 +194,7 @@ The config map handed to a `Session` is one flat `String`-to-`String` map. The k
 | `graph_optimization` | `disable`, `basic`, `extended`, `all` |
 | `execution_mode` | `sequential` or `parallel` |
 | `mem_pattern`, `cpu_mem_arena` | `0` or `1` |
-| `session_config.<key>` | a raw ONNX Runtime session config entry, `<key>` verbatim, e.g. `session_config.session.disable_prepacking=1` |
+| `session_config.<key>` | a raw ONNX Runtime session config entry, `<key>` verbatim, e.g. `session_config.session.disable_prepacking=1`. A switch takes `0` or `1`, not `true`; ONNX Runtime passes over a key it does not know, so check its spelling |
 | anything else | an option of the provider chosen by `ep` |
 
 A session option with a value it cannot read is **refused** (the session does not open and says why), exactly as a provider option ONNX Runtime does not know is (`Unknown provider option`, an invalid `device_id`): nothing is dropped silently. Key names are not case sensitive. What you ask for wins over this library's per-provider defaults (the CUDA provider defaults to the parallel executor with the memory pattern off).

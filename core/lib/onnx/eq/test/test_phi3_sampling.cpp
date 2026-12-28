@@ -84,8 +84,12 @@ static void test_candidates() {
    CHECK(ids_of(two) == std::vector<int64_t>({ 1, 3 }), "top-k keeps the k largest");
    CHECK(two.size() == 2 && std::fabs(two[0].second - 4.0 / 7.0) < 1e-6, "renormalized");
    CHECK(candidate_tokens(logits, settings_of(1.0, 9, 1.0, 1.0)).size() == 4, "a top-k past the vocabulary");
-   CHECK(candidate_tokens({ 1.0f, 2.0f, 2.0f, 2.0f }, settings_of(1.0, 2, 1.0, 1.0)).size() == 3,
-         "tokens equal to the last kept stay");
+   CHECK(ids_of(candidate_tokens({ 1.0f, 2.0f, 2.0f, 2.0f }, settings_of(1.0, 2, 1.0, 1.0))) ==
+         std::vector<int64_t>({ 1, 2 }), "no more than k: of equal scores at the cut, the lowest ids");
+   CHECK(ids_of(candidate_tokens({ 5.0f, 5.0f, 1.0f }, settings_of(1.0, 1, 1.0, 1.0))) ==
+         std::vector<int64_t>({ 0 }), "top-k 1 is the greedy token, also in a tie");
+   CHECK(ids_of(candidate_tokens({ 3.0f, 1.0f, 3.0f, 4.0f }, settings_of(1.0, 2, 1.0, 1.0))) ==
+         std::vector<int64_t>({ 0, 3 }), "the larger first, then the lowest id of the tied");
 
    // the running sum from the largest is 0.4, 0.7, 0.9: 0.6 needs two tokens
    CHECK(ids_of(candidate_tokens(logits, settings_of(1.0, 0, 0.6, 1.0))) == std::vector<int64_t>({ 1, 3 }),

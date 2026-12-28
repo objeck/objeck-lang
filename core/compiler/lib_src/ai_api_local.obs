@@ -349,9 +349,9 @@ reply->GetText()->PrintLine();
 		model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and
 		of the files that describe the model; for a snapshot that API.LocalModels fetched into its
 		cache, its repository and commit too. Which files those are is settled when the model opens.
-		They are read the first time this is asked, which is when a call is recorded or replayed; if
-		one has changed since the model opened, the identity says so and the recorded or replayed call
-		fails.
+		They are read once, the first time this is asked, which is when a call is recorded or
+		replayed; if one had changed by then since the model opened, the identity says so and the
+		recorded or replayed call fails. A file changed later is not looked at again.
 		@return one line of JSON with the provider, the model, its identity, the execution provider, the
 		session's other settings, the folder's sampling defaults and the settings that are set
 		~#
