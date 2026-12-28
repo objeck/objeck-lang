@@ -40,10 +40,14 @@ static ClassMapAxis class_map_axis(int length, int cells, double step, double st
 
    const float scale = (float)step;
    const float shift = (float)start;
+   // room for the rounding of the mapping when a centre lies on the edge, and no more
+   const double slack = 1e-9 * cells;
    for(int i = 0; i < length; ++i) {
-      // the centre of the pixel, in cells from the grid's edge
+      // the centre of the pixel, in cells from the grid's edge: in double to say whether it
+      // is on the grid, and in float, as torch has it, to interpolate
+      const double exact = step * (i + 0.5) + start;
+      axis.inside[i] = exact >= -slack && exact <= cells + slack;
       const float at = scale * (i + 0.5f) + shift;
-      axis.inside[i] = at >= -1e-3f && at <= cells + 1e-3f;
 
       float from = at - 0.5f;
       if(!(from > 0.0f)) {
@@ -59,6 +63,66 @@ static ClassMapAxis class_map_axis(int length, int cells, double step, double st
       axis.weight[i] = std::min(std::max(from - (float)low, 0.0f), 1.0f);
    }
    return axis;
+}
+
+// The class of each pixel, for scores held as 'Score': row by row, class by class. The first
+// class is taken as it comes, so that scores as low as a number goes still give a class
+template <typename Score>
+static void class_map_pick(const double* scores, size_t count, int classes, size_t cells, int columns, bool planar,
+                           int width, int height, const ClassMapAxis& across, const ClassMapAxis& down,
+                           std::vector<int>& ids) {
+   std::vector<Score> planes(count);
+   for(size_t c = 0; c < (size_t)classes; ++c) {
+      for(size_t i = 0; i < cells; ++i) {
+         planes[c * cells + i] = (Score)(planar ? scores[c * cells + i] : scores[i * classes + c]);
+      }
+   }
+
+   ids.assign((size_t)width * height, -1);
+   std::vector<Score> best(width);
+   // held here, so that the inner loops need not reach through the axis for them
+   const int* lefts = across.low.data();
+   const int* rights = across.high.data();
+   const float* shares = across.weight.data();
+   const char* seen = across.inside.data();
+   for(int y = 0; y < height; ++y) {
+      if(!down.inside[y]) {
+         continue;
+      }
+      int* row = &ids[(size_t)y * width];
+      const Score low_share = 1.0f - down.weight[y];
+      const Score high_share = down.weight[y];
+      for(int c = 0; c < classes; ++c) {
+         const Score* plane = &planes[(size_t)c * cells];
+         const Score* upper = plane + (size_t)down.low[y] * columns;
+         const Score* lower = plane + (size_t)down.high[y] * columns;
+         const auto at = [=](int x) -> Score {
+            const int left = lefts[x];
+            const int right = rights[x];
+            const Score share = shares[x];
+            return low_share * ((1.0f - share) * upper[left] + share * upper[right]) +
+               high_share * ((1.0f - share) * lower[left] + share * lower[right]);
+         };
+
+         if(c == 0) {
+            for(int x = 0; x < width; ++x) {
+               best[x] = at(x);
+               if(seen[x]) {
+                  row[x] = 0;
+               }
+            }
+         }
+         else {
+            for(int x = 0; x < width; ++x) {
+               const Score value = at(x);
+               if(seen[x] && value > best[x]) {
+                  best[x] = value;
+                  row[x] = c;
+               }
+            }
+         }
+      }
+   }
 }
 
 // For each pixel of a width x height picture the class that scores highest where the pixel
@@ -77,47 +141,27 @@ static bool class_map_argmax(const double* scores, size_t count, long long class
       return false;
    }
 
-   const size_t cells = (size_t)(rows * columns);
-   std::vector<float> planes(count);
-   for(size_t c = 0; c < (size_t)classes; ++c) {
-      for(size_t i = 0; i < cells; ++i) {
-         const double value = planar ? scores[c * cells + i] : scores[i * classes + c];
-         if(!std::isfinite(value)) {
-            return false;
-         }
-         planes[c * cells + i] = (float)value;
+   // a model's scores are floats, and are compared as floats, as torch compares them.
+   // Numbers a float would round, from a program's own decoder, are compared as they are
+   bool narrow = true;
+   for(size_t i = 0; i < count; ++i) {
+      const double value = scores[i];
+      if(!std::isfinite(value)) {
+         return false;
+      }
+      if(narrow && (std::fabs(value) > (double)FLT_MAX || (double)(float)value != value)) {
+         narrow = false;
       }
    }
 
    const ClassMapAxis across = class_map_axis(width, (int)columns, step_x, start_x);
    const ClassMapAxis down = class_map_axis(height, (int)rows, step_y, start_y);
-
-   ids.assign((size_t)width * height, -1);
-   std::vector<float> best(width);
-   for(int y = 0; y < height; ++y) {
-      if(!down.inside[y]) {
-         continue;
-      }
-      int* row = &ids[(size_t)y * width];
-      std::fill(best.begin(), best.end(), -FLT_MAX);
-      const float low_share = 1.0f - down.weight[y];
-      const float high_share = down.weight[y];
-      for(int c = 0; c < (int)classes; ++c) {
-         const float* plane = &planes[(size_t)c * cells];
-         const float* upper = plane + (size_t)down.low[y] * columns;
-         const float* lower = plane + (size_t)down.high[y] * columns;
-         for(int x = 0; x < width; ++x) {
-            const int left = across.low[x];
-            const int right = across.high[x];
-            const float share = across.weight[x];
-            const float value = low_share * ((1.0f - share) * upper[left] + share * upper[right]) +
-               high_share * ((1.0f - share) * lower[left] + share * lower[right]);
-            if(across.inside[x] && value > best[x]) {
-               best[x] = value;
-               row[x] = c;
-            }
-         }
-      }
+   const size_t cells = (size_t)(rows * columns);
+   if(narrow) {
+      class_map_pick<float>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down, ids);
+   }
+   else {
+      class_map_pick<double>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down, ids);
    }
    return true;
 }

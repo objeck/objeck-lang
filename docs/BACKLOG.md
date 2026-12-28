@@ -122,6 +122,13 @@ goes on. Remove an entry in the change that fixes it.
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 
+## Segmentation and pose (`API.LocalModels`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A mask too large to allocate ends the program: the VM exits when an `Int[]` cannot be allocated (`memory.cpp`), here a class per pixel (`opencv_class_map`), about 290 MB for 24 megapixels | The program stops with "Unable to allocate memory"; only when memory is nearly gone | Give the segmenter a smaller picture |
+| A mask costs the picture's pixels times the model's classes, on one thread | With 150 classes, seconds for a phone photo (2 to 4 at 12 megapixels on a 7950X3D) | Segment a resized copy of the picture |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

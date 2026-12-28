@@ -18,6 +18,9 @@ so each graph's answer says what it was fed:
                     picture, the three points its top left corner, bottom right and middle
     pose_edge.onnx  the same with two people at the picture's left edge, who are one box once
                     cut to it, and a third wholly outside it
+    pose_square.onnx, pose_turned.onnx  one shape, [1, 15, 14], read the two ways round: two
+                    classes and 14 candidates, or 15 candidates of one class
+    pose_outside.onnx  a person wholly off the picture who outscores, and covers, one on it
     heat.onnx       three heatmaps: how red, green and blue each 4x4 cell of the input is
     bad_*.onnx      graphs the task classes refuse
 
@@ -100,7 +103,7 @@ def segmentation_graphs():
          [image], [value_info("logits", ["batch", 3, 4, 4])], [("nan", floats(float("nan")))])
 
 
-def pose(name, transposed=False, logits=False, bad_points=False, edge=False):
+def pose(name, transposed=False, logits=False, bad_points=False, edge=False, nan_point=False):
     """candidates as rows: cx, cy, w, h, the person's score, then x, y, score of 3 points"""
     size = 32
     nodes, constants = rectangle(size)
@@ -134,11 +137,38 @@ def pose(name, transposed=False, logits=False, bad_points=False, edge=False):
         rest[1] = [10, 25, 20, 6, 0.55, 2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
         # nothing of this one is on the picture
         rest[2] = [-15, 25, 10, 6, 0.7, 2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
+    if nan_point:
+        # a point that is sure of itself and nowhere
+        rest[0][5] = np.nan
     constants += [("half", floats(0.5).reshape(1, 1)), ("one", floats(1).reshape(1, 1)),
                   ("nine", floats(0.9).reshape(1, 1)), ("eight", floats(0.8).reshape(1, 1)),
                   ("tenth", floats(0.1).reshape(1, 1)), ("rest", rest), ("zero_axis", ints(0))]
     shape = [1, 8, 14] if transposed else [1, 14, 8]
     save(name, nodes, [value_info("images", [1, 3, size, size])], [value_info("output0", shape)], constants)
+
+
+def fixed(name, rows):
+    """a pose graph that answers the same whatever it is shown"""
+    value = np.asarray(rows, dtype=np.float32)[None]
+    save(name, [node("Identity", ["rows"], "output0")], [value_info("images", [1, 3, 32, 32])],
+         [value_info("output0", list(value.shape))], [("rows", value)])
+
+
+def fixed_poses():
+    person = [14, 14, 0.9, 18, 18, 0.8, 16, 16, 0.7]
+    nobody = [10, 10, 0.1] * 3
+    # features first, as Ultralytics writes them: two classes, so a candidate has 15 numbers,
+    # which is more than there are candidates
+    candidates = [[16, 16, 8, 8, 0.1, 0.9] + person] + [[16, 16, 4, 4, 0.01, 0.01] + nobody] * 13
+    fixed("pose_square", np.transpose(candidates))
+    # the same shape the other way round: 15 candidates of one class
+    fixed("pose_turned", [[16, 16, 8, 8, 0.9] + person] + [[16, 16, 4, 4, 0.01] + nobody] * 14)
+    # the first is x from -80 to 0 of the picture, the second from -80 to 20: they overlap by
+    # 0.8, and only the second has anything on the picture
+    points = [2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
+    rows = [[-20, 25, 40, 6, 0.6] + points, [-15, 25, 50, 6, 0.55] + points]
+    rows += [[16, 16, 4, 4, 0.01] + nobody] * 6
+    fixed("pose_outside", np.transpose(rows))
 
 
 def heatmap_graphs():
@@ -226,6 +256,9 @@ def descriptions():
     write_json("pose_transposed.json", dict(found, model="pose_transposed.onnx"))
     write_json("pose_loose.json", dict(found, iou=0.99))
     write_json("pose_edge.json", dict(found, model="pose_edge.onnx"))
+    for name in ("pose_square", "pose_turned", "pose_outside"):
+        write_json(name + ".json", dict(found, model=name + ".onnx"))
+    write_json("pose_bad_nan.json", dict(found, model="bad_pose_nan.onnx"))
     write_json("pose_bad_logits.json", dict(found, model="bad_pose_logits.onnx"))
     write_json("pose_bad_points.json", dict(found, model="bad_pose_points.onnx"))
     write_json("pose_bad_count.json", dict(found, keypoints=points + ["a", "b"]))
@@ -245,6 +278,8 @@ def descriptions():
     write_json("heat_bad_count.json", dict(heat, keypoints=["a", "b"]))
     write_json("heat_linear.json", dict(heat, image=dict(heat["image"], filter="bilinear")))
     write_json("heat_bad_filter.json", dict(heat, image=dict(heat["image"], filter="nearest")))
+    write_json("heat_letterbox.json", dict(heat, image=dict(heat["image"], resize="letterbox", pad=114)))
+    write_json("heat_bad_pad.json", dict(heat, image=dict(heat["image"], pad=114)))
     write_json("heat_bad_crop.json", dict(heat, image={"resize": "shortest-edge", "shortest_edge": 96,
                                                        "crop": [48, 64], "color": "rgb",
                                                        "scale": 0.00392156862745098}))
@@ -264,6 +299,14 @@ def descriptions():
                 "rescale_factor": 0.00392156862745098, "image_mean": [0.485, 0.456, 0.406],
                 "image_std": [0.229, 0.224, 0.225], "normalize_factor": 200})
     model_folder("vitpose", "heat")
+
+    # one whose processor config cuts the input after it is made, which a box sampled
+    # straight into the input does not allow for
+    write_json(os.path.join("vitpose_cropped", "preprocessor_config.json"),
+               {"image_processor_type": "VitPoseImageProcessor", "size": {"height": 72, "width": 56},
+                "do_center_crop": True, "crop_size": {"height": 64, "width": 48}, "do_rescale": True,
+                "do_normalize": False, "rescale_factor": 0.00392156862745098})
+    model_folder("vitpose_cropped", "heat")
 
 
 # ---------------------------------------------------------------------------- references
@@ -338,6 +381,8 @@ def main():
     pose("bad_pose_logits", logits=True)
     pose("bad_pose_points", bad_points=True)
     pose("pose_edge", edge=True)
+    pose("bad_pose_nan", nan_point=True)
+    fixed_poses()
     heatmap_graphs()
     descriptions()
     class_maps()

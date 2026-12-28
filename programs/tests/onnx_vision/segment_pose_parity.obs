@@ -281,6 +281,10 @@ class SegmentPoseParity {
 
 	function : Larger(most : Float, difference : Float) ~ Float {
 		size := difference->Abs();
+		# one that is not a number, or has no end, passes no limit: it is the worst there is
+		if(<>(size <= 1.0e308)) {
+			return 1.0e308;
+		};
 		return size > most ? size : most;
 	}
 }

@@ -1186,8 +1186,22 @@ estimator->Close();
 					@error := "nothing says how far around a person's box the model looks: \"box_padding\" of objeck_model.json (1.25 for ViTPose and MMPose models)";
 					return;
 				};
+				# the person's box is sampled straight into the input, so a setting that would
+				# resize, cut or pad the picture has nothing to work on
+				image := ImageSettings->Member(description, "image");
+				resize := ImageSettings->Text(image, "resize");
+				unused := ImageSettings->Member(image, "crop") <> Nil | ImageSettings->Member(image, "pad") <> Nil |
+					ImageSettings->Member(image, "shortest_edge") <> Nil;
+				if(resize <> Nil) {
+					unused := unused | <>resize->Equals("stretch");
+				};
+				if(unused) {
+					@error := "{$file}: a \"heatmap\" model's input is the person's box, sampled into it: \"image\" takes \"resize\": \"stretch\" or none, and no \"crop\", \"pad\" or \"shortest_edge\"";
+					return;
+				};
+
 				# the box is sampled bilinearly, as the processors of these models do it
-				word := ImageSettings->Text(ImageSettings->Member(description, "image"), "filter");
+				word := ImageSettings->Text(image, "filter");
 				if(word <> Nil) {
 					if(<>word->Equals("bilinear") & <>word->Equals("opencv-linear")) {
 						@error := "{$file}: a \"heatmap\" model's person box is sampled bilinearly, so \"filter\" of \"image\" is \"bilinear\" or left out, not \"{$word}\"";
@@ -1513,13 +1527,24 @@ estimator->Close();
 					if(<>Points(points)) {
 						return Nil;
 					};
+					# (before anything is cut to the picture, which would hide it)
+					sound := Finite(box->GetScore()) & Finite(box->GetX()) & Finite(box->GetY()) &
+						Finite(box->GetWidth()) & Finite(box->GetHeight());
+					each(k : points) {
+						sound := sound & Finite(points[k]->GetX()) & Finite(points[k]->GetY()) & Finite(points[k]->GetScore());
+					};
+					if(<>sound) {
+						@error := "the decoder gave a person with a place or a score that is not a number";
+						return Nil;
+					};
 					# (not cut yet: two people who are one box once cut to the picture may be
 					# apart enough to keep both)
 					left := input->ToImageX(box->GetX());
 					top := input->ToImageY(box->GetY());
 					right := input->ToImageX(box->GetX() + box->GetWidth());
 					bottom := input->ToImageY(box->GetY() + box->GetHeight());
-					if(right > left & bottom > top) {
+					# one with nothing on the picture is no one to report, and drops no one
+					if(Clip(right, wide) > Clip(left, wide) & Clip(bottom, high) > Clip(top, high)) {
 						moved := ObjectBox->New(box->GetClassId(), box->GetScore(), left, top, right - left, bottom - top);
 						boxes->AddBack(moved);
 						people->AddBack(pose);
@@ -1566,28 +1591,25 @@ estimator->Close();
 						};
 					};
 
-					# cut to the picture; one with nothing on it is no one to report
+					# cut to the picture
 					left := Clip(box->GetX(), wide);
 					top := Clip(box->GetY(), high);
 					right := Clip(box->GetX() + box->GetWidth(), wide);
 					bottom := Clip(box->GetY() + box->GetHeight(), high);
-					if(right > left & bottom > top) {
-						given := people->Get(next)->GetKeypoints();
-						keypoints := Keypoint->New[given->Size()];
-						each(k : keypoints) {
-							x := Clip(input->ToImageX(given[k]->GetX()), wide);
-							y := Clip(input->ToImageY(given[k]->GetY()), high);
-							keypoints[k] := Keypoint->New(@names[k], x, y, given[k]->GetScore());
-						};
-						class_id := box->GetClassId();
-						name := "LABEL_{$class_id}";
-						if(class_id >= 0 & class_id < named) {
-							name := @labels[class_id];
-						};
-						kept := ObjectBox->New(class_id, box->GetScore(), left, top, right - left, bottom - top);
-						poses->AddBack(Pose->New(kept->Name(name), box->GetScore(), keypoints, wide->As(Int),
-							high->As(Int)));
+					given := people->Get(next)->GetKeypoints();
+					keypoints := Keypoint->New[given->Size()];
+					each(k : keypoints) {
+						x := Clip(input->ToImageX(given[k]->GetX()), wide);
+						y := Clip(input->ToImageY(given[k]->GetY()), high);
+						keypoints[k] := Keypoint->New(@names[k], x, y, given[k]->GetScore());
 					};
+					class_id := box->GetClassId();
+					name := "LABEL_{$class_id}";
+					if(class_id >= 0 & class_id < named) {
+						name := @labels[class_id];
+					};
+					kept := ObjectBox->New(class_id, box->GetScore(), left, top, right - left, bottom - top);
+					poses->AddBack(Pose->New(kept->Name(name), box->GetScore(), keypoints, wide->As(Int), high->As(Int)));
 				};
 			};
 
@@ -1598,8 +1620,12 @@ estimator->Close();
 			return result;
 		}
 
+		# neither infinite nor not a number, which fails every comparison
+		function : private : Finite(value : Float) ~ Bool {
+			return value >= -1.0e308 & value <= 1.0e308;
+		}
+
 		function : private : Clip(value : Float, most : Float) ~ Float {
-			# (a value that is not a number fails every test, and stays at 0)
 			if(<>(value > 0.0)) {
 				return 0.0;
 			};
@@ -1723,6 +1749,10 @@ estimator->Close();
 				y := found[k]->GetY() * (height / (input_height - 1)->ToFloat()) + top;
 				keypoints[k] := Keypoint->New(@names[k], x, y, found[k]->GetScore());
 				sum += found[k]->GetScore();
+				if(<>(Finite(x) & Finite(y) & Finite(sum))) {
+					@error := "the decoder gave a point whose place or score is not a number";
+					return Nil;
+				};
 			};
 			return Pose->New(box, sum / keypoints->Size()->ToFloat(), keypoints, pixels->Columns(), pixels->Rows());
 		}
@@ -1763,14 +1793,18 @@ estimator->Close();
 			};
 
 			# which of the two dimensions holds a candidate's numbers: the labels say; else the one
-			# large enough, and of two the smaller
+			# large enough; else, below, the one whose scores are scores
 			points := @points;
 			first := shape[1];
 			second := shape[2];
 			least := 5 + points * 3;
-			across := second < first;
+			across := false;
+			either := false;
 			if(first < least | second < least) {
 				across := first < least;
+			}
+			else {
+				either := true;
 			};
 			if(@named > 0) {
 				want := 4 + @named + points * 3;
@@ -1779,13 +1813,7 @@ estimator->Close();
 					return Nil;
 				};
 				across := first <> want;
-			};
-			numbers := across ? second : first;
-			candidates := across ? first : second;
-			classes := numbers - 4 - points * 3;
-			if(classes < 1 | candidates < 1) {
-				@error := "the yolo-v8-pose decoder reads a box, a score for each class and x, y and score for each of {$points} points, and the graph gives {$got}";
-				return Nil;
+				either := false;
 			};
 
 			values := output->GetFloats();
@@ -1794,8 +1822,27 @@ estimator->Close();
 				@error := "the graph's output {$got} holds no numbers";
 				return Nil;
 			};
-			if(values->Size() <> numbers * candidates) {
+			if(first < 1 | second < 1 | values->Size() <> first * second) {
 				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+
+			# the shape reads both ways. Read the wrong way, the places of the class scores hold
+			# boxes, in pixels
+			if(either) {
+				as_columns := Best(values, first, second, first - 4 - points * 3, false, Float->New[second], Int->New[second]);
+				as_rows := Best(values, second, first, second - 4 - points * 3, true, Float->New[first], Int->New[first]);
+				if(as_columns & as_rows) {
+					@error := "the graph's output {$got} reads both ways round: name the classes in \"labels\" of objeck_model.json";
+					return Nil;
+				};
+				across := as_rows;
+			};
+			numbers := across ? second : first;
+			candidates := across ? first : second;
+			classes := numbers - 4 - points * 3;
+			if(classes < 1) {
+				@error := "the yolo-v8-pose decoder reads a box, a score for each class and x, y and score for each of {$points} points, and the graph gives {$got}";
 				return Nil;
 			};
 
