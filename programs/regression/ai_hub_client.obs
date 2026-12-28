@@ -1838,7 +1838,7 @@ class AiHubClient {
 	function : TimeFails(path : String) ~ Bool {
 		failed := false;
 		try {
-			File->ModifiedTime(path, true);
+			failed := File->ModifiedTime(path, true) = Nil;
 		}
 		on(e : Error) {
 			failed := true;

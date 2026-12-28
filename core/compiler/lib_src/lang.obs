@@ -11158,8 +11158,11 @@ bundle System.IO.Filesystem {
 		}
 
 		#~
-		Seeks to a point in the file
-		@param p seek offset
+		Moves the seek pointer by an offset from where it is now, not from the start of the
+		file: after reading 10 bytes, Seek(5) leaves it at byte 15. A negative offset
+		moves it back. For a position counted from the start, call Rewind() first;
+		on a file just opened the two are the same.
+		@param p offset from the current position, in bytes
 		@return true if operation was successful, false otherwise
 		~#
 		method : public : Seek(p : Int) ~ Bool {
@@ -11274,7 +11277,7 @@ bundle System.IO.Filesystem {
 		#~
 		Returns the time in which the file was created
 		@param n filename
-		@return create date
+		@return create date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : CreateTime(n : System.String) ~ Date {
 			return CreateTime(n, false);
@@ -11282,7 +11285,7 @@ bundle System.IO.Filesystem {
 
 		#~
 		Returns the time in which the file was created
-		@return create date
+		@return create date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		method : public : CreateTime() ~ Date {
 			return CreateTime(@name, false);
@@ -11292,7 +11295,7 @@ bundle System.IO.Filesystem {
 		Returns the time in which the file was created
 		@param n filename
 		@param gmt true if GMT
-		@return create date
+		@return create date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : CreateTime(n : System.String, gmt : Bool) ~ Date {
 			day : Int;
@@ -11304,13 +11307,18 @@ bundle System.IO.Filesystem {
 
 			FILE_CREATE_TIME;
 
+			# the VM leaves these as they were when the time cannot be read
+			if(year = 0) {
+				return Nil;
+			};
+
 			return Date->New(day, month, year, hours, mins, secs, gmt);
 		}
 
 		#~
 		Returns the time in which the file was created
 		@param gmt true if GMT
-		@return create date
+		@return create date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		method : public : CreateTime(gmt : Bool) ~ Date {
 			return CreateTime(@name, gmt);
@@ -11319,7 +11327,7 @@ bundle System.IO.Filesystem {
 		#~
 		Returns the time in which the file was modified
 		@param n filename
-		@return modified date
+		@return modified date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : ModifiedTime(n : System.String) ~ Date {
 			return ModifiedTime(n, false);
@@ -11329,7 +11337,7 @@ bundle System.IO.Filesystem {
 		Returns the time in which the file was modified
 		@param n filename
 		@param gmt true if GMT
-		@return modified date
+		@return modified date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : ModifiedTime(n : System.String, gmt : Bool) ~ Date {
 			day : Int;
@@ -11341,13 +11349,18 @@ bundle System.IO.Filesystem {
 
 			FILE_MODIFIED_TIME;
 
+			# the VM leaves these as they were when the time cannot be read
+			if(year = 0) {
+				return Nil;
+			};
+
 			return Date->New(day, month, year, hours, mins, secs, gmt);
 		}
 
 		#~
 		Returns the time in which the file was accessed
 		@param n filename
-		@return accessed date
+		@return accessed date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : AccessedTime(n : System.String) ~ Date {
 			return AccessedTime(n, false);
@@ -11355,7 +11368,7 @@ bundle System.IO.Filesystem {
 
 		#~
 		Returns the time in which the file was accessed
-		@return accessed date
+		@return accessed date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		method : public : AccessedTime() ~ Date {
 			return AccessedTime(@name, false);
@@ -11365,7 +11378,7 @@ bundle System.IO.Filesystem {
 		Returns the time in which the file was accessed
 		@param n filename
 		@param gmt true if GMT
-		@return accessed date
+		@return accessed date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		function : AccessedTime(n : System.String, gmt : Bool) ~ Date {
 			day : Int;
@@ -11377,13 +11390,18 @@ bundle System.IO.Filesystem {
 
 			FILE_ACCESSED_TIME;
 
+			# the VM leaves these as they were when the time cannot be read
+			if(year = 0) {
+				return Nil;
+			};
+
 			return Date->New(day, month, year, hours, mins, secs, gmt);
 		}
 
 		#~
 		Returns the time in which the file was accessed
 		@param gmt true if GMT
-		@return accessed date
+		@return accessed date, Nil if the time cannot be read: the file is not there, a link's target is gone, or the time is not after 1970-01-01 00:00:00 UTC
 		~#
 		method : public : AccessedTime(gmt : Bool) ~ Date {
 			return AccessedTime(@name, gmt);

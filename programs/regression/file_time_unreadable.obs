@@ -1,0 +1,206 @@
+#~
+A file time that cannot be read is Nil, and the program goes on. File->ModifiedTime,
+File->CreateTime and File->AccessedTime ended the VM ("Runtime error calling system
+instruction") for a file that is not there, a link whose target is gone, a Nil name, and a
+file whose time is at or before 1970-01-01 00:00:00 UTC: the trap reported failure to the
+VM, where the library can only return a Date or Nil. The callers in the libraries already
+tested for Nil (the static file server, the query file stamps).
+
+Also holds File->Seek to what it has always done, now that it is documented: the offset is
+counted from the current position, not from the start of the file.
+~#
+use System.IO.Filesystem;
+
+class FileTimeUnreadable {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@failures += 1;
+			"  FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		dir := "file_time_unreadable_tmp";
+		if(Directory->Exists(dir)) {
+			Directory->Delete(dir);
+		};
+		Check("the setup: a folder", Directory->Create(dir));
+
+		Missing("{$dir}/not_there.txt");
+		Present("{$dir}/there.txt");
+		Epoch("{$dir}/epoch.txt");
+		DanglingLink(dir);
+		Seeks("{$dir}/seek.txt");
+
+		Directory->Delete(dir);
+
+		if(@failures = 0) {
+			"PASS: unreadable file times are Nil; Seek is relative"->PrintLine();
+		}
+		else {
+			"FAIL: file times and Seek ({$@failures} checks)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# every way to ask for each of the three times
+	function : AllNil(what : String, path : String) ~ Nil {
+		Check("{$what}: ModifiedTime(name)", File->ModifiedTime(path) = Nil);
+		Check("{$what}: ModifiedTime(name, gmt)", File->ModifiedTime(path, true) = Nil);
+		Check("{$what}: CreateTime(name)", File->CreateTime(path) = Nil);
+		Check("{$what}: CreateTime(name, gmt)", File->CreateTime(path, true) = Nil);
+		Check("{$what}: AccessedTime(name)", File->AccessedTime(path) = Nil);
+		Check("{$what}: AccessedTime(name, gmt)", File->AccessedTime(path, true) = Nil);
+	}
+
+	function : Missing(path : String) ~ Nil {
+		AllNil("missing", path);
+		AllNil("empty name", "");
+
+		none : String;
+		Check("Nil name: ModifiedTime", File->ModifiedTime(none, true) = Nil);
+		Check("Nil name: CreateTime", File->CreateTime(none, true) = Nil);
+		Check("Nil name: AccessedTime", File->AccessedTime(none, true) = Nil);
+
+		# the instance methods, on a file that was never made
+		reader := FileReader->New(path);
+		Check("missing: the reader is not open", <>reader->IsOpen());
+		Check("missing: reader CreateTime()", reader->CreateTime() = Nil);
+		Check("missing: reader CreateTime(gmt)", reader->CreateTime(true) = Nil);
+		Check("missing: reader AccessedTime()", reader->AccessedTime() = Nil);
+		Check("missing: reader AccessedTime(gmt)", reader->AccessedTime(true) = Nil);
+		reader->Close();
+	}
+
+	function : Present(path : String) ~ Nil {
+		Write(path, "here");
+		modified := File->ModifiedTime(path, true);
+		created := File->CreateTime(path, true);
+		accessed := File->AccessedTime(path, true);
+		Check("present: ModifiedTime", modified <> Nil);
+		Check("present: CreateTime", created <> Nil);
+		Check("present: AccessedTime", accessed <> Nil);
+		if(modified <> Nil) {
+			now := System.Time.Date->New(true)->GetUnixTime();
+			then := modified->GetUnixTime();
+			Check("present: modified within the last hour", now - then >= 0 & now - then < 3600);
+			Check("present: a real month and day", modified->GetMonth() >= 1 & modified->GetMonth() <= 12 & modified->GetDay() >= 1);
+		};
+		Check("present: local time too", File->ModifiedTime(path) <> Nil);
+		File->Delete(path);
+	}
+
+	# a file dated 1970-01-01 00:00:00 UTC, then two days later: far enough that no time
+	# zone puts the local time before 1970, which the Windows C library does not report
+	function : Epoch(path : String) ~ Nil {
+		Write(path, "old");
+		SetModified(path, 0);
+		Check("epoch: ModifiedTime is Nil", File->ModifiedTime(path, true) = Nil);
+		Check("epoch: the file is still there", File->Exists(path));
+
+		SetModified(path, 172800);
+		first := File->ModifiedTime(path, true);
+		Check("two days after: ModifiedTime is a date", first <> Nil);
+		if(first <> Nil) {
+			Check("two days after: it is 3 January 1970", first->GetYear() = 1970 & first->GetMonth() = 1 & first->GetDay() = 3);
+			Check("two days after: to the second", first->GetUnixTime() = 172800);
+		};
+		Check("two days after: local time too", File->ModifiedTime(path) <> Nil);
+		File->Delete(path);
+	}
+
+	# a link whose target is gone. Windows needs a privilege to make one, so where the link
+	# cannot be made there is nothing to check; and where it can, Windows reports the link's
+	# own times, so there the calls only have to return
+	function : DanglingLink(dir : String) ~ Nil {
+		target := "{$dir}/target.txt";
+		link := "{$dir}/link.txt";
+		Write(target, "target");
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			Runtime->Command("cmd /c mklink \"{$dir}\\link.txt\" target.txt >NUL 2>&1");
+		}
+		else {
+			Runtime->Command("ln -s target.txt '{$link}'");
+		};
+
+		if(File->Exists(link)) {
+			Check("link: a time while the target is there", File->ModifiedTime(link, true) <> Nil);
+			File->Delete(target);
+			if(Runtime->GetPlatform()->Has("Windows")) {
+				File->ModifiedTime(link, true);
+				File->CreateTime(link, true);
+				File->AccessedTime(link, true);
+			}
+			else {
+				AllNil("dangling link", link);
+			};
+			File->Delete(link);
+			if(Runtime->GetPlatform()->Has("Windows")) {
+				Runtime->Command("cmd /c del \"{$dir}\\link.txt\" >NUL 2>&1");
+			}
+			else {
+				Runtime->Command("rm -f '{$link}'");
+			};
+		}
+		else {
+			File->Delete(target);
+		};
+	}
+
+	function : Seeks(path : String) ~ Nil {
+		Write(path, "0123456789");
+
+		reader := FileReader->New(path);
+		Check("seek: the reader is open", reader->IsOpen());
+		Check("seek: 2 from the start", reader->Seek(2) & reader->ReadByte() = '2');
+		# the read left the position at 3
+		Check("seek: 3 more, from where it is", reader->Seek(3) & reader->ReadByte() = '6');
+		Check("seek: back 2", reader->Seek(-2) & reader->ReadByte() = '5');
+		Check("seek: 0 stays", reader->Seek(0) & reader->ReadByte() = '6');
+		# where a failed seek leaves the position differs by platform
+		Check("seek: before the start fails", <>reader->Seek(-100));
+		reader->Rewind();
+		Check("seek: after Rewind it counts from the start", reader->Seek(4) & reader->ReadByte() = '4');
+		reader->Close();
+		Check("seek: a closed file fails", <>reader->Seek(1));
+
+		writer := FileWriter->New(path);
+		Check("seek: the writer is open", writer->IsOpen());
+		writer->WriteString("ab");
+		Check("seek: a writer skips ahead", writer->Seek(2));
+		writer->WriteString("cd");
+		writer->Close();
+		Check("seek: the gap is two bytes", File->Size(path) = 6);
+
+		File->Delete(path);
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+	}
+
+	# sets a file's modification time, with the system's own tools
+	function : SetModified(path : String, seconds : Int) ~ Nil {
+		command : String;
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			command := "powershell -NoProfile -Command \"(Get-Item -LiteralPath '{$path}').LastWriteTimeUtc = [DateTimeOffset]::FromUnixTimeSeconds({$seconds}).UtcDateTime\"";
+		}
+		else {
+			date := System.Time.Date->New(seconds, true);
+			stamp := Padded(date->GetYear()) + Padded(date->GetMonth()) + Padded(date->GetDay()) + Padded(date->GetHours()) + Padded(date->GetMinutes());
+			stamp += "." + Padded(date->GetSeconds());
+			command := "TZ=UTC touch -m -t {$stamp} '{$path}'";
+		};
+		Runtime->Command(command);
+	}
+
+	function : Padded(value : Int) ~ String {
+		return value < 10 ? "0{$value}" : "{$value}";
+	}
+}

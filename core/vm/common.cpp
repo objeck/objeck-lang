@@ -15103,13 +15103,20 @@ bool TrapProcessor::FileOutCharAry(StackProgram* program, size_t* inst, size_t* 
 
 bool TrapProcessor::FileSeek(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  long pos = (long)PopInt(op_stack, stack_pos);
+  // the offset is 64 bits wide all the way down: a C long is 32 on Windows, where
+  // fseek moved by the low half of a large offset and reported success
+  const int64_t pos = (int64_t)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   const FileUse use(instance);
   if(instance && use.Get()) {
     FILE* file = use.Get();
-    if(fseek(file, pos, SEEK_CUR) != 0) {
+#ifdef _WIN32
+    const int failed = _fseeki64(file, pos, SEEK_CUR);
+#else
+    const int failed = fseeko(file, (off_t)pos, SEEK_CUR);
+#endif
+    if(failed != 0) {
       PushInt(0, op_stack, stack_pos);
     }
     else {
@@ -16137,98 +16144,70 @@ bool TrapProcessor::DirCopy(StackProgram* program, size_t* inst, size_t*& op_sta
   return true;
 }
 
-bool TrapProcessor::FileCreateTime(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+// The library builds the Date from six locals of the calling method (day, month, year,
+// hours, minutes, seconds), and gives Nil when the year is left 0. A time that cannot be
+// read -- no such file, a link whose target is gone, a Nil name, a time at or before the
+// epoch, one the C library cannot break down -- is a result the caller can test for, not a
+// reason to stop the program: returning false from here ends it.
+void TrapProcessor::StoreFileTime(time_t raw_time, bool is_gmt, StackFrame* frame)
 {
-  const bool is_gmt = (INT64_VALUE)PopInt(op_stack, stack_pos);
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
-  if(array) {
-    array = (size_t*)array[0];
-    const NativePath name = ToNativePath((wchar_t*)(array + 3));
-    time_t raw_time = File::FileCreatedTime(name.c_str());
-    if(raw_time > 0) {
-      struct tm curr_time;
-      const bool got_time = GetTime(curr_time, raw_time, is_gmt);
-
-      if(got_time) {
-        frame->mem[3] = curr_time.tm_mday;          // day
-        frame->mem[4] = curr_time.tm_mon + 1;       // month
-        frame->mem[5] = curr_time.tm_year + 1900;   // year
-        frame->mem[6] = curr_time.tm_hour;          // hours
-        frame->mem[7] = curr_time.tm_min;           // mins
-        frame->mem[8] = curr_time.tm_sec;           // secs
-      }
-    }
-    else {
-      return false;
-    }
+  struct tm curr_time;
+  if(raw_time > 0 && GetTime(curr_time, raw_time, is_gmt)) {
+    frame->mem[3] = curr_time.tm_mday;          // day
+    frame->mem[4] = curr_time.tm_mon + 1;       // month
+    frame->mem[5] = curr_time.tm_year + 1900;   // year
+    frame->mem[6] = curr_time.tm_hour;          // hours
+    frame->mem[7] = curr_time.tm_min;           // mins
+    frame->mem[8] = curr_time.tm_sec;           // secs
   }
   else {
-    return false;
+    for(int i = 3; i <= 8; ++i) {
+      frame->mem[i] = 0;
+    }
   }
+}
+
+bool TrapProcessor::FileCreateTime(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+{
+  const bool is_gmt = PopInt(op_stack, stack_pos) != 0;
+  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  time_t raw_time = -1;
+  if(array && array[0]) {
+    array = (size_t*)array[0];
+    const NativePath name = ToNativePath((wchar_t*)(array + 3));
+    raw_time = File::FileCreatedTime(name.c_str());
+  }
+  StoreFileTime(raw_time, is_gmt, frame);
 
   return true;
 }
 
 bool TrapProcessor::FileModifiedTime(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  const long is_gmt = !PopInt(op_stack, stack_pos) ? false : true;
+  const bool is_gmt = PopInt(op_stack, stack_pos) != 0;
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
-  if(array) {
+  time_t raw_time = -1;
+  if(array && array[0]) {
     array = (size_t*)array[0];
     const NativePath name = ToNativePath((wchar_t*)(array + 3));
-    time_t raw_time = File::FileModifiedTime(name.c_str());
-    if(raw_time > 0) {
-      struct tm curr_time;
-      const bool got_time = GetTime(curr_time, raw_time, is_gmt);
-
-      if(got_time) {
-        frame->mem[3] = curr_time.tm_mday;          // day
-        frame->mem[4] = curr_time.tm_mon + 1;       // month
-        frame->mem[5] = curr_time.tm_year + 1900;   // year
-        frame->mem[6] = curr_time.tm_hour;          // hours
-        frame->mem[7] = curr_time.tm_min;           // mins
-        frame->mem[8] = curr_time.tm_sec;           // secs
-      }
-    }
-    else {
-      return false;
-    }
+    raw_time = File::FileModifiedTime(name.c_str());
   }
-  else {
-    return false;
-  }
+  StoreFileTime(raw_time, is_gmt, frame);
 
   return true;
 }
 
 bool TrapProcessor::FileAccessedTime(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  const bool is_gmt = (bool)PopInt(op_stack, stack_pos);
+  const bool is_gmt = PopInt(op_stack, stack_pos) != 0;
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
-  if(array) {
+  time_t raw_time = -1;
+  if(array && array[0]) {
     array = (size_t*)array[0];
     const NativePath name = ToNativePath((wchar_t*)(array + 3));
-    time_t raw_time = File::FileAccessedTime(name.c_str());
-    if(raw_time > 0) {
-      struct tm curr_time;
-      const bool got_time = GetTime(curr_time, raw_time, is_gmt);
-
-      if(got_time) {
-        frame->mem[3] = curr_time.tm_mday;          // day
-        frame->mem[4] = curr_time.tm_mon + 1;       // month
-        frame->mem[5] = curr_time.tm_year + 1900;   // year
-        frame->mem[6] = curr_time.tm_hour;          // hours
-        frame->mem[7] = curr_time.tm_min;           // mins
-        frame->mem[8] = curr_time.tm_sec;           // secs
-      }
-    }
-    else {
-      return false;
-    }
+    raw_time = File::FileAccessedTime(name.c_str());
   }
-  else {
-    return false;
-  }
+  StoreFileTime(raw_time, is_gmt, frame);
 
   return true;
 }
