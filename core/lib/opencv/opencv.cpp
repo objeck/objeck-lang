@@ -502,25 +502,27 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_load_image_bytes(VMContext& context) {
+      APITools_SetObjectValue(context, 0, nullptr);
+
       // get parameters
       APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
-      const long input_size = (long)APITools_GetArraySize(input_array);
+      const size_t input_size = APITools_GetArraySize(input_array);
       const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
-      if(!input_size) {
+      if(!input_bytes || !input_size) {
          // no image; imdecode throws for it
-         APITools_SetIntValue(context, 0, 0);
          return;
       }
 
-      std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
-      cv::Mat image = cv::imdecode(image_data, cv::IMREAD_UNCHANGED);
-      if(image.empty()) {
-         APITools_SetIntValue(context, 0, 0);
-         return;
+      try {
+         std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
+         cv::Mat image = cv::imdecode(image_data, cv::IMREAD_UNCHANGED);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
       }
-
-      size_t* image_obj = opencv_raw_write(image, context);
-      APITools_SetObjectValue(context, 0, image_obj);
+      catch(const std::exception&) {
+         // a header claiming more pixels than OpenCV takes: the caller gets Nil
+      }
    }
 
    // Determines if an image is empty

@@ -815,6 +815,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`API.OpenCV`'s `Image->Load(bytes)` ended the program** on bytes that are no picture, on no bytes or `Nil`,
+  and on a header claiming more pixels than OpenCV takes. It now returns `Nil` for each.
 - **`Phi3Session` on DirectML wrote wrong text, without an error**, with a model that uses the
   `GroupQueryAttention` operator, such as Microsoft's Phi-3 ONNX exports. It now runs such a model there
   without the KV cache, which makes each token cost more than the one before.
