@@ -352,13 +352,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     the default port. For any other address (a gateway, a compatible server, a proxy, another port) pass the
     key to the model or set it with `AiEndpoint->SetKey`; with none, and no credential header of the
     program's, `AnthropicModel`, `OpenAIChatModel` and `GeminiModel` fail with kind `CONFIG`, nothing is
-    sent, and the message says so. `OllamaModel` is the exception: an Ollama server may want no key, so
+    sent, and the message says so. For a server there that wants no key, say so with
+    `AiEndpoint->SetKeyless(true)`. `OllamaModel` is the exception: an Ollama server may want no key, so
     with none it still sends the request, without one, to whatever address it was given. At the provider's
     own address no key is looked up when the endpoint has a header of the program's that carries the
     provider's authentication (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`); any other header,
     `Idempotency-Key` among them, leaves the lookup as it is and does not stand for a key there. A program that pointed `OpenAIChatModel` at
-    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. The older `API.OpenAI`
-    library is unchanged for now; `API.Anthropic` is gone and `API.Google.Gemini` asks models no more (above).
+    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. `API.Anthropic` is gone and
+    `API.Google.Gemini` asks models no more (above).
   - **Every provider model accepts an `http://` address,** not only Ollama's. Over `http` no key is looked up
     in the environment or a key file, none is required, and a key the program gives is sent only to this
     machine (`localhost`, an address of `127.0.0.0/8` written in full, `::1`; a name that only starts with
@@ -370,8 +371,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     not a fixed three. As before, a billing refusal is not retried, and any other status, a 500 among them,
     is the answer at once. `GetAttempts()` counts those requests; a redirect the HTTP client follows inside
     one is not counted.
-  - **A server's `Retry-After` is kept to** (every provider): a 429 or a 503 that gives seconds is asked again
-    after that long, up to a minute; one that asks for longer, or gives a date, is the answer at once rather
+  - **A server's `Retry-After` is kept to** (every provider): a 429 or a 503 that gives seconds or an HTTP
+    date is asked again after that long, up to a minute; one that asks for longer is the answer at once rather
     than being asked too soon. Without the header the waits are 1, 2, 4 seconds and so on.
   - **An answer the provider withheld is not a success.** Anthropic's `refusal` stop reason, OpenAI's
     `content_filter` finish reason or refusal message and a Gemini candidate stopped for safety give a reply

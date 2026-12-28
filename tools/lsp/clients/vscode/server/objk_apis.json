@@ -288,6 +288,9 @@
 				"IsCredentialName": {
 					"descriptions": ["**Says whether a header's name says its value is a credential: Cookie and Set-Cookie, and any name that holds \"key\", \"token\", \"secret\", \"auth\", \"password\", \"credential\" or \"session\" (Authorization, Proxy-Authorization, X-Api-Key, x-goog-api-key, X-Auth-Token and the like), in any case**\n\n```function : IsCredentialName(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
 				},
+				"IsKeyless": {
+					"descriptions": ["**Says whether the server was said to want no credential**\n\n```method : public : IsKeyless() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"IsLoopback": {
 					"descriptions": ["**Says whether the address names this machine**\n\n```method : public : IsLoopback() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -314,6 +317,9 @@
 				},
 				"SetKey": {
 					"descriptions": ["**Sets the API key, which is registered for redaction. An endpoint's key is used before the one given to the model's constructor.**\n\n```method : public : SetKey(key:String) ~ AiEndpoint```\n\n\n\nkey: String\n\nreturn: AiEndpoint"]
+				},
+				"SetKeyless": {
+					"descriptions": ["**Says that the server at this address wants no credential, so that a model asks it over https with no key. No key is looked up for such an address either way: the environment's and the key file's go only to the provider's own, where this changes nothing. A key set here or given to the model is still sent. Over http a server on this machine needs no such word**\n\n```method : public : SetKeyless(keyless:Bool) ~ AiEndpoint```\n\n\n\nkeyless: Bool\n\nreturn: AiEndpoint"]
 				},
 				"SetRetries": {
 					"descriptions": ["**Sets how often a request is sent again when the server answers 429 or 503 (not for a billing error), after 1, 2, 4 ... seconds. Any other status, a 500 among them, is the answer at once. The default is 3. The transport's own retries are off, so AiStatus->GetAttempts counts every request it was asked to send; a redirect it follows inside one is not counted.**\n\n```method : public : SetRetries(retries:Int) ~ AiEndpoint```\n\n\n\nretries: Int\n\nreturn: AiEndpoint"]
@@ -1441,7 +1447,7 @@
 			}
 		},
 		"API.AI.OpenAIChatModel": {
-			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. For OpenAI itself, OpenAIModel (the Responses API) has what this one cannot say: reasoning summaries, the tools OpenAI runs and the state it keeps.\n\nText, images, wav and mp3 audio, documents and uploaded files are sent. Tools are function tools, or custom tools that take text (AiToolSpec->SetTextInput, SetGrammar); a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. A turn another provider made is sent as its text and calls: its thinking and the tools that provider ran have no form here. An option this API does not have (top_k, thinking, a hosted tool, a previous reply) fails the call with kind UNSUPPORTED and nothing is sent, as does a part it cannot carry. AiOptions->Set adds any other member.\n\nThe key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory; those two are used only for https://api.openai.com, so for a compatible server pass the key or set it on the endpoint.",
+			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. For OpenAI itself, OpenAIModel (the Responses API) has what this one cannot say: reasoning summaries, the tools OpenAI runs and the state it keeps.\n\nText, images, wav and mp3 audio, documents and uploaded files are sent. Tools are function tools, or custom tools that take text (AiToolSpec->SetTextInput, SetGrammar); a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. A turn another provider made is sent as its text and calls: its thinking and the tools that provider ran have no form here. An option this API does not have (top_k, thinking, a hosted tool, a previous reply) fails the call with kind UNSUPPORTED and nothing is sent, as does a part it cannot carry. AiOptions->Set adds any other member.\n\nThe key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory; those two are used only for https://api.openai.com, so for a compatible server pass the key or set it on the endpoint. For one that wants no key over https, say so: AiEndpoint->SetKeyless(true).",
 			"functions": {
 				"BuildBody": {
 					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]

@@ -963,6 +963,25 @@ class OpenAiHttpTest {
 		Says("a grammar tool's result by reply id", At(body, "input/0/type"), "custom_tool_call_output");
 		Says("a function's stays one", At(body, "input/1/type"), "function_call_output");
 
+		# and so for a tool written out by hand, on the request or on the model
+		raw := "[{\"type\":\"custom\",\"name\":\"raw_query\"},{\"type\":\"function\",\"name\":\"raw_weather\",\"parameters\":{\"type\":\"object\"}}]";
+		conversation := AiConversation->New();
+		conversation->AddToolResult("call_r", "raw_query", "1 row", false);
+		conversation->AddToolResult("call_f", "raw_weather", "Sun", false);
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(raw));
+		request->GetOptions()->SetToolChoice("raw_query");
+		body := OpenAIModel->New("gpt-6-luna", "test-key")->BuildBody(request);
+		Says("a raw custom tool's result", At(body, "input/0/type"), "custom_tool_call_output");
+		Says("a raw function's", At(body, "input/1/type"), "function_call_output");
+		Says("and a raw custom tool asked for by name", At(body, "tool_choice/type"), "custom");
+		by_hand := OpenAIModel->New("gpt-6-luna", "test-key");
+		by_hand->GetOptions()->Set("tools", JsonParser->TextToElement(raw));
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		Says("one set on the model too", At(by_hand->BuildBody(request), "input/0/type"), "custom_tool_call_output");
+
 		PushEvents(Chunk("{'role':'assistant','content':'Half'}", "null"));
 		reply := Read(Chat()->Stream("hi"));
 		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");

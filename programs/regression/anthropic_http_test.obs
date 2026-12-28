@@ -37,6 +37,13 @@ class AnthropicMock from HttpsRequestHandler {
 	}
 
 	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		# Chat Completions of a gateway that needs no credential: it says which it was given
+		if(request->GetPath()->Equals("/v1/chat/completions")) {
+			given := request->GetHeader("authorization");
+			given := given ?? "none";
+			response->SetCodeContent(200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"auth={$given}\"},\"finish_reason\":\"stop\"}]}");
+			return false;
+		};
 		if(<>request->GetPath()->Equals("/v1/messages")) {
 			response->SetCodeContent(404, "not found");
 			return false;
@@ -1200,6 +1207,20 @@ class AnthropicHttpTest {
 		Check("a turn that stays paused ends at the step limit", Same(result->GetStopReason(), "budget_steps") & Has(error, "paused"));
 		Check("after that many calls", result->GetSteps()->Size() = 3 & result->GetModelCalls() = 3);
 		Check("with what the turn had said", Same(result->GetText(), "Still. Still. Still. "));
+
+		# over TLS at another address than the provider's, a server may want no credential: the program says so
+		chat := OpenAIChatModel->New("m", Nil);
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0));
+		reply := chat->Generate("hi");
+		Check("with no key and nothing said, nothing is sent, and the message names the way", <>reply->IsOk() &
+			reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "SetKeyless") & reply->GetAttempts() = 0);
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0)->SetKeyless(true));
+		reply := chat->Generate("hi");
+		Check("a chat server over TLS that needs no key is reached, with none", reply->IsOk() & Same(reply->GetText(), "auth=none"));
+		chat := OpenAIChatModel->New("m", "gateway-key-5Kd2");
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0));
+		reply := chat->Generate("hi");
+		Check("and a key that is given is sent", reply->IsOk() & Same(reply->GetText(), "auth=Bearer [redacted]"));
 
 		AnthropicMock->ResetMoves();
 		reply := Model("moved-away")->Generate("hi");

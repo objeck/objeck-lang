@@ -999,6 +999,26 @@ class OpenAIFeaturesTest {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"No credit\",\"code\":\"insufficient_quota\"}}")->SetHeader("Retry-After: 0");
 			};
+			# a wait given as a date, measured against the date of the answer
+			if(body->Find("m-soon") > -1 | body->Find("m-late") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					until := body->Find("m-soon") > -1 ? "07:28:01" : "07:29:01";
+					return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Date: Wed, 21 Oct 2037 07:28:00 GMT\r\nRetry-After: Wed, 21 Oct 2037 {$until} GMT");
+				};
+				if(body->Find("\"stream\":true") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamReply());
+				};
+				return MockReply->New(200, OkReply());
+			};
+			# with no date of its own the answer is measured by the clock here
+			if(body->Find("m-past") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: Thu, 01 Jan 2015 00:00:00 GMT");
+				};
+				return MockReply->New(200, OkReply());
+			};
 			if(body->Find("m-wait") > -1) {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
@@ -1684,6 +1704,22 @@ class OpenAIFeaturesTest {
 		Check("so are two headers", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
 		@attempts := 0;
 		timer := System.Time.Timer->New(true);
+		reply := Ask("m-soon");
+		elapsed := timer->GetElapsedTime();
+		Check("a date within a minute is waited for", reply->IsOk() & @attempts = 2 & elapsed >= 0.9 & elapsed < 2.5, "{$@attempts}, {$elapsed} s");
+		@attempts := 0;
+		timer := System.Time.Timer->New(true);
+		reply := Drain(Model("m-soon")->Stream(AiRequest->New("x")), String->New(), String->New());
+		elapsed := timer->GetElapsedTime();
+		Check("by a stream too", reply->IsOk() & @attempts = 2 & elapsed >= 0.9 & elapsed < 2.5, "{$@attempts}, {$elapsed} s");
+		@attempts := 0;
+		reply := Ask("m-late");
+		Check("one further off than a minute is not", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		reply := Ask("m-past");
+		Check("one already past is asked again", reply->IsOk() & @attempts = 2, "sent {$@attempts} times");
+		@attempts := 0;
+		timer := System.Time.Timer->New(true);
 		reply := Ask("m-zeros");
 		Check("a wait written with leading zeros is its number", reply->IsOk() & @attempts = 2 & timer->GetElapsedTime() < 0.9, reply->GetError());
 		@attempts := 0;
@@ -1899,13 +1935,13 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		opened := ResponsesSocket->Open(endpoint, "m");
 		elapsed := timer->GetElapsedTime();
-		Check("a WebSocket no one answers is given up on in time", elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		Check("a WebSocket no one answers is given up on in time", elapsed >= 0.4 & elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
 		# and over TLS, where no handshake comes
 		endpoint := AiEndpoint->New("https://127.0.0.1:{$port}/v1")->SetKey("test-key")->SetTimeoutMs(500);
 		timer := System.Time.Timer->New(true);
 		opened := ResponsesSocket->Open(endpoint, "m");
 		elapsed := timer->GetElapsedTime();
-		Check("nor over TLS", elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		Check("nor over TLS", elapsed >= 0.4 & elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
 		mute->Close();
 
 		# the time given to Wait is the time it takes, a slow answer included

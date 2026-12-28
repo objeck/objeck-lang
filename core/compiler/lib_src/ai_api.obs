@@ -4110,6 +4110,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@secrets : Vector<String>;
 		@timeout_ms : Int;
 		@retries : Int;
+		@keyless : Bool;   # see SetKeyless
 
 		#~
 		Constructor
@@ -4301,6 +4302,27 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		~#
 		method : public : GetKey() ~ String {
 			return @key;
+		}
+
+		#~
+		Says that the server at this address wants no credential, so that a model asks it over https with no
+		key. No key is looked up for such an address either way: the environment's and the key file's go only to
+		the provider's own, where this changes nothing. A key set here or given to the model is still sent. Over
+		http a server on this machine needs no such word
+		@param keyless true for a server that wants none
+		@return self for chaining
+		~#
+		method : public : SetKeyless(keyless : Bool) ~ AiEndpoint {
+			@keyless := keyless;
+			return @self;
+		}
+
+		#~
+		Says whether the server was said to want no credential
+		@return what SetKeyless was given, false unless it was called
+		~#
+		method : public : IsKeyless() ~ Bool {
+			return @keyless;
 		}
 
 		#~
@@ -7841,13 +7863,13 @@ model := ScriptedModel->New(script);
 					i += 2;
 				};
 				response := client->Post(address, data, "application/json");
-				pause := Pause(Asked(client->GetResponseHeaders()), delay);
+				pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
 				while(retries < most & pause >= 0 & Busy(response)) {
 					System.Concurrency.Thread->Sleep(pause);
 					response := client->Post(address, data, "application/json");
 					delay *= 2;
 					retries += 1;
-					pause := Pause(Asked(client->GetResponseHeaders()), delay);
+					pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
 				};
 				if(client->GetErrorCode() <> 0) {
 					limit := client->GetError();
@@ -7879,13 +7901,13 @@ model := ScriptedModel->New(script);
 				};
 				pem := endpoint->GetCertificate();
 				response := client->Post(address, data, "application/json", pem);
-				pause := Pause(Asked(client->GetResponseHeaders()), delay);
+				pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
 				while(retries < most & pause >= 0 & Busy(response)) {
 					System.Concurrency.Thread->Sleep(pause);
 					response := client->Post(address, data, "application/json", pem);
 					delay *= 2;
 					retries += 1;
-					pause := Pause(Asked(client->GetResponseHeaders()), delay);
+					pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
 				};
 				if(client->GetErrorCode() <> 0) {
 					limit := client->GetError();
@@ -8038,7 +8060,7 @@ model := ScriptedModel->New(script);
 							};
 						};
 						busy := (status = 429 | status = 503) & <>Web.HTTP.WebCommon->IsBillingError(answer);
-						pause := busy ? Pause(stream->GetHeader("retry-after"), delay) : -1;
+						pause := busy ? Pause(stream->GetHeader("retry-after"), delay, stream->GetHeader("date")) : -1;
 						if(limit_ms > 0 & pause >= 0) {
 							if(AiJs->Now() - started + pause >= limit_ms) {
 								pause := -1;
@@ -8355,16 +8377,36 @@ model := ScriptedModel->New(script);
 			return headers->Find("retry-after");
 		}
 
+		# when an answer says it was made
+		function : private : Dated(headers : Hash<String, String>) ~ String {
+			if(headers = Nil) {
+				return Nil;
+			};
+			return headers->Find("date");
+		}
+
 		# the milliseconds to wait before a 429 or a 503 is asked again: what its Retry-After says, else the doubling
-		# wait. -1 when it asks for more than a minute, or in a form not measured here (a date): the request is not
-		# sent again, since it would only be sent too soon
-		function : private : Pause(asked : String, delay : Int) ~ Int {
+		# wait. A date is measured from the answer's own Date, else from the clock here. -1 when it asks for more
+		# than a minute, or in a form not read here: the request is not sent again, since it would only be sent too soon
+		function : private : Pause(asked : String, delay : Int, dated : String) ~ Int {
 			if(asked = Nil) {
 				return delay;
 			};
 			asked := asked->Trim();
 			if(asked->IsEmpty()) {
 				return delay;
+			};
+
+			until := HttpSeconds(asked);
+			if(until >= 0) {
+				now := HttpSeconds(dated);
+				if(now < 0) {
+					today := System.Time.Date->New(true);
+					now := Seconds(today->GetYear(), today->GetMonth(), today->GetDay(), today->GetHours(), today->GetMinutes(),
+						today->GetSeconds());
+				};
+				wait := Int->Max(until - now, 0);
+				return wait > 60 ? -1 : wait * 1000;
 			};
 
 			# seconds, perhaps with a fraction, and nothing else
@@ -8405,6 +8447,54 @@ model := ScriptedModel->New(script);
 
 			pause := seconds * 1000 + thousandths;
 			return pause > 60000 ? -1 : pause;
+		}
+
+		# an HTTP date in the form servers send, "Wed, 21 Oct 2015 07:28:00 GMT", as seconds since 1970; -1 for
+		# anything else, the two obsolete forms included
+		function : private : HttpSeconds(text : String) ~ Int {
+			if(text = Nil) {
+				return -1;
+			};
+			text := text->Trim();
+			if(text->Size() <> 29) {
+				return -1;
+			};
+			shape := "___, 00 ___ 0000 00:00:00 GMT";
+			each(i : 29) {
+				want := shape->Get(i);
+				c := text->Get(i);
+				if(want = '0') {
+					if(c < '0' | c > '9') {
+						return -1;
+					};
+				}
+				else if(want <> '_' & c <> want) {
+					return -1;
+				};
+			};
+			month := -1;
+			names := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+			each(i : names) {
+				if(text->SubString(8, 3)->Equals(names[i])) {
+					month := i + 1;
+				};
+			};
+			if(month < 0) {
+				return -1;
+			};
+			return Seconds(text->SubString(12, 4)->ToInt(), month, text->SubString(5, 2)->ToInt(),
+				text->SubString(17, 2)->ToInt(), text->SubString(20, 2)->ToInt(), text->SubString(23, 2)->ToInt());
+		}
+
+		# seconds since 1970 of a time in GMT
+		function : private : Seconds(year : Int, month : Int, day : Int, hours : Int, mins : Int, secs : Int) ~ Int {
+			# the year is counted from March, so that a leap day ends it
+			years := month <= 2 ? year - 1 : year;
+			era := years / 400;
+			of_era := years - era * 400;
+			of_year := (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+			days := era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468;
+			return days * 86400 + hours * 3600 + mins * 60 + secs;
 		}
 
 		function : private : Busy(response : Response) ~ Bool {
@@ -9212,7 +9302,8 @@ model := ScriptedModel->New(script);
 			if(IsHome(endpoint->GetUrl(), home)) {
 				return HasAuthHeader(endpoint);
 			};
-			return endpoint->GetSecrets()->Size() > 0;
+			# a server of the program's own may want no credential (AiEndpoint->SetKeyless)
+			return endpoint->IsKeyless() | endpoint->GetSecrets()->Size() > 0;
 		}
 
 		#~
@@ -9227,7 +9318,7 @@ model := ScriptedModel->New(script);
 			if(IsHome(endpoint->GetUrl(), home)) {
 				return "no API key: pass one, set {$variable}, or create {$file}";
 			};
-			return "no API key: {$variable} and {$file} are used only for https://{$home}, not for another address; pass the key to the model or set it with AiEndpoint->SetKey";
+			return "no API key: {$variable} and {$file} are used only for https://{$home}, not for another address; pass the key to the model or set it with AiEndpoint->SetKey, or say with AiEndpoint->SetKeyless(true) that the server wants none";
 		}
 
 		#~
@@ -12040,7 +12131,7 @@ if(model <> Nil) {
 
 	The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working
 	directory; those two are used only for https://api.openai.com, so for a compatible server pass the key or
-	set it on the endpoint.
+	set it on the endpoint. For one that wants no key over https, say so: AiEndpoint->SetKeyless(true).
 
 ```
 model := OpenAIChatModel->New("gpt-6-luna");
@@ -12774,7 +12865,8 @@ while(stream->HasNext()) {
 			endpoint := Target();
 			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com");
 			# over http a server on this machine may want no key; over https there has to be one, or a header of the
-			# program's that authenticates the request: the provider's own at its address, a gateway's credential elsewhere
+			# program's that authenticates the request (the provider's own at its address, a gateway's credential
+			# elsewhere), or the program's word that the server wants none
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "api.openai.com")) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "api.openai.com", "OPENAI_API_KEY", "openai_api_key.dat"));
 			};
@@ -13076,7 +13168,7 @@ reply->GetText()->PrintLine();
 					}
 					else {
 						form := AiJs->Object();
-						form->Insert("type", OpenAIRecords->IsTextTool(tools, name) ? "custom" : "function");
+						form->Insert("type", IsCustom(request, name) ? "custom" : "function");
 						form->Insert("name", name);
 						body->Insert("tool_choice", form);
 					};
@@ -13252,7 +13344,7 @@ reply->GetText()->PrintLine();
 					# the request's tool of that name takes
 					custom := Holds(texts, entry->GetCallId());
 					if(<>custom & <>Holds(called, entry->GetCallId())) {
-						custom := OpenAIRecords->IsTextTool(request->GetTools(), entry->GetToolName());
+						custom := IsCustom(request, entry->GetToolName());
 					};
 					input->Add(Result(entry, custom));
 				};
@@ -13333,6 +13425,29 @@ reply->GetText()->PrintLine();
 				item->Insert("arguments", arguments = Nil ? "{}" : arguments->ToString());
 			};
 			return item;
+		}
+
+		# whether the request's tool of a name takes text: a typed one says so, else one set raw
+		method : private : IsCustom(request : AiRequest, name : String) ~ Bool {
+			tools := request->GetTools();
+			each(i : tools) {
+				if(AiJs->Same(tools->Get(i)->GetName(), name)) {
+					return tools->Get(i)->IsTextInput();
+				};
+			};
+			options := Effective(request);
+			if(options <> Nil) {
+				raw := options->Get("set:tools");
+				if(AiJs->IsArray(raw)) {
+					each(i : raw->Size()) {
+						tool := raw->Get(i);
+						if(AiJs->Same(AiJs->Text(tool, "type"), "custom") & AiJs->Same(AiJs->Text(tool, "name"), name)) {
+							return true;
+						};
+					};
+				};
+			};
+			return false;
 		}
 
 		method : private : Holds(ids : Vector<String>, id : String) ~ Bool {
