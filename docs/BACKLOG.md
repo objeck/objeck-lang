@@ -77,6 +77,8 @@ goes on. Remove an entry in the change that fixes it.
 | `gemini_http_test`: the raw `stream` checks would also pass for a wrong wire type or a stream that fails after its first piece | A regression there could go unnoticed | None |
 | A Gemini stream that fails (a broken answer, a cut, a bad event) keeps no answer body in a recorded call | What the provider sent, its token counts too, cannot be read back | Record the same request without streaming |
 | A recorded Gemini reply body keeps a key that the service sent back split across two parts | Only if the service echoes your key in pieces; the reply text is masked | Treat logs as sensitive |
+| `ParseStream` refuses a two-answer Gemini recording when one answer's token count arrives before the other answer ends | A complete answer fails to replay | None |
+| A live Gemini stream ignores an extra answer sent after `[DONE]` | Only from a broken service or gateway; the call reports success | None |
 | `GeminiModel->ParseStream` is not told how many candidates were asked for | A recording that lacks a later candidate altogether is read as a success, where the live call failed | Use the live call's reply |
 | `AnthropicModel` and `OllamaModel`: a raw `messages`, `system` or `stream` set on the model replaces what the request says | The request's own turns or instructions are not the ones sent | Set those on the request, not raw on the model |
 | `AnthropicModel`: text that follows a tool call in one reply is listed ahead of the call, unless the reply also has thinking, citations or another kind of block | `GetParts()` and the next turn's history carry the text in another order than it was sent | `GetRaw()` keeps the order |
