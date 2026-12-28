@@ -196,21 +196,27 @@ response <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span c
   <span class="t-cls">Mixer</span><span class="t-op">-&gt;</span>PlayPcm(audio_bytes, <span class="t-num">22050</span>, <span class="t-cls">AudioFormat</span><span class="t-op">-&gt;</span>SDL_AUDIO_S16LSB, <span class="t-num">1</span>);
 };
 </code></pre>
+    <p>The Gemini snippets ask models through <code>API.AI</code> and use <code>API.Google.Gemini</code> for files and caches: compile with <code>-lib gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc</code> and <code>use API.AI, API.Google.Gemini, Data.JSON, Collection;</code>.</p>
     <h3 id="gemini-with-schema">Gemini with Schema</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Gemini generate w/ schema</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What are the top 5 cities average snowfall in the Eastern US by city for the past 5 years?"</span>));
+model <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>, <span class="t-const">Nil</span>);   <span class="t-com"># Nil: the key is read from GOOGLE_API_KEY</span>
 
-<span class="t-com"># set schema</span>
-schema_def <span class="t-op">:=</span> <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>([<span class="t-str">"year"</span>, <span class="t-str">"name"</span>, <span class="t-str">"inches"</span>], <span class="t-const">true</span>);
-schema_def<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"year"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>STRING));
-schema_def<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"name"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>STRING));
-schema_def<span class="t-op">-&gt;</span>AddProp(<span class="t-str">"inches"</span>, <span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ParameterType</span><span class="t-op">-&gt;</span><span class="t-cls">Type</span><span class="t-op">-&gt;</span>INTEGER));
-resp_schema <span class="t-op">:=</span> <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"application/json"</span>, schema_def)&lt;<span class="t-type">String</span>, ParameterType&gt;;
+year <span class="t-op">:=</span> <span class="t-kw">json</span> {<span class="t-str">"type"</span>: <span class="t-str">"string"</span>};
+name <span class="t-op">:=</span> <span class="t-kw">json</span> {<span class="t-str">"type"</span>: <span class="t-str">"string"</span>};
+inches <span class="t-op">:=</span> <span class="t-kw">json</span> {<span class="t-str">"type"</span>: <span class="t-str">"integer"</span>};
+fields <span class="t-op">:=</span> <span class="t-kw">json</span> {<span class="t-str">"year"</span>: year, <span class="t-str">"name"</span>: name, <span class="t-str">"inches"</span>: inches};
+schema <span class="t-op">:=</span> <span class="t-kw">json</span> {<span class="t-str">"type"</span>: <span class="t-str">"object"</span>, <span class="t-str">"required"</span>: [<span class="t-str">"year"</span>, <span class="t-str">"name"</span>, <span class="t-str">"inches"</span>], <span class="t-str">"properties"</span>: fields};
 
-<span class="t-com"># make query</span>
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-cls">Model</span><span class="t-op">-&gt;</span>GEMINI_3_8_FLASH(), content, resp_schema, <span class="t-cls">EndPoint</span><span class="t-op">-&gt;</span>GetApiKey());
-<span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-  candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>Trim()<span class="t-op">-&gt;</span>PrintLine();
+request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What are the top 5 cities average snowfall in the Eastern US by city for the past 5 years?"</span>);
+request<span class="t-op">-&gt;</span>GetOptions()<span class="t-op">-&gt;</span>SetSchema(<span class="t-str">"snowfall"</span>, schema);
+
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(request);
+value <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>GetJson();
+<span class="t-kw">if</span>(value <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+  value<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();
+}
+<span class="t-kw">else</span> {
+  reply<span class="t-op">-&gt;</span>GetJsonError()<span class="t-op">-&gt;</span>ErrorLine();
 };
 </code></pre>
     <h3 id="openai-image-recognition">OpenAI Image Recognition</h3>
@@ -258,49 +264,87 @@ job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-
 </code></pre>
     <h3 id="gemini-google-search-grounding">Gemini Google Search Grounding</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Ground the model's answer in live Google Search results</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What are the latest AI breakthroughs?"</span>));
-candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContentWithGrounding(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-<span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-  candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
+model <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>, <span class="t-const">Nil</span>);
+request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What are the latest AI breakthroughs?"</span>);
+request<span class="t-op">-&gt;</span>AddHostedTool(<span class="t-cls">AiHostedTool</span><span class="t-op">-&gt;</span>WebSearch());
+
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(request);
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+  reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+  <span class="t-kw">each</span>(source <span class="t-kw">in</span> reply<span class="t-op">-&gt;</span>GetCitations()) {
+    source<span class="t-op">-&gt;</span>GetUrl()<span class="t-op">-&gt;</span>PrintLine();
+  };
+}
+<span class="t-kw">else</span> {
+  reply<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
 };
 </code></pre>
     <h3 id="gemini-batch-embeddings">Gemini Batch Embeddings</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Embed multiple texts in one round-trip</span>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Embed multiple texts in one call</span>
 texts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>&gt;;
 texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Objeck is a JIT-compiled language"</span>);
 texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Python is popular for data science"</span>);
 texts<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Rust focuses on memory safety"</span>);
 
-embeddings <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>BatchEmbedContent(<span class="t-str">"models/text-embedding-004"</span>, texts, token);
-<span class="t-kw">each</span>(i : embeddings) {
-  emb <span class="t-op">:=</span> embeddings<span class="t-op">-&gt;</span>Get(i);
-  dim <span class="t-op">:=</span> emb<span class="t-op">-&gt;</span>Size();
-  <span class="t-str">"  [{$i}] dim={$dim}"</span><span class="t-op">-&gt;</span>PrintLine();
+made <span class="t-op">:=</span> <span class="t-cls">GeminiEmbedder</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-embedding-001"</span>, <span class="t-const">Nil</span>)<span class="t-op">-&gt;</span>Embed(texts);
+<span class="t-kw">if</span>(made<span class="t-op">-&gt;</span>IsOk()) {
+  <span class="t-kw">each</span>(i : texts) {
+    dim <span class="t-op">:=</span> made<span class="t-op">-&gt;</span>GetVector(i)<span class="t-op">-&gt;</span>Size();
+    <span class="t-str">"  [{$i}] dim={$dim}"</span><span class="t-op">-&gt;</span>PrintLine();
+  };
+}
+<span class="t-kw">else</span> {
+  made<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
 };
 </code></pre>
     <h3 id="gemini-files-api">Gemini Files API</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Upload a file for use in model requests</span>
-data <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"document.pdf"</span>);
-file <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Upload(<span class="t-str">"my-doc"</span>, data, <span class="t-str">"application/pdf"</span>, token);
-<span class="t-kw">if</span>(file <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; file<span class="t-op">-&gt;</span>IsActive()) {
-  <span class="t-str">"URI: {$file-&gt;GetUri()}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
+<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Upload a file, ask about it and delete it</span>
+endpoint <span class="t-op">:=</span> <span class="t-cls">AiEndpoint</span><span class="t-op">-&gt;</span>Gemini();
+data <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Filesystem</span>.<span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"document.pdf"</span>);
 
-<span class="t-com"># List and delete</span>
-files <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>List(token);
-<span class="t-kw">each</span>(f <span class="t-kw">in</span> files) {
-  <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Delete(f<span class="t-op">-&gt;</span>GetName(), token);
+uploaded <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Upload(endpoint, <span class="t-str">"my-doc"</span>, data, <span class="t-str">"application/pdf"</span>);
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>uploaded<span class="t-op">-&gt;</span>IsOk()) {
+  uploaded<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+  <span class="t-kw">return</span>;
+};
+file <span class="t-op">:=</span> uploaded<span class="t-op">-&gt;</span>Get();
+<span class="t-str">"URI: {$file-&gt;GetUri()}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+parts<span class="t-op">-&gt;</span>AddBack(file<span class="t-op">-&gt;</span>ToPart());
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"Summarize this document."</span>));
+conversation <span class="t-op">:=</span> <span class="t-cls">AiConversation</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+conversation<span class="t-op">-&gt;</span>AddUserParts(parts);
+reply <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>, <span class="t-const">Nil</span>)<span class="t-op">-&gt;</span>Generate(<span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(conversation));
+text <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>IsOk() ? reply<span class="t-op">-&gt;</span>GetText() : reply<span class="t-op">-&gt;</span>GetError();
+text<span class="t-op">-&gt;</span>PrintLine();
+
+status <span class="t-op">:=</span> <span class="t-cls">FileManager</span><span class="t-op">-&gt;</span>Delete(endpoint, file<span class="t-op">-&gt;</span>GetName());
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>status<span class="t-op">-&gt;</span>IsOk()) {
+  status<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
 };
 </code></pre>
     <h3 id="gemini-context-caching">Gemini Context Caching</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Cache large content server-side to avoid re-tokenizing on every request</span>
-content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(large_system_prompt));
-item <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(<span class="t-str">"models/gemini-3.8-flash"</span>, content, <span class="t-num">300</span>, <span class="t-str">"my-cache"</span>, token);
-<span class="t-kw">if</span>(item <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  <span class="t-str">"name: {$item-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-str">"tokens cached: {$item-&gt;GetTokenCount()}"</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-str">"expires: {$item-&gt;GetExpireTime()}"</span><span class="t-op">-&gt;</span>PrintLine();
+model <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>, <span class="t-const">Nil</span>);
+conversation <span class="t-op">:=</span> <span class="t-cls">AiConversation</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+conversation<span class="t-op">-&gt;</span>SetSystem(<span class="t-str">"Answer from the manual."</span>);
+conversation<span class="t-op">-&gt;</span>AddUser(manual);   <span class="t-com"># a long text: the API has a smallest size for a cache</span>
+
+cache <span class="t-op">:=</span> <span class="t-cls">CachedContent</span><span class="t-op">-&gt;</span>Create(<span class="t-cls">AiEndpoint</span><span class="t-op">-&gt;</span>Gemini(), model, <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(conversation), <span class="t-num">300</span>, <span class="t-str">"my-cache"</span>);
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>cache<span class="t-op">-&gt;</span>IsOk()) {
+  cache<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+  <span class="t-kw">return</span>;
 };
+item <span class="t-op">:=</span> cache<span class="t-op">-&gt;</span>Get();
+<span class="t-str">"name: {$item-&gt;GetName()}"</span><span class="t-op">-&gt;</span>PrintLine();
+<span class="t-str">"tokens cached: {$item-&gt;GetTokenCount()}"</span><span class="t-op">-&gt;</span>PrintLine();
+<span class="t-str">"expires: {$item-&gt;GetExpireTime()}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"How is it cleaned?"</span>)<span class="t-op">-&gt;</span>SetCachedContent(item<span class="t-op">-&gt;</span>GetName());
+reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(request);
+text <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>IsOk() ? reply<span class="t-op">-&gt;</span>GetText() : reply<span class="t-op">-&gt;</span>GetError();
+text<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
     <hr class="section-end">
     <div class="raw"><a name="computer-vision"></a>

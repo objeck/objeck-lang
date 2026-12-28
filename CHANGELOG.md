@@ -82,6 +82,98 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Guide: docs/libraries/ollama.md; example `ollama.obs`. Entries further down that name the `ollama`
   library's chat, completion or embedding readers describe checks that moved to `OllamaModel` and
   `OllamaEmbedder`.
+- **`API.Google.Gemini` no longer asks models anything; a Gemini model is `GeminiModel` or
+  `GeminiInteractionModel` in `ai_api` (`API.AI`).** `GeminiModel` speaks `generateContent`,
+  `GeminiInteractionModel` the Interactions API, whole and streamed. The library `gemini` keeps what is
+  Google's own: models and token counts, files, context caches, batches, operations, File Search stores,
+  webhooks, stored interactions and the Corpus classes, and links `ai_api`. A `-lib` list that names
+  `gemini` is now `gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc`; a program that only asks
+  models needs `@ai_api` alone. Nothing old is kept beside the new names.
+
+  | Before (`API.Google.Gemini`) | Now |
+  |---|---|
+  | `Model->GenerateContent(name, content, key)` (candidates, or `Nil`) | `GeminiModel->New(name, key)->Generate(prompt)` or `Generate(request)`, an `AiReply` |
+  | `Content`, `TextPart`, `BinaryPart`, `AudioPart`, `FileDataPart` | `AiPart->Text`, `Image`, `Audio`, `Document`, `FileRef`, in `AiConversation->AddUserParts` |
+  | a `system` `Content` | `AiConversation->SetSystem`, `AiChat->SetSystem` |
+  | `GenerationConfig` | `AiOptions` (`request->GetOptions()`): `SetTemperature`, `SetTopP`, `SetTopK`, `SetMaxTokens`, `SetStop`, `SetSeed`, `SetEffort`, `SetThinkingBudget`, `SetSchema`, `SetCandidateCount`, `SetLogprobs`; `Set(member, json)` for the rest, such as `responseModalities` in `generationConfig` |
+  | `Model->StreamContent`, `ContentStream` | `model->Stream`, an `AiStream`; each piece is an `AiPart`, `GetReply()` the whole |
+  | `Chat->New(model, key)`, `SendPart` | `AiChat->New(GeminiModel->New(model, key))`, `Send`, `SendParts` |
+  | a map of `FunctionType` and callbacks that the library ran, `SetMaxFunctionRounds` | `AiToolSpec`; answer `reply->GetToolCalls()` with `chat->AddToolResult(id, name, result, is_error)`, then `chat->Send()`; or an `Agent`, which runs them |
+  | search, file search, code execution and the other tools of `ContentRequest` | `AiHostedTool->WebSearch()`, `FileSearch(stores)`, `CodeExecution()`, `UrlContext()`, `Maps()`, `ComputerUse(width, height)`, `McpServer(name, url)` |
+  | `Model->EmbedContent`, `BatchEmbedContent`, `TaskType` | `GeminiEmbedder->New(model, key)->Embed(texts)`, or an `AiEmbedRequest` with `SetTask`; see what was lost, below |
+  | `Interaction`, `InteractionRequest`, `InteractionStream` | `GeminiInteractionModel`: `Generate`, `Stream`, and `AiRequest->SetPreviousReplyId`, `SetStore`, `SetBackground`; `StoredInteraction->Get`, `Delete`, `Cancel` |
+  | `Candidate`, `UsageMetadata`, `Citation`, the grounding classes | `AiReply`: `GetText`, `GetThinking`, `GetToolCalls`, `GetMedia`, `GetCitations`, the token counts, and `GetRaw()` for the rest |
+  | `Model->List`, `Get`, `CountTokens` | `Models->List(endpoint)`, `Get(endpoint, name)`, `CountTokens(endpoint, model, request)` |
+  | `FileManager`, `CachedContent`, `GeminiBatch`, `FileSearchStore`, `Webhook` calls ending in a key, returning `Nil` or `Bool` | the endpoint first, returning an `AiResult<T>` or an `AiStatus`; `GeminiFile->ToPart()` puts a file in a message |
+  | `CachedContent->Create` and `GeminiBatch->Create` with `Content` or `ContentRequest` | a `GeminiModel` and `AiRequest` |
+  | `EndPoint->SetBaseUrl`, `SetApiKey`, `SetCertificate`, `GetApiKey`, `GetLastError` | `AiEndpoint->Gemini()` or `AiEndpoint->New(url)`, with `SetKey` and `SetCertificate`; `GetError()` on what the call returns |
+  | `Model->GEMINI_3_8_FLASH()` and the other model names | the id as text, `"gemini-3.8-flash"` |
+
+  A callback returned a JSON object, which went to the model as the function's response.
+  `AddToolResult` takes text and sends `{"result": "<text>"}`, so an object written as text arrives as a
+  string. To send an object, keep the history in an `AiConversation` (`AiChat` has no `AddItem`) and add
+  the response with `AddItem`, in place of `AddToolResult`, for all of one reply's calls in one turn:
+
+  ```ruby
+  # 'reply' asked for the calls; 'conversation' is the AiConversation of the request that got it
+  conversation->AddAssistant(reply, model->GetName());
+  parts := JsonElement->New(JsonElement->JsonType->ARRAY);
+  each(call in reply->GetToolCalls()) {
+    # what the old callback returned
+    weather := json {"celsius": 21, "sky": "clear"};
+
+    answer := JsonElement->New(JsonElement->JsonType->OBJECT);
+    answer->Insert("name", call->GetName());
+    # an id that begins "gemini_call_" was made up here, and Gemini is not told it
+    id := call->GetId();
+    if(<>id->StartsWith("gemini_call_")) {
+      answer->Insert("id", id);
+    };
+    answer->Insert("response", weather);
+
+    part := JsonElement->New(JsonElement->JsonType->OBJECT);
+    part->Insert("functionResponse", answer);
+    parts->Add(part);
+  };
+  turn := JsonElement->New(JsonElement->JsonType->OBJECT);
+  turn->Insert("role", "user");
+  turn->Insert("parts", parts);
+  conversation->AddItem(turn);
+
+  next := model->Generate(AiRequest->New(conversation)->AddTool(tool));
+  ```
+
+  With `GeminiInteractionModel`, add one item per call instead: an object with `"type": "function_result"`,
+  `call_id`, `name` and the object as `result`.
+
+  Lost with `Model->EmbedContent`, with no replacement in `API.AI`:
+  - One vector for several parts together, i.e. an image with its caption. `GeminiEmbedder` gives each
+    text or medium its own vector.
+  - The task types `SEMANTIC_SIMILARITY`, `CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`,
+    `FACT_VERIFICATION` and `CODE_RETRIEVAL_QUERY`. `AiEmbedRequest->SetTask` has `QUERY`
+    (`RETRIEVAL_QUERY`), `DOCUMENT` (`RETRIEVAL_DOCUMENT`) and `NONE`.
+
+  What behaves differently:
+  - The key from `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `gemini_api_key.dat` goes to
+    `https://generativelanguage.googleapis.com` only.
+  - `GetOutputTokens()` counts the thoughts, and `GetInputTokens()` the tool results put into the prompt.
+  - A reply whose token count is negative, a fraction or text is a failure; `GeminiModel` read it as 0.
+  - A key a server echoes is struck from the reply as for every provider, a short one too, also when it
+    arrives split across pieces of a stream; such a reply is no longer refused.
+  - A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.
+  - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
+  - A tool call whose arguments are not an object has `GetArguments()` `Nil`. When `GeminiModel` sends that
+    turn back, the arguments go as an empty object, which is what the API takes; the reply keeps what the
+    model wrote.
+  - `GeminiInteractionModel` has no way to turn thinking off, so `SetThinking(false)` fails the call.
+  - `AiOptions->SetThinkingBudget` refuses -1, the API's dynamic budget. `GeminiModel` still sends it when
+    set raw: `request->GetOptions()->Set("generationConfig", json {"thinkingConfig": {"thinkingBudget": -1}})`.
+  - A tool call recorded from another provider carries no thought signature, which Gemini 3 and later
+    models require of the calls in the history.
+
+  Guide: docs/libraries/gemini.md and docs/libraries/ai_api.md#gemini; example `gemini.obs`. Entries further
+  down that name the `gemini` library's content, chat or interaction readers describe checks that moved to
+  `GeminiModel` and `GeminiInteractionModel`.
 - **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
   `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
@@ -194,8 +286,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     own address no key is looked up when the endpoint has a header of the program's that carries the
     provider's authentication (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`); any other header,
     `Idempotency-Key` among them, leaves the lookup as it is and does not stand for a key there. A program that pointed `OpenAIChatModel` at
-    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. The older `API.OpenAI`,
-    `API.Google.Gemini` libraries are unchanged for now; `API.Anthropic` is gone (above).
+    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. The older `API.OpenAI`
+    library is unchanged for now; `API.Anthropic` is gone and `API.Google.Gemini` asks models no more (above).
   - **Every provider model accepts an `http://` address,** not only Ollama's. Over `http` no key is looked up
     in the environment or a key file, none is required, and a key the program gives is sent only to this
     machine (`localhost`, an address of `127.0.0.0/8` written in full, `::1`; a name that only starts with

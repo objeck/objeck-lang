@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,json,net,net_server,cipher,misc
+# EXTRA_LIBS: openai,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
 #~
 A reply with no body, or an error reply of an unexpected shape, must not dereference Nil
 (offline: canned replies).

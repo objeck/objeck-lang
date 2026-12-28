@@ -1,4 +1,4 @@
-use Collection, Data.JSON, API.Google.Gemini;
+use Collection, Data.JSON;
 
 #~
 Inline completion (textDocument/inlineCompletion, LSP 3.18): ghost-text suggestions
@@ -13,7 +13,8 @@ has chosen a provider:
   anthropic  Anthropic's API, through API.AI's AnthropicModel; needs
              ANTHROPIC_API_KEY or anthropic_api_key.dat, as the model reads them
   openai     OpenAI's API, through API.OpenAI; needs openai_api_key.dat
-  gemini     Google's API, through API.Google.Gemini; needs the Gemini key file
+  gemini     Google's API, through API.AI's GeminiModel; needs GOOGLE_API_KEY,
+             GEMINI_API_KEY or gemini_api_key.dat, as the model reads them
 
 The HTTP is the AI libraries' own; this file writes none. Those libraries refuse an
 API key while OBJECK_TLS_INSECURE_SKIP_VERIFY is set, and so does this: the provider
@@ -302,16 +303,16 @@ bundle LSP {
 				}
 
 				label "gemini" {
-					key := API.Google.Gemini.EndPoint->GetApiKey();
-					if(key = Nil) {
+					asked := API.AI.AiRequest->New(prompt);
+					asked->GetOptions()->SetMaxTokens(128)->SetTemperature(0.2);
+					# ghost text is not worth a second try, and a stuck call keeps the next one waiting
+					google := API.AI.GeminiModel->New(model, Nil);
+					google->SetEndpoint(API.AI.AiEndpoint->Gemini()->SetRetries(0)->SetTimeoutMs(60000));
+					made := google->Generate(asked);
+					if(<>made->IsOk()) {
 						return Nil;
 					};
-					content := Content->New("user")->AddPart(TextPart->New(prompt));
-					candidates := Model->GenerateContent(model, content, key);
-					if(candidates = Nil | candidates->Size() = 0) {
-						return Nil;
-					};
-					return candidates->Get(0)->GetAllText();
+					return made->GetText();
 				}
 
 				other {

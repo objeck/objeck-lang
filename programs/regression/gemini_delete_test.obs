@@ -1,14 +1,10 @@
-# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 #~
-The Gemini client's DELETE requests (caches, files, batches, File Search stores
-and documents, webhooks, interactions) against a local HTTPS server.
-
-HttpsClient has no DELETE that takes a pinned certificate, so this process turns
-certificate checking off, with both variables the client asks for before it will
-send a key that way. It is separate from gemini_http_test, which checks against a
-pinned certificate, and connects to loopback only.
+The gemini library's DELETE requests (caches, files, batches, File Search stores and documents, webhooks,
+interactions) against a local HTTPS server: each arrives as a DELETE at its path, with the key, and a refused
+one says why. Loopback only, with a certificate made here that the endpoint is told to trust.
 ~#
-use API.Google.Gemini;
+use API.AI, API.Google.Gemini;
 use Collection, System.IO.Net, System.IO.Filesystem;
 
 # One request a connection, any method. The library's server classes are not used:
@@ -217,48 +213,49 @@ class GeminiDeleteTest {
 		};
 		port := server->GetPort();
 		GeminiDeleteMock->New(server)->Execute(Nil);
-		EndPoint->SetBaseUrl("https://localhost:{$port}");
-		# every verb, DELETE included, has to trust the gateway by this certificate
-		EndPoint->SetCertificate(cert);
+		# every verb, DELETE included, has to trust the server by this certificate
+		endpoint := AiEndpoint->New("https://localhost:{$port}/v1beta")->SetCertificate(cert)->SetKey("test-key");
 
 		"-- deletes"->PrintLine();
 		Push(200, "{}");
-		Check("cached content deleted", CachedContent->Delete("cachedContents/c1", "test-key"));
+		Check("cached content deleted", CachedContent->Delete(endpoint, "cachedContents/c1")->IsOk());
 		Sent("cache path", "/v1beta/cachedContents/c1", "");
 
 		Push(200, "{}");
-		Check("file deleted", FileManager->Delete("files/f1", "test-key"));
+		Check("file deleted", FileManager->Delete(endpoint, "files/f1")->IsOk());
 		Sent("file path", "/v1beta/files/f1", "");
 
 		Push(200, "{}");
-		Check("batch deleted", GeminiBatch->Delete("b1", "test-key"));
+		Check("batch deleted", GeminiBatch->Delete(endpoint, "b1")->IsOk());
 		Sent("batch path", "/v1beta/batches/b1", "");
 
 		Push(200, "{}");
-		Check("store deleted", FileSearchStore->Delete("s1", true, "test-key"));
+		Check("store deleted", FileSearchStore->Delete(endpoint, "s1", true)->IsOk());
 		Sent("store path with force", "/v1beta/fileSearchStores/s1", "force=true");
 
 		Push(200, "{}");
-		Check("document deleted", FileSearchStore->DeleteDocument("fileSearchStores/s1/documents/d1", false, "test-key"));
+		Check("document deleted", FileSearchStore->DeleteDocument(endpoint, "fileSearchStores/s1/documents/d1", false)->IsOk());
 		Sent("document path", "/v1beta/fileSearchStores/s1/documents/d1", "");
 
 		Push(200, "");
-		Check("webhook deleted, empty body", Webhook->Delete("wh1", "test-key"));
+		Check("webhook deleted, empty body", Webhook->Delete(endpoint, "wh1")->IsOk());
 		Sent("webhook path", "/v1/webhooks/wh1", "");
 
 		Push(200, "{}");
-		Check("interaction deleted", Interaction->Delete("v1_a", "test-key"));
+		Check("interaction deleted", StoredInteraction->Delete(endpoint, "v1_a")->IsOk());
 		Sent("interaction path", "/v1beta/interactions/v1_a", "");
 
 		"-- a refused delete"->PrintLine();
 		Push(404, "{'error':{'code':404,'message':'no such file','status':'NOT_FOUND'}}");
-		Check("returns false", <>FileManager->Delete("files/none", "test-key"));
-		error := EndPoint->GetLastError();
+		refused := FileManager->Delete(endpoint, "files/none");
+		Check("is not ok", <>refused->IsOk() & refused->GetHttpStatus() = 404);
+		error := refused->GetError();
 		Check("with the reason", error <> Nil & error->Find("no such file") > -1);
 
 		Push(200, "{'error':{'code':500,'message':'not deleted','status':'INTERNAL'}}");
-		Check("an error under a success status", <>FileManager->Delete("files/f1", "test-key"));
-		error := EndPoint->GetLastError();
+		refused := FileManager->Delete(endpoint, "files/f1");
+		Check("an error under a success status", <>refused->IsOk());
+		error := refused->GetError();
 		Check("with its reason", error <> Nil & error->Find("not deleted") > -1);
 
 		File->Delete(cert);

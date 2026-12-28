@@ -1,11 +1,11 @@
 # EXTRA_LIBS: openai,gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
-Where each AI library finds its API key (gate 77): the key set with SetApiKey, else the environment variable, else
+Where each AI library finds its API key (gate 77): the key the program set, else the environment variable, else
 the first line of the key file in the working directory, the order the API.AI adapters use.
 
 * OpenAI: OPENAI_API_KEY
-* Gemini: GOOGLE_API_KEY, else GEMINI_API_KEY
+* Gemini (API.AI and the gemini library): GOOGLE_API_KEY, else GEMINI_API_KEY
 * AnthropicModel: ANTHROPIC_API_KEY, Ollama: OLLAMA_API_KEY (as before)
 
 A blank variable is not a key, and SetApiKey is not overruled by the environment.
@@ -28,14 +28,12 @@ class ApiKeyEnvironmentTest {
 		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
 		API.OpenAI.EndPoint->SetApiKey(Nil);
-		API.Google.Gemini.EndPoint->SetApiKey(Nil);
 	}
 
 	function : Main(args : String[]) ~ Nil {
 		Clear();
 		# a key file in the working directory would answer when the environment does not: none here
 		Check("OpenAI: nothing set, no key", API.OpenAI.EndPoint->GetApiKey() = Nil);
-		Check("Gemini: nothing set, no key", API.Google.Gemini.EndPoint->GetApiKey() = Nil);
 
 		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "  env-openai-key-1  ");
 		Check("OpenAI reads OPENAI_API_KEY, trimmed", Same(API.OpenAI.EndPoint->GetApiKey(), "env-openai-key-1"));
@@ -50,23 +48,7 @@ class ApiKeyEnvironmentTest {
 		Check("OpenAI: a blank variable is not a key", API.OpenAI.EndPoint->GetApiKey() = Nil);
 		Clear();
 
-		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
-		Check("Gemini reads GEMINI_API_KEY", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-gemini-key-3"));
-		Clear();
-
-		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
-		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-4");
-		Check("Gemini: GOOGLE_API_KEY is read before GEMINI_API_KEY", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-google-key-4"));
-		Clear();
-
-		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", " ");
-		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
-		Check("Gemini: a blank GOOGLE_API_KEY is passed over", Same(API.Google.Gemini.EndPoint->GetApiKey(), "env-gemini-key-3"));
-		Clear();
-
-		API.Google.Gemini.EndPoint->SetApiKey("set-gemini-key-5");
-		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-4");
-		Check("Gemini: SetApiKey comes first", Same(API.Google.Gemini.EndPoint->GetApiKey(), "set-gemini-key-5"));
+		Gemini();
 		Clear();
 
 		Anthropic();
@@ -84,6 +66,49 @@ class ApiKeyEnvironmentTest {
 			Runtime->Exit(1);
 		};
 		"PASS: api_key_environment_test"->PrintLine();
+	}
+
+	# what the gemini library and the Gemini models look a key up as. Which of the variables was read shows in what
+	# is redacted afterwards: the key a request would go out with is a secret from then on, and no other is
+	function : Gemini() ~ Nil {
+		Check("Gemini: nothing set, no key", <>GeminiRest(Nil)->HasKey());
+
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-3");
+		Check("Gemini reads GEMINI_API_KEY", GeminiRest(Nil)->HasKey() & Redacted("env-gemini-key-3"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-9");
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-4");
+		Check("Gemini: GOOGLE_API_KEY is read before GEMINI_API_KEY",
+			GeminiRest(Nil)->HasKey() & Redacted("env-google-key-4") & <>Redacted("env-gemini-key-9"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", " ");
+		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "env-gemini-key-10");
+		Check("Gemini: a blank GOOGLE_API_KEY is passed over", GeminiRest(Nil)->HasKey() & Redacted("env-gemini-key-10"));
+		Clear();
+
+		Runtime->SetEnvironmentVariable("GOOGLE_API_KEY", "env-google-key-11");
+		Check("Gemini: SetKey comes first",
+			GeminiRest("set-gemini-key-5")->HasKey() & Redacted("set-gemini-key-5") & <>Redacted("env-google-key-11"));
+		elsewhere := API.AI.AiEndpoint->New("https://127.0.0.1:1/v1beta");
+		rest := API.AI.AiRest->New(elsewhere, "the Gemini API", "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat",
+			"generativelanguage.googleapis.com", "x-goog-api-key");
+		Check("Gemini: the variable's key is not for another address", <>rest->HasKey());
+	}
+
+	# looking a key up sends nothing
+	function : GeminiRest(key : String) ~ API.AI.AiRest {
+		endpoint := API.AI.AiEndpoint->Gemini();
+		if(key <> Nil) {
+			endpoint->SetKey(key);
+		};
+		return API.AI.AiRest->New(endpoint, "the Gemini API", "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat",
+			"generativelanguage.googleapis.com", "x-goog-api-key");
+	}
+
+	function : Redacted(key : String) ~ Bool {
+		return API.AI.Redactor->Scrub("a {$key} b")->Find(key) < 0;
 	}
 
 	# AnthropicModel hands its key to nobody who asks, so which key it found shows in how a call fails: with TLS

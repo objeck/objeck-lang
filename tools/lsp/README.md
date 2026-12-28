@@ -242,7 +242,7 @@ Code is sent to a model only after you choose a provider:
 | `ollama` | a local Ollama server, `http://localhost:11434` unless `ollamaHost` says otherwise (a host that is not this machine receives the code) | none |
 | `anthropic` | Anthropic's API | `ANTHROPIC_API_KEY` or `anthropic_api_key.dat`, as `API.AI`'s `AnthropicModel` reads them |
 | `openai` | OpenAI's API | `openai_api_key.dat`, as `API.OpenAI` reads it |
-| `gemini` | Google's API | the key file `API.Google.Gemini` reads |
+| `gemini` | Google's API, through `API.AI`'s `GeminiModel` | `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `gemini_api_key.dat` |
 
 The server asks a provider with the text before the cursor (at most 4,000 characters) and a short
 suffix (500), takes the first statement or block of the answer, and replies with one item at the
@@ -273,7 +273,7 @@ cd clients/vscode && npm run compile
 ```sh
 cd server
 obc -src frameworks.obs,proxy.obs,server.obs,inline_completion.obs,format_code/scanner.obs,format_code/formatter.obs \
-    -lib diags,net,json,regex,cipher,net_server,misc,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe
+    -lib diags,net,json,regex,cipher,net_server,misc,ai_api,llm_util,openai -dest objeck_lsp.obe
 ```
 
 **Testing the server:** `python tests/run_lsp_tests.py <objeck>/bin [server_dir]`.

@@ -63,7 +63,7 @@ goes on. Remove an entry in the change that fixes it.
 | The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
-| The older `openai`, `gemini` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
+| The older `openai` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
 | The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
 | The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 
@@ -71,6 +71,16 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A streamed reply whose body ends only when the connection closes (no chunks, no length) is taken as whole once its finish reason has arrived, though the end of the body was not read | A connection cut just after the finish reason, or an error the server sent late, goes unnoticed | A server that frames its answer with chunks or a length, as the providers' own do |
+| A streamed interaction hands out its pieces as they arrive, and its reply joins the steps in the order of their indices | When steps arrive out of order, what `Next()` gave reads in another order than `GetReply()->GetText()` | Use the text of `GetReply()` |
+| A Gemini reply ending with `ESCALATION` or `PUP_LIMITED_DISABLED` (and `NO_IMAGE`, `IMAGE_OTHER`, `CONTINUATION`) is a success with stop reason `other`, even with no content | A refused, account-limited or cut-off answer can look like an empty success | Check `GetRaw()` for `finishReason` when the reply is empty |
+| `gemini_http_test`: the raw `stream` checks would also pass for a wrong wire type or a stream that fails after its first piece | A regression there could go unnoticed | None |
+| `AnthropicModel` and `OllamaModel`: a raw `messages`, `system` or `stream` set on the model replaces what the request says | The request's own turns or instructions are not the ones sent | Set those on the request, not raw on the model |
+| `AnthropicModel`: text that follows a tool call in one reply is listed ahead of the call, unless the reply also has thinking, citations or another kind of block | `GetParts()` and the next turn's history carry the text in another order than it was sent | `GetRaw()` keeps the order |
+| A Gemini thought part that carries inline image data is read as an empty thinking part | The image is not in `GetParts()` or `GetMedia()` | Read its bytes from `GetRaw()` |
+| `CachedContent->Create` leaves out a `cachedContent` member set raw on the model, without saying so | The new cache is not built on the one named | Put the text to be cached in the request |
+| A whole reply with fewer candidates than `SetCandidateCount` asked for succeeds, while a stream of the same answer fails | `Generate` and `Stream` differ on the same answer | Count the answers when the number matters: `GetCandidates()` holds those after the first |
+| `GeminiEmbedder` embeds one text or medium to a vector, and `SetTask` has `QUERY`, `DOCUMENT` and `NONE` only | No one vector for an image with its caption, and no classification, clustering or similarity task type, which the removed `Model->EmbedContent` had | Embed the parts one at a time, or derive a class from `AiEmbedder` that posts to `:embedContent` |
 | A short gateway key that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Use a key that is no protocol word |
 | `ParseBody`, which is public, does not take keys out of what it reads; only a reply that came through `Generate` is cleaned | A key in a body a program parses itself stays in the text | Pass the text through `Redactor->Scrub` |
 | A query on an endpoint's base address lands before the path the model adds (`.../v1?x=1/chat/completions`) | The server gets a wrong path | Put nothing after the path of a base address; use `AddHeader` |
@@ -112,7 +122,10 @@ goes on. Remove an entry in the change that fixes it.
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
 | A tool argument named `token` beside a number named `logprob` is taken for a log probability | The value is saved in the log as written | Name the argument otherwise |
 | `local_models_chat_template` exited 1 once under `OBJECK_GC_VERIFY=1 --gc-threshold=1m --jit=1`; 160 later runs on Windows and 800 on macOS passed. Two copies sharing one scratch folder, since fixed, give the same exit | A rare memory or JIT fault is not ruled out | Rerun with the whole output saved |
-| A tool call whose arguments are not an object is a successful reply with `Nil` arguments, in all four adapters, and goes back in history as `{}` except to Gemini | A program that runs tools itself can run one with no arguments | Check `GetArguments()` for `Nil`; the agent already does |
+| A tool call whose arguments are not an object is a successful reply with `Nil` arguments, in all four adapters, and goes back in history as `{}` | A program that runs tools itself can run one with no arguments | Check `GetArguments()` for `Nil`; the agent already does |
+| Another provider's tool calls replayed to Gemini 3 or later carry no `thoughtSignature`, which the API asks for | The request is refused | Keep a conversation with tool calls on one provider |
+| A key that is percent-encoded and also split between two stream pieces is struck from the finished reply but not from the pieces as they are handed out | The encoded key can be read from the pieces | Read the finished reply where a server might echo the key |
+| A Gemini reply with `"content": null` is accepted whole and refused when streamed | The two calls differ for the same answer | None needed; no such reply has been seen |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)
 

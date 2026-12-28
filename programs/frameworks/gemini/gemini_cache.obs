@@ -8,19 +8,18 @@
 #   gemini_cache create [display_name]   — cache sample content for 5 min
 #   gemini_cache list                    — list all cached content
 #   gemini_cache get <cachedContents/id> — show one cache entry
+#   gemini_cache ask <cachedContents/id> "<question>"
 #   gemini_cache delete <cachedContents/id>
 #
 
-use API.Google.Gemini;
+use API.AI, API.Google.Gemini;
 
 bundle Default {
 	class GeminiCache {
 		function : Main(args : String[]) ~ Nil {
-			token := EndPoint->GetApiKey();
-			if(token = Nil) {
-				"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
-				Runtime->Exit(1);
-			};
+			# the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat
+			endpoint := AiEndpoint->Gemini();
+			model := GeminiModel->New("gemini-3.8-flash");
 
 			command := "list";
 			if(args->Size() > 0) {
@@ -42,71 +41,84 @@ bundle Default {
 					+ "This content is cached server-side to avoid re-tokenizing on every request.";
 
 				# the API only caches content above a model-specific minimum size
-				model := Model->GEMINI_3_8_FLASH();
-				content := Content->New("user")->AddPart(TextPart->New(large_text));
-				"Creating cache '{$display_name}' with model '{$model}'..."->PrintLine();
-				item := CachedContent->Create(model, content, 300, display_name, token);
-				if(item <> Nil) {
-					"Created: {$item->GetName()}"->PrintLine();
-					"Model: {$item->GetModel()}"->PrintLine();
-					"Expires: {$item->GetExpireTime()}"->PrintLine();
+				"Creating cache '{$display_name}'..."->PrintLine();
+				created := CachedContent->Create(endpoint, model, AiRequest->New(large_text), 300, display_name);
+				if(created->IsOk()) {
+					item := created->Get();
+					"Created: {$(item->GetName())}"->PrintLine();
+					"Model: {$(item->GetModel())}"->PrintLine();
+					"Expires: {$(item->GetExpireTime())}"->PrintLine();
 					tokens := item->GetTokenCount();
 					"Tokens: {$tokens}"->PrintLine();
 				}
 				else {
-					"Create failed"->ErrorLine();
+					"Create failed: {$(created->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("list")) {
-				items := CachedContent->List(token);
-				if(items <> Nil) {
+				listed := CachedContent->List(endpoint);
+				if(listed->IsOk()) {
+					items := listed->Get();
 					count := items->Size();
 					"Cached content ({$count}):"->PrintLine();
 					each(item in items) {
 						name := item->GetName();
-						model := item->GetModel();
+						cached_model := item->GetModel();
 						expires := item->GetExpireTime();
 						tokens := item->GetTokenCount();
-						"  {$name}  model={$model}  expires={$expires}  tokens={$tokens}"->PrintLine();
+						"  {$name}  model={$cached_model}  expires={$expires}  tokens={$tokens}"->PrintLine();
 					};
 				}
 				else {
-					"List failed"->ErrorLine();
+					"List failed: {$(listed->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("get") & args->Size() = 2) {
-				cache_name := args[1];
-				item := CachedContent->Get(cache_name, token);
-				if(item <> Nil) {
-					"Name: {$item->GetName()}"->PrintLine();
+				got := CachedContent->Get(endpoint, args[1]);
+				if(got->IsOk()) {
+					item := got->Get();
+					"Name: {$(item->GetName())}"->PrintLine();
 					display := item->GetDisplayName();
 					if(display <> Nil) {
 						"Display: {$display}"->PrintLine();
 					};
-					"Model: {$item->GetModel()}"->PrintLine();
-					"Created: {$item->GetCreateTime()}"->PrintLine();
-					"Expires: {$item->GetExpireTime()}"->PrintLine();
+					"Model: {$(item->GetModel())}"->PrintLine();
+					"Created: {$(item->GetCreateTime())}"->PrintLine();
+					"Expires: {$(item->GetExpireTime())}"->PrintLine();
 					tokens := item->GetTokenCount();
 					"Tokens: {$tokens}"->PrintLine();
 				}
 				else {
-					"Not found: {$cache_name}"->ErrorLine();
+					"Not found: {$(got->GetError())}"->ErrorLine();
+				};
+			}
+			else if(command->Equals("ask") & args->Size() = 3) {
+				request := AiRequest->New(args[2])->SetCachedContent(args[1]);
+				reply := model->Generate(request);
+				if(reply->IsOk()) {
+					reply->GetText()->PrintLine();
+					cached_tokens := reply->GetCacheReadTokens();
+					"Tokens read from the cache: {$cached_tokens}"->PrintLine();
+				}
+				else {
+					"Error: {$(reply->GetError())}"->ErrorLine();
 				};
 			}
 			else if(command->Equals("delete") & args->Size() = 2) {
 				cache_name := args[1];
-				ok := CachedContent->Delete(cache_name, token);
-				if(ok) {
+				status := CachedContent->Delete(endpoint, cache_name);
+				if(status->IsOk()) {
 					"Deleted: {$cache_name}"->PrintLine();
 				}
 				else {
-					"Delete failed for: {$cache_name}"->ErrorLine();
+					"Delete failed: {$(status->GetError())}"->ErrorLine();
 				};
 			}
 			else {
 				"Usage: gemini_cache create [display_name]"->ErrorLine();
 				"       gemini_cache list"->ErrorLine();
 				"       gemini_cache get <cachedContents/id>"->ErrorLine();
+				"       gemini_cache ask <cachedContents/id> \"<question>\""->ErrorLine();
 				"       gemini_cache delete <cachedContents/id>"->ErrorLine();
 			};
 		}

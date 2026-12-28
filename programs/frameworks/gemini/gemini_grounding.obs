@@ -9,22 +9,16 @@
 #   gemini_grounding "What happened today?"  — answer a custom question
 #
 
-use API.Google.Gemini;
+use API.AI;
 
 bundle Default {
 	class GeminiGrounding {
 		function : Main(args : String[]) ~ Nil {
-			token := EndPoint->GetApiKey();
-			if(token = Nil) {
-				"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
-			model := Model->GEMINI_3_8_FLASH();
+			# the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat
+			model := GeminiModel->New("gemini-3.8-flash");
 
 			if(args->Size() > 0) {
-				query := args[0];
-				RunQuery(model, query, token);
+				RunQuery(model, args[0]);
 			}
 			else {
 				# Demo: questions that benefit from up-to-date search grounding
@@ -35,25 +29,23 @@ bundle Default {
 
 				each(query in queries) {
 					"=== Query: {$query} ==="->PrintLine();
-					RunQuery(model, query, token);
+					RunQuery(model, query);
 					"---"->PrintLine();
 				};
 			};
 		}
 
-		function : RunQuery(model : String, query : String, token : String) ~ Nil {
-			content := Content->New("user")->AddPart(TextPart->New(query));
-			candidates := Model->GenerateContentWithGrounding(model, content, token);
-			if(candidates <> Nil & <>candidates->IsEmpty()) {
-				each(candidate in candidates) {
-					candidate->GetAllText()->PrintLine();
-					each(chunk in candidate->GetGroundingChunks()) {
-						"  source: {$chunk->GetTitle()} {$chunk->GetUri()}"->PrintLine();
-					};
+		function : RunQuery(model : GeminiModel, query : String) ~ Nil {
+			request := AiRequest->New(query)->AddHostedTool(AiHostedTool->WebSearch());
+			reply := model->Generate(request);
+			if(reply->IsOk()) {
+				reply->GetText()->PrintLine();
+				each(citation in reply->GetCitations()) {
+					"  source: {$(citation->GetTitle())} {$(citation->GetUrl())}"->PrintLine();
 				};
 			}
 			else {
-				"No response received"->ErrorLine();
+				"Error: {$(reply->GetError())}"->ErrorLine();
 			};
 		}
 	}

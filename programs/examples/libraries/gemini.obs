@@ -1,10 +1,10 @@
 #~
-# compile: obc -src gemini.obs -lib gemini,net,net_server,json,misc,cipher
+# compile: obc -src gemini.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr gemini.obe ["your question"]
-# needs:   an API key in GEMINI_API_KEY to send; without one it prints the request
+# needs:   an API key in GOOGLE_API_KEY or GEMINI_API_KEY to send; without one it prints the request
 ~#
 
-use API.Google.Gemini;
+use API.AI;
 
 class AskGemini {
   function : Main(args : String[]) ~ Nil {
@@ -14,27 +14,40 @@ class AskGemini {
       question := args[0];
     };
 
-    # build the request first: it needs no key, so you can look at it
-    request := ContentRequest->New(Model->GEMINI_3_8_FLASH());
-    # a turn is Content made of Parts; images and files are Parts too
-    request->SetSystemInstruction(Content->New("user")->AddPart(TextPart->New("Answer briefly.")));
-    request->AddContent(Content->New("user")->AddPart(TextPart->New(question)));
+    # with no key given, GOOGLE_API_KEY or GEMINI_API_KEY is used
+    model := GeminiModel->New("gemini-3.8-flash");
+    # the system prompt steers every reply; the token limit bounds its length, thinking included
+    conversation := AiConversation->New();
+    conversation->SetSystem("Answer briefly.");
+    conversation->AddUser(question);
+    request := AiRequest->New(conversation);
+    request->GetOptions()->SetMaxTokens(1000);
 
-    # the key comes from the environment, so it never sits in the source
-    key := Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+    # without a key, show what would be sent instead of failing
+    key := Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+    if(key = Nil | key->Trim()->IsEmpty()) {
+      key := Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+    };
     if(key = Nil | key->Trim()->IsEmpty()) {
       "GEMINI_API_KEY is not set. This is the request that would be sent:"->PrintLine();
-      request->ToJson()->ToString()->PrintLine();
+      model->BuildBody(request)->ToString()->PrintLine();
       return;
     };
 
-    # Gemini answers with candidates; none means the request failed
-    candidates := Model->GenerateContent(request, key->Trim());
-    if(candidates = Nil | candidates->IsEmpty()) {
-      "request failed: {$(EndPoint->GetLastError())}"->ErrorLine();
-      return;
+    # the reply's text as it arrives
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
     };
-    # the first candidate is the usual one to show
-    candidates->First()->GetAllText()->PrintLine();
+    ""->PrintLine();
+
+    # the whole reply, which says whether the call worked
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      "request failed: {$(reply->GetError())}"->ErrorLine();
+    };
   }
 }

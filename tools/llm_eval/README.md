@@ -43,7 +43,7 @@ Pick an adapter and compile it in:
 |---|---|---|
 | Claude | `adapter_anthropic.obs`, `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` |
 | OpenAI | `adapter_openai.obs`, `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` |
-| Gemini | `adapter_gemini.obs`, `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` |
+| Gemini | `adapter_gemini.obs`, `net,cipher,misc,ai_api,llm_util,regex` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
 | Ollama | `adapter_ollama.obs`, `net,cipher,misc,ai_api,llm_util,regex` | a local server |
 | Anything else | `adapter_command.obs`, none | a command that reads the prompt and prints the answer |
 

@@ -186,7 +186,7 @@ Only the model passed to `Agent->New` changes:
 |---|---|---|---|
 | Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | [Claude](ai_api.md#claude) |
 | OpenAI | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | [OpenAI](openai.md#let-the-model-call-your-functions) |
-| Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | [Gemini](gemini.md#let-the-model-call-your-functions) |
+| Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | [Gemini](ai_api.md#gemini) |
 | Ollama | `OllamaModel->New(model)` | a local server | [Ollama](ollama.md#let-the-model-call-your-functions) |
 
 ## Ask a model without an agent

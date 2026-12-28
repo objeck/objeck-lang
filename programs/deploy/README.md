@@ -44,7 +44,7 @@ install): two of them read files from `data/`, which ships alongside.
 | [`ml_classify_26.obs`](ml_classify_26.obs) | `-lib csv,ml` | random forest, cross-validation and a confusion matrix |
 | [`ml_outliers_27.obs`](ml_outliers_27.obs) | `-lib csv,ml` | anomaly detection with isolation forest and LOF |
 | [`nlp_28.obs`](nlp_28.obs) | `-lib nlp` | tokenizing, stemming, sentiment and TF-IDF search |
-| [`llm_29.obs`](llm_29.obs) | `-lib gemini,net,net_server,json,misc,cipher` | ask a large language model (Gemini) a question |
+| [`llm_29.obs`](llm_29.obs) | `-lib ai_api,llm_util,regex,json,net,cipher,misc` | ask a large language model (Gemini) a question |
 | [`ai_search_30.obs`](ai_search_30.obs) | `-lib ai` | A* pathfinding and minimax |
 | [`game_31.obs`](game_31.obs) | `-lib sdl2,sdl_game,json` | an SDL2 game: collect gems, dodge spiders, keep a best score |
 | [`mcp_32.obs`](mcp_32.obs) | `-lib mcp,json,net,net_server,cipher,misc,gen_collect` | an MCP server and a client calling its tools, in one program |

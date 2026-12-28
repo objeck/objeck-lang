@@ -73,7 +73,7 @@ class Welcome {
 			"csv,ml",
 			"csv,ml",
 			"nlp",
-			"gemini,net,net_server,json,misc,cipher",
+			"ai_api,llm_util,regex,json,net,cipher,misc",
 			"ai",
 			"sdl2,sdl_game,json",
 			"mcp,json,net,net_server,cipher,misc,gen_collect",

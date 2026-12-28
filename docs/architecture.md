@@ -596,7 +596,7 @@ graph TB
         I[ollama.obl] --> AI[ai_api.obl]
         AI --> J[HTTP Client]
         K[openai.obl] --> J
-        L[gemini.obl] --> J
+        L[gemini.obl] --> AI
         HUB[ai_hub.obl] --> J
         NO[local_models.obl] --> C
     end

@@ -5,7 +5,7 @@ Copyright (c) 2026 Randy Hollines
 use Collection, Data.JSON, Data.JSON.Scheme, System.Concurrency;
 
 #~
-Model Context Protocol (MCP) server and client, pinned to protocol revision 2025-11-25 (2025-06-18, 2025-03-26 and 2024-11-05 are negotiated down to). A server registers tools, resources and prompts and answers JSON-RPC 2.0 over standard input and output (newline-delimited, the stdio transport) or over the streamable HTTP transport; a client connects over HTTP, to a server in the same process, or to a server program started once per request, lists and calls its tools, reads its resources and prompts, and can hand the tools to the Anthropic, OpenAI and Gemini clients. Compile with -lib mcp, and link gen_collect, json, net, net_server, cipher and misc as well.
+Model Context Protocol (MCP) server and client, pinned to protocol revision 2025-11-25 (2025-06-18, 2025-03-26 and 2024-11-05 are negotiated down to). A server registers tools, resources and prompts and answers JSON-RPC 2.0 over standard input and output (newline-delimited, the stdio transport) or over the streamable HTTP transport; a client connects over HTTP, to a server in the same process, or to a server program started once per request, lists and calls its tools, reads its resources and prompts, and can hand the tools to the models of API.AI and the OpenAI client. Compile with -lib mcp, and link gen_collect, json, net, net_server, cipher and misc as well.
 ~#
 bundle API.MCP {
 	#~
@@ -4704,7 +4704,7 @@ bundle API.MCP {
 	}
 
 	#~
-	Turns the tools of a connected server into the tool definitions the OpenAI and Gemini clients take, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools
+	Turns the tools of a connected server into the tool definitions the OpenAI client takes, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools
 	```
 	client := McpClient->Http("http://127.0.0.1:8080/mcp");
 	client->Initialize("agent", "1.0");
@@ -4715,7 +4715,7 @@ bundle API.MCP {
 	  chat->AddTool(API.AI.AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
 	};
 
-	# Gemini and OpenAI: the same map their GenerateContent and Chat calls take
+	# OpenAI: the same map its Chat calls take
 	funcs := bridge->GetFunctions();
 
 	# run a call the model asked for
@@ -4767,7 +4767,7 @@ bundle API.MCP {
 		}
 
 		#~
-		Gets one tool as a FunctionType, which the OpenAI and Gemini clients take with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)
+		Gets one tool as a FunctionType, which the OpenAI client takes with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)
 		@param tool the tool
 		@return function type
 		~#
@@ -4834,7 +4834,7 @@ bundle API.MCP {
 		}
 
 		#~
-		Gets the tools as the map of function type and function the Gemini GenerateContent and the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {"result": text} or, for a tool that failed, {"error": text}
+		Gets the tools as the map of function type and function the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {"result": text} or, for a tool that failed, {"error": text}
 		@return map of tool name to function type and function
 		~#
 		method : public : GetFunctions() ~ Map<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>> {

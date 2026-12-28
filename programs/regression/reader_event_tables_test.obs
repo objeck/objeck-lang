@@ -293,29 +293,21 @@ class StreamEventsStrictTest {
 	}
 
 	function : GeminiContent() ~ Bool {
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-		stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+		stream := API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint)->Stream("hi");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetCandidate() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : GeminiInteraction() ~ Bool {
-		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
-		stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+		stream := API.AI.GeminiInteractionModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint)->Stream("hi");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetInteraction() <> Nil & API.Google.Gemini.EndPoint->GetLastError() = Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : Ollama() ~ Bool {
@@ -744,10 +736,10 @@ class StreamEventsStrictTest {
 			return API.AI.AnthropicModel->DeltaTable();
 		};
 		if(name->Equals("gemini.content")) {
-			return API.Google.Gemini.ContentStream->PartTable();
+			return API.AI.GeminiModel->PartTable();
 		};
 		if(name->Equals("gemini.interaction")) {
-			return API.Google.Gemini.InteractionStream->EventTable();
+			return API.AI.GeminiInteractionModel->EventTable();
 		};
 		if(name->Equals("ollama")) {
 			return API.AI.OllamaModel->StreamTable();
@@ -851,9 +843,9 @@ class StreamEventsStrictTest {
 		Add(rows, 3, "gemini.content", "candidate", "", Gc(), "", "{'candidates':[%O%]}", "{'content':{'role':'model',{$parts}},{$last},'finishMessage':'done','index':0,'safetyRatings':[],'citationMetadata':{},'groundingMetadata':{},'urlContextMetadata':{},'url_context_metadata':{},'logprobsResult':{},'tokenCount':3,'avgLogprobs':-0.5}", true)->Needs("finishReason")->ExemptFor("null:content");
 		Add(rows, 3, "gemini.content", "content", "", Gc(), "", "{'candidates':[{'content':%O%,{$last}}]}", "{'role':'model',{$parts}}", true);
 		Add(rows, 3, "gemini.content", "part", "", Gc(), "", "{'candidates':[{'content':{'role':'model','parts':[%O%]},{$last}}]}", "{'text':'lo','thought':false,'thoughtSignature':'sig','thought_signature':'sig','videoMetadata':{}}", true);
-		payloads := ["inlineData", "inline_data", "fileData", "file_data", "functionCall", "functionResponse", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result"];
+		payloads := ["inlineData", "inline_data", "fileData", "file_data", "functionCall", "function_call", "functionResponse", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result"];
 		samples := ["{'mimeType':'image/png','data':'AAAA'}", "{'mime_type':'image/png','data':'AAAA'}", "{'fileUri':'gs://b/f','mimeType':'image/png'}", "{'file_uri':'gs://b/f','mime_type':'image/png'}",
-			"{'name':'f','args':{},'id':'c1'}", "{'name':'f','response':{},'id':'c1','parts':[]}", "{'code':'print(1)','language':'PYTHON','id':'c1'}", "{'code':'print(1)','language':'PYTHON','id':'c1'}",
+			"{'name':'f','args':{},'id':'c1'}", "{'name':'f','args':{},'id':'c1'}", "{'name':'f','response':{},'id':'c1','parts':[]}", "{'code':'print(1)','language':'PYTHON','id':'c1'}", "{'code':'print(1)','language':'PYTHON','id':'c1'}",
 			"{'outcome':'OUTCOME_OK','output':'1','id':'c1'}", "{'outcome':'OUTCOME_OK','output':'1','id':'c1'}"];
 		each(i : payloads) {
 			payload := payloads[i];
@@ -1075,8 +1067,6 @@ class StreamEventsStrictTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 
 		rows := Vector->New()<Row>;
 		AnthropicRows(rows);

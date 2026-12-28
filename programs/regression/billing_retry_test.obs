@@ -259,11 +259,8 @@ class BillingRetryTest {
 			API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Generate("hello");
 		}
 		else if(provider = 3) {
-			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
-			candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
-			if(candidates <> Nil) {
-				"unexpected candidates"->PrintLine();
-			};
+			endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1beta")->SetCertificate(@cert);
+			API.AI.GeminiModel->New("gemini-3.8-flash", "test-key")->SetEndpoint(endpoint)->Generate("hello");
 		}
 		else if(provider = 4) {
 			endpoint := API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}");
@@ -317,8 +314,6 @@ class BillingRetryTest {
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.OpenAI.EndPoint->SetMaxRetries(2);
-		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
-		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;
 
 		words := ["insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded"];

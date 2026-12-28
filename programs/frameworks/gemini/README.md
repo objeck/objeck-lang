@@ -1,13 +1,13 @@
 # Gemini demos
 
-Programs that call the Google Gemini API. Read [docs/libraries/gemini.md](../../../docs/libraries/gemini.md) first; it covers keys and shows the basic calls.
+Programs that call the Google Gemini API. The models are in `API.AI` ([docs/libraries/ai_api.md](../../../docs/libraries/ai_api.md)); what only Gemini has, such as files, caching and batches, is in the gemini library ([docs/libraries/gemini.md](../../../docs/libraries/gemini.md)).
 
 **Key.** Set `GOOGLE_API_KEY` or `GEMINI_API_KEY`, or put the key on the first line of `gemini_api_key.dat` in the folder you run from. Keep that file out of git.
 
 ## Run one
 
 ```text
-obc -src gemini_actions.obs -lib gemini,json,net,net_server,cipher,misc
+obc -src gemini_actions.obs -lib gemini,ai_api,llm_util,regex,json,net,net_server,cipher,misc
 obr gemini_actions.obe list_models
 ```
 
@@ -17,7 +17,7 @@ All of them compile with that `-lib` line.
 |---|---|---|
 | [`gemini_actions.obs`](gemini_actions.obs) | list models, ask, stream, chat and call functions | `list_models`, `get_model <model>`, `query_model "<question>"`, `stream_model`, `rag_model`, `chat` |
 | [`gemini_audio.obs`](gemini_audio.obs) | transcribe or answer audio, and speak text to `gemini_response.wav` | `<audio.wav or audio.mp3>` |
-| [`gemini_cache.obs`](gemini_cache.obs) | store a large context once and query it repeatedly | `list`, `create [name]`, ... |
+| [`gemini_cache.obs`](gemini_cache.obs) | store a large context once and query it repeatedly | `list`, `create [name]`, `ask <name> "<question>"`, ... |
 | [`gemini_embed.obs`](gemini_embed.obs) | turn texts into vectors and compare them | your texts, or none for the built-in pair |
 | [`gemini_files.obs`](gemini_files.obs) | upload and list files | `list`, `upload <file> <mime-type>`, ... |
 | [`gemini_grounding.obs`](gemini_grounding.obs) | answers grounded in Google Search | a question, or none for built-in ones |

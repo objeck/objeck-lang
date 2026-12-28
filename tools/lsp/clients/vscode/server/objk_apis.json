@@ -566,7 +566,7 @@
 					"descriptions": ["**Says whether a call's request and answer are to be kept on its reply as they went over the wire: the call is being recorded. A model written outside this library may ask, and call AiReply->SetWire.**\n\n```method : public : KeepsWire(request:AiRequest) ~ Bool```\n\n\n\nrequest: AiRequest\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor, for a model that takes no option, part or hosted tool**\n\n```New()```\n\n", "**Constructor for a model that takes more than a conversation and tools**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
+					"descriptions": ["**Constructor, for a model that takes no option, part or hosted tool**\n\n```New()```\n\n", "**Constructor for a model that takes more than a conversation and tools**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]", "**Constructor for a model whose API may have no way to turn thinking off**\n\n```New(supports:String[], always_thinks:Bool)```\n\n\n\nsupports: String[]\n\nalways_thinks: Bool"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Says how long the next call may take. An agent sets it before each model call; a model that can honor a total deadline returns promptly with a TIMEOUT failure when the time passes, and one that cannot ignores it.**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
@@ -1005,13 +1005,16 @@
 			}
 		},
 		"API.AI.AiRest": {
-			"description": "The requests of a provider's services that are not a model's call: model management, files, speech, search and the like. They go out as a model's call does, with the same address, key rules, headers, certificate, time limit and retries, and what a request went out with is taken out of what comes back. The provider libraries (ollama) are built on it; a program calls those.",
+			"description": "The requests of a provider's services that are not a model's call: model management, files, speech, search and the like. They go out as a model's call does, with the same address, key rules, headers, certificate, time limit and retries, and what a request went out with is taken out of what comes back. The provider libraries (ollama, gemini) are built on it; a program calls those.",
 			"functions": {
 				"Authenticated": {
 					"descriptions": ["**Says whether a request with no key is authenticated by the program's own headers. At the provider's own address only a header that carries its authentication counts; at another address, a gateway's, any header that is a credential does (X-Auth-Token and the like).**\n\n```function : Authenticated(endpoint:AiEndpoint, home:String) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nreturn: Bool"]
 				},
 				"Bare": {
 					"descriptions": ["**A key as it is sent: without the blanks and line ends around it, which the HTTP clients would not take in a header**\n\n```function : Bare(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
+				},
+				"Clean": {
+					"descriptions": ["**Takes what a request went out with out of a reply read from an answer, as a model's call does**\n\n```method : public : Clean(reply:AiReply) ~ AiReply```\n\n\n\nreply: AiReply\n\nreturn: AiReply"]
 				},
 				"Find": {
 					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\nreturn: String"]
@@ -1025,6 +1028,9 @@
 				"HasKey": {
 					"descriptions": ["**Says whether a request carries a key or the program's own authentication**\n\n```method : public : HasKey() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"Holds": {
+					"descriptions": ["**Says whether a text holds something a request went out with**\n\n```method : public : Holds(text:String) ~ Bool```\n\n\n\ntext: String\n\nreturn: Bool"]
+				},
 				"IsHome": {
 					"descriptions": ["**Says whether an address is the provider's own: https, the provider's host exactly (in any case) and the default port, written or not. A host that only starts or ends as the provider's does (api.openai.com.example, xapi.openai.com), one that stands as a user name before another host, and another port are other servers.**\n\n```function : IsHome(url:String, home:String) ~ Bool```\n\n\n\nurl: String\n\nhome: String\n\nreturn: Bool"]
 				},
@@ -1032,10 +1038,10 @@
 					"descriptions": ["**The failure text for a call that has no key**\n\n```function : Missing(endpoint:AiEndpoint, home:String, variable:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nvariable: String\n\nfile: String\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the environment variable**\n\n```New(endpoint:AiEndpoint, name:String, variable:String, host:String)```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nvariable: String\n\nhost: String"]
+					"descriptions": ["**Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the environment variable**\n\n```New(endpoint:AiEndpoint, name:String, variable:String, host:String)```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nvariable: String\n\nhost: String", "**Constructor for a provider whose key goes in a header of its own, and may come from a second variable or a key file**\n\n```New(endpoint:AiEndpoint, name:String, variable:String, second:String, file:String, host:String, header:String)```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nvariable: String\n\nsecond: String\n\nfile: String\n\nhost: String\n\nheader: String"]
 				},
 				"Open": {
-					"descriptions": ["**Sends a JSON body and leaves a 2xx answer to be read as it arrives. What follows the end the caller finds may be a ping and nothing else (Web.HTTP.HttpStream->SetTail and FinishBody)**\n\n```method : public : Open(path:String, body:JsonElement, accept:String) ~ AiResult&lt;Web.HTTP.HttpStream&gt;```\n\n\n\npath: String\n\nbody: JsonElement\n\naccept: String\n\nreturn: AiResult&lt;Web.HTTP.HttpStream&gt;"]
+					"descriptions": ["**Sends a request with headers of its own beside the key's and leaves a 2xx answer to be read**\n\n```method : public : Open(verb:String, path:String, data:Byte[], content_type:String, headers:Vector&lt;String&gt;) ~ AiResult&lt;Web.HTTP.HttpStream&gt;```\n\n\n\nverb: String\n\npath: String\n\ndata: Byte[]\n\ncontent_type: String\n\nheaders: Vector&lt;String&gt;\n\nreturn: AiResult&lt;Web.HTTP.HttpStream&gt;", "**Sends a JSON body and leaves a 2xx answer to be read as it arrives. What follows the end the caller finds may be a ping and nothing else (Web.HTTP.HttpStream->SetTail and FinishBody)**\n\n```method : public : Open(path:String, body:JsonElement, accept:String) ~ AiResult&lt;Web.HTTP.HttpStream&gt;```\n\n\n\npath: String\n\nbody: JsonElement\n\naccept: String\n\nreturn: AiResult&lt;Web.HTTP.HttpStream&gt;"]
 				},
 				"Read": {
 					"descriptions": ["**Reads a body as a JSON object, as every answer in JSON is read: a member given twice, text that is not JSON and an object that reports an error are failures**\n\n```function : Read(text:String) ~ AiResult&lt;JsonElement&gt;```\n\n\n\ntext: String\n\nreturn: AiResult&lt;JsonElement&gt;"]
@@ -1051,6 +1057,9 @@
 				},
 				"Struck": {
 					"descriptions": ["**Takes what a request went out with out of a text the server sent**\n\n```method : public : Struck(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
+				"Under": {
+					"descriptions": ["**Leaves an ending off the endpoint's address, for the paths a provider serves beside it: with \"/v1beta\" off, a path \"/upload/v1beta/files\" follows what stood before. The key is the one the address was given**\n\n```method : public : Under(suffix:String) ~ AiRest```\n\n\n\nsuffix: String\n\nreturn: AiRest"]
 				}
 			}
 		},
@@ -1250,26 +1259,20 @@
 				}
 			}
 		},
-		"API.AI.GeminiModel": {
-			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory; those are used only for https://generativelanguage.googleapis.com, so for any other address pass the key or set it on the endpoint.",
+		"API.AI.GeminiInteractionModel": {
+			"description": "The Gemini Interactions API (POST /interactions): the model keeps a conversation on the server, so a turn can continue one with AiRequest->SetPreviousReplyId(reply->GetId()), and can run it in the background. The server holds that interaction and what led to it, so the conversation's turn that is that reply, and everything before it, is not sent again. A conversation that does not hold the reply is sent whole. A function call whose result the interaction already holds has run: it is a hosted_call part with its tool_result, and not among GetToolCalls(). GetRawStopReason() is the interaction's status: \"completed\", \"requires_action\" (its calls are to be answered), \"incomplete\" (cut short), \"in_progress\" (a background one, to be read with StoredInteraction->Get of library gemini) or \"requires_continuation\". A failed or cancelled interaction is a failed reply.\n\nWhat it takes of AiOptions: max_tokens, seed, stop, effort (thinking_level), thinking (true asks for summaries of it; the API has no way to turn thinking off, so false fails the call as UNSUPPORTED, or is left out by a lenient request: SetEffort(\"low\") keeps the thinking short), service_tier, tool_choice, schema (response_format) and Set, which is merged into the request body. It takes no temperature or top_p. Store, background and previous reply ids are those of AiRequest. Parts may be text, images, audio, video and documents, as bytes or by address. Hosted tools: Google Search, URL context, code execution, file search, computer use, maps and MCP servers.\n\nThe key is found and sent as GeminiModel's is.",
 			"functions": {
 				"Allowed": {
 					"descriptions": ["**Tests whether Gemini's Schema keeps a keyword**\n\n```function : Allowed(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
 				},
-				"Assistant": {
-					"descriptions": ["**Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
-				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Clean": {
 					"descriptions": ["**Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped**\n\n```function : Clean(schema:JsonElement) ~ JsonElement```\n\n\n\nschema: JsonElement\n\nreturn: JsonElement"]
 				},
 				"CleanType": {
 					"descriptions": ["**Copies a type keyword into a trimmed schema**\n\n```function : CleanType(clean:JsonElement, value:JsonElement) ~ Nil```\n\n\n\nclean: JsonElement\n\nvalue: JsonElement\n\nreturn: Nil"]
-				},
-				"Contents": {
-					"descriptions": ["**Builds the contents array; the results of one reply's calls share one user turn**\n\n```method : private : Contents(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
 				},
 				"Exchange": {
 					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -1280,29 +1283,52 @@
 				"GetSettings": {
 					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
-				"HasProperties": {
-					"descriptions": ["**Tests whether a schema declares any properties**\n\n```method : private : HasProperties(schema:JsonElement) ~ Bool```\n\n\n\nschema: JsonElement\n\nreturn: Bool"]
-				},
 				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
 				},
 				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+					"descriptions": ["**Reads a response body without a server, for tests and for reading recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
 				},
-				"ResponsePart": {
-					"descriptions": ["**Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out**\n\n```method : private : ResponsePart(entry:AiMessage, asked:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nasked: AiMessage\n\nreturn: JsonElement"]
+				"ParseStream": {
+					"descriptions": ["**Reads a recorded stream without a server: the text of a server-sent event body, as ParseBody reads a whole one**\n\n```method : public : ParseStream(events:String) ~ AiStream```\n\n\n\nevents: String\n\nreturn: AiStream"]
 				},
 				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiModel```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiModel"]
+					"descriptions": ["**Sets the most tokens a reply may use; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiInteractionModel```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiInteractionModel"]
+				}
+			}
+		},
+		"API.AI.GeminiModel": {
+			"description": "The Google Gemini API (generateContent, and streamGenerateContent for Stream). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters.\n\nWhat it takes of AiOptions: max_tokens, temperature, top_p, top_k, seed, stop, frequency_penalty, presence_penalty, candidate_count, logprobs, effort (thinkingLevel), thinking (true asks for the model's thoughts, false sets the thinking budget to 0), thinking_budget, service_tier, tool_choice, schema (responseJsonSchema) and Set, which is merged into the request body: Set(\"safetySettings\", ...), or Set(\"generationConfig\", ...) for responseModalities, speechConfig, imageConfig and the like. Parts may be text, images, audio, documents (as bytes, by address or by the id of an uploaded file) and media in a tool's result (as bytes). Hosted tools: web search (Google Search), URL context, code execution, file search, computer use, maps and MCP servers. Content cached with CachedContent is named with AiRequest->SetCachedContent.\n\nA reply's parts hold the model's thoughts, its code and what running it gave, and the images and audio it made; its citations come from citationMetadata and from grounding (their positions are the API's, which counts bytes); more than one candidate gives AiReply->GetCandidates. GetRaw() is the server's whole answer. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. Output tokens count the thinking too (GetReasoningTokens).\n\nThe key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory; those are used only for https://generativelanguage.googleapis.com, so for any other address pass the key or set it on the endpoint.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that. CachedContent and GeminiBatch of library gemini send what it builds.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetModelId": {
+					"descriptions": ["**Gets the model id**\n\n```method : public : GetModelId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server, for tests and for reading recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"ParseStream": {
+					"descriptions": ["**Reads a recorded stream without a server: the text of a server-sent event body, as ParseBody reads a whole one. The stream it gives is the one Stream would have given for those events**\n\n```method : public : ParseStream(events:String) ~ AiStream```\n\n\n\nevents: String\n\nreturn: AiStream"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use, its thinking included; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiModel```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiModel"]
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ GeminiModel```\n\n\n\ntemperature: Float\n\nreturn: GeminiModel"]
-				},
-				"TextPart": {
-					"descriptions": ["**Makes a parts list holding one text part**\n\n```method : private : TextPart(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
-				},
-				"Turn": {
-					"descriptions": ["**Makes a turn**\n\n```method : private : Turn(role:String, parts:JsonElement) ~ JsonElement```\n\n\n\nrole: String\n\nparts: JsonElement\n\nreturn: JsonElement"]
 				}
 			}
 		},
@@ -2460,461 +2486,84 @@
 				}
 			}
 		},
-		"API.Google.Gemini.AudioPart": {
-			"description": "Audio message part, for audio input and generated speech",
-			"functions": {
-				"GetBase64Data": {
-					"descriptions": ["**Get Base64 encoding audio string**\n\n```method : public : GetBase64Data() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetData": {
-					"descriptions": ["**Get raw audio data**\n\n```method : public : GetData() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
-				},
-				"GetMimeType": {
-					"descriptions": ["**Get MIME type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor for audio input/output**\n\n```New(data:Byte[], mime_type:String)```\n\n\n\ndata: Byte[]\n\nmime_type: String"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.BinaryPart": {
-			"description": "Binary message part",
-			"functions": {
-				"GetBase64Data": {
-					"descriptions": ["**Get Base64 encoding binary string**\n\n```method : public : GetBase64Data() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetData": {
-					"descriptions": ["**Gets the raw bytes, such as a generated image**\n\n```method : public : GetData() ~ Byte[]```\n\n\n\nreturn: Byte[]\n\n```\nFileWriter->WriteFile(\"image.png\", part->GetData());\n```"]
-				},
-				"GetMimeType": {
-					"descriptions": ["**Get MIME type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
 		"API.Google.Gemini.CachedContent": {
-			"description": "Gemini Context Caching API - cache large content to reduce repeated token costs. Use a cache by naming it with ContentRequest->SetCachedContent.",
+			"description": "Gemini context caching: keep a long conversation, system instruction and tools on the server, and name them in later requests with AiRequest->SetCachedContent",
 			"functions": {
 				"Create": {
-					"descriptions": ["**Create a cached content resource**\n\n```function : Create(model:String, content:Content, ttl_secs:Int, key:String) ~ CachedContentItem```\n\n\n\nmodel: String\n\ncontent: Content\n\nttl_secs: Int\n\nkey: String\n\nreturn: CachedContentItem\n\n```\nitem := CachedContent->Create(Model->GEMINI_3_8_FLASH(), content, 600, key);\n```", "**Create a cached content resource**\n\n```function : Create(model:String, content:Content, ttl_secs:Int, display_name:String, key:String) ~ CachedContentItem```\n\n\n\nmodel: String\n\ncontent: Content\n\nttl_secs: Int\n\ndisplay_name: String\n\nkey: String\n\nreturn: CachedContentItem", "**Caches the contents, system instruction and declared tools of a request**\n\n```function : Create(request:ContentRequest, ttl_secs:Int, display_name:String, key:String) ~ CachedContentItem```\n\n\n\nrequest: ContentRequest\n\nttl_secs: Int\n\ndisplay_name: String\n\nkey: String\n\nreturn: CachedContentItem\n\n```\nrequest := ContentRequest->New(Model->GEMINI_3_8_FLASH())->SetSystemInstruction(instruction);\nrequest->AddContent(document);\nitem := CachedContent->Create(request, 3600, \"manual\", key);\n```"]
+					"descriptions": ["**Caches the conversation, system instruction, tools and tool choice of a request**\n\n```function : Create(endpoint:AiEndpoint, model:GeminiModel, request:AiRequest, ttl_secs:Int, display_name:String) ~ AiResult&lt;CachedContentItem&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: GeminiModel\n\nrequest: AiRequest\n\nttl_secs: Int\n\ndisplay_name: String\n\nreturn: AiResult&lt;CachedContentItem&gt;"]
 				},
 				"Delete": {
-					"descriptions": ["**Delete a cached content resource**\n\n```function : Delete(cache_name:String, key:String) ~ Bool```\n\n\n\ncache_name: String\n\nkey: String\n\nreturn: Bool"]
+					"descriptions": ["**Deletes a cache**\n\n```function : Delete(endpoint:AiEndpoint, cache_name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\ncache_name: String\n\nreturn: AiStatus"]
 				},
 				"Get": {
-					"descriptions": ["**Get a cached content resource by name**\n\n```function : Get(cache_name:String, key:String) ~ CachedContentItem```\n\n\n\ncache_name: String\n\nkey: String\n\nreturn: CachedContentItem"]
+					"descriptions": ["**Gets a cache**\n\n```function : Get(endpoint:AiEndpoint, cache_name:String) ~ AiResult&lt;CachedContentItem&gt;```\n\n\n\nendpoint: AiEndpoint\n\ncache_name: String\n\nreturn: AiResult&lt;CachedContentItem&gt;"]
 				},
 				"List": {
-					"descriptions": ["**List all cached content resources**\n\n```function : List(key:String) ~ Vector&lt;CachedContentItem&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;CachedContentItem&gt;"]
+					"descriptions": ["**Lists the caches, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;CachedContentItem&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;CachedContentItem&gt;&gt;"]
 				},
 				"ParseItem": {
-					"descriptions": ["**Parses a single cachedContents response body (create or get)**\n\n```function : ParseItem(body:String) ~ CachedContentItem```\n\n\n\nbody: String\n\nreturn: CachedContentItem"]
+					"descriptions": ["**Reads one cache resource**\n\n```function : ParseItem(body:String) ~ AiResult&lt;CachedContentItem&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;CachedContentItem&gt;"]
 				},
 				"ParseList": {
-					"descriptions": ["**Parses a cachedContents listing response body**\n\n```function : ParseList(body:String) ~ Vector&lt;CachedContentItem&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;CachedContentItem&gt;"]
+					"descriptions": ["**Reads a page of a cache listing**\n\n```function : ParseList(body:String) ~ AiResult&lt;Vector&lt;CachedContentItem&gt;&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Vector&lt;CachedContentItem&gt;&gt;"]
 				},
 				"Update": {
-					"descriptions": ["**Gives a cache a new time-to-live, counted from now**\n\n```function : Update(cache_name:String, ttl_secs:Int, key:String) ~ CachedContentItem```\n\n\n\ncache_name: String\n\nttl_secs: Int\n\nkey: String\n\nreturn: CachedContentItem\n\n```\nitem := CachedContent->Update(item->GetName(), 3600, key);\n```"]
+					"descriptions": ["**Gives a cache a new time to live, counted from now**\n\n```function : Update(endpoint:AiEndpoint, cache_name:String, ttl_secs:Int) ~ AiResult&lt;CachedContentItem&gt;```\n\n\n\nendpoint: AiEndpoint\n\ncache_name: String\n\nttl_secs: Int\n\nreturn: AiResult&lt;CachedContentItem&gt;"]
 				},
 				"UpdateExpireTime": {
-					"descriptions": ["**Sets when a cache expires**\n\n```function : UpdateExpireTime(cache_name:String, expire_time:String, key:String) ~ CachedContentItem```\n\n\n\ncache_name: String\n\nexpire_time: String\n\nkey: String\n\nreturn: CachedContentItem\n\n```\nitem := CachedContent->UpdateExpireTime(item->GetName(), \"2027-01-01T12:00:00Z\", key);\n```"]
+					"descriptions": ["**Sets when a cache expires**\n\n```function : UpdateExpireTime(endpoint:AiEndpoint, cache_name:String, expire_time:String) ~ AiResult&lt;CachedContentItem&gt;```\n\n\n\nendpoint: AiEndpoint\n\ncache_name: String\n\nexpire_time: String\n\nreturn: AiResult&lt;CachedContentItem&gt;"]
 				}
 			}
 		},
 		"API.Google.Gemini.CachedContentItem": {
-			"description": "A context cache entry created by the Gemini Caching API",
+			"description": "A context cache entry",
 			"functions": {
 				"GetCreateTime": {
-					"descriptions": ["**Get creation timestamp**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets when the entry was made**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetDisplayName": {
-					"descriptions": ["**Get display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetExpireTime": {
-					"descriptions": ["**Get expiration timestamp**\n\n```method : public : GetExpireTime() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets when the entry expires**\n\n```method : public : GetExpireTime() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetModel": {
-					"descriptions": ["**Get the model this cache was created for**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the model the cache was made for**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Get cache resource name (e.g. \"cachedContents/abc123\")**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the resource name, such as cachedContents/abc123: what AiRequest->SetCachedContent takes**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetTokenCount": {
-					"descriptions": ["**Get total token count stored in cache**\n\n```method : public : GetTokenCount() ~ Int```\n\n\n\nreturn: Int"]
+					"descriptions": ["**Gets how many tokens the cache holds**\n\n```method : public : GetTokenCount() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetUpdateTime": {
-					"descriptions": ["**Gets when the entry was last changed**\n\n```method : public : GetUpdateTime() ~ String```\n\n\n\nreturn: String\n\n```\nitem->GetUpdateTime()->PrintLine();\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.Candidate": {
-			"description": "Candidate prompt response",
-			"functions": {
-				"GetAvgLogprobs": {
-					"descriptions": ["**Gets the average log probability of the reply**\n\n```method : public : GetAvgLogprobs() ~ Float```\n\n\n\nreturn: Float\n\n```\ncandidate->GetAvgLogprobs()->PrintLine();\n```"]
-				},
-				"GetCitations": {
-					"descriptions": ["**Gets the sources the reply cites**\n\n```method : public : GetCitations() ~ Vector&lt;Citation&gt;```\n\n\n\nreturn: Vector&lt;Citation&gt;\n\n```\neach(citation in candidate->GetCitations()) { citation->GetUri()->PrintLine(); };\n```"]
-				},
-				"GetContentJson": {
-					"descriptions": ["**Gets the model's turn exactly as it was sent, thought signatures included**\n\n```method : public : GetContentJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nhistory->AddBack(candidate->GetContentJson());\n```"]
-				},
-				"GetCreateTime": {
-					"descriptions": ["**Gets the time the response was created, as the service names it**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetFinishMessage": {
-					"descriptions": ["**Gets the text the API sends with some finish reasons**\n\n```method : public : GetFinishMessage() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetFinishMessage()->PrintLine();\n```"]
-				},
-				"GetFinishReason": {
-					"descriptions": ["**Get finishing reason**\n\n```method : public : GetFinishReason() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetGroundingChunks": {
-					"descriptions": ["**Gets the sources of a grounded reply**\n\n```method : public : GetGroundingChunks() ~ Vector&lt;GroundingChunk&gt;```\n\n\n\nreturn: Vector&lt;GroundingChunk&gt;\n\n```\neach(chunk in candidate->GetGroundingChunks()) { chunk->GetUri()->PrintLine(); };\n```"]
-				},
-				"GetGroundingSupports": {
-					"descriptions": ["**Gets which text the grounding sources support**\n\n```method : public : GetGroundingSupports() ~ Vector&lt;GroundingSupport&gt;```\n\n\n\nreturn: Vector&lt;GroundingSupport&gt;\n\n```\neach(support in candidate->GetGroundingSupports()) { support->GetText()->PrintLine(); };\n```"]
-				},
-				"GetJson": {
-					"descriptions": ["**Gets the whole candidate as received: every member it has, such as the scores of its safety ratings, the license of a citation, the grounding and the URL context metadata. A streamed candidate holds what its chunks said of each member, put together**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetLogprobs": {
-					"descriptions": ["**Gets the log probabilities (GenerationConfig->SetLogprobs)**\n\n```method : public : GetLogprobs() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\ncandidate->GetLogprobs()->ToString()->PrintLine();\n```"]
-				},
-				"GetModelVersion": {
-					"descriptions": ["**Gets the version of the model that answered**\n\n```method : public : GetModelVersion() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetModelVersion()->PrintLine();\n```"]
-				},
-				"GetResponseId": {
-					"descriptions": ["**Gets the response id**\n\n```method : public : GetResponseId() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetResponseId()->PrintLine();\n```"]
-				},
-				"GetSafetyRatings": {
-					"descriptions": ["**Get safety ratings**\n\n```method : public : GetSafetyRatings() ~ Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;```\n\n\n\nreturn: Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;"]
-				},
-				"GetSearchEntryPoint": {
-					"descriptions": ["**Gets the search suggestions HTML Google's terms ask a grounded reply to show**\n\n```method : public : GetSearchEntryPoint() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetSearchEntryPoint()->PrintLine();\n```"]
-				},
-				"GetSearchQueries": {
-					"descriptions": ["**Gets the searches the model made**\n\n```method : public : GetSearchQueries() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;\n\n```\ncandidate->GetSearchQueries()->Size()->PrintLine();\n```"]
-				},
-				"GetUrlRetrievals": {
-					"descriptions": ["**Gets the URLs the URL context tool read**\n\n```method : public : GetUrlRetrievals() ~ Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;```\n\n\n\nreturn: Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;\n\n```\ncandidate->GetUrlRetrievals()->Size()->PrintLine();\n```"]
-				},
-				"GetUsage": {
-					"descriptions": ["**Gets the token counts of the response this candidate came in**\n\n```method : public : GetUsage() ~ UsageMetadata```\n\n\n\nreturn: UsageMetadata\n\n```\ncandidate->GetUsage()->GetTotalTokens()->PrintLine();\n```"]
-				},
-				"IsComplete": {
-					"descriptions": ["**Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or chunk framing that the server held open longer than the wait after the reply's end. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.Chat": {
-			"description": "Gemini chat session",
-			"functions": {
-				"GetAllParts": {
-					"descriptions": ["**Get all chat parts**\n\n```method : public : GetAllParts() ~ Vector&lt;Content&gt;```\n\n\n\nreturn: Vector&lt;Content&gt;"]
-				},
-				"GetRequest": {
-					"descriptions": ["**Gets the request the chat sends, to add tools and options to it. Its own contents are not sent; the chat history is.**\n\n```method : public : GetRequest() ~ ContentRequest```\n\n\n\nreturn: ContentRequest\n\n```\nsession->GetRequest()->AddGoogleSearch();\n```"]
-				},
-				"SendPart": {
-					"descriptions": ["**Send chat part**\n\n```method : public : SendPart(part:Part, role:String) ~ Candidate```\n\n\n\npart: Part\n\nrole: String\n\nreturn: Candidate\n\n```\nsession := Chat->New(Model->GEMINI_3_8_FLASH(), EndPoint->GetApiKey());\ncandidate := session->SendPart(TextPart->New(\"What is 2 + 2?\"), \"user\");\ncandidate->GetAllText()->PrintLine();\ncandidate := session->SendPart(TextPart->New(\"Multiply that by 10.\"), \"user\");\ncandidate->GetAllText()->PrintLine();\n```"]
-				},
-				"SendParts": {
-					"descriptions": ["**Sends several parts as one turn, such as a question with a file, or the answers to every function call of the last reply**\n\n```method : public : SendParts(parts:Vector&lt;Part&gt;, role:String) ~ Candidate```\n\n\n\nparts: Vector&lt;Part&gt;\n\nrole: String\n\nreturn: Candidate\n\n```\nparts := Vector->New()<Part>;\nparts->AddBack(TextPart->New(\"Describe this\"));\nparts->AddBack(FileDataPart->New(file->GetUri(), file->GetMimeType()));\ncandidate := session->SendParts(parts, \"user\");\n```"]
-				},
-				"SetConfig": {
-					"descriptions": ["**Sets the generation configuration**\n\n```method : public : SetConfig(config:GenerationConfig) ~ Nil```\n\n\n\nconfig: GenerationConfig\n\nreturn: Nil\n\n```\nsession->SetConfig(GenerationConfig->New()->SetThinkingLevel(\"low\"));\n```"]
-				},
-				"SetFunctions": {
-					"descriptions": ["**Sets the functions the model may call, with the callbacks that answer them**\n\n```method : public : SetFunctions(functions:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ Nil```\n\n\n\nfunctions: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: Nil\n\n```\nsession->SetFunctions(funcs);\n```"]
-				},
-				"SetSystemInstruction": {
-					"descriptions": ["**Sets a system instruction for this chat session.**\n\n```method : public : SetSystemInstruction(instruction:Content) ~ Nil```\n\n\n\ninstruction: Content\n\nreturn: Nil\n\n```\nsession := Chat->New(Model->GEMINI_3_8_FLASH(), EndPoint->GetApiKey());\nsys_instr := Content->New(\"system\")->AddPart(TextPart->New(\"You are a concise assistant.\"));\nsession->SetSystemInstruction(sys_instr);\nsession->SendPart(TextPart->New(\"Hello!\"), \"user\")->GetAllText()->PrintLine();\n```"]
-				},
-				"Stream": {
-					"descriptions": ["**Sends a part and streams the reply**\n\n```method : public : Stream(part:Part, role:String) ~ ContentStream```\n\n\n\npart: Part\n\nrole: String\n\nreturn: ContentStream\n\n```\nstream := session->Stream(TextPart->New(\"Tell me a story.\"), \"user\");\nwhile(stream <> Nil & stream->HasNext()) { stream->Next()->Print(); };\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.Citation": {
-			"description": "A source a reply cites",
-			"functions": {
-				"GetEndIndex": {
-					"descriptions": ["**Gets where the cited text ends, in bytes**\n\n```method : public : GetEndIndex() ~ Int```\n\n\n\nreturn: Int\n\n```\ncitation->GetEndIndex()->PrintLine();\n```"]
-				},
-				"GetLicense": {
-					"descriptions": ["**Gets the license of the source**\n\n```method : public : GetLicense() ~ String```\n\n\n\nreturn: String\n\n```\ncitation->GetLicense()->PrintLine();\n```"]
-				},
-				"GetStartIndex": {
-					"descriptions": ["**Gets where the cited text starts, in bytes**\n\n```method : public : GetStartIndex() ~ Int```\n\n\n\nreturn: Int\n\n```\ncitation->GetStartIndex()->PrintLine();\n```"]
-				},
-				"GetTitle": {
-					"descriptions": ["**Gets the title of the source**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String\n\n```\ncitation->GetTitle()->PrintLine();\n```"]
-				},
-				"GetUri": {
-					"descriptions": ["**Gets the source**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String\n\n```\ncitation->GetUri()->PrintLine();\n```"]
+					"descriptions": ["**Gets when the entry was last changed**\n\n```method : public : GetUpdateTime() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Reads a citation source or a URL annotation**\n\n```New(citation_json:JsonElement)```\n\n\n\ncitation_json: JsonElement\n\n```\ncitation := Citation->New(JsonParser->TextToElement(\"{\\\"uri\\\":\\\"https://www.objeck.org\\\"}\"));\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.CodeExecutionResultPart": {
-			"description": "The result of code the model ran",
-			"functions": {
-				"GetOutcome": {
-					"descriptions": ["**Gets the outcome**\n\n```method : public : GetOutcome() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetOutcome()->PrintLine();\n```"]
-				},
-				"GetOutput": {
-					"descriptions": ["**Gets the output**\n\n```method : public : GetOutput() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetOutput()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(outcome:String, output:String, id:String)```\n\n\n\noutcome: String\n\noutput: String\n\nid: String\n\n```\npart := CodeExecutionResultPart->New(\"OUTCOME_OK\", \"1\", Nil);\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.Content": {
-			"description": "Prompt content",
-			"functions": {
-				"AddPart": {
-					"descriptions": ["**Adds a part to the content**\n\n```method : public : AddPart(part:Part) ~ Content```\n\n\n\npart: Part\n\nreturn: Content"]
-				},
-				"GetAllText": {
-					"descriptions": ["**Get all text; thought summaries are not part of it**\n\n```method : public : GetAllText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetFirstPart": {
-					"descriptions": ["**Get the first part**\n\n```method : public : GetFirstPart() ~ Part```\n\n\n\nreturn: Part"]
-				},
-				"GetFunctionCalls": {
-					"descriptions": ["**Gets the function calls**\n\n```method : public : GetFunctionCalls() ~ Vector&lt;FunctionCallPart&gt;```\n\n\n\nreturn: Vector&lt;FunctionCallPart&gt;\n\n```\neach(call in candidate->GetFunctionCalls()) {\n  call->GetName()->PrintLine();\n};\n```"]
-				},
-				"GetParts": {
-					"descriptions": ["**Get all parts**\n\n```method : public : GetParts() ~ Vector&lt;Part&gt;```\n\n\n\nreturn: Vector&lt;Part&gt;"]
-				},
-				"GetRole": {
-					"descriptions": ["**Get the role**\n\n```method : public : GetRole() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetThoughts": {
-					"descriptions": ["**Gets the thought summaries (GenerationConfig->SetIncludeThoughts)**\n\n```method : public : GetThoughts() ~ String```\n\n\n\nreturn: String\n\n```\ncandidate->GetThoughts()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(role:String)```\n\n\n\nrole: String", "**Constructor**\n\n```New(parts:Vector&lt;Part&gt;, role:String)```\n\n\n\nparts: Vector&lt;Part&gt;\n\nrole: String"]
-				},
-				"ToJson": {
-					"descriptions": ["**The content as the API reads it**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\ncontent->ToJson()->ToString()->PrintLine();\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.ContentRequest": {
-			"description": "A generateContent request: the model, the conversation and every option. The setters return the request, so they chain.",
-			"functions": {
-				"AddCodeExecution": {
-					"descriptions": ["**Lets the model write and run Python**\n\n```method : public : AddCodeExecution() ~ ContentRequest```\n\n\n\nreturn: ContentRequest\n\n```\nrequest->AddCodeExecution();\n```"]
-				},
-				"AddComputerUse": {
-					"descriptions": ["**Lets the model ask for actions on a screen. The caller performs each call and answers with a FunctionResponsePart that holds a screenshot.**\n\n```method : public : AddComputerUse(environment:String, detect_injection:Bool) ~ ContentRequest```\n\n\n\nenvironment: String\n\ndetect_injection: Bool\n\nreturn: ContentRequest\n\n```\nrequest->AddComputerUse(\"ENVIRONMENT_BROWSER\", true);\n```"]
-				},
-				"AddContent": {
-					"descriptions": ["**Adds a turn of the conversation**\n\n```method : public : AddContent(content:Content) ~ ContentRequest```\n\n\n\ncontent: Content\n\nreturn: ContentRequest\n\n```\nrequest->AddContent(Content->New(\"user\")->AddPart(TextPart->New(\"Hello\")));\n```"]
-				},
-				"AddFileSearch": {
-					"descriptions": ["**Lets the model retrieve from File Search stores**\n\n```method : public : AddFileSearch(store_names:String[], top_k:Int, metadata_filter:String) ~ ContentRequest```\n\n\n\nstore_names: String[]\n\ntop_k: Int\n\nmetadata_filter: String\n\nreturn: ContentRequest\n\n```\nrequest->AddFileSearch([\"fileSearchStores/my-store\"], 0, \"author=\\\"Robert Graves\\\"\");\n```"]
-				},
-				"AddFunctionDeclaration": {
-					"descriptions": ["**Declares a function without a callback; the calls come back in the candidate (Candidate->GetFunctionCalls) for the caller to answer**\n\n```method : public : AddFunctionDeclaration() ~ ContentRequest```\n\n\n\nfunction_type: FunctionType\n\nreturn: ContentRequest\n\n```\nrequest->AddFunctionDeclaration(FunctionType->New(\"get_time\", Map->New()<String, ParameterType>, \"Current time\"));\n```"]
-				},
-				"AddGoogleMaps": {
-					"descriptions": ["**Grounds replies with Google Maps; SetLocation says where the user is**\n\n```method : public : AddGoogleMaps(enable_widget:Bool) ~ ContentRequest```\n\n\n\nenable_widget: Bool\n\nreturn: ContentRequest\n\n```\nrequest->AddGoogleMaps(false)->SetLocation(34.05, -118.25, Nil);\n```"]
-				},
-				"AddGoogleSearch": {
-					"descriptions": ["**Lets the model search with Google**\n\n```method : public : AddGoogleSearch() ~ ContentRequest```\n\n\n\nreturn: ContentRequest\n\n```\nrequest->AddGoogleSearch();\n```"]
-				},
-				"AddMcpServer": {
-					"descriptions": ["**Lets the model call the tools of a remote MCP server**\n\n```method : public : AddMcpServer(name:String, url:String, headers:Map&lt;String,String&gt;) ~ ContentRequest```\n\n\n\nname: String\n\nurl: String\n\nheaders: Map&lt;String,String&gt;\n\nreturn: ContentRequest\n\n```\nrequest->AddMcpServer(\"weather\", \"https://mcp.example.com/mcp\", Nil);\n```"]
-				},
-				"AddUrlContext": {
-					"descriptions": ["**Lets the model read the URLs named in the prompt**\n\n```method : public : AddUrlContext() ~ ContentRequest```\n\n\n\nreturn: ContentRequest\n\n```\nrequest->AddUrlContext();\n```"]
-				},
-				"Declaration": {
-					"descriptions": ["**The declaration of a function as the API reads it, with the parameter schema under 'parameters'**\n\n```function : Declaration(func:FunctionType) ~ JsonElement```\n\n\n\nfunc: FunctionType\n\nreturn: JsonElement\n\n```\nContentRequest->Declaration(func)->ToString()->PrintLine();\n```"]
-				},
-				"GetModel": {
-					"descriptions": ["**Gets the model**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String\n\n```\nrequest->GetModel()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(model:String)```\n\n\n\nmodel: String"]
-				},
-				"SetCachedContent": {
-					"descriptions": ["**Uses a cached content made with CachedContent->Create for the same model**\n\n```method : public : SetCachedContent(cached_content:String) ~ ContentRequest```\n\n\n\ncached_content: String\n\nreturn: ContentRequest\n\n```\nrequest->SetCachedContent(cache->GetName());\n```"]
-				},
-				"SetConfig": {
-					"descriptions": ["**Sets the generation configuration**\n\n```method : public : SetConfig(config:GenerationConfig) ~ ContentRequest```\n\n\n\nconfig: GenerationConfig\n\nreturn: ContentRequest\n\n```\nrequest->SetConfig(GenerationConfig->New()->SetMaxOutputTokens(512));\n```"]
-				},
-				"SetFunctionCallingMode": {
-					"descriptions": ["**Says whether the model must, may or may not call functions**\n\n```method : public : SetFunctionCallingMode(mode:String, allowed:String[]) ~ ContentRequest```\n\n\n\nmode: String\n\nallowed: String[]\n\nreturn: ContentRequest\n\n```\nrequest->SetFunctionCallingMode(\"ANY\", [\"get_weather\"]);\n```"]
-				},
-				"SetFunctions": {
-					"descriptions": ["**Sets the functions the model may call, with the callbacks that answer them**\n\n```method : public : SetFunctions(functions:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ ContentRequest```\n\n\n\nfunctions: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: ContentRequest\n\n```\nrequest->SetFunctions(funcs);\n```"]
-				},
-				"SetLocation": {
-					"descriptions": ["**Sets the user's location, used by Google Maps grounding**\n\n```method : public : SetLocation(latitude:Float, longitude:Float, language_code:String) ~ ContentRequest```\n\n\n\nlatitude: Float\n\nlongitude: Float\n\nlanguage_code: String\n\nreturn: ContentRequest\n\n```\nrequest->SetLocation(48.85, 2.35, \"fr\");\n```"]
-				},
-				"SetMaxFunctionRounds": {
-					"descriptions": ["**Sets how many times the model's function calls are answered before the reply is returned as it is (default 10)**\n\n```method : public : SetMaxFunctionRounds(rounds:Int) ~ ContentRequest```\n\n\n\nrounds: Int\n\nreturn: ContentRequest\n\n```\nrequest->SetMaxFunctionRounds(3);\n```"]
-				},
-				"SetResponseSchema": {
-					"descriptions": ["**Asks for a reply that follows a schema, sent as responseSchema. See also GenerationConfig->SetResponseJsonSchema.**\n\n```method : public : SetResponseSchema(resp_schema:Pair&lt;String,ParameterType&gt;) ~ ContentRequest```\n\n\n\nresp_schema: Pair&lt;String,ParameterType&gt;\n\nreturn: ContentRequest\n\n```\nrequest->SetResponseSchema(Pair->New(\"application/json\", ParameterType->New(ParameterType->Type->STRING))<String, ParameterType>);\n```"]
-				},
-				"SetSafetySettings": {
-					"descriptions": ["**Sets the safety settings**\n\n```method : public : SetSafetySettings(safety_settings:Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;) ~ ContentRequest```\n\n\n\nsafety_settings: Vector&lt;Collection.Tuple.Pair&lt;String,String&gt;&gt;\n\nreturn: ContentRequest\n\n```\nsettings := Vector->New()<Collection.Tuple.Pair<String, String>>;\nsettings->AddBack(Collection.Tuple.Pair->New(\"HARM_CATEGORY_HARASSMENT\", \"BLOCK_ONLY_HIGH\")<String, String>);\nrequest->SetSafetySettings(settings);\n```"]
-				},
-				"SetServiceTier": {
-					"descriptions": ["**Sets the service tier**\n\n```method : public : SetServiceTier(service_tier:String) ~ ContentRequest```\n\n\n\nservice_tier: String\n\nreturn: ContentRequest\n\n```\nrequest->SetServiceTier(\"flex\");\n```"]
-				},
-				"SetSystemInstruction": {
-					"descriptions": ["**Sets the system instruction; only its text and file parts are used**\n\n```method : public : SetSystemInstruction(instruction:Content) ~ ContentRequest```\n\n\n\ninstruction: Content\n\nreturn: ContentRequest\n\n```\nrequest->SetSystemInstruction(Content->New(\"system\")->AddPart(TextPart->New(\"Be brief.\")));\n```"]
-				},
-				"ToJson": {
-					"descriptions": ["**Gets the request body**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nrequest->ToJson()->ToString()->PrintLine();\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.ContentStream": {
-			"description": "A streamed reply. Read it text first, then ask for the whole candidate:\n\nOnly the first candidate (no \"index\", or \"index\" 0) is put together; with GenerationConfig->SetCandidateCount above 1 the others are skipped.\n\nWhen the reply is complete: once the model has given its finish reason, a chunked body, or one of a declared length, is read on to its declared end: a body cut short fails the reply, a trailing usageMetadata event is kept, and an error event in what is left fails it. That read may take as long as the HTTPS client's read timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES bytes; a body whose end has not come by then fails the reply. A body that has all its bytes returns at once, whether or not the server keeps the connection open. A body that runs to the close is read on for only a moment (300 ms): its end cannot show a cut, so a server that keeps it open (keep-alive comments, or silence) is let go and the reply counts as complete.",
-			"functions": {
-				"Close": {
-					"descriptions": ["**Closes the connection; nothing more is read. A reply whose finish reason has already arrived is put together (see GetCandidate) and, in a chat, joins the history, but it is not presented as one that was read to its end: its IsComplete() is false, because what comes after the finish reason (a usage, an error the server reports there, a cut body) is not read. Read to the end with HasNext() or GetCandidate() to have it checked. Closed before the finish reason, the reply is dropped and the exchange leaves a chat's history, as a failed one does.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
-				},
-				"GetCandidate": {
-					"descriptions": ["**Reads any remaining events and returns the whole reply; in a chat the exchange has then joined the history**\n\n```method : public : GetCandidate() ~ Candidate```\n\n\n\nreturn: Candidate\n\n```\ncandidate := stream->GetCandidate();\n```"]
-				},
-				"HasNext": {
-					"descriptions": ["**Reads on until there is text to return**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nwhile(stream->HasNext()) { stream->Next()->Print(); };\n```"]
-				},
-				"Next": {
-					"descriptions": ["**Get the text HasNext() found**\n\n```method : public : Next() ~ String```\n\n\n\nreturn: String\n\n```\nstream->Next()->Print();\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.EmbeddingValues": {
-			"description": "Embedding vector returned by BatchEmbedContent",
-			"functions": {
-				"Get": {
-					"descriptions": ["**Get the raw embedding vector**\n\n```method : public : Get() ~ Float[]```\n\n\n\nreturn: Float[]"]
-				},
-				"Size": {
-					"descriptions": ["**Get the number of dimensions**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
-				}
-			}
-		},
-		"API.Google.Gemini.EndPoint": {
-			"description": "Gemini endpoint: the API key, the base URL, errors and the HTTPS exchange every class of this bundle uses. The key is sent in the x-goog-api-key header. The API rejects unrestricted standard keys; use an auth key or a restricted one.",
-			"functions": {
-				"GetApiKey": {
-					"descriptions": ["**Gets the API key: the one set with SetApiKey, else the GOOGLE_API_KEY environment variable, else GEMINI_API_KEY (a blank one is ignored), else the first line of gemini_api_key.dat in the working directory: the order the Anthropic and agent libraries use**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetBaseUrl": {
-					"descriptions": ["**Gets the API base URL**\n\n```function : GetBaseUrl() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetCertificate": {
-					"descriptions": ["**Gets the pinned certificate**\n\n```function : GetCertificate() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"InsecureTlsBlocksKey": {
-					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"KeyRefusal": {
-					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
-				},
-				"MaySend": {
-					"descriptions": ["**Whether a request may carry an API key now, asked where one is about to be sent, so a key the caller passed in is held to the same rule as one GetApiKey handed out**\n\n```function : MaySend() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Parses a response body, recording a failure as the last error (the error was only printed before, so GetLastError() never reported it). A body that is not JSON, or that carries an 'error' object, yields Nil.**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
-				},
-				"SetApiKey": {
-					"descriptions": ["**Set the API key**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
-				},
-				"SetBaseUrl": {
-					"descriptions": ["**Sets the API base URL (default https://generativelanguage.googleapis.com), for a gateway, a proxy or a test server**\n\n```function : SetBaseUrl(base_url:String) ~ Nil```\n\n\n\nbase_url: String\n\nreturn: Nil\n\n```\nEndPoint->SetBaseUrl(\"https://gateway.example.com\");\n```"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents, a PEM file used as the trust anchor in place of the system store, on every request.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil\n\n```\nEndPoint->SetCertificate(\"gateway.pem\");\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.ExecutableCodePart": {
-			"description": "Code the model ran with the code execution tool",
-			"functions": {
-				"GetCode": {
-					"descriptions": ["**Gets the source code**\n\n```method : public : GetCode() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetCode()->PrintLine();\n```"]
-				},
-				"GetLanguage": {
-					"descriptions": ["**Gets the language**\n\n```method : public : GetLanguage() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetLanguage()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(code:String, language:String, id:String)```\n\n\n\ncode: String\n\nlanguage: String\n\nid: String\n\n```\npart := ExecutableCodePart->New(\"print(1)\", \"PYTHON\", Nil);\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.FileDataPart": {
-			"description": "A file referenced by URI, such as one uploaded with FileManager",
-			"functions": {
-				"GetMimeType": {
-					"descriptions": ["**Gets the MIME type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetMimeType()->PrintLine();\n```"]
-				},
-				"GetUri": {
-					"descriptions": ["**Gets the file URI**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetUri()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(file_uri:String, mime_type:String)```\n\n\n\nfile_uri: String\n\nmime_type: String\n\n```\nfile := FileManager->Upload(\"clip.mp3\", bytes, \"audio/mp3\", key);\ncontent->AddPart(FileDataPart->New(file->GetUri(), file->GetMimeType()));\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Reads a CachedContent resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
 				}
 			}
 		},
 		"API.Google.Gemini.FileManager": {
-			"description": "Gemini Files API - upload and manage files for use in model requests",
+			"description": "The Gemini Files API: upload and manage files for use in model requests",
 			"functions": {
 				"Delete": {
-					"descriptions": ["**Delete a file resource**\n\n```function : Delete(file_name:String, key:String) ~ Bool```\n\n\n\nfile_name: String\n\nkey: String\n\nreturn: Bool"]
+					"descriptions": ["**Deletes a file**\n\n```function : Delete(endpoint:AiEndpoint, file_name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nfile_name: String\n\nreturn: AiStatus"]
 				},
 				"Get": {
-					"descriptions": ["**Get metadata for a specific file**\n\n```function : Get(file_name:String, key:String) ~ GeminiFile```\n\n\n\nfile_name: String\n\nkey: String\n\nreturn: GeminiFile"]
+					"descriptions": ["**Gets a file's metadata**\n\n```function : Get(endpoint:AiEndpoint, file_name:String) ~ AiResult&lt;GeminiFile&gt;```\n\n\n\nendpoint: AiEndpoint\n\nfile_name: String\n\nreturn: AiResult&lt;GeminiFile&gt;"]
 				},
 				"List": {
-					"descriptions": ["**List all uploaded files**\n\n```function : List(key:String) ~ Vector&lt;GeminiFile&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;GeminiFile&gt;"]
+					"descriptions": ["**Lists the uploaded files, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;GeminiFile&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;GeminiFile&gt;&gt;"]
+				},
+				"ParseFile": {
+					"descriptions": ["**Reads a file resource**\n\n```function : ParseFile(body:String) ~ AiResult&lt;GeminiFile&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;GeminiFile&gt;"]
 				},
 				"ParseList": {
-					"descriptions": ["**Parses a file listing response body**\n\n```function : ParseList(body:String) ~ Vector&lt;GeminiFile&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;GeminiFile&gt;"]
+					"descriptions": ["**Reads a page of a file listing**\n\n```function : ParseList(body:String) ~ AiResult&lt;Vector&lt;GeminiFile&gt;&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Vector&lt;GeminiFile&gt;&gt;"]
 				},
 				"Upload": {
-					"descriptions": ["**Upload a file, using the Files API's resumable protocol: a start request names the file's size and type, and the bytes are then sent to the upload URL the reply gives. That URL must be https on the base URL's host and port, or, with a Google base URL, on a googleapis.com host, so a gateway set with EndPoint->SetBaseUrl has to hand out upload URLs of its own. The key goes with the start request only, and neither request follows a redirect.**\n\n```function : Upload(display_name:String, data:Byte[], mime_type:String, key:String) ~ GeminiFile```\n\n\n\ndisplay_name: String\n\ndata: Byte[]\n\nmime_type: String\n\nkey: String\n\nreturn: GeminiFile"]
+					"descriptions": ["**Uploads a file with the API's resumable protocol: a start request names the file's size and type, and the bytes are then sent to the upload URL the reply gives. That URL must be https on the endpoint's host and port, or, with a Google address, on a googleapis.com host, so a gateway has to hand out upload URLs of its own. The key goes with the start request only, and neither request follows a redirect.**\n\n```function : Upload(endpoint:AiEndpoint, display_name:String, data:Byte[], mime_type:String) ~ AiResult&lt;GeminiFile&gt;```\n\n\n\nendpoint: AiEndpoint\n\ndisplay_name: String\n\ndata: Byte[]\n\nmime_type: String\n\nreturn: AiResult&lt;GeminiFile&gt;"]
 				}
 			}
 		},
@@ -2922,118 +2571,81 @@
 			"description": "A document of a File Search store",
 			"functions": {
 				"GetCreateTime": {
-					"descriptions": ["**Gets when the document was made**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetCreateTime()->PrintLine();\n```"]
+					"descriptions": ["**Gets when the document was made**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetDisplayName": {
-					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetDisplayName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetMimeType": {
-					"descriptions": ["**Gets the MIME type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetMimeType()->PrintLine();\n```"]
+					"descriptions": ["**Gets the media type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Gets the resource name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the resource name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSizeBytes": {
-					"descriptions": ["**Gets the size in bytes, as a string**\n\n```method : public : GetSizeBytes() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetSizeBytes()->PrintLine();\n```"]
+					"descriptions": ["**Gets the size in bytes, as text**\n\n```method : public : GetSizeBytes() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetState": {
-					"descriptions": ["**Gets the state, such as STATE_ACTIVE**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String\n\n```\ndocument->GetState()->PrintLine();\n```"]
+					"descriptions": ["**Gets the state, such as STATE_ACTIVE**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(document_json:JsonElement)```\n\n\n\ndocument_json: JsonElement\n\n```\ndocument := FileSearchDocument->New(JsonParser->TextToElement(\"{\\\"name\\\":\\\"fileSearchStores/s/documents/d\\\"}\"));\n```"]
+					"descriptions": ["**Reads a document resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
 				}
 			}
 		},
 		"API.Google.Gemini.FileSearchStore": {
-			"description": "A File Search store, the API's hosted retrieval index. Fill it with files uploaded through FileManager, then search it with ContentRequest->AddFileSearch.",
+			"description": "A File Search store, the API's hosted retrieval index. Fill it with files uploaded through FileManager, then search it with a request's AiHostedTool->FileSearch",
 			"functions": {
 				"Create": {
-					"descriptions": ["**Creates a store**\n\n```function : Create(display_name:String, embedding_model:String, key:String) ~ FileSearchStore```\n\n\n\ndisplay_name: String\n\nembedding_model: String\n\nkey: String\n\nreturn: FileSearchStore"]
+					"descriptions": ["**Creates a store**\n\n```function : Create(endpoint:AiEndpoint, display_name:String, embedding_model:String) ~ AiResult&lt;FileSearchStore&gt;```\n\n\n\nendpoint: AiEndpoint\n\ndisplay_name: String\n\nembedding_model: String\n\nreturn: AiResult&lt;FileSearchStore&gt;"]
 				},
 				"Delete": {
-					"descriptions": ["**Deletes a store**\n\n```function : Delete(store_name:String, force:Bool, key:String) ~ Bool```\n\n\n\nstore_name: String\n\nforce: Bool\n\nkey: String\n\nreturn: Bool\n\n```\nFileSearchStore->Delete(store->GetName(), true, key);\n```"]
+					"descriptions": ["**Deletes a store**\n\n```function : Delete(endpoint:AiEndpoint, store_name:String, force:Bool) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nstore_name: String\n\nforce: Bool\n\nreturn: AiStatus"]
 				},
 				"DeleteDocument": {
-					"descriptions": ["**Deletes a document**\n\n```function : DeleteDocument(document_name:String, force:Bool, key:String) ~ Bool```\n\n\n\ndocument_name: String\n\nforce: Bool\n\nkey: String\n\nreturn: Bool\n\n```\nFileSearchStore->DeleteDocument(document->GetName(), true, key);\n```"]
+					"descriptions": ["**Deletes a document**\n\n```function : DeleteDocument(endpoint:AiEndpoint, document_name:String, force:Bool) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\ndocument_name: String\n\nforce: Bool\n\nreturn: AiStatus"]
 				},
 				"Get": {
-					"descriptions": ["**Gets a store**\n\n```function : Get(store_name:String, key:String) ~ FileSearchStore```\n\n\n\nstore_name: String\n\nkey: String\n\nreturn: FileSearchStore\n\n```\nstore := FileSearchStore->Get(\"fileSearchStores/my-store\", key);\n```"]
+					"descriptions": ["**Gets a store**\n\n```function : Get(endpoint:AiEndpoint, store_name:String) ~ AiResult&lt;FileSearchStore&gt;```\n\n\n\nendpoint: AiEndpoint\n\nstore_name: String\n\nreturn: AiResult&lt;FileSearchStore&gt;"]
 				},
 				"GetActiveDocumentsCount": {
-					"descriptions": ["**Gets the number of documents ready for retrieval**\n\n```method : public : GetActiveDocumentsCount() ~ Int```\n\n\n\nreturn: Int\n\n```\nstore->GetActiveDocumentsCount()->PrintLine();\n```"]
+					"descriptions": ["**Gets the number of documents ready for retrieval**\n\n```method : public : GetActiveDocumentsCount() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetDisplayName": {
-					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String\n\n```\nstore->GetDisplayName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetDocument": {
-					"descriptions": ["**Gets a document**\n\n```function : GetDocument(document_name:String, key:String) ~ FileSearchDocument```\n\n\n\ndocument_name: String\n\nkey: String\n\nreturn: FileSearchDocument\n\n```\ndocument := FileSearchStore->GetDocument(name, key);\n```"]
+					"descriptions": ["**Gets a document**\n\n```function : GetDocument(endpoint:AiEndpoint, document_name:String) ~ AiResult&lt;FileSearchDocument&gt;```\n\n\n\nendpoint: AiEndpoint\n\ndocument_name: String\n\nreturn: AiResult&lt;FileSearchDocument&gt;"]
 				},
 				"GetEmbeddingModel": {
-					"descriptions": ["**Gets the embedding model**\n\n```method : public : GetEmbeddingModel() ~ String```\n\n\n\nreturn: String\n\n```\nstore->GetEmbeddingModel()->PrintLine();\n```"]
+					"descriptions": ["**Gets the embedding model**\n\n```method : public : GetEmbeddingModel() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetFailedDocumentsCount": {
-					"descriptions": ["**Gets the number of documents that failed**\n\n```method : public : GetFailedDocumentsCount() ~ Int```\n\n\n\nreturn: Int\n\n```\nstore->GetFailedDocumentsCount()->PrintLine();\n```"]
+					"descriptions": ["**Gets the number of documents that failed**\n\n```method : public : GetFailedDocumentsCount() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetName": {
-					"descriptions": ["**Gets the resource name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\nstore->GetName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the resource name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetPendingDocumentsCount": {
-					"descriptions": ["**Gets the number of documents still being processed**\n\n```method : public : GetPendingDocumentsCount() ~ Int```\n\n\n\nreturn: Int\n\n```\nstore->GetPendingDocumentsCount()->PrintLine();\n```"]
+					"descriptions": ["**Gets the number of documents still being processed**\n\n```method : public : GetPendingDocumentsCount() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"ImportFile": {
-					"descriptions": ["**Imports an uploaded file into a store**\n\n```function : ImportFile(store_name:String, file_name:String, metadata:Map&lt;String,String&gt;, key:String) ~ GeminiOperation```\n\n\n\nstore_name: String\n\nfile_name: String\n\nmetadata: Map&lt;String,String&gt;\n\nkey: String\n\nreturn: GeminiOperation\n\n```\noperation := FileSearchStore->ImportFile(store->GetName(), file->GetName(), Nil, key);\n```"]
+					"descriptions": ["**Imports an uploaded file into a store**\n\n```function : ImportFile(endpoint:AiEndpoint, store_name:String, file_name:String, metadata:Map&lt;String,String&gt;) ~ AiResult&lt;GeminiOperation&gt;```\n\n\n\nendpoint: AiEndpoint\n\nstore_name: String\n\nfile_name: String\n\nmetadata: Map&lt;String,String&gt;\n\nreturn: AiResult&lt;GeminiOperation&gt;"]
 				},
 				"List": {
-					"descriptions": ["**Lists stores**\n\n```function : List(key:String) ~ Vector&lt;FileSearchStore&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;FileSearchStore&gt;\n\n```\nstores := FileSearchStore->List(key);\n```"]
+					"descriptions": ["**Lists the stores, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;FileSearchStore&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;FileSearchStore&gt;&gt;"]
 				},
 				"ListDocuments": {
-					"descriptions": ["**Lists the documents of a store**\n\n```function : ListDocuments(store_name:String, key:String) ~ Vector&lt;FileSearchDocument&gt;```\n\n\n\nstore_name: String\n\nkey: String\n\nreturn: Vector&lt;FileSearchDocument&gt;\n\n```\ndocuments := FileSearchStore->ListDocuments(store->GetName(), key);\n```"]
+					"descriptions": ["**Lists the documents of a store, every page of them**\n\n```function : ListDocuments(endpoint:AiEndpoint, store_name:String) ~ AiResult&lt;Vector&lt;FileSearchDocument&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nstore_name: String\n\nreturn: AiResult&lt;Vector&lt;FileSearchDocument&gt;&gt;"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(store_json:JsonElement)```\n\n\n\nstore_json: JsonElement\n\n```\nstore := FileSearchStore->New(JsonParser->TextToElement(\"{\\\"name\\\":\\\"fileSearchStores/s\\\"}\"));\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.FunctionCallPart": {
-			"description": "A function call made by the model",
-			"functions": {
-				"GetArgs": {
-					"descriptions": ["**Gets the arguments**\n\n```method : public : GetArgs() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\ncity := call->GetArgs()->Get(\"city\");\n```"]
+					"descriptions": ["**Reads a store resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
 				},
-				"GetId": {
-					"descriptions": ["**Gets the call id, which the response repeats**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String\n\n```\nresponse := FunctionResponsePart->New(call->GetName(), call->GetId(), result);\n```"]
+				"ParseDocument": {
+					"descriptions": ["**Reads a File Search document resource**\n\n```function : ParseDocument(body:String) ~ AiResult&lt;FileSearchDocument&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;FileSearchDocument&gt;"]
 				},
-				"GetName": {
-					"descriptions": ["**Gets the function name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\ncall->GetName()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(name:String, args:JsonElement, id:String)```\n\n\n\nname: String\n\nargs: JsonElement\n\nid: String\n\n```\ncall := FunctionCallPart->New(\"get_weather\", Nil, \"call-1\");\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.FunctionResponsePart": {
-			"description": "The answer to a function call. Send one for every call of a model turn, all in one \"user\" turn.",
-			"functions": {
-				"AddPart": {
-					"descriptions": ["**Adds media to the answer, such as a screenshot**\n\n```method : public : AddPart(part:Part) ~ FunctionResponsePart```\n\n\n\npart: Part\n\nreturn: FunctionResponsePart\n\n```\nresponse->AddPart(BinaryPart->New(screenshot, \"image/png\"));\n```"]
-				},
-				"GetId": {
-					"descriptions": ["**Gets the call id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String\n\n```\nresponse->GetId()->PrintLine();\n```"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the function name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\nresponse->GetName()->PrintLine();\n```"]
-				},
-				"GetResponse": {
-					"descriptions": ["**Gets the result**\n\n```method : public : GetResponse() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nresponse->GetResponse()->ToString()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(name:String, id:String, response:JsonElement)```\n\n\n\nname: String\n\nid: String\n\nresponse: JsonElement\n\n```\nchat->SendPart(FunctionResponsePart->New(call->GetName(), call->GetId(), result), \"user\");\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				"ParseStore": {
+					"descriptions": ["**Reads a File Search store resource**\n\n```function : ParseStore(body:String) ~ AiResult&lt;FileSearchStore&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;FileSearchStore&gt;"]
 				}
 			}
 		},
@@ -3041,84 +2653,90 @@
 			"description": "An asynchronous batch of generateContent requests, run at a lower price",
 			"functions": {
 				"Cancel": {
-					"descriptions": ["**Cancels a batch**\n\n```function : Cancel(name:String, key:String) ~ Bool```\n\n\n\nname: String\n\nkey: String\n\nreturn: Bool\n\n```\nGeminiBatch->Cancel(batch->GetName(), key);\n```"]
+					"descriptions": ["**Cancels a batch**\n\n```function : Cancel(endpoint:AiEndpoint, name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiStatus"]
 				},
 				"Create": {
-					"descriptions": ["**Creates a batch of requests sent inline; request i is keyed \"request-i\"**\n\n```function : Create(model:String, display_name:String, requests:Vector&lt;ContentRequest&gt;, key:String) ~ GeminiBatch```\n\n\n\nmodel: String\n\ndisplay_name: String\n\nrequests: Vector&lt;ContentRequest&gt;\n\nkey: String\n\nreturn: GeminiBatch"]
+					"descriptions": ["**Creates a batch of requests sent inline; request i is keyed \"request-i\"**\n\n```function : Create(endpoint:AiEndpoint, model:GeminiModel, display_name:String, requests:Vector&lt;AiRequest&gt;) ~ AiResult&lt;GeminiBatch&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: GeminiModel\n\ndisplay_name: String\n\nrequests: Vector&lt;AiRequest&gt;\n\nreturn: AiResult&lt;GeminiBatch&gt;"]
 				},
 				"CreateFromFile": {
-					"descriptions": ["**Creates a batch from a JSON Lines file uploaded with FileManager**\n\n```function : CreateFromFile(model:String, display_name:String, file_name:String, key:String) ~ GeminiBatch```\n\n\n\nmodel: String\n\ndisplay_name: String\n\nfile_name: String\n\nkey: String\n\nreturn: GeminiBatch\n\n```\nbatch := GeminiBatch->CreateFromFile(Model->GEMINI_3_8_FLASH(), \"nightly\", file->GetName(), key);\n```"]
+					"descriptions": ["**Creates a batch from a JSON Lines file uploaded with FileManager**\n\n```function : CreateFromFile(endpoint:AiEndpoint, model:GeminiModel, display_name:String, file_name:String) ~ AiResult&lt;GeminiBatch&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: GeminiModel\n\ndisplay_name: String\n\nfile_name: String\n\nreturn: AiResult&lt;GeminiBatch&gt;"]
 				},
 				"Delete": {
-					"descriptions": ["**Deletes a batch**\n\n```function : Delete(name:String, key:String) ~ Bool```\n\n\n\nname: String\n\nkey: String\n\nreturn: Bool\n\n```\nGeminiBatch->Delete(batch->GetName(), key);\n```"]
+					"descriptions": ["**Deletes a batch**\n\n```function : Delete(endpoint:AiEndpoint, name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiStatus"]
 				},
 				"DownloadResponses": {
-					"descriptions": ["**Downloads the results file**\n\n```method : public : DownloadResponses(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String\n\n```\nbatch->DownloadResponses(key)->PrintLine();\n```"]
+					"descriptions": ["**Downloads the results file**\n\n```method : public : DownloadResponses(endpoint:AiEndpoint) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;String&gt;"]
 				},
 				"Get": {
-					"descriptions": ["**Gets a batch, to poll it**\n\n```function : Get(name:String, key:String) ~ GeminiBatch```\n\n\n\nname: String\n\nkey: String\n\nreturn: GeminiBatch\n\n```\nbatch := GeminiBatch->Get(\"batches/123\", key);\n```"]
+					"descriptions": ["**Gets a batch, to poll it**\n\n```function : Get(endpoint:AiEndpoint, name:String) ~ AiResult&lt;GeminiBatch&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiResult&lt;GeminiBatch&gt;"]
 				},
 				"GetError": {
-					"descriptions": ["**Gets why the batch failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String\n\n```\nbatch->GetError()->PrintLine();\n```"]
+					"descriptions": ["**Gets why the batch failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Gets the batch name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\nbatch->GetName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the batch name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetResponse": {
-					"descriptions": ["**Gets an inline result**\n\n```method : public : GetResponse(index:Int) ~ Vector&lt;Candidate&gt;```\n\n\n\nindex: Int\n\nreturn: Vector&lt;Candidate&gt;\n\n```\ncandidates := batch->GetResponse(0);\n```"]
+					"descriptions": ["**Gets an inline result as the reply a call would have given**\n\n```method : public : GetResponse(index:Int) ~ AiReply```\n\n\n\nindex: Int\n\nreturn: AiReply"]
 				},
 				"GetResponseCount": {
-					"descriptions": ["**Gets the number of inline results**\n\n```method : public : GetResponseCount() ~ Int```\n\n\n\nreturn: Int\n\n```\nbatch->GetResponseCount()->PrintLine();\n```"]
+					"descriptions": ["**Gets the number of inline results**\n\n```method : public : GetResponseCount() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetResponseError": {
-					"descriptions": ["**Gets why one request of the batch failed**\n\n```method : public : GetResponseError(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String\n\n```\nbatch->GetResponseError(0)->PrintLine();\n```"]
+					"descriptions": ["**Gets why one request of the batch failed**\n\n```method : public : GetResponseError(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
 				},
 				"GetResponseKey": {
-					"descriptions": ["**Gets the key of an inline result**\n\n```method : public : GetResponseKey(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String\n\n```\nbatch->GetResponseKey(0)->PrintLine();\n```"]
+					"descriptions": ["**Gets the key of an inline result**\n\n```method : public : GetResponseKey(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
 				},
 				"GetResponsesFile": {
-					"descriptions": ["**Gets the file that holds the results of a batch made from a file**\n\n```method : public : GetResponsesFile() ~ String```\n\n\n\nreturn: String\n\n```\nresults := batch->DownloadResponses(key);\n```"]
+					"descriptions": ["**Gets the file that holds the results of a batch made from a file**\n\n```method : public : GetResponsesFile() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetState": {
-					"descriptions": ["**Gets the state, such as JOB_STATE_SUCCEEDED or BATCH_STATE_SUCCEEDED**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String\n\n```\nbatch->GetState()->PrintLine();\n```"]
+					"descriptions": ["**Gets the state, such as JOB_STATE_SUCCEEDED or BATCH_STATE_SUCCEEDED**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsDone": {
-					"descriptions": ["**Whether the batch has finished, successfully or not**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nif(batch->IsDone()) { \"done\"->PrintLine(); };\n```"]
+					"descriptions": ["**Says whether the batch has finished, well or not**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"List": {
-					"descriptions": ["**Lists batches**\n\n```function : List(key:String) ~ Vector&lt;GeminiBatch&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;GeminiBatch&gt;\n\n```\nbatches := GeminiBatch->List(key);\n```"]
+					"descriptions": ["**Lists the batches, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;GeminiBatch&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;GeminiBatch&gt;&gt;"]
+				},
+				"ParseBatch": {
+					"descriptions": ["**Reads a batch resource**\n\n```function : ParseBatch(body:String) ~ AiResult&lt;GeminiBatch&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;GeminiBatch&gt;"]
 				}
 			}
 		},
 		"API.Google.Gemini.GeminiFile": {
-			"description": "A file resource uploaded via the Gemini Files API",
+			"description": "A file uploaded with the Gemini Files API",
 			"functions": {
 				"GetCreateTime": {
-					"descriptions": ["**Get file creation timestamp**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets when the file was made**\n\n```method : public : GetCreateTime() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetDisplayName": {
-					"descriptions": ["**Get human-readable display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetMimeType": {
-					"descriptions": ["**Get MIME type of the file**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the media type**\n\n```method : public : GetMimeType() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Get file resource name (e.g. \"files/abc123\")**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the resource name, such as files/abc123**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSizeBytes": {
-					"descriptions": ["**Get size in bytes as a string**\n\n```method : public : GetSizeBytes() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the size in bytes, as text**\n\n```method : public : GetSizeBytes() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetState": {
-					"descriptions": ["**Get processing state of the file**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the processing state: ACTIVE, PROCESSING or FAILED**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetUri": {
-					"descriptions": ["**Get the URI to reference this file in content parts**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the URI a request refers to the file by**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsActive": {
-					"descriptions": ["**Check whether the file is ready for use**\n\n```method : public : IsActive() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Says whether the file is ready for use**\n\n```method : public : IsActive() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Reads a File resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
 				},
 				"ToPart": {
-					"descriptions": ["**The file as a part of a prompt**\n\n```method : public : ToPart() ~ FileDataPart```\n\n\n\nreturn: FileDataPart\n\n```\ncontent->AddPart(file->ToPart());\n```"]
+					"descriptions": ["**The file as a part of a message, for API.AI->GeminiModel**\n\n```method : public : ToPart() ~ AiPart```\n\n\n\nreturn: AiPart\n\n```\nconversation := AiConversation->New();\nparts := Vector->New()<AiPart>;\nparts->AddBack(AiPart->Text(\"Summarize this.\"));\nparts->AddBack(file->ToPart());\nconversation->AddUserParts(parts);\n```"]
 				}
 			}
 		},
@@ -3126,303 +2744,80 @@
 			"description": "A long-running operation, such as a File Search import",
 			"functions": {
 				"Get": {
-					"descriptions": ["**Gets an operation, to poll it**\n\n```function : Get(name:String, key:String) ~ GeminiOperation```\n\n\n\nname: String\n\nkey: String\n\nreturn: GeminiOperation\n\n```\noperation := GeminiOperation->Get(operation->GetName(), key);\n```"]
+					"descriptions": ["**Gets an operation, to poll it**\n\n```function : Get(endpoint:AiEndpoint, name:String) ~ AiResult&lt;GeminiOperation&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiResult&lt;GeminiOperation&gt;"]
 				},
 				"GetError": {
-					"descriptions": ["**Gets why the operation failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String\n\n```\noperation->GetError()->PrintLine();\n```"]
+					"descriptions": ["**Gets why the operation failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Gets the operation name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\noperation->GetName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the operation name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetResponse": {
-					"descriptions": ["**Gets the result**\n\n```method : public : GetResponse() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\noperation->GetResponse()->ToString()->PrintLine();\n```"]
+					"descriptions": ["**Gets the result**\n\n```method : public : GetResponse() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"IsDone": {
-					"descriptions": ["**Whether the operation has finished**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nwhile(<>operation->IsDone()) { operation := GeminiOperation->Get(operation->GetName(), key); };\n```"]
+					"descriptions": ["**Says whether the operation has finished**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement\n\n```\noperation := GeminiOperation->New(JsonParser->TextToElement(\"{\\\"name\\\":\\\"operations/1\\\",\\\"done\\\":true}\"));\n```"]
+					"descriptions": ["**Reads an operation resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
+				},
+				"ParseOperation": {
+					"descriptions": ["**Reads an operation resource. One that failed is still read: GetError says why it did**\n\n```function : ParseOperation(body:String) ~ AiResult&lt;GeminiOperation&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;GeminiOperation&gt;"]
 				}
 			}
 		},
-		"API.Google.Gemini.GenerationConfig": {
-			"description": "Generation configuration: sampling, limits, thinking and output form of a generateContent request. Unset values are left out of the request, so the model's defaults apply. Gemini 3.6 Flash and newer ignore temperature, topP and topK.",
+		"API.Google.Gemini.ModelInfo": {
+			"description": "A model the API lists",
 			"functions": {
-				"AddResponseModality": {
-					"descriptions": ["**Adds an output modality, for image and speech models**\n\n```method : public : AddResponseModality(modality:String) ~ GenerationConfig```\n\n\n\nmodality: String\n\nreturn: GenerationConfig\n\n```\nconfig->AddResponseModality(\"IMAGE\");\n```"]
+				"GetDescription": {
+					"descriptions": ["**Gets the description**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
 				},
-				"AddSpeakerVoice": {
-					"descriptions": ["**Gives a speaker of the prompt a voice, for speech with several speakers**\n\n```method : public : AddSpeakerVoice(speaker:String, voice_name:String) ~ GenerationConfig```\n\n\n\nspeaker: String\n\nvoice_name: String\n\nreturn: GenerationConfig\n\n```\nconfig->AddSpeakerVoice(\"Joe\", \"Kore\")->AddSpeakerVoice(\"Jane\", \"Puck\");\n```"]
+				"GetDisplayName": {
+					"descriptions": ["**Gets the display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
 				},
-				"AddStopSequence": {
-					"descriptions": ["**Adds a stop sequence; generation stops at the first one produced**\n\n```method : public : AddStopSequence(stop_sequence:String) ~ GenerationConfig```\n\n\n\nstop_sequence: String\n\nreturn: GenerationConfig"]
+				"GetGenerationMethods": {
+					"descriptions": ["**Gets the methods the model supports, such as generateContent**\n\n```method : public : GetGenerationMethods() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
 				},
-				"SetCandidateCount": {
-					"descriptions": ["**Sets the number of candidates to generate**\n\n```method : public : SetCandidateCount(candidate_count:Int) ~ GenerationConfig```\n\n\n\ncandidate_count: Int\n\nreturn: GenerationConfig"]
+				"GetInputTokenLimit": {
+					"descriptions": ["**Gets the most tokens a request may hold**\n\n```method : public : GetInputTokenLimit() ~ Int```\n\n\n\nreturn: Int"]
 				},
-				"SetFrequencyPenalty": {
-					"descriptions": ["**Sets the frequency penalty**\n\n```method : public : SetFrequencyPenalty(penalty:Float) ~ GenerationConfig```\n\n\n\npenalty: Float\n\nreturn: GenerationConfig\n\n```\nconfig->SetFrequencyPenalty(0.5);\n```"]
+				"GetMaxTemperature": {
+					"descriptions": ["**Gets the highest temperature**\n\n```method : public : GetMaxTemperature() ~ Float```\n\n\n\nreturn: Float"]
 				},
-				"SetImageConfig": {
-					"descriptions": ["**Sets the shape and size of generated images**\n\n```method : public : SetImageConfig(aspect_ratio:String, image_size:String) ~ GenerationConfig```\n\n\n\naspect_ratio: String\n\nimage_size: String\n\nreturn: GenerationConfig\n\n```\nconfig->AddResponseModality(\"IMAGE\")->SetImageConfig(\"16:9\", \"2K\");\n```"]
+				"GetName": {
+					"descriptions": ["**Gets the resource name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
-				"SetIncludeThoughts": {
-					"descriptions": ["**Asks for summaries of the model's thinking, returned as ThoughtPart**\n\n```method : public : SetIncludeThoughts(include_thoughts:Bool) ~ GenerationConfig```\n\n\n\ninclude_thoughts: Bool\n\nreturn: GenerationConfig\n\n```\nconfig->SetIncludeThoughts(true);\n```"]
+				"GetOutputTokenLimit": {
+					"descriptions": ["**Gets the most tokens a reply may hold**\n\n```method : public : GetOutputTokenLimit() ~ Int```\n\n\n\nreturn: Int"]
 				},
-				"SetLogprobs": {
-					"descriptions": ["**Asks for the log probabilities of the reply (Candidate->GetLogprobs)**\n\n```method : public : SetLogprobs(count:Int) ~ GenerationConfig```\n\n\n\ncount: Int\n\nreturn: GenerationConfig\n\n```\nconfig->SetLogprobs(3);\n```"]
+				"GetTemperature": {
+					"descriptions": ["**Gets the default temperature**\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float"]
 				},
-				"SetMaxOutputTokens": {
-					"descriptions": ["**Sets the maximum number of output tokens**\n\n```method : public : SetMaxOutputTokens(max_output_tokens:Int) ~ GenerationConfig```\n\n\n\nmax_output_tokens: Int\n\nreturn: GenerationConfig"]
+				"GetTopK": {
+					"descriptions": ["**Gets the default top-k**\n\n```method : public : GetTopK() ~ Int```\n\n\n\nreturn: Int"]
 				},
-				"SetMediaResolution": {
-					"descriptions": ["**Sets the resolution media is read at**\n\n```method : public : SetMediaResolution(resolution:String) ~ GenerationConfig```\n\n\n\nresolution: String\n\nreturn: GenerationConfig\n\n```\nconfig->SetMediaResolution(\"MEDIA_RESOLUTION_LOW\");\n```"]
+				"GetTopP": {
+					"descriptions": ["**Gets the default top-p**\n\n```method : public : GetTopP() ~ Float```\n\n\n\nreturn: Float"]
 				},
-				"SetPresencePenalty": {
-					"descriptions": ["**Sets the presence penalty**\n\n```method : public : SetPresencePenalty(penalty:Float) ~ GenerationConfig```\n\n\n\npenalty: Float\n\nreturn: GenerationConfig\n\n```\nconfig->SetPresencePenalty(0.5);\n```"]
+				"GetVersion": {
+					"descriptions": ["**Gets the version**\n\n```method : public : GetVersion() ~ String```\n\n\n\nreturn: String"]
 				},
-				"SetResponseJsonSchema": {
-					"descriptions": ["**Asks for JSON that follows a JSON Schema, sent as responseJsonSchema**\n\n```method : public : SetResponseJsonSchema(schema:JsonElement) ~ GenerationConfig```\n\n\n\nschema: JsonElement\n\nreturn: GenerationConfig\n\n```\nconfig->SetResponseJsonSchema(JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}}}\"));\n```"]
-				},
-				"SetResponseMimeType": {
-					"descriptions": ["**Sets the MIME type of the reply**\n\n```method : public : SetResponseMimeType(mime_type:String) ~ GenerationConfig```\n\n\n\nmime_type: String\n\nreturn: GenerationConfig\n\n```\nconfig->SetResponseMimeType(\"application/json\");\n```"]
-				},
-				"SetSeed": {
-					"descriptions": ["**Sets the decoding seed**\n\n```method : public : SetSeed(seed:Int) ~ GenerationConfig```\n\n\n\nseed: Int\n\nreturn: GenerationConfig"]
-				},
-				"SetSpeechLanguage": {
-					"descriptions": ["**Sets the language of generated speech**\n\n```method : public : SetSpeechLanguage(language_code:String) ~ GenerationConfig```\n\n\n\nlanguage_code: String\n\nreturn: GenerationConfig\n\n```\nconfig->SetSpeechLanguage(\"de-DE\");\n```"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ GenerationConfig```\n\n\n\ntemperature: Float\n\nreturn: GenerationConfig"]
-				},
-				"SetThinkingBudget": {
-					"descriptions": ["**Sets the thinking token budget of models that take one**\n\n```method : public : SetThinkingBudget(budget:Int) ~ GenerationConfig```\n\n\n\nbudget: Int\n\nreturn: GenerationConfig\n\n```\nconfig->SetThinkingBudget(1024);\n```"]
-				},
-				"SetThinkingLevel": {
-					"descriptions": ["**Sets how much a Gemini 3 or newer model thinks; which levels a model accepts varies**\n\n```method : public : SetThinkingLevel(level:String) ~ GenerationConfig```\n\n\n\nlevel: String\n\nreturn: GenerationConfig\n\n```\nconfig->SetThinkingLevel(\"high\");\n```"]
-				},
-				"SetTopK": {
-					"descriptions": ["**Sets the top-k sampling limit**\n\n```method : public : SetTopK(top_k:Int) ~ GenerationConfig```\n\n\n\ntop_k: Int\n\nreturn: GenerationConfig"]
-				},
-				"SetTopP": {
-					"descriptions": ["**Sets the nucleus sampling threshold**\n\n```method : public : SetTopP(top_p:Float) ~ GenerationConfig```\n\n\n\ntop_p: Float\n\nreturn: GenerationConfig"]
-				},
-				"SetVoice": {
-					"descriptions": ["**Sets the voice of generated speech**\n\n```method : public : SetVoice(voice_name:String) ~ GenerationConfig```\n\n\n\nvoice_name: String\n\nreturn: GenerationConfig\n\n```\nconfig->AddResponseModality(\"AUDIO\")->SetVoice(\"Kore\");\n```"]
-				},
-				"ToJson": {
-					"descriptions": ["**Gets the configuration as the 'generationConfig' JSON object**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Google.Gemini.GroundingChunk": {
-			"description": "A source a grounded reply was built from: a web page, a File Search chunk or a place",
-			"functions": {
-				"GetKind": {
-					"descriptions": ["**Gets the kind of source**\n\n```method : public : GetKind() ~ String```\n\n\n\nreturn: String\n\n```\nchunk->GetKind()->PrintLine();\n```"]
-				},
-				"GetText": {
-					"descriptions": ["**Gets the retrieved text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\nchunk->GetText()->PrintLine();\n```"]
-				},
-				"GetTitle": {
-					"descriptions": ["**Gets the source title**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String\n\n```\nchunk->GetTitle()->PrintLine();\n```"]
-				},
-				"GetUri": {
-					"descriptions": ["**Gets the source address**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String\n\n```\nchunk->GetUri()->PrintLine();\n```"]
+				"HasThinking": {
+					"descriptions": ["**Says whether the model thinks**\n\n```method : public : HasThinking() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Reads a grounding chunk**\n\n```New(chunk_json:JsonElement)```\n\n\n\nchunk_json: JsonElement\n\n```\nchunk := GroundingChunk->New(JsonParser->TextToElement(\"{\\\"web\\\":{\\\"uri\\\":\\\"https://www.objeck.org\\\"}}\"));\n```"]
+					"descriptions": ["**Reads a Model resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
 				},
 				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**The resource as JSON**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
-		"API.Google.Gemini.GroundingSupport": {
-			"description": "Which part of a grounded reply which sources support",
+		"API.Google.Gemini.Models": {
+			"description": "The API's models: their ids, what the API says of them, and token counts. A model is run with API.AI's GeminiModel or GeminiInteractionModel.",
 			"functions": {
-				"GetChunkIndices": {
-					"descriptions": ["**Gets the sources, as indices into Candidate->GetGroundingChunks**\n\n```method : public : GetChunkIndices() ~ Int[]```\n\n\n\nreturn: Int[]\n\n```\nsupport->GetChunkIndices()->Size()->PrintLine();\n```"]
-				},
-				"GetEndIndex": {
-					"descriptions": ["**Gets where the supported text ends, in bytes**\n\n```method : public : GetEndIndex() ~ Int```\n\n\n\nreturn: Int\n\n```\nsupport->GetEndIndex()->PrintLine();\n```"]
-				},
-				"GetStartIndex": {
-					"descriptions": ["**Gets where the supported text starts, in bytes**\n\n```method : public : GetStartIndex() ~ Int```\n\n\n\nreturn: Int\n\n```\nsupport->GetStartIndex()->PrintLine();\n```"]
-				},
-				"GetText": {
-					"descriptions": ["**Gets the supported text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\nsupport->GetText()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Reads a grounding support**\n\n```New(support_json:JsonElement)```\n\n\n\nsupport_json: JsonElement\n\n```\nsupport := GroundingSupport->New(JsonParser->TextToElement(\"{\\\"groundingChunkIndices\\\":[0]}\"));\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.Interaction": {
-			"description": "A reply of the Interactions API",
-			"functions": {
-				"Cancel": {
-					"descriptions": ["**Cancels a background interaction**\n\n```function : Cancel(id:String, key:String) ~ Bool```\n\n\n\nid: String\n\nkey: String\n\nreturn: Bool\n\n```\nInteraction->Cancel(reply->GetId(), key);\n```"]
-				},
-				"Create": {
-					"descriptions": ["**Creates an interaction**\n\n```function : Create(request:InteractionRequest, key:String) ~ Interaction```\n\n\n\nrequest: InteractionRequest\n\nkey: String\n\nreturn: Interaction"]
-				},
-				"Delete": {
-					"descriptions": ["**Deletes a stored interaction**\n\n```function : Delete(id:String, key:String) ~ Bool```\n\n\n\nid: String\n\nkey: String\n\nreturn: Bool\n\n```\nInteraction->Delete(reply->GetId(), key);\n```"]
-				},
-				"Get": {
-					"descriptions": ["**Gets a stored interaction**\n\n```function : Get(id:String, key:String) ~ Interaction```\n\n\n\nid: String\n\nkey: String\n\nreturn: Interaction\n\n```\nreply := Interaction->Get(id, key);\n```"]
-				},
-				"GetCitations": {
-					"descriptions": ["**Gets the sources the output cites**\n\n```method : public : GetCitations() ~ Vector&lt;Citation&gt;```\n\n\n\nreturn: Vector&lt;Citation&gt;\n\n```\neach(citation in reply->GetCitations()) { citation->GetUri()->PrintLine(); };\n```"]
-				},
-				"GetFunctionCalls": {
-					"descriptions": ["**Gets the function calls the model is waiting on**\n\n```method : public : GetFunctionCalls() ~ Vector&lt;FunctionCallPart&gt;```\n\n\n\nreturn: Vector&lt;FunctionCallPart&gt;\n\n```\neach(call in reply->GetFunctionCalls()) { call->GetName()->PrintLine(); };\n```"]
-				},
-				"GetId": {
-					"descriptions": ["**Gets the id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String\n\n```\nreply->GetId()->PrintLine();\n```"]
-				},
-				"GetJson": {
-					"descriptions": ["**Gets the whole resource**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nreply->GetJson()->ToString()->PrintLine();\n```"]
-				},
-				"GetModel": {
-					"descriptions": ["**Gets the model**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String\n\n```\nreply->GetModel()->PrintLine();\n```"]
-				},
-				"GetStatus": {
-					"descriptions": ["**Gets the status: in_progress, requires_action, completed, failed, cancelled, incomplete or requires_continuation**\n\n```method : public : GetStatus() ~ String```\n\n\n\nreturn: String\n\n```\nreply->GetStatus()->PrintLine();\n```"]
-				},
-				"GetText": {
-					"descriptions": ["**Gets the text of the model's output**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\nreply->GetText()->PrintLine();\n```"]
-				},
-				"GetThoughts": {
-					"descriptions": ["**Gets the thought summaries (InteractionRequest->SetThinkingSummaries)**\n\n```method : public : GetThoughts() ~ String```\n\n\n\nreturn: String\n\n```\nreply->GetThoughts()->PrintLine();\n```"]
-				},
-				"GetUsage": {
-					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ UsageMetadata```\n\n\n\nreturn: UsageMetadata\n\n```\nreply->GetUsage()->GetTotalTokens()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Reads an interaction resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement\n\n```\ninteraction := Interaction->New(JsonParser->TextToElement(\"{\\\"id\\\":\\\"v1_1\\\",\\\"status\\\":\\\"completed\\\"}\"));\n```"]
-				},
-				"ParseInteraction": {
-					"descriptions": ["**Reads an interaction from the body of a reply: the body is held to the kinds of a Gemini resource (counts whole, a usage whole, ids and words text), and its steps to the rules of an interaction**\n\n```function : ParseInteraction(body:String) ~ Interaction```\n\n\n\nbody: String\n\nreturn: Interaction"]
-				},
-				"Stream": {
-					"descriptions": ["**Creates an interaction and streams it**\n\n```function : Stream(request:InteractionRequest, key:String) ~ InteractionStream```\n\n\n\nrequest: InteractionRequest\n\nkey: String\n\nreturn: InteractionStream\n\n```\nstream := Interaction->Stream(request, key);\nwhile(stream <> Nil & stream->HasNext()) { stream->Next()->Print(); };\nreply := stream->GetInteraction();\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.InteractionRequest": {
-			"description": "A request of the Interactions API, which Google recommends for new work. The server keeps the conversation: a follow-up names the last interaction.",
-			"functions": {
-				"AddCodeExecution": {
-					"descriptions": ["**Lets the model write and run Python**\n\n```method : public : AddCodeExecution() ~ InteractionRequest```\n\n\n\nreturn: InteractionRequest\n\n```\nrequest->AddCodeExecution();\n```"]
-				},
-				"AddComputerUse": {
-					"descriptions": ["**Lets the model ask for actions on a screen**\n\n```method : public : AddComputerUse(environment:String) ~ InteractionRequest```\n\n\n\nenvironment: String\n\nreturn: InteractionRequest\n\n```\nrequest->AddComputerUse(\"browser\");\n```"]
-				},
-				"AddFileSearch": {
-					"descriptions": ["**Lets the model retrieve from File Search stores**\n\n```method : public : AddFileSearch(store_names:String[], top_k:Int, metadata_filter:String) ~ InteractionRequest```\n\n\n\nstore_names: String[]\n\ntop_k: Int\n\nmetadata_filter: String\n\nreturn: InteractionRequest\n\n```\nrequest->AddFileSearch([\"fileSearchStores/my-store\"], 0, Nil);\n```"]
-				},
-				"AddFunction": {
-					"descriptions": ["**Declares a function the model may call; answer its calls with AddFunctionResult**\n\n```method : public : AddFunction(func:FunctionType) ~ InteractionRequest```\n\n\n\nfunc: FunctionType\n\nreturn: InteractionRequest\n\n```\nrequest->AddFunction(func);\n```"]
-				},
-				"AddFunctionResult": {
-					"descriptions": ["**Answers a function call of the previous interaction**\n\n```method : public : AddFunctionResult(call_id:String, name:String, result:String) ~ InteractionRequest```\n\n\n\ncall_id: String\n\nname: String\n\nresult: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetPreviousInteraction(reply->GetId())->AddFunctionResult(call->GetId(), call->GetName(), \"18C\");\n```"]
-				},
-				"AddGoogleMaps": {
-					"descriptions": ["**Grounds replies with Google Maps around a place**\n\n```method : public : AddGoogleMaps(latitude:Float, longitude:Float) ~ InteractionRequest```\n\n\n\nlatitude: Float\n\nlongitude: Float\n\nreturn: InteractionRequest\n\n```\nrequest->AddGoogleMaps(34.05, -118.25);\n```"]
-				},
-				"AddGoogleSearch": {
-					"descriptions": ["**Lets the model search with Google**\n\n```method : public : AddGoogleSearch() ~ InteractionRequest```\n\n\n\nreturn: InteractionRequest\n\n```\nrequest->AddGoogleSearch();\n```"]
-				},
-				"AddImage": {
-					"descriptions": ["**Adds an image to the user's message**\n\n```method : public : AddImage(data:Byte[], mime_type:String) ~ InteractionRequest```\n\n\n\ndata: Byte[]\n\nmime_type: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetInput(\"What is this?\")->AddImage(bytes, \"image/png\");\n```"]
-				},
-				"AddMcpServer": {
-					"descriptions": ["**Lets the model call the tools of a remote MCP server**\n\n```method : public : AddMcpServer(name:String, url:String, headers:Map&lt;String,String&gt;) ~ InteractionRequest```\n\n\n\nname: String\n\nurl: String\n\nheaders: Map&lt;String,String&gt;\n\nreturn: InteractionRequest\n\n```\nrequest->AddMcpServer(\"weather\", \"https://mcp.example.com/mcp\", Nil);\n```"]
-				},
-				"AddUrlContext": {
-					"descriptions": ["**Lets the model read the URLs named in the prompt**\n\n```method : public : AddUrlContext() ~ InteractionRequest```\n\n\n\nreturn: InteractionRequest\n\n```\nrequest->AddUrlContext();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(model:String)```\n\n\n\nmodel: String\n\n```\nrequest := InteractionRequest->New(Model->GEMINI_3_8_FLASH());\n```"]
-				},
-				"SetBackground": {
-					"descriptions": ["**Runs the interaction in the background; poll it with Interaction->Get**\n\n```method : public : SetBackground(background:Bool) ~ InteractionRequest```\n\n\n\nbackground: Bool\n\nreturn: InteractionRequest\n\n```\nrequest->SetBackground(true);\n```"]
-				},
-				"SetInput": {
-					"descriptions": ["**Sets the user's message**\n\n```method : public : SetInput(input:String) ~ InteractionRequest```\n\n\n\ninput: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetInput(\"Hello\");\n```"]
-				},
-				"SetMaxOutputTokens": {
-					"descriptions": ["**Sets the maximum number of output tokens**\n\n```method : public : SetMaxOutputTokens(max_output_tokens:Int) ~ InteractionRequest```\n\n\n\nmax_output_tokens: Int\n\nreturn: InteractionRequest\n\n```\nrequest->SetMaxOutputTokens(512);\n```"]
-				},
-				"SetPreviousInteraction": {
-					"descriptions": ["**Continues an earlier interaction**\n\n```method : public : SetPreviousInteraction(id:String) ~ InteractionRequest```\n\n\n\nid: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetPreviousInteraction(reply->GetId());\n```"]
-				},
-				"SetResponseSchema": {
-					"descriptions": ["**Asks for JSON that follows a JSON Schema**\n\n```method : public : SetResponseSchema(schema:JsonElement) ~ InteractionRequest```\n\n\n\nschema: JsonElement\n\nreturn: InteractionRequest\n\n```\nrequest->SetResponseSchema(JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\"}\"));\n```"]
-				},
-				"SetServiceTier": {
-					"descriptions": ["**Sets the service tier**\n\n```method : public : SetServiceTier(service_tier:String) ~ InteractionRequest```\n\n\n\nservice_tier: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetServiceTier(\"priority\");\n```"]
-				},
-				"SetStore": {
-					"descriptions": ["**Says whether the server keeps the interaction (it does by default)**\n\n```method : public : SetStore(store:Bool) ~ InteractionRequest```\n\n\n\nstore: Bool\n\nreturn: InteractionRequest\n\n```\nrequest->SetStore(false);\n```"]
-				},
-				"SetSystemInstruction": {
-					"descriptions": ["**Sets the system instruction**\n\n```method : public : SetSystemInstruction(system_instruction:String) ~ InteractionRequest```\n\n\n\nsystem_instruction: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetSystemInstruction(\"Be brief.\");\n```"]
-				},
-				"SetThinkingLevel": {
-					"descriptions": ["**Sets how much the model thinks**\n\n```method : public : SetThinkingLevel(level:String) ~ InteractionRequest```\n\n\n\nlevel: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetThinkingLevel(\"low\");\n```"]
-				},
-				"SetThinkingSummaries": {
-					"descriptions": ["**Asks for summaries of the model's thinking**\n\n```method : public : SetThinkingSummaries(summaries:String) ~ InteractionRequest```\n\n\n\nsummaries: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetThinkingSummaries(\"auto\");\n```"]
-				},
-				"SetToolChoice": {
-					"descriptions": ["**Says whether the model must, may or may not call tools**\n\n```method : public : SetToolChoice(mode:String) ~ InteractionRequest```\n\n\n\nmode: String\n\nreturn: InteractionRequest\n\n```\nrequest->SetToolChoice(\"any\");\n```"]
-				},
-				"ToJson": {
-					"descriptions": ["**Gets the request body**\n\n```method : public : ToJson(stream:Bool) ~ JsonElement```\n\n\n\nstream: Bool\n\nreturn: JsonElement\n\n```\nrequest->ToJson(false)->ToString()->PrintLine();\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.InteractionStream": {
-			"description": "A streamed interaction\n\nWhen the interaction is complete: after the interaction.completed event the rest of a chunked body, or of one of a declared length, is read (and its events skipped) to its declared end, so a body cut short, or one carrying an error event, fails the interaction. That read may take as long as the HTTPS client's read timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES bytes; a body whose end has not come by then fails the interaction. A body that runs to the close is read on only for ContentStream->Tail->TAIL_BYTES bytes and ContentStream->Tail->CLOSE_MS milliseconds (300), as its end cannot show a cut.",
-			"functions": {
-				"Close": {
-					"descriptions": ["**Closes the connection early**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil\n\n```\nstream->Close();\n```"]
-				},
-				"GetInteraction": {
-					"descriptions": ["**Reads any remaining events and returns the whole interaction**\n\n```method : public : GetInteraction() ~ Interaction```\n\n\n\nreturn: Interaction\n\n```\nreply := stream->GetInteraction();\n```"]
-				},
-				"HasNext": {
-					"descriptions": ["**Reads on until there is output text to return**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nwhile(stream->HasNext()) { stream->Next()->Print(); };\n```"]
-				},
-				"Next": {
-					"descriptions": ["**Get the text HasNext() found**\n\n```method : public : Next() ~ String```\n\n\n\nreturn: String\n\n```\nstream->Next()->Print();\n```"]
-				}
-			}
-		},
-		"API.Google.Gemini.Model": {
-			"description": "Gemini model interactions",
-			"functions": {
-				"BatchEmbedContent": {
-					"descriptions": ["**Generates embeddings for multiple text strings in a single request**\n\n```function : BatchEmbedContent(model_name:String, texts:Vector&lt;String&gt;, key:String) ~ Vector&lt;EmbeddingValues&gt;```\n\n\n\nmodel_name: String\n\ntexts: Vector&lt;String&gt;\n\nkey: String\n\nreturn: Vector&lt;EmbeddingValues&gt;", "**Generates embeddings for multiple text strings in a single request**\n\n```function : BatchEmbedContent(model_name:String, texts:Vector&lt;String&gt;, title:String, type:Model-&gt;TaskType, dimensions:Int, key:String) ~ Vector&lt;EmbeddingValues&gt;```\n\n\n\nmodel_name: String\n\ntexts: Vector&lt;String&gt;\n\ntitle: String\n\ntype: Model-&gt;TaskType\n\ndimensions: Int\n\nkey: String\n\nreturn: Vector&lt;EmbeddingValues&gt;"]
-				},
-				"BuildGenerateRequest": {
-					"descriptions": ["**Builds the JSON body of a generateContent request**\n\n```function : BuildGenerateRequest(contents:Vector&lt;Content&gt;, funcs:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ JsonElement```\n\n\n\ncontents: Vector&lt;Content&gt;\n\nfuncs: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: JsonElement"]
-				},
 				"CountTokens": {
-					"descriptions": ["**Runs a model's tokenizer on input content and returns the token count**\n\n```function : CountTokens(model_name:String, content:Content, key:String) ~ Int```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nkey: String\n\nreturn: Int\n\n```\ncontent := Content->New(\"user\")->AddPart(TextPart->New(\"Hello, world!\"));\ncount := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());\n\"Token count: {$count}\"->PrintLine();\n```", "**Runs a model's tokenizer on input content and returns the token count**\n\n```function : CountTokens(model_name:String, contents:Vector&lt;Content&gt;, key:String) ~ Int```\n\n\n\nmodel_name: String\n\ncontents: Vector&lt;Content&gt;\n\nkey: String\n\nreturn: Int", "**Counts the tokens of a whole request, system instruction and tools included**\n\n```function : CountTokens(request:ContentRequest, key:String) ~ Int```\n\n\n\nrequest: ContentRequest\n\nkey: String\n\nreturn: Int"]
-				},
-				"EmbedContent": {
-					"descriptions": ["**Generates an embedding of a content with gemini-embedding-2**\n\n```function : EmbedContent(content:Content, key:String) ~ Float[]```\n\n\n\ncontent: Content\n\nkey: String\n\nreturn: Float[]\n\n```\ncontent := Content->New(\"user\")->AddPart(TextPart->New(\"machine learning\"));\nembedding := Model->EmbedContent(content, EndPoint->GetApiKey());\n\"Embedding dimensions: {$embedding->Size()}\"->PrintLine();\n```", "**Generates an embedding of a content with gemini-embedding-2**\n\n```function : EmbedContent(content:Content, title:String, type:Model-&gt;TaskType, key:String) ~ Float[]```\n\n\n\ncontent: Content\n\ntitle: String\n\ntype: Model-&gt;TaskType\n\nkey: String\n\nreturn: Float[]", "**Generates an embedding of a content**\n\n```function : EmbedContent(model_name:String, content:Content, title:String, type:Model-&gt;TaskType, dimensions:Int, key:String) ~ Float[]```\n\n\n\nmodel_name: String\n\ncontent: Content\n\ntitle: String\n\ntype: Model-&gt;TaskType\n\ndimensions: Int\n\nkey: String\n\nreturn: Float[]\n\n```\ncontent := Content->New(\"user\")->AddPart(TextPart->New(\"machine learning\"));\nembedding := Model->EmbedContent(Model->GEMINI_EMBEDDING_2(), content, Nil, Model->TaskType->RETRIEVAL_QUERY, 768, EndPoint->GetApiKey());\n```"]
+					"descriptions": ["**Counts the tokens a request holds: its conversation, system instruction and tools**\n\n```function : CountTokens(endpoint:AiEndpoint, model:GeminiModel, request:AiRequest) ~ AiResult&lt;IntRef&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: GeminiModel\n\nrequest: AiRequest\n\nreturn: AiResult&lt;IntRef&gt;"]
 				},
 				"GEMINI_2_5_FLASH": {
 					"descriptions": ["**Gemini 2.5 Flash. Since 2026-12-01 requests are routed to gemini-3.5-flash-lite.**\n\n```function : native : GEMINI_2_5_FLASH() ~ String```\n\n\n\nreturn: String"]
@@ -3476,82 +2871,25 @@
 					"descriptions": ["**Gemini Embedding 001; its earliest shutdown date is 2028-05-14**\n\n```function : native : GEMINI_EMBEDDING_001() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GEMINI_EMBEDDING_2": {
-					"descriptions": ["**Gemini Embedding 2, the default embedding model**\n\n```function : native : GEMINI_EMBEDDING_2() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gemini Embedding 2**\n\n```function : native : GEMINI_EMBEDDING_2() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GEMINI_EXP_1206": {
 					"descriptions": ["**An experimental model that is no longer on the models page; no shutdown notice for it was found, so the constant is kept**\n\n```function : native : GEMINI_EXP_1206() ~ String```\n\n\n\nreturn: String"]
 				},
-				"GenerateContent": {
-					"descriptions": ["**Generates a response from the model given an input**\n\n```function : GenerateContent(model_name:String, content:Content, key:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nkey: String\n\nreturn: Vector&lt;Candidate&gt;\n\n```\ncontent := Content->New(\"user\")->AddPart(TextPart->New(\"What is the Eiffel Tower?\"));\ncandidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());\neach(candidate in candidates) {\n  candidate->GetAllText()->PrintLine();\n};\n```", "**Generates a response from the model given an input with system instruction**\n\n```function : GenerateContent(model_name:String, content:Content, system_instruction:Content, key:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nsystem_instruction: Content\n\nkey: String\n\nreturn: Vector&lt;Candidate&gt;", "**Generates a response from the model given an input**\n\n```function : GenerateContent(model_name:String, content:Content, resp_schema:Pair&lt;String,ParameterType&gt;, key:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nresp_schema: Pair&lt;String,ParameterType&gt;\n\nkey: String\n\nreturn: Vector&lt;Candidate&gt;", "**Generates a response from the model given an input, answering the function calls the model makes with the matching callbacks**\n\n```function : GenerateContent(model_name:String, content:Content, funcs:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nfuncs: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: Vector&lt;Candidate&gt;", "**Generates a response from the model given an input**\n\n```function : GenerateContent(model_name:String, content:Content, funcs:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nfuncs: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: Vector&lt;Candidate&gt;", "**Generates a response from the model given an input**\n\n```function : GenerateContent(model_name:String, contents:Vector&lt;Content&gt;, funcs:Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontents: Vector&lt;Content&gt;\n\nfuncs: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;\n\nreturn: Vector&lt;Candidate&gt;", "**Generates a response for a request built with ContentRequest, which carries tools, thinking, a cached content and the other options**\n\n```function : GenerateContent(request:ContentRequest, key:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nrequest: ContentRequest\n\nkey: String\n\nreturn: Vector&lt;Candidate&gt;\n\n```\nrequest := ContentRequest->New(Model->GEMINI_3_8_FLASH())->AddGoogleSearch();\nrequest->AddContent(Content->New(\"user\")->AddPart(TextPart->New(\"Who won the last World Cup?\")));\ncandidates := Model->GenerateContent(request, EndPoint->GetApiKey());\n```"]
-				},
-				"GenerateContentWithGrounding": {
-					"descriptions": ["**Generate content using Google Search grounding for up-to-date information**\n\n```function : GenerateContentWithGrounding(model_name:String, content:Content, key:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nkey: String\n\nreturn: Vector&lt;Candidate&gt;\n\n```\ncontent := Content->New(\"user\")->AddPart(TextPart->New(\"What happened today?\"));\ncandidates := Model->GenerateContentWithGrounding(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());\neach(chunk in candidates->First()->GetGroundingChunks()) {\n  chunk->GetUri()->PrintLine();\n};\n```"]
-				},
 				"Get": {
-					"descriptions": ["**Gets a model by name**\n\n```function : Get(model_name:String, key:String) ~ Model```\n\n\n\nmodel_name: String\n\nkey: String\n\nreturn: Model\n\n```\nmodel := Model->Get(Model->GEMINI_3_8_FLASH(), EndPoint->GetApiKey());\n\"Max output tokens: {$model->GetOutputTokenLimit()}\"->PrintLine();\n```"]
-				},
-				"GetDescription": {
-					"descriptions": ["**Get the model's description**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetDisplayName": {
-					"descriptions": ["**Get the model's display name**\n\n```method : public : GetDisplayName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetGenerationMethods": {
-					"descriptions": ["**The model's supported generation methods.**\n\n```method : public : GetGenerationMethods() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
-				},
-				"GetInputTokenLimit": {
-					"descriptions": ["**Get the model's input token limit**\n\n```method : public : GetInputTokenLimit() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetMaxTemperature": {
-					"descriptions": ["**The highest temperature the model accepts**\n\n```method : public : GetMaxTemperature() ~ Float```\n\n\n\nreturn: Float\n\n```\nmodel->GetMaxTemperature()->PrintLine();\n```"]
-				},
-				"GetName": {
-					"descriptions": ["**Get the model's name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetOutputTokenLimit": {
-					"descriptions": ["**Maximum number of output tokens available for this model**\n\n```method : public : GetOutputTokenLimit() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetTemperature": {
-					"descriptions": ["**The model's default temperature. Gemini 3.6 Flash and newer ignore temperature, topP and topK.**\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float\n\n```\nmodel->GetTemperature()->PrintLine();\n```"]
-				},
-				"GetTopK": {
-					"descriptions": ["**Get the top-k sampling of the most probable tokens.**\n\n```method : public : GetTopK() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetTopP": {
-					"descriptions": ["**Nucleus sampling considers the smallest set of tokens whose probability sum is at least topP.**\n\n```method : public : GetTopP() ~ Float```\n\n\n\nreturn: Float"]
-				},
-				"GetVersion": {
-					"descriptions": ["**Get the model version**\n\n```method : public : GetVersion() ~ String```\n\n\n\nreturn: String"]
-				},
-				"HasThinking": {
-					"descriptions": ["**Whether the model thinks**\n\n```method : public : HasThinking() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nif(model->HasThinking()) { \"thinks\"->PrintLine(); };\n```"]
+					"descriptions": ["**Gets one model**\n\n```function : Get(endpoint:AiEndpoint, name:String) ~ AiResult&lt;ModelInfo&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiResult&lt;ModelInfo&gt;"]
 				},
 				"List": {
-					"descriptions": ["**Lists available models**\n\n```function : List(key:String) ~ Vector&lt;Model&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;Model&gt;\n\n```\nmodels := Model->List(EndPoint->GetApiKey());\neach(model in models) {\n  model->GetName()->PrintLine();\n};\n```"]
-				},
-				"ParseBatchEmbeddings": {
-					"descriptions": ["**Parses a batchEmbedContents response body**\n\n```function : ParseBatchEmbeddings(body:String) ~ Vector&lt;EmbeddingValues&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;EmbeddingValues&gt;"]
-				},
-				"ParseCandidates": {
-					"descriptions": ["**Parses a generateContent response body. Function calls in the reply are not dispatched (no callbacks are given).**\n\n```function : ParseCandidates(body:String) ~ Vector&lt;Candidate&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;Candidate&gt;"]
-				},
-				"ParseEmbedding": {
-					"descriptions": ["**Parses an embedContent response body**\n\n```function : ParseEmbedding(body:String) ~ Float[]```\n\n\n\nbody: String\n\nreturn: Float[]"]
+					"descriptions": ["**Lists the models, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;ModelInfo&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;ModelInfo&gt;&gt;"]
 				},
 				"ParseModel": {
-					"descriptions": ["**Parses a single model response body**\n\n```function : ParseModel(body:String) ~ Model```\n\n\n\nbody: String\n\nreturn: Model"]
+					"descriptions": ["**Reads a model resource**\n\n```function : ParseModel(body:String) ~ AiResult&lt;ModelInfo&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;ModelInfo&gt;"]
 				},
 				"ParseModels": {
-					"descriptions": ["**Parses a model listing response body (one page)**\n\n```function : ParseModels(body:String) ~ Vector&lt;Model&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;Model&gt;"]
+					"descriptions": ["**Reads a page of a model listing**\n\n```function : ParseModels(body:String) ~ AiResult&lt;Vector&lt;ModelInfo&gt;&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Vector&lt;ModelInfo&gt;&gt;"]
 				},
 				"ParseTokenCount": {
-					"descriptions": ["**Parses a countTokens response body**\n\n```function : ParseTokenCount(body:String) ~ Int```\n\n\n\nbody: String\n\nreturn: Int"]
-				},
-				"StreamContent": {
-					"descriptions": ["**Streams a response as it is generated. Function calls are not answered automatically in a stream; read them from the final candidate.**\n\n```function : StreamContent(request:ContentRequest, key:String) ~ ContentStream```\n\n\n\nrequest: ContentRequest\n\nkey: String\n\nreturn: ContentStream\n\n```\nrequest := ContentRequest->New(Model->GEMINI_3_8_FLASH());\nrequest->AddContent(Content->New(\"user\")->AddPart(TextPart->New(\"Write a haiku.\")));\nstream := Model->StreamContent(request, EndPoint->GetApiKey());\nwhile(stream <> Nil & stream->HasNext()) {\n  stream->Next()->Print();\n};\n```", "**Streams a response to one prompt**\n\n```function : StreamContent(model_name:String, content:Content, key:String) ~ ContentStream```\n\n\n\nmodel_name: String\n\ncontent: Content\n\nkey: String\n\nreturn: ContentStream"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Reads the answer to a token count**\n\n```function : ParseTokenCount(body:String) ~ AiResult&lt;IntRef&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;IntRef&gt;"]
 				}
 			}
 		},
@@ -3572,83 +2910,17 @@
 				}
 			}
 		},
-		"API.Google.Gemini.Part": {
-			"description": "A part of a message",
+		"API.Google.Gemini.StoredInteraction": {
+			"description": "An interaction kept on the server. API.AI's GeminiInteractionModel creates them; this reads, deletes and cancels one by its id (an AiReply's GetId)",
 			"functions": {
-				"FromJson": {
-					"descriptions": ["**Reads a part of a reply**\n\n```function : FromJson(part_json:JsonElement) ~ Part```\n\n\n\npart_json: JsonElement\n\nreturn: Part\n\n```\npart := Part->FromJson(JsonParser->TextToElement(\"{\\\"text\\\":\\\"hi\\\"}\"));\n```"]
+				"Cancel": {
+					"descriptions": ["**Cancels a background interaction**\n\n```function : Cancel(endpoint:AiEndpoint, id:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiStatus"]
 				},
-				"GetThoughtSignature": {
-					"descriptions": ["**The opaque signature of the thought behind this part; it goes back to the model with the part**\n\n```method : public : GetThoughtSignature() ~ String```\n\n\n\nreturn: String\n\n```\nsignature := part->GetThoughtSignature();\n```"]
+				"Delete": {
+					"descriptions": ["**Deletes a stored interaction**\n\n```function : Delete(endpoint:AiEndpoint, id:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiStatus"]
 				},
-				"SetThoughtSignature": {
-					"descriptions": ["**Sets the thought signature**\n\n```method : public : SetThoughtSignature(signature:String) ~ Nil```\n\n\n\nsignature: String\n\nreturn: Nil\n\n```\npart->SetThoughtSignature(signature);\n```"]
-				},
-				"ToJson": {
-					"descriptions": ["**The part as the API reads it**\n\n```method : public : virutal : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the part**\n\n```method : public : virutal : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.TextPart": {
-			"description": "Text message part",
-			"functions": {
-				"GetText": {
-					"descriptions": ["**Get text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.ThoughtPart": {
-			"description": "A summary of the model's thinking, returned when GenerationConfig->SetIncludeThoughts(true) is set",
-			"functions": {
-				"GetText": {
-					"descriptions": ["**Gets the summary**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String\n\n```\npart->GetText()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(text:String)```\n\n\n\ntext: String\n\n```\npart := ThoughtPart->New(\"Comparing the options...\");\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Google.Gemini.UsageMetadata": {
-			"description": "Token counts of a request and its reply",
-			"functions": {
-				"GetCachedContentTokens": {
-					"descriptions": ["**Gets the prompt tokens served from a cache**\n\n```method : public : GetCachedContentTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetCachedContentTokens()->PrintLine();\n```"]
-				},
-				"GetCandidatesTokens": {
-					"descriptions": ["**Gets the reply tokens**\n\n```method : public : GetCandidatesTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetCandidatesTokens()->PrintLine();\n```"]
-				},
-				"GetJson": {
-					"descriptions": ["**Gets the whole usage object as received, with every member the getters do not give (the counts by modality, for one)**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetPromptTokens": {
-					"descriptions": ["**Gets the prompt tokens**\n\n```method : public : GetPromptTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetPromptTokens()->PrintLine();\n```"]
-				},
-				"GetServiceTier": {
-					"descriptions": ["**Gets the service tier that served the request**\n\n```method : public : GetServiceTier() ~ String```\n\n\n\nreturn: String\n\n```\nusage->GetServiceTier()->PrintLine();\n```"]
-				},
-				"GetThoughtsTokens": {
-					"descriptions": ["**Gets the thinking tokens**\n\n```method : public : GetThoughtsTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetThoughtsTokens()->PrintLine();\n```"]
-				},
-				"GetToolUsePromptTokens": {
-					"descriptions": ["**Gets the tokens of tool results fed back to the model**\n\n```method : public : GetToolUsePromptTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetToolUsePromptTokens()->PrintLine();\n```"]
-				},
-				"GetTotalTokens": {
-					"descriptions": ["**Gets the total tokens**\n\n```method : public : GetTotalTokens() ~ Int```\n\n\n\nreturn: Int\n\n```\nusage->GetTotalTokens()->PrintLine();\n```"]
-				},
-				"New": {
-					"descriptions": ["**Reads 'usageMetadata' of a generateContent reply, or 'usage' of an interaction**\n\n```New(usage_json:JsonElement)```\n\n\n\nusage_json: JsonElement\n\n```\nusage := UsageMetadata->New(response_json->Get(\"usageMetadata\"));\n```"]
-				},
-				"ToString": {
-					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				"Get": {
+					"descriptions": ["**Gets a stored interaction**\n\n```function : Get(endpoint:AiEndpoint, id:String) ~ AiReply```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiReply"]
 				}
 			}
 		},
@@ -3656,46 +2928,49 @@
 			"description": "A webhook the API calls when a batch or an interaction changes state",
 			"functions": {
 				"Create": {
-					"descriptions": ["**Creates a webhook**\n\n```function : Create(name:String, uri:String, events:String[], key:String) ~ Webhook```\n\n\n\nname: String\n\nuri: String\n\nevents: String[]\n\nkey: String\n\nreturn: Webhook"]
+					"descriptions": ["**Creates a webhook**\n\n```function : Create(endpoint:AiEndpoint, name:String, uri:String, events:String[]) ~ AiResult&lt;Webhook&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nuri: String\n\nevents: String[]\n\nreturn: AiResult&lt;Webhook&gt;"]
 				},
 				"Delete": {
-					"descriptions": ["**Deletes a webhook**\n\n```function : Delete(id:String, key:String) ~ Bool```\n\n\n\nid: String\n\nkey: String\n\nreturn: Bool\n\n```\nWebhook->Delete(\"wh_1\", key);\n```"]
+					"descriptions": ["**Deletes a webhook**\n\n```function : Delete(endpoint:AiEndpoint, id:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiStatus"]
 				},
 				"Get": {
-					"descriptions": ["**Gets a webhook**\n\n```function : Get(id:String, key:String) ~ Webhook```\n\n\n\nid: String\n\nkey: String\n\nreturn: Webhook\n\n```\nwebhook := Webhook->Get(\"wh_1\", key);\n```"]
+					"descriptions": ["**Gets a webhook**\n\n```function : Get(endpoint:AiEndpoint, id:String) ~ AiResult&lt;Webhook&gt;```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiResult&lt;Webhook&gt;"]
 				},
 				"GetEvents": {
-					"descriptions": ["**Gets the subscribed events**\n\n```method : public : GetEvents() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;\n\n```\nwebhook->GetEvents()->Size()->PrintLine();\n```"]
+					"descriptions": ["**Gets the subscribed events**\n\n```method : public : GetEvents() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
 				},
 				"GetId": {
-					"descriptions": ["**Gets the id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String\n\n```\nwebhook->GetId()->PrintLine();\n```"]
+					"descriptions": ["**Gets the id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
-					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String\n\n```\nwebhook->GetName()->PrintLine();\n```"]
+					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSigningSecret": {
-					"descriptions": ["**Gets the signing secret, which only the reply to Create holds**\n\n```method : public : GetSigningSecret() ~ String```\n\n\n\nreturn: String\n\n```\nwebhook->GetSigningSecret()->PrintLine();\n```"]
+					"descriptions": ["**Gets the signing secret, which only the reply to Create holds**\n\n```method : public : GetSigningSecret() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetState": {
-					"descriptions": ["**Gets the state: enabled, disabled or disabled_due_to_failed_deliveries**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String\n\n```\nwebhook->GetState()->PrintLine();\n```"]
+					"descriptions": ["**Gets the state: enabled, disabled or disabled_due_to_failed_deliveries**\n\n```method : public : GetState() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetUri": {
-					"descriptions": ["**Gets the address**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String\n\n```\nwebhook->GetUri()->PrintLine();\n```"]
+					"descriptions": ["**Gets the address**\n\n```method : public : GetUri() ~ String```\n\n\n\nreturn: String"]
 				},
 				"List": {
-					"descriptions": ["**Lists webhooks**\n\n```function : List(key:String) ~ Vector&lt;Webhook&gt;```\n\n\n\nkey: String\n\nreturn: Vector&lt;Webhook&gt;\n\n```\nwebhooks := Webhook->List(key);\n```"]
+					"descriptions": ["**Lists the webhooks, every page of them**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;Webhook&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;Webhook&gt;&gt;"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement\n\n```\nwebhook := Webhook->New(JsonParser->TextToElement(\"{\\\"id\\\":\\\"wh_1\\\"}\"));\n```"]
+					"descriptions": ["**Reads a webhook resource**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
+				},
+				"ParseWebhook": {
+					"descriptions": ["**Reads a webhook resource, such as the one a call to the webhook endpoint answers with**\n\n```function : ParseWebhook(body:String) ~ AiResult&lt;Webhook&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Webhook&gt;"]
 				},
 				"Ping": {
-					"descriptions": ["**Sends a test event to a webhook**\n\n```function : Ping(id:String, key:String) ~ Bool```\n\n\n\nid: String\n\nkey: String\n\nreturn: Bool\n\n```\nWebhook->Ping(\"wh_1\", key);\n```"]
+					"descriptions": ["**Sends a test event to a webhook**\n\n```function : Ping(endpoint:AiEndpoint, id:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nreturn: AiStatus"]
 				},
 				"RotateSigningSecret": {
-					"descriptions": ["**Makes a new signing secret**\n\n```function : RotateSigningSecret(id:String, revocation_behavior:String, key:String) ~ JsonElement```\n\n\n\nid: String\n\nrevocation_behavior: String\n\nkey: String\n\nreturn: JsonElement\n\n```\nreply := Webhook->RotateSigningSecret(\"wh_1\", \"revoke_previous_secrets_after_h24\", key);\n```"]
+					"descriptions": ["**Makes a new signing secret**\n\n```function : RotateSigningSecret(endpoint:AiEndpoint, id:String, revocation_behavior:String) ~ AiResult&lt;JsonElement&gt;```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nrevocation_behavior: String\n\nreturn: AiResult&lt;JsonElement&gt;"]
 				},
 				"Update": {
-					"descriptions": ["**Changes the address or the events of a webhook**\n\n```function : Update(id:String, uri:String, events:String[], key:String) ~ Webhook```\n\n\n\nid: String\n\nuri: String\n\nevents: String[]\n\nkey: String\n\nreturn: Webhook\n\n```\nwebhook := Webhook->Update(\"wh_1\", Nil, [\"batch.failed\"], key);\n```"]
+					"descriptions": ["**Changes the address or the events of a webhook**\n\n```function : Update(endpoint:AiEndpoint, id:String, uri:String, events:String[]) ~ AiResult&lt;Webhook&gt;```\n\n\n\nendpoint: AiEndpoint\n\nid: String\n\nuri: String\n\nevents: String[]\n\nreturn: AiResult&lt;Webhook&gt;"]
 				}
 			}
 		},
@@ -5664,10 +4939,10 @@
 			}
 		},
 		"API.MCP.McpToolBridge": {
-			"description": "Turns the tools of a connected server into the tool definitions the OpenAI and Gemini clients take, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools",
+			"description": "Turns the tools of a connected server into the tool definitions the OpenAI client takes, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools",
 			"functions": {
 				"GetFunctions": {
-					"descriptions": ["**Gets the tools as the map of function type and function the Gemini GenerateContent and the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {\"result\": text} or, for a tool that failed, {\"error\": text}**\n\n```method : public : GetFunctions() ~ Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;```\n\n\n\nreturn: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;"]
+					"descriptions": ["**Gets the tools as the map of function type and function the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {\"result\": text} or, for a tool that failed, {\"error\": text}**\n\n```method : public : GetFunctions() ~ Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;```\n\n\n\nreturn: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;"]
 				},
 				"GetTools": {
 					"descriptions": ["**Gets the server's tools: name, description and input schema of each, in the shape of a tool definition**\n\n```method : public : GetTools() ~ Vector&lt;McpTool&gt;```\n\n\n\nreturn: Vector&lt;McpTool&gt;"]
@@ -5685,7 +4960,7 @@
 					"descriptions": ["**Runs a tool call a model asked for**\n\n```method : public : Run(name:String, input:JsonElement) ~ String```\n\n\n\nname: String\n\ninput: JsonElement\n\nreturn: String"]
 				},
 				"ToFunctionType": {
-					"descriptions": ["**Gets one tool as a FunctionType, which the OpenAI and Gemini clients take with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)**\n\n```method : public : ToFunctionType(tool:McpTool) ~ FunctionType```\n\n\n\ntool: McpTool\n\nreturn: FunctionType"]
+					"descriptions": ["**Gets one tool as a FunctionType, which the OpenAI client takes with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)**\n\n```method : public : ToFunctionType(tool:McpTool) ~ FunctionType```\n\n\n\ntool: McpTool\n\nreturn: FunctionType"]
 				},
 				"ToOpenAiJson": {
 					"descriptions": ["**Gets the tool definitions as the JSON array OpenAI function calling takes ({\"type\":\"function\",\"function\":{name, description, parameters}})**\n\n```method : public : ToOpenAiJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
@@ -30960,6 +30235,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"GeminiInteractionModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"GeminiModel": [
 			{
 				"bundle": "API.AI",
@@ -31134,18 +30415,6 @@
 				"file": "agent_json.obl"
 			}
 		],
-		"AudioPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"BinaryPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
 		"CachedContent": [
 			{
 				"bundle": "API.Google.Gemini",
@@ -31153,84 +30422,6 @@
 			}
 		],
 		"CachedContentItem": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Candidate": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Chat": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Citation": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"CodeExecutionResultPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Content": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			},
-			{
-				"bundle": "API.OpenAI.Responses",
-				"file": "openai.obl"
-			}
-		],
-		"ContentRequest": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"ContentStream": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"EmbeddingValues": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"EndPoint": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			},
-			{
-				"bundle": "API.Models",
-				"file": "models.obl"
-			},
-			{
-				"bundle": "API.OpenAI",
-				"file": "openai.obl"
-			}
-		],
-		"ExecutableCodePart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"FileDataPart": [
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
@@ -31254,18 +30445,6 @@
 				"file": "gemini.obl"
 			}
 		],
-		"FunctionCallPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"FunctionResponsePart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
 		"GeminiBatch": [
 			{
 				"bundle": "API.Google.Gemini",
@@ -31284,43 +30463,7 @@
 				"file": "gemini.obl"
 			}
 		],
-		"GenerationConfig": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"GroundingChunk": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"GroundingSupport": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Interaction": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"InteractionRequest": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"InteractionStream": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"Model": [
+		"ModelInfo": [
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
@@ -31328,6 +30471,20 @@
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
+			},
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
+			}
+		],
+		"Models": [
+			{
+				"bundle": "API.Google.Gemini",
+				"file": "gemini.obl"
+			},
+			{
+				"bundle": "API.OpenAI",
+				"file": "openai.obl"
 			}
 		],
 		"OAuthEndPoint": [
@@ -31336,25 +30493,7 @@
 				"file": "gemini.obl"
 			}
 		],
-		"Part": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"TextPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"ThoughtPart": [
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			}
-		],
-		"UsageMetadata": [
+		"StoredInteraction": [
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
@@ -31730,6 +30869,16 @@
 				"file": "mcp.obl"
 			}
 		],
+		"EndPoint": [
+			{
+				"bundle": "API.Models",
+				"file": "models.obl"
+			},
+			{
+				"bundle": "API.OpenAI",
+				"file": "openai.obl"
+			}
+		],
 		"Engine": [
 			{
 				"bundle": "API.Models",
@@ -31784,20 +30933,16 @@
 				"file": "ollama.obl"
 			}
 		],
-		"ModelDetails": [
+		"Model": [
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
 			}
 		],
-		"ModelInfo": [
+		"ModelDetails": [
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.Onnx",
-				"file": "onnx.obl"
 			}
 		],
 		"ModelPulled": [
@@ -32112,12 +31257,6 @@
 				"file": "openai.obl"
 			}
 		],
-		"Models": [
-			{
-				"bundle": "API.OpenAI",
-				"file": "openai.obl"
-			}
-		],
 		"Moderation": [
 			{
 				"bundle": "API.OpenAI",
@@ -32191,6 +31330,12 @@
 			}
 		],
 		"Annotation": [
+			{
+				"bundle": "API.OpenAI.Responses",
+				"file": "openai.obl"
+			}
+		],
+		"Content": [
 			{
 				"bundle": "API.OpenAI.Responses",
 				"file": "openai.obl"
@@ -35964,36 +35109,6 @@
 				{ "name": "BOUNDED_THREAD", "value": "1", "description": "" }
 			]
 		},
-		"API.Google.Gemini.ContentStream#Tail": {
-			"name": "Tail",
-			"bundle": "API.Google.Gemini",
-			"class": "API.Google.Gemini.ContentStream",
-			"kind": "consts",
-			"description": "Limits on what is read after the finish reason of a body that runs to the close: TAIL_BYTES bytes and CLOSE_MS milliseconds (a moment, not the 2 seconds of TAIL_MS that the other AI libraries wait: a caller sits in this wait, and a body that runs to the close cannot show a cut, so a longer one buys nothing). A chunked body or one of a declared length is read to its end, see the class notes",
-			"items": [
-				{ "name": "TAIL_BYTES", "value": "65536", "description": "" },
-				{ "name": "TAIL_MS", "value": "2000", "description": "" },
-				{ "name": "CLOSE_MS", "value": "300", "description": "" }
-			]
-		},
-		"API.Google.Gemini.Model#TaskType": {
-			"name": "TaskType",
-			"bundle": "API.Google.Gemini",
-			"class": "API.Google.Gemini.Model",
-			"kind": "enum",
-			"description": "What an embedding will be used for, which Gemini uses to tune it. gemini-embedding-2 takes no task type field, so for that model the library writes the task into the text in the documented form.",
-			"items": [
-				{ "name": "TASK_TYPE_UNSPECIFIED", "value": "0", "description": "No task type is sent." },
-				{ "name": "RETRIEVAL_QUERY", "value": "1", "description": "A search query." },
-				{ "name": "RETRIEVAL_DOCUMENT", "value": "2", "description": "A document to be searched; it may carry a title." },
-				{ "name": "SEMANTIC_SIMILARITY", "value": "3", "description": "Text to compare for similarity." },
-				{ "name": "CLASSIFICATION", "value": "4", "description": "Text to classify." },
-				{ "name": "CLUSTERING", "value": "5", "description": "Text to cluster." },
-				{ "name": "QUESTION_ANSWERING", "value": "6", "description": "A question to be answered." },
-				{ "name": "FACT_VERIFICATION", "value": "7", "description": "A statement to be checked." },
-				{ "name": "CODE_RETRIEVAL_QUERY", "value": "8", "description": "A query for code." }
-			]
-		},
 		"API.Inference.Client#Protocol": {
 			"name": "Protocol",
 			"bundle": "API.Inference",
@@ -38339,66 +37454,53 @@
 		"Beside": ["API.LocalModels.ModelStore"],
 		"Beyond": ["System.AI.ProbTrace"],
 		"BlockTable": ["API.AI.AnthropicModel"],
-		"Blocked": ["API.Google.Gemini.Candidate"],
 		"BytesToText": ["Web.HTTP.KeyGuard"],
-		"Cancel": ["API.Google.Gemini.Candidate", "API.MCP.McpCall", "API.OpenAI.Chat.Completion"],
+		"Cancel": ["API.MCP.McpCall", "API.OpenAI.Chat.Completion"],
 		"CaptureDebug": ["API.OpenAI.EndPoint"],
 		"CheckOutcome": ["API.AI.AiLog"],
 		"ChooseTable": ["System.AI.ProbTrace"],
 		"ChunkTable": ["API.OpenAI.Chat.ChatStream"],
 		"ChunkingStrategy": ["API.OpenAI.VectorStore"],
-		"Clean": ["API.Google.Gemini.EndPoint"],
 		"Compare": ["System.AI.ProbValue"],
 		"ComparesFiles": ["API.AI.AiEmbedder"],
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
 		"DecodePart": ["API.LocalModels.TextTokenizer"],
-		"DeletePath": ["API.Google.Gemini.EndPoint"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
-		"Dispatch": ["API.Google.Gemini.Model"],
 		"DropLock": ["System.AI.Hub.HubClient"],
 		"Effective": ["API.AI.AiModel"],
 		"EndSession": ["API.MCP.McpService"],
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorBody": ["API.OpenAI.EndPoint"],
-		"ErrorText": ["API.Google.Gemini.EndPoint"],
 		"Errs": ["API.AI.AiLog"],
-		"EventTable": ["API.AI.AnthropicModel", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
+		"EventTable": ["API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.OpenAI.Responses.ResponseStream"],
 		"Expect": ["API.AI.AiReply"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
 		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
 		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
-		"FromJson": ["API.Google.Gemini.Candidate"],
-		"FromTheModel": ["API.Google.Gemini.Candidate"],
 		"GaveUp": ["API.AI.AiLog"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
-		"GetFunctions": ["API.Google.Gemini.ContentRequest"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
-		"GetHistory": ["API.Google.Gemini.ContentRequest"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
-		"GetJson": ["API.Google.Gemini.EndPoint"],
-		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
-		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
 		"GetPartial": ["API.AI.AiReply"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRecorder": ["API.AI.AiRequest"],
+		"GetRefusedAddress": ["API.AI.AiRest"],
 		"GetRelativeError": ["System.AI.ProbOutcome"],
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
 		"GetSource": ["API.AI.AiReply"],
-		"GetText": ["API.Google.Gemini.EndPoint"],
 		"GetThread": ["API.AI.AiStream"],
 		"GetTrace": ["API.Agent.Agent"],
 		"GetWeight": ["System.AI.ProbTrace"],
 		"GetWidth": ["System.ML.Rag.RagBertEmbedder"],
 		"Given": ["API.AI.AiStream"],
-		"Guard": ["API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandleReserved": ["API.MCP.McpService"],
 		"HasDimensions": ["API.AI.AiEmbedRequest"],
@@ -38427,19 +37529,12 @@
 		"IsPlain": ["API.AI.AiReply"],
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsText": ["Web.HTTP.KeyGuard"],
-		"IsThought": ["API.Google.Gemini.EndPoint"],
-		"IsUploadUrl": ["API.Google.Gemini.EndPoint"],
 		"IsUtf8": ["Web.HTTP.KeyGuard"],
 		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
 		"IsWhole": ["API.OpenAI.Responses.TokenUsage"],
 		"IsWholeOutput": ["API.OpenAI.Responses.Response"],
-		"IsWithheld": ["API.Google.Gemini.Candidate"],
 		"Itemized": ["API.AI.AiReply"],
 		"Joined": ["API.AI.AiLog"],
-		"JsonArray": ["API.Google.Gemini.EndPoint"],
-		"JsonInt": ["API.Google.Gemini.EndPoint"],
-		"JsonString": ["API.Google.Gemini.EndPoint"],
-		"JsonStrings": ["API.Google.Gemini.EndPoint"],
 		"Keep": ["API.AI.AiChat"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
@@ -38462,21 +37557,17 @@
 		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
-		"NewArray": ["API.Google.Gemini.EndPoint"],
-		"NewObject": ["API.Google.Gemini.EndPoint"],
+		"New": ["API.AI.AiStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewSession": ["API.MCP.McpService"],
 		"NextEnd": ["API.AI.AiLog"],
 		"NextJob": ["API.MCP.McpService"],
 		"NextModel": ["API.AI.AiLog"],
 		"NextRefused": ["API.AI.AiLog"],
 		"NextTool": ["API.AI.AiLog"],
+		"OnlyOrders": ["API.AI.AiMessage"],
 		"Open": ["API.AI.AiLog", "API.OpenAI.Responses.ResponseStream"],
-		"OpenEvents": ["API.Google.Gemini.EndPoint"],
-		"OpenStream": ["API.Google.Gemini.Model"],
 		"Own": ["API.AI.AiLog", "API.AI.AiOptions"],
 		"Owns": ["API.AI.AiOptions"],
-		"ParameterSchema": ["API.Google.Gemini.ContentRequest"],
 		"ParseCheckpoints": ["API.OpenAI.Tuning.Tuner"],
 		"ParseConversation": ["API.OpenAI.Responses.Conversations"],
 		"ParseDecisions": ["API.OpenAI.DecisionRequest"],
@@ -38487,28 +37578,22 @@
 		"ParseKind": ["API.OpenAI.EndPoint"],
 		"ParseList": ["API.OpenAI.Models"],
 		"ParseModel": ["API.OpenAI.Models"],
-		"ParseResponse": ["API.Google.Gemini.Model"],
 		"ParseSearch": ["API.OpenAI.VectorStore"],
 		"ParseStore": ["API.OpenAI.VectorStore"],
 		"ParseStoreFile": ["API.OpenAI.VectorStoreFile"],
 		"ParseStoreFileList": ["API.OpenAI.VectorStoreFile"],
 		"ParseStoreList": ["API.OpenAI.VectorStore"],
-		"PartTable": ["API.Google.Gemini.ContentStream"],
-		"PatchJson": ["API.Google.Gemini.EndPoint"],
+		"PartTable": ["API.AI.GeminiModel"],
 		"PeekKind": ["API.AI.AiLog"],
 		"PeekOptions": ["API.AI.AiModel", "API.AI.AiRequest"],
 		"PeekStop": ["API.AI.AiLog"],
 		"PeekWhy": ["API.AI.AiLog"],
-		"PieceTail": ["API.Google.Gemini.EndPoint"],
 		"Pin": ["API.Agent.AgentScope"],
 		"Place": ["API.AI.AiLog"],
-		"PostJson": ["API.Google.Gemini.EndPoint"],
-		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
 		"Problem": ["API.AI.AiMessage", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
-		"RatedBlocked": ["API.Google.Gemini.Candidate"],
-		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.OllamaModel", "API.AI.StructuredOutcome", "API.Ollama.DecisionResult"],
+		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel", "API.AI.OllamaModel", "API.AI.StructuredOutcome", "API.Ollama.DecisionResult"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReadWaitMs": ["API.AI.AiModel"],
@@ -38521,6 +37606,7 @@
 		"RecordTable": ["API.OpenAI.EndPoint"],
 		"RecordTool": ["API.AI.AiLog"],
 		"RecordUnreplayable": ["API.AI.AiLog"],
+		"Refusal": ["API.AI.AiModel"],
 		"Refused": ["API.Agent.Agent"],
 		"Release": ["API.MCP.McpService"],
 		"Remove": ["API.AI.AiOptions"],
@@ -38531,8 +37617,6 @@
 		"ReplyTable": ["API.AI.AiLog"],
 		"ReportsError": ["API.OpenAI.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
-		"ResourceName": ["API.Google.Gemini.EndPoint"],
-		"ResourceTable": ["API.Google.Gemini.EndPoint"],
 		"ResponseTextOf": ["API.OpenAI.EndPoint"],
 		"Restored": ["API.AI.AiLog"],
 		"Retext": ["API.AI.AiPart"],
@@ -38551,7 +37635,6 @@
 		"SetDeadlineAt": ["API.Agent.AgentCancel"],
 		"SetDeadlineMs": ["API.Agent.AgentCancel"],
 		"SetDeep": ["System.AI.Posterior"],
-		"SetDetails": ["API.Google.Gemini.Candidate"],
 		"SetDropped": ["API.AI.AiReply"],
 		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply"],
 		"SetErrors": ["System.AI.Posterior"],
@@ -38573,43 +37656,35 @@
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.AI.AiLog"],
 		"Settle": ["API.AI.AiLog"],
-		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],
 		"Sized": ["API.AI.AiEmbedder"],
 		"SizedBy": ["API.AI.AiEmbedder"],
 		"Spans": ["API.AI.Redactor"],
-		"Spells": ["API.Google.Gemini.EndPoint"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
-		"Stopped": ["API.Google.Gemini.Candidate"],
 		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
 		"Streamed": ["API.AI.AiRequest"],
 		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
-		"StrikeKey": ["API.Google.Gemini.EndPoint"],
-		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
 		"StrikeShortKey": ["Web.HTTP.KeyGuard"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
 		"Struck": ["API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
 		"StruckReply": ["API.OpenAI.EndPoint"],
 		"Succeed": ["API.AI.StructuredOutcome"],
-		"SystemJson": ["API.Google.Gemini.ContentRequest"],
 		"Take": ["API.AI.AiOptions"],
 		"TakeLock": ["System.AI.Hub.HubClient"],
 		"TakeStep": ["API.Agent.AgentScope"],
 		"TakeToolCall": ["API.Agent.AgentScope"],
 		"ToArray": ["API.OpenAI.EndPoint"],
 		"ToJson": ["API.AI.AiHostedTool", "API.AI.AiOptions", "API.OpenAI.ImageOptions"],
-		"ToolsJson": ["API.Google.Gemini.ContentRequest"],
 		"Transmit": ["API.OpenAI.EndPoint"],
 		"TrimIncompleteUtf8": ["Web.HTTP.KeyGuard"],
 		"Truncate": ["API.AI.AiConversation"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
-		"Unsplit": ["API.AI.AnthropicModel"],
-		"UploadResumable": ["API.Google.Gemini.EndPoint"],
+		"Unsplit": ["API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel"],
 		"UsesSessions": ["API.MCP.McpService"],
 		"Values": ["API.AI.AiOptions"],
 		"Versioned": ["API.AI.AiLog"],
@@ -38619,7 +37694,6 @@
 		"WholeValue": ["System.AI.ProbValue"],
 		"With": ["API.AI.AiRequest"],
 		"WithOptions": ["API.AI.AiLog"],
-		"Withhold": ["API.Google.Gemini.Candidate"],
 		"Without": ["Web.HTTP.KeyGuard"],
 		"WorkerChild": ["API.Agent.AgentScope"]
 	}

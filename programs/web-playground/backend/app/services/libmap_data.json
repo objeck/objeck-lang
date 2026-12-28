@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
+    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_hub": {
@@ -69,9 +69,9 @@
    }
   },
   "gemini": {
-   "deps": ["misc", "json", "net", "net_server", "cipher"],
+   "deps": ["ai_api", "llm_util", "regex", "net", "net_server", "json", "cipher", "misc"],
    "bundles": {
-    "API.Google.Gemini": ["AudioPart", "BinaryPart", "CachedContent", "CachedContentItem", "Candidate", "Chat", "Citation", "CodeExecutionResultPart", "Content", "ContentRequest", "ContentStream", "EmbeddingValues", "EndPoint", "ExecutableCodePart", "FileDataPart", "FileManager", "FileSearchDocument", "FileSearchStore", "FunctionCallPart", "FunctionResponsePart", "GeminiBatch", "GeminiFile", "GeminiOperation", "GenerationConfig", "GroundingChunk", "GroundingSupport", "Interaction", "InteractionRequest", "InteractionStream", "Model", "OAuthEndPoint", "Part", "TextPart", "ThoughtPart", "UsageMetadata", "Webhook"],
+    "API.Google.Gemini": ["CachedContent", "CachedContentItem", "FileManager", "FileSearchDocument", "FileSearchStore", "GeminiBatch", "GeminiFile", "GeminiOperation", "GeminiRecords", "GeminiUpload", "ModelInfo", "Models", "OAuthEndPoint", "StoredInteraction", "Webhook"],
     "API.Google.Gemini.Corpus": ["Chunk", "Corpus", "Document"]
    }
   },

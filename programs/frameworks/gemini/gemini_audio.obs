@@ -3,7 +3,7 @@
 # Demonstrates audio input and speech output
 #
 
-use API.Google.Gemini;
+use API.AI, Data.JSON, Collection;
 use System.IO.Filesystem;
 
 bundle Default {
@@ -14,30 +14,23 @@ bundle Default {
 				Runtime->Exit(1);
 			};
 
-			audio_file := args[0];
-			token := EndPoint->GetApiKey();
-			if(token = Nil) {
-				"Unable to load API key from 'gemini_api_key.dat'"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
 			# Example 1: Send audio input and get text response
 			"=== Example 1: Audio Input -> Text Output ==="->PrintLine();
-			AudioToText(audio_file, token);
+			AudioToText(args[0]);
 			"\n"->PrintLine();
 
 			# Example 2: Send text input and get speech from a TTS model
 			"=== Example 2: Text Input -> Speech Output ==="->PrintLine();
-			TextToAudioResponse(token);
+			TextToAudioResponse();
 		}
 
 		#~
 		Sends audio file to Gemini and gets text transcription/analysis
 		~#
-		function : AudioToText(audio_file : String, token : String) ~ Nil {
+		function : AudioToText(audio_file : String) ~ Nil {
 			# Read audio file
 			audio_data := FileReader->ReadBinaryFile(audio_file);
-			if(audio_data = Nil | audio_data->Size() = 0) {
+			if(audio_data = Nil) {
 				"Error: Unable to read audio file: {$audio_file}"->ErrorLine();
 				return;
 			};
@@ -54,80 +47,59 @@ bundle Default {
 				mime_type := "audio/pcm";
 			};
 
-			"Sending audio file: {$audio_file} ({$audio_data->Size()} bytes, {$mime_type})"->PrintLine();
+			size := audio_data->Size();
+			"Sending audio file: {$audio_file} ({$size} bytes, {$mime_type})"->PrintLine();
 
-			# Create content with audio and text prompt
-			content := Content->New("user")
-				->AddPart(TextPart->New("Please transcribe and analyze this audio. What is being said?"))
-				->AddPart(AudioPart->New(audio_data, mime_type));
+			# a turn of a text part and an audio part
+			parts := Vector->New()<AiPart>;
+			parts->AddBack(AiPart->Text("Please transcribe and analyze this audio. What is being said?"));
+			parts->AddBack(AiPart->Audio(mime_type, audio_data));
+			conversation := AiConversation->New();
+			conversation->AddUserParts(parts);
 
-			# Send to Gemini (supports audio)
-			candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, token);
-
-			# Process response
-			if(candidates <> Nil & <>candidates->IsEmpty()) {
-				candidate := candidates->Get(0);
-				"Response: {$candidate->GetAllText()}"->PrintLine();
+			reply := GeminiModel->New("gemini-3.8-flash")->Generate(AiRequest->New(conversation));
+			if(reply->IsOk()) {
+				"Response: {$(reply->GetText())}"->PrintLine();
 			}
 			else {
-				error := EndPoint->GetLastError();
-				"Error: {$error}"->ErrorLine();
+				"Error: {$(reply->GetError())}"->ErrorLine();
 			};
 		}
 
 		#~
 		Sends a text prompt to a text-to-speech model and saves the audio
 		~#
-		function : TextToAudioResponse(token : String) ~ Nil {
-			# Create text content
-			content := Content->New("user")
-				->AddPart(TextPart->New("Say cheerfully: have a wonderful day!"));
+		function : TextToAudioResponse() ~ Nil {
+			# ask for audio, in a prebuilt voice; Set reaches the fields the shared options do not name
+			request := AiRequest->New("Say cheerfully: have a wonderful day!");
+			config := "{\"responseModalities\":[\"AUDIO\"],\"speechConfig\":{\"voiceConfig\":{\"prebuiltVoiceConfig\":{\"voiceName\":\"Kore\"}}}}";
+			request->GetOptions()->Set("generationConfig", JsonParser->TextToElement(config));
 
-			# ask for audio, in a prebuilt voice
-			config := GenerationConfig->New()->AddResponseModality("AUDIO")->SetVoice("Kore");
-			request := ContentRequest->New(Model->GEMINI_3_8_FLASH_TTS())->AddContent(content)->SetConfig(config);
-			candidates := Model->GenerateContent(request, token);
+			reply := GeminiModel->New("gemini-3.8-flash-tts")->Generate(request);
+			if(<>reply->IsOk()) {
+				"Error: {$(reply->GetError())}"->ErrorLine();
+				return;
+			};
 
-			# Process response
-			if(candidates <> Nil & <>candidates->IsEmpty()) {
-				candidate := candidates->Get(0);
+			has_audio := false;
+			each(part in reply->GetMedia()) {
+				audio_data := part->GetData();
+				mime_type := part->GetMediaType();
+				size := audio_data->Size();
+				"Audio response received: {$size} bytes, {$mime_type}"->PrintLine();
 
-				# Check all parts for audio
-				parts := candidate->GetParts();
-				has_audio := false;
-
-				each(part in parts) {
-
-					if(part->TypeOf(TextPart)) {
-						text_part := part->As(TextPart);
-						"Text response: {$text_part->GetText()}"->PrintLine();
-					}
-					else if(part->TypeOf(AudioPart)) {
-						audio_part := part->As(AudioPart);
-						audio_data := audio_part->GetData();
-						mime_type := audio_part->GetMimeType();
-
-						"Audio response received: {$audio_data->Size()} bytes, {$mime_type}"->PrintLine();
-
-						# Save audio to file; raw PCM (audio/L16) has no container header
-						output_file := "gemini_response.wav";
-						if(mime_type->Find("L16") > -1 | mime_type->Find("pcm") > -1) {
-							output_file := "gemini_response.pcm";
-						};
-						FileWriter->WriteFile(output_file, audio_data);
-						"Audio saved to: {$output_file}"->PrintLine();
-
-						has_audio := true;
-					};
+				# Save audio to file; raw PCM (audio/L16) has no container header
+				output_file := "gemini_response.wav";
+				if(mime_type->Find("L16") > -1 | mime_type->Find("pcm") > -1) {
+					output_file := "gemini_response.pcm";
 				};
+				FileWriter->WriteFile(output_file, audio_data);
+				"Audio saved to: {$output_file}"->PrintLine();
+				has_audio := true;
+			};
 
-				if(<>has_audio) {
-					"(No audio in response)"->PrintLine();
-				};
-			}
-			else {
-				error := EndPoint->GetLastError();
-				"Error: {$error}"->ErrorLine();
+			if(<>has_audio) {
+				"(No audio in response)"->PrintLine();
 			};
 		}
 	}

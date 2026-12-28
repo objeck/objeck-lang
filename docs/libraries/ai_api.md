@@ -76,11 +76,11 @@ The request has more in it than some provider models send today. A call that ask
 |---|---|---|---|
 | Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, images, documents, function and hosted tools, thinking, JSON schema, streaming ([below](#claude)) |
 | OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
-| Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, function tools, `max_tokens`, `temperature` |
+| Gemini | `GeminiModel->New(model, Nil)`, `GeminiInteractionModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, media, function and hosted tools, thinking, JSON schema, streaming ([below](#gemini)) |
 | Ollama | `OllamaModel->New(model)` | a local server | text, images, function tools, raw completion, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the penalties, `logprobs`, thinking, `effort`, JSON schema, `Set`, streaming ([Ollama](ollama.md)) |
 | Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
 
-Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI and Gemini models yet. For those, use the provider's own library for now: [OpenAI](openai.md), [Gemini](gemini.md).
+Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI model yet. For those, use [the `openai` library](openai.md) for now.
 
 `model->Supports("seed")` answers for one name before you ask. The names are those of the options (`max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort`, `thinking`, `thinking_budget`, `verbosity`, `frequency_penalty`, `presence_penalty`, `logprobs`, `candidate_count`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, and `set` for anything given with `Set`), and `parts`, `items` (entries added with `AddItem`), `hosted_tools`, `strict_tools`, `grammar_tools`, `previous_reply_id`, `store`, `background`, `conversation_id`, `cached_content`, `completion` and `stream`.
 
@@ -141,6 +141,81 @@ class AskClaude {
 | `chat->SetThinking`, `SetEffort`, `SetStopSequences`, structured output | `AiOptions`: `SetThinking`, `SetEffort`, `SetStop`, `SetSchema` |
 | `Nil` on failure and `EndPoint->GetLastError()` | the reply is never `Nil`: `IsOk()`, `GetError()`, `GetKind()` |
 | `EndPoint->SetBaseUrl`, `SetApiKey`, `SetCertificate` | `model->SetEndpoint(AiEndpoint->New(url)->SetKey(key)->SetCertificate(path))` |
+
+## Gemini
+
+`GeminiModel` speaks `generateContent` and `GeminiInteractionModel` the Interactions API, which keeps the conversation on Google's side. Both give whole replies and streams. What is Google's own (files, context caches, batches, File Search stores, webhooks) is in [the `gemini` library](gemini.md).
+
+```ruby
+use API.AI;
+
+class AskGemini {
+  function : Main(args : String[]) ~ Nil {
+    # Nil for the key: GOOGLE_API_KEY, else GEMINI_API_KEY, else gemini_api_key.dat
+    model := GeminiModel->New("gemini-3.8-flash", Nil);
+    request := AiRequest->New("What changed in the news today?");
+    request->AddHostedTool(AiHostedTool->WebSearch());
+
+    # the text as it arrives, then the whole reply
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
+    };
+    ""->PrintLine();
+
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      reply->GetError()->ErrorLine();
+      return;
+    };
+    each(source in reply->GetCitations()) {
+      source->GetUrl()->PrintLine();
+    };
+
+    # the Interactions API: the second question continues the first
+    agent := GeminiInteractionModel->New("gemini-3.8-flash", Nil);
+    first := agent->Generate("Name a prime above 100.");
+    if(first->IsOk()) {
+      next := AiRequest->New("And the one after it?")->SetPreviousReplyId(first->GetId());
+      said := agent->Generate(next);
+      text := said->IsOk() ? said->GetText() : said->GetError();
+      text->PrintLine();
+    };
+  }
+}
+```
+
+- **Options.** `GeminiModel` takes `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort` (the thinking level), `thinking`, `thinking_budget`, the penalties, `logprobs`, `candidate_count`, `service_tier`, `tool_choice` and `schema`. `GeminiInteractionModel` takes `max_tokens`, `seed`, `stop`, `effort`, `thinking`, `service_tier`, `tool_choice` and `schema`.
+- **Thinking off.** The Interactions API has levels of thinking and no way to have none, so `SetThinking(false)` on `GeminiInteractionModel` fails the call as `UNSUPPORTED` (a lenient request leaves it out). `SetEffort("low")` keeps the thinking short; `SetThinking(true)` asks for summaries of it.
+- **Continuing an interaction.** With `SetPreviousReplyId`, the turn of the conversation that is that reply, and everything before it, is not sent again: the server holds it. Turns after it are sent, also when you continue from an older reply. A conversation that does not hold the named reply is sent whole.
+- **Calls that have run.** A function call whose result the interaction already holds is a `hosted_call` part with its `tool_result`, not one of `GetToolCalls()`.
+- **Several candidates.** A `GeminiModel` stream with `candidate_count` above 1 succeeds only when every candidate asked for has finished.
+- **Anything else.** `Set(member, json)` writes a member of the request body; an object is merged into the one there. The name is one member, not a path: `Set("generationConfig", config)` for `responseModalities` or `speechConfig`, `Set("safetySettings", list)` for the safety settings. What a request says itself (its history, system prompt, tools, cached content, store, background and previous reply id, and whether it is streamed) is not replaced by a member set on the model.
+- **Parts.** Text, images, audio, video and documents, as bytes, by address or as an uploaded file (`GeminiFile->ToPart()`), and tool results. `GetMedia()` has the images and audio a model made.
+- **Hosted tools.** Google Search, URL context, code execution, file search, computer use, maps and remote MCP servers. `AiHostedTool->Set` writes a member of the tool's entry.
+- **Tool calls.** A reply added back to the conversation goes back as the model wrote it, thought signatures included. A call recorded from another provider has no signature, which Gemini 3 and later require.
+- **Refused or cut off.** A blocked prompt or a filtered answer is a `REFUSED` reply. Such a reply, and one that was cut off, hands you no tool call to run.
+- **Tokens.** `GetOutputTokens()` counts the thinking (`GetReasoningTokens()` says how much), and `GetInputTokens()` the tool results put into the prompt. A count that is not a whole number fails the reply.
+- **The whole answer.** `GetRaw()` is the response or the interaction as the API gave it.
+- **Embeddings** are `GeminiEmbedder`'s ([below](#embeddings)).
+
+### Moving from the `gemini` library's model calls
+
+| Was (`API.Google.Gemini`) | Write now (`API.AI`) |
+|---|---|
+| `Model->GenerateContent(name, content, key)` | `GeminiModel->New(name, key)->Generate(request)` |
+| `Content`, `TextPart`, `BinaryPart`, `FileDataPart` | `AiPart->Text`, `Image`, `Document`, `FileRef` with `conversation->AddUserParts` |
+| `Model->StreamContent`, `ContentStream` | `model->Stream(request)`, `AiStream` |
+| `Chat->New(model, key)`, `SendPart` | `AiChat->New(GeminiModel->New(model, key))`, `Send`, `SendParts` |
+| `FunctionType` and callbacks | `AiToolSpec`, `reply->GetToolCalls()`, `chat->AddToolResult`, `chat->Send()` |
+| `GenerationConfig` | `request->GetOptions()` |
+| `Model->EmbedContent` | `GeminiEmbedder->Embed`: one text or one medium to a vector. One vector for several parts together (an image with its caption), and the task types other than `QUERY` and `DOCUMENT`, are gone |
+| `Interaction`, `InteractionRequest` | `GeminiInteractionModel`, `AiRequest` |
+| `Candidate`, `GetAllText` | `AiReply`, `GetText` |
+| `Nil` and `EndPoint->GetLastError()` | the reply is never `Nil`: `IsOk()`, `GetError()`, `GetKind()` |
 
 ## Errors
 
@@ -217,7 +292,7 @@ An [agent](agent.md) does this loop for you, with limits and your approval.
 
 ## Streaming
 
-`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. `OllamaModel` hands out the text and thinking as each line arrives. The OpenAI and Gemini models refuse a stream as `UNSUPPORTED`.
+`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. `OllamaModel` hands out the text and thinking as each line arrives, and the Gemini models as each event arrives; their calls and media come once the whole reply has been read. The OpenAI model refuses a stream as `UNSUPPORTED`.
 
 A recorded stream replays with the same text, in pieces that need not be cut at the same places. A stream that failed replays the text it had handed out and then the failure.
 
