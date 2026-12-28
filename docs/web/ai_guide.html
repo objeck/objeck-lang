@@ -116,11 +116,7 @@
     <p>Cloud APIs use API keys stored in plain text files in your working directory.</p>
 
     <h3>OpenAI</h3>
-    <p>Create <code>openai_api_key.dat</code> containing your key, then read it at startup:</p>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
-
-token <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"openai_api_key.dat"</span>)<span class="t-op">-&gt;</span>Trim();
-</code></pre>
+    <p>Set the <code>OPENAI_API_KEY</code> environment variable, or keep the key in <code>openai_api_key.dat</code> in the working directory. A program passes <code>Nil</code> and the library reads it; such a key is sent to <code>api.openai.com</code> only.</p>
 
     <h3>Gemini</h3>
     <p>Create <code>gemini_api_key.dat</code> and use the built-in helper:</p>
@@ -136,65 +132,66 @@ ollama pull llama3.2</pre>
 
     <!-- ═══════════════════════════════════════ OpenAI ═══ -->
     <h2 id="openai">OpenAI</h2>
-    <div class="lib-flag">net,net_server,json,cipher,misc,openai</div>
+    <p>A model is asked through <code>API.AI</code> (<code>-lib @ai_api</code>): <code>OpenAIModel</code> speaks the Responses API and <code>OpenAIChatModel</code> Chat Completions. OpenAI's own services (realtime, images, moderation, batches and the rest) are the <code>openai</code> library.</p>
+    <div class="lib-flag">openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc</div>
 
     <h3 id="openai-chat">Chat &amp; Text</h3>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.Responses, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem, Collection;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI;
 
-<span class="t-kw">class</span> <span class="t-cls">ChatExample</span> {
+<span class="t-kw">class</span> <span class="t-cls">Chat</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
-    token <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"openai_api_key.dat"</span>)<span class="t-op">-&gt;</span>Trim();
+    <span class="t-com"># one question</span>
+    reply <span class="t-op">:=</span> <span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6-luna"</span>)<span class="t-op">-&gt;</span>Generate(<span class="t-str">"Explain JIT compilation in one sentence."</span>);
+    reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 
-    <span class="t-com"># single-turn</span>
-    response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-4o-mini"</span>,
-      <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>, <span class="t-str">"Explain JIT compilation in one sentence."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;,
-      token);
-    response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-com"># a conversation that keeps its turns</span>
+    chat <span class="t-op">:=</span> <span class="t-cls">AiChat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6.2-sol"</span>));
+    chat<span class="t-op">-&gt;</span>SetSystem(<span class="t-str">"You are a helpful assistant."</span>);
+    chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"What is Objeck?"</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"What platforms does it support?"</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 
-    <span class="t-com"># multi-turn conversation</span>
-    messages <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;Pair&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;&gt;;
-    messages<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"system"</span>, <span class="t-str">"You are a concise coding assistant."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;);
-    messages<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>,   <span class="t-str">"What is a closure?"</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;);
-    messages<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"assistant"</span>, <span class="t-str">"A closure captures its enclosing scope."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;);
-    messages<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>,   <span class="t-str">"Show me one in Objeck."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;);
-
-    response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-4o-mini"</span>, messages, <span class="t-const">Nil</span>, token);   <span class="t-com"># Nil: no output schema</span>
-    response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-com"># how hard the model thinks, and how much it says</span>
+    request <span class="t-op">:=</span> <span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Prove there are infinitely many primes."</span>);
+    request<span class="t-op">-&gt;</span>GetOptions()<span class="t-op">-&gt;</span>SetEffort(<span class="t-str">"high"</span>)<span class="t-op">-&gt;</span>SetVerbosity(<span class="t-str">"high"</span>)<span class="t-op">-&gt;</span>SetMaxTokens(<span class="t-num">2000</span>);
+    <span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6.2-sol"</span>)<span class="t-op">-&gt;</span>Generate(request)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
   }
 }
 </code></pre>
-    <pre class="cmd">&gt; obc -src chat.obs -lib net,net_server,json,cipher,misc,openai
+    <pre class="cmd">&gt; obc -src chat.obs -lib @ai_api
 &gt; obr chat</pre>
 
     <h3 id="openai-vision">Vision</h3>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.Responses, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem, Collection;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-bytes   <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"photo.jpg"</span>);
-image   <span class="t-op">:=</span> <span class="t-cls">ImageQuery</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is in this image?"</span>, bytes, <span class="t-cls">ImageQuery</span><span class="t-op">-&gt;</span><span class="t-cls">MimeType</span><span class="t-op">-&gt;</span>JPEG);
-query   <span class="t-op">:=</span> <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>, image)&lt;<span class="t-type">String</span>, ImageQuery&gt;;
-response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-4o"</span>, query, token);
-response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"What is in this image?"</span>));
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Image(<span class="t-str">"image/jpeg"</span>, <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"photo.jpg"</span>)));
+
+conversation <span class="t-op">:=</span> <span class="t-cls">AiConversation</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+conversation<span class="t-op">-&gt;</span>AddUserParts(parts);
+<span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6-luna"</span>)<span class="t-op">-&gt;</span>Generate(<span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(conversation))<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
 
     <h3 id="openai-embed">Embeddings</h3>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI;
 
-values <span class="t-op">:=</span> <span class="t-cls">Embedding</span><span class="t-op">-&gt;</span>Create(<span class="t-str">"Objeck is a JIT-compiled language"</span>,
-  <span class="t-str">"text-embedding-3-small"</span>, token);
-<span class="t-kw">if</span>(values <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+embedder <span class="t-op">:=</span> <span class="t-cls">OpenAIEmbedder</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"text-embedding-3-small"</span>, <span class="t-const">Nil</span>);
+result <span class="t-op">:=</span> embedder<span class="t-op">-&gt;</span>Embed([<span class="t-str">"Objeck is a JIT-compiled language"</span>]);
+<span class="t-kw">if</span>(result<span class="t-op">-&gt;</span>IsOk()) {
+  values <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetVector(<span class="t-num">0</span>);
   <span class="t-str">"Dimensions: {$values-&gt;Size()}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># 1536</span>
 };
 </code></pre>
 
     <h3 id="openai-moderation">Moderation</h3>
     <p>Per-category safety flags and confidence scores:</p>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, <span class="t-cls">API</span>.OpenAI;
 
-result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span class="t-op">-&gt;</span>Check(<span class="t-str">"I want to hurt someone."</span>, token);
-<span class="t-kw">if</span>(result <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  <span class="t-str">"Flagged: {$result-&gt;IsFlagged()}"</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-kw">if</span>(result<span class="t-op">-&gt;</span>IsFlagged()) {
-    score <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetScore(<span class="t-str">"violence"</span>);
+result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span class="t-op">-&gt;</span>Check(<span class="t-const">Nil</span>, <span class="t-str">"I want to hurt someone."</span>, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">Models</span><span class="t-op">-&gt;</span>OMNI_MODERATION_LATEST());
+<span class="t-kw">if</span>(result<span class="t-op">-&gt;</span>IsOk()) {
+  verdict <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>Get();
+  <span class="t-kw">if</span>(verdict<span class="t-op">-&gt;</span>IsFlagged()) {
+    score <span class="t-op">:=</span> verdict<span class="t-op">-&gt;</span>GetScore(<span class="t-str">"violence"</span>);
     <span class="t-str">"violence score: {$score}"</span><span class="t-op">-&gt;</span>PrintLine();
   };
 };
@@ -203,36 +200,36 @@ result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span c
 
     <h3 id="openai-batch">Batch Processing</h3>
     <p>Up to 50,000 requests at 50% cost. Results within 24 hours.</p>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, <span class="t-cls">API</span>.OpenAI;
 
-<span class="t-com"># 1. upload request file (or reuse the one already uploaded)</span>
-file <span class="t-op">:=</span> <span class="t-cls">File</span><span class="t-op">-&gt;</span>LoadOrCreate(<span class="t-str">"requests.jsonl"</span>, <span class="t-str">"batch"</span>, token);
+<span class="t-com"># 1. upload a .jsonl file of requests (or reuse the one already uploaded)</span>
+file <span class="t-op">:=</span> <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">File</span><span class="t-op">-&gt;</span>LoadOrCreate(<span class="t-const">Nil</span>, <span class="t-str">"requests.jsonl"</span>, <span class="t-str">"batch"</span>);
+<span class="t-kw">if</span>(file<span class="t-op">-&gt;</span>IsOk()) {
+  <span class="t-com"># 2. create the job</span>
+  job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Create(<span class="t-const">Nil</span>, file<span class="t-op">-&gt;</span>Get()<span class="t-op">-&gt;</span>GetId(), <span class="t-str">"/v1/chat/completions"</span>);
+  <span class="t-kw">if</span>(job<span class="t-op">-&gt;</span>IsOk()) {
+    <span class="t-str">"{$(job-&gt;Get()-&gt;GetId())}: {$(job-&gt;Get()-&gt;GetStatus())}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># "validating"</span>
 
-<span class="t-com"># 2. submit</span>
-job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Create(file<span class="t-op">-&gt;</span>GetId(), <span class="t-str">"/v1/chat/completions"</span>, token);
-<span class="t-str">"Batch ID: {$job-&gt;GetId()}"</span><span class="t-op">-&gt;</span>PrintLine();
-
-<span class="t-com"># 3. poll for completion</span>
-job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Get(job<span class="t-op">-&gt;</span>GetId(), token);
-<span class="t-kw">if</span>(job<span class="t-op">-&gt;</span>IsComplete()) {
-  <span class="t-str">"Output file: {$job-&gt;GetOutputFileId()}"</span><span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-com"># 3. ask again later</span>
+    later <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Get(<span class="t-const">Nil</span>, job<span class="t-op">-&gt;</span>Get()<span class="t-op">-&gt;</span>GetId());
+    <span class="t-kw">if</span>(later<span class="t-op">-&gt;</span>IsOk() &amp; later<span class="t-op">-&gt;</span>Get()<span class="t-op">-&gt;</span>IsComplete()) {
+      <span class="t-str">"Output file: {$(later-&gt;Get()-&gt;GetOutputFileId())}"</span><span class="t-op">-&gt;</span>PrintLine();
+    };
+  };
 };
-</code></pre>
-    <p><strong>Request format</strong> — one JSON object per line in <code>requests.jsonl</code>:</p>
-    <pre class="line-numbers"><code class="language-json">{<span class="t-str">"custom_id"</span>:<span class="t-str">"r1"</span>,<span class="t-str">"method"</span>:<span class="t-str">"POST"</span>,<span class="t-str">"url"</span>:<span class="t-str">"/v1/chat/completions"</span>,<span class="t-str">"body"</span>:{<span class="t-str">"model"</span>:<span class="t-str">"gpt-4o-mini"</span>,<span class="t-str">"messages"</span>:[{<span class="t-str">"role"</span>:<span class="t-str">"user"</span>,<span class="t-str">"content"</span>:<span class="t-str">"Hello"</span>}]}}
 </code></pre>
 
     <h3 id="openai-realtime">Realtime Audio</h3>
-    <p>Text or audio over WebSocket; returns transcript and PCM audio. Requires <code>-lib sdl2</code> for playback.</p>
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI, <span class="t-cls">Game</span>.SDL2;
+    <p>Text or audio over a WebSocket; the reply holds the transcript and 24 kHz mono PCM audio.</p>
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, <span class="t-cls">API</span>.OpenAI, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-response <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"What time is it in Tokyo?"</span>,
-  <span class="t-str">"gpt-4o-realtime-preview"</span>, token);
-<span class="t-kw">if</span>(response <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  response<span class="t-op">-&gt;</span>GetFirst()<span class="t-op">-&gt;</span>PrintLine();                      <span class="t-com"># transcript</span>
-  audio <span class="t-op">:=</span> response<span class="t-op">-&gt;</span>GetSecond();
-  <span class="t-cls">Mixer</span><span class="t-op">-&gt;</span>PlayPcm(audio<span class="t-op">-&gt;</span>Get(), <span class="t-num">24000</span>,
-    <span class="t-cls">AudioFormat</span><span class="t-op">-&gt;</span>SDL_AUDIO_S16LSB, <span class="t-num">1</span>);                   <span class="t-com"># 24 kHz mono PCM</span>
+reply <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span class="t-op">-&gt;</span>Respond(<span class="t-const">Nil</span>, <span class="t-str">"What time is it in Tokyo?"</span>, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">Models</span><span class="t-op">-&gt;</span>GPT_REALTIME_2_1_MINI());
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+  reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+  media <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>GetMedia();
+  <span class="t-kw">if</span>(media<span class="t-op">-&gt;</span>Size() &gt; <span class="t-num">0</span>) {
+    <span class="t-cls">FileWriter</span><span class="t-op">-&gt;</span>WriteFile(<span class="t-str">"answer.pcm"</span>, media<span class="t-op">-&gt;</span>Get(<span class="t-num">0</span>)<span class="t-op">-&gt;</span>GetData());
+  };
 };
 </code></pre>
 
@@ -872,10 +869,10 @@ session<span class="t-op">-&gt;</span>Close();
       <tr><th>Capability</th><th>Class</th><th>Library flag</th><th>Key</th></tr>
      </thead>
      <tbody>
-      <tr><td>Chat / text</td><td><code>Response</code></td><td><code>openai</code></td><td>OpenAI</td></tr>
-      <tr><td>Vision (image input)</td><td><code>Response</code> + <code>ImageQuery</code></td><td><code>openai</code></td><td>OpenAI</td></tr>
+      <tr><td>Chat / text</td><td><code>OpenAIModel</code></td><td><code>ai_api</code></td><td>OpenAI</td></tr>
+      <tr><td>Vision (image input)</td><td><code>OpenAIModel</code> + <code>AiPart::Image</code></td><td><code>ai_api</code></td><td>OpenAI</td></tr>
       <tr><td>Realtime audio</td><td><code>Realtime</code></td><td><code>openai,sdl2</code></td><td>OpenAI</td></tr>
-      <tr><td>Text embeddings</td><td><code>Embedding</code></td><td><code>openai</code></td><td>OpenAI</td></tr>
+      <tr><td>Text embeddings</td><td><code>OpenAIEmbedder</code></td><td><code>ai_api</code></td><td>OpenAI</td></tr>
       <tr><td>Content moderation</td><td><code>Moderation</code></td><td><code>openai</code></td><td>OpenAI</td></tr>
       <tr><td>Batch processing</td><td><code>Batch</code></td><td><code>openai</code></td><td>OpenAI</td></tr>
       <tr><td>Gemini chat / vision</td><td><code>Model::GenerateContent</code></td><td><code>gemini</code></td><td>Gemini</td></tr>
@@ -910,12 +907,12 @@ session<span class="t-op">-&gt;</span>Close();
       <tr><th>Task</th><th>OpenAI</th><th>Gemini</th><th>Ollama (local)</th></tr>
      </thead>
      <tbody>
-      <tr><td>General chat</td><td><code>gpt-4o-mini</code></td><td><code>gemini-3.8-flash</code></td><td><code>llama3.2</code></td></tr>
+      <tr><td>General chat</td><td><code>gpt-6-luna</code></td><td><code>gemini-3.8-flash</code></td><td><code>llama3.2</code></td></tr>
       <tr><td>Reasoning</td><td><code>gpt-6.2-sol</code></td><td><code>gemini-3.1-pro-preview</code></td><td><code>qwen2.5</code></td></tr>
-      <tr><td>Vision</td><td><code>gpt-4o</code></td><td><code>gemini-3.8-flash</code></td><td><code>llava</code></td></tr>
-      <tr><td>Realtime audio</td><td><code>gpt-4o-realtime-preview</code></td><td>—</td><td>—</td></tr>
+      <tr><td>Vision</td><td><code>gpt-6-luna</code></td><td><code>gemini-3.8-flash</code></td><td><code>llava</code></td></tr>
+      <tr><td>Realtime audio</td><td><code>gpt-realtime-2.1-mini</code></td><td>—</td><td>—</td></tr>
       <tr><td>Text embeddings</td><td><code>text-embedding-3-small</code></td><td><code>text-embedding-004</code></td><td><code>nomic-embed-text</code></td></tr>
-      <tr><td>Fast &amp; cheap</td><td><code>gpt-4o-mini</code></td><td><code>gemini-3.5-flash-lite</code></td><td><code>phi3</code></td></tr>
+      <tr><td>Fast &amp; cheap</td><td><code>gpt-6-luna</code></td><td><code>gemini-3.5-flash-lite</code></td><td><code>phi3</code></td></tr>
      </tbody>
     </table>
 

@@ -3,7 +3,7 @@
 #~
 The kinds of event, step, part and member that the Anthropic, Gemini, Ollama and OpenAI chat readers recognise
 (gate 76). Each reader publishes the table of them, with the members each has to carry and the kind of each
-member (StreamAssembler, ContentStream, InteractionStream, OllamaModel, ProgressStream and ChatStream, each with a hidden
+member (StreamAssembler, ContentStream, InteractionStream, OllamaModel, ProgressStream and OpenAIChatModel, each with a hidden
 function that gives its rows); this test has an event of every row of every table, and a row with no test here
 fails it, as does a member of a row that no event here takes out.
 
@@ -168,6 +168,7 @@ class StreamEventsStrictTest {
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
+	@openai_error : static : String;
 
 	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
 		dir := "{$cert}.ca";
@@ -257,30 +258,34 @@ class StreamEventsStrictTest {
 
 	# ----- the readers: true when the reply stood
 
-	function : OpenAiResponses() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
-		if(stream = Nil) {
-			return false;
+	# a reply stands when it was read to its end: a success, or one that the provider's content filter or
+	# the model's refusal stopped (that is a failure of kind REFUSED, with the stop reason "filtered")
+	function : Stood(reply : API.AI.AiReply) ~ Bool {
+		@openai_error := "";
+		if(reply->IsOk()) {
+			return true;
 		};
+		@openai_error := reply->GetError();
+		stop := reply->GetStopReason();
+		return reply->GetKind() = API.AI.AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered");
+	}
+
+	function : OpenAiResponses() ~ Bool {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("x");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : OpenAiChat() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := Data.JSON.JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIChatModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		while(chat->HasNext()) {
-			chat->Next();
-		};
-		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : Anthropic() ~ Bool {
@@ -408,7 +413,7 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
@@ -747,7 +752,7 @@ class StreamEventsStrictTest {
 		if(name->Equals("ollama.progress")) {
 			return API.Ollama.ProgressStream->StreamTable();
 		};
-		return API.OpenAI.Chat.ChatStream->ChunkTable();
+		return API.AI.OpenAIChatModel->ChunkTable();
 	}
 
 	function : TableNames() ~ String[] {
@@ -946,6 +951,9 @@ class StreamEventsStrictTest {
 		Add(rows, 1, "chat", "delta", "", "", stop, "{{$head},'choices':[{'index':0,'delta':%O%,'finish_reason':null}]}", "{'role':'assistant','content':'Hi','refusal':null,'tool_calls':null,'function_call':null,'audio':null}", true);
 		Add(rows, 1, "chat", "tool_call", "", "", calls, "{{$head},'choices':[{'index':0,'delta':{'tool_calls':[%O%]},'finish_reason':null}]}", "{'index':0,'id':'call_1','type':'function','function':{'name':'f','arguments':'{}'}}", true)->Needs("id,function");
 		Add(rows, 1, "chat", "tool_call.function", "", "", calls, "{{$head},'choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'call_1','type':'function','function':%O%}]},'finish_reason':null}]}", "{'name':'f','arguments':'{}'}", true)->Needs("name,arguments");
+		# a custom tool's call: its arguments are text ('input'), in a 'custom' object
+		Add(rows, 1, "chat", "tool_call", "", "", calls, "{{$head},'choices':[{'index':0,'delta':{'tool_calls':[%O%]},'finish_reason':null}]}", "{'index':0,'id':'call_1','type':'custom','custom':{'name':'f','input':'x'}}", true)->Needs("id,custom");
+		Add(rows, 1, "chat", "tool_call.custom", "", "", calls, "{{$head},'choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'call_1','type':'custom','custom':%O%}]},'finish_reason':null}]}", "{'name':'f','input':'x'}", true)->Needs("name,input");
 		# the call of the older functions API is not assembled: with a name or arguments in it the reply fails (tested
 		# elsewhere), so its members are tried with none
 		Add(rows, 1, "chat", "function_call", "", "", stop, "{{$head},'choices':[{'index':0,'delta':{'function_call':%O%},'finish_reason':null}]}", "{'name':'','arguments':''}", true);
@@ -1065,8 +1073,6 @@ class StreamEventsStrictTest {
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		rows := Vector->New()<Row>;
 		AnthropicRows(rows);

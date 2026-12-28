@@ -765,11 +765,11 @@ class AiModelTest {
     reply := ollama->Generate("hi");
     Check("Ollama: sent, and not in the text", reply->IsOk() & Mock->Saw("local-key-6") & Has(reply->GetText(), "path=/api/chat") & <>Has(reply->GetText(), "local-key-6"));
 
-    # a placeholder of a few characters is taken out where it stands alone, not out of the middle of a word
+    # a placeholder of a few characters is no key to take out of an answer's words
     brief := OpenAIChatModel->New("m", "q7");
     brief->SetEndpoint(AiEndpoint->New("{$base}/xq7x/v1"));
     reply := brief->Generate("hi");
-    Check("a short key is taken out only where it stands as a word", reply->IsOk() & Mock->Saw("Bearer q7") & Has(reply->GetText(), "path=/xq7x/v1/chat/completions") & <>Has(reply->GetText(), "Bearer q7"));
+    Check("a short key is left in the answer's words", reply->IsOk() & Mock->Saw("Bearer q7") & Has(reply->GetText(), "path=/xq7x/v1/chat/completions") & Has(reply->GetText(), "Bearer q7"));
   }
 
   function : TestSplit(base : String) ~ Nil {

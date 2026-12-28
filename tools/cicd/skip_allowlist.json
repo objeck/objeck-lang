@@ -25,17 +25,6 @@
    "reason": "Ollama not running"
   },
   {
-   "test": "api_openai_test",
-   "class": "skip_allowed",
-   "platforms": [
-    "*"
-   ],
-   "modes": [
-    "*"
-   ],
-   "reason": "No OpenAI API key"
-  },
-  {
    "test": "discarded_call_result_pop",
    "class": "gc_stress_skip",
    "platforms": [

@@ -164,7 +164,31 @@ class AiKeyTlsPolicyOff {
 	}
 
 	# the keys each library hands out, or Nil: one entry per library
-	function : OpenAI() ~ String { return API.OpenAI.EndPoint->GetApiKey(); }
+	# the header a service would send to 'url' with its key, or Nil when the key is not handed out
+	function : OpenAI(url : String) ~ String {
+		header := API.OpenAI.OpenAIService->Rest(OpenAiEndpoint(url))->KeyHeader();
+		if(<>header->IsOk()) {
+			return Nil;
+		};
+		values := header->Get();
+		return values->Size() > 1 ? values->Get(1) : Nil;
+	}
+
+	# a service of the OpenAI library at 'url', with a key set on the endpoint
+	function : OpenAiEndpoint(url : String) ~ AiEndpoint {
+		return AiEndpoint->New(url)->SetCertificate(@cert)->SetKey("sk-dummy-openai");
+	}
+
+	function : OpenAiSends() ~ Bool {
+		before := Mock->Keyed();
+		API.OpenAI.Models->List(OpenAiEndpoint("https://localhost:{$@secure_port}/v1"));
+		return Mock->Keyed() > before;
+	}
+
+	# the reason a call of a service with a key gives, or Nil
+	function : OpenAiRefusal() ~ String {
+		return API.OpenAI.Models->List(OpenAiEndpoint("https://localhost:{$@secure_port}/v1"))->GetError();
+	}
 
 	# a call of the gemini library with a key set on the endpoint; true from GeminiSends when the mock saw it
 	function : GeminiEndpoint(key : String) ~ AiEndpoint {
@@ -243,10 +267,9 @@ class AiKeyTlsPolicyOff {
 		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "");
 		closed := "https://localhost:1/v1";
 
-
-		API.OpenAI.EndPoint->SetBaseUrl(closed);
-		API.OpenAI.EndPoint->SetApiKey(Nil);
-		Check("OpenAI reports no key, not a TLS refusal", API.OpenAI.EndPoint->GetApiKey() = Nil & NotRefusal(API.OpenAI.EndPoint->GetLastError()));
+		models := API.OpenAI.Models->List(AiEndpoint->New(closed));
+		Check("OpenAI reports no key, not a TLS refusal",
+			Has(models->GetError(), "no API key") & NotRefusal(models->GetError()) & models->GetAttempts() = 0);
 
 		listed := API.Google.Gemini.Models->List(AiEndpoint->New(closed));
 		Check("the gemini library reports no key, not a TLS refusal",
@@ -280,9 +303,6 @@ class AiKeyTlsPolicyOff {
 
 		NoKeyNoProbe();
 
-		url := "https://localhost:{$@secure_port}/v1";
-		API.OpenAI.EndPoint->SetBaseUrl(url);
-		API.OpenAI.EndPoint->SetApiKey("sk-dummy-openai");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
 		Run();
 		Finish();
@@ -291,10 +311,13 @@ class AiKeyTlsPolicyOff {
 	# a key the caller passes to a request is held to the same rule
 	function : PassedKeys() ~ Nil {
 		"-- keys passed to the request"->PrintLine();
-		response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send("sk-dummy-passed");
-		Check("OpenAI refuses to send it", response = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
-		socket := API.OpenAI.Responses.ResponsesSocket->Open("sk-dummy-passed");
-		Check("OpenAI's WebSocket refuses", socket = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
+		openai_url := "https://localhost:{$@secure_port}/v1";
+		openai := OpenAIModel->New("m", "sk-dummy-passed")->SetEndpoint(AiEndpoint->New(openai_url)->SetCertificate(@cert));
+		response := openai->Generate("hi");
+		Check("OpenAI refuses to send it", <>response->IsOk() & Has(response->GetError(), "refusing to use an API key"));
+		# no certificate: a WebSocket cannot pin one, and says so before it looks at the key
+		socket := API.OpenAI.Responses.ResponsesSocket->Open(AiEndpoint->New(openai_url)->SetKey("sk-dummy-passed"), "m");
+		Check("OpenAI's WebSocket refuses", <>socket->IsOk() & Has(socket->GetError(), "refusing to use an API key"));
 		reply := AnthropicCall("https://localhost:{$@secure_port}/v1", "sk-dummy-passed");
 		Check("Anthropic refuses to send it", <>reply->IsOk() & Has(reply->GetError(), "refusing to use an API key"));
 		endpoint := AiEndpoint->New("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert);
@@ -314,11 +337,8 @@ class AiKeyTlsPolicyOff {
 		Directory->Delete(cache);
 
 		# no spelling of the base URL gets a key past the rule
-		API.OpenAI.EndPoint->SetBaseUrl("wss://localhost:{$@secure_port}/v1");
-		Check("a wss base URL hands out no key", OpenAI() = Nil);
-		API.OpenAI.EndPoint->SetBaseUrl("HTTPS://localhost:{$@secure_port}/v1");
-		Check("an upper-case scheme hands out none", OpenAI() = Nil);
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@secure_port}/v1");
+		Check("a wss base URL hands out no key", OpenAI("wss://localhost:{$@secure_port}/v1") = Nil);
+		Check("an upper-case scheme hands out none", OpenAI("HTTPS://localhost:{$@secure_port}/v1") = Nil);
 	}
 
 	# one TLS connection, to make the VM read the policy: whatever the variable says now is what it keeps
@@ -336,7 +356,8 @@ class AiKeyTlsPolicyOff {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
 
 		Check("Anthropic refuses its key", Has(AnthropicRefusal(), "refusing to use an API key") & Mock->Keyed() = 0);
-		Check("OpenAI refuses its key", OpenAI() = Nil & Has(API.OpenAI.EndPoint->GetLastError(), "refusing to use an API key"));
+		Check("OpenAI refuses its key", Has(OpenAiRefusal(), "refusing to use an API key") &
+			OpenAI("https://localhost:{$@secure_port}/v1") = Nil & Mock->Keyed() = 0);
 		Check("the gemini library refuses its key", Has(GeminiRefusal(), "refusing to use an API key") & Mock->Keyed() = 0);
 		Check("an agent backend refuses its key", <>AgentSends() & Has(AgentRefusal(), "refusing to use an API key"));
 		Check("and says certificate checking is off", Has(AgentRefusal(), "certificate checking off"));
@@ -347,7 +368,7 @@ class AiKeyTlsPolicyOff {
 		# the documented opt-in still works
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		Check("with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 Anthropic sends its key", AnthropicSends());
-		Check("with it OpenAI does", OpenAI() <> Nil);
+		Check("with it OpenAI does", OpenAiSends() & OpenAI("https://localhost:{$@secure_port}/v1") <> Nil);
 		Check("with it the gemini library does", GeminiSends());
 		Check("with it an agent backend sends its key", AgentSends());
 	}

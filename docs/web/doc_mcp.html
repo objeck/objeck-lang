@@ -135,7 +135,7 @@ stop reason: completed, model calls: 2</pre>
   call 3: search({"max_results":5,"terms":["green","tea"]}) -&gt; {"exact":true,"matches":2}
   calls=3 turns=2 input_tokens=1711 output_tokens=323
 
-obr mcp_live_stub.obe openai           gpt-5.4-mini (Completion-&gt;CompleteWithTools; it reports no token counts)
+obr mcp_live_stub.obe openai           gpt-5.4-mini (a run through the openai library of that time, which reported no token counts)
   the same three calls, calls=3 turns=4</pre>
     <p>The visual version is <code>programs/examples/mcp_canvas.obs</code>: two painters, Claude and an OpenAI model, paint one canvas through MCP tools that are declared with <code>McpToolSpec</code>; the scripted painters call the same server through a generated typed client (<code>obr mcp_canvas.obe --demo</code>, or <code>--stub</code> to print that client).</p>
     <h2 id="what-this-does-not-do-yet">What this does not do yet</h2>

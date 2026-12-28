@@ -3391,7 +3391,9 @@ scope->GetStepsUsed()->PrintLine();
 	#~
 	The loop. Run sends the prompt, runs the tool calls the model asks for and sends the results back,
 	until the model answers without a tool call, the step limit is reached or the model fails. The
-	conversation is kept, so Run can be called again to carry on; Reset starts over.
+	conversation is kept, so Run can be called again to carry on; Reset starts over. A turn the provider
+	paused (Anthropic's "pause_turn") is sent back for the model to go on, as another step, and the run's
+	text is the whole turn's.
 
 	Every call goes through the same gates, in order: the tool must exist (unknown otherwise), the
 	registry's allow and deny lists must permit it (denied), the arguments must satisfy the tool's schema
@@ -3892,6 +3894,9 @@ result->GetText()->PrintLine();
 			tools := @registry->GetPermitted();
 			step_number := 0;
 			running := true;
+			# what a turn that a provider paused has said so far: the answer is the whole turn
+			said := "";
+			paused := false;
 			while(running) {
 				stop := BeforeModel(step_number);
 				if(stop <> Nil) {
@@ -3899,7 +3904,9 @@ result->GetText()->PrintLine();
 					running := false;
 				}
 				else if(step_number >= @max_steps) {
-					result->Finish("", "max_steps", "the model was still asking for tools after {$@max_steps} steps");
+					why := paused ? "the model's turn was still paused after {$@max_steps} steps"
+						: "the model was still asking for tools after {$@max_steps} steps";
+					result->Finish(said, "max_steps", why);
 					running := false;
 				}
 				else {
@@ -3976,7 +3983,14 @@ result->GetText()->PrintLine();
 								cut := CutOff(reply->GetStopReason());
 							};
 
-							if(reply->HasToolCalls() & cut = Nil) {
+							# a turn a provider paused in the middle of its own tools is not an answer: it is in the
+							# conversation now, and the model is asked again, as the step limit and the budget allow
+							paused := <>reply->HasToolCalls() & IsPaused(reply);
+							if(paused) {
+								said += reply->GetText();
+							}
+							else if(reply->HasToolCalls() & cut = Nil) {
+								said := "";
 								last_step := step_number >= @max_steps;
 								over := OverBudget();
 								if(over = Nil) {
@@ -4010,19 +4024,16 @@ result->GetText()->PrintLine();
 								if(cut <> Nil) {
 									AnswerCalls(step, reply, cut);
 								};
-								result->Finish(reply->GetText(), "completed", Nil);
+								answer := said + reply->GetText();
+								result->Finish(answer, "completed", Nil);
 								if(cut <> Nil) {
-									result->Finish(reply->GetText(), "error", cut);
+									result->Finish(answer, "error", cut);
 								}
 								else if(reply->GetStopReason() <> Nil & reply->GetStopReason()->Equals("length")) {
-									result->Finish(reply->GetText(), "error", "the reply was cut off at the model's token limit");
+									result->Finish(answer, "error", "the reply was cut off at the model's token limit");
 								}
 								else if(reply->GetStopReason() <> Nil & reply->GetStopReason()->Equals("filtered")) {
-									result->Finish(reply->GetText(), "error", "the reply was blocked by the provider's content filter");
-								}
-								# a turn a provider paused in the middle of its own tools is not an answer
-								else if(reply->GetRawStopReason() <> Nil & reply->GetRawStopReason()->Equals("pause_turn")) {
-									result->Finish(reply->GetText(), "error", "the model paused its turn before finishing");
+									result->Finish(answer, "error", "the reply was blocked by the provider's content filter");
 								};
 								running := false;
 							};
@@ -4783,6 +4794,21 @@ result->GetText()->PrintLine();
 		@param stop the reply's stop reason, or Nil
 		@return the reason, or Nil when they may run
 		~#
+		# whether a provider paused the turn (Anthropic's "pause_turn"), to be sent back for the model to go on
+		method : private : IsPaused(reply : AiReply) ~ Bool {
+			stop := reply->GetStopReason();
+			if(stop <> Nil) {
+				if(stop->Equals("length") | stop->Equals("filtered")) {
+					return false;
+				};
+			};
+			raw := reply->GetRawStopReason();
+			if(raw = Nil) {
+				return false;
+			};
+			return raw->Equals("pause_turn");
+		}
+
 		method : CutOff(stop : String) ~ String {
 			if(stop = Nil) {
 				return Nil;

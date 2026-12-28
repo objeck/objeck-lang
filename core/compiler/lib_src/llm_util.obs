@@ -1121,7 +1121,7 @@ b->Size()->PrintLine();   # 3 turns, the system prompt is kept apart
 		}
 
 		#~
-		The conversation as role and text pairs, the system prompt first as a "system" pair: the shape API.OpenAI.Chat.Completion->Complete takes
+		The conversation as role and text pairs, the system prompt first as a "system" pair
 		@return the pairs
 		~#
 		method : public : ToPairs() ~ Vector<Pair<String, String>> {

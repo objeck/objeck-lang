@@ -18,11 +18,8 @@
 #
 # The same idea works with other providers; only the model class changes:
 #
-#   OpenAI (-lib openai,net,net_server,json,misc,cipher), key read the same
-#   way from OPENAI_API_KEY:
-#     msg := Pair->New("user", prompt)<String, String>;
-#     reply := API.OpenAI.Chat.Completion->Complete("gpt-4o-mini", msg, key);
-#     reply->GetFirstChoice()->GetMessage()->GetSecond()->PrintLine();
+#   OpenAI, with the key in OPENAI_API_KEY:
+#     API.AI.OpenAIModel->New("gpt-6-luna")->Generate(prompt)->GetText()->PrintLine();
 #
 #   Ollama, a model running on your own computer with no key at all
 #   (install it from https://ollama.com):
@@ -61,7 +58,7 @@ class AskModel {
 
     # a fast, inexpensive model. The call waits for the whole reply, which can
     # take a few seconds
-    model := GeminiModel->New("gemini-2.5-flash", key->Trim());
+    model := GeminiModel->New("gemini-3.5-flash-lite", key->Trim());
     "Prompt: {$prompt}"->PrintLine();
     reply := model->Generate(prompt);
 

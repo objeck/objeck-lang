@@ -1,0 +1,1042 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,json,cipher,misc
+# TIMEOUT: 180
+#~
+API.AI's OpenAI models over the wire, against a mock on loopback that speaks OpenAI's shapes: OpenAIModel
+(the Responses API) and OpenAIChatModel (Chat Completions), whole and streamed, with what goes out and what
+comes back; the custom tools that take text; the factory AiModels; and a replay of what was recorded. Wrong,
+cut-off and unfinished replies are refused, and what the API cannot say is refused before anything is sent. No
+key and no network beyond loopback are used.
+~#
+use API.AI;
+use Data.JSON;
+use Collection, System.IO.Filesystem, System.IO.Net;
+
+class Mock {
+	@port : static : Int;
+	# what arrived, in order
+	@paths : static : Vector<String>;
+	@bodies : static : Vector<String>;
+	@auths : static : Vector<String>;
+	# what to answer, first in first out
+	@codes : static : Vector<IntRef>;
+	@types : static : Vector<String>;
+	@replies : static : Vector<String>;
+
+	function : Reset() ~ Nil {
+		@paths := Vector->New()<String>;
+		@bodies := Vector->New()<String>;
+		@auths := Vector->New()<String>;
+		@codes := Vector->New()<IntRef>;
+		@types := Vector->New()<String>;
+		@replies := Vector->New()<String>;
+	}
+
+	function : SetPort(port : Int) ~ Nil {
+		@port := port;
+	}
+
+	function : GetPort() ~ Int {
+		return @port;
+	}
+
+	function : Count() ~ Int {
+		return @bodies->Size();
+	}
+
+	function : Path() ~ String {
+		return @paths->IsEmpty() ? "" : @paths->Get(@paths->Size() - 1);
+	}
+
+	function : Auth() ~ String {
+		return @auths->IsEmpty() ? "" : @auths->Get(@auths->Size() - 1);
+	}
+
+	# the last request's body
+	function : Sent() ~ JsonElement {
+		return JsonParser->TextToElement(@bodies->IsEmpty() ? "{}" : @bodies->Get(@bodies->Size() - 1));
+	}
+
+	function : Push(code : Int, type : String, body : String) ~ Nil {
+		@codes->AddBack(IntRef->New(code));
+		@types->AddBack(type);
+		@replies->AddBack(body);
+	}
+
+	function : Serve(client : TCPSocket) ~ Nil {
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		words := line->Trim()->Split(" ");
+		if(words->Size() < 2) {
+			return;
+		};
+		path := words[1];
+		length := 0;
+		auth := "";
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			header := line->Trim();
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				value := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				if(name->Equals("content-length")) {
+					length := value->ToInt();
+				}
+				else if(name->Equals("authorization")) {
+					auth := value;
+				};
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		if(length > 0) {
+			buffer := Byte->New[length];
+			total := 0;
+			read := 1;
+			while(total < length & read > 0) {
+				read := client->ReadBuffer(total, length - total, buffer);
+				total += read;
+			};
+			body := String->New(buffer);
+		};
+		@paths->AddBack(path);
+		@bodies->AddBack(body);
+		@auths->AddBack(auth);
+
+		code := 500;
+		type := "text/plain";
+		reply := "no reply queued";
+		if(<>@replies->IsEmpty()) {
+			code := @codes->Remove(0)->Get();
+			type := @types->Remove(0);
+			reply := @replies->Remove(0);
+		};
+		content := reply->ToByteArray();
+		size := content->Size();
+		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+		client->WriteBuffer(0, size, content);
+		client->Flush();
+	}
+}
+
+class OpenAiHttpTest {
+	@failures : static : Int;
+	@pieces : static : String;
+	@thoughts : static : String;
+	@count : static : Int;
+	@kinds : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		Mock->Reset();
+		if(<>StartServer()) {
+			"FAIL: the mock did not start"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		ResponsesWhole();
+		ResponsesTools();
+		ResponsesState();
+		ResponsesHosted();
+		ResponsesRefused();
+		ResponsesUnsupported();
+		ResponsesStream();
+		ChatWhole();
+		ChatRequest();
+		ChatUnsupported();
+		ChatStream();
+		Factory();
+		Replay();
+		ShortKeys();
+
+		if(@failures > 0) {
+			"FAILED: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: openai_http_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : StartServer() ~ Bool {
+		served := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSocketServer->New("127.0.0.1", 0);
+				if(<>server->Listen(8)) {
+					return;
+				};
+				Mock->SetPort(server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil) {
+						Mock->Serve(client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		served->Execute(Nil);
+
+		waited := 0;
+		while(Mock->GetPort() = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		return Mock->GetPort() > 0;
+	}
+
+	# ----- helpers
+	function : Check(what : String, pass : Bool) ~ Nil {
+		if(pass) {
+			"ok: {$what}"->PrintLine();
+		}
+		else {
+			@failures += 1;
+			"FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : Says(what : String, got : String, expected : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(expected);
+		};
+		if(<>same) {
+			shown := got ?? "Nil";
+			"  got: {$shown}"->PrintLine();
+		};
+		Check(what, same);
+	}
+
+	function : Fails(what : String, reply : AiReply, kind : AiStatus->Kind, part : String) ~ Nil {
+		said := reply->GetError() ?? "";
+		pass := <>reply->IsOk() & reply->GetKind() = kind & said->Find(part) > -1;
+		if(<>pass) {
+			name := reply->GetKindName();
+			"  got: {$name} {$said}"->PrintLine();
+		};
+		Check(what, pass);
+	}
+
+	# JSON written with single quotes
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Push(text : String) ~ Nil {
+		Mock->Push(200, "application/json", Q(text));
+	}
+
+	function : PushEvents(text : String) ~ Nil {
+		Mock->Push(200, "text/event-stream", Q(text));
+	}
+
+	function : Endpoint() ~ AiEndpoint {
+		port := Mock->GetPort();
+		return AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key");
+	}
+
+	function : Responses() ~ OpenAIModel {
+		model := OpenAIModel->New("m", Nil);
+		model->SetEndpoint(Endpoint());
+		return model;
+	}
+
+	function : Chat() ~ OpenAIChatModel {
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(Endpoint());
+		return model;
+	}
+
+	# a member by its path, "a/0/b", as text; "<none>" when there is none
+	function : At(json : JsonElement, path : String) ~ String {
+		element := json;
+		parts := path->Split("/");
+		each(i : parts) {
+			if(element = Nil) {
+				return "<none>";
+			};
+			if(element->GetType() = JsonElement->JsonType->ARRAY) {
+				index := parts[i]->ToInt();
+				element := index < element->Size() ? element->Get(index) : Nil;
+			}
+			else if(element->GetType() = JsonElement->JsonType->OBJECT) {
+				element := element->Get(parts[i]);
+			}
+			else {
+				element := Nil;
+			};
+		};
+		if(element = Nil) {
+			return "<none>";
+		};
+		return element->GetType() = JsonElement->JsonType->STRING ? element->GetString() : element->ToString();
+	}
+
+	function : Response(output : String) ~ String {
+		return "{'id':'resp_1','object':'response','status':'completed','model':'m-2026','output':{$output},'usage':{'input_tokens':11,'output_tokens':7,'input_tokens_details':{'cached_tokens':4},'output_tokens_details':{'reasoning_tokens':3}}}";
+	}
+
+	function : Message(text : String) ~ String {
+		return "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'output_text','text':'{$text}','annotations':[]}]}";
+	}
+
+	function : Event(name : String, members : String) ~ String {
+		return "event: {$name}\ndata: {'type':'{$name}',{$members}}\n\n";
+	}
+
+	function : Schema() ~ JsonElement {
+		return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+	}
+
+	function : Weather() ~ AiToolSpec {
+		return AiToolSpec->New("get_weather", "Get the weather", Schema());
+	}
+
+	function : Sql() ~ AiToolSpec {
+		return AiToolSpec->New("run_sql", "Run a query", Nil)->SetGrammar("regex", "SELECT .*");
+	}
+
+	function : Read(stream : AiStream) ~ AiReply {
+		@pieces := "";
+		@thoughts := "";
+		@kinds := "";
+		@count := 0;
+		while(stream->HasNext()) {
+			piece := stream->Next();
+			@count += 1;
+			if(piece->GetKind() = AiPart->Kind->TEXT) {
+				@pieces += piece->GetText();
+			}
+			else if(piece->GetKind() = AiPart->Kind->THINKING) {
+				@thoughts += piece->GetText();
+			}
+			else {
+				kind := piece->GetKindName();
+				@kinds += "{$kind};";
+			};
+		};
+		reply := stream->GetReply();
+		stream->Close();
+		return reply;
+	}
+
+	# ----- the Responses API
+	function : ResponsesWhole() ~ Nil {
+		"-- Responses: a whole reply"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[{'type':'summary_text','text':'Thought.'}]},{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'output_text','text':'Oslo is cold.','annotations':[{'type':'url_citation','url':'https://example.com/a','title':'A','start_index':0,'end_index':4}],'logprobs':[{'token':'Oslo','logprob':-0.5,'top_logprobs':[{'token':'Rome','logprob':-2.5}]}]}]}]";
+		Push(Response(output));
+
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief.");
+		conversation->AddUser("How is Oslo?");
+		request := AiRequest->New(conversation);
+		options := request->GetOptions();
+		options->SetMaxTokens(100)->SetTemperature(0.5)->SetTopP(0.9)->SetEffort("low")->SetThinking(true);
+		options->SetVerbosity("low")->SetLogprobs(2)->SetServiceTier("flex");
+		options->SetSchema("answer", Schema());
+		options->Set("metadata", JsonParser->TextToElement("{\"a\":\"b\"}"));
+		request->SetStore(false);
+		reply := Responses()->Generate(request);
+
+		Check("the call worked", reply->IsOk());
+		Says("the text", reply->GetText(), "Oslo is cold.");
+		Says("the thinking", reply->GetThinking(), "Thought.");
+		Says("the stop reason", reply->GetStopReason(), "end");
+		Says("the raw stop reason", reply->GetRawStopReason(), "completed");
+		Says("the id", reply->GetId(), "resp_1");
+		Says("the model that answered", reply->GetModel(), "m-2026");
+		Check("the usage", reply->GetInputTokens() = 11 & reply->GetOutputTokens() = 7);
+		Check("the cached and reasoning tokens", reply->GetCacheReadTokens() = 4 & reply->GetReasoningTokens() = 3);
+		Check("the citation", reply->GetCitations()->Size() = 1);
+		Check("the log probabilities", reply->GetLogprobs()->Size() = 1);
+
+		sent := Mock->Sent();
+		Says("the path", Mock->Path(), "/v1/responses");
+		Says("the key", Mock->Auth(), "Bearer test-key");
+		Says("the model", At(sent, "model"), "m");
+		Says("the system prompt", At(sent, "instructions"), "Be brief.");
+		Says("the message", At(sent, "input/0/content"), "How is Oslo?");
+		Says("max tokens", At(sent, "max_output_tokens"), "100");
+		Says("top p", At(sent, "top_p"), "0.9");
+		Says("effort", At(sent, "reasoning/effort"), "low");
+		Says("summaries", At(sent, "reasoning/summary"), "auto");
+		Says("verbosity", At(sent, "text/verbosity"), "low");
+		Says("the schema", At(sent, "text/format/type"), "json_schema");
+		Says("the schema's name", At(sent, "text/format/name"), "answer");
+		Says("top logprobs", At(sent, "top_logprobs"), "2");
+		Says("the tier", At(sent, "service_tier"), "flex");
+		Says("not stored", At(sent, "store"), "false");
+		Says("reasoning comes back", At(sent, "include/0"), "reasoning.encrypted_content");
+		Says("with logprobs", At(sent, "include/1"), "message.output_text.logprobs");
+		Says("a raw member", At(sent, "metadata/a"), "b");
+		Says("no stream", At(sent, "stream"), "<none>");
+
+		# a request's own setting beats the model's raw option
+		Push(Response("[" + Message("x") + "]"));
+		model := Responses();
+		model->GetOptions()->Set("temperature", JsonElement->New(1.5));
+		model->GetOptions()->Set("reasoning", JsonParser->TextToElement("{\"effort\":\"high\",\"summary\":\"detailed\"}"));
+		ask := AiRequest->New("hi");
+		ask->GetOptions()->SetTemperature(0.25)->SetEffort("low");
+		model->Generate(ask);
+		sent := Mock->Sent();
+		Says("the request's temperature", At(sent, "temperature"), "0.25");
+		Says("the request's effort", At(sent, "reasoning/effort"), "low");
+		Says("the raw summary stays", At(sent, "reasoning/summary"), "detailed");
+
+		Push(Response("[" + Message("x") + "]"));
+		off := AiRequest->New("hi");
+		off->GetOptions()->SetThinking(false);
+		Responses()->Generate(off);
+		Says("thinking off is effort none", At(Mock->Sent(), "reasoning/effort"), "none");
+	}
+
+	function : ResponsesTools() ~ Nil {
+		"-- Responses: tools and the turn that answers them"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[],'encrypted_content':'abc'},{'type':'function_call','id':'fc_1','call_id':'call_1','name':'get_weather','arguments':'{\\'city\\':\\'Oslo\\'}','status':'completed'},{'type':'custom_tool_call','id':'ctc_1','call_id':'call_2','name':'run_sql','input':'SELECT 1'}]";
+		Push(Response(output));
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		request := AiRequest->New(conversation);
+		request->AddTool(Weather()->SetStrict(true));
+		request->AddTool(Sql());
+		request->GetOptions()->SetToolChoice("run_sql")->SetParallelToolCalls(false);
+		model := Responses();
+		reply := model->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Says("stopped for tools", reply->GetStopReason(), "tool_calls");
+		calls := reply->GetToolCalls();
+		Check("two calls", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Says("a function call's argument", calls->Get(0)->GetArgument("city"), "Oslo");
+			Check("it takes arguments", <>calls->Get(0)->IsTextInput());
+			Check("the custom one takes text", calls->Get(1)->IsTextInput());
+			Says("its text", calls->Get(1)->GetInput(), "SELECT 1");
+			Says("as an argument too", calls->Get(1)->GetArgument("input"), "SELECT 1");
+		};
+		sent := Mock->Sent();
+		Says("a function tool", At(sent, "tools/0/type"), "function");
+		Says("strict", At(sent, "tools/0/strict"), "true");
+		Says("its parameters", At(sent, "tools/0/parameters/required/0"), "city");
+		Says("a custom tool", At(sent, "tools/1/type"), "custom");
+		Says("with a grammar", At(sent, "tools/1/format/syntax"), "regex");
+		Says("and no parameters", At(sent, "tools/1/parameters"), "<none>");
+		Says("the choice of a custom tool", At(sent, "tool_choice/type"), "custom");
+		Says("by name", At(sent, "tool_choice/name"), "run_sql");
+		Says("one at a time", At(sent, "parallel_tool_calls"), "false");
+
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddToolResult("call_1", "get_weather", "cold", false);
+		conversation->AddToolResult("call_2", "run_sql", "1 row", false);
+		Push(Response("[" + Message("done") + "]"));
+		model->Generate(request);
+		sent := Mock->Sent();
+		Says("the reasoning goes back", At(sent, "input/1/encrypted_content"), "abc");
+		Says("the function call", At(sent, "input/2/call_id"), "call_1");
+		Says("the custom call", At(sent, "input/3/input"), "SELECT 1");
+		Says("its result", At(sent, "input/4/type"), "function_call_output");
+		Says("the custom result", At(sent, "input/5/type"), "custom_tool_call_output");
+		Says("what it said", At(sent, "input/5/output"), "1 row");
+
+		# another provider's turn is rebuilt from its text and calls
+		foreign := AiConversation->New();
+		foreign->AddUser("go");
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("t1", "get_weather", JsonParser->TextToElement("{\"city\":\"Oslo\"}")));
+		calls->AddBack(AiToolCall->FromText("t2", "run_sql", "SELECT 2"));
+		made := AiReply->New("checking", calls, "tool_calls", 0, 0);
+		foreign->AddAssistant(made, "scripted");
+		image := Vector->New()<AiPart>;
+		image->AddBack(AiPart->Image("image/png", "png"->ToByteArray()));
+		result := AiPart->ToolResult("t1", "get_weather", "cold", false);
+		result->AddPart(image->Get(0));
+		foreign->AddToolResult(result);
+		foreign->AddToolResult("t2", "run_sql", "2 rows", false);
+		Push(Response("[" + Message("done") + "]"));
+		rebuilt := AiRequest->New(foreign);
+		rebuilt->AddTool(Weather());
+		rebuilt->AddTool(Sql());
+		reply := Responses()->Generate(rebuilt);
+		Check("sent", reply->IsOk());
+		sent := Mock->Sent();
+		Says("the text", At(sent, "input/1/content"), "checking");
+		Says("the function call", At(sent, "input/2/type"), "function_call");
+		Says("its arguments are text", At(sent, "input/2/arguments"), "{\"city\":\"Oslo\"}");
+		Says("the custom call", At(sent, "input/3/type"), "custom_tool_call");
+		Says("a result with media", At(sent, "input/4/output/0/type"), "input_text");
+		Says("the image in it", At(sent, "input/4/output/1/type"), "input_image");
+		Says("the custom result", At(sent, "input/5/type"), "custom_tool_call_output");
+	}
+
+	function : ResponsesState() ~ Nil {
+		"-- Responses: what the server keeps"->PrintLine();
+		Push(Response("[" + Message("one") + "]"));
+		model := Responses();
+		conversation := AiConversation->New();
+		conversation->AddUser("first");
+		reply := model->Generate(AiRequest->New(conversation));
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddUser("second");
+
+		Push(Response("[" + Message("two") + "]"));
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId(reply->GetId());
+		model->Generate(request);
+		sent := Mock->Sent();
+		Says("the previous response", At(sent, "previous_response_id"), "resp_1");
+		Says("only what follows", At(sent, "input/0/content"), "second");
+		Says("and nothing more", At(sent, "input/1"), "<none>");
+
+		Push("{'id':'resp_2','object':'response','status':'queued','background':true,'output':[]}");
+		later := AiRequest->New("long");
+		later->SetBackground(true);
+		queued := model->Generate(later);
+		Check("a queued background response is an answer", queued->IsOk());
+		Says("which is not finished", queued->GetStopReason(), "other");
+		Says("as it says", queued->GetRawStopReason(), "queued");
+		Says("in the background", At(Mock->Sent(), "background"), "true");
+
+		Push(Response("[" + Message("x") + "]"));
+		kept := AiRequest->New("hi");
+		kept->SetConversationId("conv_1");
+		model->Generate(kept);
+		Says("a conversation", At(Mock->Sent(), "conversation"), "conv_1");
+
+		# items the program answers with
+		Push("{'id':'r','status':'completed','output':[{'type':'mcp_approval_request','id':'ap_1','name':'open','server_label':'s','arguments':'{}'}]}");
+		asks := AiConversation->New();
+		asks->AddUser("go");
+		wants := model->Generate(AiRequest->New(asks));
+		Says("an approval is waited for", wants->GetStopReason(), "other");
+		Check("and is not a call of the program's", wants->GetToolCalls()->Size() = 0);
+		asks->AddAssistant(wants, model->GetName());
+		asks->AddItem(JsonParser->TextToElement("{\"type\":\"mcp_approval_response\",\"approval_request_id\":\"ap_1\",\"approve\":true}"));
+		Push(Response("[" + Message("x") + "]"));
+		model->Generate(AiRequest->New(asks));
+		sent := Mock->Sent();
+		Says("the request goes back", At(sent, "input/1/type"), "mcp_approval_request");
+		Says("and the answer", At(sent, "input/2/type"), "mcp_approval_response");
+	}
+
+	function : ResponsesHosted() ~ Nil {
+		"-- Responses: hosted tools"->PrintLine();
+		output := "[{'type':'web_search_call','id':'ws_1','status':'completed','action':{'type':'search','query':'q'}},{'type':'mcp_call','id':'m_1','name':'find','server_label':'s','arguments':'{}','output':'found'},{'type':'image_generation_call','id':'ig_1','status':'completed','result':'aGk=','output_format':'png'}," + Message("seen") + "]";
+		Push(Response(output));
+		request := AiRequest->New("search");
+		request->AddHostedTool(AiHostedTool->WebSearch());
+		request->AddHostedTool(AiHostedTool->CodeExecution());
+		request->AddHostedTool(AiHostedTool->FileSearch(["vs_1"]));
+		request->AddHostedTool(AiHostedTool->ComputerUse(800, 600));
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("token-1234567890");
+		server->AddHeader("x-team", "blue");
+		request->AddHostedTool(server);
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"image_generation\"}]"));
+		reply := Responses()->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Check("nothing to run", reply->GetToolCalls()->Size() = 0);
+		Says("finished", reply->GetStopReason(), "end");
+		kinds := "";
+		parts := reply->GetParts();
+		each(i : parts) {
+			part := parts->Get(i);
+			kind := part->GetKindName();
+			call := part->GetCall();
+			name := call = Nil ? "" : call->GetName();
+			kinds += "{$kind}:{$name};";
+		};
+		Says("the hosted calls, their results and the image", kinds, "hosted_call:web_search;hosted_call:find;tool_result:;hosted_call:image_generation_call;image:;text:;");
+		Check("the image", reply->GetMedia()->Size() = 1);
+
+		sent := Mock->Sent();
+		Says("web search", At(sent, "tools/0/type"), "web_search");
+		Says("code", At(sent, "tools/1/container/type"), "auto");
+		Says("file search", At(sent, "tools/2/vector_store_ids/0"), "vs_1");
+		Says("computer", At(sent, "tools/3/type"), "computer");
+		Says("an MCP server", At(sent, "tools/4/server_url"), "https://mcp.example.com/sse");
+		Says("its token", At(sent, "tools/4/authorization"), "token-1234567890");
+		Says("its header", At(sent, "tools/4/headers/x-team"), "blue");
+		Says("without approval", At(sent, "tools/4/require_approval"), "never");
+		Says("a tool set raw is added", At(sent, "tools/5/type"), "image_generation");
+	}
+
+	function : Refuses(what : String, body : String, part : String) ~ Nil {
+		reply := Responses()->ParseBody(Q(body));
+		Fails(what, reply, AiStatus->Kind->PROTOCOL, part);
+	}
+
+	function : ResponsesRefused() ~ Nil {
+		"-- Responses: replies that are not an answer"->PrintLine();
+		text := Message("x");
+		Refuses("failed", "{'id':'r','status':'failed','error':{'code':'server_error','message':'it broke'},'output':[]}", "it broke");
+		Refuses("failed with no error", "{'id':'r','status':'failed','output':[]}", "failed");
+		Refuses("cancelled", "{'id':'r','status':'cancelled','output':[{$text}]}", "cancelled");
+		Refuses("queued, not in the background", "{'id':'r','status':'queued','output':[]}", "not finished");
+		Refuses("queued with no id", "{'status':'queued','background':true,'output':[]}", "not finished");
+		Refuses("an unknown status", "{'id':'r','status':'dreaming','output':[{$text}]}", "not known");
+		Refuses("no output and no status", "{'id':'r','output':[]}", "no output");
+		Refuses("nothing at all", "{'id':'r'}", "no output");
+		Refuses("another object", "{'object':'chat.completion','status':'completed','output':[{$text}]}", "not a response");
+		Refuses("not JSON", "nope", "JSON");
+		Refuses("two calls with one id", "{'status':'completed','output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{}'},{'type':'function_call','call_id':'c','name':'g','arguments':'{}'}]}", "could not be read");
+		Refuses("arguments cut off in a finished reply", "{'status':'completed','output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{'}]}", "could not be read");
+
+		cut := Responses()->ParseBody(Q("{'status':'incomplete','incomplete_details':{'reason':'max_output_tokens'},'output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{'}]}"));
+		Check("a reply cut at the limit", cut->IsOk() & cut->GetStopReason()->Equals("length"));
+		Check("runs nothing", cut->GetToolCalls()->Size() = 0);
+		filtered := Responses()->ParseBody(Q("{'status':'incomplete','incomplete_details':{'reason':'content_filter'},'output':[{$text}]}"));
+		Fails("filtered", filtered, AiStatus->Kind->REFUSED, "content filter");
+		refused := Responses()->ParseBody(Q("{'status':'completed','output':[{'type':'message','role':'assistant','content':[{'type':'refusal','refusal':'No.'}]}]}"));
+		Fails("a refusal", refused, AiStatus->Kind->REFUSED, "content filter");
+		Says("with its words", refused->GetText(), "No.");
+
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad request','type':'invalid_request_error'}}"));
+		Fails("an HTTP error", Responses()->Generate("hi"), AiStatus->Kind->HTTP, "bad request");
+		Push("{'error':{'message':'overloaded'}}");
+		Fails("an error in a 200", Responses()->Generate("hi"), AiStatus->Kind->PROTOCOL, "overloaded");
+		Mock->Push(401, "application/json", Q("{'error':{'message':'bad key test-key'}}"));
+		refused := Responses()->Generate("hi");
+		Check("a key a server quotes is struck", refused->GetError()->Find("test-key") < 0);
+	}
+
+	function : ResponsesUnsupported() ~ Nil {
+		"-- Responses: what cannot be said is not sent"->PrintLine();
+		before := Mock->Count();
+		seed := AiRequest->New("hi");
+		seed->GetOptions()->SetSeed(1);
+		Fails("a seed", Responses()->Generate(seed), AiStatus->Kind->UNSUPPORTED, "seed");
+		stop := AiRequest->New("hi");
+		stop->GetOptions()->SetStop(["x"]);
+		Fails("stop strings", Responses()->Generate(stop), AiStatus->Kind->UNSUPPORTED, "stop");
+		maps := AiRequest->New("hi");
+		maps->AddHostedTool(AiHostedTool->Maps());
+		Fails("maps", Responses()->Generate(maps), AiStatus->Kind->UNSUPPORTED, "maps");
+		audio := Vector->New()<AiPart>;
+		audio->AddBack(AiPart->Audio("audio/wav", "riff"->ToByteArray()));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(audio);
+		Fails("audio", Responses()->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "audio");
+		both := AiRequest->New("hi");
+		both->GetOptions()->SetThinking(false)->SetEffort("high");
+		Fails("thinking off with an effort", Responses()->Generate(both), AiStatus->Kind->CONFIG, "effort");
+		bare := OpenAIModel->New("m", Nil);
+		bare->SetEndpoint(AiEndpoint->New("https://example.invalid/v1"));
+		Fails("no key for another host", bare->Generate("hi"), AiStatus->Kind->CONFIG, "key");
+		Check("nothing went out", Mock->Count() = before);
+	}
+
+	function : ResponsesStream() ~ Nil {
+		"-- Responses: streamed"->PrintLine();
+		reasoning := "{'type':'reasoning','id':'rs_1','summary':[{'type':'summary_text','text':'Hmm.'}]}";
+		message := Message("Hello world");
+		call := "{'type':'custom_tool_call','id':'ctc_1','call_id':'call_9','name':'run_sql','input':'SELECT 9'}";
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m-2026','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'reasoning','id':'rs_1','summary':[]}");
+		events += Event("response.reasoning_summary_text.delta", "'item_id':'rs_1','output_index':0,'summary_index':0,'delta':'Hmm.'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$reasoning}");
+		events += Event("response.output_item.added", "'output_index':1,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':1,'content_index':0,'delta':'Hello '");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':1,'content_index':0,'delta':'world'");
+		events += Event("response.output_item.done", "'output_index':1,'item':{$message}");
+		events += Event("response.output_item.added", "'output_index':2,'item':{'type':'custom_tool_call','id':'ctc_1','call_id':'call_9','name':'run_sql','input':''}");
+		events += Event("response.custom_tool_call_input.delta", "'item_id':'ctc_1','output_index':2,'delta':'SELECT 9'");
+		events += Event("response.output_item.done", "'output_index':2,'item':{$call}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m-2026','output':[{$reasoning},{$message},{$call}],'usage':{'input_tokens':5,'output_tokens':6}}");
+
+		PushEvents(events);
+		request := AiRequest->New("hi");
+		request->AddTool(Sql());
+		reply := Read(Responses()->Stream(request));
+		Check("the stream worked", reply->IsOk());
+		Says("the pieces of the text", @pieces, "Hello world");
+		Says("the reply's text", reply->GetText(), "Hello world");
+		Says("the pieces of the thinking", @thoughts, "Hmm.");
+		Says("the call comes last", @kinds, "tool_call;");
+		Says("why it stopped", reply->GetStopReason(), "tool_calls");
+		Says("the id", reply->GetId(), "resp_1");
+		Says("the model that answered", reply->GetModel(), "m-2026");
+		Check("the usage", reply->GetInputTokens() = 5);
+		Check("the call's text", reply->GetToolCalls()->Size() = 1 & reply->GetToolCalls()->Get(0)->IsTextInput());
+		Says("asked to stream", At(Mock->Sent(), "stream"), "true");
+
+		again := Read(Responses()->ParseStream(Q(events)));
+		Says("ParseStream reads the same", again->GetText(), "Hello world");
+
+		head := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','output':[]}");
+		head += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		head += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'Half'");
+		PushEvents(head);
+		reply := Read(Responses()->Stream("hi"));
+		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");
+		Says("what it gave was handed out", @pieces, "Half");
+
+		PushEvents(head + "event: error\ndata: {'type':'error','message':'boom','code':'server_error'}\n\n");
+		Fails("an error event", Read(Responses()->Stream("hi")), AiStatus->Kind->PROTOCOL, "boom");
+
+		PushEvents(head + Event("response.failed", "'response':{'id':'resp_1','status':'failed','error':{'code':'x','message':'sunk'},'output':[]}"));
+		Fails("a failed response", Read(Responses()->Stream("hi")), AiStatus->Kind->PROTOCOL, "sunk");
+
+		PushEvents(head + Event("response.completed", "'response':{'id':'resp_1','status':'completed','output':[]}"));
+		Check("an end that lost what was said is not a reply", <>Read(Responses()->Stream("hi"))->IsOk());
+
+		Mock->Push(500, "application/json", Q("{'error':{'message':'down'}}"));
+		no_retry := Responses();
+		no_retry->SetEndpoint(Endpoint()->SetRetries(0));
+		failed := no_retry->Stream("hi");
+		Check("no piece from a failed stream", <>failed->HasNext());
+		Fails("its error", failed->GetReply(), AiStatus->Kind->HTTP, "down");
+	}
+
+	# ----- Chat Completions
+	function : Completion(message : String, finish : String) ~ String {
+		return "{'id':'chatcmpl_1','object':'chat.completion','model':'m-2026','system_fingerprint':'fp_1','choices':[{'index':0,'message':{$message},'finish_reason':'{$finish}'}],'usage':{'prompt_tokens':9,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2},'completion_tokens_details':{'reasoning_tokens':1}}}";
+	}
+
+	function : ChatWhole() ~ Nil {
+		"-- Chat: a whole reply"->PrintLine();
+		Push("{'id':'chatcmpl_1','object':'chat.completion','model':'m-2026','choices':[{'index':0,'message':{'role':'assistant','content':'A','reasoning_content':'because','annotations':[{'type':'url_citation','url_citation':{'url':'https://example.com/b','title':'B','start_index':0,'end_index':1}}]},'logprobs':{'content':[{'token':'A','logprob':-0.25}]},'finish_reason':'stop'},{'index':1,'message':{'role':'assistant','content':'B'},'finish_reason':'stop'}],'usage':{'prompt_tokens':9,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2},'completion_tokens_details':{'reasoning_tokens':1}}}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetCandidateCount(2);
+		reply := Chat()->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Says("the text", reply->GetText(), "A");
+		Says("what the server says it thought", reply->GetThinking(), "because");
+		Says("the raw stop reason", reply->GetRawStopReason(), "stop");
+		Says("the id", reply->GetId(), "chatcmpl_1");
+		Check("the usage", reply->GetInputTokens() = 9 & reply->GetCacheReadTokens() = 2 & reply->GetReasoningTokens() = 1);
+		Check("the citation", reply->GetCitations()->Size() = 1);
+		Check("the log probabilities", reply->GetLogprobs()->Size() = 1);
+		Check("the other answer", reply->GetCandidates()->Size() = 1);
+		if(reply->GetCandidates()->Size() = 1) {
+			Says("its text", reply->GetCandidates()->Get(0)->GetText(), "B");
+		};
+		Says("two were asked for", At(Mock->Sent(), "n"), "2");
+
+		Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'custom','custom':{'name':'run_sql','input':'SELECT 3'}},{'id':'c2','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}", "tool_calls"));
+		reply := Chat()->Generate("hi");
+		calls := reply->GetToolCalls();
+		Check("a custom and a function call", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Check("one takes text", calls->Get(0)->IsTextInput() & <>calls->Get(1)->IsTextInput());
+			Says("its text", calls->Get(0)->GetInput(), "SELECT 3");
+		};
+
+		Push(Completion("{'role':'assistant','content':null,'audio':{'id':'audio_1','data':'aGk=','transcript':'hi there','expires_at':5}}", "stop"));
+		spoken := Chat()->Generate("say hi");
+		Says("audio's transcript is the text", spoken->GetText(), "hi there");
+		Check("and its sound is media", spoken->GetMedia()->Size() = 1);
+		conversation := AiConversation->New();
+		conversation->AddUser("say hi");
+		conversation->AddAssistant(spoken, "openai");
+		conversation->AddUser("again");
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		Chat()->Generate(AiRequest->New(conversation));
+		Says("the audio is referred to", At(Mock->Sent(), "messages/1/audio/id"), "audio_1");
+		Says("in place of its transcript", At(Mock->Sent(), "messages/1/content"), "<none>");
+
+		Fails("a choice with no message", Chat()->ParseBody(Q("{'choices':[{'index':0,'finish_reason':'stop'}]}")), AiStatus->Kind->PROTOCOL, "message");
+		Fails("a custom call with no text", Chat()->ParseBody(Q(Completion("{'role':'assistant','tool_calls':[{'id':'c','type':'custom','custom':{'name':'f'}}]}", "tool_calls"))), AiStatus->Kind->PROTOCOL, "custom");
+		Fails("a usage that is not counts", Chat()->ParseBody(Q("{'choices':[{'message':{'content':'x'},'finish_reason':'stop'}],'usage':{'prompt_tokens':1.5}}")), AiStatus->Kind->PROTOCOL, "usage");
+	}
+
+	function : ChatRequest() ~ Nil {
+		"-- Chat: what goes out"->PrintLine();
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("look"));
+		parts->AddBack(AiPart->ImageUrl("https://example.com/a.png"));
+		parts->AddBack(AiPart->Image("image/png", "png"->ToByteArray()));
+		parts->AddBack(AiPart->Audio("audio/mpeg", "mp3"->ToByteArray()));
+		parts->AddBack(AiPart->Document("application/pdf", "%PDF"->ToByteArray()));
+		parts->AddBack(AiPart->FileRef("file_1", Nil));
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief.");
+		conversation->AddUserParts(parts);
+		request := AiRequest->New(conversation);
+		request->AddTool(Weather()->SetStrict(false));
+		request->AddTool(Sql());
+		options := request->GetOptions();
+		options->SetMaxTokens(50)->SetTemperature(0.0)->SetTopP(0.5)->SetSeed(7)->SetStop(["END"])->SetEffort("none");
+		options->SetVerbosity("high")->SetFrequencyPenalty(0.5)->SetPresencePenalty(0.25)->SetLogprobs(3);
+		options->SetToolChoice("run_sql")->SetParallelToolCalls(true)->SetSchema("answer", Schema());
+		request->SetStore(true);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		reply := Chat()->Generate(request);
+		Check("the call worked", reply->IsOk());
+
+		sent := Mock->Sent();
+		Says("the path", Mock->Path(), "/v1/chat/completions");
+		Says("the system prompt", At(sent, "messages/0/role"), "system");
+		Says("text", At(sent, "messages/1/content/0/type"), "text");
+		Says("an image by address", At(sent, "messages/1/content/1/image_url/url"), "https://example.com/a.png");
+		Says("an image by bytes", At(sent, "messages/1/content/2/image_url/url"), "data:image/png;base64,cG5n");
+		Says("audio", At(sent, "messages/1/content/3/input_audio/format"), "mp3");
+		Says("a document", At(sent, "messages/1/content/4/file/filename"), "document.pdf");
+		Says("an uploaded file", At(sent, "messages/1/content/5/file/file_id"), "file_1");
+		Says("max tokens", At(sent, "max_completion_tokens"), "50");
+		Says("seed", At(sent, "seed"), "7");
+		Says("stop", At(sent, "stop/0"), "END");
+		Says("effort", At(sent, "reasoning_effort"), "none");
+		Says("verbosity", At(sent, "verbosity"), "high");
+		Says("penalty", At(sent, "frequency_penalty"), "0.5");
+		Says("logprobs", At(sent, "logprobs"), "true");
+		Says("top logprobs", At(sent, "top_logprobs"), "3");
+		Says("strict off", At(sent, "tools/0/function/strict"), "false");
+		Says("a custom tool", At(sent, "tools/1/custom/format/grammar/syntax"), "regex");
+		Says("the choice", At(sent, "tool_choice/custom/name"), "run_sql");
+		Says("parallel", At(sent, "parallel_tool_calls"), "true");
+		Says("the schema", At(sent, "response_format/json_schema/name"), "answer");
+		Says("stored", At(sent, "store"), "true");
+
+		# a custom call and its result go back
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->FromText("c1", "run_sql", "SELECT 4"));
+		history := AiConversation->New();
+		history->AddUser("go");
+		history->AddAssistant(AiReply->New("", calls, "tool_calls", 0, 0), "openai");
+		history->AddToolResult("c1", "run_sql", "4", false);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		Chat()->Generate(AiRequest->New(history));
+		sent := Mock->Sent();
+		Says("a custom call", At(sent, "messages/1/tool_calls/0/custom/input"), "SELECT 4");
+		Says("its result", At(sent, "messages/2/tool_call_id"), "c1");
+	}
+
+	function : ChatUnsupported() ~ Nil {
+		"-- Chat: what cannot be said is not sent"->PrintLine();
+		before := Mock->Count();
+		previous := AiRequest->New("hi");
+		previous->SetPreviousReplyId("r");
+		Fails("a previous reply", Chat()->Generate(previous), AiStatus->Kind->UNSUPPORTED, "previous_reply_id");
+		thinking := AiRequest->New("hi");
+		thinking->GetOptions()->SetThinking(true);
+		Fails("thinking", Chat()->Generate(thinking), AiStatus->Kind->UNSUPPORTED, "thinking");
+		hosted := AiRequest->New("hi");
+		hosted->AddHostedTool(AiHostedTool->WebSearch());
+		Fails("a hosted tool", Chat()->Generate(hosted), AiStatus->Kind->UNSUPPORTED, "hosted_tools");
+
+		Fails("audio by address", Chat()->Generate(Asks(AiPart->Read("audio", Nil, "audio/wav", Nil, "https://example.com/a.wav", Nil))), AiStatus->Kind->UNSUPPORTED, "audio");
+		Fails("audio that is not wav or mp3", Chat()->Generate(Asks(AiPart->Audio("audio/ogg", "o"->ToByteArray()))), AiStatus->Kind->UNSUPPORTED, "wav");
+		Fails("a document by address", Chat()->Generate(Asks(AiPart->DocumentUrl("https://example.com/a.pdf"))), AiStatus->Kind->UNSUPPORTED, "document");
+
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("c", "get_weather", Nil));
+		conversation->AddAssistant(AiReply->New("", calls, "tool_calls", 0, 0), "openai");
+		result := AiPart->ToolResult("c", "get_weather", "see", false);
+		result->AddPart(AiPart->Image("image/png", "png"->ToByteArray()));
+		conversation->AddToolResult(result);
+		Fails("media in a tool result", Chat()->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "media");
+
+		count := AiRequest->New("hi");
+		count->GetOptions()->SetCandidateCount(2);
+		Fails("candidates in a stream", Chat()->Stream(count)->GetReply(), AiStatus->Kind->UNSUPPORTED, "candidate_count");
+		Check("nothing went out", Mock->Count() = before);
+	}
+
+	function : Asks(part : AiPart) ~ AiRequest {
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(part);
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		return AiRequest->New(conversation);
+	}
+
+	function : Chunk(delta : String, finish : String) ~ String {
+		return "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[{'index':0,'delta':{$delta},'finish_reason':{$finish}}]}\n\n";
+	}
+
+	function : ChatStream() ~ Nil {
+		"-- Chat: streamed"->PrintLine();
+		events := Chunk("{'role':'assistant','content':''}", "null");
+		events += Chunk("{'content':'Hel'}", "null");
+		events += Chunk("{'content':'lo'}", "null");
+		events += Chunk("{'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'get_weather','arguments':''}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':0,'function':{'arguments':'{\\'city\\':\\'Oslo\\'}'}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':1,'id':'c2','type':'custom','custom':{'name':'run_sql','input':'SELECT '}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':1,'custom':{'input':'5'}}]}", "null");
+		events += Chunk("{}", "'tool_calls'");
+		events += "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[],'usage':{'prompt_tokens':3,'completion_tokens':2}}\n\n";
+		events += "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Chat()->Stream("hi"));
+		Check("the stream worked", reply->IsOk());
+		Says("the pieces", @pieces, "Hello");
+		Says("the calls come last", @kinds, "tool_call;tool_call;");
+		Check("the usage", reply->GetInputTokens() = 3 & reply->GetOutputTokens() = 2);
+		Says("the id", reply->GetId(), "chatcmpl_2");
+		calls := reply->GetToolCalls();
+		Check("two calls", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Says("the arguments", calls->Get(0)->GetArgument("city"), "Oslo");
+			Says("the custom text", calls->Get(1)->GetInput(), "SELECT 5");
+		};
+		Says("asked to stream", At(Mock->Sent(), "stream"), "true");
+		Says("with the usage", At(Mock->Sent(), "stream_options/include_usage"), "true");
+
+		again := Read(Chat()->ParseStream(Q(events)));
+		Says("ParseStream reads the same", again->GetText(), "Hello");
+
+		PushEvents(Chunk("{'role':'assistant','content':'Half'}", "null"));
+		reply := Read(Chat()->Stream("hi"));
+		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");
+		Says("what it gave was handed out", @pieces, "Half");
+
+		PushEvents(Chunk("{'role':'assistant','content':'x'}", "null") + "data: {'error':{'message':'boom'}}\n\n");
+		Fails("an error in the stream", Read(Chat()->Stream("hi")), AiStatus->Kind->PROTOCOL, "boom");
+
+		PushEvents(Chunk("{'role':'assistant','refusal':'No.'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+		reply := Read(Chat()->Stream("hi"));
+		Fails("a refusal", reply, AiStatus->Kind->REFUSED, "content filter");
+		Says("its words came", @pieces, "No.");
+	}
+
+	# ----- the factory and replay
+	function : Factory() ~ Nil {
+		"-- AiModels"->PrintLine();
+		Says("openai", Named("openai:gpt-6-luna"), "openai-responses");
+		Says("openai-chat", Named("openai-chat:gpt-6-luna"), "openai");
+		Says("anthropic", Named("anthropic:claude-sonnet-5-6"), "anthropic");
+		Says("gemini", Named("gemini:g"), "gemini");
+		Says("gemini interactions", Named("gemini-interactions:g"), "gemini-interactions");
+		Says("ollama, whose model holds a colon", Named("ollama:qwen3:8b"), "ollama");
+		made := AiModels->Open("ollama:qwen3:8b");
+		Check("its model", made->GetSettings()->Find("qwen3:8b") > -1);
+		Check("an unknown provider", AiModels->Open("nobody:m") = Nil);
+		Check("no model", AiModels->Open("openai:") = Nil);
+		Check("no provider", AiModels->Open("gpt-6-luna") = Nil);
+		Check("Nil", AiModels->Open(Nil) = Nil);
+		Check("a log that is not there", AiModels->Open("replay:no-such-log.jsonl") = Nil);
+		Check("an embedder", AiModels->OpenEmbedder("openai:text-embedding-3-small") <> Nil);
+		Check("an ollama embedder", AiModels->OpenEmbedder("ollama:nomic-embed-text") <> Nil);
+		Check("no embedder", AiModels->OpenEmbedder("anthropic:x") = Nil);
+	}
+
+	function : Named(name : String) ~ String {
+		model := AiModels->Open(name);
+		return model = Nil ? "<none>" : model->GetName();
+	}
+
+	function : Replay() ~ Nil {
+		"-- recorded and replayed"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[]},{'type':'custom_tool_call','id':'ctc_1','call_id':'call_7','name':'run_sql','input':'SELECT 7'}]";
+		path := "openai_http_test_log.jsonl";
+		File->Delete(path);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+
+		Push(Response(output));
+		Push(Response("[" + Message("seven") + "]"));
+		first := Turns(model);
+		Says("recorded", first, "SELECT 7|seven");
+		Check("saved", log->Save(path));
+
+		before := Mock->Count();
+		replay := AiModels->Open("replay:{$path}");
+		Check("the replay opens", replay <> Nil);
+		if(replay <> Nil) {
+			Says("by the recorded provider's name", replay->GetName(), "openai-responses");
+			Says("the same turns", Turns(replay), "SELECT 7|seven");
+		};
+		Check("with nothing sent", Mock->Count() = before);
+		File->Delete(path);
+	}
+
+	# a call, its result, and the answer
+	# ----- a key too short to be told from a word
+	function : Keyed(model : AiModel, key : String) ~ AiModel {
+		model->SetEndpoint(Endpoint()->SetKey(key)->SetRetries(0));
+		return model;
+	}
+
+	function : ShortKeys() ~ Nil {
+		"-- a short key and the answer's words"->PrintLine();
+		said := Completion("{'role':'assistant','content':'ollama runs ollama','tool_calls':[{'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'ollama\\'}'}}]}", "tool_calls");
+		Push(said);
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("the key went out", Mock->Auth(), "Bearer ollama");
+		Says("whole chat: the words stay", reply->GetText(), "ollama runs ollama");
+		Check("one call", reply->GetToolCalls()->Size() = 1);
+		if(reply->GetToolCalls()->Size() = 1) {
+			Says("and its arguments", reply->GetToolCalls()->Get(0)->GetArgument("city"), "ollama");
+		};
+		Says("and the raw form", At(reply->GetRaw(), "choices/0/message/content"), "ollama runs ollama");
+
+		events := Chunk("{'role':'assistant','content':'oll'}", "null") + Chunk("{'content':'ama runs'}", "null")
+			+ Chunk("{}", "'stop'") + "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Stream("hi"));
+		Says("streamed chat: the words stay", reply->GetText(), "ollama runs");
+		Says("and the pieces", @pieces, "ollama runs");
+
+		Push(Response("[" + Message("ollama says ollama") + "]"));
+		reply := Keyed(OpenAIModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("whole response: the words stay", reply->GetText(), "ollama says ollama");
+
+		Push("{'type':'message','id':'msg_1','role':'assistant','model':'m','content':[{'type':'text','text':'ollama here'}],'stop_reason':'end_turn','usage':{'input_tokens':1,'output_tokens':1}}");
+		reply := Keyed(AnthropicModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("Claude: the words stay", reply->GetText(), "ollama here");
+
+		Push("{'candidates':[{'content':{'role':'model','parts':[{'text':'ollama here'}]},'finishReason':'STOP'}]}");
+		reply := Keyed(GeminiModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("Gemini: the words stay", reply->GetText(), "ollama here");
+
+		Push(Completion("{'role':'assistant','content':'seven77 and eight888'}", "stop"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "seven77")->Generate("hi");
+		Says("seven characters stay", reply->GetText(), "seven77 and eight888");
+		Push(Completion("{'role':'assistant','content':'seven77 and eight888'}", "stop"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "eight888")->Generate("hi");
+		Says("eight are struck", reply->GetText(), "seven77 and [redacted]");
+
+		# errors, headers and what a log keeps are as they were
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad key ollama'}}"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Check("an HTTP error still strikes it", <>reply->IsOk() & reply->GetError()->Has("[redacted]") & <>reply->GetError()->Has("ollama"));
+		Push("{'error':{'message':'bad key ollama'}}");
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Check("so does an error in a good answer", <>reply->IsOk() & <>reply->GetError()->Has("ollama"));
+		PushEvents(Chunk("{'role':'assistant','content':'x'}", "null") + "data: {'error':{'message':'bad key ollama'}}\n\n");
+		reply := Read(Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Stream("hi"));
+		Check("and one in a stream", <>reply->IsOk() & reply->GetError()->Has("bad key") & <>reply->GetError()->Has("ollama"));
+
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(AiEndpoint->New(Endpoint()->GetUrl())->AddHeader("Authorization", "Bearer tiny12"));
+		Push(Completion("{'role':'assistant','content':'tiny12 is it'}", "stop"));
+		reply := model->Generate("hi");
+		Says("a header's credential is struck as before", reply->GetText(), "[redacted] is it");
+
+		recorded := Keyed(OpenAIChatModel->New("m", Nil), "ollama");
+		log := AiLog->New();
+		recorded->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'ollama runs'}", "stop"));
+		reply := recorded->Generate("hi");
+		Says("with a log, the words stay", reply->GetText(), "ollama runs");
+		wire := reply->GetResponseBody() ?? "";
+		Check("and the recorded body strikes it as before", wire->Has("[redacted] runs"));
+	}
+
+	function : Turns(model : AiModel) ~ String {
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		request := AiRequest->New(conversation);
+		request->AddTool(Sql());
+		reply := model->Generate(request);
+		if(<>reply->IsOk() | reply->GetToolCalls()->Size() <> 1) {
+			return reply->GetError() ?? "<no call>";
+		};
+		call := reply->GetToolCalls()->Get(0);
+		said := call->IsTextInput() ? call->GetInput() : "<arguments>";
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddToolResult(call->GetId(), call->GetName(), "7", false);
+		answer := model->Generate(request);
+		if(<>answer->IsOk()) {
+			return answer->GetError();
+		};
+		text := answer->GetText();
+		return "{$said}|{$text}";
+	}
+}

@@ -693,25 +693,10 @@ class McpCoreTest {
 
 		tool := bridge->GetTools()->Get(0);
 		Check("a tool holds what a definition is made of: name, description, input schema", tool->GetName()->Equals("add") & tool->GetInputSchema()->Get("type")->GetString()->Equals("object") & tool->GetDescription()->Equals("Add two integers"));
-		openai := bridge->ToOpenAiJson();
-		Check("OpenAI tool definitions: type function, parameters", openai->Get(0)->Get("type")->GetString()->Equals("function") & openai->Get(0)->Get("function")->Get("parameters")->Get("required")->Size() = 2);
+		# the schema is what AiToolSpec->New takes: the required names are in it
+		Check("a tool's input schema lists what is required", tool->GetInputSchema()->Get("required")->Size() = 2);
 
-		funcs := bridge->GetFunctions();
-		Check("the bridge builds the function map the Gemini and OpenAI clients take", funcs->Size() = 7 & funcs->Has("add"));
-		pair := funcs->Find("add");
-		function_type := pair->GetFirst();
-		Check("its function type has the name, the parameters and the description", function_type->GetName()->Equals("add") & function_type->GetParams()->Size() = 2 & function_type->GetDesc()->Equals("Add two integers"));
-		json := JsonParser->TextToElement(function_type->ToString());
-		Check("and serializes with its required list", json <> Nil & json->Get("properties")->Has("a") & json->Get("required")->Size() = 2);
-
-		func := pair->GetSecond()->Get();
 		input := JsonParser->TextToElement("{\"a\":5,\"b\":6}");
-		output := func(input);
-		Check("the function runs the tool through the client", output <> Nil & output->Get("result")->GetString()->Equals("11"));
-		failing := funcs->Find("fails")->GetSecond()->Get();
-		output := failing(JsonParser->TextToElement("{}"));
-		Check("a tool that failed comes back as an error", output->Get("error")->GetString()->Equals("the disk is full"));
-
 		Check("Run returns the text of the result", bridge->Run("add", input)->Equals("11"));
 		Check("Run marks a failed tool", bridge->Run("fails", JsonParser->TextToElement("{}"))->Equals("error: the disk is full"));
 		Check("and a call the server refused", bridge->Run("nope", JsonParser->TextToElement("{}"))->StartsWith("error: "));

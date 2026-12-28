@@ -147,23 +147,18 @@ class Http3Example {
 ### OpenAI Realtime API
 ```ruby
 # OpenAI Realtime API - get text AND audio responses
-response := Realtime->Respond("How many James Bond movies have been made?",
-                              "gpt-4o-realtime-preview-2025-06-03", token);
-if(response <> Nil & response->GetFirst() <> Nil & response->GetSecond() <> Nil) {
-  # get text
-  text := response->GetFirst();
-  text_size := text->Size();
-  "text: size={$text_size}, text='{$text}'"->PrintLine();
+# compile with -lib openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc,sdl2
+reply := Realtime->Respond(Nil, "How many James Bond movies have been made?",
+                           API.OpenAI.Models->GPT_REALTIME_2_1_MINI());
+if(reply->IsOk()) {
+  "text: '{$(reply->GetText())}'"->PrintLine();
 
-  # get audio
-  audio := response->GetSecond();
-  audio_bytes := audio->Get();
-  audio_bytes_size := audio_bytes->Size();
-  "audio: size={$audio_bytes_size}"->PrintLine();
-
-  # play audio
-  "---\nplaying..."->PrintLine();
-  Mixer->PlayPcm(audio_bytes, 22050, AudioFormat->SDL_AUDIO_S16LSB, 1);
+  # the audio is 24 kHz, 16-bit, mono PCM
+  media := reply->GetMedia();
+  if(media->Size() > 0) {
+    "---\nplaying..."->PrintLine();
+    Mixer->PlayPcm(media->Get(0)->GetData(), 24000, AudioFormat->SDL_AUDIO_S16LSB, 1);
+  };
 };
 ```
 
@@ -200,26 +195,30 @@ else {
 bytes := System.IO.Filesystem.FileReader->ReadBinaryFile("../gemini/thirteen.png");
 bytes->Size()->PrintLine();
 
-image := API.OpenAI.ImageQuery->New("What number is this?", bytes, API.OpenAI.ImageQuery->MimeType->PNG);
-file_query := Collection.Pair->New("user", image)<String, API.OpenAI.ImageQuery>;
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("What number is this?"));
+parts->AddBack(AiPart->Image("image/png", bytes));
+conversation := AiConversation->New();
+conversation->AddUserParts(parts);
 
-response := Response->Respond("gpt-4o-mini", file_query, token);
-if(response = Nil) {
-  Response->GetLastError()->ErrorLine();
+reply := OpenAIModel->New("gpt-6-luna")->Generate(AiRequest->New(conversation));
+if(<>reply->IsOk()) {
+  reply->GetError()->ErrorLine();
   return;
 };
 
-response->GetText()->PrintLine();
+reply->GetText()->PrintLine();
 ```
 
 ### OpenAI Content Moderation
 ```ruby
-# Check text for policy violations — returns per-category flags and scores
-result := Moderation->Check("I love programming!", token);
-if(result <> Nil) {
-  "Flagged: {$result->IsFlagged()}"->PrintLine();
-  if(result->IsFlagged()) {
-    score := result->GetScore("violence");
+# Check text for policy violations: per-category flags and scores
+result := Moderation->Check(Nil, "I love programming!", API.OpenAI.Models->OMNI_MODERATION_LATEST());
+if(result->IsOk()) {
+  verdict := result->Get();
+  "Flagged: {$(verdict->IsFlagged())}"->PrintLine();
+  if(verdict->IsFlagged()) {
+    score := verdict->GetScore("violence");
     "violence score: {$score}"->PrintLine();
   };
 };
@@ -229,17 +228,16 @@ if(result <> Nil) {
 ```ruby
 # Submit a batch of requests (up to 50k) for async processing at 50% cost
 file_id := "file-abc123";   # upload a .jsonl of requests first
-job := Batch->Create(file_id, "/v1/chat/completions", token);
-if(job <> Nil) {
-  "batch id: {$job->GetId()}"->PrintLine();
-  "status: {$job->GetStatus()}"->PrintLine();   # "validating" → "in_progress" → "completed"
-};
+job := Batch->Create(Nil, file_id, "/v1/chat/completions");
+if(job->IsOk()) {
+  "batch id: {$(job->Get()->GetId())}"->PrintLine();
+  "status: {$(job->Get()->GetStatus())}"->PrintLine();   # "validating", "in_progress", "completed"
 
-# Poll later
-job := Batch->Get(job->GetId(), token);
-if(job->IsComplete()) {
-  output_file_id := job->GetOutputFileId();
-  "output file: {$output_file_id}"->PrintLine();
+  # Poll later
+  later := Batch->Get(Nil, job->Get()->GetId());
+  if(later->IsOk() & later->Get()->IsComplete()) {
+    "output file: {$(later->Get()->GetOutputFileId())}"->PrintLine();
+  };
 };
 ```
 

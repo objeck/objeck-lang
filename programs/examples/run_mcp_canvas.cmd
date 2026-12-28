@@ -44,7 +44,7 @@ if not defined TREE (
 )
 
 set OBE=%TEMP%\mcp_canvas.obe
-"%TREE%\bin\obc.exe" -src "%HERE%\mcp_canvas.obs" -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2 -dest "%OBE%"
+"%TREE%\bin\obc.exe" -src "%HERE%\mcp_canvas.obs" -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,sdl2 -dest "%OBE%"
 if errorlevel 1 exit /b 1
 
 set OBJECK_LIB_PATH=%TREE%\lib

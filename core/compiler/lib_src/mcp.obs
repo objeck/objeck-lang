@@ -4704,7 +4704,7 @@ bundle API.MCP {
 	}
 
 	#~
-	Turns the tools of a connected server into the tool definitions the OpenAI client takes, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools
+	Lists the tools of a connected server for a model and runs the calls the model makes through the server. An agent of API.Agent takes the server's tools with McpAgentTools
 	```
 	client := McpClient->Http("http://127.0.0.1:8080/mcp");
 	client->Initialize("agent", "1.0");
@@ -4714,9 +4714,6 @@ bundle API.MCP {
 	each(tool in bridge->GetTools()) {
 	  chat->AddTool(API.AI.AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
 	};
-
-	# OpenAI: the same map its Chat calls take
-	funcs := bridge->GetFunctions();
 
 	# run a call the model asked for
 	text := bridge->Run("add", input_json);
@@ -4745,107 +4742,6 @@ bundle API.MCP {
 		}
 
 		#~
-		Gets the tool definitions as the JSON array OpenAI function calling takes ({"type":"function","function":{name, description, parameters}})
-		@return JSON array
-		~#
-		method : public : ToOpenAiJson() ~ JsonElement {
-			list := JsonElement->New(JsonElement->JsonType->ARRAY);
-			each(tool in @tools) {
-				func := JsonElement->New(JsonElement->JsonType->OBJECT);
-				func->Insert("name", tool->GetName());
-				if(tool->GetDescription() <> Nil) {
-					func->Insert("description", tool->GetDescription());
-				};
-				func->Insert("parameters", tool->GetInputSchema());
-
-				item := JsonElement->New(JsonElement->JsonType->OBJECT);
-				item->Insert("type", "function");
-				item->Insert("function", func);
-				list->Add(item);
-			};
-			return list;
-		}
-
-		#~
-		Gets one tool as a FunctionType, which the OpenAI client takes with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)
-		@param tool the tool
-		@return function type
-		~#
-		method : public : ToFunctionType(tool : McpTool) ~ FunctionType {
-			params := Map->New()<String, ParameterType>;
-			schema := tool->GetInputSchema();
-			props := schema->Get("properties");
-			if(props <> Nil & props->GetType() = JsonElement->JsonType->OBJECT) {
-				each(name in props->GetNames()) {
-					params->Insert(name, ToParameterType(props->Get(name)));
-				};
-			};
-
-			required := Vector->New()<String>;
-			required_json := schema->Get("required");
-			if(required_json <> Nil & required_json->GetType() = JsonElement->JsonType->ARRAY) {
-				for(i := 0; i < required_json->Size(); i += 1;) {
-					required->AddBack(required_json->Get(i)->GetString());
-				};
-			};
-
-			required_names := String->New[required->Size()];
-			each(i : required) {
-				required_names[i] := required->Get(i);
-			};
-
-			description := tool->GetDescription();
-			description := description ?? "";
-			return FunctionType->New(tool->GetName(), params, required_names, description);
-		}
-
-		#~
-		Maps one property of an input schema to a parameter type: number, integer, object and boolean map to their types, anything else to a string. An array maps to its item type as an array
-		@param prop the property's schema
-		@return the parameter type
-		~#
-		method : ToParameterType(prop : JsonElement) ~ ParameterType {
-			kind := McpMessage->Str(prop, "type");
-			description := McpMessage->Str(prop, "description");
-			is_array := false;
-
-			if(kind <> Nil & kind->Equals("array")) {
-				is_array := true;
-				kind := McpMessage->Str(prop->Get("items"), "type");
-			};
-
-			type := ParameterType->Type->STRING;
-			if(kind <> Nil) {
-				if(kind->Equals("number")) {
-					type := ParameterType->Type->NUMBER;
-				}
-				else if(kind->Equals("integer")) {
-					type := ParameterType->Type->INTEGER;
-				}
-				else if(kind->Equals("object")) {
-					type := ParameterType->Type->OBJECT;
-				}
-				else if(kind->Equals("boolean")) {
-					type := ParameterType->Type->BOOLEAN;
-				};
-			};
-
-			return ParameterType->New(type, is_array, description);
-		}
-
-		#~
-		Gets the tools as the map of function type and function the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {"result": text} or, for a tool that failed, {"error": text}
-		@return map of tool name to function type and function
-		~#
-		method : public : GetFunctions() ~ Map<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>> {
-			funcs := Map->New()<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>;
-			each(tool in @tools) {
-				funcs->Insert(tool->GetName(), Pair->New(ToFunctionType(tool), McpBridgeFunction->Make(@client, tool->GetName()))<FunctionType, Func2Ref<JsonElement, JsonElement>>);
-			};
-			return funcs;
-		}
-
-		#~
 		Runs a tool call a model asked for
 		@param name tool name
 		@param input the model's arguments, a JSON object
@@ -4863,47 +4759,6 @@ bundle API.MCP {
 				return "error: {$text}";
 			};
 			return text;
-		}
-	}
-
-	# Binds a client and a tool name to a function a model client can call. A lambda cannot call an instance method, so it calls a static function and carries the client and the tool name with it. The client lives in the function itself, not in a table shared by every caller: an earlier version kept a static table of clients under a counter key, and two threads making functions at once corrupted the table and could get the same key
-	class : private : McpBridgeFunction {
-		#~
-		Makes a function that calls a tool through a client. The function holds the client and the name, so it is complete when it is returned and no state is shared between callers of Make
-		@param client the client
-		@param name tool name
-		@return a function from the model's arguments to {"result": text} or {"error": text}
-		~#
-		function : Make(client : McpClient, name : String) ~ Func2Ref<JsonElement, JsonElement> {
-			# a copy of the name: the String the caller passes can be the one its tool metadata exposes, and a caller
-			# that changes that String must not change what this function calls
-			fixed := String->New(name);
-			return Func2Ref->New(\(input) => McpBridgeFunction->Invoke(client, fixed, input))<JsonElement, JsonElement>;
-		}
-
-		#~
-		Calls a tool through the client the function was made with
-		@param client the client
-		@param name tool name
-		@param input the model's arguments; Nil is treated as an empty object
-		@return an object with "result" (the text), or "error" for a failed call or a tool that reported an error
-		~#
-		function : Invoke(client : McpClient, name : String, input : JsonElement) ~ JsonElement {
-			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
-			input := input ?? McpMessage->EmptyObject();
-
-			result := client->CallTool(name, input);
-			if(result = Nil) {
-				reason := client->GetError();
-				reply->Insert("error", reason);
-			}
-			else if(result->IsError()) {
-				reply->Insert("error", result->GetText());
-			}
-			else {
-				reply->Insert("result", result->GetText());
-			};
-			return reply;
 		}
 	}
 

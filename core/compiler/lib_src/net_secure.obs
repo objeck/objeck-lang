@@ -670,7 +670,7 @@ if(html <> Nil) {
 		client := Web.HTTP.HttpsClient->New();
 		client->AddHeader("Authorization", "Bearer mykey");
 		url := Web.HTTP.Url->New("https://api.openai.com/v1/chat/completions");
-		body := "{\"model\":\"gpt-4o\",\"stream\":true,\"messages\":[]}"->ToByteArray();
+		body := "{\"model\":\"gpt-6-luna\",\"stream\":true,\"messages\":[]}"->ToByteArray();
 		stream := client->StreamPost(url, body, "application/json");
 		if(stream <> Nil) {
 		  while(stream->HasNext()) {

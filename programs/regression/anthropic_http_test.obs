@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc,agent
 #~
 AnthropicModel over the wire, against a local HTTPS server that speaks the
 Messages API shape: the headers a request carries (x-api-key, anthropic-version,
@@ -290,12 +290,16 @@ class AnthropicMock from HttpsRequestHandler {
 		};
 
 		# a turn the server paused, and its end
+		if(key->Equals("pause-forever")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_f\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Still. \"}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
 		if(key->Equals("pause-key")) {
 			if(body->Find("srvtoolu_p") > -1) {
 				response->SetCodeContent(200, "{\"id\":\"msg_q\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Done searching.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 				return false;
 			};
-			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Searching. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 			return false;
 		};
 
@@ -1129,6 +1133,20 @@ class AnthropicHttpTest {
 		conversation->AddAssistant(reply, "anthropic");
 		reply := model->Generate(request);
 		Check("sent back, it goes on to its end", reply->IsOk() & Same(reply->GetText(), "Done searching."));
+
+		# an agent sends it back itself, and its answer is the whole turn. The mock ends the turn only when the
+		# paused one came back to it
+		result := API.Agent.Agent->New(Model("pause-key"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("an agent goes on with a paused turn", Same(result->GetStopReason(), "completed") & Same(result->GetText(), "Searching. Done searching."));
+		Check("in two steps", result->GetSteps()->Size() = 2);
+
+		agent := API.Agent.Agent->New(Model("pause-forever"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(3);
+		result := agent->Run("search");
+		error := result->GetError() ?? "";
+		Check("a turn that stays paused ends at the step limit", Same(result->GetStopReason(), "budget_steps") & Has(error, "paused"));
+		Check("after that many calls", result->GetSteps()->Size() = 3 & result->GetModelCalls() = 3);
+		Check("with what the turn had said", Same(result->GetText(), "Still. Still. Still. "));
 	}
 
 	function : TestRecordedStream() ~ Nil {

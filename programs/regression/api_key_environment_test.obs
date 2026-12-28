@@ -1,14 +1,14 @@
 # EXTRA_LIBS: openai,gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
-Where each AI library finds its API key (gate 77): the key the program set, else the environment variable, else
+Where each AI library finds its API key (gate 77): the key the program set (on the endpoint), else the environment variable, else
 the first line of the key file in the working directory, the order the API.AI adapters use.
 
 * OpenAI: OPENAI_API_KEY
 * Gemini (API.AI and the gemini library): GOOGLE_API_KEY, else GEMINI_API_KEY
 * AnthropicModel: ANTHROPIC_API_KEY, Ollama: OLLAMA_API_KEY (as before)
 
-A blank variable is not a key, and SetApiKey is not overruled by the environment.
+A blank variable is not a key, and SetKey is not overruled by the environment.
 ~#
 class ApiKeyEnvironmentTest {
 	@fails : static : Int;
@@ -27,25 +27,23 @@ class ApiKeyEnvironmentTest {
 		Runtime->SetEnvironmentVariable("ANTHROPIC_API_KEY", "");
 		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
-		API.OpenAI.EndPoint->SetApiKey(Nil);
 	}
 
 	function : Main(args : String[]) ~ Nil {
 		Clear();
 		# a key file in the working directory would answer when the environment does not: none here
-		Check("OpenAI: nothing set, no key", API.OpenAI.EndPoint->GetApiKey() = Nil);
+		Check("OpenAI: nothing set, no key", OpenAiKey(Nil) = Nil);
 
 		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "  env-openai-key-1  ");
-		Check("OpenAI reads OPENAI_API_KEY, trimmed", Same(API.OpenAI.EndPoint->GetApiKey(), "env-openai-key-1"));
+		Check("OpenAI reads OPENAI_API_KEY, trimmed", Same(OpenAiKey(Nil), "env-openai-key-1"));
 		Clear();
 
-		API.OpenAI.EndPoint->SetApiKey("set-openai-key-2");
 		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "env-openai-key-1");
-		Check("OpenAI: SetApiKey comes first", Same(API.OpenAI.EndPoint->GetApiKey(), "set-openai-key-2"));
+		Check("OpenAI: SetKey comes first", Same(OpenAiKey("set-openai-key-2"), "set-openai-key-2"));
 		Clear();
 
 		Runtime->SetEnvironmentVariable("OPENAI_API_KEY", "   ");
-		Check("OpenAI: a blank variable is not a key", API.OpenAI.EndPoint->GetApiKey() = Nil);
+		Check("OpenAI: a blank variable is not a key", OpenAiKey(Nil) = Nil);
 		Clear();
 
 		Gemini();
@@ -66,6 +64,29 @@ class ApiKeyEnvironmentTest {
 			Runtime->Exit(1);
 		};
 		"PASS: api_key_environment_test"->PrintLine();
+	}
+
+	# the key an OpenAI service would send, with 'key' set on its endpoint when there is one; looking it up
+	# sends nothing
+	function : OpenAiKey(key : String) ~ String {
+		endpoint := API.AI.AiEndpoint->OpenAI();
+		if(key <> Nil) {
+			endpoint->SetKey(key);
+		};
+		header := API.OpenAI.OpenAIService->Rest(endpoint)->KeyHeader();
+		if(<>header->IsOk()) {
+			error := header->GetError();
+			return "refused: {$error}";
+		};
+		values := header->Get();
+		if(values->Size() < 2) {
+			return Nil;
+		};
+		value := values->Get(1);
+		if(<>value->StartsWith("Bearer ")) {
+			return value;
+		};
+		return value->SubString(7, value->Size() - 7);
 	}
 
 	# what the gemini library and the Gemini models look a key up as. Which of the variables was read shows in what

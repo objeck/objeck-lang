@@ -3,39 +3,20 @@ A browser chat over the Responses API.
 
   obr chatbot <port> "<instructions for the model>"
 
-The key is read from 'openai_api_key.dat'.
+The key comes from OPENAI_API_KEY or openai_api_key.dat.
 ~#
 
-use Collection, Web.HTTP.Server, API.OpenAI.Responses, Data.JSON;
+use Collection, Web.HTTP.Server, API.AI, Data.JSON;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() = 2) {
-			token_id := GetApiKey();
-
 			params := Map->New()<String, Compare>;
-			params->Insert("token_id", token_id);
 			params->Insert("instructions", args[1]);
 
 			RequestHandler->SetParams(params);
 			WebServer->Serve(RequestHandler->New()->GetClass(), args[0]->ToInt(), false);
 		};
-	}
-
-	function : GetApiKey() ~ String {
-		filename := "openai_api_key.dat";
-		token := System.IO.Filesystem.FileReader->ReadFile(filename);
-		if(token <> Nil) {
-			token := token->Trim();
-			if(<>token->StartsWith("sk-")) {
-				">>> Unable to read token from file: '{$filename}' <<"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
-			return token;
-		};
-
-		return Nil;
 	}
 }
 
@@ -45,7 +26,6 @@ class RequestHandler from HttpRequestHandler {
 	@static_js : static : String;
 	@previous_id : static : String;
 	@instructions : static : String;
-	@token : static : String;
 	@params : static : Map<String, Compare>;
 
 	function : SetParams(params : Map<String, Compare>) ~ Nil {
@@ -60,7 +40,6 @@ class RequestHandler from HttpRequestHandler {
 			@static_css := System.IO.Filesystem.FileReader->ReadFile("chatbot.css");
 			@static_js := System.IO.Filesystem.FileReader->ReadFile("chatbot.js");
 			
-			@token := @params->Find("token_id")->As(String);
 			@instructions := @params->Find("instructions")->As(String);
 		};
 	}
@@ -84,16 +63,22 @@ class RequestHandler from HttpRequestHandler {
 		query := request->GetContent();
 		if(query <> Nil & query->Size() > 0) {
 			# one conversation for every visitor: this is a single-user sample
-			chat := ResponseRequest->New("gpt-6-luna", query);
-			chat->SetInstructions(@instructions);
+			conversation := AiConversation->New();
+			conversation->SetSystem(@instructions);
+			conversation->AddUser(query);
+			asked := AiRequest->New(conversation);
+			# naming the previous reply carries the conversation on: only the new message is sent
 			if(@previous_id <> Nil) {
-				chat->SetPreviousResponseId(@previous_id);
+				asked->SetPreviousReplyId(@previous_id);
 			};
 
-			reply := chat->Send(@token);
-			if(reply <> Nil) {
+			reply := OpenAIModel->New("gpt-6-luna")->Generate(asked);
+			if(reply->IsOk()) {
 				@previous_id := reply->GetId();
 				response->SetCodeContent(200, JsonElement->New(reply->GetText())->ToString());
+			}
+			else {
+				reply->GetError()->ErrorLine();
 			};
 		};
 

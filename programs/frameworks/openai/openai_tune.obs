@@ -1,126 +1,129 @@
-use Collection, API.OpenAI, API.OpenAI.Tuning, System.IO.Filesystem, Data.JSON, Data.CSV;
+# the key comes from OPENAI_API_KEY or openai_api_key.dat; a Nil endpoint is OpenAI's own address
+
+use Collection, API.OpenAI, API.OpenAI.Tuning, System.IO.Filesystem;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
-		token := GetApiKey();
-		if(token <> Nil & args->Size() > 0) {
+		if(args->Size() > 0) {
 			command := args[0];
 
 			if(command->Equals("upload") & args->Size() = 2) {
 				filename := args[1];
 				data := FileReader->ReadFile(filename)->ToByteArray();
-				API.OpenAI.File->Create(filename, "fine-tune", data, token)->PrintLine();
+				file := API.OpenAI.File->Create(Nil, filename, "fine-tune", data);
+				if(file->IsOk()) {
+					file->Get()->GetId()->PrintLine();
+				}
+				else {
+					file->GetError()->PrintLine();
+				};
 			}
 			else if(command->Equals("list-files")) {
-				files := API.OpenAI.File->ListFiles(token);
-				if(files <> Nil) {
-					each(file in files) {
+				files := API.OpenAI.File->ListFiles(Nil);
+				if(files->IsOk()) {
+					each(file in files->Get()) {
 						name := file->GetFilename();
 						id := file->GetId();
 						"file='{$name}', id='{$id}'"->PrintLine();
 					};
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					files->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("get-file") & args->Size() = 2) {
 				file_id := args[1];
 
-				content := API.OpenAI.File->Retrieve(file_id, token);
-				if(content <> Nil) {
-					content->PrintLine();
+				content := API.OpenAI.File->Retrieve(Nil, file_id);
+				if(content->IsOk()) {
+					content->Get()->GetText()->PrintLine();
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					content->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("list-checkpoints") & args->Size() = 2) {
 				job_id := args[1];
-				checkpoints := API.OpenAI.Tuning.Tuner->ListCheckpoints(job_id, 2, token);
-				if(checkpoints <> Nil) {
-					each(checkpoint in checkpoints) {
+				checkpoints := Tuner->ListCheckpoints(Nil, job_id, 2);
+				if(checkpoints->IsOk()) {
+					each(checkpoint in checkpoints->Get()) {
 						checkpoint->ToString()->PrintLine();
 					};
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					checkpoints->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("load-checkpoint") & args->Size() = 2) {
 				job_id := args[1];
-				checkpoint := API.OpenAI.Tuning.Tuner->Load(job_id, token);
-				if(checkpoint <> Nil) {
-					checkpoint->ToString()->PrintLine();
+				checkpoint := Tuner->Load(Nil, job_id);
+				if(checkpoint->IsOk()) {
+					checkpoint->Get()->ToString()->PrintLine();
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					checkpoint->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("cancel-job")) {
-				job_id := args[1]
-				job := API.OpenAI.Tuning.Tuner->Load(job_id, token);
-				if(job <> Nil) {
-					job := job->Cancel(job->GetId(), token);
-					job->GetStatus()->PrintLine();
+				job_id := args[1];
+				cancelled := Tuner->Cancel(Nil, job_id);
+				if(cancelled->IsOk()) {
+					cancelled->Get()->GetStatus()->PrintLine();
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					cancelled->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("list-jobs")) {
-				jobs := API.OpenAI.Tuning.Tuner->ListJobs(2, token);
-				if(jobs <> Nil) {
-					each(job in jobs) {
+				jobs := Tuner->ListJobs(Nil, 2);
+				if(jobs->IsOk()) {
+					each(job in jobs->Get()) {
 						id := job->GetId();
 						status := job->GetStatus();
 						"job={$id}, status='{$status}"->PrintLine();
 					};
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					jobs->GetError()->PrintLine();
 				};
 			}
 			else if(command->Equals("list-events") & args->Size() = 2) {
 				job_id := args[1];
-				events := API.OpenAI.Tuning.Tuner->ListEvents(job_id, token);
-				if(events <> Nil) {
-					each(event in events) {
+				events := Tuner->ListEvents(Nil, job_id);
+				if(events->IsOk()) {
+					each(event in events->Get()) {
 						event->ToString()->PrintLine();
 					};
 				}
 				else {
-					API.OpenAI.File->GetLastError()->PrintLine();
+					events->GetError()->PrintLine();
 				};
 			}
-			else if(command->Equals("create-job") & args->Size() = 2) {
+			else if(command->Equals("create-job") & args->Size() = 3) {
 				filename := args[1];
-				file := API.OpenAI.File->LoadOrCreate(filename, "fine-tune", token);
+				uploaded := API.OpenAI.File->LoadOrCreate(Nil, filename, "fine-tune");
+				if(<>uploaded->IsOk()) {
+					uploaded->GetError()->ErrorLine();
+					return;
+				};
 
+				file := uploaded->Get();
 				name := file->GetFilename();
 				id := file->GetId();
 				"file='{$name}', id='{$id}'"->PrintLine();
 
-				# self-serve fine-tuning closes on 2026-12-15: OpenAI refuses new jobs for most accounts
-				tuning_job := Tuner->Create("gpt-4.1-mini-2025-04-14", id, token);
-				if(tuning_job = Nil) {
-					Tuner->GetLastError()->ErrorLine();
+				# self-serve fine-tuning closes on 2026-12-15: OpenAI refuses new jobs for most accounts. The base
+				# model is given, since which can still be tuned depends on the account
+				tuning_job := Tuner->Create(Nil, args[2], id);
+				if(<>tuning_job->IsOk()) {
+					tuning_job->GetError()->ErrorLine();
 					return;
 				};
-				tuning_job->ToString()->PrintLine();
+				tuning_job->Get()->ToString()->PrintLine();
 			}
 			else {
 				">>> Invalid command or parameters for '{$command}' <<<"->ErrorLine();
 			}
 		};
-	}
-
-	function : GetApiKey() ~ String {
-		token := FileReader->ReadFile("openai_api_key.dat");
-		if(token <> Nil) {
-			return token->Trim();
-		};
-
-		return Nil;
 	}
 }

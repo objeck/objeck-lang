@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
 A getter-differential oracle over the parsers of OpenAI records, whole replies and listings (the lines of a stream are read in
@@ -905,113 +905,133 @@ class Oracle {
 	}
 
 	function : Parse(kind : Int, text : String) ~ String {
-		API.OpenAI.EndPoint->SetLastError(Nil);
 		b := String->New();
 		if(kind = 0) {
-			list0 := API.OpenAI.File->ParseFileList(text, "t");
-			if(list0 = Nil) { return Nil; };
+			made0 := API.OpenAI.File->ParseFileList(text);
+			if(<>made0->IsOk()) { return Nil; };
+			list0 := made0->Get();
 			each(i : list0) { FpFile(b, "[{$i}]", list0->Get(i)); };
 		}
 		else if(kind = 1) {
-			one1 := API.OpenAI.File->ParseFile(text, "t");
-			if(one1 = Nil) { return Nil; };
+			made1 := API.OpenAI.File->ParseFile(text);
+			if(<>made1->IsOk()) { return Nil; };
+			one1 := made1->Get();
 			FpFile(b, "file", one1);
 		}
 		else if(kind = 2) {
-			list2 := API.OpenAI.Models->ParseList(text);
-			if(list2 = Nil) { return Nil; };
+			made2 := API.OpenAI.Models->ParseList(text);
+			if(<>made2->IsOk()) { return Nil; };
+			list2 := made2->Get();
 			each(i : list2) { FpModel(b, "[{$i}]", list2->Get(i)); };
 		}
 		else if(kind = 3) {
-			one3 := API.OpenAI.Models->ParseModel(text);
-			if(one3 = Nil) { return Nil; };
+			made3 := API.OpenAI.Models->ParseModel(text);
+			if(<>made3->IsOk()) { return Nil; };
+			one3 := made3->Get();
 			FpModel(b, "model", one3);
 		}
 		else if(kind = 4) {
-			one4 := API.OpenAI.Batch->ParseBatchJob(text);
-			if(one4 = Nil) { return Nil; };
+			made4 := API.OpenAI.Batch->ParseBatchJob(text);
+			if(<>made4->IsOk()) { return Nil; };
+			one4 := made4->Get();
 			FpBatch(b, "batch", one4);
 		}
 		else if(kind = 5) {
-			list5 := API.OpenAI.Batch->ParseBatchList(text);
-			if(list5 = Nil) { return Nil; };
+			made5 := API.OpenAI.Batch->ParseBatchList(text);
+			if(<>made5->IsOk()) { return Nil; };
+			list5 := made5->Get();
 			each(i : list5) { FpBatch(b, "[{$i}]", list5->Get(i)); };
 		}
 		else if(kind = 6) {
-			one6 := API.OpenAI.VectorStore->ParseStore(text);
-			if(one6 = Nil) { return Nil; };
+			made6 := API.OpenAI.VectorStore->ParseStore(text);
+			if(<>made6->IsOk()) { return Nil; };
+			one6 := made6->Get();
 			FpStore(b, "store", one6);
 		}
 		else if(kind = 7) {
-			list7 := API.OpenAI.VectorStore->ParseStoreList(text, true);
-			if(list7 = Nil) { return Nil; };
+			made7 := API.OpenAI.VectorStore->ParseStoreList(text, true);
+			if(<>made7->IsOk()) { return Nil; };
+			list7 := made7->Get();
 			each(i : list7) { FpStore(b, "[{$i}]", list7->Get(i)); };
 		}
 		else if(kind = 8) {
-			store8 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"));
-			one8 := API.OpenAI.VectorStoreFile->ParseStoreFile(text, store8);
-			if(one8 = Nil) { return Nil; };
+			store8 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"))->Get();
+			made8 := API.OpenAI.VectorStoreFile->ParseStoreFile(text, store8);
+			if(<>made8->IsOk()) { return Nil; };
+			one8 := made8->Get();
 			FpStoreFile(b, "file", one8);
 			Fp(b, "store", one8->GetVectorStore()->GetId());
 		}
 		else if(kind = 9) {
-			store9 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"));
-			list9 := API.OpenAI.VectorStoreFile->ParseStoreFileList(text, store9);
-			if(list9 = Nil) { return Nil; };
+			store9 := API.OpenAI.VectorStore->ParseStore(Q("{'id':'vs_1','object':'vector_store'}"))->Get();
+			made9 := API.OpenAI.VectorStoreFile->ParseStoreFileList(text, store9);
+			if(<>made9->IsOk()) { return Nil; };
+			list9 := made9->Get();
 			each(i : list9) { FpStoreFile(b, "[{$i}]", list9->Get(i)); };
 		}
 		else if(kind = 10) {
-			list10 := API.OpenAI.VectorStore->ParseSearch(text);
-			if(list10 = Nil) { return Nil; };
+			made10 := API.OpenAI.VectorStore->ParseSearch(text);
+			if(<>made10->IsOk()) { return Nil; };
+			list10 := made10->Get();
 			each(i : list10) { FpSearch(b, "[{$i}]", list10->Get(i)); };
 		}
 		else if(kind = 11) {
-			one11 := API.OpenAI.Image->ParseImage(text);
-			if(one11 = Nil) { return Nil; };
+			made11 := API.OpenAI.Image->ParseImage(text);
+			if(<>made11->IsOk()) { return Nil; };
+			one11 := made11->Get();
 			FpImage(b, "image", one11);
 			urls11 := one11->GetUrls();
 			each(i : urls11) { Fp(b, "url[{$i}]", urls11[i] = Nil ? Nil : urls11[i]->ToString()); };
 		}
 		else if(kind = 12) {
-			one12 := API.OpenAI.Embedding->ParseEmbedding(text);
-			if(one12 = Nil) { return Nil; };
-			Fp(b, "embedding", Flts(one12));
+			# embeddings are made by API.AI's embedders, and the vectors are what the sample is held to (the reply's
+			# model and token count, which the old parser did not give, are listed as unread in the sample)
+			one12 := API.AI.OpenAIEmbedder->New("m", "test-key")->ParseBody(text);
+			if(<>one12->IsOk()) { return Nil; };
+			each(i : one12->GetSize()) { Fp(b, "embedding[{$i}]", Flts(one12->GetVector(i))); };
 		}
 		else if(kind = 13) {
-			one13 := API.OpenAI.Moderation->ParseModeration(text, "omni");
-			if(one13 = Nil) { return Nil; };
+			made13 := API.OpenAI.Moderation->ParseModeration(text, "omni");
+			if(<>made13->IsOk()) { return Nil; };
+			one13 := made13->Get();
 			FpModeration(b, "moderation", one13);
 			Fp(b, "hate", one13->GetCategory("hate")->ToString());
 			Fp(b, "hate score", one13->GetScore("hate")->ToString());
 		}
 		else if(kind = 14) {
-			list14 := API.OpenAI.DecisionRequest->ParseDecisions(text);
-			if(list14 = Nil) { return Nil; };
+			made14 := API.OpenAI.DecisionRequest->ParseDecisions(text);
+			if(<>made14->IsOk()) { return Nil; };
+			list14 := made14->Get();
 			each(i : list14) { FpDecision(b, "[{$i}]", list14->Get(i)); };
 		}
 		else if(kind = 15) {
-			one15 := API.OpenAI.Tuning.Tuner->ParseJob(text);
-			if(one15 = Nil) { return Nil; };
+			made15 := API.OpenAI.Tuning.Tuner->ParseJob(text);
+			if(<>made15->IsOk()) { return Nil; };
+			one15 := made15->Get();
 			FpTuner(b, "job", one15);
 		}
 		else if(kind = 16) {
-			list16 := API.OpenAI.Tuning.Tuner->ParseJobs(text);
-			if(list16 = Nil) { return Nil; };
+			made16 := API.OpenAI.Tuning.Tuner->ParseJobs(text);
+			if(<>made16->IsOk()) { return Nil; };
+			list16 := made16->Get();
 			each(i : list16) { FpTuner(b, "[{$i}]", list16->Get(i)); };
 		}
 		else if(kind = 17) {
-			list17 := API.OpenAI.Tuning.Tuner->ParseEvents(text);
-			if(list17 = Nil) { return Nil; };
+			made17 := API.OpenAI.Tuning.Tuner->ParseEvents(text);
+			if(<>made17->IsOk()) { return Nil; };
+			list17 := made17->Get();
 			each(i : list17) { FpTuneEvent(b, "[{$i}]", list17->Get(i)); };
 		}
 		else if(kind = 18) {
-			list18 := API.OpenAI.Tuning.Tuner->ParseCheckpoints(text);
-			if(list18 = Nil) { return Nil; };
+			made18 := API.OpenAI.Tuning.Tuner->ParseCheckpoints(text);
+			if(<>made18->IsOk()) { return Nil; };
+			list18 := made18->Get();
 			each(i : list18) { FpCheckpoint(b, "[{$i}]", list18->Get(i)); };
 		}
 		else if(kind = 19) {
-			one19 := API.OpenAI.Responses.Conversations->ParseConversation(text);
-			if(one19 = Nil) { return Nil; };
+			made19 := API.OpenAI.Responses.Conversations->ParseConversation(text);
+			if(<>made19->IsOk()) { return Nil; };
+			one19 := made19->Get();
 			FpConversation(b, "conversation", one19);
 		};
 
@@ -1032,7 +1052,7 @@ class Oracle {
 		list->AddBack(Sample->New("OpenAI vector store file list", 9, "{'object':'list','data':[{'id':'file-1','object':'vector_store.file','usage_bytes':1024,'created_at':1700000000,'vector_store_id':'vs_1','status':'completed','last_error':null}],'has_more':false,'first_id':'a','last_id':'b'}", "data,id,object", "-.data[0].last_error,-.data[0].vector_store_id,-.first_id,-.last_id,-.object"));
 		list->AddBack(Sample->New("OpenAI vector store search", 10, "{'object':'vector_store.search_results.page','search_query':'q','data':[{'file_id':'file-1','filename':'a.txt','score':0.5,'attributes':{'k':'v'},'content':[{'type':'text','text':'t'}]}],'has_more':false,'next_page':null}", "data,object", ".data[0].attributes,-.data[0].content[0].type,-.next_page,-.object,-.search_query"));
 		list->AddBack(Sample->New("OpenAI image", 11, "{'created':1700000000,'data':[{'url':'https://example.com/a.png','revised_prompt':'p'},{'b64_json':'AAAA'}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7}}", "data", ""));
-		list->AddBack(Sample->New("OpenAI embedding", 12, "{'object':'list','data':[{'object':'embedding','index':0,'embedding':[0.1,0.2,0.3]}],'model':'text-embedding-3-small','usage':{'prompt_tokens':3,'total_tokens':3}}", "data,embedding,object", "-.model,-.object,-.usage,-.usage.prompt_tokens,-.usage.total_tokens"));
+		list->AddBack(Sample->New("OpenAI embedding", 12, "{'object':'list','data':[{'object':'embedding','index':0,'embedding':[0.1,0.2,0.3]}],'model':'text-embedding-3-small','usage':{'prompt_tokens':3,'total_tokens':3}}", "data,embedding", "-.model,-.object,-.data[0].object,-.usage,-.usage.prompt_tokens,-.usage.total_tokens"));
 		list->AddBack(Sample->New("OpenAI moderation", 13, "{'id':'modr-1','model':'omni','results':[{'flagged':true,'categories':{'hate':true,'violence':false},'category_scores':{'hate':0.9,'violence':0.1}}]}", "results,flagged", ".results[0].categories,.results[0].category_scores,-.model"));
 		list->AddBack(Sample->New("OpenAI decisions", 14, "{'answers':[{'type':'choice','name':'c','choice':'a','probability':0.7},{'type':'score','name':'s','score':3.5,'confidence':0.5}]}", "answers,type", ""));
 		list->AddBack(Sample->New("OpenAI tuning job", 15, "{'id':'ftjob-1','object':'fine_tuning.job','model':'gpt-x','created_at':1700000000,'finished_at':1700000100,'status':'succeeded','fine_tuned_model':'ft:gpt-x:me','trained_tokens':5000,'training_file':'file-1','validation_file':'file-2','organization_id':'org-1','hyperparameters':{'n_epochs':3},'result_files':['file-3'],'seed':42}", "id,object", ".hyperparameters,-.fine_tuned_model,-.model,-.organization_id,-.result_files,-.result_files[0],-.seed,-.trained_tokens,-.validation_file"));

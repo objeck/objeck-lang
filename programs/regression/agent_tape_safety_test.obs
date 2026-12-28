@@ -1028,12 +1028,12 @@ class TapeSafety {
 
     anthropic := AnthropicModel->New("claude-sonnet-5-5", "examplecredential")->SetMaxTokens(512)->SetTemperature(0.25)->GetSettings();
     openai := OpenAIChatModel->New("gpt-5", "examplecredential")->GetSettings();
-    gemini := GeminiModel->New("gemini-2.5-flash", "examplecredential")->GetSettings();
+    gemini := GeminiModel->New("gemini-3.5-flash-lite", "examplecredential")->GetSettings();
     ollama := OllamaModel->New("llama3.2")->GetSettings();
     "    {$anthropic}\n    {$openai}\n    {$gemini}\n    {$ollama}"->PrintLine();
     Check("each backend says its provider, its model and what is set", anthropic->Has("\"provider\":\"anthropic\"") & anthropic->Has("\"model\":\"claude-sonnet-5-5\"")
       & anthropic->Has("\"max_tokens\":512") & anthropic->Has("\"temperature\":0.25") & openai->Has("\"model\":\"gpt-5\"") & <>openai->Has("temperature")
-      & gemini->Has("\"model\":\"gemini-2.5-flash\"") & ollama->Has("\"provider\":\"ollama\"") & ollama->Has("\"model\":\"llama3.2\""));
+      & gemini->Has("\"model\":\"gemini-3.5-flash-lite\"") & ollama->Has("\"provider\":\"ollama\"") & ollama->Has("\"model\":\"llama3.2\""));
     Check("and never its key", <>"{$anthropic}{$openai}{$gemini}{$ollama}"->Has("examplecredential"));
   }
 
@@ -1146,7 +1146,7 @@ class TapeSafety {
         errors->AddBack(anthropic->ParseBody(body)->GetError());
         openai := OpenAIChatModel->New("gpt-5", "k");
         errors->AddBack(openai->ParseBody(body)->GetError());
-        gemini := GeminiModel->New("gemini-2.5-flash", "k");
+        gemini := GeminiModel->New("gemini-3.5-flash-lite", "k");
         errors->AddBack(gemini->ParseBody(body)->GetError());
         ollama := OllamaModel->New("llama3.2");
         errors->AddBack(ollama->ParseBody(body)->GetError());
@@ -1166,7 +1166,7 @@ class TapeSafety {
       };
     };
     Check("of {$tried} bodies read by the four backends, {$said} gave an error and none of them a key", leaked = 0 & said > 40);
-    gemini := GeminiModel->New("gemini-2.5-flash", "k");
+    gemini := GeminiModel->New("gemini-3.5-flash-lite", "k");
     blocked := gemini->ParseBody("{\"promptFeedback\":{\"blockReason\":\"{$secret}\"}}")->GetError();
     Check("a block reason is said with the key taken out", blocked <> Nil & blocked->Has("blocked") & <>blocked->Has(secret));
   }

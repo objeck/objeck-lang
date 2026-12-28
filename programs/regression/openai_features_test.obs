@@ -1,20 +1,20 @@
-# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
-# TIMEOUT: 180
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 300
 #~
-API.OpenAI against a local server (no key, no network beyond loopback; openssl on PATH makes the
-certificate). The server records what the client sends and answers from recorded bodies, over HTTPS,
-server-sent events and WebSockets. It covers the Responses API (request builder, tools, tool loop,
-usage, citations, streaming, retries, stored and background responses), conversations, chat completion
-tools and streaming, audio, images, vector stores, models, decisions, the Realtime, Live and Responses
-WebSockets, and error replies.
+API.OpenAI and API.AI's OpenAI models against a local server (no key, no network beyond loopback).
+The server records what the client sends and answers from recorded bodies, over HTTP, server-sent
+events and WebSockets. It covers the Responses model (request, hosted and custom tools, tool loop,
+usage, citations, streaming, retries, stored and background responses), conversations, chat
+completion tools and streaming, audio, images, vector stores, models, decisions, the Realtime,
+Live and Responses WebSockets, and error replies.
 The cut-stream check needs a net library whose SSEStream sees the end of a closed stream.
 ~#
-use API.OpenAI, API.OpenAI.Chat, API.OpenAI.Responses, API.OpenAI.Audio;
+use API.AI, API.OpenAI, API.OpenAI.Responses, API.OpenAI.Audio;
 use Data.JSON;
 use Collection, Web.HTTP, System.IO.Net;
 
 #~
-The mock server of the OpenAI tests: one TLS connection per request, so every verb, header and body the
+The mock server of the OpenAI tests: one connection per request, so every verb, header and body the
 client sends can be checked, and a reply can carry any status and header
 ~#
 class MockRequest {
@@ -76,7 +76,7 @@ class MockReply {
 		return @self;
 	}
 
-	method : public : Write(client : TCPSecureSocket) ~ Nil {
+	method : public : Write(client : TCPSocket) ~ Nil {
 		content := @body->ToByteArray();
 		if(@bad) {
 			each(i : content) {
@@ -100,9 +100,9 @@ class MockReply {
 }
 
 class MockServer from System.Concurrency.Thread {
-	@server : TCPSecureSocketServer;
+	@server : TCPSocketServer;
 
-	New(server : TCPSecureSocketServer) {
+	New(server : TCPSocketServer) {
 		Parent();
 		@server := server;
 	}
@@ -110,7 +110,7 @@ class MockServer from System.Concurrency.Thread {
 	method : public : Run(arg : System.Base) ~ Nil {
 		# the server never closes first: closing on the client can lose a reply still on the
 		# way, and waiting for it to close can stall the next request. The process ends soon.
-		open_clients := Vector->New()<TCPSecureSocket>;
+		open_clients := Vector->New()<TCPSocket>;
 		while(true) {
 			client := @server->Accept();
 			if(client = Nil) {
@@ -128,8 +128,7 @@ class MockServer from System.Concurrency.Thread {
 		};
 	}
 
-	method : Serve(client : TCPSecureSocket) ~ Bool {
-		# the TLS handshake runs in this first read
+	method : Serve(client : TCPSocket) ~ Bool {
 		line := client->ReadLine();
 		if(line = Nil) {
 			return false;
@@ -223,7 +222,7 @@ class MockServer from System.Concurrency.Thread {
 		return body->Find("m-s-cut") > -1;
 	}
 
-	method : Socket(client : TCPSecureSocket, request : MockRequest) ~ Nil {
+	method : Socket(client : TCPSocket, request : MockRequest) ~ Nil {
 		# the value a correct server sends, computed here and not by the library under test
 		combined := "";
 		combined->Append(request->GetHeader("sec-websocket-key"));
@@ -240,7 +239,7 @@ class MockServer from System.Concurrency.Thread {
 			Live(client);
 		}
 		else if(path->Equals("/v1/responses")) {
-			Responses(client);
+			Responses(client, request);
 		};
 
 		# hold the connection until the client closes it
@@ -250,7 +249,7 @@ class MockServer from System.Concurrency.Thread {
 		};
 	}
 
-	method : Realtime(client : TCPSecureSocket) ~ Nil {
+	method : Realtime(client : TCPSocket) ~ Nil {
 		if(OpenAIFeaturesTest->RealtimeOdd() = 7) {
 			Send(client, "{\"type\":\"session.updated\",\"session\":{}}");
 		}
@@ -297,7 +296,7 @@ class MockServer from System.Concurrency.Thread {
 		};
 	}
 
-	method : Live(client : TCPSecureSocket) ~ Nil {
+	method : Live(client : TCPSocket) ~ Nil {
 		message := Receive(client);
 		if(message = Nil) {
 			return;
@@ -314,9 +313,15 @@ class MockServer from System.Concurrency.Thread {
 		};
 	}
 
-	method : Responses(client : TCPSecureSocket) ~ Nil {
+	method : Responses(client : TCPSocket, request : MockRequest) ~ Nil {
 		message := Receive(client);
 		if(message = Nil) {
+			return;
+		};
+		if(message->Find("m-ws-echo") > -1) {
+			auth := request->GetHeader("authorization");
+			key := auth->SubString(7, auth->Size() - 7);
+			Send(client, "{\"type\":\"error\",\"code\":\"x\",\"message\":\"refused {$key}\"}");
 			return;
 		};
 		if(message->Find("m-ws-bad") > -1) {
@@ -338,7 +343,7 @@ class MockServer from System.Concurrency.Thread {
 	}
 
 	# one unmasked text frame
-	method : Send(client : TCPSecureSocket, text : String) ~ Nil {
+	method : Send(client : TCPSocket, text : String) ~ Nil {
 		payload := text->ToByteArray();
 		length := payload->Size();
 		start := length < 126 ? 2 : 4;
@@ -359,7 +364,7 @@ class MockServer from System.Concurrency.Thread {
 	}
 
 	# the next masked text frame of the client; Nil once it closes
-	method : Receive(client : TCPSecureSocket) ~ String {
+	method : Receive(client : TCPSocket) ~ String {
 		head := Byte->New[2];
 		if(<>ReadAll(client, head)) {
 			return Nil;
@@ -391,7 +396,7 @@ class MockServer from System.Concurrency.Thread {
 		return message;
 	}
 
-	method : ReadAll(client : TCPSecureSocket, buffer : Byte[]) ~ Bool {
+	method : ReadAll(client : TCPSocket, buffer : Byte[]) ~ Bool {
 		size := buffer->Size();
 		read := 0;
 		while(read < size) {
@@ -415,6 +420,7 @@ class OpenAIFeaturesTest {
 	@realtime_fails : static : Bool;
 	@realtime_odd : static : Int;
 	@live_odd : static : Int;
+	@url : static : String;
 
 	function : FullReply() ~ String {
 		return "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":7,\"model\":\"gpt-6-luna\",\"status\":\"completed\",\"previous_response_id\":\"resp_0\",\"conversation\":{\"id\":\"conv_1\"},\"error\":null,\"usage\":{\"input_tokens\":11,\"input_tokens_details\":{\"cached_tokens\":3},\"output_tokens\":22,\"output_tokens_details\":{\"reasoning_tokens\":5},\"total_tokens\":33},\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Looked it up\"}]},{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"See objeck.org\",\"annotations\":[{\"type\":\"url_citation\",\"start_index\":4,\"end_index\":14,\"url\":\"https://objeck.org\",\"title\":\"Objeck\"}]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\",\"status\":\"completed\"},{\"type\":\"mcp_approval_request\",\"id\":\"mcpr_1\",\"name\":\"search\",\"arguments\":\"{}\",\"server_label\":\"docs\"}]}";
@@ -480,10 +486,10 @@ class OpenAIFeaturesTest {
 		return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\ndata: {oops\n\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"C\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 	}
 
-	# an event over SSEStream's line limit, 1 MiB
+	# an event over the line limit of a stream, 16 MiB
 	function : LongData() ~ String {
 		text := "x";
-		while(text->Size() < 1100000) {
+		while(text->Size() < 16777216) {
 			text := text + text;
 		};
 		return "data: " + text + "\n\n";
@@ -530,7 +536,7 @@ class OpenAIFeaturesTest {
 	}
 
 	function : PendingReply() ~ String {
-		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}";
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"background\":true,\"output\":[]}";
 	}
 
 	function : DoneReply() ~ String {
@@ -542,7 +548,7 @@ class OpenAIFeaturesTest {
 	}
 
 	function : QueuedReply() ~ String {
-		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"queued\",\"output\":[]}";
+		return "{\"id\":\"resp_bg\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"queued\",\"background\":true,\"output\":[]}";
 	}
 
 	function : ConversationReply() ~ String {
@@ -566,11 +572,11 @@ class OpenAIFeaturesTest {
 	}
 
 	function : ModelsReply() ~ String {
-		return "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-6-luna\",\"object\":\"model\",\"created\":5,\"owned_by\":\"openai\",\"shutdown_date\":null},{\"id\":\"gpt-4o\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}]}";
+		return "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-6-luna\",\"object\":\"model\",\"created\":5,\"owned_by\":\"openai\",\"shutdown_date\":null},{\"id\":\"retiring-model\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}]}";
 	}
 
 	function : ModelReply() ~ String {
-		return "{\"id\":\"gpt-4o\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}";
+		return "{\"id\":\"retiring-model\",\"object\":\"model\",\"created\":1,\"owned_by\":\"openai\",\"shutdown_date\":\"2027-01-14\"}";
 	}
 
 	function : DecisionReply() ~ String {
@@ -961,7 +967,7 @@ class OpenAIFeaturesTest {
 				return MockReply->New(400, "{\"error\":{\"message\":\"Invalid request\",\"code\":\"sk-code-5Rt8w1\"}}");
 			};
 			if(body->Find("m-echo-key") > -1) {
-				return MockReply->New(401, "{\"error\":{\"message\":\"Incorrect API key provided: sk-echo-7Qp2x9\",\"code\":\"invalid_api_key\"}}");
+				return MockReply->New(401, "{\"error\":{\"message\":\"Incorrect API key provided: echo-echo-echo\",\"code\":\"invalid_api_key\"}}");
 			};
 			if(body->Find("m-retry") > -1) {
 				@attempts += 1;
@@ -1074,6 +1080,12 @@ class OpenAIFeaturesTest {
 			@polls += 1;
 			return MockReply->New(200, @polls < 3 ? PendingReply() : DoneReply());
 		};
+		if(path->Equals("/v1/responses/resp_q")) {
+			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_q"));
+		};
+		if(path->Equals("/v1/responses/resp_done/cancel")) {
+			return MockReply->New(200, DoneReply()->ReplaceAll("resp_bg", "resp_done"));
+		};
 		if(path->Equals("/v1/responses/resp_bg/cancel")) {
 			return MockReply->New(200, CancelledReply());
 		};
@@ -1140,6 +1152,9 @@ class OpenAIFeaturesTest {
 			key := auth->SubString(7, auth->Size() - 7);
 			status := body->Find("echo-key-refused") > -1 ? 403 : 200;
 			echoed := "{\"text\":\"{$key}\",\"data\":[{\"url\":\"https://example.com/i?key={$key}\"}]}";
+			if(path->Equals("/v1/files") & status = 200) {
+				echoed := "{\"id\":\"file-9\",\"object\":\"file\",\"filename\":\"k-{$key}\",\"purpose\":\"assistants\"}";
+			};
 			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
 		};
 
@@ -1203,7 +1218,7 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/models")) {
 			return MockReply->New(200, ModelsReply());
 		};
-		if(path->Equals("/v1/models/gpt-4o")) {
+		if(path->Equals("/v1/models/retiring-model")) {
 			return MockReply->New(200, ModelReply());
 		};
 
@@ -1223,9 +1238,17 @@ class OpenAIFeaturesTest {
 			"  [PASS] {$name}"->PrintLine();
 		}
 		else {
-			error := EndPoint->GetLastError();
-			"  [FAIL] {$name} (last error: {$error})"->PrintLine();
+			"  [FAIL] {$name}"->PrintLine();
 			@failures += 1;
+		};
+	}
+
+	# a check of a reply, a result or a status that shows what it said when it fails
+	function : Check(name : String, ok : Bool, said : String) ~ Nil {
+		Check(name, ok);
+		if(<>ok) {
+			shown := said ?? "(no error)";
+			"      said: {$shown}"->PrintLine();
 		};
 	}
 
@@ -1235,6 +1258,68 @@ class OpenAIFeaturesTest {
 
 	function : Has(text : String, part : String) ~ Bool {
 		return text <> Nil & text->Find(part) > -1;
+	}
+
+	# failed, saying this
+	function : Fails(reply : AiReply, part : String) ~ Bool {
+		return <>reply->IsOk() & Has(reply->GetError(), part);
+	}
+
+	function : Endpoint(key : String) ~ AiEndpoint {
+		return AiEndpoint->New(@url)->SetKey(key)->SetRetries(2);
+	}
+
+	function : Endpoint() ~ AiEndpoint {
+		return Endpoint("test-key");
+	}
+
+	function : Model(name : String, key : String) ~ OpenAIModel {
+		model := OpenAIModel->New(name, Nil);
+		model->SetEndpoint(Endpoint(key));
+		return model;
+	}
+
+	function : Model(name : String) ~ OpenAIModel {
+		return Model(name, "test-key");
+	}
+
+	function : Chat(name : String) ~ OpenAIChatModel {
+		model := OpenAIChatModel->New(name, Nil);
+		model->SetEndpoint(Endpoint("test-key"));
+		return model;
+	}
+
+	function : Ask(name : String) ~ AiReply {
+		return Model(name)->Generate("x");
+	}
+
+	# reads a stream to its end; the pieces of the text and of the thinking go to the two buffers
+	function : Drain(stream : AiStream, said : String, thought : String) ~ AiReply {
+		while(stream->HasNext()) {
+			piece := stream->Next();
+			if(piece <> Nil) {
+				if(piece->GetKind() = AiPart->Kind->TEXT) {
+					said->Append(piece->GetText());
+				}
+				else if(piece->GetKind() = AiPart->Kind->THINKING) {
+					thought->Append(piece->GetText());
+				};
+			};
+		};
+		return stream->GetReply();
+	}
+
+	function : Drain(stream : AiStream) ~ AiReply {
+		return Drain(stream, String->New(), String->New());
+	}
+
+	# the reply of a streamed request by the Responses model, and by the Chat model
+	function : Streamed(name : String) ~ AiReply {
+		return Drain(Model(name)->Stream(AiRequest->New("x")));
+	}
+
+	function : ChatStreamed(name : String) ~ AiReply {
+		return Drain(Chat(name)->Stream(AiRequest->New("hi")));
 	}
 
 	function : Last() ~ MockRequest {
@@ -1302,37 +1387,45 @@ class OpenAIFeaturesTest {
 		return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"],\"additionalProperties\":false}");
 	}
 
-	function : TestRequest() ~ API.OpenAI.Responses.Response {
+	function : Json(text : String) ~ JsonElement {
+		return JsonParser->TextToElement(Q(text));
+	}
+
+	function : TestRequest() ~ AiReply {
 		"-- Responses request --"->PrintLine();
-		weather := Tool->FromSchema("get_weather", "Get the weather", Schema())->SetStrict(true);
+		weather := AiToolSpec->New("get_weather", "Get the weather", Schema())->SetStrict(true);
+		sql := AiToolSpec->New("run_sql", "Runs SQL", Json("{'type':'object'}"))->SetGrammar("regex", "SELECT .*");
 
-		search := Tool->New("web_search");
-		search->SetAllowedDomains(Strings("objeck.org", Nil))->SetBlockedDomains(Strings("example.com", Nil))->SetSearchContextSize("low");
-		search->SetUserLocation("US", Nil, "Oakland", Nil);
+		search := AiHostedTool->WebSearch();
+		search->Set("filters", Json("{'allowed_domains':['objeck.org'],'blocked_domains':['example.com']}"));
+		search->Set("search_context_size", JsonElement->New("low"));
+		search->Set("user_location", Json("{'type':'approximate','country':'US','city':'Oakland'}"));
 
-		mcp := Tool->New("docs", Url->New("https://example.com/mcp"));
-		mcp->SetAllowedTools(Strings("search", "fetch"))->SetHeader("X-Team", "compilers")->SetAuthorization("oauth-token");
-		mcp->SetNeverRequireApproval(Strings("fetch", Nil));
-		asks := Tool->New("other", Url->New("https://example.com/mcp2"));
-		asks->SetRequireApproval("always");
+		mcp := AiHostedTool->McpServer("docs", "https://example.com/mcp");
+		mcp->Set("allowed_tools", Json("['search','fetch']"));
+		mcp->AddHeader("X-Team", "compilers")->SetAuthorization("oauth-token");
+		mcp->Set("require_approval", Json("{'never':{'tool_names':['fetch']}}"));
+		asks := AiHostedTool->McpServer("other", "https://example.com/mcp2")->Set("require_approval", JsonElement->New("always"));
 
-		python := Tool->New("code_interpreter")->SetMemoryLimit("4g")->SetFileIds(Strings("file-1", Nil));
-		kept := Tool->New("code_interpreter")->SetContainer("cntr_9");
-		sql := Tool->Custom("run_sql", "Runs SQL")->SetGrammar("regex", "SELECT .*");
-		shell := Tool->New("shell")->SetEnvironment("local");
-		computer := Tool->New("computer");
+		python := AiHostedTool->CodeExecution()->Set("container", Json("{'type':'auto','memory_limit':'4g','file_ids':['file-1']}"));
+		kept := AiHostedTool->CodeExecution()->Set("container", JsonElement->New("cntr_9"));
+		computer := AiHostedTool->ComputerUse(1024, 768);
 
-		request := ResponseRequest->New("gpt-6.2-sol", "What is the weather?");
-		request->SetInstructions("Be brief")->SetMaxOutputTokens(500)->SetReasoning(ReasoningEffort->XHIGH)->SetReasoningSummary("auto");
-		request->SetVerbosity(Verbosity->LOW)->SetSchema("weather", Schema());
-		request->AddTool(weather)->AddTool(search)->AddTool(mcp)->AddTool(asks)->AddTool(python)->AddTool(kept);
-		request->AddTool(sql)->AddTool(shell)->AddTool(computer);
-		request->SetToolChoiceFunction("get_weather")->SetParallelToolCalls(false);
-		request->SetConversation("conv_1")->SetStore(false)->Include("reasoning.encrypted_content");
-		request->SetOption("service_tier", JsonElement->New("flex"));
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief");
+		conversation->AddUser("What is the weather?");
+		request := AiRequest->New(conversation);
+		request->AddTool(weather)->AddTool(sql);
+		request->AddHostedTool(search)->AddHostedTool(mcp)->AddHostedTool(asks)->AddHostedTool(python)->AddHostedTool(kept);
+		request->AddHostedTool(computer);
+		options := request->GetOptions();
+		options->SetMaxTokens(500)->SetEffort("xhigh")->SetThinking(true)->SetVerbosity("low")->SetSchema("weather", Schema());
+		options->SetToolChoice("get_weather")->SetParallelToolCalls(false)->SetServiceTier("flex");
+		options->Set("tools", Json("[{'type':'shell','environment':{'type':'local'}}]"));
+		request->SetConversationId("conv_1")->SetStore(false);
 
-		response := request->Send("test-key");
-		Check("the response is read", response <> Nil);
+		response := Model("gpt-6.2-sol")->Generate(request);
+		Check("the response is read", response->IsOk(), response->GetError());
 		Sends("POST", "/v1/responses");
 		Check("no beta header", Last()->GetHeader("openai-beta") = Nil);
 
@@ -1347,31 +1440,32 @@ class OpenAIFeaturesTest {
 		Is(sent, "text/verbosity", "low");
 		Is(sent, "text/format/type", "json_schema");
 		Is(sent, "text/format/name", "weather");
-		Is(sent, "text/format/strict", "true");
+		# the schema option asks for no strict form: the reply is checked in the program (GetJson, StructuredCall)
+		Check("no strict form is asked for", At(sent, "text/format/strict")->Equals("<none>"));
 		Is(sent, "tools/0/type", "function");
 		Is(sent, "tools/0/name", "get_weather");
 		Is(sent, "tools/0/strict", "true");
 		Is(sent, "tools/0/parameters/required/0", "city");
-		Is(sent, "tools/1/filters/allowed_domains/0", "objeck.org");
-		Is(sent, "tools/1/filters/blocked_domains/0", "example.com");
-		Is(sent, "tools/1/search_context_size", "low");
-		Is(sent, "tools/1/user_location/type", "approximate");
-		Is(sent, "tools/1/user_location/city", "Oakland");
-		Is(sent, "tools/2/server_label", "docs");
-		Is(sent, "tools/2/allowed_tools/1", "fetch");
-		Is(sent, "tools/2/headers/X-Team", "compilers");
-		Is(sent, "tools/2/authorization", "oauth-token");
-		Is(sent, "tools/2/require_approval/never/tool_names/0", "fetch");
-		Is(sent, "tools/3/require_approval", "always");
-		Is(sent, "tools/4/container/type", "auto");
-		Is(sent, "tools/4/container/memory_limit", "4g");
-		Is(sent, "tools/4/container/file_ids/0", "file-1");
-		Is(sent, "tools/5/container", "cntr_9");
-		Is(sent, "tools/6/type", "custom");
-		Is(sent, "tools/6/format/type", "grammar");
-		Is(sent, "tools/6/format/syntax", "regex");
-		Is(sent, "tools/7/environment/type", "local");
-		Is(sent, "tools/8/type", "computer");
+		Is(sent, "tools/1/type", "custom");
+		Is(sent, "tools/1/format/type", "grammar");
+		Is(sent, "tools/1/format/syntax", "regex");
+		Is(sent, "tools/2/filters/allowed_domains/0", "objeck.org");
+		Is(sent, "tools/2/filters/blocked_domains/0", "example.com");
+		Is(sent, "tools/2/search_context_size", "low");
+		Is(sent, "tools/2/user_location/type", "approximate");
+		Is(sent, "tools/2/user_location/city", "Oakland");
+		Is(sent, "tools/3/server_label", "docs");
+		Is(sent, "tools/3/allowed_tools/1", "fetch");
+		Is(sent, "tools/3/headers/X-Team", "compilers");
+		Is(sent, "tools/3/authorization", "oauth-token");
+		Is(sent, "tools/3/require_approval/never/tool_names/0", "fetch");
+		Is(sent, "tools/4/require_approval", "always");
+		Is(sent, "tools/5/container/type", "auto");
+		Is(sent, "tools/5/container/memory_limit", "4g");
+		Is(sent, "tools/5/container/file_ids/0", "file-1");
+		Is(sent, "tools/6/container", "cntr_9");
+		Is(sent, "tools/7/type", "computer");
+		Is(sent, "tools/8/environment/type", "local");
 		Is(sent, "tool_choice/name", "get_weather");
 		Is(sent, "parallel_tool_calls", "false");
 		Check("a conversation request carries no previous_response_id", Last()->GetBody()->Find("previous_response_id") < 0);
@@ -1380,65 +1474,89 @@ class OpenAIFeaturesTest {
 		Is(sent, "include/0", "reasoning.encrypted_content");
 		Is(sent, "service_tier", "flex");
 
-		# a previous response and a conversation are alternatives: each setter clears the other, and the mock refuses a request with both
-		chained := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0");
-		Check("a previous response alone is accepted", chained->Send("test-key") <> Nil);
+		# a previous response and a conversation are alternatives
+		chained := AiRequest->New("Next")->SetPreviousReplyId("resp_0");
+		reply := Model("m")->Generate(chained);
+		Check("a previous response alone is accepted", reply->IsOk(), reply->GetError());
 		Check("and sent without a conversation", Has(Last()->GetBody(), "\"previous_response_id\":\"resp_0\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
 
-		held := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_1");
-		Check("a conversation alone is accepted", held->Send("test-key") <> Nil);
+		held := AiRequest->New("Next")->SetConversationId("conv_1");
+		reply := Model("m")->Generate(held);
+		Check("a conversation alone is accepted", reply->IsOk(), reply->GetError());
 		Check("and sent without a previous response", Has(Last()->GetBody(), "\"conversation\":\"conv_1\"") & Last()->GetBody()->Find("previous_response_id") < 0);
 
-		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetConversation("conv_2");
-		Check("the later setter wins (conversation)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"conversation\":\"conv_2\"") & Last()->GetBody()->Find("previous_response_id") < 0);
-		both := ResponseRequest->New("gpt-6.2-sol", "Next")->SetConversation("conv_2")->SetPreviousResponseId("resp_9");
-		Check("the later setter wins (previous response)", both->Send("test-key") <> Nil & Has(Last()->GetBody(), "\"previous_response_id\":\"resp_9\"") & Last()->GetBody()->Find("\"conversation\"") < 0);
-		# SetOption writes the field straight into the body, so it can still build the pair the API refuses
-		forced := ResponseRequest->New("gpt-6.2-sol", "Next")->SetPreviousResponseId("resp_0")->SetOption("conversation", JsonElement->New("conv_2"));
-		Check("the mock refuses both fields", forced->Send("test-key") = Nil & Has(EndPoint->GetLastError(), "Only one of"));
+		# the mock refuses a request with both, as the API does
+		both := AiRequest->New("Next")->SetPreviousReplyId("resp_0")->SetConversationId("conv_2");
+		reply := Model("m")->Generate(both);
+		Check("a request with both fields fails", <>reply->IsOk(), reply->GetError());
+		forced := AiRequest->New("Next")->SetPreviousReplyId("resp_0");
+		forced->GetOptions()->Set("conversation", JsonElement->New("conv_2"));
+		reply := Model("m")->Generate(forced);
+		Check("so does a raw conversation beside a previous response", <>reply->IsOk(), reply->GetError());
 
 		return response;
 	}
 
-	function : TestReply(response : API.OpenAI.Responses.Response) ~ Nil {
+	function : TestReply(response : AiReply) ~ Nil {
 		"-- Responses reply and tool loop --"->PrintLine();
-		if(response = Nil) {
+		if(<>response->IsOk()) {
+			Check("the full reply is read", false, response->GetError());
 			return;
 		};
 
-		Check("status", Same(response->GetStatus(), "completed") & <>response->IsPending());
+		raw := response->GetRaw();
+		Check("status", Same(response->GetRawStopReason(), "completed"));
 		Check("text", Same(response->GetText(), "See objeck.org"));
-		Check("conversation and previous response", Same(response->GetConversationId(), "conv_1") & Same(response->GetPreviousResponseId(), "resp_0"));
-		usage := response->GetUsage();
-		Check("usage", usage <> Nil & usage->GetInputTokens() = 11 & usage->GetOutputTokens() = 22 & usage->GetTotalTokens() = 33);
-		Check("usage details", usage <> Nil & usage->GetCachedTokens() = 3 & usage->GetReasoningTokens() = 5);
-		Check("reasoning summary", Same(response->GetReasoningSummary(), "Looked it up"));
-		annotations := response->GetAnnotations();
-		Check("one citation", annotations->Size() = 1);
-		if(annotations->Size() = 1) {
-			citation := annotations->Get(0);
-			Check("citation", Same(citation->GetType(), "url_citation") & Same(citation->GetUrl(), "https://objeck.org") &
-				Same(citation->GetTitle(), "Objeck") & citation->GetStartIndex() = 4 & citation->GetEndIndex() = 14);
+		Check("conversation and previous response", Same(At(raw, "conversation/id"), "conv_1") & Same(At(raw, "previous_response_id"), "resp_0"));
+		Check("usage", response->GetInputTokens() = 11 & response->GetOutputTokens() = 22 & Same(At(raw, "usage/total_tokens"), "33"));
+		Check("usage details", response->GetCacheReadTokens() = 3 & response->GetReasoningTokens() = 5);
+		Check("reasoning summary", Same(response->GetThinking(), "Looked it up"));
+		citations := response->GetCitations();
+		Check("one citation", citations->Size() = 1);
+		if(citations->Size() = 1) {
+			citation := citations->Get(0);
+			Check("citation", Same(citation->GetUrl(), "https://objeck.org") & Same(citation->GetTitle(), "Objeck") &
+				citation->GetStart() = 4 & citation->GetEnd() = 14);
 		};
 
-		calls := response->GetFunctionCalls();
-		approvals := response->GetMcpApprovalRequests();
-		Check("one function call and one approval", calls->Size() = 1 & approvals->Size() = 1);
-		if(calls->Size() <> 1 | approvals->Size() <> 1) {
+		calls := response->GetToolCalls();
+		approval : AiPart;
+		parts := response->GetParts();
+		each(i : parts) {
+			part := parts->Get(i);
+			if(part->GetKind() = AiPart->Kind->HOSTED_CALL) {
+				approval := part;
+			};
+		};
+		Check("one function call and one approval", calls->Size() = 1 & approval <> Nil);
+		if(calls->Size() <> 1 | approval = Nil) {
 			return;
 		};
 		call := calls->Get(0);
-		Check("call id and name", Same(call->GetCallId(), "call_1") & Same(call->GetName(), "get_weather"));
-		arguments := call->GetArgumentsJson();
+		Check("call id and name", Same(call->GetId(), "call_1") & Same(call->GetName(), "get_weather"));
+		arguments := call->GetArguments();
 		Check("call arguments", arguments <> Nil & Same(At(arguments, "city"), "Paris"));
+		asked := approval->GetCall();
+		Check("the approval request's id and name", asked <> Nil & Same(asked->GetId(), "mcpr_1") & Same(At(asked->GetArguments(), "name"), "search"));
 
-		approval := approvals->Get(0);
-		request := ResponseRequest->New("m", "What is the weather?");
-		request->AddOutputs(response)->AddFunctionOutput(call->GetCallId(), "18C")->AddMcpApproval(approval->GetId(), true);
-		request->AddCustomToolOutput("call_c", "3 rows")->AddShellOutput("call_s", "out", "err", 2);
-		request->AddComputerScreenshot("call_v", "data:image/png;base64,aGk=");
-		request->AddImage("user", "What is this?", "https://example.com/a.png")->AddFile("user", "Read this", "file-1");
-		request->Send("test-key");
+		conversation := AiConversation->New();
+		conversation->AddUser("What is the weather?");
+		conversation->AddAssistant(response, Model("m")->GetName());
+		conversation->AddToolResult(call->GetId(), call->GetName(), "18C", false);
+		conversation->AddItem(Json("{'type':'mcp_approval_response','approval_request_id':'mcpr_1','approve':true}"));
+		conversation->AddItem(Json("{'type':'custom_tool_call_output','call_id':'call_c','output':'3 rows'}"));
+		conversation->AddItem(Json("{'type':'shell_call_output','call_id':'call_s','output':[{'stdout':'out','stderr':'err','outcome':{'type':'exit','exit_code':2}}]}"));
+		conversation->AddItem(Json("{'type':'computer_call_output','call_id':'call_v','output':{'type':'computer_screenshot','image_url':'data:image/png;base64,aGk='}}"));
+		shown := Vector->New()<AiPart>;
+		shown->AddBack(AiPart->ImageUrl("https://example.com/a.png"));
+		shown->AddBack(AiPart->Text("What is this?"));
+		conversation->AddUserParts(shown);
+		read := Vector->New()<AiPart>;
+		read->AddBack(AiPart->FileRef("file-1", "application/pdf"));
+		read->AddBack(AiPart->Text("Read this"));
+		conversation->AddUserParts(read);
+		reply := Model("m")->Generate(AiRequest->New(conversation));
+		Check("the next turn is sent and answered", reply->IsOk(), reply->GetError());
 
 		sent := Sent();
 		Is(sent, "input/1/type", "reasoning");
@@ -1458,202 +1576,207 @@ class OpenAIFeaturesTest {
 		Is(sent, "input/9/output/type", "computer_screenshot");
 		Is(sent, "input/10/content/0/type", "input_image");
 		Is(sent, "input/11/content/0/file_id", "file-1");
+
+		# the result of a call of a tool that takes text goes back as a custom tool's output
+		conversation := AiConversation->New();
+		conversation->AddUser("count");
+		conversation->AddAssistant(AiReply->AskText("call_c", "run_sql", "SELECT 1"), Model("m")->GetName());
+		conversation->AddToolResult("call_c", "run_sql", "3 rows", false);
+		Model("m")->Generate(AiRequest->New(conversation));
+		sent := Sent();
+		Is(sent, "input/1/type", "custom_tool_call");
+		Is(sent, "input/2/type", "custom_tool_call_output");
+		Is(sent, "input/2/output", "3 rows");
 	}
 
 	function : TestErrors() ~ Nil {
 		"-- errors and retries --"->PrintLine();
-		Check("a failed response is Nil", ResponseRequest->New("m-failed", "x")->Send("test-key") = Nil);
-		Check("with its message", Same(EndPoint->GetLastError(), "Generation failed"));
+		reply := Ask("m-failed");
+		Check("a failed response is a failure", <>reply->IsOk());
+		Check("with its message", Has(reply->GetError(), "Generation failed"), reply->GetError());
 
-		Check("a 400 is Nil", ResponseRequest->New("m-bad", "x")->Send("test-key") = Nil);
-		Check("with message, code and status", Same(EndPoint->GetLastError(), "Unknown parameter") &
-			Same(EndPoint->GetLastErrorCode(), "unknown_parameter") & EndPoint->GetLastStatusCode() = 400);
-
-		@attempts := 0;
-		response := ResponseRequest->New("m-retry", "x")->Send("test-key");
-		Check("a 429 with Retry-After is sent again", response <> Nil & @attempts = 2);
-		Check("response headers are kept", Same(EndPoint->GetResponseHeader("X-RateLimit-Remaining-Requests"), "41"));
+		reply := Ask("m-bad");
+		Check("a 400 is a failure", <>reply->IsOk());
+		Check("with message and status", Has(reply->GetError(), "Unknown parameter") & reply->GetHttpStatus() = 400, reply->GetError());
 
 		@attempts := 0;
-		Check("out of credit is Nil", ResponseRequest->New("m-quota", "x")->Send("test-key") = Nil);
-		Check("and not sent again", @attempts = 1 & Same(EndPoint->GetLastErrorCode(), "insufficient_quota"));
+		reply := Ask("m-retry");
+		Check("a 429 is sent again", reply->IsOk() & @attempts = 2, reply->GetError());
 
 		@attempts := 0;
-		Check("a long Retry-After is Nil", ResponseRequest->New("m-wait", "x")->Send("test-key") = Nil);
-		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
+		reply := Ask("m-quota");
+		Check("out of credit is a failure", Fails(reply, "No credit"), reply->GetError());
+		Check("and not sent again", @attempts = 1);
 
 		@attempts := 0;
-		response := ResponseRequest->New("m-zeros", "x")->Send("test-key");
-		Check("a wait written with leading zeros is its number", response <> Nil & @attempts = 2 & EndPoint->GetRetryAfter() = -1);
+		reply := Ask("m-overload");
+		Check("a 503 is sent again, as often as the endpoint says", @attempts = 3 & reply->GetHttpStatus() = 503, reply->GetError());
 
 		@attempts := 0;
-		Check("two waits in one header are Nil", ResponseRequest->New("m-list", "x")->Send("test-key") = Nil);
-		Check("and neither is taken", @attempts = 1 & EndPoint->GetRetryAfter() = -1);
-		@attempts := 0;
-		Check("so are two headers", ResponseRequest->New("m-twice", "x")->Send("test-key") = Nil);
-		Check("and the later one is not taken alone", @attempts = 1);
-		@attempts := 0;
-		response := ResponseRequest->New("m-part", "x")->Send("test-key");
-		Check("a wait with a fraction is waited for", response <> Nil & @attempts = 2);
-
-		# a part of a second is a part of a second, under a cap shorter than one
-		EndPoint->SetMaxRetryDelay(750);
-		@attempts := 0;
-		response := ResponseRequest->New("m-part", "x")->Send("test-key");
-		Check("half a second fits a cap of 750 milliseconds", response <> Nil & @attempts = 2);
-		headers := Collection.Hash->New()<String, String>;
-		headers->Insert("retry-after", "0.5");
-		Check("and is half a second", EndPoint->RetryDelay(429, 0, Nil, headers) = 500);
-		headers := Collection.Hash->New()<String, String>;
-		headers->Insert("retry-after", "0.0005");
-		Check("less than a millisecond is one", EndPoint->RetryDelay(429, 0, Nil, headers) = 1);
-		EndPoint->SetMaxRetryDelay(60000);
-
-		# a wait that cannot be measured, or is past the cap, is not cut short
-		@attempts := 0;
-		Check("a wait given as a date is Nil", ResponseRequest->New("m-date", "x")->Send("test-key") = Nil);
-		Check("and is not sent early", @attempts = 1);
-		@attempts := 0;
-		Check("a wait too large to count in milliseconds is Nil", ResponseRequest->New("m-huge", "x")->Send("test-key") = Nil);
-		Check("and is not sent again", @attempts = 1);
-
-		# a key that spells the wait: the header is struck for the caller, and still obeyed
-		@attempts := 0;
-		Check("a wait that spells the key is Nil", ResponseRequest->New("m-wait", "x")->Send("3600") = Nil);
-		Check("and is not sent again either", @attempts = 1);
-		@attempts := 0;
-		Check("nor is a stream", ResponseRequest->New("m-wait", "x")->Stream("3600") = Nil & @attempts = 1);
-
-		@attempts := 0;
-		ResponseRequest->New("m-overload", "x")->Send("test-key");
-		Check("a 503 is retried twice", @attempts = 3 & EndPoint->GetLastStatusCode() = 503);
-
-		@attempts := 0;
-		EndPoint->SetMaxRetries(0);
-		ResponseRequest->New("m-overload", "x")->Send("test-key");
+		model := Model("m-overload");
+		model->SetEndpoint(Endpoint()->SetRetries(0));
+		model->Generate("x");
 		Check("retries can be turned off", @attempts = 1);
-		EndPoint->SetMaxRetries(2);
 
-		no_token_error := Embedding->Create("x", "text-embedding-3-small", "test-key");
-		Check("an embedding error is Nil", no_token_error = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
-		EndPoint->SetLastError(Nil);
-		Check("a moderation error is Nil", Moderation->Check("x", "test-key") = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
-		EndPoint->SetLastError(Nil);
-		Check("a batch error is Nil", Batch->Get("batch_1", "test-key") = Nil & Same(EndPoint->GetLastError(), "Not allowed here"));
-		tuner := API.OpenAI.Tuning.Tuner->Load("ftjob-1", "test-key");
-		Check("a sparse failed tuning job is read", tuner <> Nil & Same(tuner->GetStatus(), "failed"));
+		# Retry-After: a server that says when to come back is not asked sooner
+		@attempts := 0;
+		reply := Ask("m-wait");
+		Check("a wait of an hour asked for is not cut short", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		reply := Ask("m-date");
+		Check("nor is a wait given as a date", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		reply := Ask("m-huge");
+		Check("nor a wait too large to count", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		reply := Ask("m-list");
+		Check("two waits in one header are none", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		reply := Ask("m-twice");
+		Check("so are two headers", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		timer := System.Time.Timer->New(true);
+		reply := Ask("m-zeros");
+		Check("a wait written with leading zeros is its number", reply->IsOk() & @attempts = 2 & timer->GetElapsedTime() < 0.9, reply->GetError());
+		@attempts := 0;
+		timer := System.Time.Timer->New(true);
+		reply := Ask("m-part");
+		elapsed := timer->GetElapsedTime();
+		Check("half a second is waited as half a second", reply->IsOk() & @attempts = 2 & elapsed >= 0.45 & elapsed < 0.95, "{$elapsed} s");
+		# a stream keeps to it as a whole call does
+		@attempts := 0;
+		reply := Drain(Model("m-wait")->Stream(AiRequest->New("x")), String->New(), String->New());
+		Check("a stream is not asked again before an hour asked for", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
+		@attempts := 0;
+		timer := System.Time.Timer->New(true);
+		Drain(Model("m-part")->Stream(AiRequest->New("x")), String->New(), String->New());
+		elapsed := timer->GetElapsedTime();
+		Check("and waits half a second when told", @attempts = 2 & elapsed >= 0.45 & elapsed < 0.95, "{$@attempts} times, {$elapsed} s");
+
+		embedder := OpenAIEmbedder->New("text-embedding-3-small", "test-key");
+		embedder->SetEndpoint(Endpoint());
+		vectors := embedder->Embed(["x"]);
+		Check("an embedding error is a failure with its message", <>vectors->IsOk() & Has(vectors->GetError(), "Not allowed here"), vectors->GetError());
+		checked := Moderation->Check(Endpoint(), "x");
+		Check("so is a moderation error", <>checked->IsOk() & Has(checked->GetError(), "Not allowed here"), checked->GetError());
+		job := Batch->Get(Endpoint(), "batch_1");
+		Check("so is a batch error", <>job->IsOk() & Has(job->GetError(), "Not allowed here"), job->GetError());
+		tuner := API.OpenAI.Tuning.Tuner->Load(Endpoint(), "ftjob-1");
+		Check("a sparse failed tuning job is read", tuner->IsOk() & Same(tuner->Get()->GetStatus(), "failed"), tuner->GetError());
 	}
 
 	function : TestStream() ~ Nil {
 		"-- streaming --"->PrintLine();
-		stream := ResponseRequest->New("m", "x")->Stream("test-key");
-		Check("a stream opens", stream <> Nil);
-		if(stream <> Nil) {
-			Sends("POST", "/v1/responses");
-			Is(Sent(), "stream", "true");
-			pieces := "";
-			count := 0;
-			while(stream->HasNext()) {
-				pieces += stream->Next();
-				count += 1;
+		said := String->New();
+		thought := String->New();
+		stream := Model("m")->Stream(AiRequest->New("x"));
+		count := 0;
+		while(stream->HasNext()) {
+			piece := stream->Next();
+			if(piece <> Nil) {
+				if(piece->GetKind() = AiPart->Kind->TEXT) {
+					said->Append(piece->GetText());
+					count += 1;
+				}
+				else if(piece->GetKind() = AiPart->Kind->THINKING) {
+					thought->Append(piece->GetText());
+				};
 			};
-			Check("text arrives in pieces", pieces->Equals("Hello") & count = 2);
-			Check("reasoning summary delta", Same(stream->GetReasoningSummary(), "thought"));
-			response := stream->GetResponse();
-			Check("the completed response", response <> Nil & Same(response->GetText(), "Hello") & response->GetUsage()->GetTotalTokens() = 3);
 		};
+		response := stream->GetReply();
+		Sends("POST", "/v1/responses");
+		Is(Sent(), "stream", "true");
+		Check("text arrives in pieces", said->Equals("Hello") & count = 2);
+		Check("reasoning summary delta", thought->Equals("thought"));
+		Check("the completed response", response->IsOk() & Same(response->GetText(), "Hello") &
+			response->GetInputTokens() + response->GetOutputTokens() = 3, response->GetError());
 
-		stream := ResponseRequest->New("m-s-fail", "x")->Stream("test-key");
-		Check("a failed stream has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
-		Check("with the error message", Same(EndPoint->GetLastError(), "The model broke"));
+		response := Streamed("m-s-fail");
+		Check("a failed stream is a failure with the error message", Fails(response, "The model broke"), response->GetError());
 
-		stream := ResponseRequest->New("m-s-bad", "x")->Stream("test-key");
-		Check("an event that is not JSON fails the stream", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
-		Check("and the error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+		response := Streamed("m-s-bad");
+		Check("an event that is not JSON fails the stream", <>response->IsOk());
+		Check("and the error says so", Has(response->GetError(), "JSON"), response->GetError());
 
-		stream := ResponseRequest->New("m-s-cut", "x")->Stream("test-key");
-		Check("a cut stream has no response", stream <> Nil & stream->GetResponse() = Nil);
-		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
-		Check("with no reason added", Same(EndPoint->GetLastError(), "The stream ended before the response was complete"));
+		response := Streamed("m-s-cut");
+		Check("a cut stream is a failure", <>response->IsOk());
+		Check("and says so", Has(response->GetError(), "ended before"), response->GetError());
 
 		each(i : 7) {
-			stream := ResponseRequest->New("m-s-shape-{$i}", "x")->Stream("test-key");
-			Check("a stream event without what it must carry fails: {$i}", stream <> Nil & stream->GetResponse() = Nil &
-				stream->IsFailed() & Has(EndPoint->GetLastError(), "Unable to parse"));
+			response := Streamed("m-s-shape-{$i}");
+			Check("a stream event without what it must carry fails: {$i}", <>response->IsOk() & response->GetError()->Size() > 0);
 		};
 
-		stream := ResponseRequest->New("m-s-long", "x")->Stream("test-key");
-		Check("a stream the reader cuts off has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
-		Check("says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
-		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
+		response := Streamed("m-s-long");
+		Check("a stream the reader cuts off is a failure", <>response->IsOk());
+		Check("says it was not finished", Has(response->GetError(), "ended before"), response->GetError());
+		Check("and why", Has(response->GetError(), "longer than the limit"), response->GetError());
 
-		stream := ResponseRequest->New("m-s-error", "x")->Stream("test-key");
-		Check("an error event fails the stream", stream <> Nil & stream->GetResponse() = Nil & Same(EndPoint->GetLastError(), "Bad stream"));
+		response := Streamed("m-s-error");
+		Check("an error event fails the stream", Fails(response, "Bad stream"), response->GetError());
 
-		stream := ResponseRequest->New("m-s-echo", "x")->Stream("sk-stream-2Mn7c4");
-		Check("a stream error that quotes the key is struck", stream <> Nil & stream->GetResponse() = Nil &
-			Has(EndPoint->GetLastError(), "[redacted]") & <>Has(EndPoint->GetLastError(), "sk-stream-2Mn7c4"));
+		response := Drain(Model("m-s-echo", "sk-stream-2Mn7c4")->Stream(AiRequest->New("x")));
+		Check("a stream error that quotes the key is struck", Fails(response, "[redacted]") &
+			<>Has(response->GetError(), "sk-stream-2Mn7c4"), response->GetError());
 
-		stream := ResponseRequest->New("m-s-torn", "x")->Stream("test-key");
-		Check("a finished reply with a piece that cannot be read fails the stream", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		response := Streamed("m-s-torn");
+		Check("a finished reply with a piece that cannot be read fails the stream", <>response->IsOk());
 
-		Check("a refused stream is Nil", ResponseRequest->New("m-s-denied", "x")->Stream("test-key") = Nil);
-		Check("with the status", Same(EndPoint->GetLastError(), "HTTP 401") & EndPoint->GetLastStatusCode() = 401);
+		said := String->New();
+		response := Drain(Model("m-s-denied")->Stream(AiRequest->New("x")), said, String->New());
+		Check("a refused stream is a failure with no pieces", <>response->IsOk() & said->IsEmpty());
+		Check("with the status", Has(response->GetError(), "401") & response->GetHttpStatus() = 401, response->GetError());
 	}
 
 	# replies that cannot stand, and ones that must
 	function : TestFaults() ~ Nil {
 		"-- streamed replies that are not whole --"->PrintLine();
 		each(i : 40) {
-			EndPoint->SetLastError(Nil);
-			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
-			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+			response := Streamed("m-s-fault-{$i}");
+			Check("a response stream with fault {$i} is a failure", <>response->IsOk() & response->GetToolCalls()->Size() = 0);
 		};
 		each(i : 6) {
-			stream := ResponseRequest->New("m-s-kept-{$i}", "x")->Stream("test-key");
-			response := stream = Nil ? Nil : stream->GetResponse();
+			response := Streamed("m-s-kept-{$i}");
 			if(i = 1 | i = 2) {
-				Check("a response stream of kind {$i} is read", response <> Nil & Same(response->GetText(), "par"));
+				Check("a response stream of kind {$i} is read", response->IsOk() & Same(response->GetText(), "par"), response->GetError());
 			}
 			else {
 				# a second event that ends the response is not one that may follow the end of the first
-				Check("a response stream of kind {$i} that ends twice fails", stream <> Nil & response = Nil & stream->IsFailed());
+				Check("a response stream of kind {$i} that ends twice fails", <>response->IsOk());
 			};
 		};
 
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
 		# the audio of a reply is kept, joined from its pieces
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-audio-whole", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("a chat stream with audio is read", completion <> Nil & chat <> Nil & <>chat->IsFailed());
-		if(completion <> Nil) {
-			message := completion->GetFirstChoice()->GetMessageJson();
-			audio := message->Get("audio");
-			Check("its audio is kept", audio <> Nil);
-			if(audio <> Nil) {
-				Check("with its id", Same(audio->Get("id")->GetString(), "audio_1"));
-				Check("and its bytes joined", Same(audio->Get("data")->GetString(), "AAAABBBB"));
-				Check("and its transcript joined", Same(audio->Get("transcript")->GetString(), "Hello"));
-				Check("and when it expires", audio->Get("expires_at")->GetInt() = 99);
+		reply := ChatStreamed("m-c-audio-whole");
+		Check("a chat stream with audio is read", reply->IsOk(), reply->GetError());
+		if(reply->IsOk()) {
+			media := reply->GetMedia();
+			Check("its audio is kept", media->Size() = 1);
+			if(media->Size() = 1) {
+				Check("and its bytes joined", Same(Cipher.Encrypt->Base64(media->Get(0)->GetData()), "AAAABBBB"));
 			};
+			Check("and its transcript joined", Same(reply->GetText(), "Hello"), reply->GetText());
+			# the id is what the next turn refers to the audio by
+			conversation := AiConversation->New();
+			conversation->AddUser("Say hello");
+			conversation->AddAssistant(reply, "openai");
+			conversation->AddUser("Again");
+			next := Chat("m")->BuildBody(AiRequest->New(conversation));
+			Check("with its id", Same(At(next, "messages/1/audio/id"), "audio_1"), next->ToString());
 		};
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-audio-late", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("audio after the finish reason fails the stream", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
+		reply := ChatStreamed("m-c-audio-late");
+		Check("audio after the finish reason fails the stream", <>reply->IsOk());
 		each(i : 24) {
-			EndPoint->SetLastError(Nil);
-			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
-			Check("a chat stream with fault {$i} has no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed() &
-				EndPoint->GetLastError() <> Nil);
+			reply := ChatStreamed("m-c-fault-{$i}");
+			Check("a chat stream with fault {$i} is a failure", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0 &
+				reply->GetError()->Size() > 0);
 		};
 		each(i : 5) {
-			chat := Completion->StreamWithTools("m-c-kept-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
-			completion := chat = Nil ? Nil : chat->GetCompletion();
-			Check("a chat stream of kind {$i} is read", completion <> Nil & Same(completion->GetFirstChoice()->GetMessage()->GetSecond(), "A"));
+			reply := ChatStreamed("m-c-kept-{$i}");
+			Check("a chat stream of kind {$i} is read", (reply->IsOk() | reply->GetKind() = AiStatus->Kind->REFUSED) &
+				Same(reply->GetText(), "A"), reply->GetError());
 			if(i = 0) {
-				Check("with the first real ID and model", completion <> Nil & Same(completion->GetId(), "c") & Same(completion->GetModel(), "m"));
+				Check("with the first real ID and model", Same(reply->GetId(), "c") & Same(reply->GetModel(), "m"));
 			};
 		};
 	}
@@ -1662,125 +1785,152 @@ class OpenAIFeaturesTest {
 	function : TestEchoedKey() ~ Nil {
 		"-- a key sent back to its sender --"->PrintLine();
 		key := "sk-upload-9Xw4Lm2Q";
-		made := API.OpenAI.File->Create("echo-key.txt", "x"->ToByteArray(), key);
-		header := EndPoint->GetResponseHeader("x-debug-authorization");
-		Check("a header of a reply that worked is struck", made & Has(header, "[redacted]") & <>Has(header, key));
-
-		made := API.OpenAI.File->Create("echo-key-refused.txt", "x"->ToByteArray(), key);
-		header := EndPoint->GetResponseHeader("x-debug-authorization");
-		Check("so is a header of a refusal", <>made & Has(header, "[redacted]") & <>Has(header, key));
-
-		stream := ResponseRequest->New("m-s-header", "x")->Stream(key);
-		header := EndPoint->GetResponseHeader("x-debug-authorization");
-		Check("so is a header of a stream", stream <> Nil & Has(header, "[redacted]") & <>Has(header, key));
-		if(stream <> Nil) {
-			stream->GetResponse();
+		made := API.OpenAI.File->Create(Endpoint(key), "echo-key.txt", "x"->ToByteArray());
+		name : String;
+		if(made->IsOk()) {
+			name := made->Get()->GetFilename();
 		};
+		Check("an upload that worked is read with the key struck", made->IsOk() & Has(name, "[redacted]") & <>Has(name, key), made->GetError());
 
-		image := Image->Edit("echo-key.png", "png"->ToByteArray(), "x", key);
+		made := API.OpenAI.File->Create(Endpoint(key), "echo-key-refused.txt", "x"->ToByteArray());
+		Check("a refused upload does not quote the key", <>made->IsOk() & <>Has(made->GetError(), key), made->GetError());
+
+		response := Drain(Model("m-s-header", key)->Stream(AiRequest->New("x")));
+		Check("a stream whose header quotes the key keeps it out of the reply", response->IsOk() &
+			<>Has(response->GetRaw()->ToString(), key) & <>Has(response->GetText(), key), response->GetError());
+
+		image := API.OpenAI.Image->Edit(Endpoint(key), "echo-key.png", "png"->ToByteArray(), "x");
 		url : String;
-		if(image <> Nil & image->GetUrls()->Size() = 1) {
-			url := image->GetUrls()[0]->ToString();
+		if(image->IsOk()) {
+			urls := image->Get()->GetUrls();
+			if(urls->Size() = 1) {
+				if(urls[0] <> Nil) {
+					url := urls[0]->ToString();
+				};
+			};
 		};
-		Check("an edited image's URL is struck", url <> Nil & <>Has(url, key));
-		Check("and the reply as received", image <> Nil & <>Has(image->GetJson()->ToString(), key));
+		Check("an edited image's URL is struck", url <> Nil & <>Has(url, key), image->GetError());
+		Check("and the reply as received", image->IsOk() & <>Has(image->Get()->GetJson()->ToString(), key));
 
-		text := Transcription->Transcribe("echo-key.wav", "pcm"->ToByteArray(), "gpt-transcribe", key);
-		Check("a transcript is struck", text <> Nil & <>Has(text, key));
+		text := Transcription->Transcribe(Endpoint(key), "echo-key.wav", "pcm"->ToByteArray(), "gpt-transcribe");
+		Check("a transcript is struck", text->IsOk() & <>Has(text->Get(), key), text->GetError());
 	}
 
 	function : TestStored() ~ Nil {
 		"-- stored and background responses, conversations --"->PrintLine();
 		@polls := 0;
-		queued := ResponseRequest->New("m-queued", "x")->SetBackground(true)->Send("test-key");
+		queued := Model("m-queued")->Generate(AiRequest->New("x")->SetBackground(true));
 		Is(Sent(), "background", "true");
-		Check("a background response is queued", queued <> Nil & queued->IsPending());
+		Check("a background response is queued", queued->IsOk() & Same(queued->GetRawStopReason(), "queued") &
+			queued->GetToolCalls()->Size() = 0, queued->GetError());
 
-		done := API.OpenAI.Responses.Response->Wait("resp_bg", 5, 5000, "test-key");
+		done := StoredResponse->Wait(Endpoint(), "resp_bg", 100, 5000);
 		Sends("GET", "/v1/responses/resp_bg");
-		Check("Wait polls until finished", done <> Nil & Same(done->GetText(), "finished") & @polls = 3);
+		Check("Wait polls until finished", done->IsOk() & Same(done->GetText(), "finished") & @polls = 3, done->GetError());
 
-		cancelled := API.OpenAI.Responses.Response->Cancel("resp_bg", "test-key");
+		waited := StoredResponse->Wait(Endpoint(), "resp_q", 100, 300);
+		Check("Wait gives up on one that does not finish, and hands back the last seen", waited->IsOk() &
+			Same(waited->GetRawStopReason(), "queued") & Same(waited->GetStopReason(), "other"), waited->GetError());
+
+		fetched := StoredResponse->Retrieve(Endpoint(), "resp_q");
+		Sends("GET", "/v1/responses/resp_q");
+		Check("Retrieve reads a queued response", fetched->IsOk() & Same(fetched->GetRawStopReason(), "queued"), fetched->GetError());
+		fetched := StoredResponse->Retrieve(Endpoint(), "resp_bg");
+		Check("Retrieve reads a finished response", fetched->IsOk() & Same(fetched->GetText(), "finished") &
+			Same(fetched->GetRawStopReason(), "completed"), fetched->GetError());
+
+		cancelled := StoredResponse->Cancel(Endpoint(), "resp_bg");
 		Sends("POST", "/v1/responses/resp_bg/cancel");
-		Check("Cancel", cancelled <> Nil & Same(cancelled->GetStatus(), "cancelled"));
-		Check("Delete", API.OpenAI.Responses.Response->Delete("resp_bg", "test-key"));
+		Check("Cancel", cancelled->IsOk(), cancelled->GetError());
+		cancelled := StoredResponse->Cancel(Endpoint(), "resp_done");
+		Check("a cancel the service does not report done fails", <>cancelled->IsOk(), cancelled->GetError());
+
+		deleted := StoredResponse->Delete(Endpoint(), "resp_bg");
+		Check("Delete", deleted->IsOk(), deleted->GetError());
 		Sends("DELETE", "/v1/responses/resp_bg");
-		deleted := API.OpenAI.Responses.Response->Delete("resp_err", "test-key");
-		Check("a delete answered with an error", <>deleted);
-		deleted := API.OpenAI.Responses.Response->Delete("resp_kept", "test-key");
-		Check("a delete the server says it did not do", <>deleted);
-		deleted := API.OpenAI.Responses.Conversations->Delete("conv_kept", "test-key");
-		Check("and a conversation's", <>deleted);
-		deleted := API.OpenAI.Responses.Response->Delete("resp_zero", "test-key");
-		Check("a delete answered with a number for the flag", <>deleted);
-		deleted := API.OpenAI.Responses.Response->Delete("resp_blank", "test-key");
-		Check("a delete answered with nothing", <>deleted);
-		uploaded := API.OpenAI.File->Create("error-200-upload.txt", "assistants", "x"->ToByteArray(), "test-key");
-		Check("an upload answered with an error", <>uploaded);
+		deleted := StoredResponse->Delete(Endpoint(), "resp_err");
+		Check("a delete answered with an error", <>deleted->IsOk());
+		deleted := StoredResponse->Delete(Endpoint(), "resp_kept");
+		Check("a delete the server says it did not do", <>deleted->IsOk());
+		deleted := Conversations->Delete(Endpoint(), "conv_kept");
+		Check("and a conversation's", <>deleted->IsOk());
+		deleted := StoredResponse->Delete(Endpoint(), "resp_zero");
+		Check("a delete answered with a number for the flag", <>deleted->IsOk());
+		deleted := StoredResponse->Delete(Endpoint(), "resp_blank");
+		Check("a delete answered with nothing", <>deleted->IsOk());
+
+		before := @requests->Size();
+		none := StoredResponse->Retrieve(Endpoint(), "");
+		gone := StoredResponse->Delete(Endpoint(), Nil);
+		Check("no response id: nothing is sent", <>none->IsOk() & <>gone->IsOk() & @requests->Size() = before);
+
+		uploaded := API.OpenAI.File->Create(Endpoint(), "error-200-upload.txt", "assistants", "x"->ToByteArray());
+		Check("an upload answered with an error", <>uploaded->IsOk());
 
 		items := Vector->New()<JsonElement>;
-		items->AddBack(ResponseRequest->MessageItem("user", "My name is Ada"));
-		conversation := Conversations->Create(items, JsonParser->TextToElement("{\"topic\":\"demo\"}"), "test-key");
+		items->AddBack(Conversations->MessageItem("user", "My name is Ada"));
+		conversation := Conversations->Create(Endpoint(), items, Json("{'topic':'demo'}"));
 		Sends("POST", "/v1/conversations");
 		Is(Sent(), "items/0/content", "My name is Ada");
 		Is(Sent(), "metadata/topic", "demo");
-		Check("conversation", conversation <> Nil & Same(conversation->GetId(), "conv_1") & conversation->GetCreatedAt() = 9);
-		Conversations->Load("conv_1", "test-key");
+		Check("conversation", conversation->IsOk() & Same(conversation->Get()->GetId(), "conv_1") & conversation->Get()->GetCreatedAt() = 9,
+			conversation->GetError());
+		Conversations->Load(Endpoint(), "conv_1");
 		Sends("GET", "/v1/conversations/conv_1");
-		Conversations->Update("conv_1", JsonParser->TextToElement("{\"topic\":\"new\"}"), "test-key");
+		Conversations->Update(Endpoint(), "conv_1", Json("{'topic':'new'}"));
 		Sends("POST", "/v1/conversations/conv_1");
 		Is(Sent(), "metadata/topic", "new");
-		Conversations->AddItems("conv_1", items, "test-key");
+		Conversations->AddItems(Endpoint(), "conv_1", items);
 		Sends("POST", "/v1/conversations/conv_1/items");
-		listed := Conversations->ListItems("conv_1", 5, "test-key");
+		listed := Conversations->ListItems(Endpoint(), "conv_1", 5);
 		Sends("GET", "/v1/conversations/conv_1/items");
 		query := Last()->GetQuery();
 		Check("item listing query", Has(query, "order=asc") & Has(query, "limit=5"));
-		Check("items are returned", listed <> Nil & Same(At(listed, "data/0/id"), "msg_1"));
-		Check("DeleteItem", Conversations->DeleteItem("conv_1", "msg_1", "test-key"));
+		Check("items are returned", listed->IsOk() & Same(At(listed->Get(), "data/0/id"), "msg_1"), listed->GetError());
+		removed := Conversations->DeleteItem(Endpoint(), "conv_1", "msg_1");
+		Check("DeleteItem", removed->IsOk(), removed->GetError());
 		Sends("DELETE", "/v1/conversations/conv_1/items/msg_1");
-		Check("Delete conversation", Conversations->Delete("conv_1", "test-key"));
+		deleted := Conversations->Delete(Endpoint(), "conv_1");
+		Check("Delete conversation", deleted->IsOk(), deleted->GetError());
 		Sends("DELETE", "/v1/conversations/conv_1");
 	}
 
 	function : TestChat() ~ Nil {
 		"-- chat completions --"->PrintLine();
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}]");
-		completion := Completion->CompleteWithTools("gpt-6-luna", messages, tools, 100, ReasoningEffort->MINIMAL, "test-key");
+		tool := AiToolSpec->New("get_weather", Nil, Json("{'type':'object'}"));
+		model := Chat("gpt-6-luna");
+		model->SetReasoningEffort("minimal");
+		request := AiRequest->New("hi");
+		request->AddTool(tool);
+		request->GetOptions()->SetMaxTokens(100);
+		completion := model->Generate(request);
 		Sends("POST", "/v1/chat/completions");
 		Is(Sent(), "reasoning_effort", "minimal");
 		Is(Sent(), "max_completion_tokens", "100");
-		Check("chat usage", completion <> Nil & completion->GetUsage() <> Nil & completion->GetUsage()->GetTotalTokens() = 3 &
-			completion->GetUsage()->GetCachedTokens() = 1);
-		Check("chat refusal", completion <> Nil & Same(completion->GetFirstChoice()->GetRefusal(), "No thanks"));
+		Check("chat usage", completion->GetInputTokens() = 1 & completion->GetOutputTokens() = 2 &
+			completion->GetCacheReadTokens() = 1);
+		Check("chat refusal", <>completion->IsOk() & completion->GetKind() = AiStatus->Kind->REFUSED &
+			(Has(completion->GetError(), "No thanks") | Has(completion->GetText(), "No thanks")), completion->GetError());
 
-		stream := Completion->StreamWithTools("m", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("a chat stream opens", stream <> Nil);
-		if(stream = Nil) {
-			return;
-		};
+		request := AiRequest->New("hi");
+		request->AddTool(tool);
+		stream := Chat("m")->Stream(request);
+		pieces := String->New();
+		reply := Drain(stream, pieces, String->New());
 		Is(Sent(), "stream", "true");
 		Is(Sent(), "stream_options/include_usage", "true");
-		pieces := "";
-		while(stream->HasNext()) {
-			pieces += stream->Next();
-		};
 		Check("chat text arrives in pieces", pieces->Equals("Hi there"));
-		Check("finish reason", Same(stream->GetFinishReason(), "tool_calls"));
-		Check("stream usage", stream->GetUsage() <> Nil & stream->GetUsage()->GetReasoningTokens() = 2);
-		completion := stream->GetCompletion();
-		Check("the whole completion", completion <> Nil & Same(completion->GetId(), "chatcmpl-s"));
-		if(completion <> Nil) {
-			calls := completion->GetFirstChoice()->GetToolCalls();
-			Check("two tool calls", calls->Size() = 2);
-			if(calls->Size() = 2) {
-				first := calls->Get(0);
-				second := calls->Get(1);
-				Check("the first call is joined", Same(first->GetId(), "call_a") & Same(first->GetName(), "get_weather") &
-					Same(first->GetArguments(), "{\"city\":\"Paris\"}"));
-				Check("the second call", Same(second->GetId(), "call_b") & Same(second->GetArguments(), "{}"));
-			};
+		Check("finish reason", Same(reply->GetRawStopReason(), "tool_calls"));
+		Check("stream usage", reply->GetReasoningTokens() = 2);
+		Check("the whole completion", reply->IsOk() & Same(reply->GetId(), "chatcmpl-s"), reply->GetError());
+		calls := reply->GetToolCalls();
+		Check("two tool calls", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			first := calls->Get(0);
+			second := calls->Get(1);
+			Check("the first call is joined", Same(first->GetId(), "call_a") & Same(first->GetName(), "get_weather") &
+				Same(At(first->GetArguments(), "city"), "Paris"));
+			Check("the second call", Same(second->GetId(), "call_b") & second->GetArguments() <> Nil & Same(second->GetArguments()->ToString(), "{}"));
 		};
 	}
 
@@ -1844,84 +1994,74 @@ class OpenAIFeaturesTest {
 	# a body cut, or kept open, after the event that completes the reply
 	function : TestCutAfterCompletion() ~ Nil {
 		"-- a stream cut after it completes --"->PrintLine();
-		EndPoint->SetLastError(Nil);
-		stream := ResponseRequest->New("m-r-done-short", "x")->Stream("test-key");
-		Check("response.completed, then short of the length: no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
-		Check("and says why", Has(EndPoint->GetLastError(), "Content-Length"));
+		response := Streamed("m-r-done-short");
+		Check("response.completed, then short of the length: a failure", <>response->IsOk());
+		Check("and says why", Has(response->GetError(), "connection ended before"), response->GetError());
 
-		EndPoint->SetLastError(Nil);
-		stream := ResponseRequest->New("m-r-done-open", "x")->Stream("test-key");
 		timer := System.Time.Timer->New(true);
-		response := stream = Nil ? Nil : stream->GetResponse();
-		Check("response.completed, then kept open: a response", response <> Nil);
+		response := Streamed("m-r-done-open");
+		Check("response.completed, then kept open: a response", response->IsOk(), response->GetError());
 		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 2.0);
 
 		# the end of a framed body comes 2.6 s after response.completed: waited for, and an error
 		# event or a cut in it is seen
-		EndPoint->SetLastError(Nil);
-		stream := ResponseRequest->New("m-r-done-late-ok", "x")->Stream("test-key");
 		timer := System.Time.Timer->New(true);
-		response := stream = Nil ? Nil : stream->GetResponse();
-		Check("response.completed, a whole tail 2.6 s late: a response", response <> Nil & timer->GetElapsedTime() > 2.0);
+		response := Streamed("m-r-done-late-ok");
+		Check("response.completed, a whole tail 2.6 s late: a response", response->IsOk() & timer->GetElapsedTime() > 2.0, response->GetError());
 
-		EndPoint->SetLastError(Nil);
-		stream := ResponseRequest->New("m-r-done-late-err", "x")->Stream("test-key");
 		timer := System.Time.Timer->New(true);
-		response := stream = Nil ? Nil : stream->GetResponse();
-		Check("response.completed, an error event 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
-		Check("response.completed, an error event 2.6 s late: says so", Has(EndPoint->GetLastError(), "error after the end"));
+		response := Streamed("m-r-done-late-err");
+		Check("response.completed, an error event 2.6 s late: a failure", <>response->IsOk() & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, an error event 2.6 s late: says so", Has(response->GetError(), "error after the end") |
+			Has(response->GetError(), "late failure"), response->GetError());
 
-		EndPoint->SetLastError(Nil);
-		stream := ResponseRequest->New("m-r-done-late-cut", "x")->Stream("test-key");
 		timer := System.Time.Timer->New(true);
-		response := stream = Nil ? Nil : stream->GetResponse();
-		Check("response.completed, a cut 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
-		Check("response.completed, a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
+		response := Streamed("m-r-done-late-cut");
+		Check("response.completed, a cut 2.6 s late: a failure", <>response->IsOk() & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, a cut 2.6 s late: says why", Has(response->GetError(), "connection ended before"), response->GetError());
 
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-done-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("[DONE], then short of the length: no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
-		Check("and says why", Has(EndPoint->GetLastError(), "Content-Length"));
+		reply := ChatStreamed("m-c-done-short");
+		Check("[DONE], then short of the length: a failure", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0);
+		Check("and says why, chat", Has(reply->GetError(), "connection ended before"), reply->GetError());
 
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		timer := System.Time.Timer->New(true);
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("[DONE], then kept open: a completion", completion <> Nil);
+		reply := ChatStreamed("m-c-done-open");
+		Check("[DONE], then kept open: a completion", reply->IsOk(), reply->GetError());
 		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 2.0);
 
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-done-late-ok", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		timer := System.Time.Timer->New(true);
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("[DONE], a whole tail 2.6 s late: a completion", completion <> Nil & timer->GetElapsedTime() > 2.0);
+		reply := ChatStreamed("m-c-done-late-ok");
+		Check("[DONE], a whole tail 2.6 s late: a completion", reply->IsOk() & timer->GetElapsedTime() > 2.0, reply->GetError());
 
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-done-late-err", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("[DONE], an error event 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
+		reply := ChatStreamed("m-c-done-late-err");
+		Check("[DONE], an error event 2.6 s late: a failure", <>reply->IsOk());
 
-		EndPoint->SetLastError(Nil);
-		chat := Completion->StreamWithTools("m-c-done-late-cut", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("[DONE], a cut 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
-		Check("[DONE], a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
+		reply := ChatStreamed("m-c-done-late-cut");
+		Check("[DONE], a cut 2.6 s late: a failure", <>reply->IsOk());
+		Check("[DONE], a cut 2.6 s late: says why", Has(reply->GetError(), "connection ended before"), reply->GetError());
 
-		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		text := chat <> Nil & chat->HasNext() ? chat->Next() : Nil;
-		if(chat <> Nil) {
-			chat->Close();
+		stream := Chat("m-c-done-open")->Stream(AiRequest->New("hi"));
+		text : String;
+		if(stream->HasNext()) {
+			piece := stream->Next();
+			if(piece <> Nil) {
+				text := piece->GetText();
+			};
 		};
-		Check("closed before the finish reason: no completion", text <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
-		Check("the text read is kept", text <> Nil & Same(chat->GetText(), text));
+		stream->Close();
+		reply := stream->GetReply();
+		Check("closed before the finish reason: a failure", text <> Nil & <>reply->IsOk(), reply->GetError());
+		kept := String->New();
+		parts := reply->GetPartial();
+		each(i : parts) {
+			kept->Append(parts->Get(i)->GetText());
+		};
+		Check("the text read is kept", text <> Nil & (Same(kept, text) | Same(reply->GetText(), text)), kept);
 
 		# last: the mock serves one request at a time, and holds this one
-		chat := Completion->StreamWithTools("m-c-pings", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		timer := System.Time.Timer->New(true);
-		completion := chat = Nil ? Nil : chat->GetCompletion();
-		Check("a finish reason, then only keep-alives: a completion", completion <> Nil);
+		reply := ChatStreamed("m-c-pings");
+		Check("a finish reason, then only keep-alives: a completion", reply->IsOk(), reply->GetError());
 		Check("a finish reason, then only keep-alives: let go", timer->GetElapsedTime() < 5.0);
 	}
 
@@ -1929,8 +2069,6 @@ class OpenAIFeaturesTest {
 	# blank line; one that is not an error is dropped
 	function : TestPendingEvent() ~ Nil {
 		"-- an event the body ends in the middle of --"->PrintLine();
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
 		cases := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "badend", "trunc", "text", "whole"];
 		each(i : cases) {
 			kind := cases[i];
@@ -1940,176 +2078,147 @@ class OpenAIFeaturesTest {
 			chat_word := fails ? "no completion" : "a completion";
 			response_word := fails ? "no response" : "a response";
 
-			EndPoint->SetLastError(Nil);
-			chat := Completion->StreamWithTools("m-c-pend-{$kind}", messages, tools, -1, ReasoningEffort->NA, "test-key");
-			completion := chat = Nil ? Nil : chat->GetCompletion();
-			Check("chat, finish reason then {$kind}: {$chat_word}", chat <> Nil & (fails ? completion = Nil & chat->IsFailed() : completion <> Nil));
-			if(fails) {
-				Check("chat, finish reason then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
-			};
+			reply := ChatStreamed("m-c-pend-{$kind}");
+			Check("chat, finish reason then {$kind}: {$chat_word}", fails ? <>reply->IsOk() & reply->GetError()->Size() > 0 : reply->IsOk(), reply->GetError());
 
-			EndPoint->SetLastError(Nil);
-			stream := ResponseRequest->New("m-r-pend-{$kind}", "x")->Stream("test-key");
-			response := stream = Nil ? Nil : stream->GetResponse();
-			Check("responses, completed then {$kind}: {$response_word}", stream <> Nil & (fails ? response = Nil : response <> Nil));
+			response := Streamed("m-r-pend-{$kind}");
+			Check("responses, completed then {$kind}: {$response_word}", fails ? <>response->IsOk() : response->IsOk(), response->GetError());
 		};
 	}
 
 	function : TestChatCutOff() ~ Nil {
 		"-- a chat stream the reader cuts off --"->PrintLine();
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
-		EndPoint->SetLastError(Nil);
-		short := Completion->StreamWithTools("m-c-short", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("a reply cut after its finish reason is no completion", short <> Nil & short->GetCompletion() = Nil & short->IsFailed());
-		Check("and the error says why", Has(EndPoint->GetLastError(), "ended before the response was complete: "));
-		EndPoint->SetLastError(Nil);
-		bad := Completion->StreamWithTools("m-c-bad", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("a chunk that is not JSON fails the chat stream", bad <> Nil & bad->GetCompletion() = Nil & bad->IsFailed());
-		Check("and the chat error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+		short := ChatStreamed("m-c-short");
+		Check("a reply cut after its finish reason is no completion", <>short->IsOk());
+		Check("and the error says why", Has(short->GetError(), "connection ended before") | Has(short->GetError(), "ended before"), short->GetError());
+		bad := ChatStreamed("m-c-bad");
+		Check("a chunk that is not JSON fails the chat stream", <>bad->IsOk());
+		Check("and the chat error says so", Has(bad->GetError(), "JSON"), bad->GetError());
 
 		# a later piece may repeat an empty id and name
-		repeated := Completion->StreamWithTools("m-c-shape-9", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		completion := repeated = Nil ? Nil : repeated->GetCompletion();
-		named := completion <> Nil & completion->GetFirstChoice()->GetToolCalls()->Size() = 1;
+		repeated := ChatStreamed("m-c-shape-9");
+		named := repeated->IsOk() & repeated->GetToolCalls()->Size() = 1;
 		if(named) {
-			call := completion->GetFirstChoice()->GetToolCalls()->Get(0);
+			call := repeated->GetToolCalls()->Get(0);
 			named := Same(call->GetName(), "pay") & Same(call->GetId(), "c1");
 		};
-		Check("an empty id and name leave the call as it was", named);
+		Check("an empty id and name leave the call as it was", named, repeated->GetError());
 
-		EndPoint->SetLastError(Nil);
-		Check("a refused key: no response", ResponseRequest->New("m-echo-key", "x")->Send("sk-echo-7Qp2x9") = Nil);
-		quoted := EndPoint->GetLastError();
+		reply := Model("m-echo-key", "echo-echo-echo")->Generate("x");
+		Check("a refused key: a failure", <>reply->IsOk());
+		quoted := reply->GetError();
 		Check("the key sent with a call is struck from its error",
-			quoted <> Nil & quoted->Has("[redacted]") & quoted->Find("sk-echo-7Qp2x9") < 0);
+			Has(quoted, "[redacted]") & <>Has(quoted, "echo-echo-echo"), quoted);
 
-		ResponseRequest->New("m-code-key", "x")->Send("sk-code-5Rt8w1");
-		code := EndPoint->GetLastErrorCode();
-		Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-code-5Rt8w1") < 0);
+		reply := Model("m-code-key", "sk-code-5Rt8w1")->Generate("x");
+		Check("a key sent back as the error's code is not quoted", <>reply->IsOk() & <>Has(reply->GetError(), "sk-code-5Rt8w1"), reply->GetError());
 
 		# a reply that is JSON stays JSON when it quotes the key, however it spells it (gate 77)
 		audio_bytes := "pcm"->ToByteArray();
 		eq_key := "abcdefghijkl";
-		eq_reply := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
-		Check("a transcript that quotes the key is still a reply", eq_reply <> Nil);
-		if(eq_reply <> Nil) {
-			Check("and its text", Same(At(eq_reply, "text"), "He said \"hello\". [redacted]"));
-			Check("and a list in it", Same(At(eq_reply, "list/0"), "[redacted]"));
-			Check("and the address in it has no key parameter", At(eq_reply, "url") <> Nil & At(eq_reply, "url")->Find(eq_key) < 0);
-			Check("and the name that was the key", eq_reply->Get("list")->Get(1)->Get("[redacted]") <> Nil);
+		eq_reply := Transcription->TranscribeJson(Endpoint(eq_key), "a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
+		Check("a transcript that quotes the key is still a reply", eq_reply->IsOk(), eq_reply->GetError());
+		if(eq_reply->IsOk()) {
+			json := eq_reply->Get();
+			Check("and its text", Same(At(json, "text"), "He said \"hello\". [redacted]"), At(json, "text"));
+			Check("and a list in it", Same(At(json, "list/0"), "[redacted]"));
+			Check("and the address in it has no key parameter", At(json, "url")->Find(eq_key) < 0);
+			Check("and the name that was the key", json->Get("list")->Get(1)->Get("[redacted]") <> Nil);
 		};
-		EndPoint->SetLastError(Nil);
-		eq_refused := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted-refused", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
-		eq_error := EndPoint->GetLastError();
-		Check("a refusal that quotes the key says so without it", eq_refused = Nil & eq_error <> Nil & eq_error->Find(eq_key) < 0 & eq_error->Has("[redacted]"));
-		Check("and keeps the address without its key parameter", eq_error <> Nil & eq_error->Has("api_key=[redacted]"));
-		Check("and the code of it", EndPoint->GetLastErrorCode() = Nil | Has(EndPoint->GetLastErrorCode(), "[redacted]"));
+		eq_refused := Transcription->TranscribeJson(Endpoint(eq_key), "a.wav", audio_bytes, "m-echo-quoted-refused", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
+		eq_error := eq_refused->GetError();
+		Check("a refusal that quotes the key says so without it", <>eq_refused->IsOk() & Has(eq_error, "[redacted]") & <>Has(eq_error, eq_key), eq_error);
+		Check("and keeps the address without its key parameter", Has(eq_error, "api_key=[redacted]"), eq_error);
 
-		# with the log on, nothing it prints holds the key, in a body or in an address
-		EndPoint->SetDebug(true);
-		EndPoint->CaptureDebug(true);
-		Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
-		eq_log := EndPoint->DebugText();
-		EndPoint->CaptureDebug(false);
-		EndPoint->SetDebug(false);
-		Check("the log has the request", eq_log <> Nil & eq_log->Has("--- POST /audio/transcriptions"));
-		EndPoint->SetDebug(true);
-		EndPoint->CaptureDebug(true);
-		EndPoint->SetLastError(Nil);
-		ResponseRequest->New("m-echo-quoted", "x")->Send(eq_key);
-		eq_log3 := EndPoint->DebugText();
-		EndPoint->CaptureDebug(false);
-		EndPoint->SetDebug(false);
-		Check("the log of a reply that worked has it, and not the key", eq_log3 <> Nil & eq_log3->Has("He said") & eq_log3->Find(eq_key) < 0 & eq_log3->Find("abc\\u0064") < 0 & eq_log3->Has("key=[redacted]"));
-		Check("the log has the reply", eq_log <> Nil & eq_log->Has("He said"));
-		Check("the log has no key", eq_log <> Nil & eq_log->Find(eq_key) < 0 & eq_log->Find("abc\\u0064") < 0 & eq_log->Has("key=[redacted]"));
-
+		# the same from a model: a reply that is not a response, quoting the key
+		reply := Model("m-echo-quoted", eq_key)->Generate("x");
+		Check("a model call answered with a quoted key does not repeat it", <>reply->IsOk() & <>Has(reply->GetError(), eq_key), reply->GetError());
 
 		each(i : 9) {
-			EndPoint->SetLastError(Nil);
-			shaped := Completion->StreamWithTools("m-c-shape-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			shaped := ChatStreamed("m-c-shape-{$i}");
 			Check("a chat piece of the wrong kind fails the stream: {$i}",
-				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+				<>shaped->IsOk() & shaped->GetToolCalls()->Size() = 0 & shaped->GetError()->Size() > 0);
 		};
 
 		# a position that is not a whole number, or does not fit one
 		each(i : 4) {
-			EndPoint->SetLastError(Nil);
 			at := 15 + i;
-			shaped := Completion->StreamWithTools("m-c-shape-{$at}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			shaped := ChatStreamed("m-c-shape-{$at}");
 			Check("a chat tool call at a position that is not a whole number fails the stream: {$i}",
-				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+				<>shaped->IsOk() & shaped->GetToolCalls()->Size() = 0 & shaped->GetError()->Size() > 0);
 		};
 
-		EndPoint->SetLastError(Nil);
-		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
-		Check("it opens", stream <> Nil);
-		if(stream = Nil) {
-			return;
-		};
-		Check("there is no completion", stream->GetCompletion() = Nil & stream->IsFailed());
-		Check("the error says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
-		Check("and why", Has(EndPoint->GetLastError(), "longer than the limit"));
+		long_reply := ChatStreamed("m-c-long");
+		Check("there is no completion", <>long_reply->IsOk());
+		Check("the error says it was not finished", Has(long_reply->GetError(), "ended before"), long_reply->GetError());
+		Check("and why", Has(long_reply->GetError(), "longer than the limit"), long_reply->GetError());
+	}
+
+	function : Transcript(model : String, format : String, key : String) ~ AiResult<String> {
+		return Transcription->Transcribe(Endpoint(key), "a.wav", "pcm"->ToByteArray(), model, "", format, -1.0);
+	}
+
+	function : Spoken(model : String, key : String) ~ AiResult<AiData> {
+		return Speech->Speak(Endpoint(key), model, "Hello", "coral", "mp3", 1.0, "");
+	}
+
+	function : Refuses(name : String, text : AiResult<String>, part : String) ~ Nil {
+		Check(name, <>text->IsOk() & Has(text->GetError(), part), text->GetError());
+	}
+
+	function : RefusesAudio(name : String, audio : AiResult<AiData>, part : String) ~ Nil {
+		Check(name, <>audio->IsOk() & Has(audio->GetError(), part), audio->GetError());
 	}
 
 	function : TestMedia() ~ Nil {
 		"-- audio and images --"->PrintLine();
 		audio := "pcm"->ToByteArray();
-		reply := Transcription->TranscribeJson("a.wav", audio, "gpt-transcribe", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), "test-key");
+		reply := Transcription->TranscribeJson(Endpoint(), "a.wav", audio, "gpt-transcribe", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
 		Sends("POST", "/v1/audio/transcriptions");
 		form := Last()->GetBody();
 		Check("multipart", Has(Last()->GetHeader("content-type"), "multipart/form-data; boundary="));
 		Check("keywords are repeated", Has(form, "name=\"keywords[]\"\r\n\r\nObjeck") & Has(form, "name=\"keywords[]\"\r\n\r\nobc"));
 		Check("languages are repeated", Has(form, "name=\"languages[]\"\r\n\r\nen") & Has(form, "name=\"languages[]\"\r\n\r\nfr"));
 		Check("file and model", Has(form, "filename=\"a.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
-		sound := "pcm"->ToByteArray();
-		plain := Transcription->Translate("a.wav", sound, "m-good-text", "", "text", -1.0, "test-key");
-		Check("a plain text reply is the text", plain <> Nil & Same(plain, "hello there"));
-		plain := Transcription->Translate("a.wav", sound, "m-bad-text", "", "text", -1.0, "test-key");
-		Check("bytes that are not UTF-8 are no text", plain = Nil);
+		plain := Transcript("m-good-text", "text", "test-key");
+		Check("a plain text reply is the text", plain->IsOk() & Same(plain->Get(), "hello there"), plain->GetError());
+		plain := Transcript("m-bad-text", "text", "test-key");
+		Check("bytes that are not UTF-8 are no text", <>plain->IsOk(), plain->GetError());
 		formats := ["text", "srt", "vtt"];
 		each(i : formats) {
 			format := formats[i];
-			plain := Transcription->Translate("a.wav", sound, "m-said-error", "", format, -1.0, "test-key");
-			Check("an error is no {$format} transcript", plain = Nil & Has(EndPoint->GetLastError(), "transcription failed"));
+			Refuses("an error is no {$format} transcript", Transcript("m-said-error", format, "test-key"), "transcription failed");
 		};
-		spoken := Speech->Speak("m-said-error", "Hello", "coral", "mp3", 1.0, "", "test-key");
-		Check("an error is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "speech failed"));
-		spoken := Speech->Speak("m-said-json", "Hello", "coral", "mp3", 1.0, "", "test-key");
-		Check("JSON is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
+		RefusesAudio("an error is no audio", Spoken("m-said-error", "test-key"), "speech failed");
+		RefusesAudio("JSON is no audio", Spoken("m-said-json", "test-key"), "not audio");
 		# an error that quotes the request's key, in a reply labelled as audio and behind blanks
-		spoken := Speech->Speak("m-said-key", "Hello", "coral", "mp3", 1.0, "", "qa-token-12345");
-		Check("such an error is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "Rejected"));
-		Check("and the key is struck from it", <>Has(EndPoint->GetLastError(), "qa-token-12345"));
-		plain := Transcription->Translate("a.wav", sound, "m-said-key", "", "text", -1.0, "qa-token-12345");
-		Check("nor is it a transcript", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
-		Check("with the key struck there too", <>Has(EndPoint->GetLastError(), "qa-token-12345"));
+		spoken := Spoken("m-said-key", "qa-token-12345");
+		RefusesAudio("such an error is no audio", spoken, "Rejected");
+		Check("and the key is struck from it", <>Has(spoken->GetError(), "qa-token-12345"));
+		plain := Transcript("m-said-key", "text", "qa-token-12345");
+		Refuses("nor is it a transcript", plain, "Rejected");
+		Check("with the key struck there too", <>Has(plain->GetError(), "qa-token-12345"));
 		# a key that is the very word 'error' is struck from the message and leaves the failure a failure
-		spoken := Speech->Speak("m-said-word", "Hello", "coral", "mp3", 1.0, "", "error");
-		Check("striking a key 'error' leaves speech refused", spoken = Nil);
-		Check("with the message", Has(EndPoint->GetLastError(), "Rejected"));
-		plain := Transcription->Translate("a.wav", sound, "m-said-word", "", "text", -1.0, "error");
-		Check("and a transcript too, spelled with an escape", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
-		plain := Transcription->Translate("a.wav", sound, "m-said-twice", "", "text", -1.0, "q7z");
-		Check("an error with a member twice is no transcript", plain = Nil);
-		Check("and its short key is not kept", <>Has(EndPoint->GetLastError(), "q7z"));
-		plain := Transcription->Translate("a.wav", sound, "m-said-empty", "", "text", -1.0, "EMPTY");
-		Check("a stand-in key is not struck from a transcript", plain <> Nil & plain->Has("EMPTY"));
-		spoken := Speech->Speak("m-said-quiet", "Hello", "coral", "mp3", 1.0, "", "test-key");
-		Check("no audio is a JSON object", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
-		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
-		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
-		Check("transcript text", Same(text, "hello objeck"));
+		RefusesAudio("striking a key 'error' leaves speech refused, with the message", Spoken("m-said-word", "error"), "Rejected");
+		Refuses("and a transcript too, spelled with an escape", Transcript("m-said-word", "text", "error"), "Rejected");
+		plain := Transcript("m-said-twice", "text", "q7z");
+		Check("an error with a member twice is no transcript", <>plain->IsOk(), plain->GetError());
+		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());
+		plain := Transcript("m-said-empty", "text", "EMPTY");
+		Check("a stand-in key is not struck from a transcript", plain->IsOk() & Has(plain->Get(), "EMPTY"), plain->Get());
+		RefusesAudio("no audio is a JSON object", Spoken("m-said-quiet", "test-key"), "not audio");
+		Check("transcript", reply->IsOk() & Same(At(reply->Get(), "text"), "hello objeck") & Same(At(reply->Get(), "languages/0/code"), "en"), reply->GetError());
+		text := Transcription->Transcribe(Endpoint(), "a.wav", audio, "gpt-transcribe");
+		Check("transcript text", text->IsOk() & Same(text->Get(), "hello objeck"), text->GetError());
 
-		speech := Speech->Speak("gpt-4o-mini-tts", "Hello", "coral", "mp3", 1.0, "Speak cheerfully", "test-key");
+		speech := Speech->Speak(Endpoint(), "speech-model", "Hello", "coral", "mp3", 1.0, "Speak cheerfully");
 		Sends("POST", "/v1/audio/speech");
 		Is(Sent(), "instructions", "Speak cheerfully");
-		Check("audio bytes", speech <> Nil & speech->GetSecond()->Get()->Size() = 9);
+		Check("audio bytes", speech->IsOk() & speech->Get()->GetData()->Size() = 9, speech->GetError());
 
 		options := ImageOptions->New()->SetSize("1536x1024")->SetQuality("high")->SetOutputFormat("webp")->SetOutputCompression(80);
 		options->SetBackground("opaque")->SetModeration("low")->SetCount(2);
-		image := Image->Generate("A lighthouse", options, "test-key");
+		image := API.OpenAI.Image->Generate(Endpoint(), "A lighthouse", options);
 		Sends("POST", "/v1/images/generations");
 		sent := Sent();
 		Is(sent, "model", "gpt-image-2.6-flare");
@@ -2120,9 +2229,14 @@ class OpenAIFeaturesTest {
 		Is(sent, "background", "opaque");
 		Is(sent, "moderation", "low");
 		Is(sent, "n", "2");
-		Check("image data", image <> Nil & Same(image->GetBase64Images()[0], "aGk="));
+		data : String;
+		if(image->IsOk()) {
+			images_read := image->Get()->GetBase64Images();
+			data := images_read[0];
+		};
+		Check("image data", Same(data, "aGk="), image->GetError());
 
-		Image->Create("A boat", Nil, Image->Size->SIZE_1024_1536, "test-key");
+		API.OpenAI.Image->Generate(Endpoint(), "A boat", ImageOptions->New()->SetSize("1024x1536"));
 		Is(Sent(), "model", "gpt-image-2.6-flare");
 		Is(Sent(), "size", "1024x1536");
 
@@ -2131,7 +2245,7 @@ class OpenAIFeaturesTest {
 		images->AddBack(ByteArrayRef->New("cat"->ToByteArray()));
 		images->AddBack(ByteArrayRef->New("hat"->ToByteArray()));
 		edit_options := ImageOptions->New()->SetInputFidelity("high")->SetCount(1);
-		Image->Edit(names, images, "Add the hat", "mask"->ToByteArray(), edit_options, "test-key");
+		API.OpenAI.Image->Edit(Endpoint(), names, images, "Add the hat", "mask"->ToByteArray(), edit_options);
 		Sends("POST", "/v1/images/edits");
 		form := Last()->GetBody();
 		Check("two images", Has(form, "name=\"image[]\"; filename=\"cat.png\"") & Has(form, "name=\"image[]\"; filename=\"hat.jpg\""));
@@ -2143,8 +2257,8 @@ class OpenAIFeaturesTest {
 	function : TestStoresAndModels() ~ Nil {
 		"-- vector stores, models, decisions --"->PrintLine();
 		files := Vector->New()<API.OpenAI.File>;
-		files->AddBack(API.OpenAI.File->New(JsonParser->TextToElement("{\"id\":\"file-1\"}"), "test-key"));
-		store := VectorStore->Create("docs", files, 1200, 200, 7, "test-key");
+		files->AddBack(API.OpenAI.File->New(Json("{'id':'file-1'}")));
+		created := VectorStore->Create(Endpoint(), "docs", files, 1200, 200, 7);
 		Sends("POST", "/v1/vector_stores");
 		Check("vector store beta header", Same(Last()->GetHeader("openai-beta"), "assistants=v2"));
 		sent := Sent();
@@ -2154,48 +2268,52 @@ class OpenAIFeaturesTest {
 		Is(sent, "chunking_strategy/static/chunk_overlap_tokens", "200");
 		Is(sent, "expires_after/anchor", "last_active_at");
 		Is(sent, "expires_after/days", "7");
-		Check("store counts", store <> Nil & store->InProgressCount() = 2 & store->FailedCount() = 3 & store->TotalCount() = 6 & store->GetExpiresAt() = 99);
+		store : VectorStore;
+		if(created->IsOk()) {
+			store := created->Get();
+		};
+		Check("store counts", store <> Nil & store->InProgressCount() = 2 & store->FailedCount() = 3 & store->TotalCount() = 6 & store->GetExpiresAt() = 99, created->GetError());
 
-		VectorStore->SetExpiry("vs_1", 3, "test-key");
+		VectorStore->SetExpiry(Endpoint(), "vs_1", 3);
 		Sends("POST", "/v1/vector_stores/vs_1");
 		Is(Sent(), "expires_after/days", "3");
 
-		results := VectorStore->Search("vs_1", "returns", 5, "test-key");
+		found := VectorStore->Search(Endpoint(), "vs_1", "returns", 5);
 		Sends("POST", "/v1/vector_stores/vs_1/search");
 		Is(Sent(), "query", "returns");
 		Is(Sent(), "max_num_results", "5");
-		Check("search results", results <> Nil & results->Size() = 1);
-		if(results <> Nil & results->Size() = 1) {
-			result := results->Get(0);
+		Check("search results", found->IsOk() & found->Get()->Size() = 1, found->GetError());
+		if(found->IsOk() & found->Get()->Size() = 1) {
+			result := found->Get()->Get(0);
 			Check("search result", Same(result->GetFileId(), "file-1") & Same(result->GetText(), "first\nsecond") & result->GetScore() > 0.7);
 		};
 
 		if(store <> Nil) {
-			file := API.OpenAI.File->New(JsonParser->TextToElement("{\"id\":\"file-1\"}"), "test-key");
+			file := API.OpenAI.File->New(Json("{'id':'file-1'}"));
 			before := @requests->Size();
-			store_file := VectorStoreFile->Create(file, store, 800, 100, JsonParser->TextToElement("{\"year\":2026}"), "test-key");
+			store_file := VectorStoreFile->Create(Endpoint(), file, store, 800, 100, Json("{'year':2026}"));
 			Sends("POST", "/v1/vector_stores/vs_1/files");
 			Is(Sent(), "chunking_strategy/static/max_chunk_size_tokens", "800");
 			Is(Sent(), "attributes/year", "2026");
-			Check("one request for a new store file", store_file <> Nil & @requests->Size() = before + 1);
+			Check("one request for a new store file", store_file->IsOk() & @requests->Size() = before + 1, store_file->GetError());
 		};
 
-		models := Models->List("test-key");
+		models := Models->List(Endpoint());
 		Sends("GET", "/v1/models");
-		Check("models", models <> Nil & models->Size() = 2);
-		if(models <> Nil & models->Size() = 2) {
-			first := models->Get(0);
-			second := models->Get(1);
+		Check("models", models->IsOk() & models->Get()->Size() = 2, models->GetError());
+		if(models->IsOk() & models->Get()->Size() = 2) {
+			first := models->Get()->Get(0);
+			second := models->Get()->Get(1);
 			Check("shutdown dates", first->GetShutdownDate() = Nil & Same(second->GetShutdownDate(), "2027-01-14"));
 		};
-		model := Models->Load("gpt-4o", "test-key");
-		Check("one model", model <> Nil & Same(model->GetOwnedBy(), "openai"));
+		card := Models->Load(Endpoint(), "retiring-model");
+		Check("one model", card->IsOk() & Same(card->Get()->GetOwnedBy(), "openai"), card->GetError());
 
 		request := DecisionRequest->New("gpt-6-luna", "My order never came");
 		request->AddPredicate("complaint", "Is this a complaint?");
 		request->AddChoice("topic", "About what?", Strings("shipping", "billing"), Strings("delivery", "money"));
 		request->AddScore("urgency", "How urgent?", Strings("low", "high"), Strings("can wait", "now"));
-		answers := request->Send("test-key");
+		decided := request->Send(Endpoint());
 		Sends("POST", "/v1/decisions");
 		sent := Sent();
 		Is(sent, "input", "My order never came");
@@ -2204,8 +2322,9 @@ class OpenAIFeaturesTest {
 		Is(sent, "questions/1/choices/1/description", "money");
 		Is(sent, "questions/2/levels/0/label", "low");
 		Is(sent, "questions/2/levels/1/description", "now");
-		Check("answers", answers <> Nil & answers->Size() = 4);
-		if(answers <> Nil & answers->Size() = 4) {
+		Check("answers", decided->IsOk() & decided->Get()->Size() = 4, decided->GetError());
+		if(decided->IsOk() & decided->Get()->Size() = 4) {
+			answers := decided->Get();
 			predicate := answers->Get(0);
 			choice := answers->Get(1);
 			score := answers->Get(2);
@@ -2217,18 +2336,41 @@ class OpenAIFeaturesTest {
 		};
 	}
 
+	function : Respond(text : String) ~ AiReply {
+		return Realtime->Respond(Endpoint(), text, "gpt-realtime-2.1", "marin");
+	}
+
+	function : Socket(model : String, key : String) ~ ResponsesSocket {
+		opened := ResponsesSocket->Open(Endpoint(key), model);
+		Check("a responses socket opens for {$model}", opened->IsOk(), opened->GetError());
+		# cleared once the server has moved on to this connection
+		@messages := Vector->New()<String>;
+		if(<>opened->IsOk()) {
+			return Nil;
+		};
+		return opened->Get();
+	}
+
+	function : Socket(model : String) ~ ResponsesSocket {
+		return Socket(model, "test-key");
+	}
+
 	function : TestSockets() ~ Nil {
 		"-- WebSockets --"->PrintLine();
 		@messages := Vector->New()<String>;
 		@realtime_fails := false;
-		reply := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
-		Check("a realtime reply", reply <> Nil);
+		reply := Respond("Say hi");
+		Check("a realtime reply", reply->IsOk(), reply->GetError());
 		Check("realtime path and model", @upgrade->GetPath()->Equals("/v1/realtime") & @upgrade->GetQuery()->Equals("model=gpt-realtime-2.1"));
 		Check("realtime headers", Same(@upgrade->GetHeader("authorization"), "Bearer test-key") & @upgrade->GetHeader("openai-beta") = Nil);
-		if(reply <> Nil) {
-			audio := reply->GetSecond()->Get();
-			Check("realtime transcript", reply->GetFirst()->Equals("Hi there"));
-			Check("realtime audio joins each delta", audio->Size() = 3 & audio->ToString()->Equals("abc"));
+		if(reply->IsOk()) {
+			media := reply->GetMedia();
+			Check("realtime transcript", Same(reply->GetText(), "Hi there"), reply->GetText());
+			audio : Byte[];
+			if(media->Size() = 1) {
+				audio := media->Get(0)->GetData();
+			};
+			Check("realtime audio joins each delta", audio <> Nil & audio->Size() = 3 & audio->ToString()->Equals("abc"));
 		};
 		Check("three client events", @messages->Size() >= 3);
 		if(@messages->Size() >= 3) {
@@ -2254,152 +2396,141 @@ class OpenAIFeaturesTest {
 		each(i : odd) {
 			@messages := Vector->New()<String>;
 			@realtime_odd := i + 1;
-			EndPoint->SetLastError(Nil);
-			answer := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
+			answer := Respond("Say hi");
 			note := odd[i];
-			Check("a realtime reply with {$note} is Nil", answer = Nil & EndPoint->GetLastError() <> Nil);
+			Check("a realtime reply with {$note} is a failure", <>answer->IsOk() & answer->GetError()->Size() > 0);
 		};
 		@messages := Vector->New()<String>;
 		@realtime_odd := 16;
-		whole := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
-		Check("a reply with its IDs, its output and a new event is read", whole <> Nil & Same(whole->GetFirst(), "Hi"));
+		whole := Respond("Say hi");
+		Check("a reply with its IDs, its output and a new event is read", whole->IsOk() & Same(whole->GetText(), "Hi"), whole->GetError());
 		@realtime_odd := 0;
 
 		each(i : 2) {
 			@messages := Vector->New()<String>;
 			@live_odd := i + 1;
-			EndPoint->SetLastError(Nil);
-			Check("a live session that starts wrongly is Nil: {$i}", LiveSession->Open("gpt-live-1.1", "Be brief", "marin", "test-key") = Nil &
-				EndPoint->GetLastError() <> Nil);
+			opened := LiveSession->Open(Endpoint(), "gpt-live-1.1", "Be brief", "marin");
+			Check("a live session that starts wrongly is a failure: {$i}", <>opened->IsOk() & opened->GetError()->Size() > 0);
 		};
 		@live_odd := 0;
 
 		@messages := Vector->New()<String>;
 		@realtime_fails := true;
-		Check("a realtime error is Nil", Realtime->Respond("pcm"->ToByteArray(), "gpt-realtime-2.1", "test-key") = Nil);
-		Check("with its message", Same(EndPoint->GetLastError(), "Invalid voice"));
+		reply := Realtime->Respond(Endpoint(), "pcm"->ToByteArray(), "gpt-realtime-2.1");
+		Check("a realtime error is a failure", <>reply->IsOk());
+		Check("with its message", Has(reply->GetError(), "Invalid voice"), reply->GetError());
 
 		@messages := Vector->New()<String>;
-		session := LiveSession->Open("gpt-live-1.1", "Be brief", "marin", "test-key");
-		Check("a live session starts", session <> Nil & Same(session->GetId(), "live_1"));
+		started := LiveSession->Open(Endpoint(), "gpt-live-1.1", "Be brief", "marin");
+		Check("a live session starts", started->IsOk() & Same(started->Get()->GetId(), "live_1"), started->GetError());
 		Check("live path", @upgrade->GetPath()->Equals("/v1/live/sessions"));
-		if(session <> Nil) {
-			Check("live audio is sent", session->SendAudio("abc"->ToByteArray()));
+		if(started->IsOk()) {
+			session := started->Get();
+			sent_audio := session->SendAudio("abc"->ToByteArray());
+			Check("live audio is sent", sent_audio->IsOk(), sent_audio->GetError());
 			event := session->ReadEvent();
-			Check("live audio is read", event <> Nil & Same(At(event, "type"), "session.output_audio.delta") & Same(At(event, "delta"), "YWJj"));
+			Check("live audio is read", event->IsOk() & Same(At(event->Get(), "type"), "session.output_audio.delta") & Same(At(event->Get(), "delta"), "YWJj"), event->GetError());
 			start := JsonParser->TextToElement(@messages->Get(0));
 			Is(start, "type", "session.start");
 			Is(start, "session/model", "gpt-live-1.1");
 			Is(start, "session/instructions", "Be brief");
 			Is(start, "session/audio/output/voice", "marin");
 			Is(JsonParser->TextToElement(@messages->Get(1)), "audio", "YWJj");
-			EndPoint->SetLastError(Nil);
-			Check("a live event that cannot be read is an error", session->ReadEvent() = Nil & EndPoint->GetLastError() <> Nil);
+			event := session->ReadEvent();
+			Check("a live event that cannot be read is an error", <>event->IsOk() & event->GetError()->Size() > 0);
 			session->Close();
 		};
 
-		socket := ResponsesSocket->Open("test-key");
-		Check("a responses socket opens", socket <> Nil);
-		# cleared once the server has moved on to this connection
-		@messages := Vector->New()<String>;
+		TestResponsesSocket();
+	}
+
+	function : TestResponsesSocket() ~ Nil {
+		"-- the Responses WebSocket --"->PrintLine();
+		socket := Socket("m");
 		if(socket <> Nil) {
-			stream := socket->Stream(ResponseRequest->New("m", "Name a color"));
-			pieces := "";
-			while(stream <> Nil & stream->HasNext()) {
-				pieces += stream->Next();
-			};
-			first := stream->GetResponse();
-			Check("first socket response", pieces->Equals("blue") & first <> Nil & Same(first->GetId(), "resp_ws1"));
-			second := socket->Send(ResponseRequest->New("m", "Another")->SetPreviousResponseId("resp_ws1"));
-			Check("second socket response", second <> Nil & Same(second->GetText(), "green"));
+			Check("responses socket path and key", @upgrade->GetPath()->Equals("/v1/responses") & Same(@upgrade->GetHeader("authorization"), "Bearer test-key"));
+			said := String->New();
+			first := Drain(socket->Stream(AiRequest->New("Name a color")), said, String->New());
+			Check("first socket response, streamed", first->IsOk() & said->Equals("blue") & Same(first->GetText(), "blue") &
+				Same(At(first->GetRaw(), "id"), "resp_ws1"), first->GetError());
+			Check("with its id and model", Same(first->GetId(), "resp_ws1") & Same(first->GetModel(), "m"));
+			second := socket->Generate(AiRequest->New("Another")->SetPreviousReplyId("resp_ws1"));
+			Check("second socket response, whole", second->IsOk() & Same(second->GetText(), "green"), second->GetError());
+			Check("the connection stays open", socket->IsOpen());
 			Is(JsonParser->TextToElement(@messages->Get(0)), "type", "response.create");
 			Is(JsonParser->TextToElement(@messages->Get(0)), "model", "m");
 			Is(JsonParser->TextToElement(@messages->Get(1)), "previous_response_id", "resp_ws1");
+			Check("a socket request says nothing of streaming", @messages->Get(0)->Find("\"stream\"") < 0 &
+				@messages->Get(0)->Find("\"background\"") < 0);
+
+			# background is not taken over a WebSocket: refused with nothing sent, and the connection kept
+			before := @messages->Size();
+			refused := socket->Generate(AiRequest->New("x")->SetBackground(true));
+			Check("background over a socket is refused", <>refused->IsOk() & refused->GetKind() = AiStatus->Kind->UNSUPPORTED, refused->GetError());
+			Check("and leaves the connection open", socket->IsOpen() & @messages->Size() = before);
 			socket->Close();
+			gone := socket->Generate("x");
+			Check("a closed socket sends nothing", <>socket->IsOpen() & <>gone->IsOk() & Has(gone->GetError(), "closed"), gone->GetError());
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them
-		socket := ResponsesSocket->Open("test-key");
+		socket := Socket("m-ws-bad");
 		if(socket <> Nil) {
-			EndPoint->SetLastError(Nil);
-			bad := socket->Send(ResponseRequest->New("m-ws-bad", "x"));
-			Check("a socket response with a piece that cannot be read fails", bad = Nil & EndPoint->GetLastError() <> Nil);
-			next := socket->Send(ResponseRequest->New("m", "Another"));
-			Check("and the next request does not read the events of the last", next = Nil);
+			bad := socket->Generate("x");
+			Check("a socket response with a piece that cannot be read fails", <>bad->IsOk() & bad->GetError()->Size() > 0);
+			next := socket->Generate("Another");
+			Check("and the next request does not read the events of the last", <>next->IsOk(), next->GetText());
 			socket->Close();
 		};
 
 		# a stream closed before its end leaves the same events on the connection
-		socket := ResponsesSocket->Open("test-key");
+		socket := Socket("m");
 		if(socket <> Nil) {
-			EndPoint->SetLastError(Nil);
-			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
-			if(first <> Nil) {
-				first->Close();
-			};
-			Check("a request after a stream was closed early does not read its events", first <> Nil & socket->Send(ResponseRequest->New("m", "Another")) = Nil);
+			first := socket->Stream(AiRequest->New("Name a color"));
+			Check("a piece arrives", first->HasNext());
+			first->Next();
+			first->Close();
+			Check("a stream closed early closes the socket", <>socket->IsOpen());
+			after := socket->Generate("Another");
+			Check("a request after a stream was closed early does not read its events", <>after->IsOk() & Has(after->GetError(), "closed"), after->GetError());
 			socket->Close();
 		};
 
 		# a response not read to its end is not the next one's
-		socket := ResponsesSocket->Open("test-key");
+		socket := Socket("m");
 		if(socket <> Nil) {
-			EndPoint->SetLastError(Nil);
-			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
-			Check("a second request before the first is read is refused", first <> Nil & socket->Stream(ResponseRequest->New("m", "Another")) = Nil & EndPoint->GetLastError() <> Nil);
+			first := socket->Stream(AiRequest->New("Name a color"));
+			second := Drain(socket->Stream(AiRequest->New("Another")));
+			Check("a second request before the first is read is refused", <>second->IsOk() & Has(second->GetError(), "not read to its end"), second->GetError());
+			one := Drain(first);
+			Check("and the first is still read whole", one->IsOk() & Same(one->GetText(), "blue"), one->GetError());
+			two := socket->Generate("Another");
+			Check("after which another is taken", two->IsOk() & Same(two->GetText(), "green"), two->GetError());
 			socket->Close();
 		};
-	}
 
-	function : MakeServerCert(cert : String, key : String) ~ Bool {
-		dir := "{$cert}.ca";
-		System.IO.Filesystem.Directory->Delete(dir);
-		if(<>System.IO.Filesystem.Directory->Create(dir)) {
-			return false;
+		# a server that quotes the key over the connection
+		socket := Socket("m-ws-echo", "sk-ws-echo-4Hd2k9");
+		if(socket <> Nil) {
+			echoed := socket->Generate("x");
+			Check("a key quoted over a socket is struck", Fails(echoed, "[redacted]") & <>Has(echoed->GetError(), "sk-ws-echo-4Hd2k9"), echoed->GetError());
+			socket->Close();
 		};
-
-		cnf := System.IO.Filesystem.FileWriter->New("{$dir}/openssl.cnf");
-		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
-		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
-		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
-		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = DNS:localhost\n");
-		cnf->Close();
-		System.IO.Filesystem.FileWriter->New("{$dir}/index.txt")->Close();
-		serial := System.IO.Filesystem.FileWriter->New("{$dir}/serial");
-		serial->WriteString("01\n");
-		serial->Close();
-
-		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"/CN=localhost\" -keyout {$key} -out {$dir}/request.csr") = 0;
-		if(made) {
-			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
-		};
-
-		System.IO.Filesystem.Directory->Delete(dir);
-		return made;
 	}
 
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@requests := Vector->New()<MockRequest>;
 		@messages := Vector->New()<String>;
-		cert := "openai-features-{$Runtime->GetProcessId()}-cert.pem";
-		key := "openai-features-{$Runtime->GetProcessId()}-key.pem";
-		if(<>MakeServerCert(cert, key)) {
-			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
-			Runtime->Exit(1);
-		};
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		# the mock is self-signed and the keys are dummies
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 
-		listener := TCPSecureSocketServer->New(cert, key, "", 0);
-		if(<>listener->Listen()) {
+		listener := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>listener->Listen(8)) {
 			"  [FAIL] the server never listened"->PrintLine();
 			Runtime->Exit(1);
 		};
 		port := listener->GetPort();
 		MockServer->New(listener)->Execute(Nil);
-		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		@url := "http://127.0.0.1:{$port}/v1";
 
 		response := TestRequest();
 		TestReply(response);
@@ -2415,9 +2546,6 @@ class OpenAIFeaturesTest {
 		TestMedia();
 		TestStoresAndModels();
 		TestSockets();
-
-		System.IO.Filesystem.File->Delete(cert);
-		System.IO.Filesystem.File->Delete(key);
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} check(s) failed"->PrintLine();

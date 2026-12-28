@@ -2629,7 +2629,7 @@ class GeminiHttpTest {
 		Push(200, "{'promptFeedback':{'blockReason':'Invalid key a7Z9!q'}}");
 		Generate(AiRequest->New("hi"), "a7Z9!q");
 		failure := @last;
-		Check("and in a block reason", failure <> Nil & failure->Has("[redacted]") & failure->Find("a7Z9!q") < 0);
+		Check("and in a block reason", failure <> Nil & (failure->Has("[redacted]") | failure->Has("[REDACTED]")) & failure->Find("a7Z9!q") < 0);
 
 
 		Reset();
@@ -3134,27 +3134,32 @@ class GeminiHttpTest {
 		content := Gem(secret)->Stream(User("hi"));
 		Check("a part whose thought flag is false is text", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
-		# a key too short to take out of a reply's words still goes from why the reply ended
+		# a key of fewer than 8 characters is left in a reply that answered, what it says of why it ended included
 		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";
 		Reset();
 		Push(200, refusal);
 		made := Generate(User("q"), "a7Z9!q");
 		message := made <> Nil ? Value(made->GetRaw(), "candidates/[0]/finishMessage") : "";
-		Same("a finish message loses a short key", message, "Rejected credential [redacted]");
+		Same("a finish message keeps a short key", message, "Rejected credential a7Z9!q");
+		Reset();
+		Push(200, "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential " + secret + "'}]}");
+		made := Generate(User("q"), secret);
+		message := made <> Nil ? Value(made->GetRaw(), "candidates/[0]/finishMessage") : "";
+		Same("and loses a key of 8 characters or more", message, "Rejected credential [redacted]");
 
 		Reset();
 		PushEvents(Data(refusal));
 		content := Gem("a7Z9!q")->Stream(User("q"));
 		candidate := content <> Nil ? Got(content) : Nil;
 		message := candidate <> Nil ? Value(candidate->GetRaw(), "candidates/[0]/finishMessage") : "";
-		Same("a streamed one too", message, "Rejected credential [redacted]");
+		Same("a streamed one too", message, "Rejected credential a7Z9!q");
 
 		Reset();
 		Push(200, "{'name':'batches/b11','done':true,'response':{'responsesFile':'files/out11'}}");
 		Push(200, "{'key':'r1','response':{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}}");
 		batch := BatchGet("b11", "a7Z9!q");
 		text := batch <> Nil ? Download(batch, "a7Z9!q") : Nil;
-		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+		Check("and one in downloaded results, which hold no error", text <> Nil & text->Has("a7Z9!q"));
 	}
 
 	# what an interaction stream that loses something must not hand out

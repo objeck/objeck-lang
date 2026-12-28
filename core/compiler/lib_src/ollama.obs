@@ -2163,7 +2163,7 @@ if(<>progress->IsSuccess()) {
 				};
 			};
 			# what is handed out has what the request went out with struck from it
-			shown := System.Utility.StrictJson->Parse(@rest->Struck(line));
+			shown := System.Utility.StrictJson->Parse(@rest->StruckReply(line));
 			@next := Progress->New(shown <> Nil ? shown : json);
 			return true;
 		}

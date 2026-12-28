@@ -1,20 +1,20 @@
-# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
-Regression checks for API.OpenAI defects, against a local HTTPS server (no key, no network beyond
-loopback; openssl on PATH makes the certificate, as anthropic_http_test does). Only public names that
-predate the fixes are used, so the same program run against the earlier library shows each failure:
+Regression checks for defects the OpenAI libraries had, against a local HTTPS server (no key, no network
+beyond loopback; openssl on PATH makes the certificate, which the endpoint pins). Each defect is checked
+where its behaviour lives now: API.OpenAI's services and API.AI's OpenAI models.
 
   * an MCP tool sent a hard coded 'allowed_tools' of one made up tool name
   * VectorStore->Create serialized its body before adding 'file_ids'
-  * the FileQuery forms of Respond dropped the tools, the reasoning effort and the verbosity
+  * a request about a file dropped the tools, the reasoning effort and the verbosity
   * VectorStore->DeleteAll left the empty stores behind
-  * an image handed to Complete as PNG bytes was labelled image/jpeg
+  * an image handed over as PNG bytes was labelled image/jpeg
   * File->Retrieve returned the error body of a failed download as the file
   * a transcript asked for as plain text crashed the reader, which expected JSON
 ~#
-use API.OpenAI, API.OpenAI.Chat, API.OpenAI.Responses, API.OpenAI.Audio;
-use Data.JSON, Data.JSON.Scheme;
-use Collection, Web.HTTP, System.IO.Net;
+use API.AI, API.OpenAI, API.OpenAI.Audio;
+use Data.JSON;
+use Collection, System.IO.Net;
 
 #~
 The mock server of the OpenAI tests: one TLS connection per request, so every verb, header and body the
@@ -159,6 +159,7 @@ class OpenAIFixesTest {
 	@failures : static : Int;
 	@last_body : static : String;
 	@deleted : static : String;
+	@endpoint : static : AiEndpoint;
 
 	function : Answer(request : MockRequest) ~ MockReply {
 		verb := request->GetVerb();
@@ -231,69 +232,97 @@ class OpenAIFixesTest {
 		return sent_json->Get(name);
 	}
 
+	function : File77() ~ API.OpenAI.File {
+		return API.OpenAI.File->New(JsonParser->TextToElement("{\"id\":\"file-77\",\"object\":\"file\"}"));
+	}
+
+	function : Model() ~ OpenAIModel {
+		model := OpenAIModel->New("m", Nil);
+		model->SetEndpoint(@endpoint);
+		return model;
+	}
+
 	function : TestMcpTool() ~ Nil {
-		mcp := Tool->New("docs", Url->New("https://example.com/mcp"));
-		tool_json := mcp->ToJson();
-		Check("an MCP tool names no allowed tools unless asked", <>tool_json->Has("allowed_tools"));
-		Check("an MCP tool keeps its label", tool_json->Get("server_label")->GetString()->Equals("docs"));
+		request := AiRequest->New("hi");
+		request->AddHostedTool(AiHostedTool->McpServer("docs", "https://example.com/mcp"));
+		tools := Model()->BuildBody(request)->Get("tools");
+		Check("an MCP tool is sent", tools <> Nil & tools->Size() = 1);
+		if(tools <> Nil & tools->Size() = 1) {
+			tool_json := tools->Get(0);
+			Check("an MCP tool names no allowed tools unless asked", <>tool_json->Has("allowed_tools"));
+			Check("an MCP tool keeps its label", tool_json->Get("server_label")->GetString()->Equals("docs"));
+		};
 	}
 
 	function : TestVectorStore() ~ Nil {
-		file_json := JsonParser->TextToElement("{\"id\":\"file-77\",\"object\":\"file\"}");
 		files := Vector->New()<API.OpenAI.File>;
-		files->AddBack(API.OpenAI.File->New(file_json, "test-key"));
+		files->AddBack(File77());
 
 		@last_body := Nil;
-		store := VectorStore->Create("docs", files, "test-key");
-		Check("a new vector store is read back", store <> Nil);
+		store := VectorStore->Create(@endpoint, "docs", files);
+		Check("a new vector store is read back", store->IsOk());
 		ids := Sent("file_ids");
 		Check("VectorStore->Create sends the file IDs", ids <> Nil & ids->Size() = 1 & ids->Get(0)->GetType() = JsonElement->JsonType->STRING &
 			ids->Get(0)->GetString()->Equals("file-77"));
 
 		@deleted := "";
-		VectorStore->DeleteAll("test-key");
+		status := VectorStore->DeleteAll(@endpoint);
+		Check("DeleteAll says it deleted them", status->IsOk());
 		Check("DeleteAll deletes a store with data", @deleted->Find("/v1/vector_stores/vs_full ") > -1);
 		Check("DeleteAll deletes an empty store", @deleted->Find("/v1/vector_stores/vs_empty ") > -1);
 	}
 
-	function : TestFileQuery() ~ Nil {
-		file_json := JsonParser->TextToElement("{\"id\":\"file-77\",\"object\":\"file\"}");
-		query := FileQuery->New("Summarize", API.OpenAI.File->New(file_json, "test-key"), "user");
-
-		tools := Vector->New()<Tool>;
-		tools->AddBack(Tool->New("web_search"));
-		schema : ParameterType;
+	function : TestFileRequest() ~ Nil {
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->FileRef(File77()->GetId(), "application/pdf"));
+		parts->AddBack(AiPart->Text("Summarize"));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		request := AiRequest->New(conversation);
+		request->AddHostedTool(AiHostedTool->WebSearch());
+		request->GetOptions()->SetEffort("low")->SetVerbosity("high");
 
 		@last_body := Nil;
-		API.OpenAI.Responses.Response->Respond("m", query, -1, -1.0, -1.0, ReasoningEffort->LOW, Verbosity->HIGH, schema, tools, "test-key");
-		Check("a FileQuery request sends its file", @last_body <> Nil & @last_body->Find("\"file-77\"") > -1);
-		Check("a FileQuery request sends its tools", Sent("tools") <> Nil);
-		Check("a FileQuery request sends its reasoning effort", Sent("reasoning") <> Nil);
-		Check("a FileQuery request sends its verbosity", Sent("text") <> Nil);
+		reply := Model()->Generate(request);
+		Check("a request about a file is answered", reply->IsOk());
+		Check("a file request sends its file", @last_body <> Nil & @last_body->Find("\"file-77\"") > -1);
+		Check("a file request sends its tools", Sent("tools") <> Nil);
+		Check("a file request sends its reasoning effort", Sent("reasoning") <> Nil);
+		Check("a file request sends its verbosity", Sent("text") <> Nil);
 	}
 
 	function : TestImageMime() ~ Nil {
 		png := "png bytes"->ToByteArray();
-		image := ImageQuery->New("What is this?", png, ImageQuery->MimeType->PNG);
-		message := Pair->New("user", image)<String, ImageQuery>;
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("What is this?"));
+		parts->AddBack(AiPart->Image("image/png", png));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+
+		chat := OpenAIChatModel->New("m", Nil);
+		chat->SetEndpoint(@endpoint);
+		@last_body := Nil;
+		reply := chat->Generate(AiRequest->New(conversation));
+		Check("an image request is answered", reply->IsOk());
+		Check("PNG bytes are sent as image/png", @last_body <> Nil & @last_body->Find("image\\/png") > -1 |
+			@last_body <> Nil & @last_body->Find("image/png") > -1);
 
 		@last_body := Nil;
-		Completion->Complete("m", message, "test-key");
-		Check("PNG bytes are sent as image/png", @last_body <> Nil & @last_body->Find("image\\/png") > -1 |
+		Model()->Generate(AiRequest->New(conversation));
+		Check("and so by the Responses model", @last_body <> Nil & @last_body->Find("image\\/png") > -1 |
 			@last_body <> Nil & @last_body->Find("image/png") > -1);
 	}
 
 	function : TestRetrieve() ~ Nil {
-		EndPoint->SetLastError(Nil);
-		content := API.OpenAI.File->Retrieve("file-missing", "test-key");
-		Check("a failed download is not file content", content = Nil);
-		Check("a failed download records the reason", EndPoint->GetLastError()->Equals("No such file"));
+		content := API.OpenAI.File->Retrieve(@endpoint, "file-missing");
+		Check("a failed download is not file content", <>content->IsOk());
+		Check("a failed download records the reason", content->GetError()->Find("No such file") > -1);
 	}
 
 	function : TestTextTranscript() ~ Nil {
 		audio := "not really audio"->ToByteArray();
-		text := Transcription->Translate("a.wav", audio, "gpt-transcribe", Nil, "text", -1.0, "test-key");
-		Check("a plain text transcript is returned as it is", text <> Nil & text->Equals("plain words"));
+		text := Transcription->Transcribe(@endpoint, "a.wav", audio, "gpt-transcribe", Nil, "text", -1.0);
+		Check("a plain text transcript is returned as it is", text->IsOk() & text->Get()->Equals("plain words"));
 	}
 
 	function : MakeServerCert(cert : String, key : String) ~ Bool {
@@ -332,10 +361,6 @@ class OpenAIFixesTest {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		# the mock is self-signed and the keys are dummies
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-
 		listener := TCPSecureSocketServer->New(cert, key, "", 0);
 		if(<>listener->Listen()) {
 			"  [FAIL] the server never listened"->PrintLine();
@@ -343,11 +368,11 @@ class OpenAIFixesTest {
 		};
 		port := listener->GetPort();
 		MockServer->New(listener)->Execute(Nil);
-		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		@endpoint := AiEndpoint->New("https://localhost:{$port}/v1")->SetKey("test-key")->SetCertificate(cert)->SetRetries(0);
 
 		TestMcpTool();
 		TestVectorStore();
-		TestFileQuery();
+		TestFileRequest();
 		TestImageMime();
 		TestRetrieve();
 		TestTextTranscript();

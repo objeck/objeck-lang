@@ -153,7 +153,7 @@ obr mcp_live_stub.obe claude           claude-sonnet-5-5
   call 3: search({"max_results":5,"terms":["green","tea"]}) -> {"exact":true,"matches":2}
   calls=3 turns=2 input_tokens=1711 output_tokens=323
 
-obr mcp_live_stub.obe openai           gpt-5.4-mini (Completion->CompleteWithTools; it reports no token counts)
+obr mcp_live_stub.obe openai           gpt-5.4-mini (a run through the openai library of that time, which reported no token counts)
   the same three calls, calls=3 turns=4
 ```
 

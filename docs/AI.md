@@ -80,13 +80,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
 ## Authentication
 
 ### OpenAI
-Create `openai_api_key.dat` in your working directory containing your API key. The static helper reads it:
-
-```ruby
-use API.OpenAI;
-
-token := EndPoint->GetApiKey();
-```
+Set the `OPENAI_API_KEY` environment variable, or create `openai_api_key.dat` in your working directory: `OpenAIModel`, `OpenAIChatModel`, `OpenAIEmbedder` and the `openai` library read them, for OpenAI's own address only. Pass a key in code to override them, or set one on an `AiEndpoint` for another address.
 
 ### Anthropic
 Set the `ANTHROPIC_API_KEY` environment variable, or create `anthropic_api_key.dat` in your working directory: `AnthropicModel->New(model, Nil)` reads them, for Anthropic's own address only. Pass a key as the second argument to override them, or set one on an `AiEndpoint` for another address.
@@ -103,231 +97,84 @@ No authentication needed. Ollama runs locally at `http://localhost:11434` by def
 
 ## OpenAI
 
+A model is asked through `API.AI` (library `ai_api`, compile with `-lib @ai_api`): `OpenAIModel` speaks the Responses API and `OpenAIChatModel` Chat Completions, which compatible servers speak too. What OpenAI does beside running a model is in the `openai` library (compile with `-lib openai,@ai_api,net_server`), where every call takes the endpoint first (`Nil` for OpenAI's own). See the [library page](libraries/openai.md), [what each model sends](libraries/ai_api.md#openai) and [how to move from the old calls](libraries/ai_api.md#moving-from-the-openai-librarys-model-calls).
+
 ### Chat & Text
 
-**Compile:** `obc -src your.obs -lib net,net_server,json,cipher,misc,openai`
-
 ```ruby
-use API.OpenAI.Responses, Collection;
+use API.AI;
 
-# Single-turn
-response := Response->Respond("gpt-4o-mini",
-    Pair->New("user", "Explain JIT compilation in one sentence.")<String, String>,
-    token);
-response->GetText()->PrintLine();
+# one question
+reply := OpenAIModel->New("gpt-6-luna")->Generate("Explain JIT compilation in one sentence.");
+reply->GetText()->PrintLine();
+
+# a conversation that keeps its turns
+chat := AiChat->New(OpenAIModel->New("gpt-6.2-sol"));
+chat->SetSystem("You are a helpful assistant.");
+chat->Send("What is Objeck?")->GetText()->PrintLine();
+chat->Send("What platforms does it support?")->GetText()->PrintLine();
+
+# how hard the model thinks, and how much it says
+request := AiRequest->New("Prove there are infinitely many primes.");
+request->GetOptions()->SetEffort("high")->SetVerbosity("high")->SetMaxTokens(2000);
+OpenAIModel->New("gpt-6.2-sol")->Generate(request)->GetText()->PrintLine();
 ```
 
-```ruby
-# Multi-turn conversation
-messages := Vector->New()<Pair<String, String>>;
-messages->AddBack(Pair->New("system", "You are a helpful assistant.")<String, String>);
-messages->AddBack(Pair->New("user", "What is Objeck?")<String, String>);
-messages->AddBack(Pair->New("assistant", "Objeck is a JIT-compiled OO language.")<String, String>);
-messages->AddBack(Pair->New("user", "What platforms does it support?")<String, String>);
-
-response := Response->Respond("gpt-4o-mini", messages, Nil, token);   # Nil: no output schema
-response->GetText()->PrintLine();
-```
-
-```ruby
-# With reasoning control
-response := Response->Respond("gpt-6.2-sol",
-    Pair->New("user", "Prove Fermat's Last Theorem.")<String, String>,
-    ReasoningEffort->HIGH,
-    Verbosity->HIGH,
-    Nil, token);
-response->GetText()->PrintLine();
-```
-
-**Output cap.** The `max_tokens` argument of `Response->Respond(...)` limits the generated tokens (reasoning tokens included) and is sent as the Responses API field `max_output_tokens`; `-1` sends no cap. `Completion->Complete(...)` (Chat Completions) sends it as `max_completion_tokens`, because `max_tokens` is deprecated there and reasoning models reject it. `Response->BuildRespondRequest(...)` and `Completion->BuildCompleteRequest(...)` return the request body as a `JsonElement` without any network call.
-
-**Errors.** Every chat completions call (`Complete` with text or with an image, and `CompleteWithTools`) reads its reply the same way: no answer, an HTTP status that is not 2xx (whatever the body holds: a rate limiter or a gateway often sends JSON with no `error` member), an error body, and a 2xx body with no `choices` array all return `Nil`, with the reason in `Completion->GetLastError()` (the provider's message when the body carries one, otherwise `HTTP <status>`).
-
-**Tool calls.** `Completion->CompleteWithTools(model, messages, tools, max_tokens, token)` is the Chat Completions call with a `tools` array: `messages` is a `JsonElement` array of message objects and `tools` the array of `{"type":"function","function":{name, description, parameters}}` definitions, such as `McpToolBridge->ToOpenAiJson()` (see [MCP](ai_sections/mcp.md)). If the reply asks for tools, `Choice->GetToolCalls()` lists them (`GetId()`, `GetName()`, `GetArguments()` as the JSON text the model wrote, `GetArgumentsJson()` parsed, `Nil` if it is not exactly one JSON object by the strict grammar of RFC 8259: a missing or trailing comma, a bare word or anything after the closing brace is `Nil`, although `JsonParser` on its own reads some of those). Append `Choice->GetMessageJson()` (the assistant message as received) and one `Completion->ToolResultMessage(call->GetId(), text)` per call, then call again until `GetToolCalls()` is empty. `Completion->BuildToolRequest(...)` returns the request body without a network call. The Responses API takes `Tool` objects instead: `Response->Respond` has overloads with a `Vector<Tool>`, `response->GetFunctionCalls()` lists the function calls, and `ResponseRequest->AddFunctionOutput(call_id, text)` answers one.
-
-```ruby
-use API.OpenAI, API.OpenAI.Chat, Data.JSON;
-
-messages := JsonElement->New(JsonElement->JsonType->ARRAY);
-user := JsonElement->New(JsonElement->JsonType->OBJECT);
-user->Insert("role", "user");
-user->Insert("content", "What is (2 + 3) * 4? Use the calculator.");
-messages->Add(user);
-
-tools := bridge->ToOpenAiJson();   # an McpToolBridge
-completion := Completion->CompleteWithTools(Models->GPT_4O_MINI(), messages, tools, 512, token);
-choice := completion->GetChoices()->Get(0);
-while(choice->GetToolCalls()->Size() > 0) {
-  messages->Add(choice->GetMessageJson());
-  each(call in choice->GetToolCalls()) {
-    text := bridge->Run(call->GetName(), call->GetArgumentsJson());
-    messages->Add(Completion->ToolResultMessage(call->GetId(), text));
-  };
-  completion := Completion->CompleteWithTools(Models->GPT_4O_MINI(), messages, tools, 512, token);
-  choice := completion->GetChoices()->Get(0);
-};
-choice->GetMessage()->GetSecond()->PrintLine();
-```
-
-This round trip is tested against a local server (`openai_tool_calls_test`); it was not run against the live API.
-
-The loop above needs an `McpToolBridge`. This one is self-contained: it declares one function tool by hand, runs it in Objeck, and bounds the loop. `Completion->BuildToolRequest(...)` returns the request body without a network call, so `Main` prints it before any request; with an argument it runs the loop against the API (it reads the key with `EndPoint->GetApiKey()`).
-
-**Compile:** `obc -src tool_loop.obs -lib net,net_server,json,cipher,misc,openai`
-
-```ruby
-use API.OpenAI, API.OpenAI.Chat;
-use Data.JSON;
-
-class WeatherTools {
-  # one function tool: {"type":"function","function":{name, description, parameters}}
-  function : Tools() ~ JsonElement {
-    parameters := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-    spec := JsonElement->New(JsonElement->JsonType->OBJECT);
-    spec->Insert("name", "get_weather");
-    spec->Insert("description", "Get the current weather for a city");
-    spec->Insert("parameters", parameters);
-    tool := JsonElement->New(JsonElement->JsonType->OBJECT);
-    tool->Insert("type", "function");
-    tool->Insert("function", spec);
-    tools := JsonElement->New(JsonElement->JsonType->ARRAY);
-    tools->Add(tool);
-    return tools;
-  }
-
-  function : Run(call : ToolCall) ~ String {
-    arguments := call->GetArgumentsJson();     # Nil when the model wrote invalid JSON
-    if(arguments = Nil | call->GetName()->Equals("get_weather") = false) {
-      return "error: bad call";
-    };
-    city := arguments->Get("city")->GetString();
-    return "18C and sunny in {$city}";
-  }
-
-  function : Ask(question : String, token : String) ~ String {
-    messages := JsonElement->New(JsonElement->JsonType->ARRAY);
-    user := JsonElement->New(JsonElement->JsonType->OBJECT);
-    user->Insert("role", "user");
-    user->Insert("content", question);
-    messages->Add(user);
-
-    tools := Tools();
-    model := Models->GPT_4O_MINI();
-    for(step := 0; step < 5; step += 1;) {           # bound the loop
-      completion := Completion->CompleteWithTools(model, messages, tools, 512, token);
-      if(completion = Nil) {
-        return "error: {$Completion->GetLastError()}";
-      };
-
-      choice := completion->GetChoices()->Get(0);
-      calls := choice->GetToolCalls();
-      if(calls->Size() = 0) {
-        return choice->GetMessage()->GetSecond();    # a plain answer: done
-      };
-
-      messages->Add(choice->GetMessageJson());       # the assistant message, as received
-      each(call in calls) {
-        messages->Add(Completion->ToolResultMessage(call->GetId(), Run(call)));
-      };
-    };
-    return "error: the model kept asking for tools";
-  }
-
-  function : Main(args : String[]) ~ Nil {
-    # no network: the request body the first call would send
-    first := JsonElement->New(JsonElement->JsonType->ARRAY);
-    user := JsonElement->New(JsonElement->JsonType->OBJECT);
-    user->Insert("role", "user");
-    user->Insert("content", "What is the weather in Paris?");
-    first->Add(user);
-    Completion->BuildToolRequest(Models->GPT_4O_MINI(), first, Tools(), 512)->ToString()->PrintLine();
-
-    if(args->Size() > 0) {
-      Ask("What is the weather in Paris?", EndPoint->GetApiKey())->PrintLine();
-    };
-  }
-}
-```
-
-Running it without an argument prints (verified):
-
-```
-{"max_completion_tokens":512,"messages":[{"content":"What is the weather in Paris?","role":"user"}],"model":"gpt-4o-mini","tools":[{"function":{"description":"Get the current weather for a city","name":"get_weather","parameters":{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}},"type":"function"}]}
-```
-
-The program compiled with the current toolchain. The loop itself (`Ask`) was **not run** against the live API; the same round trip is tested against a local server by `openai_tool_calls_test`. A reply with no `tool_calls` gives an empty vector from `GetToolCalls()`, and a malformed reply is `Nil` with `Completion->GetLastError()`, not a crash.
+A call always returns a reply: `IsOk()` says whether it worked and `GetError()` why not. `SetMaxTokens` bounds the generated tokens, reasoning included. `BuildBody(request)` returns the request without a network call. Functions, custom tools, hosted tools (web search, file search, code execution, computer use, MCP), streaming and stored responses are on the [library page](libraries/ai_api.md#openai); for a model that runs your functions on its own, see [Agents](#agents-apiagent).
 
 ---
 
 ### Vision
 
 ```ruby
-use API.OpenAI, API.OpenAI.Responses, System.IO.Filesystem, Collection;
+use API.AI, Collection, System.IO.Filesystem;
 
-bytes := FileReader->ReadBinaryFile("photo.jpg");
-image := ImageQuery->New("What is in this image?", bytes, ImageQuery->MimeType->JPEG);
-query := Pair->New("user", image)<String, ImageQuery>;
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("What is in this image?"));
+parts->AddBack(AiPart->Image("image/jpeg", FileReader->ReadBinaryFile("photo.jpg")));
 
-response := Response->Respond("gpt-4o", query, token);
-response->GetText()->PrintLine();
+conversation := AiConversation->New();
+conversation->AddUserParts(parts);
+OpenAIModel->New("gpt-6-luna")->Generate(AiRequest->New(conversation))->GetText()->PrintLine();
 ```
 
 ---
 
 ### Realtime (Audio)
 
-Sends audio or text and receives both a text transcript and PCM audio response over a WebSocket connection.
-
-**Compile:** add `-lib sdl2` for audio playback
+Sends audio or text and receives both a transcript and PCM audio over a WebSocket. The reply's text is the transcript and its media the audio (24 kHz, 16-bit, mono PCM).
 
 ```ruby
-use API.OpenAI, Game.SDL2, System.IO.Filesystem;
+use API.AI, API.OpenAI, System.IO.Filesystem;
 
-# Text → text + audio
-response := Realtime->Respond("What time is it in Tokyo?",
-    "gpt-4o-realtime-preview", token);
-if(response <> Nil) {
-    text := response->GetFirst();
-    "Response: {$text}"->PrintLine();
-
-    # Play audio (PCM 16-bit LE, 24kHz mono)
-    audio := response->GetSecond();
-    Mixer->PlayPcm(audio->Get(), 24000, AudioFormat->SDL_AUDIO_S16LSB, 1);
+reply := Realtime->Respond(Nil, "What time is it in Tokyo?", API.OpenAI.Models->GPT_REALTIME_2_1_MINI());
+if(reply->IsOk()) {
+  reply->GetText()->PrintLine();
+  media := reply->GetMedia();
+  if(media->Size() > 0) {
+    FileWriter->WriteFile("answer.pcm", media->Get(0)->GetData());
+  };
 };
 ```
 
-```ruby
-# Audio file → text + audio
-audio_bytes := FileReader->ReadBinaryFile("question.pcm16");   # raw PCM 16-bit LE, 24kHz mono
-response := Realtime->Respond(audio_bytes, "gpt-4o-realtime-preview", "alloy", token);
-```
+Audio goes in the same way: `Realtime->Respond(Nil, FileReader->ReadBinaryFile("question.pcm16"), model)`. `LiveSession` keeps the socket open for a session.
 
 ---
 
 ### Image Generation
 
 ```ruby
-use API.OpenAI, System.IO.Filesystem;
+use API.AI, API.OpenAI, System.IO.Filesystem;
 
-# DALL-E 3, 1024×1024
-image := Image->Create("A photorealistic Objeck logo on a circuit board",
-    "dall-e-3", Image->Size->DALLE3_1024_1024, token);
-if(image <> Nil) {
-    urls := image->GetUrls();
-    each(url in urls) {
-        url->GetUrl()->PrintLine();
-    };
+made := Image->Generate(Nil, "A paper boat on a circuit board", ImageOptions->New()->SetSize("1024x1024"));
+if(made->IsOk()) {
+  pictures := made->Get()->GetBase64Images();
+  FileWriter->WriteFile("boat.png", Cipher.Decrypt->Base64(pictures[0]));
 };
-```
 
-```ruby
-# Edit with a mask
-original := FileReader->ReadBinaryFile("room.png");
-mask     := FileReader->ReadBinaryFile("mask.png");
-image := Image->Edit("room.png", original,
-    "Add a bookshelf to the left wall",
-    "mask.png", mask, "dall-e-2", 1,
-    Image->Size->DALLE2_1024_1024, "url", "", token);
+# edit a picture
+room := FileReader->ReadBinaryFile("room.png");
+edited := Image->Edit(Nil, "room.png", room, "Add a bookshelf to the left wall");
 ```
 
 ---
@@ -335,38 +182,32 @@ image := Image->Edit("room.png", original,
 ### Embeddings
 
 ```ruby
-use API.OpenAI;
+use API.AI;
 
-values := Embedding->Create("Objeck is a JIT-compiled language",
-    "text-embedding-3-small", token);
-if(values <> Nil) {
-    dim := values->Size();
-    "Dimensions: {$dim}"->PrintLine();   # 1536
+embedder := OpenAIEmbedder->New("text-embedding-3-small", Nil);
+result := embedder->Embed(["Objeck is a JIT-compiled language"]);
+if(result->IsOk()) {
+  values := result->GetVector(0);
+  "Dimensions: {$values->Size()}"->PrintLine();   # 1536
 };
 ```
 
-```ruby
-# Reduced dimensions
-values := Embedding->Create("search query text",
-    "text-embedding-3-large", 256, token);
-```
+`SetDimensions(256)` asks for shorter vectors.
 
 ---
 
 ### Moderation
 
 ```ruby
-use API.OpenAI;
+use API.AI, API.OpenAI;
 
-result := Moderation->Check("I want to hurt someone.", token);
-if(result <> Nil) {
-    flagged := result->IsFlagged();
-    "Flagged: {$flagged}"->PrintLine();
-
-    if(flagged) {
-        score := result->GetScore("violence");
-        "violence score: {$score}"->PrintLine();
-    };
+result := Moderation->Check(Nil, "I want to hurt someone.", API.OpenAI.Models->OMNI_MODERATION_LATEST());
+if(result->IsOk()) {
+  verdict := result->Get();
+  if(verdict->IsFlagged()) {
+    score := verdict->GetScore("violence");
+    "violence score: {$score}"->PrintLine();
+  };
 };
 ```
 
@@ -379,42 +220,35 @@ Categories: `harassment`, `harassment/threatening`, `hate`, `hate/threatening`, 
 Process up to 50,000 requests asynchronously at 50% of standard API cost. Responses are available within 24 hours.
 
 ```ruby
-use API.OpenAI;
+use API.AI, API.OpenAI;
 
-# 1. Upload a .jsonl file of requests (or reuse the one already uploaded)
-file := File->LoadOrCreate("requests.jsonl", "batch", token);
+# 1. upload a .jsonl file of requests (or reuse the one already uploaded)
+file := API.OpenAI.File->LoadOrCreate(Nil, "requests.jsonl", "batch");
+if(file->IsOk()) {
+  # 2. create the job
+  job := Batch->Create(Nil, file->Get()->GetId(), "/v1/chat/completions");
+  if(job->IsOk()) {
+    "{$(job->Get()->GetId())}: {$(job->Get()->GetStatus())}"->PrintLine();   # "validating"
 
-# 2. Create the batch job
-job := Batch->Create(file->GetId(), "/v1/chat/completions", token);
-"Batch ID: {$job->GetId()}"->PrintLine();
-"Status: {$job->GetStatus()}"->PrintLine();   # "validating"
-
-# 3. Poll for completion
-job := Batch->Get(job->GetId(), token);
-if(job->IsComplete()) {
-    output_id := job->GetOutputFileId();
-    "Output file: {$output_id}"->PrintLine();
-};
-
-# 4. List recent jobs
-jobs := Batch->List(token);
-each(j in jobs) {
-    id := j->GetId();
-    status := j->GetStatus();
-    "{$id}: {$status}"->PrintLine();
+    # 3. ask again later
+    later := Batch->Get(Nil, job->Get()->GetId());
+    if(later->IsOk() & later->Get()->IsComplete()) {
+      "Output file: {$(later->Get()->GetOutputFileId())}"->PrintLine();
+    };
+  };
 };
 ```
 
-**Request format** (`requests.jsonl` — one JSON object per line):
+**Request format** (`requests.jsonl`, one JSON object per line):
 ```json
-{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}}
+{"custom_id":"r1","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-6-luna","messages":[{"role":"user","content":"Hello"}]}}
 ```
 
 ---
 
 ## Streamed replies: what reaches the result
 
-Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why; `OllamaModel`, `AnthropicModel` and the Gemini models hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
+Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (the reply is a failure whose `GetError()` says why). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
 
 What the rule means in practice:
 
@@ -423,7 +257,7 @@ What the rule means in practice:
 - **A response that ends early keeps what it streamed, or fails.** `response.completed` and `response.incomplete` are held to the same rule: an item, a text or a tool call that was streamed and is missing from the response that ends the stream fails it (an `incomplete` response must list what it holds), and `response.failed` fails.
 - **A count is a count, in every usage of every provider.** A member of a usage whose name says token, count, request or duration (`prompt_tokens`, `cache_read_input_tokens`, `rejected_prediction_tokens`, `web_search_requests`, a detail object, at any depth) must be a whole number from 0 up: `3.5`, `-1`, `1e30` and `"7"` fail the reply and are not cut to a whole number (a Gemini count may be a string of digits, as protobuf JSON writes a 64-bit count). A number in a member with another name (a price) is not held to anything. A Boolean is not a count (`true` in `total_tokens` fails), a count written as text must be digits, and a count (a number or digits) must fit a 64-bit integer: `"9223372036854775808"` fails. Two usages of one OpenAI chat stream are put together (the members of each; a count they both give is the same); Anthropic, Gemini and Ollama counts may stay or grow from one chunk to the next, and a count that goes down fails. A Gemini `usageMetadata` is on every chunk of a stream and cumulative, so an equal count is legal; its lists of counts by modality (`promptTokensDetails` and the rest) are joined by `modality`, a modality a later chunk adds is added, and each modality's count follows the same rule. The durations of an Ollama line (`total_duration` and the rest) are measurements, not running totals: the last line's value is the reply's, and one that is smaller than an earlier line's is not an error (its counts are still held to the rule).
 - **The speaker is the assistant.** A chat delta (OpenAI) or a message (Ollama) that gives a `role` other than `assistant` fails the stream; an empty role states none, as a missing one does. A Gemini candidate's `role` is kept in its content (`reply->GetRaw()`).
-- **The members of a Gemini candidate that come in pieces are put together, not overwritten.** A `finishMessage` that is said again says the same; an `avgLogprobs` is the mean over the tokens so far, so the last one stands; `tokenCount` may grow; `safetyRatings` are joined by `category` (the more severe `probability` of two ratings of one category wins, `blocked` wins a tie, what only one says is added, and any other difference, or a word for the degree that is not NEGLIGIBLE, LOW, MEDIUM or HIGH, fails); `citationMetadata`, `groundingMetadata`, `urlContextMetadata` and `logprobsResult` are joined as before. `Candidate->GetJson()` holds the candidate with every one of these, and `UsageMetadata->GetJson()` the whole usage with its counts by modality. The OpenAI chat reply keeps what it carried too: `Completion->GetServiceTier()`, `GetSystemFingerprint()`, `Choice->GetLogprobs()` (the entries of every chunk), `reasoning_content` in the message object (as some services send it), and `TokenUsage->GetJson()` with every detail count; Anthropic's `Reply->GetUsageJson()` holds the whole usage (service tier, cache breakdown, server tool use), and `stop_sequence` of `message_start` is kept and must agree with the end's.
+- **The members of a Gemini candidate that come in pieces are put together, not overwritten.** A `finishMessage` that is said again says the same; an `avgLogprobs` is the mean over the tokens so far, so the last one stands; `tokenCount` may grow; `safetyRatings` are joined by `category` (the more severe `probability` of two ratings of one category wins, `blocked` wins a tie, what only one says is added, and any other difference, or a word for the degree that is not NEGLIGIBLE, LOW, MEDIUM or HIGH, fails); `citationMetadata`, `groundingMetadata`, `urlContextMetadata` and `logprobsResult` are joined as before. `Candidate->GetJson()` holds the candidate with every one of these, and `UsageMetadata->GetJson()` the whole usage with its counts by modality. The OpenAI chat reply keeps what it carried too: `GetFingerprint()`, `GetLogprobs()` (the entries of every chunk), `reasoning_content` as thinking (as some services send it), and `GetRaw()` with the service tier and every detail count of the usage; an Anthropic reply's `GetRaw()` holds the whole usage (service tier, cache breakdown, server tool use), and `stop_sequence` of `message_start` is kept and must agree with the end's.
 - **After the end mark nothing new may come.** A chunk or event that follows the end of a reply (`[DONE]`, the finish reason, `message_stop`) may repeat, exactly, what the reply holds; an id, a model, a creation time, a candidate member (`citationMetadata` and the rest) or a count that the reply does not have, or says another way, is refused and not dropped. (A Gemini usage that grows while the stream is open is the reply's; once the end mark has come it must say what the reply holds.)
 - **An object that has a member twice is refused, wherever it is.** The JSON parser keeps the last of two members of one name, so `{"error":{"message":"x"},"error":null}` read as no error. Every reply, event and error body of the OpenAI, Anthropic, Gemini, Ollama and MCP-over-HTTP readers is scanned for it (`System.Utility.JsonDuplicates->Find`, linear in the size of the body, which decodes the escapes of a name) before it is parsed, and a body with a member twice at any depth is an error. The agent library's backends, the events that may follow a stream's end and every MCP message are read the same way. A tool call's arguments that a model wrote are read by the lenient reader, which refuses a duplicate too, and so does the validator behind `StructuredCall`, which sends the model the error to correct.
 - Counts are cumulative where the provider makes them so (Anthropic `usage`, Gemini `usageMetadata`, Ollama counts on any line): a later count is the same or larger, a count that is not repeated keeps its earlier value, and a count that goes down fails.
@@ -431,11 +265,11 @@ What the rule means in practice:
 - A member that a provider spells two ways (`thoughtSignature` and `thought_signature`, `inlineData` and `inline_data`, `fileData` and `file_data`, `functionCall` and `function_call`, and so on) fails the reply where the two spellings hold different values.
 - An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy `function_call` beside `tool_calls`, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both `response` and `message` (Ollama) each fail the reply.
 - A usage that follows the end mark: the readers read a usage that comes before `[DONE]`. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.
-- **A reply that was whole is held to what a streamed one is (gate 80).** `Completion->ParseCompletion`, `Completion->Complete` (OpenAI chat, which had no check of its own), `GeminiModel->ParseBody` (Gemini) and `Reply->Parse` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
-- **A stream you close is not a stream you read to its end.** An `AiStream` closed before the body ended is a failed reply. `Close()` on an OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the completion says `IsComplete()` is `false`: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, `HasNext()` returning `false`, gives a reply that is complete. The same is `false` when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.
+- **A reply that was whole is held to what a streamed one is (gate 80).** `OpenAIChatModel->ParseBody` (OpenAI chat, which had no check of its own), `GeminiModel->ParseBody` (Gemini) and `AnthropicModel->ParseBody` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
+- **A stream you close is not a stream you read to its end.** An `AiStream` closed before the body ended is a failed reply.
 - **What an interaction was created with is kept.** A Gemini `interaction.created` that carries `usage` has it held and put together with the usage of `interaction.completed` (the end's counts are the same or larger, or the stream fails); a usage that only the start gave is the reply's. The steps are returned in the order of their `index`, whatever the order of the events, and an index that is missing (0 and 2 with no 1) fails.
 - **Members only an announcement or the first line gave are the reply's.** An Anthropic `container`, `stop_details` and `diagnostics` (from `message_start` or `message_delta`) reach `Reply->GetContainer()`, `GetContainerId()`, `GetStopDetails()` and `GetDiagnostics()`, and two that disagree fail; an empty `role` is accepted as a missing one. An Ollama `context` is in `GetRaw()` of the reply. An OpenAI chat `service_tier` is the last tier a chunk gave (a text, so `auto` then `default` stands) and a `system_fingerprint` that is empty may be filled by a later chunk; two different non-empty fingerprints fail.
-- **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is `Nil` with `GetLastError()` naming the member, instead of a record with a member read as 0 or left out (the `API.Ollama` calls and the `API.AI` models give a failed result that names the member). An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
+- **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is a failed result that names the member, instead of a record with a member read as 0 or left out. An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
 - **The streams recorded from the real APIs are a test (gate 80).** `programs/regression/data/live_captures` holds 22 recorded streams (OpenAI Responses and chat, Anthropic, Gemini content and interactions; keys, ids of the account and the like are masked) and `reader_conservation_test` reads each through its reader and requires that every member reaches the result, is said again by a later event (a count that runs up, a blob the finished item replaces) or is on the table above. It found that `tool_usage` (a running total) and the `obfuscation`, `sequence_number` and `interaction_id` members were not on the table, and that a Gemini `interaction.status_update` named an interaction that nothing compared. A further 23 captures of a real Ollama 0.40.18 (`ollama_*.txt`: chat and generate streams, with a tool call, thinking, log probabilities, raw and an option that does not exist; the whole replies, listings, `/api/show` of qwen3 and llama3.1 and the server's errors; thinking streams are cut to their first and last five lines) are read by the same test and by `ollama_live_captures_test`. The streams carry no Gemini log probabilities (the API refuses them in streaming mode) and no error events of the other providers.
 - **MCP over HTTP reads an event stream as the SSE specification does.** The `data:` lines of one event are joined with a line feed. A message with a `method` (a notification, or a request of the server's) is not the reply, an event for another request is passed over, and a request that is answered twice must be answered the same way both times (the JSON is compared by value): two different replies are an error that names the request id.
 
@@ -1327,6 +1161,7 @@ class Live {
 
 - **Cancel.** `AgentCancel` is a thread-safe token; any thread calls `Cancel("reason")`. The loop checks it before every step and between tool calls; a cancelled run ends with the stop reason `cancelled`, the calls that did not run are answered `skipped`, and the same agent can run again with a fresh token. A cancel that arrives while an approver is deciding stops the call before its handler starts. `AgentCancel->New(parent)` links a token to a parent, so one cancel stops a group. A handler that implements `AgentCancelableHandler` (`Run(arguments, cancel)`) is handed the token, which also becomes cancelled when the run's deadline passes, so it can poll `IsCancelled()` and stop early.
 - **Budgets.** `AgentBudget` limits one `Run`; every limit is off (0) until set and the first one reached ends the run: `SetMaxSteps` (`budget_steps`), `SetMaxModelCalls` (`budget_model_calls`, retries count), `SetMaxToolCalls` (`budget_tool_calls`; the call over the limit is `skipped`), `SetMaxTokens` (`budget_tokens`), `SetMaxCost` with `SetPrice(in, out)` or `SetPrices(table, model)` (`budget_cost`; prices are currency per million tokens) and `SetMaxWallMs` (`deadline`, enforced everywhere the loop waits). Tokens and cost count only what the model reports; a model that reports none never trips them. A reply that crosses a token or cost limit and asks for tools ends the run before those tools run; a final answer is kept as `completed`.
+- **Paused turns.** A turn Claude paused (`pause_turn`, a long turn of hosted tools) is sent back for the model to go on; each time is a step, and `GetText()` is the whole turn's.
 - **Stop reasons.** `result->GetStopReason()` is one of `completed`, `cancelled`, `deadline`, `budget_steps`, `budget_model_calls`, `budget_tool_calls`, `budget_tokens`, `budget_cost` or `error` (the model failed after its retries, or the reply was cut off or filtered). `GetStatus()` returns the same word, so `IsCompleted()` is true only for `completed`. `GetModelCalls()`, `GetElapsedMs()`, `GetTotalTokens()` and `GetCost()` say what the run used.
 - **Tool modes.** `IN_THREAD` (the default) runs the handler on the loop's thread, so a limit or a cancel is seen only after it returns. `BOUNDED_THREAD` runs it on a worker and the loop stops waiting at the tool's limit (`SetTimeout`, else `SetToolTimeout`), the deadline or the cancel. Set the default with `agent->SetToolMode(mode)` and one tool's with `tool->SetMode(mode)`. An abandoned worker is a leak: a thread cannot be killed, so a handler that never returns keeps its thread until the process exits; a worker that returns is joined and leaves nothing behind. What the mode guarantees is that the run does not wait for it and that its late result never reaches the transcript. There is no separate process-isolated mode: `IN_THREAD` and `BOUNDED_THREAD` are the only two, and a fault that kills a thread outside any `try` still ends the whole process.
 - **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the model, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. Every model is told its time limit before each call (`AiModel->SetDeadlineMs`), and one that reads it returns by itself; `ScriptedModel` does (`SetDelayMs` makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
@@ -1897,7 +1732,7 @@ A client reaches a server through a transport: `McpClient->Http(url)` (streamabl
 
 ### Giving a server's tools to Claude, OpenAI and Gemini
 
-`McpToolBridge->New(client)` lists a connected server's tools and converts them: `GetTools()` gives each tool's name, description and input schema, which `AiToolSpec->New` takes as they are, `ToOpenAiJson()` is the `tools` array of the OpenAI API, `GetFunctions()` is the map the `API.OpenAI` chat calls take, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
+`McpToolBridge->New(client)` lists a connected server's tools: `GetTools()` gives each tool's name, description and input schema, which `AiToolSpec->New` takes as they are, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
 
 ```ruby
 use API.MCP, API.AI, Collection, Data.JSON;
@@ -1933,7 +1768,7 @@ class AskWithTools {
 
 An agent does this loop itself: `McpAgentTools` (library `mcp_agent`) makes agent tools of a server's.
 
-The bridge is tested against a local server (`mcp_core_test`). On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through the `anthropic` library of that time (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went to the API unchanged. `AnthropicModel` has not been run live. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through `Completion->CompleteWithTools`, `Choice->GetToolCalls`, `Choice->GetMessageJson` and `Completion->ToolResultMessage`. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless `reasoning_effort` is `none`; this library has no Responses API client. The Gemini hand-off was not run live.
+The bridge is tested against a local server (`mcp_core_test`). On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through the `anthropic` library of that time (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went to the API unchanged. `AnthropicModel` has not been run live. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through the Chat Completions calls of the `openai` library of that time. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless reasoning is off. `OpenAIModel` and `OpenAIChatModel` have not been run live. The Gemini hand-off was not run live.
 
 ### Limits
 
@@ -2394,7 +2229,7 @@ Text: She said \"hello\".
 missing required variables: sources, text
 ```
 
-Placeholders: `{{name}}` (required), `{{name?}}` (optional), `{{name|fallback}}` (a default), `{{name:json}}` (a filter: `json`, `upper`, `lower`, `trim`), `{{#each items}}...{{/each}}` (with `{{this}}`, `{{@index}}`, `{{@number}}`), `{{#if name}}...{{else}}...{{/if}}` and `\{{` for a literal. `Render` returns `Nil` and `GetError()` names every missing variable at once. Values are never scanned for placeholders, so text a user supplies cannot add a variable or a loop to your prompt. A bad template is a value, not a crash: `IsOk()` is false and `GetError()` says what and where. `PromptBuilder` collects a conversation (`System`, `User`, `Assistant`, each from text or a template) and gives it as `ToPairs()` for `Completion->Complete`, or as `ToJsonMessages(with_system)` for OpenAI-style APIs and Ollama.
+Placeholders: `{{name}}` (required), `{{name?}}` (optional), `{{name|fallback}}` (a default), `{{name:json}}` (a filter: `json`, `upper`, `lower`, `trim`), `{{#each items}}...{{/each}}` (with `{{this}}`, `{{@index}}`, `{{@number}}`), `{{#if name}}...{{else}}...{{/if}}` and `\{{` for a literal. `Render` returns `Nil` and `GetError()` names every missing variable at once. Values are never scanned for placeholders, so text a user supplies cannot add a variable or a loop to your prompt. A bad template is a value, not a crash: `IsOk()` is false and `GetError()` says what and where. `PromptBuilder` collects a conversation (`System`, `User`, `Assistant`, each from text or a template) and gives it as role and text pairs (`ToPairs()`), or as `ToJsonMessages(with_system)` for OpenAI-style APIs and Ollama.
 
 **Prompt literals.** `prompt "Answer {question} in at most {words : Int} words."` is checked when the program is compiled: `{name}` is a hole filled from the variable `name`, `{name : Type}` also requires the variable to be exactly that type (`String`, `Int`, `Float`, `Bool`, `Char`, `Byte`), `{{` and `}}` are literal braces and `{$expression}` is the ordinary interpolation. A hole that names no variable, a declared type the variable does not have, an object in a hole or `{}` is a compile error at the line and column of the hole. The value is a `Prompt`: `ToString()` renders it with each `String` value fenced between tags that do not occur in the value (`<question>...</question>`, or `question_1` when the value holds `</question>`), so a value cannot close its own slot; `EstimateTokens()` estimates its size. The fence marks where a value begins and ends and does not stop a model from obeying what the value says. `prompt` is a keyword only directly before a string. Section "Prompt literals" of [ai_sections/llm_util.md](ai_sections/llm_util.md) has a program with its output and the rules; `programs/deploy/prompt_literal_47.obs` is a runnable example.
 
@@ -3940,11 +3775,11 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 
 | Capability | Class | Library | Key |
 |---|---|---|---|
-| Chat completion | `Response` | `openai` | OpenAI |
-| Vision (image input) | `Response` + `ImageQuery` | `openai` | OpenAI |
+| Chat completion | `OpenAIModel`, `OpenAIChatModel` | `@ai_api` | OpenAI |
+| Vision (image input) | `OpenAIModel` + `AiPart->Image` | `@ai_api` | OpenAI |
 | Realtime audio | `Realtime` | `openai` | OpenAI |
 | Image generation | `Image` | `openai` | OpenAI |
-| Text embeddings | `Embedding` | `openai` | OpenAI |
+| Text embeddings | `OpenAIEmbedder` | `@ai_api` | OpenAI |
 | Content moderation | `Moderation` | `openai` | OpenAI |
 | Batch processing | `Batch` | `openai` | OpenAI |
 | Generate (text/vision) | `GeminiModel`, `GeminiInteractionModel` | `@ai_api` | Gemini |
@@ -4005,13 +3840,13 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 
 | Task | OpenAI | Gemini | Ollama |
 |---|---|---|---|
-| General chat | `gpt-4o-mini` | `gemini-3.8-flash` | `llama3.2` |
+| General chat | `gpt-6-luna` | `gemini-3.8-flash` | `llama3.2` |
 | Reasoning | `gpt-6.2-sol` | `gemini-3.1-pro-preview` | `qwen2.5` |
-| Vision | `gpt-4o` | `gemini-3.8-flash` | `llava` |
-| Realtime audio | `gpt-4o-realtime-preview` | — | — |
+| Vision | `gpt-6-luna` | `gemini-3.8-flash` | `llava` |
+| Realtime audio | `gpt-realtime-2.1-mini` | — | — |
 | Embeddings | `text-embedding-3-small` | `text-embedding-004` | `nomic-embed-text` |
-| Image gen | `dall-e-3` | — | — |
-| Fast + cheap | `gpt-4o-mini` | `gemini-3.5-flash-lite` | `phi3` |
+| Image gen | `gpt-image-2.6-flare` | — | — |
+| Fast + cheap | `gpt-6-luna` | `gemini-3.5-flash-lite` | `phi3` |
 
 ### Example Programs
 Full working examples are in [`programs/frameworks/`](../programs/frameworks/):

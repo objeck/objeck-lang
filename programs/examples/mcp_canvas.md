@@ -16,13 +16,13 @@ painters only touch the canvas through the MCP tools.
 
 Offline, no keys and no network (two scripted painters through the same MCP client):
 
-    obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2 -dest mcp_canvas.obe
+    obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,sdl2 -dest mcp_canvas.obe
     obr mcp_canvas.obe --demo
 
 Live: Claude (`claude-sonnet-5-5`, `API.AI`'s `AnthropicModel`) paints a sunset while an OpenAI
-model (`gpt-5.4-mini`, `API.OpenAI.Chat.Completion->CompleteWithTools`) adds a boat,
-birds and an island. Both get the tools from `McpToolBridge` (`GetTools` /
-`ToOpenAiJson`, `bridge->Run`):
+model (`gpt-5.4-mini`, `API.AI`'s `OpenAIModel`) adds a boat,
+birds and an island. Each is an `AiChat` given the tools from `McpToolBridge` (`GetTools`,
+`bridge->Run`):
 
     obr mcp_canvas.obe                       # keys: ANTHROPIC_API_KEY / OPENAI_API_KEY, or
                                              # anthropic_api_key.dat / openai_api_key.dat here
@@ -56,6 +56,4 @@ same tools as JSON through `McpToolBridge`. See `docs/MCP_WALKTHROUGH.md`.
   half-painted canvas. They do not always cooperate: a model may put its boat above the
   horizon, or paint a reflection through the other's sprite. That is the demo.
 * Strings compare with `->Equals`; `=` on two strings compares references.
-* Both LLM client libraries have a `Tool` class, so `Tool` is used only for Anthropic here;
-  OpenAI takes the bridge's JSON directly. OpenAI's `Completion` exposes no usage counts, so
-  only Claude's tokens are reported.
+* Both painters use the same code: only the model class differs (`AnthropicModel` or `OpenAIModel`).

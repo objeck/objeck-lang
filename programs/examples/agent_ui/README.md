@@ -80,13 +80,13 @@ a slow lane never holds up the other, and the question that is waiting longest i
 ```
 play.cmd --dual                          two scripted models, no key
 play.cmd compare                         OpenAI and Gemini, live, on the same question
-play.cmd compare "your question" --openai gpt-6-luna --gemini gemini-2.5-flash
+play.cmd compare "your question" --openai gpt-6-luna --gemini gemini-3.5-flash-lite
 play.cmd compare --claude                add Claude as a third lane (--claude MODEL picks the model)
 ```
 
 `--dual` needs nothing: lane A explains each step before it asks for tools, lane B goes straight to the
-tools, and you watch the two loops differ on the same story. `compare` runs the real thing, `API.OpenAI`
-and `API.Gemini` behind `API.Agent`, offered the same tools (the calculator, the weather, the
+tools, and you watch the two loops differ on the same story. `compare` runs the real thing, `API.AI`'s
+`OpenAIChatModel` and `GeminiModel` behind `API.Agent`, offered the same tools (the calculator, the weather, the
 knowledge-base search, and `send_email` behind the approval question). With no question typed, keys `1` to `5` (or the pills in the header) choose which story's question
 every model gets, so the same story runs across models and you can compare their routes. A question typed
 after `compare` is asked instead. The keys come from `OPENAI_API_KEY`, `GOOGLE_API_KEY` and, for the Claude lane, `ANTHROPIC_API_KEY`, or from

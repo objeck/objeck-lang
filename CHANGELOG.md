@@ -34,7 +34,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - The key from `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` goes to `https://api.anthropic.com` only.
   - `GetInputTokens()` counts the whole prompt, what was read from and written to the cache included.
   - A budget for thinking is sent as asked: current models refuse it, so use `SetThinking(true)` for them.
-  - A paused, refused or cut-off reply hands over no tool call, and an agent ends a paused turn with an error.
+  - A paused, refused or cut-off reply hands over no tool call. An agent goes on with a paused turn by itself
+    (below).
   - A tool block of a stream with no input fails the reply.
   - A stream that skips a content block number, or that reports an error after `message_stop`, fails.
 
@@ -70,8 +71,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   What behaves differently:
   - The system prompt of a completion or a chat is sent as the API has it; `Chat`'s preload call and the
     file-path form of an image are gone (read the file and give the bytes).
-  - A key, of any length, is struck from the whole of an answer, a placeholder such as `ollama` included;
-    the old library struck keys of 8 characters or more, from errors.
+  - A key of 8 characters or more is struck from the whole of an answer (the old library struck it from
+    errors only). A shorter one, a placeholder such as `ollama`, is struck from errors and logs.
   - A tool call whose arguments are not an object has `GetArguments()` `Nil` and an agent refuses to run it,
     as for the other providers.
   - A logprob's `bytes` and a tool call's `index` are only in `reply->GetRaw()`.
@@ -158,7 +159,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     `https://generativelanguage.googleapis.com` only.
   - `GetOutputTokens()` counts the thoughts, and `GetInputTokens()` the tool results put into the prompt.
   - A reply whose token count is negative, a fraction or text is a failure; `GeminiModel` read it as 0.
-  - A key a server echoes is struck from the reply as for every provider, a short one too, also when it
+  - A key a server echoes is struck from the reply as for every provider (one of 8 characters or more), also when it
     arrives split across pieces of a stream; such a reply is no longer refused.
   - A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.
   - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
@@ -172,6 +173,74 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Guide: docs/libraries/gemini.md and docs/libraries/ai_api.md#gemini; example `gemini.obs`. Entries further
   down that name the `gemini` library's content, chat or interaction readers describe checks that moved to
   `GeminiModel` and `GeminiInteractionModel`.
+- **`API.OpenAI` no longer asks models anything; an OpenAI model is `OpenAIModel` or `OpenAIChatModel` in
+  `ai_api` (`API.AI`).** `OpenAIModel` speaks the Responses API, `OpenAIChatModel` Chat Completions (which
+  compatible servers speak), whole and streamed. The library `openai` keeps what is OpenAI's own: speech,
+  realtime and live sessions, images, files, vector stores, batches, tuning, moderation, models, decision
+  requests, conversations, stored responses and the Responses WebSocket, and links `ai_api`. A `-lib` list
+  that names `openai` is now `openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc`; a program that
+  only asks models needs `@ai_api` alone. Nothing old is kept beside the new names.
+
+  | Before (`API.OpenAI`) | Now |
+  |---|---|
+  | `ResponseRequest->New(model, text)->Send(token)`, `Response->Respond(model, message, token)` | `OpenAIModel->New(model, token)->Generate(text)` or `Generate(request)`, an `AiReply` |
+  | `ResponseRequest->Stream`, `ResponseStream` | `model->Stream`, an `AiStream`; each piece is an `AiPart`, `GetReply()` the whole |
+  | `SetInstructions`, `SetMaxOutputTokens`, `AddMessage` | `AiConversation->SetSystem`, `AiOptions->SetMaxTokens`, `AiConversation->AddUser` |
+  | `SetPreviousResponseId`, `SetConversation`, `SetStore`, `SetBackground` | `AiRequest->SetPreviousReplyId`, `SetConversationId`, `SetStore`, `SetBackground` |
+  | `AddTool(Tool)`, `AddWebSearch`, `AddFileSearch`, `AddMcp` | `request->AddTool(AiToolSpec)`, `AddHostedTool(AiHostedTool)` |
+  | `GetFunctionCalls()`, `AddFunctionOutput(id, text)` | `reply->GetToolCalls()`, `conversation->AddToolResult(id, name, text, is_error)` |
+  | `ImageQuery`, `AddFile`, `AddImage` | `AiPart->Image`, `ImageUrl`, `Document`, `FileRef` in `AiConversation->AddUserParts` |
+  | `Chat.Completion->Complete`, `CompleteWithTools`, `ChatStream` | `OpenAIChatModel->Generate`, `Stream` |
+  | `Embedding->Create` | `OpenAIEmbedder->Embed` |
+  | `Response->Retrieve`, `Cancel`, `Delete`, `Wait` | `API.OpenAI.Responses.StoredResponse` |
+  | `ResponsesSocket->Open(token)`, `Send(request)` | `ResponsesSocket->Open(endpoint, model)`, an `OpenAIModel`: `Generate`, `Stream` |
+  | a service call with a last `token` argument that returns `Nil` on an error | the same call with an `AiEndpoint` first (`Nil` for OpenAI's own) that returns `AiResult<T>`, `AiStatus` or `AiReply` |
+  | `EndPoint->SetApiKey`, `SetBaseUrl`, `SetCertificate`, `SetTimeout`, `SetRetries` | `AiEndpoint`: `SetKey`, `New(url)`, `SetCertificate`, `SetTimeoutMs`, `SetRetries` |
+  | `EndPoint->GetLastError()` | `GetError()`, `GetKind()`, `GetHttpStatus()` of what the call returned |
+  | `TokenUsage` | `reply->GetInputTokens()`, `GetOutputTokens()`, `GetCacheReadTokens()`, `GetReasoningTokens()`; `GetRaw()` |
+  | `McpToolBridge->ToOpenAiJson()`, `ToFunctionType`, `GetFunctions()` | `GetTools()` with `AiToolSpec->New`, then `Run`; or `McpAgentTools` for an agent |
+
+  Also gone: `Audio.Transcription->Translate`, the older `Image->Create` and `Edit` forms and `Image->Size`
+  (use `Generate` and `Edit` with `ImageOptions`), and `Speech->Speak` with a speed and no options.
+
+  What behaves differently:
+  - The key from `OPENAI_API_KEY` or `openai_api_key.dat` goes to `https://api.openai.com` only.
+  - A response that failed or was cancelled is a failed reply, `StoredResponse->Retrieve` included. A
+    background response that is queued or in progress is a success with the stop reason `other`.
+  - A refused or filtered reply is a `REFUSED` failure, and a refused or cut-off one hands over no tool call.
+  - A list is read to its end (`has_more`); one that says there is more and gives no way to it is an error.
+  - A value out of range (a transcription temperature, a speech speed, an image count or compression, a
+    negative chunk or search size) fails with `CONFIG` and nothing is sent.
+  - `File->LoadOrCreate` uploads nothing when the files cannot be listed, and `LoadByName` with no match is a
+    failure. A fine-tuning checkpoint's `GetId` and `GetJobId` were each the other's.
+  - A server's echo of a key of 8 characters or more is struck from successful replies too (not from a
+    downloaded file).
+  - A request is retried as `AiEndpoint->SetRetries` says (3 by default), waiting what `Retry-After` says up
+    to a minute. `SetMaxRetryDelay` and `GetRetryAfter` have no successor.
+  - `SetSchema` asks for the schema without OpenAI's `strict` form, which the old library set for its
+    structured output: check the reply (`GetJson`, or `StructuredCall`, which also asks again).
+  - A tool call whose arguments are not text fails the reply. In a whole `OpenAIChatModel` reply, text that
+    holds no JSON object leaves `GetArguments()` `Nil` (an agent refuses to run it), as for the other
+    providers; a streamed reply and `OpenAIModel` fail. So does a custom tool's call that gives no text.
+  - A reply's response headers are not given (the rate-limit headers among them).
+  - A WebSocket goes to the endpoint's address, over `ws` for `http`, and cannot pin a certificate.
+  - A reply with audio gives its transcript as the text and the sound as media.
+  - `OpenAIChatModel` refuses a token count that is negative or not whole, as the other models do; it was
+    read as 0.
+
+  Guide: docs/libraries/openai.md and docs/libraries/ai_api.md#openai; example `openai.obs`; test
+  `openai_http_test`. Entries further down that name the `openai` library's chat, responses or stream classes
+  describe checks that moved to `OpenAIModel` and `OpenAIChatModel`.
+- **A key of fewer than 8 characters is no longer struck from the words of a reply** (`API.AI`). A stand-in
+  key for a local server, such as `ollama`, replaced that word wherever an answer used it: in the text, tool
+  arguments, the raw reply and a stream's pieces. A key of 8 characters or more is struck from them as before.
+  Errors (a reply that failed, and a service's answer or a downloaded line that reports an `error`), an
+  endpoint's header credentials, the secrets in an address and what an `AiLog` keeps are masked as before, a
+  short key included, so a log of such a run holds `[redacted]` where the reply said the word.
+- **An agent goes on with a turn Claude paused** (`pause_turn`, a long turn of hosted tools) instead of
+  ending with an error: the conversation goes back with the paused turn, and the answer is the whole turn's
+  text. Each time counts as a step, so a turn that stays paused ends with `budget_steps`, and the run's budget
+  applies.
 - **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
   `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
@@ -297,6 +366,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     not a fixed three. As before, a billing refusal is not retried, and any other status, a 500 among them,
     is the answer at once. `GetAttempts()` counts those requests; a redirect the HTTP client follows inside
     one is not counted.
+  - **A server's `Retry-After` is kept to** (every provider): a 429 or a 503 that gives seconds is asked again
+    after that long, up to a minute; one that asks for longer, or gives a date, is the answer at once rather
+    than being asked too soon. Without the header the waits are 1, 2, 4 seconds and so on.
   - **An answer the provider withheld is not a success.** Anthropic's `refusal` stop reason, OpenAI's
     `content_filter` finish reason or refusal message and a Gemini candidate stopped for safety give a reply
     whose `IsOk()` is false and whose kind is `REFUSED`; its stop reason is still `filtered` and the text
@@ -774,11 +846,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   New: `AiChat` (one conversation kept for you), `AiStream` (`model->Stream`),
   `AiEmbedder` with `AiEmbedRequest` and `AiEmbeddings`, and `AiModel->Supports`. `AiLog` records and compares
   every new field and records embedding calls; logs written before still replay.
-  `AnthropicModel` sends them (above). The other three provider models do not yet: they send what they did,
-  plus `max_tokens`, `temperature` and, for OpenAI, `effort` from `AiOptions`, and a request that asks for
-  anything else fails with `UNSUPPORTED` and sends nothing. A model of your own takes only what its constructor names
-  (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
+  The provider models send what their APIs take (see the breaking changes above and the library page); a
+  request that asks for anything else fails with `UNSUPPORTED` and sends nothing. A model of your own takes
+  only what its constructor names (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
+
+- **A model picked by name, and tools that take text** (`API.AI`). `AiModels->Open("openai:gpt-6-luna")`,
+  with `openai`, `openai-chat`, `anthropic`, `gemini`, `gemini-interactions`, `ollama` and `replay:path`, and
+  `AiModels->OpenEmbedder`. `AiToolSpec->SetTextInput()` makes a tool take free text (`SetGrammar` implies
+  it): a call of it is made with `AiToolCall->FromText`, says `IsTextInput()`, and gives the text from
+  `GetInput()`. The OpenAI models send it as a custom tool.
 
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as

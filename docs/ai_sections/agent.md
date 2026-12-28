@@ -74,7 +74,7 @@ class Live {
     model : AiModel;
     model := AnthropicModel->New("claude-sonnet-5-5", Nil);
     # model := OpenAIChatModel->New("gpt-5", Nil);
-    # model := GeminiModel->New("gemini-2.5-flash", Nil);
+    # model := GeminiModel->New("gemini-3.5-flash-lite", Nil);
     # model := OllamaModel->New("llama3.2");
 
     agent := Agent->New(model, registry);
@@ -100,7 +100,7 @@ obr agent_demo.obe                                              # scripted model
 export ANTHROPIC_API_KEY=...
 obr agent_demo.obe anthropic claude-sonnet-5-5 "What is 17 * 23, and what is the weather in Paris?"
 obr agent_demo.obe openai gpt-5 "..."
-obr agent_demo.obe gemini gemini-2.5-flash "..."
+obr agent_demo.obe gemini gemini-3.5-flash-lite "..."
 obr agent_demo.obe ollama llama3.2 "..."
 ```
 

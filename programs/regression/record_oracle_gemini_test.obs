@@ -37,7 +37,7 @@ use API.AI, API.Google.Gemini;
 # ORACLE-CLASS gemini.obs Webhook GetId,GetName,GetUri,GetState,GetSigningSecret,GetEvents
 # ORACLE-CLASS gemini.obs GeminiBatch GetName,GetState,IsDone,GetError,GetResponsesFile,GetResponseCount
 # ORACLE-CLASS ai_api.obs AiReply GetAttempts,GetCacheReadTokens,GetCacheWriteTokens,GetCandidates,GetCitations,GetDropped,GetElapsedMs,GetEndpoint,GetError,GetFingerprint,GetHttpStatus,GetId,GetInputTokens,GetJson,GetJsonError,GetKindName,GetLogprobs,GetMedia,GetModel,GetOutputTokens,GetPartial,GetParts,GetRaw,GetRawStopReason,GetReasoningTokens,GetRequestBody,GetRequestedModel,GetResponseBody,GetSource,GetStopReason,GetText,GetThinking,GetToolCalls,HasToolCalls,IsOk,IsPlain,Itemized
-# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetName
+# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetInput,GetName,IsTextInput
 # ORACLE-CLASS ai_api.obs AiPart GetCall,GetCallId,GetData,GetFileId,GetKindName,GetMediaType,GetParts,GetSignature,GetText,GetTitle,GetToolName,GetUrl,IsContent,IsError,Problem
 # ORACLE-CLASS ai_api.obs AiCitation GetEnd,GetSource,GetStart,GetText,GetTitle,GetUrl
 # ORACLE-CLASS ai_api.obs AiLogprob GetAlternatives,GetLogprob,GetToken
@@ -862,6 +862,8 @@ class Oracle {
 		Fp(b, p + ".GetId", o->GetId());
 		Fp(b, p + ".GetName", o->GetName());
 		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
+		Fp(b, p + ".GetInput", o->GetInput());
+		Fp(b, p + ".IsTextInput", o->IsTextInput()->ToString());
 	}
 
 	function : FpCitation(b : String, p : String, o : AiCitation) ~ Nil {

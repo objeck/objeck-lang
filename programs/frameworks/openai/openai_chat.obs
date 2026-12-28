@@ -8,7 +8,7 @@ functions this program answers.
 The key is read from 'api_key.txt'.
 ~#
 
-use Collection, API.OpenAI, API.OpenAI.Responses, System.IO.Filesystem, Data.JSON, Data.CSV;
+use Collection, API.AI, API.OpenAI, System.IO.Filesystem, Data.JSON, Data.CSV;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
@@ -36,40 +36,41 @@ class Test {
 	}
 
 	function : CreateStore(filenames : String[], token : String) ~ String {
+		endpoint := AiEndpoint->OpenAI()->SetKey(token);
+
 		files := Vector->New()<API.OpenAI.File>;
 		each(filename in filenames) {
-			file := API.OpenAI.File->LoadOrCreate(filename, token);
-			if(file = Nil) {
-				">>> Unable to upload '{$filename}' <<<"->ErrorLine();
+			file := API.OpenAI.File->LoadOrCreate(endpoint, filename);
+			if(<>file->IsOk()) {
+				">>> Unable to upload '{$filename}': {$(file->GetError())} <<<"->ErrorLine();
 				return Nil;
 			};
-			files->AddBack(file);
+			files->AddBack(file->Get());
 		};
 
-		store := VectorStore->Create("DU Basketball", files, token);
-		if(store = Nil) {
-			error_msg := VectorStore->GetLastError();
-			">>> {$error_msg} <<<"->ErrorLine();
+		store := VectorStore->Create(endpoint, "DU Basketball", files);
+		if(<>store->IsOk()) {
+			">>> {$(store->GetError())} <<<"->ErrorLine();
 			return Nil;
 		};
 
-		id := store->GetId();
+		id := store->Get()->GetId();
 		"Created vector store: id='{$id}'"->PrintLine();
 		return id;
 	}
 
 	function : Chat(store_id : String, token : String) ~ Nil {
-		store_ids := Vector->New()<String>;
-		store_ids->AddBack(store_id);
+		# the chat keeps the history, so each turn sends what was said before
+		chat := AiChat->New(OpenAIModel->New("gpt-6-luna", token));
+		chat->SetSystem("You are historian of University of Denver Men's basketball from the 1960's");
 
-		tools := Vector->New()<Tool>;
-		tools->AddBack(Tool->New(store_ids));
-		tools->AddBack(Tool->FromSchema("get_coach_by_year", "The name of the head coach for a given year",
+		# OpenAI runs the file search; this program answers the two functions
+		chat->AddHostedTool(AiHostedTool->FileSearch([store_id]));
+		chat->AddTool(AiToolSpec->New("get_coach_by_year", "The name of the head coach for a given year",
 			JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"year\":{\"type\":\"integer\",\"description\":\"year the team played\"}},\"required\":[\"year\"]}")));
-		tools->AddBack(Tool->FromSchema("get_schedule_by_year", "The number of home or away games for a given year",
+		chat->AddTool(AiToolSpec->New("get_schedule_by_year", "The number of home or away games for a given year",
 			JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"year\":{\"type\":\"integer\",\"description\":\"year the team played\"},\"home_or_away\":{\"type\":\"string\",\"enum\":[\"home\",\"away\"]}},\"required\":[\"year\",\"home_or_away\"]}")));
 
-		previous_id : String;
 		done := false;
 		do {
 			"> "->Print();
@@ -79,43 +80,37 @@ class Test {
 				done := true;
 			}
 			else {
-				previous_id := Ask(query, previous_id, tools, token);
+				Ask(chat, query);
 			};
 		}
 		while(<>done);
 	}
 
 	# one turn: answers the model's function calls until it replies with text
-	function : Ask(query : String, previous_id : String, tools : Vector<Tool>, token : String) ~ String {
-		request := ResponseRequest->New("gpt-6-luna", query);
-		request->SetInstructions("You are historian of University of Denver Men's basketball from the 1960's");
-		each(tool in tools) {
-			request->AddTool(tool);
-		};
-		if(previous_id <> Nil) {
-			request->SetPreviousResponseId(previous_id);
-		};
-
-		response := request->Send(token);
-		for(turn := 0; turn < 8 & response <> Nil; turn += 1;) {
-			calls := response->GetFunctionCalls();
-			if(calls->IsEmpty()) {
-				response->GetText()->PrintLine();
-				return response->GetId();
-			};
-
-			# the next request continues the stored response, so only the results are sent
-			request->ClearInput();
-			request->SetPreviousResponseId(response->GetId());
+	function : Ask(chat : AiChat, query : String) ~ Nil {
+		reply := chat->Send(query);
+		for(turn := 0; turn < 8 & reply->IsOk() & reply->HasToolCalls(); turn += 1;) {
+			calls := reply->GetToolCalls();
 			each(call in calls) {
-				request->AddFunctionOutput(call->GetCallId(), Run(call->GetName(), call->GetArgumentsJson()));
+				chat->AddToolResult(call->GetId(), call->GetName(), Run(call->GetName(), call->GetArguments()), false);
 			};
-			response := request->Send(token);
+			reply := chat->Send();
 		};
 
-		error_msg := API.OpenAI.Responses.Response->GetLastError();
-		">>> {$error_msg} <<<"->ErrorLine();
-		return previous_id;
+		if(<>reply->IsOk()) {
+			">>> {$(reply->GetError())} <<<"->ErrorLine();
+		}
+		else if(reply->HasToolCalls()) {
+			# every call needs a result before the chat can go on to the next question
+			calls := reply->GetToolCalls();
+			each(call in calls) {
+				chat->AddToolResult(call->GetId(), call->GetName(), "too many calls in one turn", true);
+			};
+			">>> The model kept calling functions; ask again <<<"->ErrorLine();
+		}
+		else {
+			reply->GetText()->PrintLine();
+		};
 	}
 
 	function : Run(name : String, arguments : JsonElement) ~ String {

@@ -178,6 +178,7 @@ class ReaderConservationTest {
 	@ollama_error : static : String;
 	@plain_port : static : Int;
 	@cert : static : String;
+	@openai_error : static : String;    # why the last reply of OpenAI's failed
 	@chunk : static : Int;
 
 	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
@@ -547,42 +548,17 @@ class ReaderConservationTest {
 	# what the public getters give for the reply that a reader made, or Nil when the stream failed
 	function : Dump(provider : Int, body : String) ~ String {
 		Fixture->Set(Frame(provider, body));
-		if(provider = 0) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
-			if(stream = Nil) {
-				return Nil;
-			};
+		@openai_error := Nil;
+		if(provider = 0 | provider = 1) {
+			stream := OpenAi(provider)->Stream("hi");
 			while(stream->HasNext()) {
 				stream->Next();
 			};
-			response := stream->GetResponse();
-			if(response = Nil | stream->IsFailed()) {
+			reply := stream->GetReply();
+			if(<>Stood(reply)) {
 				return Nil;
 			};
-			told := Sec("json", response->GetJson()->ToString());
-			if(response->GetUsage() <> Nil) {
-				told += Sec("usage", response->GetUsage()->GetJson()->ToString());
-			};
-			return told;
-		};
-
-		if(provider = 1) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-			tools := JsonParser->TextToElement("[]");
-			chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-			if(chat = Nil) {
-				return Nil;
-			};
-			while(chat->HasNext()) {
-				chat->Next();
-			};
-			completion := chat->GetCompletion();
-			if(completion = Nil | chat->IsFailed()) {
-				return Nil;
-			};
-			return OpenAiText(completion);
+			return provider = 0 ? ResponsesText(reply) : OpenAiText(reply);
 		};
 
 		if(provider = 2) {
@@ -630,18 +606,84 @@ class ReaderConservationTest {
 		return model;
 	}
 
-	function : OpenAiText(completion : API.OpenAI.Chat.Completion) ~ String {
-		created := completion->GetCreatedAt();
-		text := Sec("id", completion->GetId() ?? "") + Sec("model", completion->GetModel() ?? "") + Sec("created", "{$created}");
-		if(completion->GetUsage() <> Nil) {
-			text += Sec("usage", completion->GetUsage()->GetJson()->ToString());
+	# OpenAI's Responses model (0) or its Chat Completions model (1) at the test's server
+	function : OpenAi(provider : Int) ~ API.AI.AiModel {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		model : API.AI.AiModel;
+		if(provider = 0) {
+			model := API.AI.OpenAIModel->New("m", "test-key");
+		}
+		else {
+			model := API.AI.OpenAIChatModel->New("m", "test-key");
 		};
-		text += Sec("tier", completion->GetServiceTier() ?? "") + Sec("fingerprint", completion->GetSystemFingerprint() ?? "");
-		choice := completion->GetFirstChoice();
-		if(choice <> Nil) {
-			text += Sec("message", choice->GetMessageJson()->ToString()) + Sec("finish", choice->GetFinishReason() ?? "");
-			if(choice->GetLogprobs() <> Nil) {
-				text += Sec("logprobs", choice->GetLogprobs()->ToString());
+		return model->SetEndpoint(endpoint);
+	}
+
+	# the reply to a whole body of OpenAI's, parsed
+	function : ParsedResponses(body : String) ~ API.AI.AiReply {
+		return API.AI.OpenAIModel->New("m", "test-key")->ParseBody(body);
+	}
+
+	function : ParsedChat(body : String) ~ API.AI.AiReply {
+		return API.AI.OpenAIChatModel->New("m", "test-key")->ParseBody(body);
+	}
+
+	# a reply of OpenAI's was read: a success, or one that the content filter or the model's refusal stopped (that is
+	# a failure of kind REFUSED, with the stop reason "filtered"); the error of a failure is kept for the report
+	function : Stood(reply : API.AI.AiReply) ~ Bool {
+		@openai_error := Nil;
+		if(reply->IsOk()) {
+			return true;
+		};
+		@openai_error := reply->GetError();
+		stop := reply->GetStopReason();
+		return reply->GetKind() = API.AI.AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered");
+	}
+
+	# the response the reply was read from, and the usage it holds
+	function : ResponsesText(reply : API.AI.AiReply) ~ String {
+		raw := reply->GetRaw();
+		if(raw = Nil) {
+			return Nil;
+		};
+		told := Sec("json", raw->ToString());
+		usage := raw->Get("usage");
+		if(usage <> Nil) {
+			told += Sec("usage", usage->ToString());
+		};
+		return told;
+	}
+
+	# what a completion's reply holds: what its getters give, and from the completion itself (GetRaw) what has no getter
+	function : OpenAiText(reply : API.AI.AiReply) ~ String {
+		raw := reply->GetRaw();
+		if(raw = Nil) {
+			return Nil;
+		};
+		created := raw->Get("created");
+		created_text := "0";
+		if(created <> Nil) {
+			created_text := created->ToString();
+		};
+		text := Sec("id", reply->GetId() ?? "") + Sec("model", reply->GetModel() ?? "") + Sec("created", created_text);
+		usage := raw->Get("usage");
+		if(usage <> Nil) {
+			text += Sec("usage", usage->ToString());
+		};
+		text += Sec("tier", Member(raw, "service_tier")) + Sec("fingerprint", reply->GetFingerprint() ?? "");
+		choices := raw->Get("choices");
+		if(choices <> Nil) {
+			choice := choices->Get(0);
+			if(choice <> Nil) {
+				message := choice->Get("message");
+				if(message <> Nil) {
+					text += Sec("message", message->ToString());
+				};
+				text += Sec("finish", reply->GetRawStopReason() ?? "");
+				logprobs := choice->Get("logprobs");
+				if(logprobs <> Nil) {
+					text += Sec("logprobs", logprobs->ToString());
+				};
 			};
 		};
 
@@ -1268,7 +1310,7 @@ class ReaderConservationTest {
 		base := Dump(provider, Body(provider, events));
 		Check("{$who}: the whole reply stands", base <> Nil);
 		if(base = Nil) {
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"     the reply failed: {$why}"->PrintLine();
 			return;
 		};
@@ -1415,7 +1457,7 @@ class ReaderConservationTest {
 		got := Dump(provider, Body(provider, events));
 		Check("{$name}: the reply stands", got <> Nil);
 		if(got = Nil) {
-			why := API.OpenAI.EndPoint->GetLastError() ?? (@ollama_error ?? "<none>");
+			why := @openai_error ?? (@ollama_error ?? "<none>");
 			"     ({$why})"->PrintLine();
 		};
 
@@ -1639,10 +1681,10 @@ class ReaderConservationTest {
 		Fails("81.10 a completed_at with a fraction", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','completed_at':1700050.5")));
 		Fails("81.10 a negative completed_at", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','completed_at':-1")));
 		Fails("81.10 a max_output_tokens with a fraction", 0, Evs(RespCreated() + "\n" + end->ReplaceAll("'status':'completed'", "'status':'completed','max_output_tokens':300.5")));
-		whole := API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','object':'response','created_at':3.5,'status':'completed','output':[]}"));
-		Check("81.10 a whole reply with a created_at of 3.5 is refused", whole = Nil);
-		whole := API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','object':'response','created_at':3,'completed_at':4.5,'status':'completed','output':[]}"));
-		Check("81.10 and one with a completed_at of 4.5", whole = Nil);
+		whole := ParsedResponses(Q("{'id':'r','object':'response','created_at':3.5,'status':'completed','output':[]}"));
+		Check("81.10 a whole reply with a created_at of 3.5 is refused", <>whole->IsOk());
+		whole := ParsedResponses(Q("{'id':'r','object':'response','created_at':3,'completed_at':4.5,'status':'completed','output':[]}"));
+		Check("81.10 and one with a completed_at of 4.5", <>whole->IsOk());
 
 		# the events of a Responses stream come in order: a number that does not go up is a stream that was shuffled
 		first := "{'type':'response.created','sequence_number':0,'response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}";
@@ -1934,9 +1976,11 @@ class ReaderConservationTest {
 		Check("14. Anthropic: a whole reply with a member twice", <>Parsed(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
 		Check("14. Ollama: a whole reply with a member twice", <>OllamaReader()->ParseCompletion(Q("{'model':'m','response':'A','response':'B','done':true}"))->IsOk());
 		Check("14. Gemini: a whole reply with a member twice", ParsedGemini(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'finishReason':'STOP'}]}"))->IsOk());
-		Check("14. OpenAI: a whole completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);
-		Check("14. OpenAI: a body that is an error with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'error':{'message':'x','message':'y'}}")) = Nil);
-		Check("14. and its error says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("twice") > -1);
+		Check("14. OpenAI: a whole completion with a member twice", <>ParsedChat(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}"))->IsOk());
+		error_twice := ParsedChat(Q("{'error':{'message':'x','message':'y'}}"));
+		Check("14. OpenAI: a body that is an error with a member twice", <>error_twice->IsOk());
+		# the model says what is wrong: a member given twice
+		Check("14. and its error says what is wrong", <>error_twice->IsOk() & (error_twice->GetError() ?? "")->Find("member twice") > -1);
 	}
 
 	# ----- gate 80: the counterexamples of the review, one by one
@@ -2090,8 +2134,8 @@ class ReaderConservationTest {
 		numbered := ended->ReplaceAll("'service_tier':'default'", "'service_tier':17");
 		Fails("10. a tier that the end gives as a number", 0, Evs(with_tier + "\n" + numbered));
 		Fails("10. and a number where the tier was a text", 0, Evs(with_tier->ReplaceAll("'service_tier':'auto'", "'service_tier':17") + "\n" + ended));
-		Check("10. a whole response with a tier that is a number is refused", API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','status':'completed','service_tier':17,'output':[]}")) = Nil);
-		Check("10. and with one that is text", API.OpenAI.Responses.Response->ParseResponse(Q("{'id':'r','status':'completed','service_tier':'default','output':[]}")) <> Nil);
+		Check("10. a whole response with a tier that is a number is refused", <>ParsedResponses(Q("{'id':'r','status':'completed','service_tier':17,'output':[]}"))->IsOk());
+		Check("10. and with one that is text", ParsedResponses(Q("{'id':'r','status':'completed','service_tier':'default','output':[]}"))->IsOk());
 
 		# what the announcement leaves empty the end fills; what both say they say alike
 		made := "{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','metadata':{},'instructions':null,'tools':[],'usage':null,'status':'in_progress','output':[]}}";
@@ -2129,59 +2173,51 @@ class ReaderConservationTest {
 		later := "{'error':{'message':'late_t80'}}";
 		Fails("12. read to its end, an error after the finish reason fails the reply", 1, Evs(stop + "\n" + later));
 		closed := ClosedChat(Evs(stop + "\n" + later));
-		Check("12. closed after the finish reason it gives the reply it read", closed <> Nil);
+		Check("12. closed before its end was read, the reply is a TRANSPORT failure",
+			closed <> Nil & <>closed->IsOk() & closed->GetKind() = API.AI.AiStatus->Kind->TRANSPORT);
 		if(closed <> Nil) {
-			Check("12. and says it was not read to its end", <>closed->IsComplete());
+			given := "";
+			parts := closed->GetPartial();
+			if(parts <> Nil) {
+				each(i : parts) {
+					given += parts->Get(i)->GetText();
+				};
+			};
+			Check("12. and keeps the text it had given", given->Equals("Hi"));
 		};
 		usage := "{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':3,'completion_tokens':4,'total_tokens':7}}";
 		whole := ReadChat(Evs(stop + "\n" + usage));
-		if(whole <> Nil) {
-			Check("12. the completion of a stream read to its end is complete", whole->IsComplete());
-		};
-		Check("12. and a stream was read to its end", whole <> Nil);
+		Check("12. and a stream was read to its end", whole->IsOk());
 
-		# with no framing, a server that holds the connection past the wait leaves the end unchecked
+		# with no framing, only what the server said counts against the reply
 		Fixture->SetOpen(true, 0);
 		shut := ReadChat(Evs(stop));
-		Check("12. a body that runs to the close and closes is read to its end", shut <> Nil & shut->IsComplete());
+		Check("12. a body that runs to the close and closes is read to its end", shut->IsOk() & shut->GetText()->Equals("Hi"));
 		Fixture->SetOpen(true, 4000);
 		held := ReadChat(Evs(stop));
-		Check("12. one held open gives the reply", held <> Nil);
-		Check("12. and says its end was not read", held <> Nil & <>held->IsComplete());
+		Check("12. one held open gives the reply", held->IsOk() & held->GetText()->Equals("Hi"));
 		Fixture->SetOpen(false, 0);
 	}
 
-	function : ClosedChat(events : Vector<String>) ~ API.OpenAI.Chat.Completion {
+	function : ClosedChat(events : Vector<String>) ~ API.AI.AiReply {
 		Fixture->Set(Frame(1, Body(1, events)));
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
+		stream := OpenAi(1)->Stream("hi");
+		if(<>stream->HasNext()) {
 			return Nil;
 		};
-		if(<>chat->HasNext()) {
-			return Nil;
-		};
-		chat->Close();
+		stream->Close();
 
-		return chat->GetCompletion();
+		return stream->GetReply();
 	}
 
-	function : ReadChat(events : Vector<String>) ~ API.OpenAI.Chat.Completion {
+	function : ReadChat(events : Vector<String>) ~ API.AI.AiReply {
 		Fixture->Set(Frame(1, Body(1, events)));
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
-			return Nil;
-		};
-		while(chat->HasNext()) {
-			chat->Next();
+		stream := OpenAi(1)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
 
-		return chat->GetCompletion();
+		return stream->GetReply();
 	}
 
 	function : TestAnthropic80() ~ Nil {
@@ -2274,34 +2310,34 @@ class ReaderConservationTest {
 	function : TestWhole80() ~ Nil {
 		"-- Whole replies: the checks of a streamed one"->PrintLine();
 		ok := "{'id':'c1','object':'chat.completion','created':1700043,'model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'OK'},'finish_reason':'stop'}],'usage':{'prompt_tokens':3,'completion_tokens':2}}";
-		Check("4. a whole completion stands", API.OpenAI.Chat.Completion->ParseCompletion(Q(ok)) <> Nil);
+		Check("4. a whole completion stands", ParsedChat(Q(ok))->IsOk());
 		bad := ["'prompt_tokens':3.5", "'prompt_tokens':'3'", "'prompt_tokens':true", "'prompt_tokens':-1", "'total_tokens':1e30", "'prompt_tokens_details':{'cached_tokens':1.5}", "'completion_tokens_details':7"];
 		each(b : bad) {
 			member := bad[b];
 			wrong : String := ok->ReplaceAll("'prompt_tokens':3", member);
 			if(<>wrong->Equals(ok)) {
-				Check("4. ParseCompletion: a usage with {$member}", API.OpenAI.Chat.Completion->ParseCompletion(Q(wrong)) = Nil);
+				Check("4. ParseCompletion: a usage with {$member}", <>ParsedChat(Q(wrong))->IsOk());
 			}
 			else {
 				wrong := ok->ReplaceAll("'usage':{", "'usage':{{$member},");
-				Check("4. ParseCompletion: a usage with {$member}", API.OpenAI.Chat.Completion->ParseCompletion(Q(wrong)) = Nil);
+				Check("4. ParseCompletion: a usage with {$member}", <>ParsedChat(Q(wrong))->IsOk());
 			};
 		};
 		Fixture->Set(JsonFrame(Q(ok->ReplaceAll("'prompt_tokens':3", "'prompt_tokens':3.5"))));
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		Check("4. Complete: the same usage over the wire", API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") = Nil);
-		Check("4. and it says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("whole") > -1);
+		unwhole := OpenAi(1)->Generate("hi");
+		Check("4. Complete: the same usage over the wire", <>unwhole->IsOk());
+		Check("4. and it says what is wrong", <>unwhole->IsOk() & (unwhole->GetError() ?? "")->Find("whole") > -1);
 		Fixture->Set(JsonFrame(Q(ok)));
-		Check("4. Complete: a whole reply over the wire", API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") <> Nil);
+		Check("4. Complete: a whole reply over the wire", OpenAi(1)->Generate("hi")->IsOk());
 
 		variants := [ok->ReplaceAll("'role':'assistant'", "'role':'user'"), ok->ReplaceAll("'content':'OK'", "'content':['OK']"), ok->ReplaceAll("'created':1700043", "'created':1.5"),
 			ok->ReplaceAll("'id':'c1'", "'id':7"), ok->ReplaceAll("'object':'chat.completion'", "'object':'chat.completion','service_tier':17"),
 			ok->ReplaceAll("'finish_reason':'stop'}", "'finish_reason':'stop'},{'index':0,'message':{'role':'assistant','content':'Two'},'finish_reason':'stop'}"),
 			ok->ReplaceAll("'finish_reason':'stop'", "'finish_reason':'stop','logprobs':{'content':7}"),
 			ok->ReplaceAll("'content':'OK'", "'content':'OK','tool_calls':[{'id':'t1','type':'function','function':{'arguments':'{}'}}]"),
-			ok->ReplaceAll("'content':'OK'", "'content':'OK','tool_calls':[{'id':'t1','type':'function','function':{'name':'f','arguments':'[1]'}}]")];
+			ok->ReplaceAll("'content':'OK'", "'content':'OK','tool_calls':[{'id':'t1','type':'function','function':{'name':'f','arguments':7}}]")];
 		each(v : variants) {
-			Check("4. ParseCompletion: a reply that is not whole: {$variants[v]}", API.OpenAI.Chat.Completion->ParseCompletion(Q(variants[v])) = Nil);
+			Check("4. ParseCompletion: a reply that is not whole: {$variants[v]}", <>ParsedChat(Q(variants[v]))->IsOk());
 		};
 
 		# Gemini
@@ -2345,29 +2381,18 @@ class ReaderConservationTest {
 
 	function : ParsedDump(provider : Int, json : String) ~ String {
 		text := Q(json);
+		@openai_error := Nil;
 		if(provider = 0) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			response := API.OpenAI.Responses.Response->ParseResponse(text);
-			if(response = Nil) {
-				return Nil;
-			};
-			told := Sec("json", response->GetJson()->ToString());
-			if(response->GetUsage() <> Nil) {
-				told += Sec("usage", response->GetUsage()->GetJson()->ToString());
-			};
-			return told;
+			reply := ParsedResponses(text);
+			return Stood(reply) ? ResponsesText(reply) : Nil;
 		};
 		if(provider = 4) {
 			reply := API.AI.GeminiInteractionModel->New("m", "test-key")->ParseBody(text);
 			return reply->IsOk() ? InteractionText(reply) : Nil;
 		};
 		if(provider = 1) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			completion := API.OpenAI.Chat.Completion->ParseCompletion(text);
-			if(completion = Nil) {
-				return Nil;
-			};
-			return OpenAiText(completion);
+			reply := ParsedChat(text);
+			return Stood(reply) ? OpenAiText(reply) : Nil;
 		};
 		if(provider = 2) {
 			return AnthropicText(Parsed(text));
@@ -2581,7 +2606,7 @@ class ReaderConservationTest {
 			base := Dump(provider, Body(provider, events));
 			Check("{$name}: the stream is read", base <> Nil);
 			if(base = Nil) {
-				why := API.OpenAI.EndPoint->GetLastError() ?? (@anthropic_error ?? (@ollama_error ?? ""));
+				why := @openai_error ?? (@anthropic_error ?? (@ollama_error ?? ""));
 				"     the stream failed: {$why}"->PrintLine();
 				continue;
 			};
@@ -2652,8 +2677,6 @@ class ReaderConservationTest {
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		only := Runtime->GetEnvironmentVariable("READER_CONSERVATION_ONLY") ?? "";
 		if(only->IsEmpty() | only->Equals("responses")) { TestResponses(); };

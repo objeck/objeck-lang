@@ -18,7 +18,7 @@ Some libraries are documented by a guide rather than a page here; the table link
 
 | Library | What you get | `-lib` |
 |---|---|---|
-| [OpenAI](openai.md) | Ask OpenAI's models questions, and work with images and audio (needs a paid API key) | `openai,net,net_server,json,misc,cipher` |
+| [OpenAI](openai.md) | OpenAI's own services: speech, images, files, batches, moderation (needs a paid API key; to ask a model, see AI API) | `openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
 | [Gemini](gemini.md) | Google's own services: files, context caches, batches and File Search stores (needs an API key) | `gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
 | [Ollama](ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,ai_api,llm_util,regex,json,net,cipher,misc` |
 | [AI models](ai_api.md) | Ask Claude, OpenAI, Gemini, Ollama or a stand-in model the same way, and record and replay the calls | `ai_api,llm_util,regex,json,net,cipher,misc` |

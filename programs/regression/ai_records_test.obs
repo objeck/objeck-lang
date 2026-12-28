@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,mcp,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,mcp,net,net_server,json,cipher,misc
 #~
 The records that the OpenAI library reads from a whole (not streamed) reply, other than a chat completion (files, models, batches,
 vector stores, images, embeddings, moderations, decisions and search pages), and what an MCP client reads (tools, resources, prompts and
@@ -11,6 +11,7 @@ use Collection;
 use Data.JSON;
 use API.MCP;
 use API.OpenAI;
+use API.AI;
 class CannedMcp from McpTransport {
 	@reply : String;
 
@@ -73,120 +74,119 @@ class AiRecordsTest {
 	}
 
 	# ------------------------------------------------------------------ OpenAI
-	function : OpenAiError() ~ String {
-		return API.OpenAI.EndPoint->GetLastError() ?? "";
+	# the record was refused, and the result says why
+	function : Refused(read : AiStatus) ~ Bool {
+		error := read->GetError();
+		return <>read->IsOk() & read->GetKind() = AiStatus->Kind->PROTOCOL & error <> Nil & error->Size() > 0;
+	}
+
+	function : Embedding(body : String) ~ AiEmbeddings {
+		return OpenAIEmbedder->New("m", "k")->ParseBody(body);
+	}
+
+	function : Reply(body : String) ~ AiReply {
+		return OpenAIModel->New("m", "k")->ParseBody(body);
 	}
 
 	function : TestOpenAi() ~ Nil {
 		"-- OpenAI records"->PrintLine();
 		files := Q("{'object':'list','data':[{'id':'file-1','object':'file','bytes':120,'created_at':1700000000,'filename':'a.txt','purpose':'user_data'}],'has_more':false}");
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		list := API.OpenAI.File->ParseFileList(files, "t");
-		Check("a file list that is whole is read", list <> Nil & list->Size() = 1 & list->Get(0)->GetBytes() = 120);
+		list := API.OpenAI.File->ParseFileList(files);
+		Check("a file list that is whole is read", list->IsOk() & list->Get()->Size() = 1 & list->Get()->Get(0)->GetBytes() = 120);
 		changes := ["'bytes':120=>'bytes':true", "'bytes':120=>'bytes':3.5", "'bytes':120=>'bytes':-1", "'bytes':120=>'bytes':'120'", "'bytes':120=>'bytes':1e30",
 			"'created_at':1700000000=>'created_at':'x'", "'id':'file-1'=>'id':7", "'filename':'a.txt'=>'filename':7", "'purpose':'user_data'=>'purpose':[]",
 			"'data':[{=>'data':[7,{", "'has_more':false=>'has_more':'no'", "'object':'file'=>'object':7", "'bytes':120=>'bytes':120,'bytes':121"];
 		variants := Variants(Q(files), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI file list: {$changes[i]}", API.OpenAI.File->ParseFileList(variants->Get(i), "t") = Nil & OpenAiError()->Size() > 0);
+			Check("OpenAI file list: {$changes[i]}", Refused(API.OpenAI.File->ParseFileList(variants->Get(i))));
 		};
 
 		batch := Q("{'id':'batch_1','object':'batch','endpoint':'/v1/responses','status':'completed','input_file_id':'f1','created_at':1700000000,'completed_at':1700000100,'request_counts':{'total':3,'completed':3,'failed':0}}");
-		API.OpenAI.EndPoint->SetLastError(Nil);
 		job := API.OpenAI.Batch->ParseBatchJob(batch);
-		Check("a batch that is whole is read", job <> Nil & job->GetTotal() = 3);
+		Check("a batch that is whole is read", job->IsOk() & job->Get()->GetTotal() = 3);
 		changes := ["'total':3=>'total':3.5", "'total':3=>'total':true", "'total':3=>'total':'3'", "'failed':0=>'failed':-1", "'status':'completed'=>'status':7",
 			"'created_at':1700000000=>'created_at':true", "'request_counts':{=>'request_counts':7,'x':{", "'endpoint':'/v1/responses'=>'endpoint':[]", "'id':'batch_1'=>'id':{}",
 			"'total':3=>'total':3,'total':4"];
 		variants := Variants(batch, ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI batch: {$changes[i]}", API.OpenAI.Batch->ParseBatchJob(variants->Get(i)) = Nil);
+			Check("OpenAI batch: {$changes[i]}", Refused(API.OpenAI.Batch->ParseBatchJob(variants->Get(i))));
 		};
 		listing := Q("{'object':'list','data':[") + batch + "]}";
-		Check("a batch list that is whole is read", API.OpenAI.Batch->ParseBatchList(listing) <> Nil);
-		Check("a batch list with an entry that is not an object is refused", API.OpenAI.Batch->ParseBatchList(Q("{'object':'list','data':[7]}")) = Nil);
-		Check("a batch list with a count that is true is refused", API.OpenAI.Batch->ParseBatchList(listing->ReplaceAll("'total':3"->ReplaceAll("'", "\""), "\"total\":true")) = Nil);
+		Check("a batch list that is whole is read", API.OpenAI.Batch->ParseBatchList(listing)->IsOk());
+		Check("a batch list with an entry that is not an object is refused", Refused(API.OpenAI.Batch->ParseBatchList(Q("{'object':'list','data':[7]}"))));
+		Check("a batch list with a count that is true is refused", Refused(API.OpenAI.Batch->ParseBatchList(listing->ReplaceAll("'total':3"->ReplaceAll("'", "\""), "\"total\":true"))));
 
 		store := Q("{'object':'list','data':[{'id':'vs_1','object':'vector_store','name':'n','status':'completed','created_at':1700000000,'usage_bytes':1024,'file_counts':{'in_progress':0,'completed':1,'failed':0,'cancelled':0,'total':1}}]}");
-		Check("a vector store listing that is whole is read", API.OpenAI.VectorStore->ParseStoreList(store, true) <> Nil);
+		Check("a vector store listing that is whole is read", API.OpenAI.VectorStore->ParseStoreList(store, true)->IsOk());
 		changes := ["'usage_bytes':1024=>'usage_bytes':true", "'completed':1=>'completed':1.5", "'total':1=>'total':-1", "'failed':0=>'failed':'0'", "'name':'n'=>'name':7",
 			"'status':'completed'=>'status':true", "'created_at':1700000000=>'created_at':'x'", "'file_counts':{=>'file_counts':{'extra':1,", "'id':'vs_1'=>'id':7"];
 		variants := Variants(Q(store), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
 			# the fifth of these only adds a member, and is read
 			expected_nil := <>changes[i]->StartsWith("'file_counts':{=>");
-			Check("OpenAI vector store: {$changes[i]}", (API.OpenAI.VectorStore->ParseStoreList(variants->Get(i), true) = Nil) = expected_nil);
+			Check("OpenAI vector store: {$changes[i]}", <>API.OpenAI.VectorStore->ParseStoreList(variants->Get(i), true)->IsOk() = expected_nil);
 		};
 
 		models := Q("{'object':'list','data':[{'id':'gpt-x','object':'model','created':1700000000,'owned_by':'openai'}]}");
-		Check("a model list that is whole is read", API.OpenAI.Models->ParseList(models) <> Nil);
+		Check("a model list that is whole is read", API.OpenAI.Models->ParseList(models)->IsOk());
 		changes := ["'created':1700000000=>'created':'x'", "'created':1700000000=>'created':-5", "'id':'gpt-x'=>'id':7", "'owned_by':'openai'=>'owned_by':7", "'data':[{=>'data':['x',{", "'object':'list'=>'object':7",
 			"'created':1700000000=>'created':1700000000,'created':1"];
 		variants := Variants(Q(models), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI model list: {$changes[i]}", API.OpenAI.Models->ParseList(variants->Get(i)) = Nil);
+			Check("OpenAI model list: {$changes[i]}", Refused(API.OpenAI.Models->ParseList(variants->Get(i))));
 		};
 
 		image := Q("{'created':1700000000,'data':[{'b64_json':'AAAA','revised_prompt':'p'}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7}}");
-		Check("an image reply that is whole is read", API.OpenAI.Image->ParseImage(image) <> Nil);
+		Check("an image reply that is whole is read", API.OpenAI.Image->ParseImage(image)->IsOk());
 		changes := ["'created':1700000000=>'created':1.5", "'b64_json':'AAAA'=>'b64_json':7", "'revised_prompt':'p'=>'revised_prompt':true", "'data':[{=>'data':['x',{", "'input_tokens':3=>'input_tokens':true",
 			"'total_tokens':7=>'total_tokens':-7", "'output_tokens':4=>'output_tokens':'4'", "'created':1700000000=>'created':1700000000,'created':2"];
 		variants := Variants(Q(image), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI image: {$changes[i]}", API.OpenAI.Image->ParseImage(variants->Get(i)) = Nil);
+			Check("OpenAI image: {$changes[i]}", Refused(API.OpenAI.Image->ParseImage(variants->Get(i))));
 		};
 
 		embedding := Q("{'object':'list','data':[{'object':'embedding','index':0,'embedding':[0.5,0.25]}],'usage':{'prompt_tokens':3,'total_tokens':3}}");
-		vector := API.OpenAI.Embedding->ParseEmbedding(embedding);
-		Check("an embedding reply that is whole is read", vector <> Nil & vector->Size() = 2);
+		vector := Embedding(embedding);
+		Check("an embedding reply that is whole is read", vector->IsOk() & vector->GetSize() = 1 & vector->GetDimension() = 2);
 		changes := ["[0.5,0.25]=>[0.5,'x']", "[0.5,0.25]=>[0.5,true]", "[0.5,0.25]=>7", "'index':0=>'index':-1", "'prompt_tokens':3=>'prompt_tokens':true", "'total_tokens':3=>'total_tokens':3.5", "'index':0=>'index':0,'index':1"];
 		variants := Variants(Q(embedding), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI embedding: {$changes[i]}", API.OpenAI.Embedding->ParseEmbedding(variants->Get(i)) = Nil);
+			Check("OpenAI embedding: {$changes[i]}", Refused(Embedding(variants->Get(i))));
 		};
 
 		moderation := Q("{'id':'modr-1','model':'omni','results':[{'flagged':false,'categories':{'a':false},'category_scores':{'a':0.01}}]}");
-		Check("a moderation that is whole is read", API.OpenAI.Moderation->ParseModeration(moderation, "m") <> Nil);
+		Check("a moderation that is whole is read", API.OpenAI.Moderation->ParseModeration(moderation, "m")->IsOk());
 		changes := ["'flagged':false=>'flagged':'no'", "'results':[{=>'results':[7,{", "'results':[{'flagged':false,'categories':{'a':false},'category_scores':{'a':0.01}}]=>'results':7", "'categories':{'a':false}=>'categories':7",
 			"'id':'modr-1'=>'id':7", "'model':'omni'=>'model':[]", "'flagged':false=>'flagged':false,'flagged':true"];
 		variants := Variants(Q(moderation), ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI moderation: {$changes[i]}", API.OpenAI.Moderation->ParseModeration(variants->Get(i), "m") = Nil);
+			Check("OpenAI moderation: {$changes[i]}", Refused(API.OpenAI.Moderation->ParseModeration(variants->Get(i), "m")));
 		};
 
 		reply := Q("{'id':'resp_1','object':'response','created_at':1700000000,'model':'m','status':'completed','service_tier':'default','output':[{'type':'message','id':'msg_1','role':'assistant','status':'completed','content':[{'type':'output_text','text':'hi','annotations':[]}]}],'usage':{'input_tokens':3,'output_tokens':4,'total_tokens':7}}");
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		Check("a Responses reply that is whole is read", API.OpenAI.Responses.Response->ParseResponse(reply) <> Nil);
+		Check("a Responses reply that is whole is read", Reply(reply)->IsOk());
 		changes := ["'input_tokens':3=>'input_tokens':true", "'output_tokens':4=>'output_tokens':4.5", "'total_tokens':7=>'total_tokens':-7", "'total_tokens':7=>'total_tokens':'7'", "'id':'resp_1'=>'id':7", "'model':'m'=>'model':[]",
 			"'created_at':1700000000=>'created_at':'x'", "'service_tier':'default'=>'service_tier':17", "'text':'hi'=>'text':7", "'role':'assistant'=>'role':7", "'status':'completed','service_tier'=>'status':'completed','status':'failed','service_tier'",
 			"'output':[{=>'output':[7,{", "'total_tokens':7=>'total_tokens':7,'total_tokens':8"];
 		variants := Variants(reply, ChangesOf(changes));
 		each(i : variants) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			Check("OpenAI Responses reply: {$changes[i]}", API.OpenAI.Responses.Response->ParseResponse(variants->Get(i)) = Nil);
+			Check("OpenAI Responses reply: {$changes[i]}", Refused(Reply(variants->Get(i))));
 		};
 
 		# the answers of the decisions endpoint and the page of a vector store search
 		answers := JsonParser->TextToElement(Q("{'answers':[{'type':'predicate','name':'n','probability':0.5}]}"));
-		Check("decisions that are whole are read", API.OpenAI.EndPoint->RecordFault(answers, "x", 0, "decisions") = Nil);
+		Check("decisions that are whole are read", API.OpenAI.OpenAIRecords->RecordFault(answers, "x", 0, "decisions") = Nil);
 		bad_answers := JsonParser->TextToElement(Q("{'answers':[{'type':7,'name':'n'}]}"));
-		Check("an answer whose type is not text is refused", API.OpenAI.EndPoint->RecordFault(bad_answers, "x", 0, "decisions") <> Nil);
+		Check("an answer whose type is not text is refused", API.OpenAI.OpenAIRecords->RecordFault(bad_answers, "x", 0, "decisions") <> Nil);
 		bad_answers := JsonParser->TextToElement(Q("{'answers':['x']}"));
-		Check("an answer that is not an object is refused", API.OpenAI.EndPoint->RecordFault(bad_answers, "x", 0, "decisions") <> Nil);
+		Check("an answer that is not an object is refused", API.OpenAI.OpenAIRecords->RecordFault(bad_answers, "x", 0, "decisions") <> Nil);
 		page := JsonParser->TextToElement(Q("{'object':'vector_store.search_results.page','data':[{'file_id':'f','filename':'a','score':0.9,'content':[{'type':'text','text':'t'}]}],'has_more':false}"));
-		Check("a search page that is whole is read", API.OpenAI.EndPoint->RecordFault(page, "x", 0, "vector_store.search_results.page") = Nil);
+		Check("a search page that is whole is read", API.OpenAI.OpenAIRecords->RecordFault(page, "x", 0, "vector_store.search_results.page") = Nil);
 		bad_page := JsonParser->TextToElement(Q("{'object':'vector_store.search_results.page','data':[{'file_id':7,'score':0.9}]}"));
-		Check("a search result whose file id is not text is refused", API.OpenAI.EndPoint->RecordFault(bad_page, "x", 0, "vector_store.search_results.page") <> Nil);
+		Check("a search result whose file id is not text is refused", API.OpenAI.OpenAIRecords->RecordFault(bad_page, "x", 0, "vector_store.search_results.page") <> Nil);
 		bad_page := JsonParser->TextToElement(Q("{'object':'vector_store.search_results.page','data':[{'file_id':'f','score':'high'}]}"));
-		Check("one whose score is not a number is refused", API.OpenAI.EndPoint->RecordFault(bad_page, "x", 0, "vector_store.search_results.page") <> Nil);
-		Check("a body of a kind the table has no row for is let by", API.OpenAI.EndPoint->ParseBody(Q("{'object':'thing','id':7,'bytes':true}")) <> Nil);
+		Check("one whose score is not a number is refused", API.OpenAI.OpenAIRecords->RecordFault(bad_page, "x", 0, "vector_store.search_results.page") <> Nil);
+		Check("a body of a kind the table has no row for is let by", API.OpenAI.OpenAIRecords->ParseBody(Q("{'object':'thing','id':7,'bytes':true}"))->IsOk());
 	}
 
 	# ------------------------------------------------------------------ MCP

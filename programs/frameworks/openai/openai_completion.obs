@@ -1,4 +1,4 @@
-use API.OpenAI, API.OpenAI.Chat, Collection;
+use API.AI;
 
 class OpenAICompletion {
 	@is_pplx : static : Bool;
@@ -15,32 +15,23 @@ class OpenAICompletion {
 			Runtime->Exit(1);
 		};
 
-		model : String;
+		# Chat Completions, which OpenAI-compatible servers also speak
+		model : OpenAIChatModel;
 		if(@is_pplx) {
-			Completion->SetBaseUrl("https://api.perplexity.ai");
-			model := "llama-3-sonar-small-32k-online";
+			model := OpenAIChatModel->New("llama-3-sonar-small-32k-online", token);
+			# the compatible server: the key given to the model goes to this address
+			model->SetEndpoint(AiEndpoint->New("https://api.perplexity.ai"));
 		}
 		else {
-			model := "gpt-6-luna";
-		}
-
-		message := Pair->New("user", "What is the longest road in Denver?")<String, String>;
-		completion := Completion->Complete(model, message, token);
-		if(completion <> Nil) {
-			choice := completion->GetFirstChoice();
-			if(choice = Nil) {
-				">>> Error: Unable to complete query <<<"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
-			message := choice->GetMessage()<String, String>;
-			if(message = Nil) {
-				">>> Error: Unable to read response <<"->ErrorLine();
-				Runtime->Exit(1);
-			};
-
-			message->GetSecond()->PrintLine();
+			model := OpenAIChatModel->New("gpt-6-luna", token);
 		};
+
+		reply := model->Generate("What is the longest road in Denver?");
+		if(<>reply->IsOk()) {
+			">>> Error: Unable to complete query: {$(reply->GetError())} <<<"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		reply->GetText()->PrintLine();
 	}
 
 	function : GetApiKey(filename : String) ~ String {

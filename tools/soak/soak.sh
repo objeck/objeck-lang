@@ -128,7 +128,7 @@ fi
 : "${SOAK_LEAK_THREADS:=16}"
 : "${SOAK_LEAK_MAPS:=256}"
 : "${SOAK_KNOWN_ENV:=^api_}"
-: "${SOAK_LOOP_TESTS:=thread_fault_join_many,agent_worker_release_test,agent_reaper_first_use_test,socket_readline_bare_cr,socket_line_cr_select,udp_close_under_read,udp_fallback_close,dtls_close_races,websocket_handshake,websocket_secure_frames,mcp_bridge_concurrent_test,nlp_first_use_threads,thread_restart_unjoined,vmflag:tls_select_read}"
+: "${SOAK_LOOP_TESTS:=thread_fault_join_many,agent_worker_release_test,agent_reaper_first_use_test,socket_readline_bare_cr,socket_line_cr_select,udp_close_under_read,udp_fallback_close,dtls_close_races,websocket_handshake,websocket_secure_frames,nlp_first_use_threads,thread_restart_unjoined,vmflag:tls_select_read}"
 : "${SOAK_LOOP_EXTRA:=}"
 
 # the knobs a mode sets are cleared from the inherited environment so "default" is default

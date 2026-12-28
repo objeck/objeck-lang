@@ -562,7 +562,7 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 
 | Library | What you get | `-lib` |
 |---|---|---|
-| [OpenAI](docs/libraries/openai.md) | Ask OpenAI's models questions, and work with images and audio (needs a paid API key) | `openai,net,net_server,json,misc,cipher` |
+| [OpenAI](docs/libraries/openai.md) | OpenAI's own services: speech, realtime, images, files, vector stores, batches and moderation (needs a paid API key) | `openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
 | [Gemini](docs/libraries/gemini.md) | Google's own services: files, context caches, batches and File Search stores (needs an API key) | `gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
 | [AI models](docs/libraries/ai_api.md) | Ask Claude, OpenAI, Gemini, Ollama or a stand-in model the same way, and record and replay the calls | `ai_api,llm_util,regex,json,net,cipher,misc` |
 | [Ollama](docs/libraries/ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,ai_api,llm_util,regex,json,net,cipher,misc` |

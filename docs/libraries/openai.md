@@ -1,168 +1,79 @@
 # OpenAI
 
-**In plain words:** Send a question to OpenAI's models over the internet and get the answer back. You need an API key, a password that identifies your paid account. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** OpenAI's own services beside its models: turn speech into text and back, draw images, keep files and search them, run requests in a batch and check text for harm. You need an API key, a password that identifies your paid account. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Call OpenAI's models from an Objeck program: ask a question, stream the answer as it is written, let the model call your functions, and work with images, audio, embeddings and files. The key is read from your environment, and the request can be inspected before anything is sent.
+Asking an OpenAI model (a question, a stream, a chat, your functions, images and embeddings) is done with [`API.AI`](ai_api.md#openai): `OpenAIModel`, `OpenAIChatModel` and `OpenAIEmbedder`. This library has what only OpenAI offers.
 
 | | |
 |---|---|
-| `use` | `API.OpenAI.Responses` (also `API.OpenAI.Chat`, `API.OpenAI.Audio`, `API.OpenAI`) |
-| Compile with | `-lib openai,net,net_server,json,misc,cipher` |
-| Needs | an API key in `OPENAI_API_KEY` to send anything |
+| `use` | `API.OpenAI` (also `API.OpenAI.Audio`, `API.OpenAI.Responses`, `API.OpenAI.Tuning`), and `API.AI` |
+| Compile with | `-lib openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
+| Needs | an API key in `OPENAI_API_KEY`, or in `openai_api_key.dat` |
 
 ## Example
 
-Ask one question. Without a key the program prints the request instead of sending it. The program is [`openai.obs`](../../programs/examples/libraries/openai.obs):
+Check a text, then say it aloud into a file:
 
 ```ruby
-use API.OpenAI.Responses;
+use API.AI, API.OpenAI, API.OpenAI.Audio, System.IO.Filesystem;
 
-class AskOpenAI {
+class CheckAndSpeak {
   function : Main(args : String[]) ~ Nil {
-    # ask the command line's question, or a default one
-    question := "In one sentence, why is the sky blue?";
-    if(args->Size() > 0) {
-      question := args[0];
+    # where the requests go; with no key set here, the environment's is used
+    endpoint := AiEndpoint->OpenAI();
+    text := "The meeting moved to three o'clock.";
+
+    checked := Moderation->Check(endpoint, text, API.OpenAI.Models->OMNI_MODERATION_LATEST());
+    if(<>checked->IsOk()) {
+      checked->GetError()->ErrorLine();
+      return;
     };
-
-    # build the request first: it needs no key, so you can look at it
-    request := ResponseRequest->New("gpt-6-luna");
-    # instructions steer every reply; the message is what the user says
-    request->SetInstructions("Answer briefly.");
-    request->AddMessage("user", question);
-    # an upper bound on the reply, which also bounds what it can cost
-    request->SetMaxOutputTokens(200);
-
-    # the key comes from the environment, so it never sits in the source
-    key := Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
-    if(key = Nil | key->Trim()->IsEmpty()) {
-      "OPENAI_API_KEY is not set. This is the request that would be sent:"->PrintLine();
-      request->ToJson()->ToString()->PrintLine();
+    if(checked->Get()->IsFlagged()) {
+      "flagged"->PrintLine();
       return;
     };
 
-    # send and wait for the whole reply; Nil means it failed
-    response := request->Send(key->Trim());
-    if(response = Nil) {
-      "request failed: {$(API.OpenAI.EndPoint->GetLastError())}"->ErrorLine();
+    # a model your account lists for /audio/speech: tts-1 and gpt-4o-mini-tts shut down on 2027-01-06
+    spoken := Speech->Speak(endpoint, args[0], text, "marin", "mp3");
+    if(<>spoken->IsOk()) {
+      spoken->GetError()->ErrorLine();
       return;
     };
-    # the reply's text, joined from its parts
-    response->GetText()->PrintLine();
+    FileWriter->WriteFile("meeting.mp3", spoken->Get()->GetData());
   }
 }
 ```
 
 ```text
-$ obc -src openai.obs -lib openai,net,net_server,json,misc,cipher
-$ obr openai.obe
-OPENAI_API_KEY is not set. This is the request that would be sent:
-{"input":[{"content":"In one sentence, why is the sky blue?","role":"user","type":"message"}],"instructions":"Answer briefly.","max_output_tokens":200,"model":"gpt-6-luna"}
+$ obc -src speak.obs -lib openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+$ obr speak.obe your-speech-model
 ```
 
-That is the output with no key set. With `OPENAI_API_KEY` set, the program prints the model's answer instead.
+No output is shown: the library was checked here against local stand-in servers, not the live service.
 
-How it works:
-
-- `ResponseRequest` collects what you want to ask. `ToJson` shows exactly what will go over the wire.
-- `Send` returns a `Response`, or `Nil` with the reason in `EndPoint->GetLastError()`.
-- Your question can be the first argument: `obr openai.obe "what is a monad?"`.
-
-## Stream the answer as it is written
-
-```ruby
-use API.OpenAI.Responses;
-
-class StreamOpenAI {
-  function : Main(args : String[]) ~ Nil {
-    key := Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
-    if(key = Nil | key->Trim()->IsEmpty()) {
-      "set OPENAI_API_KEY first"->PrintLine();
-      return;
-    };
-
-    # the same request as before, sent as a stream
-    request := ResponseRequest->New("gpt-6-luna", "Write a haiku about the sea.");
-    stream := request->Stream(key);
-    if(stream = Nil) {
-      "request failed: {$(API.OpenAI.EndPoint->GetLastError())}"->PrintLine();
-      return;
-    };
-
-    # print each piece of text as it arrives
-    while(stream->HasNext()) {
-      stream->Next()->Print();
-    };
-    ""->PrintLine();
-
-    # a stream can fail part way, so check after the loop
-    if(stream->IsFailed()) {
-      "stream failed: {$(API.OpenAI.EndPoint->GetLastError())}"->PrintLine();
-    };
-    stream->Close();
-  }
-}
-```
-
-```text
-$ obc -src stream.obs -lib openai,net,net_server,json,misc,cipher
-```
-
-`Next` returns the next piece of text, so the loop prints the answer as it arrives. No output is shown: it was checked here against a local stand-in, not the live service.
-
-## Let the model call your functions
-
-The [agent library](agent.md) runs the loop: the model asks for a tool, the program runs it, and the result goes back until there is an answer.
-
-```ruby
-use API.Agent, API.AI, Data.JSON;
-
-class ToolsOpenAI {
-  function : Main(args : String[]) ~ Nil {
-    # the tools the model may call
-    registry := ToolRegistry->New();
-    registry->Add(AgentTools->Calculator());
-
-    # Nil for the key: use OPENAI_API_KEY
-    # current models refuse function tools here unless reasoning is off
-    backend := OpenAIChatModel->New("gpt-6-luna", Nil)->SetReasoningEffort("none");
-    agent := Agent->New(backend, registry);
-    # the agent calls the tool, sends the result back and returns the answer
-    result := agent->Run("What is 17 * 23? Use the calculator.");
-    if(result->IsCompleted()) {
-      result->GetText()->PrintLine();
-    }
-    else {
-      "{$(result->GetStopReason())}: {$(result->GetError())}"->PrintLine();
-    };
-  }
-}
-```
-
-```text
-$ obc -src tools.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
-$ obr tools.obe
-error: no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat
-```
-
-That is what you see without a key. To add a tool of your own, see [Agents](agent.md).
-
-To send your key through a proxy or gateway, set `API.OpenAI.EndPoint->SetBaseUrl("https://...")`. The library refuses to send a key over an unverified TLS connection.
+Every call takes the endpoint first (`Nil` for `AiEndpoint->OpenAI()`). One that reads something returns an `AiResult<T>` (`IsOk()`, `Get()`, `GetError()`), one that only acts returns an `AiStatus`, and one that a model answers returns an `AiReply`.
 
 ## Main classes
 
 | Class | What you do with it |
 |---|---|
-| `ResponseRequest` | build a request: `AddMessage`, `SetInstructions`, `SetMaxOutputTokens`, `AddTool`, then `Send` or `Stream` |
-| `Response` | `GetText` and `GetFunctionCalls`; `Respond` is the one-line form |
-| `ResponseStream` | read a streamed answer: `HasNext`, `Next`, `IsFailed`, `Close` |
-| `API.OpenAI.Chat.Completion` | the Chat Completions API: `Complete` |
-| `Image`, `Embedding`, `Moderation`, `Audio.Speech`, `Audio.Transcription` | images, embeddings, moderation, text to speech and speech to text |
-| `API.OpenAI.EndPoint` | `SetApiKey`, `SetBaseUrl`, `GetLastError` |
+| `Transcription`, `Speech` | speech to text and text to speech |
+| `Realtime`, `LiveSession` | talk with a model over a WebSocket |
+| `Image`, `ImageOptions` | draw and edit pictures |
+| `File`, `VectorStore`, `VectorStoreFile` | keep files and search them; offer a store with `AiHostedTool->FileSearch(ids)` |
+| `Batch`, `Tuner` | run many requests at once; fine-tune a model (closing to self-serve accounts) |
+| `Moderation`, `Models`, `DecisionRequest` | check text, list models, ask a decision model |
+| `Conversations` | history OpenAI keeps, for `AiRequest->SetConversationId` |
+| `StoredResponse` | read, wait for, cancel or delete a stored or background response |
+| `ResponsesSocket` | an `OpenAIModel` over one WebSocket |
+
+## Moving from the model calls
+
+`ResponseRequest`, `Response`, `ResponseStream`, the chat and completion classes, the embedding and tool classes and `EndPoint` are gone. [The table](ai_api.md#moving-from-the-openai-librarys-model-calls) says what to write instead, and the CHANGELOG lists what behaves differently.
 
 ## More
 
 - [AI guide: OpenAI](../AI.md#openai)
-- Longer programs: [`programs/frameworks/openai`](../../programs/frameworks/openai/) (chat, images, vision, batch, tuning)
-- [API reference: `Response`](https://www.objeck.org/api/latest/api.openai.responses-response.html)
+- Longer programs: [`programs/frameworks/openai`](../../programs/frameworks/openai/) (chat, images, vision, batch, tuning), and [`openai.obs`](../../programs/examples/libraries/openai.obs), a first question
+- [API reference: `Image`](https://www.objeck.org/api/latest/api.openai-image.html)
 - Source: [`openai.obs`](../../core/compiler/lib_src/openai.obs)

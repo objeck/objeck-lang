@@ -2,19 +2,18 @@
 LIVE test of the typed stub behind a real model (manual; needs an API key; not part of CI).
 
 A shop server (three functions marked @tool) runs in this process. The model is given the tool
-definitions by McpToolBridge (GetTools / ToOpenAiJson), and every tool call it makes is executed through
+definitions by McpToolBridge (GetTools), and every tool call it makes is executed through
 ShopClient, the typed client that mcp_stubs generated from the server: the model's JSON arguments are read into
 typed values and the call is an ordinary method call, price(String), restock(String, Int, Bool),
 searchJson(String[]). The server counts each call (McpService->EnableStats), and the run reports calls, turns,
 tokens and time.
 
-  obc -src mcp_live_stub.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai -dest mcp_live_stub.obe
+  obc -src mcp_live_stub.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex -dest mcp_live_stub.obe
   obr mcp_live_stub.obe claude [model]     claude-sonnet-5-5 through API.AI's AnthropicModel
-  obr mcp_live_stub.obe openai [model]     gpt-5.4-mini through Completion->CompleteWithTools
+  obr mcp_live_stub.obe openai [model]     gpt-5.4-mini through API.AI's OpenAIModel
 
 The key is read by the library itself (ANTHROPIC_API_KEY / OPENAI_API_KEY, or anthropic_api_key.dat /
-openai_api_key.dat in the working directory); this program never reads or prints it. OpenAI's Completion
-exposes no token counts, so only Claude's are reported.
+openai_api_key.dat in the working directory); this program never reads or prints it.
 ~#
 use API.MCP, API.AI, Data.JSON, Collection;
 
@@ -126,8 +125,9 @@ class LiveStub {
 		return text;
 	}
 
-	function : RunClaude(shop : ShopClient, bridge : McpToolBridge, model : String) ~ String {
-		chat := AiChat->New(AnthropicModel->New(model, Nil)->SetMaxTokens(1500));
+	# the same loop over either provider's model: AiChat keeps the history and sends the tool results
+	function : Run(shop : ShopClient, bridge : McpToolBridge, model : AiModel) ~ String {
+		chat := AiChat->New(model);
 		tools := bridge->GetTools();
 		each(i : tools) {
 			tool := tools->Get(i);
@@ -163,45 +163,6 @@ class LiveStub {
 		return Nil;
 	}
 
-	function : RunOpenAi(shop : ShopClient, bridge : McpToolBridge, model : String) ~ String {
-		key := API.OpenAI.EndPoint->GetApiKey();
-		if(key = Nil) {
-			return "no OpenAI key available";
-		};
-
-		msgs := JsonElement->New(JsonElement->JsonType->ARRAY);
-		usr := JsonElement->New(JsonElement->JsonType->OBJECT);
-		usr->Insert("role", "user");
-		usr->Insert("content", Prompt());
-		msgs->Add(usr);
-		tools := bridge->ToOpenAiJson();
-
-		answer : String;
-		done := false;
-		while(<>done & @turns < 8) {
-			comp := API.OpenAI.Chat.Completion->CompleteWithTools(model, msgs, tools, 1500, key);
-			@turns += 1;
-			if(comp = Nil) {
-				failure := API.OpenAI.EndPoint->GetLastError();
-				return "request failed: {$failure}";
-			};
-			choice := comp->GetChoices()->Get(0);
-			msgs->Add(choice->GetMessageJson());
-			calls := choice->GetToolCalls();
-			if(calls->Size() > 0) {
-				each(c in calls) {
-					out := Dispatch(shop, c->GetName(), c->GetArgumentsJson());
-					msgs->Add(API.OpenAI.Chat.Completion->ToolResultMessage(c->GetId(), out));
-				};
-			}
-			else {
-				done := true;
-				answer := choice->GetMessage()->GetSecond();
-			};
-		};
-		return answer;
-	}
-
 	function : Main(args : String[]) ~ Nil {
 		provider := "claude";
 		model := "claude-sonnet-5-5";
@@ -227,10 +188,10 @@ class LiveStub {
 		timer := System.Time.Timer->New(true);
 		answer : String;
 		if(provider->Equals("openai")) {
-			answer := RunOpenAi(shop, bridge, model);
+			answer := Run(shop, bridge, OpenAIModel->New(model)->SetMaxTokens(1500));
 		}
 		else {
-			answer := RunClaude(shop, bridge, model);
+			answer := Run(shop, bridge, AnthropicModel->New(model, Nil)->SetMaxTokens(1500));
 		};
 		secs := timer->GetElapsedTime();
 

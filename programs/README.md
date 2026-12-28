@@ -59,7 +59,7 @@ Each program in `deploy/` opens with a comment giving its exact compile and run 
 # OpenAI example (requires API key)
 cd frameworks/openai
 echo "your-api-key" > api_key.txt
-obc -src openai_chat.obs -lib openai,json,net,net_server,cipher,misc,csv
+obc -src openai_chat.obs -lib openai,ai_api,llm_util,regex,json,net,net_server,cipher,misc,csv
 obr openai_chat.obe create    # uploads files/ into a vector store
 obr openai_chat.obe chat      # chats over it
 ```

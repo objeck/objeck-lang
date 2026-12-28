@@ -59,7 +59,7 @@ missing required variables: sources, text
 
 | Call | Gives | For |
 |---|---|---|
-| `builder->ToPairs()` | `Vector<Pair<String,String>>`, system first | `API.OpenAI.Chat.Completion->Complete` |
+| `builder->ToPairs()` | `Vector<Pair<String,String>>`, system first | code of your own that takes role and text pairs |
 | `builder->ToJsonMessages(with_system)` | a JSON array of `role` and `content` objects | OpenAI-style APIs and Ollama (`false` leaves the system prompt out, as Anthropic wants it apart) |
 
 A failed template inside the builder adds no turn and is kept in `builder->GetError()`.

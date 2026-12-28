@@ -1,9 +1,9 @@
-# EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 One table of hostile server replies (an error after a success, a repeated JSON member, a reply that echoes
 the API key, a cut body or stream, wrong types, tool calls included), run against the OpenAI, Anthropic, Gemini and Ollama
-libraries, whole replies and streams, and against the four agent backends. Each must fail with a reason
+models, whole replies and streams, and against the four agent backends. Each must fail with a reason
 that does not hold the key.
 
 Each surface starts and ends with a good reply that it must accept, so a surface that cannot reach the
@@ -16,8 +16,6 @@ and plain HTTP for the Ollama agent backend, which speaks nothing else. Every ke
 use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
-# for the classes the generic results hold
-use API.OpenAI.Chat;
 
 # one row of the table: what the server sends
 class Case {
@@ -351,10 +349,6 @@ class AiBadServerTest {
 			Runtime->Exit(1);
 		};
 
-		# OpenAI has no certificate pin, so checking is off for this self-signed mock; the keys are made up
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-
 		secure := TCPSecureSocketServer->New(@cert, key_file, "", 0);
 		if(<>secure->Listen()) {
 			"  [FAIL] the TLS server never listened"->PrintLine();
@@ -370,10 +364,6 @@ class AiBadServerTest {
 		};
 		@plain_port := plain->GetPort();
 		PlainMock->New(plain)->Execute(Nil);
-
-		# every client is pointed at loopback before any call is made
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
 			RunSurface(surface);
@@ -517,22 +507,17 @@ class AiBadServerTest {
 			return true;
 		};
 
-		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown. The Anthropic,
-		# Gemini and Ollama adapters read strictly and refuse the reply
-		if(next->IsCount() & IsAdapter(surface) & DialectOf(surface) <> Dialect->ANTHROPIC->As(Int)
-				& DialectOf(surface) <> Dialect->GEMINI->As(Int) & DialectOf(surface) <> Dialect->OLLAMA->As(Int)) {
-			return true;
-		};
-
+		# every model reads its counts strictly and refuses a reply with one it cannot use.
 		# Google writes a 64-bit count as a string, and its models take a string of digits
 		return next->IsDigits() & DialectOf(surface) = Dialect->GEMINI->As(Int);
 	}
 
-	# read by an AiModel adapter, asked for one reply: those of the agent backends, and Anthropic's, Gemini's and
-	# Ollama's, whose libraries are their adapters
+	# held to the rules of a model asked for one reply: the agent backends, and the chat surfaces of OpenAI,
+	# Anthropic, Gemini and Ollama. A tool call whose arguments are not ones may be handed on with none. The
+	# OpenAI Responses surface is held to more: it refuses such a reply
 	function : IsAdapter(surface : Int) ~ Bool {
-		return IsAgent(surface) | surface = Surface->ANTHROPIC->As(Int) | surface = Surface->GEMINI->As(Int) |
-			surface = Surface->OLLAMA->As(Int);
+		return IsAgent(surface) | surface = Surface->OPENAI_CHAT->As(Int) | surface = Surface->ANTHROPIC->As(Int) |
+			surface = Surface->GEMINI->As(Int) | surface = Surface->OLLAMA->As(Int);
 	}
 
 	function : IsAgent(surface : Int) ~ Bool {
@@ -579,9 +564,6 @@ class AiBadServerTest {
 	}
 
 	function : Call(surface : Int, key : String) ~ Outcome {
-		# a reason left by an earlier call never counts for this one
-		API.OpenAI.EndPoint->SetLastError(Nil);
-
 		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
 			return OpenAiResponses(key);
 		};
@@ -616,22 +598,19 @@ class AiBadServerTest {
 		return Backend(surface, key);
 	}
 
+	# the two OpenAI models, at the TLS mock with its certificate
+	function : Responses(key : String) ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		return OpenAIModel->New("m", key)->SetEndpoint(endpoint);
+	}
+
+	function : Completions(key : String) ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		return OpenAIChatModel->New("m", key)->SetEndpoint(endpoint);
+	}
+
 	function : OpenAiResponses(key : String) ~ Outcome {
-		response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key);
-		if(response = Nil) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
-		};
-		calls := "";
-		# read from the reply's JSON: GetFunctionCalls is of Output, a name that does not resolve beside the other libraries
-		items := response->GetJson()->Get("output");
-		for(i := 0; i < items->Size(); i += 1;) {
-			item := items->Get(i);
-			type := item->Get("type");
-			if(type <> Nil & type->GetString()->Equals("function_call")) {
-				calls += CallText(item->Get("name")->GetString(), item->Get("arguments")->GetString());
-			};
-		};
-		return Outcome->New(true, response->GetText(), Nil)->Calls(calls);
+		return FromReply(AiChat->New(Responses(key))->Send("hi"));
 	}
 
 	function : CallText(name : String, arguments : String) ~ String {
@@ -641,33 +620,7 @@ class AiBadServerTest {
 	}
 
 	function : OpenAiChat(key : String) ~ Outcome {
-		message := Pair->New("user", "hi")<String, String>;
-		completion := API.OpenAI.Chat.Completion->Complete("m", message, key);
-		return FromCompletion(completion);
-	}
-
-	function : FromCompletion(completion : API.OpenAI.Chat.Completion) ~ Outcome {
-		if(completion = Nil) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
-		};
-
-		text : String;
-		calls := "";
-		choice := completion->GetFirstChoice();
-		if(choice <> Nil) {
-			said := choice->GetMessage();
-			if(said <> Nil) {
-				text := said->GetSecond();
-			};
-			made := choice->GetToolCalls();
-			if(made <> Nil) {
-				each(i : made) {
-					calls += CallText(made->Get(i)->GetName(), made->Get(i)->GetArguments());
-				};
-			};
-		};
-
-		return Outcome->New(true, text, Nil)->Calls(calls);
+		return FromReply(AiChat->New(Completions(key))->Send("hi"));
 	}
 
 	function : Claude(key : String) ~ AiModel {
@@ -780,31 +733,19 @@ class AiBadServerTest {
 	}
 
 	function : OpenAiResponsesStream(key : String) ~ Outcome {
-		stream := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Stream(key);
-		if(stream = Nil) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
+		stream := Responses(key)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-
-		response := stream->GetResponse();
-		if(response = Nil | stream->IsFailed()) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
-		};
-		return Outcome->New(true, response->GetText(), Nil);
+		return FromReply(stream->GetReply());
 	}
 
 	function : OpenAiChatStream(key : String) ~ Outcome {
-		messages := Vector->New()<Pair<String, String>>;
-		messages->AddBack(Pair->New("user", "hi")<String, String>);
-		stream := API.OpenAI.Chat.Completion->Stream("m", messages, key);
-		if(stream = Nil) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
+		stream := Completions(key)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-
-		completion := stream->GetCompletion();
-		if(stream->IsFailed()) {
-			return Outcome->New(false, Nil, API.OpenAI.EndPoint->GetLastError());
-		};
-		return FromCompletion(completion);
+		return FromReply(stream->GetReply());
 	}
 
 	function : AnthropicStream(key : String) ~ Outcome {

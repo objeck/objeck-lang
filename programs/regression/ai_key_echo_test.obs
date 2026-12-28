@@ -69,6 +69,7 @@ class Mock from System.Concurrency.Thread {
 class AiKeyEchoTest {
 	@failures : static : Int;
 	@checks : static : Int;
+	@openai_url : static : String;
 	@anthropic_url : static : String;
 	@gemini_url : static : String;
 
@@ -91,7 +92,7 @@ class AiKeyEchoTest {
 		};
 		Mock->New(server)->Execute(Nil);
 		port := server->GetPort();
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		@openai_url := "https://localhost:{$port}/v1";
 		@anthropic_url := "https://localhost:{$port}/v1";
 		@gemini_url := "https://localhost:{$port}/v1beta";
 
@@ -103,8 +104,6 @@ class AiKeyEchoTest {
 			Gemini(keys[i]);
 		};
 
-		CountKey();
-
 		server->Close();
 		File->Delete(cert);
 		File->Delete(key);
@@ -115,32 +114,25 @@ class AiKeyEchoTest {
 		"PASS: {$@checks} messages, none holds its key"->PrintLine();
 	}
 
-	# a key that is a short number: a count of the same digits is kept, in a header that carries counts only
-	function : CountKey() ~ Nil {
-		key := "731";
-		error := "{\"error\":{\"message\":\"no\",\"type\":\"invalid_request_error\"}}";
+	# where the services of the OpenAI library are sent, with the key they go out with
+	function : Service(key : String) ~ AiEndpoint {
+		return AiEndpoint->New(@openai_url)->SetKey(key);
+	}
 
-		Mock->Set("401 Unauthorized", "application/json", error);
-		Mock->AddHeader("X-Debug-Authorization: {$key}");
-		API.OpenAI.Batch->Get("batch_1", key);
-		header := API.OpenAI.EndPoint->GetResponseHeader("x-debug-authorization");
-		Held("OpenAI, a short numeric key in a header that holds no count", key, true, header);
+	function : Responses(key : String) ~ AiModel {
+		return OpenAIModel->New("m", key)->SetEndpoint(AiEndpoint->New(@openai_url));
+	}
 
-		Mock->Set("401 Unauthorized", "application/json", error);
-		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
-		API.OpenAI.Batch->Get("batch_1", key);
-		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
-		Held("OpenAI, a short numeric key in a header only named like a count", key, true, header);
+	function : Completions(key : String) ~ AiModel {
+		return OpenAIChatModel->New("m", key)->SetEndpoint(AiEndpoint->New(@openai_url));
+	}
 
-		Mock->Set("401 Unauthorized", "application/json", error);
-		Mock->AddHeader("X-RateLimit-Remaining-Requests: {$key}");
-		API.OpenAI.Batch->Get("batch_1", key);
-		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-remaining-requests");
-		@checks += 1;
-		if(header = Nil | <>header->Equals(key)) {
-			@failures += 1;
-			"  [FAIL] OpenAI, a count with the key's digits was not kept"->PrintLine();
-		};
+	function : Refused(name : String, key : String, reply : AiStatus) ~ Nil {
+		Held(name, key, <>reply->IsOk(), reply->GetError());
+	}
+
+	function : Answered(name : String, key : String, reply : AiReply) ~ Nil {
+		Held(name, key, <>reply->IsOk(), reply->GetError());
 	}
 
 	function : OpenAi(key : String) ~ Nil {
@@ -149,51 +141,37 @@ class AiKeyEchoTest {
 		bare := "\"{$key}\"";
 
 		Mock->Set("401 Unauthorized", "application/json", error);
-		Held("OpenAI responses, an error", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI responses, an error", key, Responses(key)->Generate("hi"));
 
 		# the key spelled with a JSON escape
 		rest := key->SubString(1, key->Size() - 1);
 		hex := Hex(key->Get(0));
 		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"message\":\"Rejected credential \\u00{$hex}{$rest}\",\"type\":\"invalid_request_error\"}}");
-		Held("OpenAI responses, an error with the key escaped", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
-		# a record endpoint has only the reply as it came to strike from
-		Held("OpenAI batches, an error with the key escaped", key, API.OpenAI.Batch->Get("batch_1", key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI responses, an error with the key escaped", key, Responses(key)->Generate("hi"));
+		# a service has only the reply as it came to strike from
+		Refused("OpenAI batches, an error with the key escaped", key, API.OpenAI.Batch->Get(Service(key), "batch_1"));
 
-		# a header of the reply that quotes the key
+		# a header of the reply that quotes the key puts it in no message
 		Mock->Set("401 Unauthorized", "application/json", error);
 		Mock->AddHeader("X-Gateway-Diagnostic: {$key}");
-		API.OpenAI.Batch->Get("batch_1", key);
-		header := API.OpenAI.EndPoint->GetResponseHeader("x-gateway-diagnostic");
-		Held("OpenAI, a response header that quotes the key", key, true, header);
-
-		# a header named for a rate limit is no different when its value is not a count
-		Mock->Set("401 Unauthorized", "application/json", error);
-		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
-		API.OpenAI.Batch->Get("batch_1", key);
-		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
-		Held("OpenAI, a rate limit header that quotes the key", key, true, header);
+		Refused("OpenAI batches, an error and a header that quote the key", key, API.OpenAI.Batch->Get(Service(key), "batch_1"));
 
 		Mock->Set("200 OK", "application/json", quoted);
-		Held("OpenAI responses, a reply that says it is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI responses, a reply that says it is the key", key, Responses(key)->Generate("hi"));
 
 		Mock->Set("200 OK", "application/json", bare);
-		Held("OpenAI responses, a reply that is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
-		Held("OpenAI batches, a reply that is the key", key, API.OpenAI.Batch->Get("batch_1", key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI responses, a reply that is the key", key, Responses(key)->Generate("hi"));
+		Refused("OpenAI batches, a reply that is the key", key, API.OpenAI.Batch->Get(Service(key), "batch_1"));
 
 		Mock->Set("200 OK", "application/json", quoted);
-		message := Pair->New("user", "hi")<String, String>;
-		Held("OpenAI chat, a reply that says it is the key", key, API.OpenAI.Chat.Completion->Complete("m", message, key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI chat, a reply that says it is the key", key, Completions(key)->Generate("hi"));
 
 		Mock->Set("200 OK", "text/event-stream", "data: {$error}\n\n");
-		messages := Vector->New()<Pair<String, String>>;
-		messages->AddBack(message);
-		stream := API.OpenAI.Chat.Completion->Stream("m", messages, key);
-		if(stream <> Nil) {
-			while(stream->HasNext()) {
-				stream->Next();
-			};
+		stream := Completions(key)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		Held("OpenAI chat stream, an error event", key, true, API.OpenAI.EndPoint->GetLastError());
+		Answered("OpenAI chat stream, an error event", key, stream->GetReply());
 	}
 
 	function : Claude(key : String) ~ API.AI.AiModel {
