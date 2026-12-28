@@ -486,6 +486,37 @@ class AgentBackendTest {
     result := agent->Run("look");
     Check("and a turn that stays paused stops at the step limit", Same(result->GetStopReason(), "budget_steps")
       & result->GetError() <> Nil & result->GetError()->Find("paused") > -1 & model->GetCallCount() = 2);
+    # a tool step after the pause: what the paused turn said is still the run's text if it ends without an answer
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "f", JsonParser->TextToElement("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("a paused turn's text is kept when the model then fails after a tool step", Same(result->GetStopReason(), "error")
+      & Same(result->GetText(), "Let me look. Looking."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New(" Never asked for.", Nil, "end", 0, 0));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetBudget(AgentBudget->New()->SetMaxModelCalls(2));
+    result := agent->Run("look");
+    Check("and when the model calls run out there", Same(result->GetStopReason(), "budget_model_calls")
+      & Same(result->GetText(), "Let me look. Looking."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New(" Found it.", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("an answer after the tool step is the answer alone", Same(result->GetStopReason(), "completed")
+      & Same(result->GetText(), " Found it."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New("", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("even an empty one", Same(result->GetStopReason(), "completed") & Same(result->GetText(), ""));
     Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
     Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
     Reasons(anthropic, body, "stop_reason", "something_new", "refused");

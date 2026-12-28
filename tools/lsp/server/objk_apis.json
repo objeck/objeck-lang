@@ -883,7 +883,7 @@
 					"descriptions": ["**Gets the output tokens spent on thinking**\n\n```method : public : GetReasoningTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetRequestBody": {
-					"descriptions": ["**Gets the request as it went over the wire. It is kept only for a call that is recorded: the model has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it, and a credential the program gave that goes in the body, a hosted tool's token above all, is written [REDACTED].**\n\n```method : public : GetRequestBody() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the request as it went over the wire. It is kept only for a call that is recorded: the model has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it, and a credential the program gave that goes in the body, a hosted tool's token above all, is written [REDACTED]. A link anywhere in it is written without its user and password and without the value of a parameter named for a credential (key, token, secret, signature, sig and the like).**\n\n```method : public : GetRequestBody() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetRequestedModel": {
 					"descriptions": ["**Gets the model that was asked for**\n\n```method : public : GetRequestedModel() ~ String```\n\n\n\nreturn: String"]

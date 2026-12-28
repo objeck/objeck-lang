@@ -3909,6 +3909,8 @@ result->GetText()->PrintLine();
 			running := true;
 			# what a turn that a provider paused has said so far: the answer is the whole turn
 			said := "";
+			# and, once that turn has gone on to tools, what it had said, for a run that ends without an answer
+			held := "";
 			paused := false;
 			while(running) {
 				stop := BeforeModel(step_number);
@@ -4022,8 +4024,8 @@ result->GetText()->PrintLine();
 									skip := "the step limit was reached";
 								};
 								AnswerCalls(step, reply, skip);
-								if(before->Size() > 0 & (@halt <> Nil | last_step)) {
-									said := reply->After(before);
+								if(before->Size() > 0) {
+									held := reply->After(before);
 								};
 								if(@halt <> Nil) {
 									Stop(result, @halt);
@@ -4053,6 +4055,10 @@ result->GetText()->PrintLine();
 								else if(reply->GetStopReason() <> Nil & reply->GetStopReason()->Equals("filtered")) {
 									result->Finish(answer, "error", "the reply was blocked by the provider's content filter");
 								};
+								# the run has its answer, so nothing said before stands in for it
+								if(result->GetStopReason()->Equals("completed")) {
+									held := "";
+								};
 								running := false;
 							};
 							settled := true;
@@ -4067,7 +4073,7 @@ result->GetText()->PrintLine();
 			};
 
 			# a turn that was paused and then ended by an error or a limit keeps what it had said
-			result->Keep(said);
+			result->Keep(said->IsEmpty() ? held : said);
 
 			Reap();
 			if(@tape <> Nil) {

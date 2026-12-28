@@ -2598,8 +2598,11 @@ class OpenAIFeaturesTest {
 			Check("first socket response, streamed", first->IsOk() & said->Equals("blue") & Same(first->GetText(), "blue") &
 				Same(At(first->GetRaw(), "id"), "resp_ws1"), first->GetError());
 			Check("with its id and model", Same(first->GetId(), "resp_ws1") & Same(first->GetModel(), "m"));
-			second := socket->Generate(AiRequest->New("Another")->SetPreviousReplyId("resp_ws1"));
-			Check("second socket response, whole", second->IsOk() & Same(second->GetText(), "green"), second->GetError());
+			# this one comes with no delta, its words only in the response that ends it: a stream still hands them on
+			said := String->New();
+			second := Drain(socket->Stream(AiRequest->New("Another")->SetPreviousReplyId("resp_ws1")), said, String->New());
+			Check("second socket response, said only at its end, is streamed too", second->IsOk() & said->Equals("green") &
+				Same(second->GetText(), "green"), second->GetError());
 			Check("the connection stays open", socket->IsOpen());
 			Is(JsonParser->TextToElement(@messages->Get(0)), "type", "response.create");
 			Is(JsonParser->TextToElement(@messages->Get(0)), "model", "m");

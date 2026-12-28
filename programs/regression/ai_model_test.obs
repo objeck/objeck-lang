@@ -853,6 +853,69 @@ class AiModelTest {
     tool->Set("headers", JsonParser->TextToElement("{\"Ocp-Apim-Subscription-Key\":\"raw-typed-Kk94pz\"}"));
     reply := model->Generate(AiRequest->New("hi")->AddHostedTool(tool));
     Check("nor one set on a typed tool by hand", Mock->SawBody("raw-typed-Kk94pz") & <>Has(reply->GetRequestBody(), "raw-typed-Kk94pz"));
+
+    # one rule for every address a request holds, wherever it was put: the user and password before the host and
+    # the value of a parameter named for a credential are not kept
+    RawToolUrl(base, OpenAIModel->New("m", "local-cred-key-0001"), "tools",
+      "[{\"type\":\"mcp\",\"server_label\":\"raw\",\"server_url\":\"@\"}]", Address("Ra1"), "Ra1");
+    RawToolUrl(base, AnthropicModel->New("m", "local-cred-key-0001"), "mcp_servers",
+      "[{\"type\":\"url\",\"name\":\"raw\",\"url\":\"@\"}]", Address("Ra2"), "Ra2");
+    RawToolUrl(base, GeminiModel->New("m", "local-cred-key-0001"), "tools",
+      "[{\"mcpServers\":[{\"name\":\"raw\",\"streamableHttpTransport\":{\"url\":\"@\"}}]}]", Address("Ra3"), "Ra3");
+    RawToolUrl(base, GeminiInteractionModel->New("m", "local-cred-key-0001"), "tools",
+      "[{\"type\":\"mcp_server\",\"name\":\"raw\",\"url\":\"@\"}]", Address("Ra4"), "Ra4");
+    RawToolUrl(base, OpenAIChatModel->New("m", "local-cred-key-0001"), "metadata", "{\"source\":\"@\"}", Address("Ra5"), "Ra5");
+
+    models := Vector->New()<AiModel>;
+    models->AddBack(OpenAIModel->New("m", "local-cred-key-0001"));
+    models->AddBack(AnthropicModel->New("m", "local-cred-key-0001"));
+    models->AddBack(GeminiModel->New("m", "local-cred-key-0001"));
+    models->AddBack(GeminiInteractionModel->New("m", "local-cred-key-0001"));
+    each(i : models) {
+      asked := models->Get(i);
+      asked->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+      asked->SetLog(AiLog->New());
+      name := asked->GetName();
+      secrets := "Ty{$i}";
+      typed := AiHostedTool->McpServer("docs", Address(secrets));
+      reply := asked->Generate(AiRequest->New("hi")->AddHostedTool(typed));
+      Check("{$name}: a typed tool's address is kept without its credentials", Mock->SawBody("sig=sig-{$secrets}-zzq8") &
+        Struck(reply->GetRequestBody(), secrets));
+      # and a link in what is said
+      secrets := "Sa{$i}";
+      reply := asked->Generate("read {$Address(secrets)} for me");
+      Check("{$name}: so is a link in a message", Mock->SawBody("sig=sig-{$secrets}-zzq8") & Struck(reply->GetRequestBody(), secrets));
+      stream := asked->Stream("read {$Address(secrets)} for me");
+      while(stream->HasNext()) {
+        stream->Next();
+      };
+      reply := stream->GetReply();
+      Check("{$name}: by a stream too", Struck(reply->GetRequestBody(), secrets));
+    };
+  }
+
+  function : Address(secrets : String) ~ String {
+    return "https://user-{$secrets}-zzq8:pass-{$secrets}-zzq8@mcp.example.org/sse?sig=sig-{$secrets}-zzq8&keyword=weather&api_key=key-{$secrets}-zzq8#access_token=token-{$secrets}-zzq8";
+  }
+
+  # the address is there, and nothing that was secret in it is
+  function : Struck(body : String, secrets : String) ~ Bool {
+    return Has(body, "mcp.example.org/sse") & Has(body, "keyword=weather") & <>Has(body, "{$secrets}-zzq8");
+  }
+
+  function : RawToolUrl(base : String, model : AiModel, option : String, form : String, url : String, secrets : String) ~ Nil {
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    model->SetLog(AiLog->New());
+    model->GetOptions()->Set(option, JsonParser->TextToElement(form->ReplaceAll("@", url)));
+    reply := model->Generate("hi");
+    name := model->GetName();
+    Check("{$name}: a raw address is sent whole and kept without its credentials", Mock->SawBody("sig=sig-{$secrets}-zzq8") &
+      Mock->SawBody("pass-{$secrets}-zzq8") & Struck(reply->GetRequestBody(), secrets));
+    if(option->Equals("tools") | option->Equals("mcp_servers")) {
+      # and is a secret from then on, as a typed tool's is, wherever it comes back
+      reply := model->Generate("is sig-{$secrets}-zzq8 known?");
+      Check("{$name}: what a raw tool's address holds is masked on its own too", <>Has(reply->GetRequestBody(), "sig-{$secrets}-zzq8"));
+    };
   }
 
   function : RawToolHeader(base : String, model : AiModel, secret : String, tools : String) ~ Nil {
@@ -910,7 +973,7 @@ class AiModelTest {
     Mock->ForgetOther();
     transport := API.MCP.McpHttpTransport->New("{$base}/hop/mcp");
     transport->Request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "1");
-    Check("nor for the MCP client", <>Mock->OtherSaw("HTTP/1.1"));
+    Check("nor for the MCP client", Mock->Saw("/hop/mcp") & Has(transport->GetError(), "HTTP 307") & <>Mock->OtherSaw("HTTP/1.1"));
 
     # the same server is another matter: a path that moved is followed, with the request
     model := OpenAIChatModel->New("m", "hop-key-0001");

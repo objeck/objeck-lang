@@ -1919,7 +1919,8 @@ if(value = Nil) {
 		Gets the request as it went over the wire. It is kept only for a call that is recorded: the model
 		has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it, and a
 		credential the program gave that goes in the body, a hosted tool's token above all, is written
-		[REDACTED].
+		[REDACTED]. A link anywhere in it is written without its user and password and without the value of
+		a parameter named for a credential (key, token, secret, signature, sig and the like).
 		@return the JSON text of the request body, or Nil when it was not kept
 		~#
 		method : public : GetRequestBody() ~ String {
@@ -8506,10 +8507,12 @@ model := ScriptedModel->New(script);
 			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
 		}
 
-		# a request body as it is kept: a credential can go in the body itself, a hosted tool's token or header
-		# above all, and those are registered with the redactor, not with the endpoint
+		# a request body as it is kept. A credential can go in the body itself: a hosted tool's token or header,
+		# which are registered with the redactor and not with the endpoint, and one inside an address, wherever the
+		# address was put (a typed or raw tool, an image or file, a raw member, a message). Every link in the body
+		# has its user, password and credential parameters struck here, so that no place needs a rule of its own
 		function : private : KeptRequest(written : String) ~ String {
-			return Redactor->Scrub(written);
+			return Web.HTTP.WebCommon->MaskedLinks(Redactor->Scrub(written));
 		}
 
 		# whether a transport's error says a time limit was reached
@@ -9069,11 +9072,14 @@ model := ScriptedModel->New(script);
 		}
 
 		# the headers of an MCP server written out by hand, in any provider's form: each is one the server is
-		# sent, as those of AiHostedTool->AddHeader are
+		# sent, as those of AiHostedTool->AddHeader are. What its address holds that is secret is one too, as a
+		# typed tool's is, so that it is also struck from what a server says back
 		function : private : ServerHeaders(server : JsonElement) ~ Nil {
 			kind := AiJs->Text(server, "type");
 			if(AiJs->Same(kind, "mcp") | AiJs->Same(kind, "mcp_server") | server->Has("url") | server->Has("server_url")) {
 				Headers(server->Get("headers"));
+				AiWire->HoldLink(AiJs->Text(server, "url"));
+				AiWire->HoldLink(AiJs->Text(server, "server_url"));
 			};
 		}
 

@@ -23,6 +23,7 @@
 #   /moved     302 to /chunked: GetToFile follows it
 #   /missing   404 with a body: the existing file is untouched, the body is in the response
 #   /short     Content-Length 1000 and only 500 bytes: Nil, no file, no .part left behind
+#   /large     64 MB with Content-Length, read by HttpStream: held once, not twice
 #
 # and a TLS server answers /chunked and /missing for HttpsClient, with a self-signed
 # certificate pinned as the only trust anchor (openssl, as tls_ip_san makes them).
@@ -73,6 +74,12 @@ class Replies {
 		if(line->Has(" /big ")) {
 			Head(out, "200 OK", "Content-Length: 269484032");
 			for(i := 0; i < 257; i += 1;) {
+				out->WriteBuffer(0, block->Size(), block);
+			};
+		}
+		else if(line->Has(" /large ")) {
+			Head(out, "200 OK", "Content-Length: 67108864");
+			for(i := 0; i < 64; i += 1;) {
 				out->WriteBuffer(0, block->Size(), block);
 			};
 		}
@@ -259,6 +266,21 @@ class HttpStreamToFile {
 		base := "http://127.0.0.1:{$port}";
 		path := "{$@prefix}.bin";
 
+		# a stream reads a body of a known length into the one array it returns. First, while the heap is
+		# small: what an earlier case leaves to be collected would hide what this one takes
+		stream := HttpStream->New("GET", Url->New(base + "/large"));
+		sent := stream->Send(Nil, Nil);
+		before := Runtime->GetProperty("runtime.memory.allocated")->ToInt();
+		body := stream->ReadBody();
+		grew := Runtime->GetProperty("runtime.memory.allocated")->ToInt() - before;
+		Check("http: ReadBody of 64 MB is whole", sent & <>stream->IsTruncated() & body->Size() = 67108864 & Repeats(body));
+		Check("http: and does not hold it twice", grew < 100663296);
+		if(grew >= 100663296) {
+			"    the heap grew by {$grew} bytes"->PrintLine();
+		};
+		body := Nil;
+		stream->Close();
+
 		# 3 MB with a length, to a file
 		client := HttpClient->New();
 		response := client->GetToFile(Url->New(base + "/medium"), path);
@@ -274,6 +296,14 @@ class HttpStreamToFile {
 		Check("http: Get of 257 MB answers 200", response <> Nil & response->GetCode() = 200);
 		Check("http: Get of 257 MB holds the whole body", response <> Nil & BigBytesWhole(response->GetContent()));
 		response := Nil;
+
+		# and one cut short is still said to be
+		stream := HttpStream->New("GET", Url->New(base + "/short"));
+		if(stream->Send(Nil, Nil)) {
+			body := stream->ReadBody();
+			Check("http: ReadBody of a body cut short says so", stream->IsTruncated() & stream->GetError() <> Nil & body->Size() <= 500);
+		};
+		stream->Close();
 
 		# chunks larger than the old 256 KB limit, one with an extension
 		client := HttpClient->New();
@@ -318,6 +348,16 @@ class HttpStreamToFile {
 		Check("http: a chunked body with a trailer line is whole", response <> Nil & response->GetCode() = 200 & File->Exists(path) & File->Size(path) = 3);
 
 		File->Delete(path);
+	}
+
+	# whether a body is the block over and over, looked at here and there
+	method : Repeats(body : Byte[]) ~ Bool {
+		for(i := 0; i < body->Size(); i += 4093;) {
+			if(body[i] <> @block[i % @block->Size()]) {
+				return false;
+			};
+		};
+		return true;
 	}
 
 	method : TlsCases() ~ Nil {
