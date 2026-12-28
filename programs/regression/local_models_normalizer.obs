@@ -142,6 +142,21 @@ class Test {
 		Kept("$5 more million, $5 extra billion, $5 another million, $5 -million");
 		Reads("US $5 million", "US five million dollars");
 		Reads("$5 more than a million, $5 or so.", "five dollars more than a million, five dollars or so.");
+		# every dash, and whatever else is stuck to the scale or the currency
+		Kept("$5 million\u2013$10 million, $5 million\u2014$10 million, $5 million\u2012$10, $5 million\u2015$10");
+		Kept("$5 million\u2011plus, $5 million\uFF0D10, $5 million\u2014a record, $5 million=10, $5 million^2");
+		Kept("$5 USD\u2013denominated, $5 USD+VAT, $5 dollars\u2014or more, $5 US\u2010dollar");
+		Kept("$5\u2012$10 million, $5 \u2015 $10 million, $5 \u2011 $10 million, $5 to $10\u2013plus million");
+		# every abbreviation that reads as a scale, known or not
+		Kept("$20 mln, $5 mio, $5 mm, $5 tn, $5 trn, $5 k, $5 cr, $5 lakh, $5 crore, $5 bln, $5 mrd, $5 mlrd");
+		Kept("$5 bil, $5 tril, $5 trln, $5 kk, $5 tsd, $5 thou, $5 lac, $5 G, $5 Mio., $5 MM, $5 Mln");
+		Kept("$5 quintillion, $5 bazillion, $5 milliard, $5 m\u2013$10 m, $5 m/year, $5 M+, $5 mln-plus");
+		Kept("$5 m-plus, $5 m-a-year, $5 k-odd, $5 bn-plus, $5 mi, $5 bi");
+		Kept("$5 to $10 mln, $5 to $10mln, $5 to $10cr, $5 and a half mln");
+		# a word that only begins like one
+		Reads("$5 T-shirt, $5 K-pop card, $5 B2B fee, $5 TV", "five dollars T-shirt, five dollars K-pop card, five dollars B2B fee, five dollars TV");
+		Reads("$5 DVD by $5 M&A at $5 bio-based", "five dollars DVD by five dollars M&A at five dollars bio-based");
+		Reads("$5 bi-weekly fee", "five dollars bi-weekly fee");
 		# the ways into a range
 		Kept("$5 up to $10 million, $5 and up to $10 million, $5 to as much as $10 million");
 		Kept("$5 through $10 million, $5 vs. $10 million, $5 versus $10 million, $5 / $10 million");

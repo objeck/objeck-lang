@@ -146,6 +146,9 @@ goes on. Remove an entry in the change that fixes it.
 | A Unigram tokenizer with a `Digits` pre-tokenizer is refused; Hugging Face accepts it | A model that splits `a12` into `a`, `1`, `2` before segmentation does not open. Only Metaspace is read for Unigram; Phonon uses no `Digits` step | None |
 | After "the", an amount keeps the plural | "The $5 fee is waived." reads "The five dollars fee is waived."; the amount is right, the grammar is not | Write the amount in words |
 | A measure before a noun keeps the plural | "a 5 min drive" reads "a five minutes drive", and "a 10 kg bag" likewise | Write the measure in words |
+| A long literal pattern is slow on text that nearly matches it | `a` followed by 4,095 `b`s on a million `a`s is about four billion matcher steps: the time grows with the length of the text times that of the pattern | Do not load such a file |
+| The comma-locale path is tested only where the test runs under such a locale | `Scores()` in `programs/regression/local_models_unigram.obs` would pass without the conversion on a dot-decimal runner | Run it under `LC_ALL=de_DE.UTF-8` |
+| The shared-normalizer test does not show that its threads overlap | The workers are not started together, so it could pass with them run one after another | None |
 | The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Generic cast check tests

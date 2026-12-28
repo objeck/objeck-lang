@@ -29,7 +29,7 @@ bundle API.LocalModels {
 	- Money with $, £ and €: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". The scale word may
 	  be "thousand", "million", "billion" or "trillion" in any capitals. An amount is read
 	  with its scale and currency or not at all: with any other scale ("$5 billion-plus", "$5
-	  grand"), with another currency's word or code, or in a range that says its scale once
+	  mln", "$5 million" with a dash and more stuck to it), with another currency's word or code, or in a range that says its scale once
 	  ("$5 to $10 million", "$5, $10 or $20 million"), it is left as written. So is "¥", which
 	  may be yen or yuan.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
@@ -1025,13 +1025,13 @@ bundle API.LocalModels {
 				word := @words->Get(k);
 				head := Stripped(word);
 
-				# any part of "US-dollar", "dollar-denominated" or "dollars/day"
+				# any part of "US-dollar", "dollar-denominated", "dollars/day" or "USD+VAT"
 				start := 0;
 				for(n := 0; n <= head->Size(); n += 1;) {
 					split := n = head->Size();
 					if(<>split) {
-						c := head->Get(n)->As(Int);
-						split := c = '-' | c = '/' | c = '\'' | c = 0x2019;
+						c := head->Get(n);
+						split := <>(IsUpper(c) | IsLower(c));
 					};
 					if(split) {
 						if(IsCurrency(Part(head, start, n))) {
@@ -1220,12 +1220,11 @@ bundle API.LocalModels {
 					split := at = stop;
 					if(<>split) {
 						c := word->Get(at);
-						split := IsDash(c) | c = '+' | c = '/' | c = '$';
+						split := <>(IsUpper(c) | IsLower(c));
 					};
 					if(split) {
 						segment := Part(word, opened, at)->ToLower();
-						if(IsScaleWord(segment) | segment->Equals("k") | segment->Equals("m") |
-								segment->Equals("b") | segment->Equals("t")) {
+						if(IsScaleWord(segment) | IsScaleShort(segment)) {
 							parts[1] := true;
 						};
 						opened := at + 1;
@@ -1291,32 +1290,78 @@ bundle API.LocalModels {
 		}
 
 		# whether a word in small letters is a scale or starts with one: "millions",
-		# "billion-plus", "million/year", "bn"
+		# "billion-plus", "million/year", "mln". Whatever is stuck to it, "million" before a
+		# dash of any kind, is still a scale, so what it follows cannot be read on its own
 		function : private : HasScale(word : String) ~ Bool {
-			if(word->Equals("k") | word->Equals("m") | word->Equals("b")) {
-				return true;
-			};
-			# "-million"
+			size := word->Size();
+			# "-million", "/m"
 			start := 0;
-			while(start < word->Size() & IsDash(word->Get(start))) {
+			while(start < size & <>IsLower(word->Get(start)) & <>IsDigit(word->Get(start))) {
 				start += 1;
 			};
 			stop := start;
-			while(stop < word->Size()) {
-				c := word->Get(stop);
-				if(c = '-' | c = '/' | c = '+' | c = '\'' | c->As(Int) = 0x2019) {
-					break;
-				};
+			while(stop < size & IsLower(word->Get(stop))) {
 				stop += 1;
 			};
-			return IsScaleWord(Part(word, start, stop));
+			if(stop = start) {
+				return false;
+			};
+			letters := Part(word, start, stop);
+			if(IsScaleWord(letters)) {
+				return true;
+			};
+			if(<>IsScaleShort(letters)) {
+				return false;
+			};
+
+			# "t-shirt", "m&a", "b2b" and "bio-based" only begin like one; "mln-plus" is one
+			if(stop = size | (letters->Size() > 1 & <>letters->Equals("bio") & <>letters->Equals("bi"))) {
+				return true;
+			};
+			c := word->Get(stop);
+			if(IsDigit(c)) {
+				return false;
+			};
+			cp := c->As(Int);
+			joins := cp = '-' | cp = 0x2010 | cp = 0x2011 | cp = '&' | cp = '\'' | cp = 0x2019 | cp = '.';
+			if(joins & stop + 1 < size & IsLower(word->Get(stop + 1))) {
+				# "m-plus", "k-a-year", "m-odd"
+				rest := Part(word, stop + 1, size);
+				return rest->StartsWith("plus") | rest->StartsWith("odd") | rest->StartsWith("a-");
+			};
+			return true;
 		}
 
+		# a scale written out
 		function : private : IsScaleWord(word : String) ~ Bool {
-			scales := ["hundred", "hundreds", "thousand", "thousands", "million", "millions", "billion",
-				"billions", "trillion", "trillions", "quadrillion", "grand", "grands", "mil", "mils", "mm", "mn",
-				"bn", "tn", "lakh", "lakhs", "crore", "crores", "zillion", "gazillion"];
-			return IsOneOf(word, scales);
+			scales := ["hundred", "hundreds", "thousand", "thousands", "grand", "grands", "lakh", "lakhs",
+				"crore", "crores", "milliard", "milliards", "mille"];
+			return IsOneOf(word, scales) | word->EndsWith("illion") | word->EndsWith("illions");
+		}
+
+		# a scale cut short: the known ones, and whatever else is two to four of their letters
+		# and begins as one does, "mln", "trn", "mlrd"
+		function : private : IsScaleShort(word : String) ~ Bool {
+			known := ["k", "m", "b", "t", "g", "gs", "mi", "mio", "mil", "mils", "mill", "bi", "bil", "bils", "bio",
+				"tril", "trill", "lac", "lacs", "thou", "thsd", "tsd"];
+			if(IsOneOf(word, known)) {
+				return true;
+			};
+			size := word->Size();
+			if(size < 2 | size > 4) {
+				return false;
+			};
+			first := word->Get(0);
+			if(<>(first = 'k' | first = 'm' | first = 'b' | first = 't' | word->StartsWith("cr"))) {
+				return false;
+			};
+			letters := "kmbtnrldc";
+			each(i : size) {
+				if(<>letters->Has(word->Get(i))) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		function : private : IsCode(word : String) ~ Bool {
@@ -1397,9 +1442,21 @@ bundle API.LocalModels {
 			return IsOneOf(word->ToLower(), beside);
 		}
 
+		# every character Unicode calls a dash, the minus signs and the soft hyphen
 		function : private : IsDash(c : Char) ~ Bool {
 			cp := c->As(Int);
-			return cp = '-' | cp = 0x2010 | cp = 0x2013 | cp = 0x2014 | cp = 0x2212;
+			if(cp = '-' | (cp >= 0x2010 & cp <= 0x2015)) {
+				return true;
+			};
+			others := [0x00AD, 0x058A, 0x05BE, 0x1400, 0x1806, 0x2043, 0x2053, 0x207B, 0x208B, 0x2212,
+				0x2E17, 0x2E1A, 0x2E3A, 0x2E3B, 0x2E40, 0x2E5D, 0x301C, 0x3030, 0x30A0, 0xFE31, 0xFE32,
+				0xFE58, 0xFE63, 0xFF0D];
+			each(i : others) {
+				if(cp = others[i]) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		function : private : IsSymbol(c : Char) ~ Bool {
