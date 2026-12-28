@@ -124,7 +124,7 @@ reply->GetText()->PrintLine();
 		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
 			@lock := ThreadMutex->New("local-text-model");
 			@folder := folder;
-			@name := NameOf(folder);
+			@name := NameOf(Spelled(folder));
 			settings := Map->New()<String, String>;
 			if(config <> Nil) {
 				keys := config->GetKeys()<String>;
@@ -909,6 +909,38 @@ reply->GetText()->PrintLine();
 		# ------------------------------------------------------------------------------------
 		# which model this is
 		# ------------------------------------------------------------------------------------
+
+		# the path to name the folder by: from the root, so that "." and "x/.." name the folder they
+		# lead to. A link keeps its own name, unless ".." has to be followed past it
+		function : private : Spelled(folder : String) ~ String {
+			if(folder = Nil) {
+				return folder;
+			};
+			path := Slashed(folder);
+			segments := path->Split('/');
+			each(i : segments) {
+				if(segments[i]->Equals("..")) {
+					return Full(path);
+				};
+			};
+			drive := false;
+			if(path->Size() > 1) {
+				drive := path->Get(1) = ':';
+			};
+			if(drive) {
+				# "C:name" starts from drive C's current folder
+				rooted := false;
+				if(path->Size() > 2) {
+					rooted := path->Get(2) = '/';
+				};
+				return rooted ? path : Full(path);
+			};
+			if(path->StartsWith('/')) {
+				return path;
+			};
+			current := Full(".");
+			return "{$current}{$path}";
+		}
 
 		# "owner/name" for a folder inside a Hub cache, else the folder's own name
 		function : private : NameOf(folder : String) ~ String {

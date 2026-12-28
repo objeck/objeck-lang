@@ -1716,6 +1716,13 @@ reply->GetText()->PrintLine();
 					LeftOut(element, file, search, name);
 				};
 			};
+			# a switch, off unless the file says otherwise
+			healing := Setting(element, search, "token_healing");
+			if(healing <> Nil) {
+				if(healing->GetType() <> JsonElement->JsonType->FALSE) {
+					LeftOut(element, file, search, "token_healing");
+				};
+			};
 
 			if(drawn) {
 				each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {

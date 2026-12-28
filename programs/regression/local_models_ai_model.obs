@@ -153,6 +153,7 @@ class LocalModelsAiModel {
 		EmptySystem();
 		SettingsKept();
 		SpecialStops();
+		Named();
 		Covered();
 		Closed();
 		Reread();
@@ -815,7 +816,62 @@ class LocalModelsAiModel {
 		ended := stream->GetReply();
 		Report("{$name}: streamed ends alike", ended->IsOk() & ended->GetText()->Equals(text) &
 			ended->GetRawStopReason()->Equals(reply->GetRawStopReason()) & ended->GetOutputTokens() = reply->GetOutputTokens());
+		raw := ended->GetRaw();
+		which : String;
+		if(raw <> Nil) {
+			if(raw->Has("stop_string")) {
+				which := raw->Get("stop_string")->GetString();
+			};
+		};
+		if(found = Nil) {
+			Report("{$name}: streamed, by no stop string", which = Nil);
+		}
+		else {
+			Same("{$name}: streamed, which", which, found);
+		};
 		stream->Close();
+	}
+
+	# the model is named after its folder, however the path to it is spelled: a log recorded with one
+	# spelling replays with another
+	function : Named() ~ Nil {
+		folder := Scratch("local_models_test_ai_named", Files());
+		Directory->Create("{$folder}/x");
+		log := AiLog->New();
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		model->SetLog(log);
+		Answers("recorded", model->Generate("go"), model->Generate("go")->GetText());
+		path := "local_models_test_ai_named_{$(Runtime->GetProcessId())}.jsonl";
+		Report("the log is saved", log->Save(path));
+		model->Close();
+
+		spellings := [folder, "./{$folder}/", "{$folder}/.", "{$folder}/x/..", "{$folder}/x/../.",
+			"{$folder}/../{$folder}"]->As(String[]);
+		# "C:name" is the folder in drive C's current one
+		here := File->GetFullName(".");
+		if(here->Size() > 1) {
+			if(here->Get(1) = ':') {
+				drive := here->SubString(2);
+				spelled := String->New[spellings->Size() + 1];
+				each(i : spellings) {
+					spelled[i] := spellings[i];
+				};
+				spelled[spellings->Size()] := "{$drive}{$folder}";
+				spellings := spelled;
+			};
+		};
+		each(i : spellings) {
+			model := LocalTextModel->New(spellings[i], Cpu(Nil));
+			settings := model->GetSettings();
+			Report("{$(spellings[i])}: named after the folder", settings->Has("\"model\":\"{$folder}\""));
+			model->SetLog(AiLog->Load(path));
+			replayed := model->Generate("go");
+			error := replayed->GetError();
+			Report("{$(spellings[i])}: the log replays: {$error}", replayed->IsOk());
+			model->Close();
+		};
+		File->Delete(path);
+		Discard(folder);
 	}
 
 	# what the model was opened with is what it says, whatever the program does to its strings after
@@ -862,7 +918,8 @@ class LocalModelsAiModel {
 			"bad_words_ids=[[33]]", "force_words_ids=[[33]]", "constraints=[1]", "suppress_tokens=[33]",
 			"begin_suppress_tokens=[258]", "sequence_bias=[[[33], 2.0]]", "forced_bos_token_id=33",
 			"forced_eos_token_id=258", "exponential_decay_length_penalty=[2, 1.1]", "dola_layers=\"low\"",
-			"watermarking_config={\"bias\": 2}", "max_time=1.0", "num_beams=\"4\""];
+			"watermarking_config={\"bias\": 2}", "max_time=1.0", "num_beams=\"4\"", "token_healing=true",
+			"token_healing=\"true\""];
 		each(i : changing) {
 			Controlled(folder, changing[i], false, false);
 		};
@@ -877,7 +934,7 @@ class LocalModelsAiModel {
 			"encoder_repetition_penalty=1.0", "guidance_scale=1.0", "penalty_alpha=0.0", "bad_words_ids=[]",
 			"suppress_tokens=[]", "begin_suppress_tokens=null", "sequence_bias={}", "forced_eos_token_id=null",
 			"diversity_penalty=0.0", "length_penalty=1.0", "early_stopping=true", "renormalize_logits=true",
-			"remove_invalid_values=true", "use_cache=true"];
+			"remove_invalid_values=true", "use_cache=true", "token_healing=false", "token_healing=null"];
 		each(i : nothing) {
 			Controlled(folder, nothing[i], false, true);
 		};
@@ -1998,10 +2055,15 @@ class Worker from Thread {
 				while(stream->HasNext()) {
 					text->Append(stream->Next()->GetText());
 				};
+				# a reply that broke after its text is not a good one
+				if(<>stream->GetReply()->IsOk()) {
+					text := "a failed reply";
+				};
 				stream->Close();
 			}
 			else {
-				text := @model->Generate(request)->GetText();
+				reply := @model->Generate(request);
+				text := reply->IsOk() ? reply->GetText() : "a failed reply";
 			};
 			if(i % 2 = 0) {
 				if(text->Equals("ello, world!")) {

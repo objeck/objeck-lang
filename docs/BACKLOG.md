@@ -162,6 +162,7 @@ goes on. Remove an entry in the change that fixes it.
 | `TokenGenerator->New` does not release the generator or its hold on the session if the handle table fails to allocate (`token_generator.h`) | Memory is kept until the program ends; only when it is out of memory | None needed |
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
+| A score of -Inf from the graph is taken as a masked token, on purpose (`token_generator.h`); only NaN and +Inf fail the reply | A broken graph that gives -Inf for some tokens of a row finishes, choosing among the others | None needed |
 
 ## Generic cast check tests
 
