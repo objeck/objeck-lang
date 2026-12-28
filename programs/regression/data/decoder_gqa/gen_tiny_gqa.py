@@ -23,7 +23,9 @@ runs to its limit.
     mask_probe.onnx fixed.onnx with logits that also depend on the attention mask's length
                     and on how many ones it has: a mask of another shape or count writes
                     other tokens
-    expected_ids.txt  the tokens of all of these, from a loop written here over ONNX Runtime
+    two_lengths.onnx  no decoder: two inputs whose dimensions, Length and length, differ
+                    only in case, for the free_dimension settings
+    expected_ids.txt  the tokens of all of these but two_lengths.onnx, from a loop written here over ONNX Runtime
                     on the CPU with a cache that grows and no buffer written in place. The
                     probe's are model.onnx's logits with the probe's two rows added here.
 
@@ -136,6 +138,18 @@ def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=Fa
     return model
 
 
+def two_lengths():
+    """Two inputs passed through, each of one dimension, named Length and length."""
+    names = (("first", "Length"), ("second", "length"))
+    nodes = [helper.make_node("Identity", [name], [name + "_out"]) for name, _ in names]
+    inputs = [helper.make_tensor_value_info(name, TensorProto.FLOAT, [length]) for name, length in names]
+    outputs = [helper.make_tensor_value_info(name + "_out", TensorProto.FLOAT, [length]) for name, length in names]
+    model = helper.make_model(helper.make_graph(nodes, "two_lengths", inputs, outputs),
+                              producer_name="gen_tiny_gqa", opset_imports=[helper.make_opsetid("", 14)])
+    model.ir_version = 7
+    return model
+
+
 def write(name, value):
     with open(os.path.join(HERE, name), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(value)
@@ -229,6 +243,7 @@ def main():
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")
+    onnx.save(two_lengths(), os.path.join(HERE, "two_lengths.onnx"))
     check()
 
 

@@ -893,7 +893,27 @@ class LocalModelsTextGenerator {
 		config := Cpu(Nil);
 		config->Insert("free_dimension.Length", "1");
 		config->Insert("free_dimension.length", "24");
-		Report("dimensions Length and length are both set", Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		both := Session->New("data/decoder_gqa/two_lengths.onnx", config);
+		Report("dimensions Length and length are both set", both->IsOpen());
+		if(both->IsOpen()) {
+			inputs := both->GetModelInfo()->GetInputs();
+			Report("each to its own value", inputs->Size() = 2 & inputs->Get(0)->GetShape()[0] = 1 &
+				inputs->Get(1)->GetShape()[0] = 24);
+		};
+		both->Close();
+		# a session_config. entry is read whatever the case of its prefix, and the name after it
+		# is ONNX Runtime's own, where case tells two apart
+		config := Cpu(Nil);
+		config->Insert("Session_Config.", "1");
+		Report("an unnamed Session_Config. entry is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("session_config.custom.Mode", "1");
+		config->Insert("session_config.custom.mode", "2");
+		Report("entries custom.Mode and custom.mode are both set", Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("session_config.custom.mode", "1");
+		config->Insert("Session_Config.custom.mode", "1");
+		Report("one entry twice is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
 		config := Cpu(Nil);
 		config->Insert("free_dimension.length", "24");
 		config->Insert("Free_Dimension.length", "24");

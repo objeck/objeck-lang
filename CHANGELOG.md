@@ -883,6 +883,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
   which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
   generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.
+  Where there is no memory for the folder's buffer as the model opens, `TextGenerator` runs it without
+  one; a later stream that finds none fails and names `kv_share_buffer`.
   On DirectML a graph written in place that still has an open length, the attention mask's included, is
   refused with the `free_dimension.<name>` setting that fixes it. With `kv_share_buffer` `0` such a graph
   is run there without a KV cache, as above. The folder's word is about the decoder it names, however the

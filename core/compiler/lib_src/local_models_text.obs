@@ -796,6 +796,8 @@ reply->GetText()->PrintLine();
 			# vision file is looked for. The session opened to ask is the one the generator keeps
 			graph : String;
 			text_named := false;
+			# whether the session was given a buffer the folder asked for
+			buffered := false;
 			if(decoder_given) {
 				graph := GraphPath(config, Nil);
 				if(graph = Nil) {
@@ -823,10 +825,12 @@ reply->GetText()->PrintLine();
 					return;
 				};
 				text_named := TakesIds(@session);
+				buffered := options <> asked;
 				# a decoder that takes embeddings is opened again, without the buffer
-				if(<>text_named & options <> asked) {
+				if(<>text_named & buffered) {
 					@session->Close();
 					@session := Nil;
+					buffered := false;
 				};
 			};
 
@@ -964,6 +968,7 @@ reply->GetText()->PrintLine();
 					decoder_options := DecoderOptions(options, graph, in_place, @context, genai_model);
 				};
 				@session := VisionLanguage->Start(graph, decoder_options, options);
+				buffered := decoder_options <> options;
 			};
 			if(<>@session->IsOpen()) {
 				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
@@ -982,6 +987,29 @@ reply->GetText()->PrintLine();
 				@error := "the graph '{$graph}' cannot be run: {$reason}";
 				CloseSessions();
 				return;
+			};
+
+			# A buffer the folder asked for is as long as the export's context on DirectML, and
+			# the first sequence allocates it. Where there is no memory for it, the model is run
+			# as without it: found now, while no stream holds the session
+			if(buffered & <>probe->Start([0])) {
+				reason := probe->GetError();
+				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
+				probe->Close();
+				@session->Close();
+				@session := VisionLanguage->Start(graph, options, options);
+				if(<>@session->IsOpen()) {
+					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					CloseSessions();
+					return;
+				};
+				probe := NewGenerator(TextOptions->New());
+				if(<>probe->IsOpen()) {
+					reason := probe->GetError();
+					@error := "the graph '{$graph}' cannot be run: {$reason}";
+					CloseSessions();
+					return;
+				};
 			};
 			probe->Close();
 

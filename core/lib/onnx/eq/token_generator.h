@@ -416,9 +416,19 @@ static std::string make_shared_buffers(TokenGeneratorState& generator, int64_t r
    // on DirectML a cache that grows is no way out: without the buffer a graph made for one is
    // run with no cache at all
    const std::string no_memory = "there is no memory for a KV buffer of " + std::to_string(rows) + " tokens; " +
-      (generator.on_device ? "ask for fewer with the session's kv_share_buffer setting, or 0 to run without the buffer"
+      (generator.on_device ? "each open generator has its own: close one, or ask for fewer with the session's "
+                             "kv_share_buffer setting, or 0 to run without the buffer"
                            : "set the session's kv_share_buffer to 0 for a cache that grows");
    std::vector<SharedKvTensor> buffers(count);
+   // for tests (kv_buffer_directml.obs): as though there were no memory
+#ifdef _WIN32
+   size_t set = 0;
+   if(getenv_s(&set, nullptr, 0, "OBJECK_ONNX_NO_KV_MEMORY") == 0 && set > 0) {
+#else
+   if(std::getenv("OBJECK_ONNX_NO_KV_MEMORY")) {
+#endif
+      return no_memory;
+   }
    try {
       Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
       for(size_t k = 0; k < count; ++k) {

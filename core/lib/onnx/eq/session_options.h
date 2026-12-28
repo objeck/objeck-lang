@@ -131,7 +131,7 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
       const std::string& value = option.second;
       const std::string folded = fold_key(key);
 
-      if(key.compare(0, prefix_size, PREFIX) == 0) {
+      if(folded.compare(0, prefix_size, PREFIX) == 0) {
          if(key.size() == prefix_size) {
             refuse_option(key, value, "name the ONNX Runtime key after session_config., for example session_config.session.disable_prepacking");
             return false;
@@ -227,18 +227,21 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
    }
 
    // One setting under two spellings ("kv_share_buffer" and "KV_Share_Buffer") is refused: which
-   // of the two values was read last would depend on the order of a hash table. The dimension
-   // after free_dimension. is the graph's own name, where case tells two apart.
+   // of the two values was read last would depend on the order of a hash table. The name after
+   // session_config. or free_dimension. is ONNX Runtime's or the graph's own, where case tells
+   // two apart.
+   const auto setting = [&](const std::string& key) {
+      std::string name = fold_key(key);
+      const size_t prefix = name.compare(0, prefix_size, PREFIX) == 0 ? prefix_size :
+         name.compare(0, dimension_size, DIMENSION) == 0 ? dimension_size : 0;
+      if(prefix) {
+         name.replace(prefix, std::string::npos, key, prefix, std::string::npos);
+      }
+      return name;
+   };
    for(size_t i = 0; i < consumed.size(); ++i) {
       for(size_t k = i + 1; k < consumed.size(); ++k) {
-         std::string one = fold_key(consumed[i]), two = fold_key(consumed[k]);
-         if(one.compare(0, dimension_size, DIMENSION) == 0) {
-            one.replace(dimension_size, std::string::npos, consumed[i], dimension_size, std::string::npos);
-         }
-         if(two.compare(0, dimension_size, DIMENSION) == 0) {
-            two.replace(dimension_size, std::string::npos, consumed[k], dimension_size, std::string::npos);
-         }
-         if(one == two) {
+         if(setting(consumed[i]) == setting(consumed[k])) {
             refuse_option(consumed[k], options[consumed[k]], ("given once; '" + consumed[i] + "' is the same setting").c_str());
             return false;
          }
