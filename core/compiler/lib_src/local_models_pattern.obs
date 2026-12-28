@@ -512,8 +512,20 @@ bundle API.LocalModels {
 		# matching
 		# ------------------------------------------------------------------------------------
 		# the text with every match, found left to right on the text as it came, written as
-		# 'replacement'
-		method : public : Replace(points : Int[], replacement : Int[]) ~ Int[] {
+		# 'replacement'; Nil when that text is longer than 'limit', which is at least the length
+		# of the text given
+		method : public : Replace(points : Int[], replacement : Int[], limit : Int) ~ Int[] {
+			result := Substitute(points, replacement, limit);
+			if(result <> Nil) {
+				if(result->Size() > limit) {
+					return Nil;
+				};
+			};
+			return result;
+		}
+
+		# Replace, giving up as soon as the text is too long
+		method : Substitute(points : Int[], replacement : Int[], limit : Int) ~ Int[] {
 			size := points->Size();
 			# tokenizers finds nothing in an empty text
 			if(size = 0 | <>CanMatch(points)) {
@@ -526,16 +538,16 @@ bundle API.LocalModels {
 				follow := @next[@start];
 				set := @sets->Get(@set_of[@start]);
 				if(@ops[follow] = Op->MATCH) {
-					return Each(points, set, replacement);
+					return Each(points, set, replacement, limit);
 				};
 				if(@ops[follow] = Op->SPLIT & @next[follow] = @start & @ops[@other[follow]] = Op->MATCH) {
-					return Runs(points, set, replacement);
+					return Runs(points, set, replacement, limit);
 				};
 			};
 			if(@ops[@start] = Op->LINE_START) {
 				follow := @next[@start];
 				if(@ops[follow] = Op->CHARACTER & @ops[@next[follow]] = Op->MATCH) {
-					return Starts(points, @sets->Get(@set_of[follow]), replacement);
+					return Starts(points, @sets->Get(@set_of[follow]), replacement, limit);
 				};
 			};
 
@@ -559,6 +571,9 @@ bundle API.LocalModels {
 					};
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
+					};
+					if(out->Size() > limit) {
+						return Nil;
 					};
 					kept := stop;
 					last := stop;
@@ -591,12 +606,15 @@ bundle API.LocalModels {
 			return false;
 		}
 
-		method : Each(points : Int[], set : PatternSet, replacement : Int[]) ~ Int[] {
+		method : Each(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
 			out := IntVector->New();
 			each(i : points) {
 				if(set->Has(points[i])) {
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
+					};
+					if(out->Size() > limit) {
+						return Nil;
 					};
 				}
 				else {
@@ -606,7 +624,7 @@ bundle API.LocalModels {
 			return out->ToArray();
 		}
 
-		method : Runs(points : Int[], set : PatternSet, replacement : Int[]) ~ Int[] {
+		method : Runs(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
 			out := IntVector->New();
 			inside := false;
 			each(i : points) {
@@ -614,6 +632,9 @@ bundle API.LocalModels {
 					if(<>inside) {
 						each(r : replacement) {
 							out->AddBack(replacement[r]);
+						};
+						if(out->Size() > limit) {
+							return Nil;
 						};
 						inside := true;
 					};
@@ -626,7 +647,7 @@ bundle API.LocalModels {
 			return out->ToArray();
 		}
 
-		method : Starts(points : Int[], set : PatternSet, replacement : Int[]) ~ Int[] {
+		method : Starts(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
 			out := IntVector->New();
 			found := false;
 			previous := 10;
@@ -635,6 +656,9 @@ bundle API.LocalModels {
 				if(previous = 10 & set->Has(cp)) {
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
+					};
+					if(out->Size() > limit) {
+						return Nil;
 					};
 					found := true;
 				}

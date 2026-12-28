@@ -122,6 +122,14 @@ goes on. Remove an entry in the change that fixes it.
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 
+## Tokenizers and the text normaliser (`API.LocalModels`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The limit on how far `Replace` steps lengthen a text covers a Unigram tokenizer's clean-up only, not a BPE normalizer's or a decoder's | A `tokenizer.json` written to do it can exhaust memory | Use model folders from a source you trust |
+| The pattern comparison in `local_models_unigram` compares decoded text, not ids | A wrong id that decodes to the same text (U+FFFD) would pass | None needed |
+| The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

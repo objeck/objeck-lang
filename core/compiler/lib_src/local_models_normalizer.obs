@@ -26,7 +26,11 @@ bundle API.LocalModels {
 	  percent".
 	- Ordinals whose ending agrees: "1st", "22nd", "113th".
 	- Money with $, £, € and ¥: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M".
-	- Times: "9:00", "13:30", "10:05 pm", "7am", with the hour 0 to 23.
+	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
+	  is written "09", when "at", "by", "until", "till", "before", "after", "around", "since",
+	  "from" or "between" comes before it, when "UTC" or "GMT" follows, or as the second of "from
+	  9:00 to 17:00" (also "and", "or"). Otherwise it may be a score and is left as written. "am"
+	  or "pm" is read with a number only on the same line.
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
@@ -39,10 +43,12 @@ bundle API.LocalModels {
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
 	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash".
 
-	Left as written, among others: ranges and scores ("5-10", "3:1"), fractions and dates
+	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), fractions and dates
 	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers, "St.",
 	"m", "in" and "s" after a number, Roman numerals, and numbers joined to letters ("A4",
 	"COVID-19").
+
+	One object can be used by several threads at once.
 	~#
 	class TextNormalizer {
 		@enabled : Bool;
@@ -53,15 +59,15 @@ bundle API.LocalModels {
 		@gaps : Vector<String>;
 		@tail : String;
 
-		# the words of numbers, units and months, built once
-		@ones : static : String[];
-		@tens : static : String[];
-		@symbols : static : String[];
-		@singular : static : String[];
-		@plural : static : String[];
-		@months : static : String[];
-		@short : static : String[];
-		@short_months : static : Int[];
+		# the words of numbers, units and months, built when first needed
+		@ones : String[];
+		@tens : String[];
+		@symbols : String[];
+		@singular : String[];
+		@plural : String[];
+		@months : String[];
+		@short : String[];
+		@short_months : Int[];
 
 		#~
 		A normalizer that is on, and reads a slash date month first.
@@ -108,6 +114,13 @@ bundle API.LocalModels {
 			if(text = Nil | <>@enabled) {
 				return text;
 			};
+			# a call works on a normalizer of its own, so that threads can share this one
+			call := TextNormalizer->New();
+			call->SetDayFirst(@day_first);
+			return call->Rewrite(text);
+		}
+
+		method : private : Rewrite(text : String) ~ String {
 			Cut(text);
 
 			out := String->New();
@@ -123,13 +136,10 @@ bundle API.LocalModels {
 				i += used;
 			};
 			out->Append(@tail);
-			@words := Nil;
-			@gaps := Nil;
 			return out;
 		}
 
-		# two threads racing here each build the same tables; either result is right
-		function : private : Load() ~ Nil {
+		method : private : Load() ~ Nil {
 			if(@short_months = Nil) {
 				@ones := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
 					"ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
@@ -336,7 +346,7 @@ bundle API.LocalModels {
 			return value;
 		}
 
-		function : private : Small(value : Int) ~ String {
+		method : private : Small(value : Int) ~ String {
 			if(value < 20) {
 				Load();
 				return String->New(@ones[value]);
@@ -351,7 +361,7 @@ bundle API.LocalModels {
 		}
 
 		# 0 to 999
-		function : private : Hundreds(value : Int) ~ String {
+		method : private : Hundreds(value : Int) ~ String {
 			if(value < 100) {
 				return Small(value);
 			};
@@ -365,7 +375,7 @@ bundle API.LocalModels {
 		}
 
 		# 0 to 999,999,999,999,999
-		function : private : Cardinal(value : Int) ~ String {
+		method : private : Cardinal(value : Int) ~ String {
 			if(value < 1000) {
 				return Hundreds(value);
 			};
@@ -393,7 +403,7 @@ bundle API.LocalModels {
 		}
 
 		# each digit on its own
-		function : private : Spelled(digits : String) ~ String {
+		method : private : Spelled(digits : String) ~ String {
 			said := String->New();
 			size := digits->Size();
 			for(i := 0; i < size; i += 1;) {
@@ -406,7 +416,7 @@ bundle API.LocalModels {
 		}
 
 		# 1100 to 2099 as two pairs: nineteen eighty-four, nineteen oh five, nineteen hundred
-		function : private : Year(value : Int) ~ String {
+		method : private : Year(value : Int) ~ String {
 			said := Small(value / 100);
 			rest := value % 100;
 			if(rest = 0) {
@@ -420,7 +430,7 @@ bundle API.LocalModels {
 		}
 
 		# a year as it is read in a date
-		function : private : DateYear(value : Int) ~ String {
+		method : private : DateYear(value : Int) ~ String {
 			if(value >= 2000 & value < 2010) {
 				return Cardinal(value);
 			};
@@ -531,7 +541,7 @@ bundle API.LocalModels {
 		# ------------------------------------------------------------------------------------
 		# ordinals and decades
 		# ------------------------------------------------------------------------------------
-		function : private : OrdinalWords(value : Int) ~ String {
+		method : private : OrdinalWords(value : Int) ~ String {
 			said := Cardinal(value);
 			# the last word becomes the ordinal one
 			from_end := said->Size() - 1;
@@ -748,7 +758,7 @@ bundle API.LocalModels {
 					return 0;
 				};
 				said->Append(number);
-				said->Append(' ');
+				said->Append(used = 2 ? @gaps->Get(i + 1) : " ");
 				said->Append(scale);
 				said->Append(' ');
 				said->Append(many);
@@ -797,7 +807,7 @@ bundle API.LocalModels {
 		# units
 		# ------------------------------------------------------------------------------------
 		# the words of a unit's abbreviation: singular, or plural, or Nil
-		function : private : Unit(symbol : String, single : Bool) ~ String {
+		method : private : Unit(symbol : String, single : Bool) ~ String {
 			Load();
 			each(i : @symbols) {
 				if(symbol->Equals(@symbols[i])) {
@@ -850,7 +860,7 @@ bundle API.LocalModels {
 
 			out->Append(lead);
 			out->Append(said);
-			out->Append(' ');
+			out->Append(used = 2 ? @gaps->Get(i + 1) : " ");
 			out->Append(unit);
 			out->Append(after);
 			return used;
@@ -910,7 +920,7 @@ bundle API.LocalModels {
 					};
 				};
 			}
-			else if(trail->Size() = 0 & i + 1 < @words->Size()) {
+			else if(trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
 				next := @words->Get(i + 1);
 				end := next->Size();
 				while(end > 0 & IsClosing(next->Get(end - 1))) {
@@ -936,6 +946,10 @@ bundle API.LocalModels {
 			if(half <> Nil & (hour < 1 | hour > 12)) {
 				return 0;
 			};
+			# on its own H:MM may be a score
+			if(half = Nil & <>LeadingZero(core) & <>Introduced(i) & <>Zoned(i, trail)) {
+				return 0;
+			};
 
 			said := Small(hour);
 			if(minutes = 0) {
@@ -950,7 +964,7 @@ bundle API.LocalModels {
 			out->Append(lead);
 			out->Append(said);
 			if(half <> Nil) {
-				out->Append(' ');
+				out->Append(used = 2 ? @gaps->Get(i + 1) : " ");
 				out->Append(half);
 				# "a.m." ends in the period that was taken off the word
 				if(after->Size() > 0 & after->Get(0) = '.') {
@@ -959,6 +973,101 @@ bundle API.LocalModels {
 			};
 			out->Append(after);
 			return used;
+		}
+
+		# whether no line break comes before the chunk at i
+		method : SameLine(i : Int) ~ Bool {
+			gap := @gaps->Get(i);
+			size := gap->Size();
+			for(j := 0; j < size; j += 1;) {
+				c := gap->Get(j)->As(Int);
+				if((c >= 0x0A & c <= 0x0D) | c = 0x85 | c = 0x2028 | c = 0x2029) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# "09:30": an hour of two digits, the first a zero
+		function : private : LeadingZero(word : String) ~ Bool {
+			return word->Size() > 2 & word->Get(0) = '0' & IsDigit(word->Get(1)) & word->Get(2) = ':';
+		}
+
+		# whether the words before the chunk at i say that it is a time: "at 3:10", and the
+		# second of "from 3:10 to 4:20"
+		method : Introduced(i : Int) ~ Bool {
+			if(i < 1) {
+				return false;
+			};
+			if(Leads(@words->Get(i - 1))) {
+				return true;
+			};
+			if(i < 2) {
+				return false;
+			};
+			link := @words->Get(i - 1);
+			if(<>link->Equals("to") & <>link->Equals("and") & <>link->Equals("or")) {
+				return false;
+			};
+
+			# the time before the link: its opening marks and a comma set aside
+			word := @words->Get(i - 2);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			if(stop > start & word->Get(stop - 1) = ',') {
+				stop -= 1;
+			};
+			word := Part(word, start, stop);
+
+			colon := word->Find(':');
+			if(colon < 1 | colon > 2 | colon + 3 > word->Size()) {
+				return false;
+			};
+			if(<>AllDigits(Part(word, 0, colon)) | <>AllDigits(Part(word, colon + 1, colon + 3))) {
+				return false;
+			};
+			rest := Part(word, colon + 3, word->Size());
+			if(rest->Size() > 0) {
+				return Meridiem(rest) <> Nil;
+			};
+			if(LeadingZero(word)) {
+				return true;
+			};
+			return i > 2 & Leads(@words->Get(i - 3));
+		}
+
+		# a word that a time follows
+		function : private : Leads(word : String) ~ Bool {
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			if(stop > start & word->Get(stop - 1) = ':') {
+				stop -= 1;
+			};
+			lower := Part(word, start, stop)->ToLower();
+			leads := ["at", "by", "until", "till", "before", "after", "around", "since", "from", "between"];
+			each(i : leads) {
+				if(lower->Equals(leads[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# "14:05 UTC"
+		method : Zoned(i : Int, trail : String) ~ Bool {
+			if(trail->Size() > 0 | i + 1 >= @words->Size()) {
+				return false;
+			};
+			zone := Split(i + 1)[0];
+			return zone->Equals("UTC") | zone->Equals("GMT");
 		}
 
 		# whether the chunk at i begins a sentence: it is past the end or capitalized
@@ -974,7 +1083,7 @@ bundle API.LocalModels {
 		# dates
 		# ------------------------------------------------------------------------------------
 		# the full name of a month written in full or short, or Nil; capitalized only
-		function : private : Month(word : String) ~ String {
+		method : private : Month(word : String) ~ String {
 			# every month is at least three characters and begins with a capital
 			if(word->Size() < 3) {
 				return Nil;
@@ -999,7 +1108,7 @@ bundle API.LocalModels {
 			return Nil;
 		}
 
-		function : private : MonthName(month : Int) ~ String {
+		method : private : MonthName(month : Int) ~ String {
 			Load();
 			return @months[month - 1];
 		}
@@ -1189,7 +1298,7 @@ bundle API.LocalModels {
 			return 0;
 		}
 
-		function : private : MonthNumber(name : String) ~ Int {
+		method : private : MonthNumber(name : String) ~ Int {
 			for(m := 1; m <= 12; m += 1;) {
 				if(name->Equals(MonthName(m))) {
 					return m;
@@ -1334,7 +1443,7 @@ bundle API.LocalModels {
 		# ------------------------------------------------------------------------------------
 		# an address written out: the names kept, each mark and digit spoken; Nil when it has
 		# a character that has no name here
-		function : private : Spoken(text : String) ~ String {
+		method : private : Spoken(text : String) ~ String {
 			said := String->New();
 			size := text->Size();
 			word := false;

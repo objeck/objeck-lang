@@ -181,6 +181,8 @@ It runs two kinds of tokenizer: BPE with byte fallback (the byte-level tokenizer
 
 A Unigram tokenizer's clean-up rules may hold regular expressions. They are run by a small matcher of their own, in time that grows with the length of the text, and it accepts only this: literal characters, escaped punctuation, `\n` `\r` `\t`, `\s` `\S`, `\p{Cc}` `\p{N}` `\p{Alphabetic}`, character classes (not negated), `(?:...)`, `|`, a greedy `+`, `^` and `$` (line ends, as in the `tokenizers` library), and lookarounds of one character. Anything else refuses the tokenizer by name.
 
+A Unigram tokenizer has two limits. A vocabulary token longer than 256 characters refuses the tokenizer. `Replace` steps may make a text at most 16 times as long, plus 1,024 characters; past that `Encode` returns `Nil` and `GetError` says why. A model with `"unk_id": null` encodes what its tokens cover, and `Encode` fails the same way on a text that needs an unknown token.
+
 - **A special token written in the input is read as that token**, as Hugging Face reads it. Do not paste untrusted text into a prompt and expect its `<|im_end|>` to stay text.
 - **One thread per object.** A tokenizer caches the pieces it has merged.
 - **Load it once.** A large `tokenizer.json` takes a few seconds.
@@ -201,7 +203,7 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 |---|---|
 | `1,250`, `-5`, `3.14`, `50%` | one thousand two hundred fifty; minus five; three point one four; fifty percent |
 | `21st`, `1984`, `the 1990s` | twenty-first; nineteen eighty-four; the nineteen nineties |
-| `13:30`, `7pm` | thirteen thirty; seven p.m. |
+| `at 13:30`, `7pm` | at thirteen thirty; seven p.m. |
 | `2026-12-28`, `Jan. 5, 2026` | December twenty-eighth, twenty twenty-six; January fifth, twenty twenty-six |
 | `$1.01`, `£3.50`, `$5 million` | one dollar and one cent; three pounds and fifty pence; five million dollars |
 | `5km`, `100 mph`, `16GB` | five kilometers; one hundred miles per hour; sixteen gigabytes |
@@ -210,17 +212,20 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 
 | Call | What it does |
 |---|---|
-| `Normalize(text)` | the text as it is read; spaces and line breaks are kept, `Nil` gives `Nil` |
+| `Normalize(text)` | the text as it is read; line breaks and the spaces between words are kept, `Nil` gives `Nil` |
 | `SetEnabled(false)` | returns the text as given; it is on by default |
 | `SetDayFirst(true)` | reads `3/4/2026` as April third; month first by default |
 
 Some readings are choices, and can be wrong for your text:
 
 - A date written with slashes is month first (US) unless that is impossible.
+- `3:10` can be a time or a score. It is read as a time when the hour is written `09`, when `am` or `pm` follows on the same line, when `at`, `by`, `until`, `till`, `before`, `after`, `around`, `since`, `from` or `between` comes before it, when `UTC` or `GMT` follows, or as the second of `from 9:00 to 17:00` (also `and`, `or`). Otherwise it is left as written.
 - A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
 - A capitalized month followed by a number from 1 to 31 is read as a date, so `May 5 people` becomes `May fifth people` and `April 31` becomes `April thirty-one`.
 
 What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
+
+One `TextNormalizer` can be used by several threads at once.
 
 ## Chat templates
 

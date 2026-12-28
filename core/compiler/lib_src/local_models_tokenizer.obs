@@ -280,6 +280,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(previous < size) {
 				EncodeSegment(TextUnicode->Slice(points, previous, size), out);
 			};
+			# a segment that did not encode
+			if(@error <> Nil) {
+				return Nil;
+			};
 
 			if(add_special_tokens) {
 				each(j : @suffix_ids) {
@@ -402,7 +406,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					else if(kind = TokenizerStep->Kind->BYTE_LEVEL) {
 						partial := true;
 					};
-					tokens := RunDecoder(step, tokens, <>after);
+					# after Fuse a Metaspace step sees one token, the first of the text, wherever
+					# the part lies, and leaves out every delimiter in it
+					tokens := RunDecoder(step, tokens, <>after | (fused & kind = TokenizerStep->Kind->METASPACE));
 					if(kind = TokenizerStep->Kind->FUSE | kind = TokenizerStep->Kind->BYTE_LEVEL) {
 						fused := true;
 					};
@@ -448,8 +454,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# encoding
 		# ------------------------------------------------------------------------------------
 		method : EncodeSegment(points : Int[], out : IntVector) ~ Nil {
+			# for Unigram, how long the Replace steps may make the text
+			limit := 16 * points->Size() + 1024;
 			each(step in @normalizers) {
-				points := Normalize(step, points);
+				points := Normalize(step, points, limit);
+				if(points = Nil) {
+					Fail("tokenizer.json's Replace steps make the text longer than 16 times its length, plus 1024 characters");
+					return;
+				};
 			};
 
 			if(@normal_added->IsEmpty()) {
@@ -491,13 +503,18 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 		}
 
-		method : Normalize(step : TokenizerStep, points : Int[]) ~ Int[] {
+		# Nil when a Replace step of a Unigram tokenizer would make the text longer than 'limit'
+		method : Normalize(step : TokenizerStep, points : Int[], limit : Int) ~ Int[] {
 			kind := step->GetKind();
+			# a text already longer, by a Prepend or NFC, may stay as long as it is
+			if(limit < points->Size()) {
+				limit := points->Size();
+			};
 			if(kind = TokenizerStep->Kind->NFC) {
 				return TextUnicode->Nfc(points);
 			};
 			if(kind = TokenizerStep->Kind->REGEX) {
-				return step->GetPattern()->Replace(points, step->GetReplacement());
+				return step->GetPattern()->Replace(points, step->GetReplacement(), limit);
 			};
 			if(kind = TokenizerStep->Kind->TRIM) {
 				size := points->Size();
@@ -518,8 +535,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				return stop - start = size ? points : TextUnicode->Slice(points, start, stop);
 			};
 			if(kind = TokenizerStep->Kind->PREPEND) {
-				# tokenizers puts nothing before an empty text
-				if(points->Size() = 0) {
+				# tokenizers puts nothing before an empty text; BPE here always has, and still does
+				if(@unigram & points->Size() = 0) {
 					return points;
 				};
 				prefix := step->GetContent();
@@ -527,6 +544,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				Runtime->Copy(joined, 0, prefix, 0, prefix->Size());
 				Runtime->Copy(joined, prefix->Size(), points, 0, points->Size());
 				return joined;
+			};
+			if(@unigram) {
+				return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement(), limit);
 			};
 			return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement());
 		}
@@ -661,6 +681,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			ids : Int[];
 			if(@unigram) {
 				ids := BestPieces(word);
+				if(ids = Nil) {
+					Fail("the text needs an unknown token, and tokenizer.json's Unigram model has none");
+					return;
+				};
 			}
 			else if(@ignore_merges) {
 				whole := WholeWord(word);
@@ -683,7 +707,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 
 		# Unigram: the pieces of the best total score (Viterbi), the first found of equals. A
 		# character no piece is takes the unknown token at a penalty; a run of those is one
-		# unknown piece, written as its bytes' <0xHH> tokens when the model falls back to bytes
+		# unknown piece, written as its bytes' <0xHH> tokens when the model falls back to bytes.
+		# Nil when the unknown token is taken and the model has none, as tokenizers fails
 		method : BestPieces(word : Int[]) ~ Int[] {
 			size := word->Size();
 			best := Float->New[size + 1];
@@ -721,6 +746,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				if(<>single) {
 					score := @unk_score + till;
 					if(came[start + 1] < 0 | score > best[start + 1]) {
+						if(@unk_id < 0) {
+							return Nil;
+						};
 						best[start + 1] := score;
 						came[start + 1] := start;
 						ids[start + 1] := @unk_id;
@@ -1348,9 +1376,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(count = 0 | count > 4 * 1024 * 1024) {
 				return Fail("tokenizer.json's vocabulary is empty or too large");
 			};
-			unk := Whole(Member(model, "unk_id"), count);
-			if(unk < 0) {
-				return Fail("tokenizer.json's Unigram model has no unk_id in its vocabulary");
+			# null is a model with no unknown token: a text that needs one does not encode
+			unk := -1;
+			value := Member(model, "unk_id");
+			if(value = Nil | value->GetType() <> JsonElement->JsonType->NULL) {
+				unk := Whole(value, count);
+				if(unk < 0) {
+					return Fail("tokenizer.json's Unigram model has no unk_id in its vocabulary");
+				};
 			};
 
 			@tokens := String->New[AddedTop(root, count)];
@@ -1381,6 +1414,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@ids->Insert(piece, IntRef->New(i));
 				@token_count += 1;
 				points := TextUnicode->Points(piece);
+				# the encoder's work at each character grows with the longest piece
+				if(points->Size() > 256) {
+					return Fail("tokenizer.json's vocabulary has a token longer than 256 characters");
+				};
 				if(points->Size() > 0) {
 					@pieces->Add(TokenizerAdded->New(points, i, false, false));
 				};
@@ -1670,7 +1707,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# one not run here
 		method : Metaspace(element : JsonElement) ~ TokenizerStep {
 			mark := Text(element, "replacement");
-			if(mark = Nil | <>Missing(element, "add_prefix_space")) {
+			if(mark = Nil) {
 				return Nil;
 			};
 			points := TextUnicode->Points(mark);
@@ -1683,6 +1720,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 			if(<>scheme->Equals("always") & <>scheme->Equals("never")) {
 				return Nil;
+			};
+			# the older add_prefix_space: true changes nothing, false goes with "never" only
+			if(<>Missing(element, "add_prefix_space")) {
+				type := Member(element, "add_prefix_space")->GetType();
+				if(type <> JsonElement->JsonType->TRUE &
+						(type <> JsonElement->JsonType->FALSE | <>scheme->Equals("never"))) {
+					return Nil;
+				};
 			};
 			step := TokenizerStep->New(TokenizerStep->Kind->METASPACE);
 			step->SetContent(points);
@@ -1812,8 +1857,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				table := @raw_added;
 				if(Flag(entry, "normalized")) {
 					# tokenizers matches the normalized form of the content in normalized text
+					limit := 16 * points->Size() + 1024;
 					each(step in @normalizers) {
-						points := Normalize(step, points);
+						points := Normalize(step, points, limit);
+						if(points = Nil) {
+							return Fail("tokenizer.json's Replace steps make the added token '{$content}' too long");
+						};
 					};
 					table := @normal_added;
 					# and the token it decodes to is that form; GetId still takes the content
@@ -2432,6 +2481,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		}
 
 		function : Replace(points : Int[], sought : Int[], replacement : Int[]) ~ Int[] {
+			return Replace(points, sought, replacement, -1);
+		}
+
+		# Nil when the text would be longer than 'limit'; no limit when that is negative
+		function : Replace(points : Int[], sought : Int[], replacement : Int[], limit : Int) ~ Int[] {
 			size := points->Size();
 			length := sought->Size();
 			out := IntVector->New();
@@ -2447,12 +2501,18 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					each(k : replacement) {
 						out->AddBack(replacement[k]);
 					};
+					if(limit >= 0 & out->Size() > limit) {
+						return Nil;
+					};
 					i += length;
 				}
 				else {
 					out->AddBack(points[i]);
 					i += 1;
 				};
+			};
+			if(limit >= 0 & out->Size() > limit) {
+				return Nil;
 			};
 			return out->ToArray();
 		}

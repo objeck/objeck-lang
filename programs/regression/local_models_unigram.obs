@@ -29,6 +29,11 @@ class Test {
 		Patterns();
 		Refusals();
 		Pieces();
+		EmptiedText();
+		FusedMetaspace();
+		NoUnknown();
+		OldMetaspace();
+		Bounds();
 		LongText();
 
 		File->Delete("{$@folder}/tokenizer.json");
@@ -236,8 +241,6 @@ class Test {
 			Open("{\"pre_tokenizer\":{\"type\":\"WhitespaceSplit\"},\"model\":{$model}}"), "WhitespaceSplit");
 		Refused("Metaspace with prepend_scheme first",
 			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"first\"},\"model\":{$model}}"), "Metaspace");
-		Refused("the old add_prefix_space",
-			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"add_prefix_space\":true},\"model\":{$model}}"), "Metaspace");
 		Refused("a delimiter of two characters",
 			Open("{\"decoder\":{\"type\":\"Metaspace\",\"replacement\":\"ab\"},\"model\":{$model}}"), "Metaspace");
 		Refused("a normalizer not run", Open("{\"normalizer\":{\"type\":\"Precompiled\"},\"model\":{$model}}"), "Precompiled");
@@ -283,6 +286,138 @@ class Test {
 		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":true,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"<0x78>\",0],[\"<0x79>\",0]]}}");
 		Gives(tokenizer, "a run of unknown characters as its bytes", "axyxa", "1 2 3 2 1");
 		Gives(tokenizer, "a byte with no token: the whole run is unknown", "axza", "1 0 1");
+	}
+
+	# a normalizer that erases a text, then puts something in front of it: tokenizers gives
+	# nothing, which Unigram follows; BPE still gives the prefix, as it did before
+	function : EmptiedText() ~ Nil {
+		normalizer := "{\"type\":\"Sequence\",\"normalizers\":[{\"type\":\"Replace\",\"pattern\":{\"String\":\"x\"},\"content\":\"\"},{\"type\":\"Prepend\",\"prepend\":\"▁\"}]}";
+		tokenizer := Open("{\"normalizer\":{$normalizer},\"model\":{\"type\":\"BPE\",\"vocab\":{\"▁\":0},\"merges\":[]}}");
+		Gives(tokenizer, "BPE puts the prefix before an erased text", "x", "0");
+		Gives(tokenizer, "BPE encodes no text as nothing", "", "");
+		tokenizer := Open("{\"normalizer\":{$normalizer},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"▁\",-1]]}}");
+		Gives(tokenizer, "Unigram puts nothing before an erased text", "x", "");
+	}
+
+	# a Metaspace decoder after Fuse sees one token, the first: every delimiter in it goes, as
+	# tokenizers 0.22.2 and 0.23.3 give, and a stream agrees
+	function : FusedMetaspace() ~ Nil {
+		decoder := "{\"type\":\"Sequence\",\"decoders\":[{\"type\":\"Fuse\"},{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"always\"}]}";
+		vocab := "[[\"<unk>\",0],[\"▁one\",-1],[\"▁two\",-1],[\"▁\",-2]]";
+		tokenizer := Open("{\"decoder\":{$decoder},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Streams(tokenizer, "two words", [1, 2], "onetwo");
+		Streams(tokenizer, "a delimiter alone", [3, 1, 3, 2], "onetwo");
+
+		# without Fuse, only the first token loses its delimiter
+		decoder := "{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"always\"}";
+		tokenizer := Open("{\"decoder\":{$decoder},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Streams(tokenizer, "two words apart", [1, 2], "one two");
+	}
+
+	function : Streams(tokenizer : TextTokenizer, what : String, ids : Int[], want : String) ~ Nil {
+		whole := tokenizer->Decode(ids);
+		stream := TokenizerStream->New(tokenizer);
+		pieces := String->New();
+		each(i : ids) {
+			pieces->Append(stream->Add(ids[i]));
+		};
+		pieces->Append(stream->Finish());
+		passed := whole <> Nil;
+		if(passed) {
+			passed := whole->Equals(want) & pieces->Equals(want);
+		};
+		Check("{$what}: decoded '{$whole}', streamed '{$pieces}', not '{$want}'", passed);
+	}
+
+	# a model with no unknown token encodes what its pieces cover, and fails where tokenizers
+	# 0.22.2 and 0.23.3 do
+	function : NoUnknown() ~ Nil {
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":null,\"vocab\":[[\"a\",0],[\"ab\",-1]]}}");
+		Check("a null unk_id opens", tokenizer->IsOpen());
+		Gives(tokenizer, "no unknown token, a covered text", "a", "0");
+		Gives(tokenizer, "a character only inside a longer piece", "ab", "1");
+		Fails(tokenizer, "no unknown token, an unknown character", "abc", "unknown token");
+		Gives(tokenizer, "encodes again after a failure", "aab", "0 1");
+
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":null,\"vocab\":[[\"ab\",0]]}}");
+		Fails(tokenizer, "a character that begins no piece of its own", "ab", "unknown token");
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":null,\"byte_fallback\":true,\"vocab\":[[\"a\",0],[\"<0x63>\",0]]}}");
+		Fails(tokenizer, "no unknown token, even with byte fallback", "ac", "unknown token");
+	}
+
+	function : Fails(tokenizer : TextTokenizer, what : String, text : String, reason : String) ~ Nil {
+		ids := tokenizer->Encode(text);
+		error := tokenizer->GetError();
+		passed := ids = Nil & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason);
+		};
+		Check("{$what}: {$error}", passed);
+	}
+
+	# the older spelling: add_prefix_space true changes nothing, false goes with "never" only
+	function : OldMetaspace() ~ Nil {
+		vocab := "[[\"<unk>\",0],[\"a\",-1],[\"▁a\",-1],[\"▁\",-2]]";
+		Old("\"add_prefix_space\":true", vocab, "2 2");
+		Old("\"add_prefix_space\":true,\"prepend_scheme\":\"never\"", vocab, "1 2");
+		Old("\"add_prefix_space\":false,\"prepend_scheme\":\"never\"", vocab, "1 2");
+
+		model := Bytes();
+		Refused("add_prefix_space false with no scheme",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"add_prefix_space\":false},\"model\":{$model}}"), "Metaspace");
+		Refused("add_prefix_space false with always",
+			Open("{\"decoder\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"add_prefix_space\":false,\"prepend_scheme\":\"always\"},\"model\":{$model}}"), "Metaspace");
+		Refused("add_prefix_space that is not a flag",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"add_prefix_space\":1},\"model\":{$model}}"), "Metaspace");
+	}
+
+	function : Old(settings : String, vocab : String, want : String) ~ Nil {
+		step := "{\"type\":\"Metaspace\",\"replacement\":\"▁\",{$settings}}";
+		tokenizer := Open("{\"pre_tokenizer\":{$step},\"decoder\":{$step},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Gives(tokenizer, "Metaspace with {$settings}", "a a", want);
+	}
+
+	# the stated limits: a piece of 256 characters, and a text that clean-up steps may make 16
+	# times as long, plus 1024
+	function : Bounds() ~ Nil {
+		longest := Repeated("a", 256);
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-9],[\"{$longest}\",-1]]}}");
+		Check("a piece of 256 characters", tokenizer->IsOpen());
+		# the work at each character is at most the longest piece
+		text := Repeated("a", 256 * 800);
+		Quick("long text against the longest piece", tokenizer, text, 800);
+		longer := Repeated("a", 257);
+		Refused("a piece of 257 characters",
+			Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"{$longer}\",-1]]}}"), "256");
+
+		text := Repeated("a", 10000);
+		grown := "16 times";
+		double := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"a\"},\"content\":\"aa\"}";
+		Fails(Cleaner(Steps(double, 10)), "ten literal doublings", Repeated("a", 1000), grown);
+		# each way a pattern is run: a class, a run, a line start, and the rest
+		four := Repeated("b", 40);
+		Fails(Cleaner(Replace("a", four)), "a class made 40 times as long", text, grown);
+		Fails(Cleaner(Replace("^a", Repeated("b", 2000000))), "one long line start", text, grown);
+		Fails(Cleaner(Replace("a+", Repeated("b", 2000000))), "one long run", text, grown);
+		Fails(Cleaner(Replace("aa", Repeated("b", 100))), "pairs made 50 times as long", text, grown);
+
+		# 8 times as long is within it
+		tokenizer := Cleaner(Steps(double, 3));
+		Quick("three doublings", tokenizer, Repeated("a", 1000), 8000);
+		# and a short text may gain 1024 characters whatever its length
+		tokenizer := Cleaner(Replace("a", Repeated("b", 1000)));
+		Quick("a short text gains a long word", tokenizer, "a", 1000);
+	}
+
+	function : Steps(step : String, count : Int) ~ String {
+		steps := String->New();
+		for(i := 0; i < count; i += 1;) {
+			if(i > 0) {
+				steps->Append(',');
+			};
+			steps->Append(step);
+		};
+		return "{\"type\":\"Sequence\",\"normalizers\":[{$steps}]}";
 	}
 
 	# --- time grows with the length ---
