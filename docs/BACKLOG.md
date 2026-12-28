@@ -56,6 +56,12 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | An allocation that fails, in a program or for the result of a library call, ends the program and cannot be caught | `>>> Unable to allocate memory of size: N <<<` and exit status 1 | Work on the data in smaller pieces, or give the machine more memory |
 
+## MP3 encoding (`Game.SDL2.Aux.Lame`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| `lame_encode_test` reads the MP3 frame by frame but does not decode the audio, so damaged compressed data inside well-formed frames would pass it | Nothing known; a gap in what the test shows | None needed |
+
 ## Model cache
 
 | Issue | What a user sees | Workaround |

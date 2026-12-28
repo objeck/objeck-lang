@@ -86,7 +86,7 @@ How it works:
 
 ## Convert a WAV file
 
-A plain WAV file is a 44 byte header followed by the same kind of samples, and the header gives the channel count and the rate:
+A plain WAV file is a 44 byte header followed by the same kind of samples, and the header gives the channel count, the rate and the length of the samples:
 
 ```ruby
 use Game.SDL2.Aux, System.IO.Filesystem;
@@ -94,20 +94,29 @@ use Game.SDL2.Aux, System.IO.Filesystem;
 class WavToMp3 {
   function : Main(args : String[]) ~ Nil {
     wav := FileReader->ReadBinaryFile("speech.wav");
-    if(wav = Nil | wav->Size() <= 44) {
+    if(wav = Nil | wav->Size() < 44) {
       "could not read speech.wav"->ErrorLine();
       return;
     };
 
-    # this reads the plain layout only: a 44 byte header, then 16-bit samples
+    # this reads one layout only: a 16 byte "fmt " chunk that says 16-bit PCM,
+    # with the "data" chunk straight after it
+    if(<>(Named(wav, 0, "RIFF") & Named(wav, 8, "WAVE") & Named(wav, 12, "fmt ") & Named(wav, 36, "data")) |
+        Number(wav, 16, 4) <> 16 | Number(wav, 20, 2) <> 1 | Number(wav, 34, 2) <> 16) {
+      "speech.wav is not a plain 16-bit PCM WAV file"->ErrorLine();
+      return;
+    };
     channels := Number(wav, 22, 2);
     rate := Number(wav, 24, 4);
-    if(Number(wav, 34, 2) <> 16) {
-      "speech.wav does not hold 16-bit samples"->ErrorLine();
+
+    # take the length the data chunk declares: other chunks may follow the samples
+    length := Number(wav, 40, 4);
+    if(length > wav->Size() - 44) {
+      "speech.wav is cut short"->ErrorLine();
       return;
     };
 
-    pcm := Byte->New[wav->Size() - 44];
+    pcm := Byte->New[length];
     each(i : pcm) {
       pcm[i] := wav[i + 44];
     };
@@ -123,6 +132,16 @@ class WavToMp3 {
     else {
       "could not write speech.mp3"->ErrorLine();
     };
+  }
+
+  # whether the four letters of 'name' are at 'at'
+  function : Named(bytes : Byte[], at : Int, name : String) ~ Bool {
+    for(i := 0; i < 4; i += 1;) {
+      if((bytes[at + i]->As(Int) and 255) <> name->Get(i)->As(Int)) {
+        return false;
+      };
+    };
+    return true;
   }
 
   # a number of the header, stored low byte first
@@ -143,6 +162,8 @@ $ obc -src wav.obs -lib lame
 $ obr wav.obe
 wrote speech.mp3 from 96000 bytes of samples, 24000 Hz, 1 channel(s)
 ```
+
+The program refuses a WAV file laid out another way, such as one with a `LIST` chunk before the samples, which some tools write.
 
 ## Main classes
 

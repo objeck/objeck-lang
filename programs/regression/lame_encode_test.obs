@@ -15,9 +15,10 @@
 # asserted exactly, as they belong to the LAME build. There is no MP3 decoder to
 # call, so the stream is read: every frame from the first byte to the last has to
 # be complete, their count and size have to be what the VBR tag says, and their
-# count gives the length. The binding once encoded everything as 22050 Hz mono,
-# so 24000 Hz speech played slow, and it left the tag frame blank, so a player
-# could only guess the length.
+# count gives the length. The tag's seek table has to run from the start to the
+# end. The compressed audio itself is not decoded. The binding once encoded
+# everything as 22050 Hz mono, so 24000 Hz speech played slow, and it left the
+# tag frame blank, so a player could only guess the length.
 #
 # For stereo the tone is in one channel and the other is silent. Each frame says
 # how many bits it spends on each channel, and nearly all of them have to be on
@@ -112,6 +113,7 @@ class LameEncodeTest {
 		Encodes(8000, 1, 8000, 0);
 		Encodes(192000, 2, 48000, 0);
 		Encodes(192000, 2, 48000, 1);
+		Damaged();
 
 		pcm := Tone(24000, 1, 0);
 		Refuses("a rate of 0", pcm, 0, 1);
@@ -173,6 +175,7 @@ class LameEncodeTest {
 
 		Check("{$name}: the VBR tag counts the frames that are there ({$audio})", found[1] = audio);
 		Check("{$name}: the VBR tag counts the bytes that are there", found[2] = mp3->Size());
+		Check("{$name}: the VBR tag has a seek table", SeekTable(mp3));
 
 		per_frame := version = 3 ? 1152 : 576;
 		milliseconds := audio * per_frame * 1000 / found_rate;
@@ -191,12 +194,86 @@ class LameEncodeTest {
 		};
 	}
 
-	# samples per second, as the first frame says
+	# the reader has to refuse damage, or its passing says nothing
+	method : Damaged() ~ Nil {
+		mpeg_1 := Lame->PcmToMp3(Tone(44100, 2, 0), 44100, 2);
+		mpeg_25 := Lame->PcmToMp3(Tone(8000, 1, 0), 8000, 1);
+		if(mpeg_1 = Nil | mpeg_25 = Nil) {
+			Check("there are streams to damage", false);
+			return;
+		};
+		if(Read(mpeg_1) = Nil | Read(mpeg_25) = Nil) {
+			Check("there are whole streams to damage", false);
+			return;
+		};
+
+		# the version bits 01 are reserved; every header of the 8000 Hz stream begins FF E3
+		reserved := Copy(mpeg_25, mpeg_25->Size());
+		for(i := 0; i + 1 < reserved->Size(); i += 1;) {
+			if(Octet(reserved, i) = 255 & Octet(reserved, i + 1) = 227) {
+				reserved[i + 1] := 235->As(Byte);
+			};
+		};
+		Check("the reader refuses the reserved MPEG version", Read(reserved) = Nil);
+
+		# long enough for the header and the tag's name, not for both its counts
+		Check("the reader refuses a stream cut inside its tag", Read(Copy(mpeg_1, 48)) = Nil);
+
+		blank := Copy(mpeg_1, mpeg_1->Size());
+		table := TagAt(blank) + 16;
+		each(i : 100) {
+			blank[table + i] := 0->As(Byte);
+		};
+		Check("a blank seek table is noticed", <>SeekTable(blank));
+	}
+
+	function : Copy(bytes : Byte[], length : Int) ~ Byte[] {
+		copy := Byte->New[length];
+		Runtime->Copy(copy, 0, bytes, 0, length);
+		return copy;
+	}
+
+	# where the VBR tag stands in the first frame: after the header and the side
+	# information, whose size depends on the version and the channels
+	function : TagAt(mp3 : Byte[]) ~ Int {
+		mono := (Octet(mp3, 3) / 64) = 3;
+		if(((Octet(mp3, 1) / 8) and 3) = 3) {
+			return mono ? 21 : 36;
+		};
+		return mono ? 13 : 21;
+	}
+
+	#~
+	The tag's seek table, after its name, flags and counts: 100 positions in the stream as
+	256ths, one for each hundredth of the time. It starts at 0, never goes back, is near the
+	middle half way through and near 255 at the end
+	~#
+	method : SeekTable(mp3 : Byte[]) ~ Bool {
+		tag := TagAt(mp3);
+		table := tag + 16;
+		if(mp3->Size() < table + 100 | (Octet(mp3, tag + 7) and 4) = 0) {
+			return false;
+		};
+
+		last := 0;
+		each(i : 100) {
+			position := Octet(mp3, table + i);
+			if(position < last) {
+				return false;
+			};
+			last := position;
+		};
+
+		middle := Octet(mp3, table + 50);
+		return Octet(mp3, table) = 0 & middle >= 96 & middle <= 192 & last >= 240;
+	}
+
+	# samples per second, as the first frame says; 0 for a reserved version or rate
 	method : Rate(mp3 : Byte[]) ~ Int {
 		version := (Octet(mp3, 1) / 8) and 3;
 		index := (Octet(mp3, 2) / 4) and 3;
 		rates := [44100, 48000, 32000];
-		if(index > 2) {
+		if(index > 2 | version = 1) {
 			return 0;
 		};
 
@@ -214,7 +291,10 @@ class LameEncodeTest {
 		first, fill the buffer exactly
 	~#
 	method : Read(mp3 : Byte[]) ~ Int[] {
-		if(mp3->Size() < 48 | Octet(mp3, 0) <> 255) {
+		if(mp3->Size() < 4) {
+			return Nil;
+		};
+		if(Octet(mp3, 0) <> 255) {
 			return Nil;
 		};
 		# layer III with no checksum, which is what LAME writes
@@ -229,14 +309,10 @@ class LameEncodeTest {
 		mpeg_1 := [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
 		mpeg_2 := [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
 
-		# the side information, whose size depends on both, and then "Xing" or "Info",
-		# flags, and the counts the two lowest flags stand for
-		tag := 4;
-		if(version = 3) {
-			tag += mono ? 17 : 32;
-		}
-		else {
-			tag += mono ? 9 : 17;
+		# "Xing" or "Info", flags, and the counts the two lowest flags stand for
+		tag := TagAt(mp3);
+		if(mp3->Size() < tag + 16) {
+			return Nil;
 		};
 		named := (Octet(mp3, tag) = 'X'->As(Int) & Octet(mp3, tag + 1) = 'i'->As(Int)) |
 			(Octet(mp3, tag) = 'I'->As(Int) & Octet(mp3, tag + 1) = 'n'->As(Int));
