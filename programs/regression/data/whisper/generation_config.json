@@ -1,0 +1,33 @@
+{
+ "begin_suppress_tokens": [
+  32,
+  256
+ ],
+ "bos_token_id": 256,
+ "decoder_start_token_id": 257,
+ "eos_token_id": 256,
+ "is_multilingual": true,
+ "lang_to_id": {
+  "<|en|>": 258,
+  "<|fr|>": 259
+ },
+ "max_initial_timestamp_index": 50,
+ "max_length": 448,
+ "no_timestamps_token_id": 265,
+ "pad_token_id": 256,
+ "prev_sot_token_id": 263,
+ "return_timestamps": false,
+ "suppress_tokens": [
+  35,
+  257,
+  260,
+  261,
+  262,
+  263,
+  264
+ ],
+ "task_to_id": {
+  "transcribe": 261,
+  "translate": 260
+ }
+}

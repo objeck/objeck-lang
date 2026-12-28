@@ -1,0 +1,19 @@
+{
+ "slot_seconds": 0.5,
+ "amplitude": 0.1,
+ "fade_seconds": 0.01,
+ "threshold": 0.4,
+ "tone_hertz": [
+  168,
+  465,
+  763,
+  1065,
+  1449,
+  1970,
+  2678,
+  3641,
+  4951,
+  6732
+ ],
+ "tones": "0..7 the byte's bits, lowest first; 8 French; 9 not used"
+}
