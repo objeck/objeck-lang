@@ -4715,7 +4715,8 @@ class Echo from AiModel {
 				recorded_in := log;
 			};
 
-			started := AiJs->Now();
+			# a logged call is timed from where its deadline begins
+			started := direct ? began : AiJs->Now();
 			reply := Exchange(asks);
 			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
 

@@ -144,6 +144,8 @@ class LocalModelsAiModel {
 		Deadline(model);
 		LateStep();
 		LockWait();
+		Elapsed();
+		FolderStops();
 		Covered();
 		Closed();
 		Reread();
@@ -532,6 +534,91 @@ class LocalModelsAiModel {
 		request->GetOptions()->SetTemperature(1.0);
 		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "not a number");
 		model->Close();
+
+		# a stop token with a score of +Inf would end an empty reply as if it were finished
+		model := LocalTextModel->New("data/decoder", Cpu("part_inf.onnx"));
+		Answers("beside an infinite score it is the decoder", model->Generate(Text("H")), "ello, world!");
+		Fails("an infinite score", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "+Inf");
+		request := Text("N");
+		request->GetOptions()->SetTemperature(1.0);
+		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "+Inf");
+		model->Close();
+	}
+
+	# a logged call's time is from when it was made, as its deadline is: reading the stream before it
+	# on the same log is part of both
+	function : Elapsed() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		slow->SetLog(AiLog->New());
+		long := Text("H");
+		long->GetOptions()->SetMaxTokens(6);
+		one := Text("H");
+		one->GetOptions()->SetMaxTokens(1);
+		slow->Generate(one);
+
+		earlier := slow->Stream(long);
+		started := Millis();
+		reply := slow->Generate(one);
+		took := Millis() - started;
+		spent := reply->GetElapsedMs();
+		Report("a logged call's time ({$spent} of {$took} ms)", reply->IsOk() & spent >= took * 3 / 4);
+		earlier->Close();
+
+		earlier := slow->Stream(long);
+		started := Millis();
+		stream := slow->Stream(one);
+		Read(stream, IntRef->New(0));
+		took := Millis() - started;
+		spent := stream->GetReply()->GetElapsedMs();
+		Report("and a logged stream's ({$spent} of {$took} ms)", spent >= took * 3 / 4);
+		stream->Close();
+		earlier->Close();
+		slow->Close();
+	}
+
+	# the folder's stop_strings are its own, as its sampling is: a call's replace them
+	function : FolderStops() ~ Nil {
+		folder := Scratch("local_models_test_ai_stops", Files());
+		file := "{$folder}/generation_config.json";
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": [\"o, \"]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Text("H"));
+		Answers("the folder's stop string", reply, "ell");
+		Report("ends the reply", reply->GetRawStopReason()->Equals("stop_string"));
+		Report("and the settings say it", model->GetSettings()->Has("\"stop\":[\"o, \"]"));
+		stream := model->Stream(Text("H"));
+		Same("streamed too", Read(stream, IntRef->New(0)), "ell");
+		stream->Close();
+		request := Text("H");
+		request->GetOptions()->SetStop(["wor"]);
+		Answers("a request's stop strings instead", model->Generate(request), "ello, ");
+		model->Close();
+
+		generator := TextGenerator->New(folder);
+		written := generator->Complete("H", Nil);
+		Report("the generator ends there too", written <> Nil & written->GetText()->Equals("ell"));
+		generator->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": \"o, \"}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("one string alone", model->Generate(Text("H")), "ell");
+		model->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": []}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("none in the list is none", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		wrong := ["5", "[5]", "[\"\"]"];
+		each(i : wrong) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": {$(wrong[i])}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Report("stop_strings {$(wrong[i])} does not open", <>model->IsOpen());
+			model->Close();
+		};
+		Discard(folder);
 	}
 
 	# the caller's deadline is over the whole call: what comes before the model runs counts too, here
@@ -1030,8 +1117,10 @@ class LocalModelsAiModel {
 		request->GetOptions()->SetStop(["o, "]);
 		stream := model->Stream(request);
 		text := Read(stream, IntRef->New(0));
+		ended := stream->GetReply();
 		stream->Close();
 		Same("a stop string is not streamed", text, "ell");
+		Report("and the stream ends well, at it", ended->IsOk() & ended->GetRawStopReason()->Equals("stop_string"));
 	}
 
 	function : Options(model : LocalTextModel) ~ Nil {

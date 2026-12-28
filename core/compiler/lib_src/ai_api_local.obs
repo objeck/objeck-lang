@@ -879,6 +879,15 @@ reply->GetText()->PrintLine();
 			json->Insert("top_p", JsonElement->New(options->GetTopP()));
 			json->Insert("repetition_penalty", JsonElement->New(options->GetRepetitionPenalty()));
 			json->Insert("max_tokens", options->GetMaxTokens());
+			# only when there are some, so that a log of a folder without them still answers
+			stop := options->GetStop();
+			if(stop <> Nil) {
+				strings := JsonElement->New(JsonElement->JsonType->ARRAY);
+				each(i : stop) {
+					strings->Add(JsonElement->New(stop[i]));
+				};
+				json->Insert("stop", strings);
+			};
 			return json;
 		}
 

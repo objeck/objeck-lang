@@ -651,7 +651,7 @@ if(stream <> Nil) {
 	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
 	| context length | config.json, else genai_config.json |
 	| stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token |
-	| sampling defaults | generation_config.json, else genai_config.json's search, else greedy |
+	| sampling defaults and stop strings | generation_config.json, else genai_config.json's search, else greedy |
 
 	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
 	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
@@ -1425,6 +1425,37 @@ reply->GetText()->PrintLine();
 			max_new := Whole(element, file, "max_new_tokens");
 			if(max_new > 0) {
 				options->SetMaxTokens(max_new);
+			};
+
+			# one string or a list of them, and an empty list is none
+			value := Member(element, "stop_strings");
+			if(value <> Nil) {
+				strings := Vector->New()<String>;
+				if(value->GetType() = JsonElement->JsonType->STRING) {
+					strings->AddBack(value->GetString());
+				}
+				else if(value->GetType() = JsonElement->JsonType->ARRAY) {
+					each(i : value->Size()) {
+						item := value->Get(i);
+						if(item->GetType() <> JsonElement->JsonType->STRING) {
+							@error := "{$file}: stop_strings holds something that is not a string";
+							return Nil;
+						};
+						strings->AddBack(item->GetString());
+					};
+				}
+				else {
+					@error := "{$file}: stop_strings is not a string or a list of them";
+					return Nil;
+				};
+
+				if(strings->Size() > 0) {
+					stop := String->New[strings->Size()];
+					each(i : stop) {
+						stop[i] := strings->Get(i);
+					};
+					options->SetStop(stop);
+				};
 			};
 
 			# the draws' settings are read, and their types checked, also when nothing is drawn

@@ -338,8 +338,10 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    }
    // a graph or provider that has gone wrong: the token chosen among the scores that are left
    // means nothing, and a stop token would end an empty reply as if it were finished
-   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit); })) {
-      return "the model gave a logit that is not a number";
+   // +Inf is such a score too: it would be taken over every other, so a stop token with it
+   // ends an empty reply. -Inf is a token that is masked off
+   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit) || (std::isinf(logit) && logit > 0.0f); })) {
+      return "the model gave a logit that is not a number (NaN or +Inf)";
    }
    generator.tokens.push_back(token);
    return std::string();

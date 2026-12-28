@@ -37,6 +37,7 @@ slow.onnx is model.onnx with work added to every step, so that a step takes long
 deadline to pass while it runs.
 
 part_nan.onnx is model.onnx but for the N row, where the end token has a score and nothing else does.
+part_inf.onnx is model.onnx but for the N row, where the end token's score is +Inf.
 
 external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
 as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
@@ -102,7 +103,7 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False):
+          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False):
     rows, second, of_token = script()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
@@ -243,6 +244,12 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
         node("And", ["is_nan", "not_end"], "nan_here")
         values.append(constant("end", END))
         node("Where", ["nan_here", "nan", "scored"], "row_logits")
+    elif part_inf:
+        node("Equal", ["all_ids", "end"], "is_end")
+        node("And", ["is_nan", "is_end"], "inf_here")
+        values.append(constant("end", END))
+        values.append(constant("inf", float("inf"), np.float32))
+        node("Where", ["inf_here", "inf", "scored"], "row_logits")
     else:
         node("Where", ["is_nan", "nan", "scored"], "row_logits")
 
@@ -370,6 +377,7 @@ def main():
         "bad_present_rank": {"present_rank": 3},
         "slow": {"slow": True},
         "part_nan": {"part_nan": True},
+        "part_inf": {"part_inf": True},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
