@@ -147,6 +147,19 @@ class KvBufferDirectML {
 		config := Map->New()<String, String>;
 		config->Insert("ep", "cpu");
 		Writes("no memory, on the CPU", TextGenerator->New(@folder, config), grown, true);
+		# a session whose shapes the caller fixed cannot be run without the buffer (the mask
+		# would have to be 64 long for every prompt): the open says so, and what to set
+		names := ["free_dimension.total_sequence_length", "Free_Dimension.total_sequence_length"];
+		each(i : names) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", "dml");
+			config->Insert(names[i], "64");
+			text := TextGenerator->New(@folder, config);
+			Report("no memory, {$names[i]} set: does not open", <>text->IsOpen());
+			Says("for want of memory", text->GetError(), "there is no memory");
+			Says("saying what to set", text->GetError(), "or to 0 without the \"free_dimension\" settings");
+			text->Close();
+		};
 		text := TextGenerator->New(@folder, Dml(64));
 		Report("the caller's own buffer: opens", text->IsOpen());
 		if(text->IsOpen()) {

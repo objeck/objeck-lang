@@ -994,8 +994,15 @@ reply->GetText()->PrintLine();
 			# as without it: found now, while no stream holds the session
 			if(buffered & <>probe->Start([0])) {
 				reason := probe->GetError();
-				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
 				probe->Close();
+				# a shape the caller fixed stays fixed without the buffer, and the whole sequence
+				# cannot be run through it
+				if(FixesShapes(options)) {
+					@error := "{$reason}. The model is not run without the buffer while \"free_dimension\" settings fix its shapes: set \"kv_share_buffer\" to fewer tokens, with those lengths to match, or to 0 without the \"free_dimension\" settings";
+					CloseSessions();
+					return;
+				};
+				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
 				@session->Close();
 				@session := VisionLanguage->Start(graph, options, options);
 				if(<>@session->IsOpen()) {
@@ -1399,6 +1406,17 @@ reply->GetText()->PrintLine();
 
 			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx; name the graph with the \"model\" option";
 			return Nil;
+		}
+
+		# whether a setting fixes a dimension of the graph (free_dimension.<name>)
+		function : private : FixesShapes(options : Map<String, String>) ~ Bool {
+			keys := options->GetKeys()<String>;
+			each(i : keys) {
+				if(keys->Get(i)->ToLower()->StartsWith("free_dimension.")) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# the settings that are a session's, without the generator's own
