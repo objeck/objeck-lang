@@ -4337,6 +4337,282 @@ session->Close();
 		}
 	}
 
+	#~
+	Speech from the two graphs of a voice model: a flow graph that is prompted with a voice and a
+	text's token ids and then run in blocks, and a decoder that turns its frames into samples.
+	API.LocalModels.VoiceSynthesizer is the class that reads a model folder, its voices and its
+	text; this is the part below it, for one sentence's ids.
+
+	Both sessions run on the CPU ("ep" = "cpu") and keep their CPU arena (no "cpu_mem_arena" =
+	"off"). One thread at a time uses a generator; Close frees it, and the sessions stay open.
+
+	```
+	cpu := Map->New()<String, String>;
+	cpu->Insert("ep", "cpu");
+	flow := Session->New("model.onnx", cpu);
+	decoder := Session->New("mimi_decoder.onnx", cpu);
+	voice := VoiceGenerator->New(flow, decoder, 0.3, 4.0, 0, 12.5, 1920, 0, 4001);
+	if(voice->IsOpen() & voice->SetVoice(System.IO.Filesystem.FileReader->ReadBinaryFile("default.bin"))) {
+	   audio := voice->Speak(ids, 3, 0);   # 'ids' from the model's tokenizer
+	   if(audio <> Nil) {
+	      pcm := audio->GetPcm();   # 16-bit little-endian, one channel
+	   };
+	};
+	voice->Close();
+	```
+	~#
+	class VoiceGenerator {
+		@fn_onnx_voice_new : static : String;
+		@fn_onnx_voice_set : static : String;
+		@fn_onnx_voice_speak : static : String;
+		@fn_onnx_voice_close : static : String;
+		@generator : Int;
+		@error : String;
+		@seed : Int;
+		@voice_size : Int;
+
+		#~
+		Constructor, drawing a seed. Test IsOpen before using it.
+		@param flow an open session on the flow graph
+		@param decoder an open session on the decoder graph
+		@param temperature the noise's variance, from 0 (no noise) to 4
+		@param end_threshold an end-of-speech value above this ends the speech
+		@param frames_before_end frames in which that value is not looked at
+		@param frame_rate frames a second, from 1 to 1000
+		@param frame_samples samples the decoder gives for a frame; 0 when unknown
+		@param fade_in samples faded in at the start of each sentence; 0 for none
+		@param vocabulary token ids the model has; 0 when unknown
+		~#
+		New(flow : Session, decoder : Session, temperature : Float, end_threshold : Float, frames_before_end : Int,
+				frame_rate : Float, frame_samples : Int, fade_in : Int, vocabulary : Int) {
+			Init(flow, decoder, temperature, end_threshold, frames_before_end, frame_rate, frame_samples, fade_in, vocabulary, 0, false);
+		}
+
+		#~
+		Constructor with a seed: the same seed, voice and ids give the same audio.
+		@param flow an open session on the flow graph
+		@param decoder an open session on the decoder graph
+		@param temperature the noise's variance, from 0 (no noise) to 4
+		@param end_threshold an end-of-speech value above this ends the speech
+		@param frames_before_end frames in which that value is not looked at
+		@param frame_rate frames a second, from 1 to 1000
+		@param frame_samples samples the decoder gives for a frame; 0 when unknown
+		@param fade_in samples faded in at the start of each sentence; 0 for none
+		@param vocabulary token ids the model has; 0 when unknown
+		@param seed the seed of the noise
+		~#
+		New(flow : Session, decoder : Session, temperature : Float, end_threshold : Float, frames_before_end : Int,
+				frame_rate : Float, frame_samples : Int, fade_in : Int, vocabulary : Int, seed : Int) {
+			Init(flow, decoder, temperature, end_threshold, frames_before_end, frame_rate, frame_samples, fade_in, vocabulary,
+				seed, true);
+		}
+
+		method : private : Init(flow : Session, decoder : Session, temperature : Float, end_threshold : Float,
+				frames_before_end : Int, frame_rate : Float, frame_samples : Int, fade_in : Int, vocabulary : Int, seed : Int,
+				has_seed : Bool) ~ Nil {
+			flow_handle := 0;
+			if(flow <> Nil) {
+				flow_handle := flow->GetHandle();
+			};
+			decoder_handle := 0;
+			if(decoder <> Nil) {
+				decoder_handle := decoder->GetHandle();
+			};
+			seeded := 0;
+			if(has_seed) {
+				seeded := 1;
+			};
+
+			array_args := Base->New[17];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(flow_handle);
+			array_args[3] := IntRef->New(decoder_handle);
+			array_args[4] := FloatRef->New(temperature);
+			array_args[5] := FloatRef->New(end_threshold);
+			array_args[6] := IntRef->New(frames_before_end);
+			array_args[7] := FloatRef->New(frame_rate);
+			array_args[8] := IntRef->New(frame_samples);
+			array_args[9] := IntRef->New(fade_in);
+			array_args[10] := IntRef->New(vocabulary);
+			array_args[11] := IntRef->New(seed);
+			array_args[12] := IntRef->New(seeded);
+			for(i := 13; i < 17; i += 1;) {
+				array_args[i] := IntRef->New(0);
+			};
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_voice_new = Nil) { @fn_onnx_voice_new := "onnx_voice_new"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_voice_new, array_args);
+
+			@generator := array_args[0]->As(IntRef)->Get();
+			@error := array_args[1]->As(String);
+			@seed := array_args[13]->As(IntRef)->Get();
+			@voice_size := array_args[16]->As(IntRef)->Get();
+		}
+
+		#~
+		Whether the generator was made.
+		@return true when SetVoice and Speak can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @generator <> 0;
+		}
+
+		#~
+		Why the generator was not made, or why the last call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The seed of the noise: the one given, or the one drawn.
+		@return the seed
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		The values of one frame of a voice, as the flow graph declares.
+		@return the size; a voice file is that many rows of 32-bit floats
+		~#
+		method : public : GetVoiceSize() ~ Int {
+			return @voice_size;
+		}
+
+		#~
+		Sets the voice every Speak after it uses.
+		@param voice a voice file's bytes: little-endian 32-bit floats [voice size, frames]
+		@return true when the voice is set; a voice that is refused leaves the last one
+		~#
+		method : public : SetVoice(voice : Byte[]) ~ Bool {
+			if(@generator = 0) {
+				@error := "the voice generator is not open";
+				return false;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := ByteArrayRef->New(voice);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_voice_set = Nil) { @fn_onnx_voice_set := "onnx_voice_set"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_voice_set, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get() > 0;
+		}
+
+		#~
+		Speaks one sentence in the voice set. The noise starts again from the seed, so the same
+		ids give the same audio.
+		@param ids the sentence's token ids, at least one and at most 2048
+		@param frames_after frames kept after the one that ends the speech
+		@param max_frames the most frames; 0 for a budget by the text's length, at most 4096
+		@return the audio; Nil on failure (see GetError)
+		~#
+		method : public : Speak(ids : Int[], frames_after : Int, max_frames : Int) ~ VoiceAudio {
+			if(@generator = 0) {
+				@error := "the voice generator is not open";
+				return Nil;
+			};
+
+			array_args := Base->New[8];
+			array_args[0] := ByteArrayRef->New();
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(ids);
+			array_args[4] := IntRef->New(frames_after);
+			array_args[5] := IntRef->New(max_frames);
+			array_args[6] := IntRef->New(0);
+			array_args[7] := IntRef->New(0);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_voice_speak = Nil) { @fn_onnx_voice_speak := "onnx_voice_speak"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_voice_speak, array_args);
+
+			@error := array_args[1]->As(String);
+			pcm := array_args[0]->As(ByteArrayRef)->Get();
+			if(@error <> Nil | pcm = Nil) {
+				return Nil;
+			};
+			return VoiceAudio->New(pcm, array_args[6]->As(IntRef)->Get(), array_args[7]->As(IntRef)->Get() <> 0);
+		}
+
+		#~
+		Frees the generator. The sessions it was made on stay open.
+		~#
+		method : public : Close() ~ Nil {
+			if(@generator = 0) {
+				return;
+			};
+
+			array_args := Base->New[1];
+			array_args[0] := IntRef->New(@generator);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_voice_close = Nil) { @fn_onnx_voice_close := "onnx_voice_close"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_voice_close, array_args);
+			@generator := 0;
+		}
+	}
+
+	#~
+	The audio of one sentence from a VoiceGenerator.
+
+	```
+	audio := voice->Speak(ids, 1, 0);
+	if(audio <> Nil) {
+	   "{$(audio->GetFrames())} frames"->PrintLine();
+	};
+	```
+	~#
+	class VoiceAudio {
+		@pcm : Byte[];
+		@frames : Int;
+		@capped : Bool;
+
+		New(pcm : Byte[], frames : Int, capped : Bool) {
+			Parent();
+			@pcm := pcm;
+			@frames := frames;
+			@capped := capped;
+		}
+
+		#~
+		The samples.
+		@return 16-bit little-endian PCM, one channel, at the decoder's rate
+		~#
+		method : public : GetPcm() ~ Byte[] {
+			return @pcm;
+		}
+
+		#~
+		The frames spoken.
+		@return the count
+		~#
+		method : public : GetFrames() ~ Int {
+			return @frames;
+		}
+
+		#~
+		Whether the frame limit ended the speech, the model never having said it was over.
+		@return true when the sentence may be cut
+		~#
+		method : public : IsCapped() ~ Bool {
+			return @capped;
+		}
+	}
+
 	# Calls the native converter for Half and BFloat16
 	class : private : FloatBits {
 		@fn_onnx_convert_float16 : static : String;

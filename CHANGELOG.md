@@ -946,6 +946,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `transformers` does. They are the parts of a local Whisper model: there is no speech recognition yet.
   Guide: docs/libraries/onnx.md; tests `onnx_audio_input` and `onnx_generator_whisper_rules`.
 
+- **Local speech output** (`API.LocalModels`, library `local_models`). `VoiceSynthesizer` speaks English
+  text with Gradium's Phonon 31M on the CPU: the text is normalised, spoken in chunks of sentences, and
+  returned as 16-bit PCM or a WAV file, in a voice of the model's folder, with a seed and a temperature.
+  Underneath is `API.Onnx.VoiceGenerator` (token ids and a voice in, PCM out). The model's training data and
+  the origin of its voices are not disclosed by its publisher. Guide: docs/libraries/local_models.md; test
+  `local_models_voice`.
+
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
   per execution provider; `Fetch` downloads only what is locked and refuses a file that differs, `Update` is

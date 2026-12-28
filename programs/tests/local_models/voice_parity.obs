@@ -1,0 +1,152 @@
+#~
+VoiceSynthesizer against Phonon 31M run by ONNX Runtime in Python, on a downloaded model
+folder. Not part of the regression suite, which needs no download:
+
+  obc -src voice_parity.obs -lib cipher,collect,xml,json,@local_models -dest voice_parity.obe
+  obr voice_parity.obe <model folder> <reference folder> [<folder for WAV files>]
+
+The reference folder has summary.json, which gives each case's text, voice, temperature, seed
+and token ids, and <case>.f32, its audio as float32. Each case's ids and sample count must be
+the reference's, and its audio within 60 dB of it. It exits with 1 when one differs.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class VoiceParity {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 2) {
+			"usage: voice_parity <model folder> <reference folder> [<folder for WAV files>]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		parser := JsonParser->New(JsonParser->FileToText("{$args[1]}/summary.json"));
+		if(<>parser->Parse()) {
+			"summary.json did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		root := parser->GetRoot();
+
+		timer := System.Time.Timer->New(true);
+		synthesizer := VoiceSynthesizer->New(args[0]);
+		timer->End();
+		if(<>synthesizer->IsOpen()) {
+			synthesizer->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		leaving { synthesizer->Close(); };
+		seconds := timer->GetElapsedTime();
+		"opened in {$seconds} s"->PrintLine();
+		tokenizer := TextTokenizer->New(args[0]);
+
+		failed := 0;
+		names := ["hello", "long", "edwin", "seeded"];
+		each(i : names) {
+			name := names[i];
+			entry := root->Get(name);
+			text := entry->Get("text")->GetString();
+			voice := entry->Get("voice")->GetString();
+			voice := voice->SubString(voice->Size() - 4);
+			if(<>(synthesizer->SetVoice(voice)
+					& synthesizer->SetTemperature(entry->Get("temperature")->GetFloat())
+					& synthesizer->SetSeed(entry->Get("seed")->GetInt()))) {
+				synthesizer->GetError()->ErrorLine();
+				Runtime->Exit(1);
+			};
+
+			same_ids := Same(tokenizer->Encode(text, false), entry->Get("ids"));
+			timer := System.Time.Timer->New(true);
+			reply := synthesizer->Speak(text);
+			timer->End();
+			if(reply = Nil) {
+				synthesizer->GetError()->ErrorLine();
+				failed += 1;
+			}
+			else {
+				reference := FileReader->ReadBinaryFile("{$args[1]}/{$name}.f32");
+				pcm := reply->GetPcm();
+				chunks := reply->GetSentences();
+				samples := pcm->Size() / 2;
+				wanted := reference->Size() / 4;
+				worst := 0;
+				decibels := 0.0;
+				if(samples = wanted) {
+					signal := 0.0;
+					noise := 0.0;
+					for(s := 0; s < samples; s += 1;) {
+						want := Pcm16(Float32(reference, s * 4));
+						got := Sample(pcm, s);
+						difference := (got - want)->Abs();
+						if(difference > worst) {
+							worst := difference;
+						};
+						signal += want->ToFloat() * want->ToFloat();
+						noise += difference->ToFloat() * difference->ToFloat();
+					};
+					decibels := noise = 0.0 ? 999.0 : 10.0 * (signal / noise)->Log() / 10.0->Log();
+				};
+				spent := timer->GetElapsedTime();
+				audio := samples->ToFloat() / reply->GetSampleRate()->ToFloat();
+				frames := reply->GetFrames();
+				count := chunks->Size();
+				"{$name}: ids same={$same_ids}, chunks={$count}, frames={$frames}, samples={$samples} of {$wanted}, largest difference={$worst}, SNR={$decibels} dB, {$audio} s of audio in {$spent} s"->PrintLine();
+				if(<>same_ids | samples <> wanted | decibels < 60.0 | reply->IsCapped()) {
+					failed += 1;
+				};
+				if(args->Size() > 2) {
+					reply->Save("{$args[2]}/{$name}.wav");
+				};
+			};
+		};
+
+		"failed={$failed}"->PrintLine();
+		if(failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Same(ids : Int[], want : JsonElement) ~ Bool {
+		if(ids = Nil) {
+			return false;
+		};
+		if(ids->Size() <> want->Size()) {
+			return false;
+		};
+		each(i : ids) {
+			if(ids[i] <> want->Get(i)->GetInt()) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : ByteAt(bytes : Byte[], at : Int) ~ Int {
+		value := bytes[at]->As(Int);
+		return value and 0xff;
+	}
+
+	# a little-endian IEEE float
+	function : Float32(bytes : Byte[], at : Int) ~ Float {
+		bits := ByteAt(bytes, at) + ByteAt(bytes, at + 1) * 256 + ByteAt(bytes, at + 2) * 65536 + ByteAt(bytes, at + 3) * 16777216;
+		exponent := (bits / 8388608) % 256;
+		mantissa := (bits % 8388608)->ToFloat() / 8388608.0;
+		value := exponent = 0 ? mantissa * 2.0->Pow(-126.0) : (1.0 + mantissa) * 2.0->Pow((exponent - 127)->ToFloat());
+		return bits >= 2147483648 ? value * -1.0 : value;
+	}
+
+	function : Pcm16(value : Float) ~ Int {
+		if(value > 1.0) {
+			value := 1.0;
+		};
+		if(value < -1.0) {
+			value := -1.0;
+		};
+		return (value * 32767.0 + 0.5)->Floor()->As(Int);
+	}
+
+	function : Sample(pcm : Byte[], sample : Int) ~ Int {
+		value := ByteAt(pcm, sample * 2) + ByteAt(pcm, sample * 2 + 1) * 256;
+		return value >= 32768 ? value - 65536 : value;
+	}
+}

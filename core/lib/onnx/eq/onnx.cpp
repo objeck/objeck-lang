@@ -26,6 +26,9 @@ namespace fs = std::filesystem;
 // Audio input for the speech models
 #include "audio_entries.h"
 
+// Local speech output: the two graphs of a voice model
+#include "voice_generator.h"
+
 //
 // Execution provider selection. Every provider this library can request, as the
 // short name a program passes in "ep" and as ONNX Runtime spells it in
@@ -842,5 +845,34 @@ extern "C" {
 #endif
    void onnx_generator_whisper_rules(VMContext& context) {
       generator_whisper_rules(context);
+   }
+
+   // Local speech output (voice_generator.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_voice_new(VMContext& context) {
+      voice_new(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_voice_set(VMContext& context) {
+      voice_set(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_voice_speak(VMContext& context) {
+      voice_speak(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_voice_close(VMContext& context) {
+      voice_close(context);
    }
 }

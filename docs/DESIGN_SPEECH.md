@@ -1,7 +1,7 @@
 # Speech support: design
 
 For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: stage S3
-([what is built](#built-s3-audio-input-and-whisper-rules)), and stages V1, V2 and V4 of
+([what is built](#built-s3-audio-input-and-whisper-rules)), and stages V1 to V4 of
 [local speech output](#local-speech-output).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
@@ -185,12 +185,20 @@ resident after a 40-second sentence).
 | V5 | `AiSynthesizer` adapter and log |
 | V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
-V1 and V4 are built, and tested on Windows x64. V2 is built (`voice_generator.h`, `voice_rules.h`, tiny graphs),
-with nothing calling it yet. `TextTokenizer` gives the same ids and decoded text as
+V1 to V4 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
 Hugging Face `tokenizers` 0.22.2 and 0.23.3 for Phonon 31M's `tokenizer.json` over about 235,000 generated
 texts; 1.0.1 agrees on the texts of 3,000 characters or less and gives up on some longer ones. The pattern
 subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in
-`local_models_normalizer.obs`. Nothing calls the normaliser yet: V3 or V5 wires it in.
+`local_models_normalizer.obs`.
+
+**V3 as built.** `VoiceSynthesizer`, `VoiceReply` and `VoiceInfo` are in `local_models_voice.obs`. They sit on
+`API.Onnx.VoiceGenerator`, the thin class over the native loop (`onnx_voice_new`, `_set`, `_speak`, `_close`),
+which takes token ids and gives PCM. Text is normalised and split at sentence ends and line breaks. Whole sentences
+share a chunk while it holds no more than 50 tokens, as the export's model card describes; a longer sentence
+has chunks of its own, split at commas, semicolons, colons and dashes and then between words. Each chunk starts
+the graphs afresh. On Phonon 31M (Windows x64, runtime 1.22.1, CPU) four texts gave the same ids and sample counts
+as a Python loop over the same graphs, and audio within one 16-bit step of it, one of them sampled at
+temperature 0.3 with a seed (`programs/tests/local_models/voice_parity.obs`).
 
 ## To check early
 

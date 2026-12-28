@@ -4671,6 +4671,108 @@
 				}
 			}
 		},
+		"API.LocalModels.VoiceInfo": {
+			"description": "A voice of a VoiceSynthesizer's folder, as voices.jsonl describes it; a .bin file that is not listed has its file's name for its id and name, and no more.",
+			"functions": {
+				"GetAge": {
+					"descriptions": ["**The speaker's age.**\n\n```method : public : GetAge() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetDescription": {
+					"descriptions": ["**What the folder says the voice is like.**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetGender": {
+					"descriptions": ["**The voice's gender.**\n\n```method : public : GetGender() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetId": {
+					"descriptions": ["**The voice's id, which is its file's name.**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLocale": {
+					"descriptions": ["**The accent it speaks with, such as \"en-us\".**\n\n```method : public : GetLocale() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**The voice's name.**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.LocalModels.VoiceReply": {
+			"description": "What VoiceSynthesizer->Speak gives: the audio, and the chunks the text was spoken in.",
+			"functions": {
+				"GetDurationMs": {
+					"descriptions": ["**The audio's length.**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetFrames": {
+					"descriptions": ["**The frames spoken.**\n\n```method : public : GetFrames() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetPcm": {
+					"descriptions": ["**The samples.**\n\n```method : public : GetPcm() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"GetSampleRate": {
+					"descriptions": ["**The audio's rate.**\n\n```method : public : GetSampleRate() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSentences": {
+					"descriptions": ["**The chunks the text was spoken in, as written after it was normalised.**\n\n```method : public : GetSentences() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"GetWav": {
+					"descriptions": ["**The audio as a WAV file.**\n\n```method : public : GetWav() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"IsCapped": {
+					"descriptions": ["**Whether a chunk reached its frame limit, the model never having said it was over.**\n\n```method : public : IsCapped() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Save": {
+					"descriptions": ["**Writes the audio to a WAV file.**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.VoiceSynthesizer": {
+			"description": "Speaks text with a voice model that runs on this machine: Gradium's Phonon 31M English, in the ONNX export with the graphs onnx/model.onnx and onnx/mimi_decoder.onnx, on the CPU. The folder holds those, config.json, generation_config.json, processor_config.json, tokenizer.json and voices/, each voice a .bin file, with their names in voices.jsonl.\n\nThe text is normalised first (numbers, dates, money and the like; GetNormalizer turns that off), split into sentences, and spoken in chunks of at most 50 tokens, one after another (a single word longer than that is spoken whole). The audio is 16-bit PCM, one channel, at the model's rate (24 kHz). English only, with no speed control. One thread at a time uses a synthesizer.\n\nThe model's training data and the origin of its voices are not disclosed by its publisher.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the model. Nothing more can be spoken.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the folder did not open, or why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetNormalizer": {
+					"descriptions": ["**The normaliser the text passes through before it is spoken: SetEnabled(false) turns it off, and SetDayFirst says how a date of numbers is read.**\n\n```method : public : GetNormalizer() ~ TextNormalizer```\n\n\n\nreturn: TextNormalizer"]
+				},
+				"GetSampleRate": {
+					"descriptions": ["**The rate of the audio.**\n\n```method : public : GetSampleRate() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSeed": {
+					"descriptions": ["**The seed of the noise: the one set, or the one drawn when the folder was opened.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTemperature": {
+					"descriptions": ["**The noise's temperature.**\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetVoice": {
+					"descriptions": ["**The voice that is set.**\n\n```method : public : GetVoice() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetVoices": {
+					"descriptions": ["**The voices whose files are in the folder.**\n\n```method : public : GetVoices() ~ Vector&lt;VoiceInfo&gt;```\n\n\n\nreturn: Vector&lt;VoiceInfo&gt;"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the folder opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens a model folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens a model folder with settings for its two sessions, such as \"intra_op_threads\" (see API.Onnx.Session). The sessions run on the CPU: \"ep\" can only be \"cpu\", and \"cpu_mem_arena\" cannot be off.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"SetMaxFrames": {
+					"descriptions": ["**Limits the frames a chunk of text may take (80 ms each for Phonon). A chunk that reaches the limit is cut there, and the reply says so.**\n\n```method : public : SetMaxFrames(frames:Int) ~ Bool```\n\n\n\nframes: Int\n\nreturn: Bool"]
+				},
+				"SetSeed": {
+					"descriptions": ["**Sets the seed of the noise. One seed gives the same audio for a text and voice, on the same ONNX Runtime and thread count.**\n\n```method : public : SetSeed(seed:Int) ~ Bool```\n\n\n\nseed: Int\n\nreturn: Bool"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets how much the noise the speech is drawn from varies: 0 for none, which gives the same audio for a text whatever the seed. The folder's generation_config.json gives the default.**\n\n```method : public : SetTemperature(temperature:Float) ~ Bool```\n\n\n\ntemperature: Float\n\nreturn: Bool"]
+				},
+				"SetVoice": {
+					"descriptions": ["**Sets the voice, by its id or, in any case, by its name.**\n\n```method : public : SetVoice(voice:String) ~ Bool```\n\n\n\nvoice: String\n\nreturn: Bool"]
+				},
+				"Speak": {
+					"descriptions": ["**Speaks a text in the voice set.**\n\n```method : public : Speak(text:String) ~ VoiceReply```\n\n\n\ntext: String\n\nreturn: VoiceReply"]
+				}
+			}
+		},
 		"API.MCP.McpAgentTools": {
 			"description": "Hands MCP tools to an agent: FromSpec for a declared function, FromClient and AddAll for the tools of a server",
 			"functions": {
@@ -6854,6 +6956,49 @@
 				},
 				"UsesKvCache": {
 					"descriptions": ["**Whether a KV cache is used, so that each token is run by itself. Without one the whole sequence is run again for every token: for a graph with no cache, when it was turned off, and for a graph with GroupQueryAttention on DirectML that is not written in place (SharesKvBuffer), since a cache that grows would give wrong text there.**\n\n```method : public : UsesKvCache() ~ Bool```\n\n\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.Onnx.VoiceAudio": {
+			"description": "The audio of one sentence from a VoiceGenerator.",
+			"functions": {
+				"GetFrames": {
+					"descriptions": ["**The frames spoken.**\n\n```method : public : GetFrames() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetPcm": {
+					"descriptions": ["**The samples.**\n\n```method : public : GetPcm() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"IsCapped": {
+					"descriptions": ["**Whether the frame limit ended the speech, the model never having said it was over.**\n\n```method : public : IsCapped() ~ Bool```\n\n\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.Onnx.VoiceGenerator": {
+			"description": "Speech from the two graphs of a voice model: a flow graph that is prompted with a voice and a text's token ids and then run in blocks, and a decoder that turns its frames into samples. API.LocalModels.VoiceSynthesizer is the class that reads a model folder, its voices and its text; this is the part below it, for one sentence's ids.\n\nBoth sessions run on the CPU (\"ep\" = \"cpu\") and keep their CPU arena (no \"cpu_mem_arena\" = \"off\"). One thread at a time uses a generator; Close frees it, and the sessions stay open.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the generator. The sessions it was made on stay open.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the generator was not made, or why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSeed": {
+					"descriptions": ["**The seed of the noise: the one given, or the one drawn.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetVoiceSize": {
+					"descriptions": ["**The values of one frame of a voice, as the flow graph declares.**\n\n```method : public : GetVoiceSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the generator was made.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, drawing a seed. Test IsOpen before using it.**\n\n```New(flow:Session, decoder:Session, temperature:Float, end_threshold:Float, frames_before_end:Int, frame_rate:Float, frame_samples:Int, fade_in:Int, vocabulary:Int)```\n\n\n\nflow: Session\n\ndecoder: Session\n\ntemperature: Float\n\nend_threshold: Float\n\nframes_before_end: Int\n\nframe_rate: Float\n\nframe_samples: Int\n\nfade_in: Int\n\nvocabulary: Int", "**Constructor with a seed: the same seed, voice and ids give the same audio.**\n\n```New(flow:Session, decoder:Session, temperature:Float, end_threshold:Float, frames_before_end:Int, frame_rate:Float, frame_samples:Int, fade_in:Int, vocabulary:Int, seed:Int)```\n\n\n\nflow: Session\n\ndecoder: Session\n\ntemperature: Float\n\nend_threshold: Float\n\nframes_before_end: Int\n\nframe_rate: Float\n\nframe_samples: Int\n\nfade_in: Int\n\nvocabulary: Int\n\nseed: Int"]
+				},
+				"SetVoice": {
+					"descriptions": ["**Sets the voice every Speak after it uses.**\n\n```method : public : SetVoice(voice:Byte[]) ~ Bool```\n\n\n\nvoice: Byte[]\n\nreturn: Bool"]
+				},
+				"Speak": {
+					"descriptions": ["**Speaks one sentence in the voice set. The noise starts again from the seed, so the same ids give the same audio.**\n\n```method : public : Speak(ids:Int[], frames_after:Int, max_frames:Int) ~ VoiceAudio```\n\n\n\nids: Int[]\n\nframes_after: Int\n\nmax_frames: Int\n\nreturn: VoiceAudio"]
 				}
 			}
 		},
@@ -31430,6 +31575,24 @@
 				"file": "local_models.obl"
 			}
 		],
+		"VoiceInfo": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"VoiceReply": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"VoiceSynthesizer": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"McpAgentTools": [
 			{
 				"bundle": "API.MCP",
@@ -31873,6 +32036,18 @@
 			}
 		],
 		"TokenGenerator": [
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
+			}
+		],
+		"VoiceAudio": [
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
+			}
+		],
+		"VoiceGenerator": [
 			{
 				"bundle": "API.Onnx",
 				"file": "onnx.obl"

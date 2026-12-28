@@ -187,6 +187,7 @@ WAV files of 8, 16, 24 and 32 bit integer and 32 and 64 bit floating point sampl
 | `ModelInfo` | `GetInputNames`, `GetOutputNames`, `GetInputs`, `GetOutputs` |
 | `OnnxRuntime` | `GetProviders`, `GetDefaultProvider`, `HasProvider` |
 | `AudioInput` | decode WAV or PCM; `Features` of a 30 second window |
+| `VoiceGenerator`, `VoiceAudio` | a speech model's two graphs: token ids and a voice in, PCM out; `VoiceSynthesizer` of [`local_models`](local_models.md#speech-output) does the text |
 | `YoloSession` and the other sessions above | `Inference` on image bytes, or `Generate` text |
 
 ## More

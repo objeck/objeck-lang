@@ -598,6 +598,62 @@ A Unigram tokenizer has two limits. A vocabulary token or a literal `Replace` pa
 - **No padding or truncation.** The `padding` and `truncation` settings saved in `tokenizer.json` are ignored: `Encode` gives every id of the text and adds no pad tokens. `transformers` ignores them too unless a call asks for them; the `tokenizers` library on its own applies them.
 - **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
 
+## Speech output
+
+`VoiceSynthesizer` speaks English text with [Gradium's Phonon 31M](https://huggingface.co/onnx-community/phonon-31m-en-ONNX) on this machine's CPU. The text is normalised and split into sentences. Short sentences share a chunk of up to 50 tokens; a longer sentence is split at its commas, or between words where it has none. A single word longer than 50 tokens is spoken whole. The audio is 16-bit PCM, one channel, at 24 kHz.
+
+```ruby
+use API.LocalModels;
+
+class Say {
+  function : Main(args : String[]) ~ Nil {
+    synthesizer := VoiceSynthesizer->New("models/phonon-31m-en");
+    if(<>synthesizer->IsOpen()) {
+      synthesizer->GetError()->ErrorLine();
+      return;
+    };
+    leaving { synthesizer->Close(); };
+
+    reply := synthesizer->Speak("Hello from Objeck. It is 9:30am on Jan. 5.");
+    if(reply = Nil) {
+      synthesizer->GetError()->ErrorLine();
+      return;
+    };
+    reply->Save("hello.wav");
+    "{$(reply->GetDurationMs())} ms"->PrintLine();
+  }
+}
+```
+
+```bash
+obc -src say.obs -lib cipher,collect,xml,json,@local_models -dest say.obe
+obr say.obe
+```
+
+The model's publisher does not disclose its training data or the origin of its voices. Its weights and voices are published under Apache-2.0; read the folder's own license files. The multilingual and 40M Phonon checkpoints are non-commercial and are not supported.
+
+| Call | What it does |
+|---|---|
+| `Speak(text)` | a `VoiceReply`, or `Nil` with the reason in `GetError` |
+| `GetVoices()`, `SetVoice(id or name)`, `GetVoice()` | the voices whose files are in the folder; `default` is set to begin with |
+| `SetTemperature(t)` | how much the noise varies, 0 to 4; 0 gives one audio for a text. The folder's default is 0.3 |
+| `SetSeed(n)`, `GetSeed()` | one seed gives the same audio again |
+| `SetMaxFrames(n)` | cut a chunk at `n` frames of 80 ms; `reply->IsCapped()` says so |
+| `GetNormalizer()` | the [text normaliser](#text-normaliser): `SetEnabled(false)` speaks the text as written |
+
+`VoiceReply` gives `GetPcm`, `GetWav`, `Save`, `GetSampleRate`, `GetDurationMs`, `GetFrames`, `IsCapped` and `GetSentences`, the chunks as they were spoken.
+
+**The folder** is the `onnx-community` export as published: `onnx/model.onnx` and `onnx/mimi_decoder.onnx` with their data files, `config.json`, `generation_config.json`, `processor_config.json` (or `preprocessor_config.json`), `tokenizer.json`, and `voices/` with the `.bin` files you want and `voices.jsonl`. Only the fp32 graphs under those names are read; the earlier export with `flow_lm.onnx` is refused by name.
+
+- English only, with no speed control. `New(folder, config)` takes session settings such as `intra_op_threads`; `ep` can only be `cpu`.
+- A voice listed in `voices.jsonl` whose file you have not downloaded is not in `GetVoices`, and `SetVoice` names the missing file.
+- One thread at a time uses a synthesizer.
+- A seed gives the same audio only on the same ONNX Runtime version and thread count. The noise is the same everywhere; the runtime's arithmetic is not.
+- One run of a graph has no deadline and no memory limit, as with any local model: load folders from a source you trust.
+- A long sentence without punctuation is cut between words into chunks of 50 tokens, which can be heard. Punctuate long text.
+
+The lower level, `API.Onnx.VoiceGenerator`, takes token ids and a voice's bytes and gives PCM; `VoiceSynthesizer` is built on it.
+
 ## Text normaliser
 
 `TextNormalizer` writes English text the way it is read aloud. It is meant to run before speech synthesis, and can be used alone.
@@ -938,6 +994,7 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
 | `TextNormalizer` | write English numbers, dates, money and the like as they are read |
+| `VoiceSynthesizer`, `VoiceReply`, `VoiceInfo` | speak English text with a voice model on this machine |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
 
 ## More
@@ -945,4 +1002,4 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs), [`local_models_voice.obs`](../../core/compiler/lib_src/local_models_voice.obs)
