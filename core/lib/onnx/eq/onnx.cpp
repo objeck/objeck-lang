@@ -392,7 +392,9 @@ extern "C" {
             }
          }
          else if(ep == "qnn") {
-            if(provider_options.find("backend_type") == provider_options.end()) {
+            // backend_path names the backend itself, and QNN refuses the two together
+            if(provider_options.find("backend_type") == provider_options.end() &&
+               provider_options.find("backend_path") == provider_options.end()) {
                provider_options["backend_type"] = "gpu";
             }
             if(provider_options.find("qnn_context_cache_enable") == provider_options.end()) {

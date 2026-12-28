@@ -39,6 +39,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		@has_seed : Bool;
 		@stop : String[];
 		@has_stop : Bool;
+		@no_draw : String;           # why the folder these came from cannot be drawn from, or Nil
 
 		New() {
 			@top_p := 1.0;
@@ -71,6 +72,13 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		# the limit on the prompt and the reply together: none once max_tokens says how long a reply may be
 		method : public : GetMaxLength() ~ Int {
 			return @has_max_tokens ? 0 : @max_length;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetNoDraw(reason : String) ~ Nil {
+			@no_draw := reason;
 		}
 
 		#~
@@ -206,6 +214,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 				copy->SetMaxTokens(@max_tokens);
 			};
 			copy->SetMaxLength(@max_length);
+			copy->SetNoDraw(@no_draw);
 			copy->SetTemperature(@temperature);
 			copy->SetTopK(@top_k);
 			copy->SetTopP(@top_p);
@@ -238,6 +247,9 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			};
 			if(<>(@temperature >= 0.0 & @temperature <= 1.0e308)) {
 				return "temperature must be 0 or more, not {$@temperature}";
+			};
+			if(@no_draw <> Nil & @temperature >= 0.000001) {
+				return @no_draw;
 			};
 			if(@top_k < 0) {
 				return "top_k must be 0 (no limit) or more, not {$@top_k}";
@@ -1086,7 +1098,7 @@ reply->GetText()->PrintLine();
 
 		#~
 		The options the model's folder asks for, a copy to change. With do_sample false, or no
-		such file, they are greedy.
+		such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them.
 		@return the options; Nil when the model is not open
 		~#
 		method : public : GetDefaultOptions() ~ TextOptions {
@@ -1685,9 +1697,10 @@ reply->GetText()->PrintLine();
 						@error := "{$source}: temperature {$temperature} is too small to draw at with do_sample: give 0.000001 or more, or set do_sample false";
 					};
 					options->SetTemperature(temperature);
-					options->SetTopP(top_p);
 					# one that is not named is 50, the default of transformers and of ONNX Runtime GenAI
-					options->SetTopK(top_k < 0 ? 50 : top_k);
+					if(top_k < 0) {
+						top_k := 50;
+					};
 				}
 				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
 					source := file;
@@ -1698,7 +1711,13 @@ reply->GetText()->PrintLine();
 				};
 			};
 
-			Unapplied(element, file, search, drawn);
+			# the limits of a draw hold also for a call that turns sampling on; at temperature 0 they do nothing
+			options->SetTopP(top_p);
+			if(top_k >= 0) {
+				options->SetTopK(top_k);
+			};
+
+			Unapplied(element, file, search, drawn, options);
 			if(@error <> Nil) {
 				return Nil;
 			};
@@ -1711,8 +1730,10 @@ reply->GetText()->PrintLine();
 		}
 
 		# a setting that would change the reply and is not applied fails the open. One that says
-		# nothing is let be (num_beams 1, an empty list), and so are those of draws that are not made
-		method : Unapplied(element : JsonElement, file : String, search : JsonElement, drawn : Bool) ~ Nil {
+		# nothing is let be (num_beams 1, an empty list). A folder that does not draw may name a limit of a
+		# draw that is not applied: it opens, and a call that would draw is refused
+		method : Unapplied(element : JsonElement, file : String, search : JsonElement, drawn : Bool,
+				options : TextOptions) ~ Nil {
 			# numbers that change nothing up to 0, up to 1, and at 1 alone
 			each(name in ["min_new_tokens", "no_repeat_ngram_size", "encoder_no_repeat_ngram_size", "penalty_alpha"]) {
 				if(Asked(element, file, search, name, 0.0) > 0.0) {
@@ -1745,17 +1766,25 @@ reply->GetText()->PrintLine();
 				};
 			};
 
-			if(drawn) {
-				each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {
-					if(Asked(element, file, search, name, 0.0) > 0.0) {
-						LeftOut(element, file, search, name);
-					};
+			limit : String;
+			each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {
+				if(Asked(element, file, search, name, 0.0) > 0.0) {
+					limit := name;
 				};
-				if(Asked(element, file, search, "typical_p", 1.0) < 1.0) {
-					LeftOut(element, file, search, "typical_p");
-				};
-				if(Given(element, search, "top_h")) {
-					LeftOut(element, file, search, "top_h");
+			};
+			if(Asked(element, file, search, "typical_p", 1.0) < 1.0) {
+				limit := "typical_p";
+			};
+			if(Given(element, search, "top_h")) {
+				limit := "top_h";
+			};
+			if(limit <> Nil) {
+				if(drawn) {
+					LeftOut(element, file, search, limit);
+				}
+				else {
+					source := Source(element, file, search, limit);
+					options->SetNoDraw("{$source}: {$limit} limits a draw and is not applied here: take it out to draw with this model");
 				};
 			};
 		}
@@ -1787,11 +1816,16 @@ reply->GetText()->PrintLine();
 			return true;
 		}
 
-		method : LeftOut(element : JsonElement, file : String, search : JsonElement, name : String) ~ Nil {
-			source := file;
+		# the file that names a setting
+		function : private : Source(element : JsonElement, file : String, search : JsonElement, name : String) ~ String {
 			if(Member(element, name) = Nil & Member(search, name) <> Nil) {
-				source := "genai_config.json";
+				return "genai_config.json";
 			};
+			return file;
+		}
+
+		method : LeftOut(element : JsonElement, file : String, search : JsonElement, name : String) ~ Nil {
+			source := Source(element, file, search, name);
 			@error := "{$source}: {$name} would change the reply and is not applied here: take it out to open the model";
 		}
 	}

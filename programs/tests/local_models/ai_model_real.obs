@@ -241,7 +241,12 @@ class AiModelReal {
 		result := Agent->New(model, ToolRegistry->New()->Add(AgentTools->Calculator()))->Run("What is 17 plus 25?");
 		error := result->GetError();
 		"agent with a tool: {$error}"->PrintLine();
-		Check("an agent with tools is refused", <>result->IsCompleted());
+		# refused, not merely unfinished: a run that took the tool and then timed out would not be
+		refused := false;
+		if(<>result->IsCompleted() & error <> Nil) {
+			refused := error->Has("does not support tools");
+		};
+		Check("an agent with tools is refused", refused);
 
 		schema := JsonParser->TextToElement("{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"additionalProperties\": false}");
 		asked := StructuredCall->New(model, schema)->Ask("What is the capital of France?");

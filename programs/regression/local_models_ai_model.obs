@@ -150,6 +150,7 @@ class LocalModelsAiModel {
 		FolderGaps();
 		FolderControls();
 		FolderTopK();
+		FolderLimits();
 		EmptySystem();
 		SettingsKept();
 		SpecialStops();
@@ -667,7 +668,7 @@ class LocalModelsAiModel {
 		Draws(folder, "{$silent}, \"temperature\": 0.5, \"top_k\": 3, \"top_p\": 0.6, \"repetition_penalty\": 1.2", search,
 			0.5, 3, 0.6, 1.2, "what the file names itself stays");
 		Draws(folder, silent, "\"do_sample\": true", 1.0, 50, 1.0, 1.0, "a search that samples and names nothing");
-		Draws(folder, silent, "\"do_sample\": false, \"temperature\": 0.7, \"top_k\": 20", 0.0, 0, 1.0, 1.0,
+		Draws(folder, silent, "\"do_sample\": false, \"temperature\": 0.7, \"top_k\": 20", 0.0, 20, 1.0, 1.0,
 			"a search that does not sample");
 		Draws(folder, "{$silent}, \"do_sample\": true", search, 1.0, 50, 1.0, 1.0, "a file that says it samples takes nothing");
 		Draws(folder, "{$silent}, \"do_sample\": false", search, 0.0, 0, 1.0, 1.0, "nor one that says it does not");
@@ -722,6 +723,94 @@ class LocalModelsAiModel {
 		};
 		Answers(name, model->Generate(Text("H")), text);
 		model->Close();
+	}
+
+	# a folder that opens greedy holds a call that turns sampling on to the limits it names: checked by
+	# what is drawn. At this temperature a draw from the whole vocabulary does not write the greedy text
+	function : FolderLimits() ~ Nil {
+		folder := Scratch("local_models_test_ai_limits", Files());
+		file := "{$folder}/generation_config.json";
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Hot());
+		Report("with no limit a hot draw is not the greedy text", reply->IsOk() & <>reply->GetText()->Equals("ello, world!"));
+		model->Close();
+
+		Held(folder, "\"do_sample\": false, \"top_k\": 1", "top_k");
+		Held(folder, "\"do_sample\": false, \"top_p\": 0.000001", "top_p");
+		Held(folder, "\"top_k\": 1", "top_k and no do_sample");
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": false, \"top_k\": 1}}");
+		Drawn(folder, "genai_config.json's top_k");
+		File->Delete("{$folder}/genai_config.json");
+
+		# a limit that is not applied: the folder answers greedily, and cannot be made to draw
+		limits := ["\"min_p\": 0.1", "\"typical_p\": 0.5", "\"epsilon_cutoff\": 0.1", "\"eta_cutoff\": 0.1", "\"top_h\": 0.5"];
+		names := ["min_p", "typical_p", "epsilon_cutoff", "eta_cutoff", "top_h"];
+		each(i : limits) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], {$(limits[i])}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Answers("{$(names[i])}: greedy as the folder asks", model->Generate(Text("H")), "ello, world!");
+			Fails("{$(names[i])}: no draw without it", model->Generate(Hot()), AiStatus->Kind->CONFIG, names[i]);
+			stream := model->Stream(Hot());
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			Fails("{$(names[i])}: nor streamed", stream->GetReply(), AiStatus->Kind->CONFIG, names[i]);
+			stream->Close();
+			model->Close();
+
+			generator := TextGenerator->New(folder, Cpu(Nil));
+			options := generator->GetDefaultOptions()->SetTemperature(100.0);
+			written := generator->Complete("H", options);
+			error := generator->GetError();
+			said := false;
+			if(written = Nil & error <> Nil) {
+				said := error->Has(names[i]);
+			};
+			Report("{$(names[i])}: nor by the generator", said);
+			generator->Close();
+		};
+
+		# one that says nothing limits nothing
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"min_p\": 0.0, \"typical_p\": 1.0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Hot());
+		Report("a limit of nothing lets a call draw", reply->IsOk());
+		model->Close();
+		Discard(folder);
+	}
+
+	function : Hot() ~ AiRequest {
+		request := Text("H");
+		request->GetOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(20);
+		return request;
+	}
+
+	function : Held(folder : String, generation : String, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", "{{$generation}, \"eos_token_id\": [258]}");
+		Drawn(folder, name);
+	}
+
+	# whole and streamed, by the model and by the generator
+	function : Drawn(folder : String, name : String) ~ Nil {
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("{$name}: a call that turns sampling on keeps it", model->Generate(Hot()), "ello, world!");
+		stream := model->Stream(Hot());
+		text := String->New();
+		while(stream->HasNext()) {
+			text->Append(stream->Next()->GetText());
+		};
+		Same("{$name}: streamed", text, "ello, world!");
+		stream->Close();
+		model->Close();
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		options := generator->GetDefaultOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(20);
+		written := generator->Complete("H", options);
+		Same("{$name}: by the generator", written = Nil ? "nothing" : written->GetText(), "ello, world!");
+		generator->Close();
 	}
 
 	# a folder that samples and names no top_k gets 50, which is the default of transformers and of

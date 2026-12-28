@@ -4072,7 +4072,7 @@
 					"descriptions": ["****\n\n```method : public : GetContextLength() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetDefaultOptions": {
-					"descriptions": ["**The options the model's folder asks for, a copy to change. With do_sample false, or no such file, they are greedy.**\n\n```method : public : GetDefaultOptions() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
+					"descriptions": ["**The options the model's folder asks for, a copy to change. With do_sample false, or no such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them.**\n\n```method : public : GetDefaultOptions() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
 				},
 				"GetError": {
 					"descriptions": ["**Why the model did not open, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -37710,6 +37710,7 @@
 		"SetItem": ["API.AI.AiMessage"],
 		"SetLastReply": ["API.OpenAI.EndPoint"],
 		"SetMaxLength": ["API.LocalModels.TextOptions"],
+		"SetNoDraw": ["API.LocalModels.TextOptions"],
 		"SetParent": ["API.Agent.AgentScope"],
 		"SetParts": ["API.AI.AiMessage"],
 		"SetProblem": ["API.AI.AiMessage"],
