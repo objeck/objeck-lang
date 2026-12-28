@@ -34,6 +34,8 @@ says so.
 import json
 import math
 import os
+import struct
+import zlib
 
 import numpy as np
 import onnx
@@ -798,6 +800,36 @@ def transparent(folder):
     return out
 
 
+def headers(folder):
+    """files that say a size and hold no pixels: a side of 40000 is refused from the header
+    alone, and one of 32768 gets as far as the decoder"""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def png(width, height):
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+
+    def jpeg(width, height):
+        # a marker to step over, a fill byte, then a progressive frame
+        comment = b"\xff\xfe" + struct.pack(">H", 6) + b"\xff\xc0\x00\x00"
+        frame = b"\xff\xc2" + struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\x01\x11\x00"
+        return b"\xff\xd8" + comment + b"\xff" + frame
+
+    def gif(width, height):
+        return b"GIF89a" + struct.pack("<HH", width, height) + b"\x00\x00\x00"
+
+    def webp(kind, data):
+        body = b"WEBP" + kind + struct.pack("<I", len(data)) + data
+        return b"RIFF" + struct.pack("<I", len(body)) + body
+
+    canvas = bytes(4) + (40000 - 1).to_bytes(3, "little") + (20 - 1).to_bytes(3, "little")
+    files = {"huge.png": png(40000, 30), "huge.jpg": jpeg(30, 40000), "huge.gif": gif(40000, 40),
+             "huge.webp": webp(b"VP8X", canvas), "limit.png": png(32768, 1)}
+    for name, data in files.items():
+        with open(os.path.join(folder, name), "wb") as handle:
+            handle.write(data)
+
+
 def unloadable(source, target):
     """source with a tensor of nine dimensions, always zero, added to its first output: a graph
     that DirectML cannot build and the CPU can, for the CPU retry."""
@@ -860,6 +892,7 @@ def main():
     # for the pixels only: its levels are no digits for the tiny decoder to read
     deep = {"deep": Image.open(deep_path).convert("RGB")}
     deep.update(transparent(pictures_folder))
+    headers(pictures_folder)
 
     def one(name):
         return [("user", "go?", 1)], [shots[name]]

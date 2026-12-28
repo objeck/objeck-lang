@@ -207,6 +207,7 @@ class LocalModelsVlm {
 		Discovery();
 		Fallback();
 		Named();
+		Oversized();
 		Attention();
 		LowLevel();
 
@@ -907,6 +908,33 @@ class LocalModelsVlm {
 		config := Cpu(key, value);
 		config->Insert(other_key, other_value);
 		return config;
+	}
+
+	# A picture with a side over the limit is refused from its header, before anything is
+	# decoded: these files have no pixels to decode
+	function : Oversized() ~ Nil {
+		folders := ["phi3v", "idefics3"];
+		files := ["huge.png", "huge.jpg", "huge.gif", "huge.webp"];
+		sizes := ["40000x30", "30x40000", "40000x40", "40000x20"];
+		each(i : folders) {
+			generator := Open("data/vlm/{$folders[i]}", Cpu());
+			if(generator = Nil) {
+				continue;
+			};
+			each(j : files) {
+				Refused("{$folders[i]}: {$files[j]}", generator, FromFile(files[j]), "{$sizes[j]} pixels");
+			};
+			Refused("{$folders[i]}: a side at the limit is the decoder's to read", generator, FromFile("limit.png"),
+				"could not be decoded");
+			generator->Close();
+		};
+	}
+
+	function : FromFile(file : String) ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/{$file}"));
+		return chat;
 	}
 
 	# With no setting of the session asked for, a graph the build's own provider cannot open
