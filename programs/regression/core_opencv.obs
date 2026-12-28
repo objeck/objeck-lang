@@ -357,6 +357,28 @@ class OpenCVTest {
                 passed := false;
             };
         };
+        # --- Image->Load(path): the same from a file ---
+        path := "core_opencv_load.bmp";
+        files := [Bmp(40000, 40000), "not a picture"->ToByteArray()];
+        each(i : files) {
+            Write(path, files[i]);
+            if(Image->Load(path) <> Nil) {
+                "  FAIL: Load of an unreadable file returned an image"->PrintLine();
+                passed := false;
+            };
+        };
+        Write(path, Bmp(2, 1));
+        read := Image->Load(path);
+        if(read = Nil) {
+            "  FAIL: Load of a picture's file returned Nil"->PrintLine();
+            passed := false;
+        }
+        else if(read->Columns() <> 2 | read->Rows() <> 1) {
+            "  FAIL: Load of a 2x1 picture's file has another size"->PrintLine();
+            passed := false;
+        };
+        System.IO.Filesystem.File->Delete(path);
+
         image := Image->Load(Bmp(2, 1));
         if(image = Nil) {
             "  FAIL: Load of a picture returned Nil"->PrintLine();
@@ -376,6 +398,12 @@ PASS"->PrintLine();
 FAIL"->PrintLine();
             Runtime->Exit(1);
         };
+    }
+
+    function : Write(path : String, bytes : Byte[]) ~ Nil {
+        writer := System.IO.Filesystem.FileWriter->New(path);
+        writer->WriteBuffer(bytes);
+        writer->Close();
     }
 
     # a BMP of 24 bits whose header says these sides, with room for the 8 bytes of a 2x1 one

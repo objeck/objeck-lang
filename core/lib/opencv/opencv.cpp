@@ -545,14 +545,16 @@ extern "C" {
       const std::string image_path = UnicodeToBytes(w_image_path);
       APITOOLS_ARGS_OK;
 
-      cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
-      if(image.empty()) {
-         APITools_SetObjectValue(context, 0, 0);
-         return;
+      APITools_SetObjectValue(context, 0, nullptr);
+      try {
+         cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
       }
-
-      size_t* image_obj = opencv_raw_write(image, context);
-      APITools_SetObjectValue(context, 0, image_obj);
+      catch(const std::exception&) {
+         // a header claiming more pixels than OpenCV takes: the caller gets Nil
+      }
    }
 
    // Display image
