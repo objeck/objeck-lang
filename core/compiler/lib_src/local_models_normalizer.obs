@@ -26,7 +26,8 @@ bundle API.LocalModels {
 	- Negative and signed numbers, decimals and percent: "-3.5%" is "minus three point five
 	  percent".
 	- Ordinals whose ending agrees: "1st", "22nd", "113th".
-	- Money with $, £, € and ¥: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M".
+	- Money with $, £, € and ¥: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". A range that
+	  says its scale once, "$5 to $10 million" or "$5, $10 or $20 million", is left as written.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
 	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
@@ -62,6 +63,8 @@ bundle API.LocalModels {
 		@words : Vector<String>;
 		@gaps : Vector<String>;
 		@tail : String;
+		# amounts before this chunk are on a list already found to end without a scale
+		@unranged : Int;
 
 		# the words of numbers, units and months, built when first needed
 		@ones : String[];
@@ -259,6 +262,16 @@ bundle API.LocalModels {
 
 			used := Time(i, lead, core, trail, out);
 			if(used > 0) {
+				return used;
+			};
+			used := Ranged(i);
+			if(used > 0) {
+				for(j := i; j < i + used; j += 1;) {
+					if(j > i) {
+						out->Append(@gaps->Get(j));
+					};
+					out->Append(@words->Get(j));
+				};
 				return used;
 			};
 			used := Money(i, lead, core, trail, out);
@@ -1090,6 +1103,157 @@ bundle API.LocalModels {
 				};
 			};
 			return false;
+		}
+
+		# "$5 to $10 million", "$5, $10 or $20 million": the scale written after the last
+		# amount is said of those before it too, so reading one without it would make it
+		# five dollars. How many chunks from i such a range covers, to be left as written,
+		# or 0: the amounts are joined by "to", "and", "&", "or" or a dash, a list's commas
+		# before them, all on one line
+		method : private : Ranged(i : Int) ~ Int {
+			if(i < @unranged) {
+				return 0;
+			};
+			parts := Amount(i);
+			# the first has a currency's symbol and no scale of its own
+			if(parts = Nil | <>parts[0] | parts[1] | ScaleAt(i)) {
+				return 0;
+			};
+
+			size := @words->Size();
+			k := i;
+			while(true) {
+				@unranged := k + 1;
+				# a period, a semicolon or a bracket after an amount ends what it is part of
+				word := @words->Get(k);
+				last := word->Get(word->Size() - 1);
+				comma := last = ',';
+				if(<>comma & IsClosing(last)) {
+					return 0;
+				};
+				linked := parts[3];
+				n := k + 1;
+				joined := false;
+				if(n < size & SameLine(n) & IsJoiner(@words->Get(n))) {
+					joined := true;
+					n += 1;
+				};
+				if(n >= size | <>SameLine(n)) {
+					return 0;
+				};
+				parts := Amount(n);
+				if(parts = Nil) {
+					return 0;
+				};
+				joined := joined | linked | parts[2];
+				# after a comma alone, only another sum of money belongs to the list
+				if(<>(joined | (comma & parts[0]))) {
+					return 0;
+				};
+				# the scaled amount is joined by more than a comma: "$5, $10 or $20 million" is
+				# a range, "$5, $10 million was lost" is not
+				if(parts[1] | ScaleAt(n)) {
+					if(<>joined) {
+						return 0;
+					};
+					return n + (parts[1] ? 1 : 2) - i;
+				};
+				k := n;
+			};
+			return 0;
+		}
+
+		# what the chunk at i is, if it is an amount or a number: whether it has a currency's
+		# symbol, whether a scale is written onto it ("$10m", "2bn"), whether a dash stands
+		# before it and whether one stands after it. Nil for any other chunk
+		method : private : Amount(i : Int) ~ Bool[] {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & IsClosing(word->Get(stop - 1))) {
+				stop -= 1;
+			};
+
+			parts := Bool->New[4];
+			while(start < stop & IsDash(word->Get(start))) {
+				parts[2] := true;
+				start += 1;
+			};
+			if(start < stop) {
+				c := word->Get(start)->As(Int);
+				if(c = '$' | c = 0xA3 | c = 0x20AC | c = 0xA5) {
+					parts[0] := true;
+					start += 1;
+				};
+			};
+			digits := start;
+			while(start < stop & (IsDigit(word->Get(start)) | word->Get(start) = ',' | word->Get(start) = '.')) {
+				start += 1;
+			};
+			if(start = digits) {
+				return Nil;
+			};
+			while(stop > start & IsDash(word->Get(stop - 1))) {
+				parts[3] := true;
+				stop -= 1;
+			};
+			if(start < stop) {
+				if(<>IsScale(Part(word, start, stop), true)) {
+					return Nil;
+				};
+				parts[1] := true;
+			};
+			return parts;
+		}
+
+		# whether a scale word follows the amount at i, on its line: "million", "bn",
+		# "million-dollar"
+		method : private : ScaleAt(i : Int) ~ Bool {
+			if(i + 1 >= @words->Size() | <>SameLine(i + 1)) {
+				return false;
+			};
+			word := @words->Get(i);
+			last := word->Get(word->Size() - 1);
+			if(IsClosing(last)) {
+				return false;
+			};
+			next := Bare(i + 1);
+			stop := 0;
+			while(stop < next->Size() & next->Get(stop) <> '-' & next->Get(stop) <> '/') {
+				stop += 1;
+			};
+			return IsScale(Part(next, 0, stop), false);
+		}
+
+		function : private : IsScale(word : String, attached : Bool) ~ Bool {
+			scales := ["k", "m", "b", "t", "bn", "mn", "tn"];
+			if(<>attached) {
+				scales := ["hundred", "thousand", "million", "billion", "trillion", "grand", "mil", "mn", "bn", "m"];
+			};
+			return IsOneOf(word->ToLower(), scales);
+		}
+
+		# "to", "and", "&", "or" or a dash, standing on its own
+		function : private : IsJoiner(word : String) ~ Bool {
+			lower := word->ToLower();
+			if(lower->Equals("to") | lower->Equals("and") | lower->Equals("or") | lower->Equals("&")) {
+				return true;
+			};
+			each(i : word->Size()) {
+				if(<>IsDash(word->Get(i))) {
+					return false;
+				};
+			};
+			return word->Size() > 0;
+		}
+
+		function : private : IsDash(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '-' | cp = 0x2010 | cp = 0x2013 | cp = 0x2014 | cp = 0x2212;
 		}
 
 		# ------------------------------------------------------------------------------------

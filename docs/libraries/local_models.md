@@ -223,6 +223,7 @@ It reads something only where the writing shows what it is, and otherwise leaves
 - `12 500` may be one number: digits in groups of three with a space between are all left.
 - After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
 - A currency takes the singular (`a $5 bill`, `a $5 million contract`: five dollar, five million dollar) only between `a` or `an` and a noun from a short list, such as `bill`, `contract`, `deal`, `fee`, `fine`, `note` or `ticket`, for a whole or scaled amount. Elsewhere it stays plural.
+- In `$5 to $10 million` the scale belongs to both amounts, so the range is left as written. That holds for amounts joined by `to`, `and`, `&`, `or` or a dash (with a list's commas before them), on one line, where an amount with a currency symbol and no scale leads to one with a scale (`$5-$10 million`, `between $5 and $10 million`, `$5, $10 or $20 million`, `$5 to 10m`).
 - A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The other currency's word stays beside it (`$5 million euros`: five million dollars euros). Where the word follows a qualifier or is part of a compound (`$5 million US dollars`, `$5 million-dollar`), or the currency's code follows (`$50 USD`, `£3 GBP`), the amount is left as written.
 - `No.` is `number` only inside a sentence, `Dr.` is left after a street's name (`Elm Dr.`), and `Sr.` and `Jr.` are left.
 

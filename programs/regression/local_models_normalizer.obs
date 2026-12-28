@@ -33,6 +33,7 @@ class Test {
 		WeakSigns();
 		Doubts();
 		Shared();
+		Ranges();
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -78,6 +79,31 @@ class Test {
 		Reads("1st 2nd 3rd 4th 11th 12th 13th", "first second third fourth eleventh twelfth thirteenth");
 		Reads("21st 20th 100th 101st 1,000th 5th.", "twenty-first twentieth one hundredth one hundred first one thousandth fifth.");
 		Reads("a 5-year-old, the 3rd-party", "a five-year-old, the third-party");
+	}
+
+	# "$5 to $10 million": the scale is said of both ends, so a reading of each on its own
+	# would make the lower one five dollars
+	function : Ranges() ~ Nil {
+		Kept("The project will cost $5 to $10 million.");
+		Kept("$5-$10 million, $5 - $10 million, $5\u2013$10 million, $5 \u2014 $10 million");
+		Kept("between $5 and $10 million, £5 or £10 billion, €5 & €10 thousand");
+		Kept("$5 to 10 million. From $1.5 to $2bn. $5 to $10m, or $5 To $10 Million.");
+		Kept("$5, $10 or $20 million; $5, $10, and $20 million");
+		Kept("$5- $10 million and $5 -$10 million");
+		Kept("($5 to $10 million US dollars) in $5 to $10 million-dollar deals, $5 to $10 grand");
+		# both ends complete, or no scale at all: read
+		Reads("$5 to $10, $5 million to $10 million", "five dollars to ten dollars, five million dollars to ten million dollars");
+		Reads("$5k to $10 million", "five thousand dollars to ten million dollars");
+		# not joined to it
+		Reads("$5, $10 million was lost", "five dollars, ten million dollars was lost");
+		Reads("It costs $5. And $10 million was lost.", "It costs five dollars. And ten million dollars was lost.");
+		Reads("He paid $5 and spent $10 million", "He paid five dollars and spent ten million dollars");
+		Reads("$5 a share, or $10 million", "five dollars a share, or ten million dollars");
+		Reads("$5; or $10 million", "five dollars; or ten million dollars");
+		Reads("$5 and 10 minutes", "five dollars and ten minutes");
+		# a percent sign or a unit is said after the second number, as it is written
+		Reads("5 to 10%, 5% to 10%", "five to ten percent, five percent to ten percent");
+		Reads("5 to 10 km, 5 or 10 kg, 5 to 10 million", "five to ten kilometers, five or ten kilograms, five to ten million");
 	}
 
 	function : Money() ~ Nil {
@@ -246,6 +272,21 @@ class Test {
 			"FAIL: long input, {$size} characters"->PrintLine();
 			@ok := false;
 		};
+
+		# a long list that no scale ends is looked along once, not once from each amount
+		list := Repeated("$5, ", 20000);
+		timer := System.Time.Timer->New(true);
+		said := @normalizer->Normalize(list);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		if(said = Nil | seconds > 10.0) {
+			"FAIL: a long list of amounts took {$seconds} seconds"->PrintLine();
+			@ok := false;
+		}
+		else if(<>said->Equals(Repeated("five dollars, ", 20000))) {
+			"FAIL: a long list of amounts"->PrintLine();
+			@ok := false;
+		};
 	}
 
 	function : Repeated(unit : String, count : Int) ~ String {
@@ -264,6 +305,9 @@ class Test {
 		# a currency word on the next line is not the amount's
 		Reads("$5 million\ndollars", "five million dollars\ndollars");
 		Reads("$5 US\ndollars", "five dollars US\ndollars");
+		# a range is one only on one line
+		Reads("$5\nto $10 million", "five dollars\nto ten million dollars");
+		Reads("$5 to\n$10 million", "five dollars to\nten million dollars");
 		# "early" at the end of a line says nothing about the next one
 		Kept("Submit early\n30s timeout applies. In the\n30s it was. In\nthe 30s it was.");
 		# the "I" of a new line says nothing about "am"
