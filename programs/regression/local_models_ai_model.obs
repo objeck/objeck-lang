@@ -147,6 +147,8 @@ class LocalModelsAiModel {
 		Elapsed();
 		FolderStops();
 		FolderLength();
+		FolderGaps();
+		FolderControls();
 		Covered();
 		Closed();
 		Reread();
@@ -630,6 +632,115 @@ class LocalModelsAiModel {
 		Answers("genai_config.json's max_length", model->Generate(Text("H")), "ello, w");
 		model->Close();
 		Discard(folder);
+	}
+
+	# genai_config.json's search gives a length limit and stop strings generation_config.json leaves unset
+	function : FolderGaps() ~ Nil {
+		folder := Scratch("local_models_test_ai_gaps", Files());
+		file := "{$folder}/generation_config.json";
+		genai := "{$folder}/genai_config.json";
+		plain := "{\"do_sample\": false, \"eos_token_id\": [258]}";
+
+		Gap(folder, plain, "\"max_length\": 8", "ello, w", "the search's max_length fills the gap");
+		Gap(folder, plain, "\"max_new_tokens\": 3", "ell", "and its max_new_tokens");
+		Gap(folder, plain, "\"stop_strings\": [\"o, \"]", "ell", "and its stop strings");
+		Gap(folder, plain, "\"temperature\": 1.0, \"do_sample\": true, \"top_k\": 2", "ello, world!",
+			"nothing else of it is taken");
+
+		# what generation_config.json sets stays
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6}";
+		Gap(folder, own, "\"max_length\": 8", "ello,", "its own max_length stays");
+		Gap(folder, own, "\"max_new_tokens\": 3", "ello,", "and is not replaced by the search's max_new_tokens");
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 64}";
+		Gap(folder, own, "\"max_length\": 8", "ello, world!", "one the context is under is its own too");
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": []}";
+		Gap(folder, own, "\"stop_strings\": [\"o, \"]", "ello, world!", "its empty list of stop strings stays");
+		Discard(folder);
+	}
+
+	function : Gap(folder : String, generation : String, search : String, text : String, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", generation);
+		Write("{$folder}/genai_config.json", "{\"search\": {{$search}}}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		Answers(name, model->Generate(Text("H")), text);
+		model->Close();
+	}
+
+	# a setting that would change the reply and is not applied fails the open, one that says nothing
+	# does not
+	function : FolderControls() ~ Nil {
+		folder := Scratch("local_models_test_ai_controls", Files());
+		changing := ["min_new_tokens=32", "min_length=8", "num_beams=4", "num_beam_groups=2",
+			"num_return_sequences=3", "no_repeat_ngram_size=3", "encoder_no_repeat_ngram_size=2",
+			"encoder_repetition_penalty=1.2", "guidance_scale=1.5", "penalty_alpha=0.6",
+			"bad_words_ids=[[33]]", "force_words_ids=[[33]]", "constraints=[1]", "suppress_tokens=[33]",
+			"begin_suppress_tokens=[258]", "sequence_bias=[[[33], 2.0]]", "forced_bos_token_id=33",
+			"forced_eos_token_id=258", "exponential_decay_length_penalty=[2, 1.1]", "dola_layers=\"low\"",
+			"watermarking_config={\"bias\": 2}", "max_time=1.0", "num_beams=\"4\""];
+		each(i : changing) {
+			Controlled(folder, changing[i], false, false);
+		};
+		sampling := ["min_p=0.05", "typical_p=0.9", "epsilon_cutoff=0.1", "eta_cutoff=0.1", "top_h=0.5"];
+		each(i : sampling) {
+			Controlled(folder, sampling[i], true, false);
+			# nothing is drawn, so nothing of the draws is left out
+			Controlled(folder, sampling[i], false, true);
+		};
+		nothing := ["min_new_tokens=0", "min_length=0", "min_length=1", "num_beams=1", "num_beam_groups=1",
+			"num_return_sequences=1", "no_repeat_ngram_size=0", "encoder_no_repeat_ngram_size=0",
+			"encoder_repetition_penalty=1.0", "guidance_scale=1.0", "penalty_alpha=0.0", "bad_words_ids=[]",
+			"suppress_tokens=[]", "begin_suppress_tokens=null", "sequence_bias={}", "forced_eos_token_id=null",
+			"diversity_penalty=0.0", "length_penalty=1.0", "early_stopping=true", "renormalize_logits=true",
+			"remove_invalid_values=true", "use_cache=true"];
+		each(i : nothing) {
+			Controlled(folder, nothing[i], false, true);
+		};
+		neutral := ["min_p=0.0", "typical_p=1.0", "epsilon_cutoff=0.0", "eta_cutoff=0.0"];
+		each(i : neutral) {
+			Controlled(folder, neutral[i], true, true);
+		};
+
+		# genai_config.json's search, alone and beside a generation_config.json that does not say
+		file := "{$folder}/generation_config.json";
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"min_new_tokens\": 32}}");
+		Refused(folder, "genai_config.json: min_new_tokens");
+		Write(file, "{\"eos_token_id\": [258]}");
+		Refused(folder, "genai_config.json: min_new_tokens");
+		Write(file, "{\"eos_token_id\": [258], \"min_new_tokens\": 0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("generation_config.json's own setting stands", model->IsOpen());
+		model->Close();
+		Discard(folder);
+	}
+
+	function : Controlled(folder : String, setting : String, sampled : Bool, opens : Bool) ~ Nil {
+		at := setting->Find('=');
+		name := setting->SubString(at);
+		value := setting->SubString(at + 1, setting->Size() - at - 1);
+		drawn := sampled ? "true" : "false";
+		Write("{$folder}/generation_config.json",
+			"{\"do_sample\": {$drawn}, \"eos_token_id\": [258], \"{$name}\": {$value}}");
+		if(<>opens) {
+			Refused(folder, "generation_config.json: {$name}");
+			return;
+		};
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		error := model->GetError();
+		Report("{$setting} opens: {$error}", model->IsOpen());
+		model->Close();
+	}
+
+	function : Refused(folder : String, part : String) ~ Nil {
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("{$part}: does not open", <>model->IsOpen());
+		Says(part, model->GetError(), part);
+		model->Close();
 	}
 
 	# the folder's stop_strings are its own, as its sampling is: a call's replace them

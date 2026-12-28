@@ -671,7 +671,7 @@ if(stream <> Nil) {
 	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
 	| context length | config.json, else genai_config.json |
 	| stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token |
-	| sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy |
+	| sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy; the search's length limit and stop strings also fill in for a generation_config.json that has none |
 
 	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
 	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
@@ -845,10 +845,10 @@ reply->GetText()->PrintLine();
 
 			# the sampling the model asks for
 			if(generation <> Nil) {
-				@defaults := Defaults(generation, "generation_config.json");
+				@defaults := Defaults(generation, "generation_config.json", Member(genai, "search"));
 			}
 			else {
-				@defaults := Defaults(Member(genai, "search"), "genai_config.json");
+				@defaults := Defaults(Member(genai, "search"), "genai_config.json", Nil);
 			};
 			if(@defaults = Nil) {
 				return;
@@ -1441,8 +1441,10 @@ reply->GetText()->PrintLine();
 			return value->GetFloat();
 		}
 
-		# the sampling a folder's file asks for; Nil with the reason in @error
-		method : Defaults(element : JsonElement, file : String) ~ TextOptions {
+		# the sampling a folder's file asks for; Nil with the reason in @error. 'search' is that of
+		# genai_config.json beside a generation_config.json: it gives the length limit and the stop strings
+		# that file leaves unset, and is held to the same about what is not applied
+		method : Defaults(element : JsonElement, file : String, search : JsonElement) ~ TextOptions {
 			options := TextOptions->New();
 			if(element = Nil) {
 				return options;
@@ -1450,19 +1452,30 @@ reply->GetText()->PrintLine();
 
 			penalty := Real(element, file, "repetition_penalty", 1.0);
 			options->SetRepetitionPenalty(penalty);
-			max_new := Whole(element, file, "max_new_tokens");
+			lengths := element;
+			lengths_file := file;
+			if(search <> Nil & Member(element, "max_new_tokens") = Nil & Member(element, "max_length") = Nil) {
+				lengths := search;
+				lengths_file := "genai_config.json";
+			};
+			max_new := Whole(lengths, lengths_file, "max_new_tokens");
 			if(max_new > 0) {
 				options->SetMaxTokens(max_new);
 			};
 
 			# the prompt and the reply together; one that the context is under anyway says nothing
-			max_length := Whole(element, file, "max_length");
+			max_length := Whole(lengths, lengths_file, "max_length");
 			if(max_length > 0 & max_length < @context) {
 				options->SetMaxLength(max_length);
 			};
 
 			# one string or a list of them, and an empty list is none
+			stops_file := file;
 			value := Member(element, "stop_strings");
+			if(value = Nil) {
+				value := Member(search, "stop_strings");
+				stops_file := "genai_config.json";
+			};
 			if(value <> Nil) {
 				strings := Vector->New()<String>;
 				if(value->GetType() = JsonElement->JsonType->STRING) {
@@ -1472,14 +1485,14 @@ reply->GetText()->PrintLine();
 					each(i : value->Size()) {
 						item := value->Get(i);
 						if(item->GetType() <> JsonElement->JsonType->STRING) {
-							@error := "{$file}: stop_strings holds something that is not a string";
+							@error := "{$stops_file}: stop_strings holds something that is not a string";
 							return Nil;
 						};
 						strings->AddBack(item->GetString());
 					};
 				}
 				else {
-					@error := "{$file}: stop_strings is not a string or a list of them";
+					@error := "{$stops_file}: stop_strings is not a string or a list of them";
 					return Nil;
 				};
 
@@ -1496,9 +1509,11 @@ reply->GetText()->PrintLine();
 			temperature := Real(element, file, "temperature", 1.0);
 			top_p := Real(element, file, "top_p", 1.0);
 			top_k := Whole(element, file, "top_k");
+			drawn := false;
 			sample := Member(element, "do_sample");
 			if(sample <> Nil) {
 				if(sample->GetType() = JsonElement->JsonType->TRUE) {
+					drawn := true;
 					options->SetTemperature(temperature);
 					options->SetTopP(top_p);
 					if(top_k > 0) {
@@ -1510,6 +1525,7 @@ reply->GetText()->PrintLine();
 				};
 			};
 
+			Unapplied(element, file, search, drawn);
 			if(@error <> Nil) {
 				return Nil;
 			};
@@ -1519,6 +1535,84 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			return options;
+		}
+
+		# a setting that would change the reply and is not applied fails the open. One that says
+		# nothing is let be (num_beams 1, an empty list), and so are those of draws that are not made
+		method : Unapplied(element : JsonElement, file : String, search : JsonElement, drawn : Bool) ~ Nil {
+			# numbers that change nothing up to 0, up to 1, and at 1 alone
+			each(name in ["min_new_tokens", "no_repeat_ngram_size", "encoder_no_repeat_ngram_size", "penalty_alpha"]) {
+				if(Asked(element, file, search, name, 0.0) > 0.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			each(name in ["min_length", "num_beams", "num_beam_groups", "num_return_sequences"]) {
+				if(Asked(element, file, search, name, 1.0) > 1.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			each(name in ["encoder_repetition_penalty", "guidance_scale"]) {
+				if(Asked(element, file, search, name, 1.0) <> 1.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			# anything but null and an empty list or object
+			each(name in ["bad_words_ids", "force_words_ids", "constraints", "suppress_tokens",
+					"begin_suppress_tokens", "sequence_bias", "forced_bos_token_id", "forced_eos_token_id",
+					"exponential_decay_length_penalty", "dola_layers", "watermarking_config", "max_time"]) {
+				if(Given(element, search, name)) {
+					LeftOut(element, file, search, name);
+				};
+			};
+
+			if(drawn) {
+				each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {
+					if(Asked(element, file, search, name, 0.0) > 0.0) {
+						LeftOut(element, file, search, name);
+					};
+				};
+				if(Asked(element, file, search, "typical_p", 1.0) < 1.0) {
+					LeftOut(element, file, search, "typical_p");
+				};
+				if(Given(element, search, "top_h")) {
+					LeftOut(element, file, search, "top_h");
+				};
+			};
+		}
+
+		# the file's setting, else the one of genai_config.json's search beside it
+		function : private : Setting(element : JsonElement, search : JsonElement, name : String) ~ JsonElement {
+			value := Member(element, name);
+			if(value = Nil) {
+				value := Member(search, name);
+			};
+			return value;
+		}
+
+		method : Asked(element : JsonElement, file : String, search : JsonElement, name : String, otherwise : Float) ~ Float {
+			if(Member(element, name) = Nil & Member(search, name) <> Nil) {
+				return Real(search, "genai_config.json", name, otherwise);
+			};
+			return Real(element, file, name, otherwise);
+		}
+
+		function : private : Given(element : JsonElement, search : JsonElement, name : String) ~ Bool {
+			value := Setting(element, search, name);
+			if(value = Nil) {
+				return false;
+			};
+			if(value->GetType() = JsonElement->JsonType->ARRAY | value->GetType() = JsonElement->JsonType->OBJECT) {
+				return value->Size() > 0;
+			};
+			return true;
+		}
+
+		method : LeftOut(element : JsonElement, file : String, search : JsonElement, name : String) ~ Nil {
+			source := file;
+			if(Member(element, name) = Nil & Member(search, name) <> Nil) {
+				source := "genai_config.json";
+			};
+			@error := "{$source}: {$name} would change the reply and is not applied here: take it out to open the model";
 		}
 	}
 }
