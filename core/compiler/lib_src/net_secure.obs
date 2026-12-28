@@ -1829,6 +1829,7 @@ if(client->Connect()) {
 		@recv_ms : Int;
 		@ping_limits : RequestLimits;
 		@url : Web.HTTP.Url;
+		@open_ms : Int;   # see SetOpenTimeout
 
 		@status_code : Int;
 		@status_msg : String;
@@ -1882,6 +1883,15 @@ if(client->Connect()) {
 		}
 
 		#~
+		@hidden
+		~#
+		# the longest Connect may take, the connect, the TLS handshake and the upgrade together; with 0 each
+		# waits as the socket does by itself. The lookup of the server's name is not cut short
+		method : public : SetOpenTimeout(ms : Int) ~ Nil {
+			@open_ms := ms > 0 ? ms : 0;
+		}
+
+		#~
 		Opens a connection to a web socket
 		@return true if connected, false otherwise
 
@@ -1919,8 +1929,22 @@ if(client->Connect()) {
 				};
 				# "### address='{$address}', port={$port}, location='{$location}'"->PrintLine();
 
-				socket := TCPSecureSocket->New(address, port);
+				limits : RequestLimits;
+				socket : TCPSecureSocket;
+				if(@open_ms > 0) {
+					limits := RequestLimits->New(@open_ms);
+					limits->SetConnectTimeout(@open_ms);
+					limits->SetDeadline(@open_ms);
+					limits->Begin();
+					socket := limits->SecureConnect(address, port, Nil);
+				}
+				else {
+					socket := TCPSecureSocket->New(address, port);
+				};
 				if(socket->IsOpen()) {
+					if(limits <> Nil) {
+						limits->Apply(socket);
+					};
 					@response_headers->Empty();
 
 					oper := "GET ";
@@ -2032,6 +2056,11 @@ if(client->Connect()) {
 
 					if(@status_msg = Nil) {
 						@socket := socket;
+						# the time limit was for opening
+						if(limits <> Nil) {
+							@socket->SetDeadline(0);
+							@socket->SetSendTimeout(0);
+						};
 						@socket->SetRecvTimeout(@recv_ms);
 						@header := Byte->New[2];
 						@pending := Vector->New()<WebSocketPending>;
@@ -2044,6 +2073,12 @@ if(client->Connect()) {
 
 					socket->Close();
 				}
+
+				if(limits <> Nil) {
+					if(limits->Remaining() <= 50) {
+						@status_msg := "timed out: the WebSocket was not opened in {$@open_ms} ms";
+					};
+				};
 			};
 
 			return false;

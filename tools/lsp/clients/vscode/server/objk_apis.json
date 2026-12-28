@@ -36790,6 +36790,7 @@
 		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetItem": ["API.AI.AiMessage"],
+		"SetOpenTimeout": ["Web.HTTP.SecureWebSocket", "Web.HTTP.WebSocket"],
 		"SetParent": ["API.Agent.AgentScope"],
 		"SetParts": ["API.AI.AiMessage"],
 		"SetProblem": ["API.AI.AiMessage"],

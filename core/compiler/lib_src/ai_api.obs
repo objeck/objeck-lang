@@ -2758,6 +2758,9 @@ request->AddHostedTool(server);
 				@extra := Map->New()<String, JsonElement>;
 			};
 			AiKeys->Given(name, value);
+			if(@kind = AiHostedTool->Kind->MCP_SERVER & name->Equals("headers")) {
+				AiKeys->Headers(value);
+			};
 			@extra->Remove(name);
 			@extra->Insert(name, value);
 			return @self;
@@ -8939,6 +8942,7 @@ model := ScriptedModel->New(script);
 			};
 
 			if(AiJs->IsObject(value)) {
+				ServerHeaders(value);
 				# a JSON Schema says what a member is, and its words are not secrets
 				schema := IsSchema(value);
 				names := value->GetNames();
@@ -8970,6 +8974,29 @@ model := ScriptedModel->New(script);
 					if(written->Size() >= 8) {
 						Redactor->Add(written);
 					};
+				};
+			};
+		}
+
+		# the headers of an MCP server written out by hand, in any provider's form: each is one the server is
+		# sent, as those of AiHostedTool->AddHeader are
+		function : private : ServerHeaders(server : JsonElement) ~ Nil {
+			kind := AiJs->Text(server, "type");
+			if(AiJs->Same(kind, "mcp") | AiJs->Same(kind, "mcp_server") | server->Has("url") | server->Has("server_url")) {
+				Headers(server->Get("headers"));
+			};
+		}
+
+		# registers the values of a JSON object of headers
+		function : Headers(headers : JsonElement) ~ Nil {
+			if(<>AiJs->IsObject(headers)) {
+				return;
+			};
+			names := headers->GetNames();
+			each(i : names) {
+				value := headers->Get(names->Get(i));
+				if(AiJs->IsString(value)) {
+					Header(names->Get(i), value->GetString());
 				};
 			};
 		}
@@ -14124,7 +14151,8 @@ reply->GetText()->PrintLine();
 				each(i : parts) {
 					part := parts->Get(i);
 					kind := part->GetKind();
-					if(kind <> AiPart->Kind->TEXT & kind <> AiPart->Kind->THINKING) {
+					# text that no delta carried came with the finished response alone: it is handed out too
+					if(kind <> AiPart->Kind->THINKING & (kind <> AiPart->Kind->TEXT | <>@said)) {
 						@out->Last(part);
 					};
 				};

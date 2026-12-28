@@ -794,8 +794,8 @@ if(queued->IsOk()) {
 				};
 				next := Read(endpoint, id, left);
 				# one the time ran out on says nothing about the response: the last one seen stands. A socket's
-				# clock may run a few milliseconds ahead of this one
-				if(<>next->IsOk() & Spent(started, slept) >= timeout_ms - 50) {
+				# clock may run a few milliseconds ahead of this one. Any other failure is the answer
+				if(next->GetKind() = AiStatus->Kind->TIMEOUT & Spent(started, slept) >= timeout_ms - 50) {
 					return reply;
 				};
 				reply := next;
@@ -2213,6 +2213,7 @@ bundle API.OpenAI {
 			reason : String;
 			if(secure) {
 				socket := SecureWebSocket->New(target);
+				socket->SetOpenTimeout(endpoint->GetTimeoutMs());
 				for(i := 0; i + 1 < headers->Size(); i += 2;) {
 					socket->AddHeader(headers->Get(i), headers->Get(i + 1));
 				};
@@ -2228,6 +2229,7 @@ bundle API.OpenAI {
 			}
 			else {
 				socket := WebSocket->New(target);
+				socket->SetOpenTimeout(endpoint->GetTimeoutMs());
 				for(i := 0; i + 1 < headers->Size(); i += 2;) {
 					socket->AddHeader(headers->Get(i), headers->Get(i + 1));
 				};
@@ -2245,6 +2247,9 @@ bundle API.OpenAI {
 			if(<>connected) {
 				reason := reason ?? "no answer";
 				kind := status > 0 & status <> 101 ? AiStatus->Kind->HTTP : AiStatus->Kind->TRANSPORT;
+				if(reason->StartsWith("timed out")) {
+					kind := AiStatus->Kind->TIMEOUT;
+				};
 				failed := AiResult->New(kind, rest->Struck("Unable to open the WebSocket: {$reason}"))<OpenAISocket>;
 				failed->SetTransport(status, 1);
 				return failed;

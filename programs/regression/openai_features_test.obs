@@ -434,6 +434,7 @@ class OpenAIFeaturesTest {
 	@upgrade : static : MockRequest;
 	@polls : static : Int;
 	@stalls : static : Int;
+	@gone : static : Int;
 	@attempts : static : Int;
 	@realtime_fails : static : Bool;
 	@realtime_odd : static : Int;
@@ -1115,6 +1116,13 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/responses/resp_hang")) {
 			System.Concurrency.Thread->Sleep(4000);
 			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_hang"));
+		};
+		if(path->Equals("/v1/responses/resp_gone")) {
+			@gone += 1;
+			if(@gone > 1) {
+				return MockReply->New(404, "{\"error\":{\"message\":\"no such response\",\"type\":\"invalid_request_error\"}}");
+			};
+			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_gone"));
 		};
 		if(path->Equals("/v1/responses/resp_stall")) {
 			@stalls += 1;
@@ -1878,6 +1886,28 @@ class OpenAIFeaturesTest {
 			Same(split->GetText(), "Your key is [redacted]."), split->GetText());
 		Check("nor in two pieces in its raw blocks", split->IsOk() & split->GetRaw()->ToString()->Find("ho-echo") < 0);
 
+		# a failure that is not the time running out is the answer, even with no time left to ask again
+		@gone := 0;
+		waited := StoredResponse->Wait(Endpoint(), "resp_gone", 950, 1000);
+		Check("a response that went away while Wait waited is not still queued", <>waited->IsOk() & waited->GetHttpStatus() = 404, waited->GetError());
+
+		# a gateway that takes the connection and says nothing: the open waits no longer than it was told
+		mute := System.IO.Net.TCPSocketServer->New(0);
+		mute->Listen(4);
+		port := mute->GetPort();
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key")->SetTimeoutMs(500);
+		timer := System.Time.Timer->New(true);
+		opened := ResponsesSocket->Open(endpoint, "m");
+		elapsed := timer->GetElapsedTime();
+		Check("a WebSocket no one answers is given up on in time", elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		# and over TLS, where no handshake comes
+		endpoint := AiEndpoint->New("https://127.0.0.1:{$port}/v1")->SetKey("test-key")->SetTimeoutMs(500);
+		timer := System.Time.Timer->New(true);
+		opened := ResponsesSocket->Open(endpoint, "m");
+		elapsed := timer->GetElapsedTime();
+		Check("nor over TLS", elapsed < 2.0 & <>opened->IsOk() & opened->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		mute->Close();
+
 		# the time given to Wait is the time it takes, a slow answer included
 		@stalls := 0;
 		timer := System.Time.Timer->New(true);
@@ -2567,8 +2597,11 @@ class OpenAIFeaturesTest {
 		if(socket <> Nil) {
 			bad := socket->Generate("x");
 			Check("a socket response with a piece that cannot be read fails", <>bad->IsOk() & bad->GetError()->Size() > 0);
+			before := @messages->Size();
+			Check("and closes the connection", <>socket->IsOpen());
 			next := socket->Generate("Another");
 			Check("and the next request does not read the events of the last", <>next->IsOk(), next->GetText());
+			Check("nor is it sent", @messages->Size() = before);
 			socket->Close();
 		};
 

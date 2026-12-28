@@ -124,6 +124,7 @@ class Mock from Thread {
   @server : TCPSocketServer;
   @hits : static : Int;
   @refuse : static : Int;
+  @sent_body : static : String;
   @code : static : Int;
   @seen : static : String;
   @seen_other : static : String;
@@ -169,6 +170,10 @@ class Mock from Thread {
   }
 
   # whether the last request held this text in one of its header lines
+  function : SawBody(part : String) ~ Bool {
+    return @sent_body <> Nil & @sent_body->Has(part);
+  }
+
   function : Saw(part : String) ~ Bool {
     return @seen <> Nil & @seen->Find(part) > -1;
   }
@@ -223,6 +228,7 @@ class Mock from Thread {
           count := client->ReadBuffer(read, length - read, request);
           read += count > 0 ? count : 0;
         };
+        @sent_body := request->ToString();
       };
 
       if(@second) {
@@ -828,8 +834,35 @@ class AiModelTest {
         body := reply->GetRequestBody();
         kept := Has(body, "mcp.example.org") & <>Has(body, "tool-token-Qz81mm") & <>Has(body, "tool-header-Pp44qq");
         Check("{$name}, {$streamed}: the kept request has the tool and not its credential", kept);
+        Check("{$name}, {$streamed}: and the provider was sent it", Mock->SawBody("tool-token-Qz81mm"));
       };
     };
+
+    # a header of a tool written out by hand is one too, as AddHeader's is, whatever its name
+    RawToolHeader(base, OpenAIModel->New("m", "local-cred-key-0001"), "raw-openai-Kk91pz",
+      "[{\"type\":\"mcp\",\"server_label\":\"raw\",\"server_url\":\"https://mcp.example.org/raw\",\"headers\":{\"Ocp-Apim-Subscription-Key\":\"raw-openai-Kk91pz\"}}]");
+    RawToolHeader(base, GeminiModel->New("m", "local-cred-key-0001"), "raw-gemini-Kk92pz",
+      "[{\"mcpServers\":[{\"name\":\"raw\",\"streamableHttpTransport\":{\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"Ocp-Apim-Subscription-Key\":\"raw-gemini-Kk92pz\"}}}]}]");
+    RawToolHeader(base, GeminiInteractionModel->New("m", "local-cred-key-0001"), "raw-steps-Kk93pz",
+      "[{\"type\":\"mcp_server\",\"name\":\"raw\",\"url\":\"https://mcp.example.org/raw\",\"headers\":{\"Ocp-Apim-Subscription-Key\":\"raw-steps-Kk93pz\"}}]");
+
+    model := OpenAIModel->New("m", "local-cred-key-0001");
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    model->SetLog(AiLog->New());
+    tool := AiHostedTool->McpServer("docs", "https://mcp.example.org/sse");
+    tool->Set("headers", JsonParser->TextToElement("{\"Ocp-Apim-Subscription-Key\":\"raw-typed-Kk94pz\"}"));
+    reply := model->Generate(AiRequest->New("hi")->AddHostedTool(tool));
+    Check("nor one set on a typed tool by hand", Mock->SawBody("raw-typed-Kk94pz") & <>Has(reply->GetRequestBody(), "raw-typed-Kk94pz"));
+  }
+
+  function : RawToolHeader(base : String, model : AiModel, secret : String, tools : String) ~ Nil {
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    model->SetLog(AiLog->New());
+    model->GetOptions()->Set("tools", JsonParser->TextToElement(tools));
+    reply := model->Generate("hi");
+    body := reply->GetRequestBody();
+    name := model->GetName();
+    Check("{$name}: a header of a raw tool is sent and not kept", Mock->SawBody(secret) & Has(body, "Ocp-Apim") & <>Has(body, secret));
   }
 
   function : TestRedirect(base : String) ~ Nil {

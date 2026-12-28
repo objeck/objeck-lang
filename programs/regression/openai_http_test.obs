@@ -682,6 +682,13 @@ class OpenAiHttpTest {
 		PushEvents(head + Event("response.completed", "'response':{'id':'resp_1','status':'completed','output':[]}"));
 		Check("an end that lost what was said is not a reply", <>Read(Responses()->Stream("hi"))->IsOk());
 
+		# a gateway that sends the text in the finished response only: it is handed out all the same
+		only := Message("Hello");
+		PushEvents(Event("response.completed", "'response':{'id':'resp_1','status':'completed','output':[{$only}]}"));
+		reply := Read(Responses()->Stream("hi"));
+		Says("text that came with the finished response alone", reply->GetText(), "Hello");
+		Says("and its pieces", @pieces, "Hello");
+
 		Mock->Push(500, "application/json", Q("{'error':{'message':'down'}}"));
 		no_retry := Responses();
 		no_retry->SetEndpoint(Endpoint()->SetRetries(0));
