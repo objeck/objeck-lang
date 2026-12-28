@@ -4522,6 +4522,8 @@ class Echo from AiModel {
 		@refuses : Vector<String>;   # of those, what a script was told to refuse
 		@chunk : Int;                # characters of text in one piece of a stream, 0 for all
 		@always_thinks : Bool;       # the API takes the thinking option and has no way to have none
+		@hand_choice : Bool;         # tool_choice can name or require a tool written in the raw "tools" option
+		@typed_first : Bool;         # the request's typed tools take the place of the model's raw ones
 
 		#~
 		Constructor, for a model that takes no option, part or hosted tool
@@ -4691,6 +4693,42 @@ class Echo from AiModel {
 			return Stream(AiRequest->New(prompt));
 		}
 
+		#~
+		@hidden
+		~#
+		# the tools written by hand in the raw "tools" option that go out, for a model whose tool_choice can
+		# name or require one; else Nil
+		method : public : ByHand(request : AiRequest, options : AiOptions) ~ JsonElement {
+			if(<>@hand_choice | options = Nil) {
+				return Nil;
+			};
+			raw := options->Get("set:tools");
+			if(<>AiJs->IsArray(raw)) {
+				return Nil;
+			};
+			if(raw->Size() = 0 | (@typed_first & request->GetTools()->Size() > 0 & <>options->IsOwn("set:tools"))) {
+				return Nil;
+			};
+			return raw;
+		}
+
+		#~
+		@hidden
+		~#
+		# the tool of this name among those written by hand, in the flat or the nested form, or Nil
+		method : public : HandTool(by_hand : JsonElement, name : String) ~ JsonElement {
+			if(by_hand <> Nil) {
+				each(i : by_hand->Size()) {
+					tool := by_hand->Get(i);
+					if(AiJs->Same(AiJs->Text(tool, "name"), name) | AiJs->Same(AiJs->Text(AiJs->Child(tool, "function"), "name"), name) |
+							AiJs->Same(AiJs->Text(AiJs->Child(tool, "custom"), "name"), name)) {
+						return tool;
+					};
+				};
+			};
+			return Nil;
+		}
+
 		# why a request is wrong whatever model it goes to, or Nil
 		method : private : Wrong(request : AiRequest) ~ String {
 			problem := request->Problem();
@@ -4718,7 +4756,7 @@ class Echo from AiModel {
 				tools := request->GetTools();
 				name := AiJs->Text(choice, "tool");
 				if(name <> Nil) {
-					offered := false;
+					offered := HandTool(ByHand(request, options), name) <> Nil;
 					each(i : tools) {
 						offered := offered | AiJs->Same(tools->Get(i)->GetName(), name);
 					};
@@ -4727,7 +4765,7 @@ class Echo from AiModel {
 					};
 				}
 				else if(AiJs->Same(AiJs->Text(choice, "mode"), "required")) {
-					if(tools->Size() = 0 & request->GetHostedTools()->Size() = 0) {
+					if(tools->Size() = 0 & request->GetHostedTools()->Size() = 0 & ByHand(request, options) = Nil) {
 						return "tool_choice requires a tool call, and the request offers no tool";
 					};
 				};
@@ -8002,7 +8040,12 @@ model := ScriptedModel->New(script);
 				each(i : sent) {
 					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
 				};
-				outcome->Wire(KeptRequest(written), AnswerText(response, sent));
+				# what an error quotes is struck as its message is: a hosted tool's credential too
+				answered := AnswerText(response, sent);
+				if(answered <> Nil & <>outcome->IsOk()) {
+					answered := Redactor->Scrub(answered);
+				};
+				outcome->Wire(KeptRequest(written), answered);
 			};
 			return outcome;
 		}
@@ -8128,7 +8171,7 @@ model := ScriptedModel->New(script);
 					}
 					else {
 						content := stream->ReadBody();
-						cut := limit_ms > 0 & TimedOut(stream->GetError()) & AiJs->Now() - started >= limit_ms - 50;
+						cut := TimedOut(stream->GetError());
 						stream->Close();
 						granted := stream->GetHeader("x-goog-upload-url");
 						answer := JsonParser->BytesToReplyText(content);
@@ -8167,7 +8210,7 @@ model := ScriptedModel->New(script);
 							if(cut) {
 								outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "{$who} answered HTTP {$status} and its body did not come in time")->Sent(status, retries + 1);
 							};
-							outcome->Wire(Nil, answer);
+							outcome->Wire(Nil, answer <> Nil ? Redactor->Scrub(answer) : Nil);
 							outcome->SetUploadAddress(granted);
 						};
 					};
@@ -12317,6 +12360,8 @@ while(stream->HasNext()) {
 				"presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice", "parallel_tool_calls",
 				"schema", "set", "parts", "strict_tools", "grammar_tools", "store", "stream"]);
 			@model := model;
+			@hand_choice := true;
+			@typed_first := true;
 			@key := key;
 			@standard := AiEndpoint->OpenAI();
 		}
@@ -12330,6 +12375,8 @@ while(stream->HasNext()) {
 				"presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice", "parallel_tool_calls",
 				"schema", "set", "parts", "strict_tools", "grammar_tools", "store", "stream"]);
 			@model := model;
+			@hand_choice := true;
+			@typed_first := true;
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -12462,6 +12509,10 @@ while(stream->HasNext()) {
 					tools_json->Add(Tool(tools->Get(i)));
 				};
 				body->Insert("tools", tools_json);
+			};
+			# tools written by hand go out with the model's raw options below, and can be asked for too
+			by_hand := ByHand(request, options);
+			if(tools->Size() > 0 | by_hand <> Nil) {
 				choice := options->Get("tool_choice");
 				if(choice <> Nil) {
 					name := AiJs->Text(choice, "tool");
@@ -12469,7 +12520,11 @@ while(stream->HasNext()) {
 						body->Insert("tool_choice", AiJs->Text(choice, "mode"));
 					}
 					else {
+						written := HandTool(by_hand, name);
 						kind := OpenAIRecords->IsTextTool(tools, name) ? "custom" : "function";
+						if(written <> Nil) {
+							kind := AiJs->Same(AiJs->Text(written, "type"), "custom") ? "custom" : "function";
+						};
 						named := AiJs->Object();
 						named->Insert("name", name);
 						form := AiJs->Object();
@@ -13152,6 +13207,7 @@ reply->GetText()->PrintLine();
 				"tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools", "strict_tools",
 				"grammar_tools", "previous_reply_id", "store", "background", "conversation_id", "stream"]);
 			@model := model;
+			@hand_choice := true;
 			@key := key;
 			@standard := AiEndpoint->OpenAI();
 		}
@@ -13165,6 +13221,7 @@ reply->GetText()->PrintLine();
 				"tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools", "strict_tools",
 				"grammar_tools", "previous_reply_id", "store", "background", "conversation_id", "stream"]);
 			@model := model;
+			@hand_choice := true;
 			@standard := AiEndpoint->OpenAI();
 		}
 

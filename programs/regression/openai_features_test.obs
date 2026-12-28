@@ -168,7 +168,8 @@ class MockServer from System.Concurrency.Thread {
 		};
 
 		request := MockRequest->New(verb, target, headers, body);
-		if(target->EndsWith("/resp_sick") & OpenAIFeaturesTest->Sick()) {
+		if((target->EndsWith("/resp_sick") & OpenAIFeaturesTest->Sick()) |
+				target->EndsWith("/resp_slow_error") | body->Find("m-slow-error") > -1) {
 			# asked again: a 503 whose body stops short and stays open past any wait
 			client->WriteString("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{\"error\":");
 			client->Flush();
@@ -1754,7 +1755,10 @@ class OpenAIFeaturesTest {
 		};
 		requests := @requests->Size();
 		replayed := model->Generate(request);
-		Check("{$name}: replay {$same}", recorded->IsOk() & replayed->IsOk() = same & @requests->Size() = requests, replayed->GetError());
+		# a replay that fails has to fail for the message that differs
+		why := replayed->GetError() ?? "";
+		Check("{$name}: replay {$same}", recorded->IsOk() & replayed->IsOk() = same & @requests->Size() = requests &
+			(same | why->Has("message 1 differs")), why);
 	}
 
 	function : TestErrors() ~ Nil {
@@ -2033,6 +2037,22 @@ class OpenAIFeaturesTest {
 		waited := StoredResponse->Wait(Endpoint(), "resp_sick", 100, 900);
 		Check("Wait keeps the last reply when an error body outlasts the time", waited->IsOk() &
 			Same(waited->GetRawStopReason(), "queued"), waited->GetError());
+		System.Concurrency.Thread->Sleep(3000);
+
+		# an error's body that does not come is a timeout with no overall limit too
+		slow := Endpoint()->SetTimeoutMs(300)->SetRetries(0);
+		got := StoredResponse->Retrieve(slow, "resp_slow_error");
+		Check("a service call reports a stalled error body as a timeout", got->GetKind() = AiStatus->Kind->TIMEOUT &
+			got->GetHttpStatus() = 503, "{$got->GetHttpStatus()} {$got->GetError()}");
+		System.Concurrency.Thread->Sleep(3000);
+		model := Model("m-slow-error");
+		model->SetEndpoint(Endpoint()->SetTimeoutMs(300)->SetRetries(0));
+		streamed := Drain(model->Stream(AiRequest->New("hi")));
+		Check("and so does a stream", streamed->GetKind() = AiStatus->Kind->TIMEOUT & streamed->GetHttpStatus() = 503,
+			"{$streamed->GetHttpStatus()} {$streamed->GetError()}");
+		System.Concurrency.Thread->Sleep(3000);
+		whole := model->Generate("hi");
+		Check("and a whole call", whole->GetKind() = AiStatus->Kind->TIMEOUT, "{$whole->GetHttpStatus()} {$whole->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 
 		# a gateway that takes the connection and says nothing: the open waits no longer than it was told

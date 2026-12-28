@@ -150,6 +150,8 @@ class OpenAiHttpTest {
 		Factory();
 		Replay();
 		ShortKeys();
+		Echoed();
+		RawChoice();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -157,6 +159,100 @@ class OpenAiHttpTest {
 		};
 		"PASS: openai_http_test"->PrintLine();
 		Runtime->Exit(0);
+	}
+
+	# a server that quotes a hosted tool's credential in its refusal
+	function : Echoed() ~ Nil {
+		request := AiRequest->New("hi");
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("tool-only-credential-echo");
+		request->AddHostedTool(server);
+		body := "{'error':{'message':'bad tool header tool-only-credential-echo','type':'invalid_request_error'}}";
+		Mock->Push(400, "application/json", Q(body));
+		reply := Responses()->Generate(request);
+		error := reply->GetError() ?? "";
+		Check("whole: {$error}", error->Has("bad tool header") & <>error->Has("tool-only-credential-echo"));
+		Mock->Push(400, "application/json", Q(body));
+		reply := Read(Responses()->Stream(request));
+		error := reply->GetError() ?? "";
+		Check("streamed: {$error}", error->Has("bad tool header") & <>error->Has("tool-only-credential-echo"));
+		model := Responses();
+		log := AiLog->New();
+		model->SetLog(log);
+		Mock->Push(400, "application/json", Q(body));
+		reply := model->Generate(request);
+		kept := reply->GetResponseBody() ?? "";
+		Check("kept: {$kept}", kept->Has("bad tool header") & <>kept->Has("tool-only-credential-echo"));
+		Check("nor in the log", <>log->ToString()->Has("tool-only-credential-echo"));
+	}
+
+	# a tool written out by hand in the raw "tools" option can be asked for by name, and one of them required, by
+	# the calls that send, whole and streamed
+	function : RawChoice() ~ Nil {
+		said := "[" + Message("ok") + "]";
+		flat := JsonParser->TextToElement(Q("[{'type':'custom','name':'raw_query'},{'type':'function','name':'raw_weather','parameters':{'type':'object'}}]"));
+		nested := JsonParser->TextToElement(Q("[{'type':'custom','custom':{'name':'raw_query'}},{'type':'function','function':{'name':'raw_weather','parameters':{'type':'object'}}}]"));
+		done := "{'id':'c','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'ok'},'finish_reason':'stop'}]}";
+
+		model := Responses();
+		model->GetOptions()->Set("tools", flat);
+		model->GetOptions()->SetToolChoice("raw_query");
+		Push(Response(said));
+		reply := model->Generate("hi");
+		Chose("a raw custom tool by name, whole", reply, ["tool_choice/type", "tool_choice/name"], "true custom raw_query");
+		PushEvents(Event("response.completed", "'response':" + Response(said)));
+		reply := Read(model->Stream("hi"));
+		Chose("and streamed", reply, ["tool_choice/type", "tool_choice/name"], "true custom raw_query");
+
+		model := Responses();
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", flat);
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Push(Response(said));
+		reply := model->Generate(request);
+		Chose("a raw tool required", reply, ["tool_choice"], "true required");
+
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("raw_query");
+		Push(done);
+		reply := chat->Generate("hi");
+		Chose("Chat: a raw custom tool by name", reply, ["tool_choice/type", "tool_choice/custom/name"], "true custom raw_query");
+		PushEvents("data: {'id':'c','choices':[{'index':0,'delta':{'content':'ok'},'finish_reason':'stop'}]}\n\ndata: [DONE]\n\n");
+		chat->GetOptions()->SetToolChoice("raw_weather");
+		reply := Read(chat->Stream("hi"));
+		Chose("Chat: a raw function by name, streamed", reply, ["tool_choice/type", "tool_choice/function/name"], "true function raw_weather");
+		chat->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Push(done);
+		reply := chat->Generate("hi");
+		Chose("Chat: a raw tool required", reply, ["tool_choice"], "true required");
+
+		# what is not sent is still refused
+		sent := Mock->Count();
+		chat->GetOptions()->SetToolChoice("raw_other");
+		Fails("a name no raw tool has", chat->Generate("hi"), AiStatus->Kind->CONFIG, "not one of");
+		model := Responses();
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
+		model->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Fails("required, and an empty raw list", model->Generate("hi"), AiStatus->Kind->CONFIG, "offers no tool");
+		# Chat's typed tools take the place of the model's raw ones
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("raw_query");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		Fails("Chat: a raw tool the typed tools displace", chat->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		Says("nothing went out", "{$Mock->Count()}", "{$sent}");
+	}
+
+	# whether the call worked, and what its tool_choice said at each path
+	function : Chose(what : String, reply : AiReply, paths : String[], expected : String) ~ Nil {
+		got := reply->IsOk() ? "true" : "false";
+		each(i : paths) {
+			at := At(Mock->Sent(), paths[i]);
+			got += " {$at}";
+		};
+		Says(what, got, expected);
 	}
 
 	function : StartServer() ~ Bool {
