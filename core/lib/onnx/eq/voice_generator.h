@@ -480,6 +480,12 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
       fresh.latents = speech.latents;
       fresh.audio = speech.audio;
       speech = std::move(fresh);
+      if(speech.latents) {
+         speech.latents->clear();
+      }
+      if(speech.audio) {
+         speech.audio->clear();
+      }
    }
    int64_t runs = 0;
 
@@ -511,6 +517,12 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
    VoiceRandom random(generator.seed);
 
    Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+   // Each run asks ONNX Runtime to give back what its CPU arena no longer uses. Without
+   // it the decoder's arena keeps the working memory of every long sentence, and adds to
+   // it with the next one: 2.4 GB after one sentence of 40 seconds on the export this was
+   // written for, and 4.5 GB after two. A session made with no CPU arena refuses the run.
+   Ort::RunOptions run_options;
+   run_options.AddConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0");
 
    std::vector<const char*> out_names;
    out_names.push_back("audio_latents");
@@ -586,7 +598,7 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
          }
       }
 
-      std::vector<Ort::Value> outputs = generator.flow->Run(Ort::RunOptions{ nullptr }, in_names.data(), inputs.data(),
+      std::vector<Ort::Value> outputs = generator.flow->Run(run_options, in_names.data(), inputs.data(),
                                                             inputs.size(), out_names.data(), out_names.size());
       ++runs;
       if(outputs.size() != out_names.size()) {
@@ -621,10 +633,14 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
          return "the flow graph's end-of-speech value is not a number";
       }
 
-      // the state for the next run
+      // The state for the next run. It is fed back as it is, so it is read here: a graph
+      // can hide a value that is not a number from its frames and still be steered by it.
       if(!voice_is_shape(outputs[2], all_frames)) {
          return std::string("the flow graph's output '") + VOICE_FRAME_STATE_OUT + "' does not hold " +
             std::to_string(frames + block) + " frames";
+      }
+      if(!voice_all_finite(outputs[2].GetTensorData<float>(), (size_t)((frames + block) * latent))) {
+         return std::string("the flow graph's output '") + VOICE_FRAME_STATE_OUT + "' holds a value that is not a number";
       }
       frame_state = std::move(outputs[2]);
       for(size_t k = 0; k < cache_count; ++k) {
@@ -632,6 +648,12 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
          if(!voice_is_shape(outputs[first_cache + k], wanted)) {
             return "the flow graph's output '" + generator.caches[k].present + "' does not hold the cache of " +
                std::to_string(total) + " positions";
+         }
+         // all of it, not the new positions alone: a graph may give back other values
+         // than it was fed
+         const size_t held = (size_t)(generator.caches[k].heads * total * generator.caches[k].size);
+         if(!voice_all_finite(outputs[first_cache + k].GetTensorData<float>(), held)) {
+            return "the flow graph's output '" + generator.caches[k].present + "' holds a value that is not a number";
          }
       }
       cache.clear();
@@ -652,6 +674,11 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
       return "no audio frame was made";
    }
    latents.resize((size_t)(spoken * latent));
+   // before the decoder is asked for it
+   if(settings.frame_samples > 0 && spoken * settings.frame_samples > VOICE_MOST_SAMPLES) {
+      return "the speech would be " + std::to_string(spoken * settings.frame_samples) +
+         " samples; the most in one sentence is " + std::to_string(VOICE_MOST_SAMPLES);
+   }
 
    // the decoder, once
    std::vector<int64_t> frame_count(1, spoken);
@@ -671,7 +698,7 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
       decoder_names.push_back("audio_lengths");
    }
 
-   std::vector<Ort::Value> outputs = generator.decoder->Run(Ort::RunOptions{ nullptr }, in_names.data(), inputs.data(),
+   std::vector<Ort::Value> outputs = generator.decoder->Run(run_options, in_names.data(), inputs.data(),
                                                             inputs.size(), decoder_names.data(), decoder_names.size());
    if(outputs.size() != decoder_names.size() || !outputs[0].IsTensor()) {
       return "the decoder did not give its outputs";
@@ -684,8 +711,11 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
       return "the decoder's 'audio_values' came back as something other than FP32 [1, 1, samples]";
    }
    const size_t tensor_samples = audio_info.GetElementCount();
-   if(tensor_samples > (size_t)(VOICE_MOST_FRAMES * VOICE_MOST_FRAME_SAMPLES) ||
-      (int64_t)tensor_samples != audio_shape.back()) {
+   if(tensor_samples > (size_t)VOICE_MOST_SAMPLES) {
+      return "the decoder gave " + std::to_string(tensor_samples) + " samples; the most in one sentence is " +
+         std::to_string(VOICE_MOST_SAMPLES);
+   }
+   if((int64_t)tensor_samples != audio_shape.back()) {
       return "the decoder's 'audio_values' has a size that cannot be right";
    }
 
@@ -713,17 +743,16 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
    if(!voice_all_finite(decoded, (size_t)samples)) {
       return "the decoder made a sample that is not a number";
    }
-   std::vector<float> audio(decoded, decoded + samples);
    if(speech.audio) {
-      *speech.audio = audio;
+      speech.audio->assign(decoded, decoded + samples);
    }
    if(speech.latents) {
       *speech.latents = latents;
    }
-   voice_fade(audio.data(), audio.size(), settings.fade_in, false);
 
+   // straight from the decoder's tensor: the PCM is the one copy of the audio made here
    speech.pcm.clear();
-   voice_append_pcm16(audio.data(), audio.size(), speech.pcm);
+   voice_append_pcm16(decoded, (size_t)samples, settings.fade_in, speech.pcm);
    speech.frames = spoken;
    speech.runs = runs;
    speech.capped = stop.capped;
@@ -950,6 +979,8 @@ static void voice_speak(VMContext& context) {
 
    // The holder is read again: it is an object, and a collection while this thread was
    // parked may have moved it. The array is old-generation from the start and stays put.
+   // The PCM is at most twice VOICE_MOST_SAMPLES bytes, and is held twice until this
+   // returns. A VM that cannot make an array that size ends the program in its allocator.
    size_t* pcm_array = APITools_MakeByteArray(context, speech.pcm.size());
    size_t* const holder = APITools_GetValueHolder(context, 0, APITOOLS_BYTE_ARRAY);
    if(!pcm_array || !holder) {

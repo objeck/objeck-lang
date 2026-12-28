@@ -130,6 +130,8 @@ goes on. Remove an entry in the change that fixes it.
 | A seed gives the same noise bit for bit only under the default floating-point mode. A thread set to flush subnormal values to zero gets zeros where another gets tiny values, at a temperature near `1e-80` | Nothing at a temperature a speech model uses | Leave the floating-point mode alone, or use a usual temperature |
 | A seed gives the same audio only on the same ONNX Runtime version and thread count: the noise is the same everywhere, the runtime's arithmetic is not (1 step of 16-bit PCM between thread counts, up to 32 between 1.22.1 and 1.32.0) | Audio that is equal to the ear and not to the byte | Compare with a tolerance |
 | The Linux runtime shipped (ONNX Runtime 1.19.0) does not run Phonon's graphs; 1.22 or later does | The flow graph is refused when it is loaded | None until the runtime is updated |
+| The decoder's working memory grows with the sentence (the process peaks near 1.5 GB for 40 seconds of speech on Phonon 31M), and after a long sentence the runtime's arena can keep it until the next sentence or the close. It does not add up from sentence to sentence | A process that spoke one very long sentence stays large until it speaks again | Speak sentence by sentence; pass a frame limit for text that is not split |
+| The native entry points that the VM calls (`voice_new`, `voice_set`, `voice_speak`, `voice_close`) are compiled and not run by any test: the unit tests build the core of `voice_generator.h` without the VM | A wrong argument slot or result path would not be caught | Add a regression program on the tiny graphs in `programs/regression/data/voice` when the library is wired in |
 
 ## Generic cast check tests
 

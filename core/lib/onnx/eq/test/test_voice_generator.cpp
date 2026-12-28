@@ -351,11 +351,57 @@ int main(int argc, char** argv) {
             "a sentence that fails in the graph leaves nothing either");
    }
 
+   // ---- what the tests ask to see is this sentence's too ----
+   {
+      Voice voice("flow.onnx", "decoder.onnx");
+      VoiceSpeech speech;
+      std::vector<float> audio, latents;
+      speech.audio = &audio;
+      speech.latents = &latents;
+      CHECK(voice.speak(five, 1, 0, speech).empty() && audio.size() == 28 && latents.size() == 21, "a sentence, its samples and its frames");
+      CHECK(!voice.speak({}, 1, 0, speech).empty(), "a refused text fails");
+      CHECK(audio.empty() && latents.empty(), "and the samples and frames of the sentence before it are gone");
+      CHECK(speech.audio == &audio && speech.latents == &latents, "they are still where the next sentence's go");
+      CHECK(voice.speak(five, 1, 0, speech).empty() && audio.size() == 28 && latents.size() == 21, "a sentence again");
+      CHECK(!voice.speak({ 251 }, 1, 0, speech).empty() && audio.empty() && latents.empty(),
+            "a sentence that fails in the graph leaves none either");
+   }
+
+   // ---- a decoder whose tensor is longer than the speech ----
+   {
+      // 28 samples and 4 more that its length leaves out
+      Voice voice("flow.onnx", "decoder_padded.onnx");
+      CHECK(voice.error.empty(), "the padded decoder is read");
+      VoiceSpeech speech;
+      std::vector<float> audio;
+      speech.audio = &audio;
+      CHECK(voice.speak(five, 1, 0, speech).empty(), "a sentence is spoken on the padded decoder");
+      CHECK(speech.pcm.size() == 56 && audio.size() == 28, "28 samples are 56 bytes: what is past the length is left out");
+      CHECK(is_speech(speech, audio, key_five, 7), "and they are the speech");
+   }
+
+   // ---- more audio than one sentence may be ----
+   {
+      // 902 frames of 48000 samples would be 43 million samples; the decoder is not asked
+      Voice voice("flow.onnx", "decoder.onnx");
+      voice.generator.settings.frame_samples = VOICE_MOST_FRAME_SAMPLES;
+      VoiceSpeech speech;
+      const std::string error = voice.speak({ 900 }, 1, INT64_MAX, speech);
+      CHECK(has(error, "the most in one sentence is") && has(error, "43296000 samples") && speech.pcm.empty(),
+            "a speech longer than the most samples of a sentence is refused");
+      if(!has(error, "the most in one sentence is")) {
+         std::printf("      (%s)\n", error.c_str());
+      }
+   }
+
    // ---- what the model says that is not a number ----
    refused_on_run("flow.onnx", "decoder.onnx", { 250 }, "end-of-speech value is not a number");
    refused_on_run("flow.onnx", "decoder.onnx", { 252 }, "end-of-speech value is not a number");
    refused_on_run("flow.onnx", "decoder.onnx", { 251 }, "audio frame that is not a number");
    refused_on_run("flow.onnx", "decoder_bad_nan.onnx", five, "sample that is not a number");
+   // the frames and the end are right; what the next run would be fed is not
+   refused_on_run("flow_bad_nan_state.onnx", "decoder.onnx", five, "'present.audio_latents' holds a value that is not a number");
+   refused_on_run("flow_bad_nan_cache.onnx", "decoder.onnx", five, "'present.0.value' holds a value that is not a number");
 
    // ---- a generator still works after a failure ----
    {
@@ -439,6 +485,8 @@ int main(int argc, char** argv) {
    refused_on_read("flow_bad_wide_cache.onnx", "decoder.onnx", "head size of its KV cache 'past_key_values.0.key'");
    refused_on_read("flow_bad_many_heads.onnx", "decoder.onnx", "head count of its KV cache 'past_key_values.0.key'");
    refused_on_read("flow_bad_big_cache.onnx", "decoder.onnx", "KV cache could grow to");
+   // 256 MB when it is counted once; the cache that is fed and the one that comes back are both held
+   refused_on_read("flow_bad_two_caches.onnx", "decoder.onnx", "KV cache could grow to");
    // the two graphs the wrong way round
    refused_on_read("decoder.onnx", "flow.onnx", "wants the input 'audio_latents'");
 

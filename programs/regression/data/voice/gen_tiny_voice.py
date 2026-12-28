@@ -105,7 +105,8 @@ class Builder:
 def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_type=TensorProto.FLOAT, drop_noise=False,
          open_block=False, drop_end=False, drop_present=False, batch=1, short_frames=False, long_cache=False,
          end_size=BLOCK, short_state=False, drop_state=False, open_voice=False, cache_type=TensorProto.FLOAT,
-         frames_type=TensorProto.FLOAT, text_size="text", heads=HEADS, head_size=SIZE, layers=LAYERS):
+         frames_type=TensorProto.FLOAT, text_size="text", heads=HEADS, head_size=SIZE, layers=LAYERS,
+         nan_state=False, nan_cache=False):
     b = Builder()
     caches = [f"{layer}.{part}" for layer in range(layers) for part in ("key", "value")]
 
@@ -158,6 +159,9 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
         if cache_type != TensorProto.FLOAT:
             added = b.node("Cast", [added], to=cache_type)
         parts = [fed, added, added] if long_cache and index == 1 else [fed, added]
+        if nan_cache and index == 1:
+            # the new positions of one tensor are not numbers; nothing else of the run is wrong
+            parts = [fed, b.node("Add", [added, b.const(float("nan"), np.float32)])]
         present[cache] = b.node("Concat", parts, f"present.{cache}", axis=2)
         expected = b.node("Add", [held, b.node("Mul", [past_float, b.const(100 * index * heads * head_size, np.float32)])])
         wrongs.append(b.wrong(b.total(fed_float), expected))
@@ -198,7 +202,13 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
     made = b.node("Where", [b.node("Equal", [key, b.const(VOICE_SUM + NAN_FRAME, np.float32)]), nan, made])
 
     state_parts = [state, made] if not short_state else [made]
-    all_state = b.node("Concat", state_parts, "present.audio_latents", axis=1)
+    if nan_state:
+        # The third value of every frame the state holds is not a number. The frames that
+        # are shown are right, and the next run reads the first value of the state alone.
+        all_state = b.node("Concat", state_parts, axis=1)
+        b.node("Add", [all_state, b.const([0, 0, float("nan")], np.float32)], "present.audio_latents")
+    else:
+        all_state = b.node("Concat", state_parts, "present.audio_latents", axis=1)
     shown = all_state if whole else made
     if short_frames:
         shown = b.node("Slice", [made, b.const([0]), b.const([1]), b.const([1])])
@@ -231,7 +241,7 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
 
 
 def decoder(name, count=True, lengths=True, extra_input=None, latent=LATENT, lying=False, short=False, nan=False,
-            drop_audio=False, whole_numbers=False, channels=1, flat=False, negative=False):
+            drop_audio=False, whole_numbers=False, channels=1, flat=False, negative=False, padded=False):
     b = Builder()
     inputs = [helper.make_tensor_value_info("audio_latents", TensorProto.FLOAT, [1, "frames", latent])]
     if count:
@@ -251,6 +261,9 @@ def decoder(name, count=True, lengths=True, extra_input=None, latent=LATENT, lyi
     if short:
         wanted = b.node("Sub", [wanted, b.const([1])])
     samples = b.node("Slice", [samples, b.const([0]), wanted, b.const([2])])
+    if padded:
+        # a frame's worth of something loud after the speech, which the length leaves out
+        samples = b.node("Concat", [samples, b.const([[[0.9] * SAMPLES]], np.float32)], axis=2)
     if nan:
         samples = b.node("Add", [samples, b.const(float("nan"), np.float32)])
     if channels != 1:
@@ -308,14 +321,21 @@ def main():
     flow("flow_bad_wide_cache.onnx", head_size=2048)
     flow("flow_bad_many_heads.onnx", heads=128)
     flow("flow_bad_big_cache.onnx", heads=64, head_size=1024, layers=8)
+    # two tensors of 4 heads of 1024 values: within the budget once, and over it when the
+    # cache that is fed and the cache that comes back are both counted
+    flow("flow_bad_two_caches.onnx", heads=4, head_size=1024, layers=1)
     # these declare what is expected and give something else when run
     flow("flow_bad_short_frames.onnx", short_frames=True)
     flow("flow_bad_long_cache.onnx", long_cache=True)
     flow("flow_bad_short_state.onnx", short_state=True)
     flow("flow_bad_end_size.onnx", end_size=BLOCK + 1)
+    # these give frames and an end that are right, and a state that is not a number
+    flow("flow_bad_nan_state.onnx", nan_state=True)
+    flow("flow_bad_nan_cache.onnx", nan_cache=True)
 
     decoder("decoder.onnx")
     decoder("decoder_plain.onnx", count=False, lengths=False, flat=True)   # no frame count, no lengths, [1, samples]
+    decoder("decoder_padded.onnx", padded=True)   # a tensor longer than the length it reports
     decoder("decoder_bad_input.onnx", extra_input="speaker_id")
     decoder("decoder_bad_latent.onnx", latent=LATENT + 2)
     decoder("decoder_bad_no_audio.onnx", drop_audio=True)

@@ -195,9 +195,13 @@ int main() {
    {
       // the real export: 12 tensors of 8 heads of 64 values, 8 frames a run
       const int64_t real = voice_cache_bytes(12 * 8 * 64, 8);
-      CHECK(real == (int64_t)12 * 8 * 64 * 4 * (VOICE_MOST_VOICE_FRAMES + VOICE_MOST_TEXT + VOICE_MOST_FRAMES + 8),
-            "the cache at its longest: every value of every position");
+      CHECK(real == (int64_t)2 * 12 * 8 * 64 * 4 * (VOICE_MOST_VOICE_FRAMES + VOICE_MOST_TEXT + VOICE_MOST_FRAMES + 8),
+            "the cache at its longest: every value of every position, fed and given back");
       CHECK(real > 0 && real <= VOICE_MOST_CACHE_BYTES, "the real model's cache is allowed");
+      // 8 bytes a value and position, 8194 positions with a block of 2: 8190 values fit
+      CHECK(voice_cache_bytes(8190, 2) <= VOICE_MOST_CACHE_BYTES, "the largest cache that fits the budget twice over");
+      CHECK(voice_cache_bytes(8191, 2) > VOICE_MOST_CACHE_BYTES, "one value more does not");
+      CHECK(voice_cache_bytes(16 * 1020, 1) > VOICE_MOST_CACHE_BYTES, "a cache that fits once and not twice is refused");
       CHECK(voice_cache_bytes(16 * 64 * 1024, 8) > VOICE_MOST_CACHE_BYTES, "sixteen of the widest tensors are not");
       CHECK(voice_cache_bytes(0, 8) == 0, "no cache is no memory");
       CHECK(voice_cache_bytes(-1, 8) == -1 && voice_cache_bytes(8, -1) == -1, "a negative size is refused");
@@ -416,6 +420,11 @@ int main() {
       CHECK(voice_audio_samples(46080, 40000, 24, 0) == 40000, "an unknown frame size takes the decoder's length");
       CHECK(voice_audio_samples(24 * VOICE_MOST_FRAME_SAMPLES + 1, -1, 24, 0) == -1, "but not more than a second a frame");
       CHECK(voice_audio_samples(INT64_MAX, INT64_MAX, 24, 0) == -1, "an absurd size is refused");
+      // the most one sentence may be, whatever the frames allow
+      CHECK(voice_audio_samples(VOICE_MOST_SAMPLES, -1, VOICE_MOST_FRAMES, 0) == VOICE_MOST_SAMPLES, "the most samples of a sentence");
+      CHECK(voice_audio_samples(VOICE_MOST_SAMPLES + 1, -1, VOICE_MOST_FRAMES, 0) == -1, "one more is refused");
+      CHECK(voice_audio_samples(VOICE_MOST_SAMPLES + 1, 1920, 1, 1920) == -1, "also when the length it reports is small");
+      CHECK(VOICE_MOST_FRAMES * 1920 <= VOICE_MOST_SAMPLES, "the longest speech of the real model fits");
    }
 
    // ---- the fade ----
@@ -469,13 +478,29 @@ int main() {
 
       std::vector<unsigned char> pcm(1, 0xAA);
       const float samples[3] = { 1.0f, -1.0f, 0.0f };
-      voice_append_pcm16(samples, 3, pcm);
+      voice_append_pcm16(samples, 3, 0, pcm);
       CHECK(pcm.size() == 7 && pcm[0] == 0xAA, "three samples are six bytes, after what was there");
       CHECK(pcm.size() == 7 && pcm[1] == 0xFF && pcm[2] == 0x7F, "32767 is FF 7F: little-endian");
       CHECK(pcm.size() == 7 && pcm[3] == 0x01 && pcm[4] == 0x80, "-32767 is 01 80");
       CHECK(pcm.size() == 7 && pcm[5] == 0x00 && pcm[6] == 0x00, "0 is 00 00");
-      voice_append_pcm16(nullptr, 3, pcm);
+      voice_append_pcm16(nullptr, 3, 0, pcm);
       CHECK(pcm.size() == 7, "no samples append nothing");
+
+      // a fade as the samples are converted is the fade, then the conversion
+      for(const int64_t fade : { (int64_t)0, (int64_t)1, (int64_t)2, (int64_t)5, (int64_t)9, (int64_t)100, INT64_MAX, (int64_t)-3 }) {
+         for(const size_t count : { (size_t)0, (size_t)1, (size_t)2, (size_t)9 }) {
+            float loud[9] = { 0.9f, -0.8f, 0.7f, -0.6f, 0.5f, -0.4f, 0.3f, -0.2f, 0.1f };
+            std::vector<unsigned char> direct, stepped;
+            voice_append_pcm16(loud, count, fade, direct);
+            voice_fade(loud, count, fade, false);
+            voice_append_pcm16(loud, count, 0, stepped);
+            CHECK(direct == stepped && direct.size() == count * 2, "a fade while converting is the same bytes as a fade before it");
+         }
+      }
+      const float kept[2] = { 0.5f, 0.5f };
+      std::vector<unsigned char> faded;
+      voice_append_pcm16(kept, 2, 2, faded);
+      CHECK(faded.size() == 4 && faded[0] == 0 && faded[1] == 0 && faded[2] == 0x00 && faded[3] == 0x40, "and the samples it read are not written");
    }
 
    // ---- numbers ----
