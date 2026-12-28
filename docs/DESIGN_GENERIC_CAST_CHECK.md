@@ -105,6 +105,9 @@ functions and lambdas of a generic class, and anything built from a method type 
 by a generic method). An explicit `As` on an array is not checked at run time. Closing the method type
 parameter gap needs a hidden argument at every generic method call and is left out.
 
+A cast to a type parameter, `v->As(T)`, was at first a cast to the parameter's bound and no more; "A cast to a
+type parameter" under "As built" says what is checked now and what is left.
+
 To check while building: `CheckParent` refuses a program generic class as a parent but no rule was found that
 refuses a library one (`context.cpp:2256`).
 
@@ -149,3 +152,37 @@ Where the result differs from the plan above, or adds to it.
   parameter of its class, so a small factory method (`Next(v) ~ Node<T>`) that was inlined into a loop is now
   a call. A class cannot derive from a generic class, a program's or a library's (`from Vector<String>` does
   not parse, and `from Vector` fails at the `Parent()` call), so the word is never inherited in practice.
+- **A cast to a type parameter** (added after the stages above; backlog row "`As(T)` is checked against the
+  bound"). `@v->As(T)` in a `Box<T : Animal>` read as a cast to `Animal`, and of an `Animal` wrote no
+  instruction: a `Box<Dog>` made with a `Cat` handed it out as a `Dog`, and a field of `Dog` was read past
+  the `Cat`'s end. The class's parameter is now checked:
+  - The compiler writes the cast to the bound whatever the value's type
+    (`ContextAnalyzer::CheckCastToParameter`), with `$n` beside it for the n-th type parameter of the method's
+    class (`IntermediateEmitter::CastTypeTerm`): `OBJ_INST_CAST <Animal> 'o.$0'`. The format does not change:
+    the type is one more entry in the list of types, of a form the list already holds inside others.
+  - The loader takes `o.$n` beside a cast only, in a method (not a function or a lambda) of a class that has
+    the parameter, and leaves the template in operand2 as for any open type.
+  - `MemoryManager::ValidObjectCast` is given the instance's type argument as the type the cast names. Its
+    class takes the place of the bound's (`StackProgram::GetTypesClass`), so in a `Box<Dog>` the object must be
+    a `Dog` or below; where the argument is itself generic, `Cell<Dog>`, an object of that class is compared
+    by its own type arguments as in any cast. An argument that is not known leaves the cast to the bound.
+  - The optimizer does not inline a method with such a cast (the `$` rule above), so
+    `Get() ~ T { return @v->As(T); }` is a call at every level.
+  - No library in the repository casts to a class's type parameter: every `.obl` is byte for byte what it was.
+  - Tests: `programs/regression/generic_cast_to_parameter.obs`, and the library, image and loader cases in
+    `check_generic_cast_check.py`.
+
+  **Still not checked**, each a `Cat` used as a `Dog` with no error:
+  1. *A method's own type parameter*: `Pick<U : Animal>(a : Animal) ~ U { return a->As(U); }` called as
+     `Pick(cat)<Dog>`, and `Fill<U : Animal>(a : Animal, into : Cell<U>)`, which puts the `Cat` in a
+     `Cell<Dog>`. Nothing tells the method what `U` is when it runs. Options: (a) pass the type arguments as
+     a hidden argument at every call of a generic method, which is the complete fix and changes the calling
+     convention, the JITs and the format; (b) cast what such a call returns at the call site, where `U` is
+     known, which costs every such call a cast, and misses a value that leaves by another way (`Fill`); (c)
+     refuse `As(U)` in the compiler, which refuses programs that are correct today.
+  2. *A lambda in a method of a generic class*: it runs on its closure, so `c->Set(v->As(T))` in one is a
+     cast to the bound. The closure would have to keep the instance's type arguments.
+  3. *An array*: `@v->As(T[])` of an `Animal[]`. At `-opt s1` and above the program is refused at load (as
+     `animals->As(Dog[])` is at every level); at `-opt s0` it runs.
+  4. *An instance whose type arguments are not known* (made by reflection, by native code, by the
+     deserializer, or from a method's own type parameter): the cast is one to the bound.

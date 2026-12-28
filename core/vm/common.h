@@ -2897,6 +2897,13 @@ class StackProgram {
     return type_descs.Fits(classes[cls]->GetInstanceTypes(inst), want);
   }
 
+  // The class a type is of, 'Cell' for the id of a 'Cell<Dog>'; -1 when the type is
+  // not known or is of a class the program does not hold.
+  inline long GetTypesClass(uint32_t types) {
+    const TypeDescTable::Descriptor* named = type_descs.Get(types);
+    return named && named->cls > -1 && named->cls < class_num ? named->cls : -1;
+  }
+
   // 'Cell<Dog>' for the id of a type, for a message; the class alone when the type
   // is not known
   std::wstring FormatTypes(uint32_t id, long cls) {

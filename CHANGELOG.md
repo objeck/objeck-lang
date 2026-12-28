@@ -995,6 +995,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A cast to a class's type parameter is held to the object's type argument.** `@v->As(T)` in a
+  `Box<T : Animal>` was a cast to the bound, `Animal`: a `Box<Dog>` made with a `Cat` handed the `Cat` out
+  as a `Dog`, `Dog`'s methods were called on it, and a field `Dog` adds was read past the `Cat`'s end (also
+  in 2026.12.0). In a method of a `Box<Dog>` the cast now fails for anything that is not a `Dog`, with
+  `Invalid object cast: 'Cat' to 'Dog'` (`?->` recovers from it), and a `Cell<Cat>` is refused where `T` is
+  `Cell<Dog>`. A program that made such a cast and used only the bound's methods now stops at the cast.
+  Still not checked: `As(U)` to a method's own type parameter (`Pick<U : Animal>(a : Animal) ~ U`), a
+  cast to `T` inside a lambda, `As(T[])` on an array, and a cast in an object whose type arguments are
+  not known (one made by reflection, by a native library, by the deserializer or from a method's own
+  type parameter).
 - **Linux ships ONNX Runtime 1.22.1, up from 1.19.0** (x64 and ARM64, Microsoft's CPU-only build). 1.19.0
   did not open the published SmolVLM-256M decoder: `Unrecognized attribute: softcap for operator
   GroupQueryAttention`. It needs no newer glibc or libstdc++ than before. **If you build `libobjk_onnx`
@@ -1592,9 +1602,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Known limitations of the compiler
 
-- A cast to a generic class checks the class only: `b->As(Cell<Cat>)` succeeds on a `Cell<Dog>`, and so does
-  assigning a `Base` that holds one to a `Cell<Cat>`. A cast to a type parameter, `value->As(T)`, is not
-  checked when it runs.
+- A cast to a method's own type parameter, `value->As(U)` in a `Pick<U : Animal>(..)`, is checked against the
+  bound only when it runs, and so are a cast to a class's type parameter inside a lambda and `As(T[])` on an
+  array: a `Cat` passes as a `Dog`. A cast to a class's type parameter in a method is checked.
 - A class named like another generic class's type parameter (a class `A` beside `Duo<A, B>`) is an error.
 - `??` on a plain `Int`, `Float`, `Bool` or enum value, with no `?->` before it, takes the default when the value is 0 or false.
 - A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.

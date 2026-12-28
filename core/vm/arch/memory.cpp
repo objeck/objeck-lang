@@ -1367,8 +1367,18 @@ size_t* MemoryManager::ValidObjectCast(size_t* mem, long to_id, long* cls_hierar
     return nullptr;
   }
 
-  if(want && !prgm->FitsInstanceTypes(mem, id, want)) {
-    return nullptr;
+  if(want) {
+    // A cast to a type parameter, 'v->As(T)' in a Box<T : Animal>, names the
+    // parameter's bound as its class and the instance's type argument as its
+    // type: in a Box<Dog> the object is held to Dog, and a Cat that is an Animal
+    // is refused. (A type that names its class's arguments is of 'to_id' itself.)
+    const long named = prgm->GetTypesClass(want);
+    if(named > -1) {
+      to_id = named;
+    }
+    if(!prgm->FitsInstanceTypes(mem, id, want)) {
+      return nullptr;
+    }
   }
 
   // upcast

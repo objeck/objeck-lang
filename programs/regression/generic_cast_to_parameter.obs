@@ -1,0 +1,203 @@
+#~
+A cast to a type parameter of a class is held to the instance's type argument.
+
+'@v->As(T)' in a 'Box<T : Animal>' was a cast to the bound, Animal, and of a
+value that is an Animal no instruction at all. A Box<Dog> made with a Cat
+handed the Cat out as a Dog: 'd->Name()' then called Dog's method on it, and
+a field Dog adds was read past the Cat's end. The cast is now held to what
+the instance was made with (docs/DESIGN_GENERIC_CAST_CHECK.md): in a Box<Dog>
+the object must be a Dog, and a Cat is refused as
+
+  >>> Invalid object cast: 'Cat' to 'Dog' <<<
+
+which '?->' recovers from. Held here:
+
+  - from a field, a parameter and a local; in a chain ('@v->As(T)->Name()');
+    of a value typed above the bound (a Base); with two type parameters; with
+    an interface as the bound; given to another generic class;
+  - a type argument that is itself generic: in a Box<Cell<Dog>> a Cell<Cat>
+    is no T;
+  - a class below the type argument fits (a Puppy in a Box<Dog>), the bound
+    itself fits a Box<Animal>, and Nil casts to anything;
+  - a correct program is unchanged at every optimization level: the getter
+    'Get() ~ T { return @v->As(T); }' is a call, not inlined.
+
+Not held, and pinned as that: an instance whose type arguments are not known
+(made from a method's own type parameter) takes any object of the bound.
+~#
+use Collection;
+
+interface Named {
+  method : virtual : public : Name() ~ String;
+}
+
+class Animal implements Named {
+  @legs : Int;
+  New() { @legs := 4; }
+  method : public : virtual : Name() ~ String;
+  method : public : Legs() ~ Int { return @legs; }
+}
+
+class Dog from Animal {
+  @a : Int; @b : Int; @tag : Int;
+  New() { Parent(); @a := 11; @b := 22; @tag := 33; }
+  method : public : Name() ~ String { return "dog"; }
+  method : public : Tag() ~ Int { return @tag; }
+}
+
+class Puppy from Dog {
+  New() { Parent(); }
+  method : public : Name() ~ String { return "puppy"; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+  method : public : Name() ~ String { return "cat"; }
+}
+
+class Cell<T : Animal> implements Named {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Name() ~ String { return "cell"; }
+}
+
+# what the type argument is not checked against when the Box is made: an Animal
+class Box<T : Animal> {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  method : public : Get() ~ T { return @v->As(T); }
+  method : public : Of(a : Animal) ~ T { return a->As(T); }
+  method : public : Local() ~ T { held := @v; t := held->As(T); return t; }
+  method : public : Chained() ~ String { return @v->As(T)->Name(); }
+  method : public : FromBase(b : Base) ~ T { return b->As(T); }
+  method : public : InCell() ~ Cell<T> { return Cell->New(@v->As(T))<T>; }
+  method : public : Declared() ~ T { t : T := @v->As(T); return t; }
+}
+
+class Two<A : Animal, B : Animal> {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  method : public : First() ~ A { return @v->As(A); }
+  method : public : Second() ~ B { return @v->As(B); }
+}
+
+# an interface as the bound
+class Tagged<T : Named> {
+  @v : Named;
+  New(v : Named) { @v := v; }
+  method : public : Get() ~ T { return @v->As(T); }
+}
+
+class Maker {
+  # a method's own type parameter is not known while the program runs
+  function : Unknown<U : Animal>(a : Animal, u : U) ~ Box<U> { return Box->New(a)<U>; }
+}
+
+# the casts, each in a method so that '?->' can recover from the one that fails
+class Caster {
+  New() {}
+  method : public : Get(box : Box<Dog>) ~ Dog { return box->Get(); }
+  method : public : Of(box : Box<Dog>, a : Animal) ~ Dog { return box->Of(a); }
+  method : public : Local(box : Box<Dog>) ~ Dog { return box->Local(); }
+  method : public : Chained(box : Box<Dog>) ~ String { return box->Chained(); }
+  method : public : FromBase(box : Box<Dog>, b : Base) ~ Dog { return box->FromBase(b); }
+  method : public : InCell(box : Box<Dog>) ~ Cell<Dog> { return box->InCell(); }
+  method : public : Declared(box : Box<Dog>) ~ Dog { return box->Declared(); }
+  method : public : First(two : Two<Cat, Dog>) ~ Cat { return two->First(); }
+  method : public : Second(two : Two<Cat, Dog>) ~ Dog { return two->Second(); }
+  method : public : TaggedDog(tagged : Tagged<Dog>) ~ Dog { return tagged->Get(); }
+  method : public : TaggedCell(tagged : Tagged<Cell<Dog>>) ~ Cell<Dog> { return tagged->Get(); }
+  method : public : CatOf(box : Box<Cat>, a : Animal) ~ Cat { return box->Of(a); }
+}
+
+class GenericCastToParameter {
+  @failures : Int;
+
+  New() {
+    @failures := 0;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    GenericCastToParameter->New()->Run();
+  }
+
+  method : Check(what : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      "FAIL: {$what}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  # the cast was refused and said what the two types are
+  method : Refused(what : String, got : Base, message : String) ~ Nil {
+    if(got <> Nil) {
+      "FAIL: {$what}: the cast passed"->PrintLine();
+      @failures += 1;
+    }
+    else if(Runtime->GetErrorKind() <> Runtime->ErrorKind->INVALID_CAST | <>Runtime->GetError()->Equals(message)) {
+      text := Runtime->GetError();
+      "FAIL: {$what}: recovered from '{$text}', not '{$message}'"->PrintLine();
+      @failures += 1;
+    };
+    Runtime->ClearError();
+  }
+
+  method : Run() ~ Nil {
+    caster := Caster->New();
+    dog := Dog->New(); cat := Cat->New(); puppy := Puppy->New();
+    cat_to_dog := "Invalid object cast: 'Cat' to 'Dog'";
+
+    # twice and more: interpreted, then compiled
+    for(round := 0; round < 3; round += 1;) {
+      # a correct program
+      good := Box->New(dog)<Dog>;
+      Check("a Dog out of a Box<Dog> ({$round})", good->Get()->Tag() = 33 & good->Get()->Name()->Equals("dog"));
+      Check("a Dog given to a Box<Dog> ({$round})", good->Of(dog)->Tag() = 33);
+      Check("through a local ({$round})", good->Local()->Tag() = 33);
+      Check("chained ({$round})", good->Chained()->Equals("dog"));
+      Check("of a Base ({$round})", good->FromBase(dog)->Tag() = 33);
+      Check("into a Cell<T> ({$round})", good->InCell()->Get()->Tag() = 33);
+      Check("declared ({$round})", good->Declared()->Tag() = 33);
+      Check("a Puppy is a Dog ({$round})", good->Of(puppy)->TypeOf(Puppy) & Box->New(puppy)<Dog>->Get()->Tag() = 33);
+      Check("a Cat in a Box<Animal> ({$round})", Box->New(cat)<Animal>->Get()->Name()->Equals("cat"));
+      Check("a Cat out of a Box<Cat> ({$round})", Box->New(cat)<Cat>->Get()->Name()->Equals("cat"));
+      Check("Nil casts to any ({$round})", good->Of(Nil) = Nil & <>Runtime->HasError());
+      pair := Two->New(dog)<Animal, Dog>;
+      Check("two parameters ({$round})", pair->First()->Legs() = 4 & pair->Second()->Tag() = 33);
+      Check("an interface as the bound ({$round})", Tagged->New(dog)<Dog>->Get()->Tag() = 33);
+      Check("a generic type argument ({$round})", Tagged->New(Cell->New(dog)<Dog>)<Cell<Dog>>->Get()->Get()->Tag() = 33);
+
+      # a Cat in a Box<Dog>
+      bad := Box->New(cat)<Dog>;
+      Refused("a Cat out of a Box<Dog> ({$round})", caster?->Get(bad), cat_to_dog);
+      Refused("a Cat given to a Box<Dog> ({$round})", caster?->Of(good, cat), cat_to_dog);
+      Refused("a Cat through a local ({$round})", caster?->Local(bad), cat_to_dog);
+      Refused("a Cat chained ({$round})", caster?->Chained(bad), cat_to_dog);
+      Refused("a Cat of a Base ({$round})", caster?->FromBase(good, cat), cat_to_dog);
+      Refused("a String of a Base ({$round})", caster?->FromBase(good, "dog"), "Invalid object cast: 'System.String' to 'Dog'");
+      Refused("a Cat into a Cell<T> ({$round})", caster?->InCell(bad), cat_to_dog);
+      Refused("a Cat declared ({$round})", caster?->Declared(bad), cat_to_dog);
+      Refused("a Dog given to a Box<Cat> ({$round})", caster?->CatOf(Box->New(cat)<Cat>, dog), "Invalid object cast: 'Dog' to 'Cat'");
+      Refused("an Animal's Dog as the first of a Two<Cat, Dog> ({$round})", caster?->First(Two->New(dog)<Cat, Dog>),
+              "Invalid object cast: 'Dog' to 'Cat'");
+      Refused("a Cat as the second of a Two<Cat, Dog> ({$round})", caster?->Second(Two->New(cat)<Cat, Dog>), cat_to_dog);
+      Refused("a Cat in a Tagged<Dog> ({$round})", caster?->TaggedDog(Tagged->New(cat)<Dog>), cat_to_dog);
+      Refused("a Cell<Cat> in a Tagged<Cell<Dog>> ({$round})", caster?->TaggedCell(Tagged->New(Cell->New(cat)<Cat>)<Cell<Dog>>),
+              "Invalid object cast: 'Cell<Cat>' to 'Cell<Dog>'");
+      Refused("a Dog in a Tagged<Cell<Dog>> ({$round})", caster?->TaggedCell(Tagged->New(dog)<Cell<Dog>>),
+              "Invalid object cast: 'Dog' to 'Cell<Dog>'");
+
+      # not known: made from a method's own type parameter, the Box takes any Animal
+      loose := Maker->Unknown(cat, dog);
+      Check("type arguments that are not known hold nothing ({$round})", loose->Of(cat) <> Nil & <>Runtime->HasError());
+    };
+
+    if(@failures = 0) {
+      "PASS: a cast to a type parameter is held to the instance's type argument"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

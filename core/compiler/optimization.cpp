@@ -930,7 +930,9 @@ bool ItermediateOptimizer::CanInlineMethod(IntermediateMethod* mthd_called, [[ma
     case instructions::NEW_OBJ_INST:
     case instructions::OBJ_INST_CAST:
     case instructions::OBJ_TYPE_OF:
-      if(mthd_called_instr->GetOperand6().find(L"o.$") != std::wstring::npos) {
+      // (and 'v->As(T)', a cast to the parameter itself: '$0')
+      if(mthd_called_instr->GetOperand6().find(L"o.$") != std::wstring::npos ||
+         (!mthd_called_instr->GetOperand6().empty() && mthd_called_instr->GetOperand6()[0] == L'$')) {
         return false;
       }
       break;
