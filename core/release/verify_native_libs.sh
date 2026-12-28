@@ -31,8 +31,8 @@
 #
 #   onnx used to be optional on linux-arm64, because the only vendored ONNX
 #   Runtime was x86-64 and Ubuntu packages none, so there was nothing to link
-#   against. #1048 vendored onnxruntime-linux-aarch64-1.19.0 under
-#   cuda/lib/arm64/lib -- the same version as x64, so no API bump -- which
+#   against. #1048 vendored an aarch64 ONNX Runtime under
+#   cuda/lib/arm64/lib -- the same version as x64 (both are 1.22.1 now) -- which
 #   build.sh and deploy_posix.sh already looked for. It is required everywhere
 #   now. An exemption and a missing library look identical from here, so one
 #   that outlives its reason hides exactly the failure it was meant to tolerate.

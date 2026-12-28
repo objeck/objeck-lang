@@ -409,7 +409,7 @@ a wrong mask, or a mean pool that forgets to exclude padding, gives a different 
 `vocab.txt` beside them (64 tokens: the specials, the BERT paper's `un ##aff ##able`, and
 pieces that split Windows API names) is the tests' vocabulary. `onnx_tiny_bert_model.obs`
 checks the assets alone, through the generic `Session`, on every platform's ONNX Runtime
-(1.19 Linux, 1.22 Windows, 1.30 macOS) before anything is built on them.
+(1.22 on Linux and Windows, 1.30 on macOS) before anything is built on them.
 
 **Stage tests.**
 

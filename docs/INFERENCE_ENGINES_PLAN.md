@@ -27,6 +27,9 @@ been registered as `inference.obl`.
 > | P3 TF Lite | dropped 2026-10-07 | `794c0bde02` (#1049) |
 > | P5 per-family decoders over `Engine` | not started; no FastSAM code exists | |
 >
+> Both Linux runtimes are 1.22.1 since v2026.12.1; the 1.19.0 named below is what
+> was vendored when this plan was written.
+>
 > The `ONNX_CUDA_PLAN` items listed under "Overlap" are still open except the
 > `ep` validation that already existed; see that file's own update.
 

@@ -53,7 +53,7 @@ singularity exec ~/objeck-portable.sif obc -version
 Or build the `.sif` where `--fakeroot` is allowed, from the definition files (`container/objeck-portable.def`, `container/objeck-release.def`; the comments in each give the exact command). Which one to use:
 
 - `objeck-portable`: about 150 MB. obr, obc, all `.obl` libraries, `libobjk_ml`. Enough for the CPU-bound workloads and sweeps.
-- `objeck-release`: about 1.2 GB. Everything the release ships, including `libobjk_onnx` and ONNX Runtime 1.19 (CPU). Needed for the ONNX benchmark. Add `--nv` to `singularity exec` on GPU nodes; the shipped ONNX Runtime is CPU-only ([ONNX_CUDA_PLAN.md](ONNX_CUDA_PLAN.md)).
+- `objeck-release`: about 1.2 GB. Everything the release ships, including `libobjk_onnx` and ONNX Runtime (CPU; 1.19 up to v2026.12.0, 1.22.1 from v2026.12.1). Needed for the ONNX benchmark. Add `--nv` to `singularity exec` on GPU nodes; the shipped ONNX Runtime is CPU-only ([ONNX_CUDA_PLAN.md](ONNX_CUDA_PLAN.md)).
 
 Inside either image `obr`, `obc` are on `PATH` and `OBJECK_LIB_PATH` is set.
 

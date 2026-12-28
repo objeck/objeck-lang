@@ -168,15 +168,15 @@ if [ -d cuda/lib/$ORT_ARCH/lib ]; then
 	cp libobjk_onnx.so ../../../release/deploy/lib/native/libobjk_onnx.so
 
 	# copy ONNX Runtime shared libraries
-	cp cuda/lib/$ORT_ARCH/lib/libonnxruntime.so.1.19.0 ../../../release/deploy/lib/native/libonnxruntime.so.1.19.0
+	cp cuda/lib/$ORT_ARCH/lib/libonnxruntime.so.1.22.1 ../../../release/deploy/lib/native/libonnxruntime.so.1.22.1
 	cd ../../../release/deploy/lib/native
-	ln -sf libonnxruntime.so.1.19.0 libonnxruntime.so.1
+	ln -sf libonnxruntime.so.1.22.1 libonnxruntime.so.1
 	ln -sf libonnxruntime.so.1 libonnxruntime.so
 	cd ../../../../lib/onnx/eq
 
 	cp cuda/lib/$ORT_ARCH/lib/libonnxruntime_providers_shared.so ../../../release/deploy/lib/native/libonnxruntime_providers_shared.so
 
-	# ONNX Runtime 1.19.0's LICENSE and ThirdPartyNotices.txt, kept beside the
+	# ONNX Runtime 1.22.1's LICENSE and ThirdPartyNotices.txt, kept beside the
 	# vendored runtime they cover (both architectures are the same release).
 	mkdir -p ../../../release/deploy/doc/licenses/onnxruntime
 	cp cuda/lib/LICENSE cuda/lib/ThirdPartyNotices.txt ../../../release/deploy/doc/licenses/onnxruntime/ || exit 1
@@ -283,7 +283,7 @@ for _lic in aws-lc ngtcp2 nghttp3 nghttp2 eigen/COPYING.MPL2 sdl2_gfx/LICENSE.SD
 		exit 1
 	fi
 done
-if [ -f core/release/deploy/lib/native/libonnxruntime.so.1.19.0 ] && [ ! -f core/release/deploy/doc/licenses/onnxruntime/ThirdPartyNotices.txt ]; then
+if [ -f core/release/deploy/lib/native/libonnxruntime.so.1.22.1 ] && [ ! -f core/release/deploy/doc/licenses/onnxruntime/ThirdPartyNotices.txt ]; then
 	echo "ERROR: ONNX Runtime ships without its license - aborting deploy"
 	exit 1
 fi

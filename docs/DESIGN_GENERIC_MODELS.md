@@ -630,7 +630,7 @@ snapshot is complete.
 Variants are listed in the lock entry. `Fetch` takes the one for the provider
 asked for, else `cpu` if listed, and says which (`GetVariant()`); with neither it
 fails. It never infers one from file names. The shipped runtimes differ (1.22.1
-Windows x64, 1.19.0 Linux, 1.30.0 macOS), so support is claimed per platform,
+Windows x64 and Linux, 1.30.0 macOS), so support is claimed per platform,
 from a test.
 
 ### Licences: recorded and shown, not enforced

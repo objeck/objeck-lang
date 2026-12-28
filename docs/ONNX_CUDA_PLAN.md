@@ -88,12 +88,13 @@
 >
 > ### Linux: a runtime swap needs a rebuild
 >
-> `libobjk_onnx.so` is linked against the vendored 1.19.0 runtime and records its
+> `libobjk_onnx.so` is linked against the vendored 1.22.1 runtime and records its
 > ELF symbol version, so a newer `libonnxruntime.so.1` on `LD_LIBRARY_PATH` is
-> refused by the loader (`version 'VERS_1.19.0' not found`). To use CUDA on Linux,
+> refused by the loader (`version 'VERS_1.22.1' not found`). To use CUDA on Linux,
 > rebuild against your runtime with `ORT_ROOT=<dir holding libonnxruntime.so>
-> ./build.sh cpu`, as was done for the numbers above. A 1.19.x GPU runtime would
-> load without a rebuild; none was available here.
+> ./build.sh cpu`, as was done for the numbers above. A 1.22.1 GPU runtime would
+> load without a rebuild; none was tried here. The runtime rebuilt against must be
+> 1.22 or later, the age of the vendored headers.
 >
 > ### Not tested
 >

@@ -57,7 +57,7 @@ See the [Ollama examples](../programs/frameworks/ollama/) and the [AI Developer 
 
 ## ONNX Models
 
-ONNX models run fully on-device, on the accelerator the platform's build was compiled for (DirectML on Windows x64, QNN on Windows ARM64, CoreML on macOS) or on the CPU. The Linux x64 and ARM64 builds are CPU-only (each links a vendored ONNX Runtime 1.19.0 CPU build). Models must be downloaded separately — they are too large for the repository.
+ONNX models run fully on-device, on the accelerator the platform's build was compiled for (DirectML on Windows x64, QNN on Windows ARM64, CoreML on macOS) or on the CPU. The Linux x64 and ARM64 builds are CPU-only (each links a vendored ONNX Runtime 1.22.1 CPU build). Models must be downloaded separately — they are too large for the repository.
 
 ### Supported Models
 
@@ -166,7 +166,7 @@ Leaving `ep` out uses the build's default provider (`OnnxRuntime->GetDefaultProv
 | Linux x64, Linux ARM64 | none (`cpu`) | CPU only |
 | macOS | Apple Neural Engine / GPU via CoreML (`coreml`) | CoreML, CPU |
 
-No release ships CUDA. `ep=cuda` works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's `onnxruntime` library beside `libobjk_onnx` (Windows: replace `bin\onnxruntime.dll` and add `onnxruntime_providers_cuda.dll` and its dependencies). On Linux `libobjk_onnx` is linked to one runtime version, so rebuild it against yours with `ORT_ROOT=<dir> ./build.sh cpu` (see [core/lib/onnx/README.md](../core/lib/onnx/README.md)). Which providers a runtime carries:
+No release ships CUDA. `ep=cuda` works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's `onnxruntime` library beside `libobjk_onnx` (Windows: replace `bin\onnxruntime.dll` and add `onnxruntime_providers_cuda.dll` and its dependencies). On Linux `libobjk_onnx` is linked to one runtime version, so rebuild it against yours (1.22 or later) with `ORT_ROOT=<dir> ./build.sh cpu` (see [core/lib/onnx/README.md](../core/lib/onnx/README.md)). Which providers a runtime carries:
 
 ```objeck
 use API.Onnx;

@@ -128,6 +128,5 @@ Measured against `obc` and `obr` built from the same source on Ubuntu 24.04 the 
 
 - **A `.rpm`**, and a package name that does not say Ubuntu. The tarball runs on Fedora and RHEL as it is.
 - **musl.** A separate build, with its own floor.
-- **A newer ONNX Runtime on Linux.** The vendored 1.19.0 needs `GLIBC_2.27`, so it is within the floor; replacing it is unrelated to this change.
 - **A static or bundled SDL2, GTK or GStreamer.** See "Native libraries".
 - **zlib-ng.** See "zlib stays the system's".

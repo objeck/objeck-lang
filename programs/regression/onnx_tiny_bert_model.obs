@@ -12,7 +12,7 @@
 # FP32[batch,sequence,8] and pooler_output FP32[batch,8] -- and with every
 # table a closed form of its indices, so a test can recompute each output
 # without reading the model. That only holds if the files load and run on
-# EVERY runtime the release ships (1.19 on Linux, 1.22 on Windows, 1.30 on
+# EVERY runtime the release ships (1.22 on Linux and Windows, 1.30 on
 # macOS), so this test checks the assets alone, through the generic
 # Session, before anything is built on them:
 #

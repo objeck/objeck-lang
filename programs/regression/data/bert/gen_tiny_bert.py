@@ -54,8 +54,8 @@ POSITIONS = 512  # BERT's max_position_embeddings
 MASK_WEIGHT = 0.25
 
 # Opset 13 and IR version 8: old enough for every ONNX Runtime the release ships
-# (1.19 on Linux, 1.22 on Windows, 1.30 on macOS). Leaving the IR version at the
-# onnx package's default produced a file ORT 1.19 refuses.
+# (1.22 on Linux and Windows, 1.30 on macOS). Leaving the IR version at the
+# onnx package's default produced a file ORT 1.19, which Linux carried until v2026.12.1, refused.
 OPSET = 13
 IR_VERSION = 8
 

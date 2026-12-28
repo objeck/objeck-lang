@@ -13,8 +13,9 @@
 # build `cpu` against the vendored CPU-only runtime and ship no CUDA.
 #
 # ORT_ROOT=<dir> links a different ONNX Runtime than the vendored one: <dir> must
-# hold libonnxruntime.so. Use it to build against a GPU build of the runtime,
-# then run with that runtime's directory on LD_LIBRARY_PATH:
+# hold libonnxruntime.so, 1.22 or later: the vendored headers ask the runtime for
+# their own API version, and an older one has none to give. Use it to build
+# against a GPU build of the runtime, then run with that runtime's directory on LD_LIBRARY_PATH:
 #
 #   ORT_ROOT=/opt/onnxruntime-linux-x64-gpu-1.24.2/lib ./build.sh cpu
 
@@ -50,7 +51,7 @@ case "$(uname -m)" in
 esac
 ORT_VENDORED="${ORT_ROOT:-./cuda/lib/$ORT_ARCH/lib}"
 
-# cuda/lib/<arch>/lib holds ELF shared objects -- libonnxruntime.so.1.19.0 and
+# cuda/lib/<arch>/lib holds ELF shared objects -- libonnxruntime.so.1.22.1 and
 # friends -- so under MSYS2 the link failed with `cannot find -lonnxruntime`
 # after compiling onnx.cpp, and libobjk_onnx.dll was simply absent from every
 # MSYS2 build. A Windows runtime IS vendored, just elsewhere: the DirectML
@@ -58,11 +59,11 @@ ORT_VENDORED="${ORT_ROOT:-./cuda/lib/$ORT_ARCH/lib}"
 # library directly when given the file by path, so no .dll.a has to be
 # generated.
 #
-# The headers are ORT 1.19 and that package is 1.22.1. That is safe by design,
-# not by luck: the C API is obtained through OrtGetApiBase()->GetApi(
-# ORT_API_VERSION), so the runtime hands back the 1.19 function table it still
-# supports. Linking 1.19 headers against a NEWER runtime is the supported
-# direction; the reverse is not.
+# The headers are ORT 1.22.1, as is that package. They have to agree only one
+# way: the C API is obtained through OrtGetApiBase()->GetApi(ORT_API_VERSION),
+# so a runtime the same age as the headers or newer hands back the function
+# table asked for, and an older one returns none. Raise the package with them,
+# never the headers past it.
 case "$(uname -s)" in
 	MINGW*|MSYS*|CYGWIN*) ORT_WINDOWS=1 ;;
 	*) ORT_WINDOWS=0 ;;
@@ -86,7 +87,7 @@ require_vendored_ort() {
 	fi
 	# A DIRECTORY test is not enough, which is how this came to fail at the link
 	# anyway. -lonnxruntime opens libonnxruntime.so, and git stores that as a
-	# SYMLINK onto libonnxruntime.so.1 -> libonnxruntime.so.1.19.0. A clone made
+	# SYMLINK onto libonnxruntime.so.1 -> libonnxruntime.so.1.22.1. A clone made
 	# on Windows has core.symlinks=false and writes those two links as 19- and
 	# 24-byte TEXT files, so ld finds a file and reports "file format not
 	# recognized; treating as linker script" -- two minutes into compiling
@@ -209,7 +210,7 @@ case "$OS" in
 		# LD_LIBRARY_PATH=lib/native -- which CI and run_regression.sh set and a
 		# user who untarred the release does not: v2026.9.1 fails with
 		# "libonnxruntime.so.1: cannot open shared object file", or, on a machine
-		# with its own onnxruntime, "version `VERS_1.19.0' not found". RUNPATH is
+		# with its own onnxruntime, "version `VERS_1.22.1' not found". RUNPATH is
 		# searched before ld.so.cache, so the bundled runtime wins over that one.
 		$CXX -O3 -shared -Wl,-soname,libobjk_onnx.so.1 -Wl,-rpath,'$ORIGIN' -o libobjk_onnx.so *.o \
 			`pkg-config --libs $OPENCV_PC` $ORT_LIB

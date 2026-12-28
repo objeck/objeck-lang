@@ -48,7 +48,7 @@ See [MODELS.md](MODELS.md) for download links, file layouts, and sizes.
 | Windows x64 | DirectML | GPU (any DX12 adapter) |
 | Windows ARM64 | QNN | Qualcomm GPU (the default `backend_type`) |
 | Linux x64 | CPU | CPU only: the vendored ONNX Runtime is a CPU-only build |
-| Linux ARM64 | CPU | CPU only: the vendored aarch64 ONNX Runtime 1.19.0 is a CPU-only build (shipped since v2026.10.0, `fc454eced8`) |
+| Linux ARM64 | CPU | CPU only: the vendored aarch64 ONNX Runtime 1.22.1 is a CPU-only build (ONNX ships here since v2026.10.0, `fc454eced8`) |
 | macOS | CoreML | Apple Neural Engine / GPU |
 
 ### Choosing the provider
@@ -98,7 +98,7 @@ The per-provider copies of the source (`eq/dml`, `eq/cuda/onnx_cuda.cpp`, `eq/qn
 No release ships CUDA. It needs an ONNX Runtime built with the CUDA provider, the NVIDIA driver, CUDA 12 and cuDNN 9, all supplied by you.
 
 - **Windows x64:** copy a `Microsoft.ML.OnnxRuntime.Gpu` package's `onnxruntime.dll`, `onnxruntime_providers_cuda.dll` and `onnxruntime_providers_shared.dll` over the ones in `bin`, with the CUDA 12 runtime, cuBLAS, cuFFT and cuDNN 9 DLLs on the same path, then pass `ep=cuda`. The GPU runtime has no DirectML, so a program that leaves `ep` out (default `dml`) is refused rather than moved to the CPU.
-- **Linux x64:** the shipped library is linked to the vendored 1.19.0 symbol version (`VERS_1.19.0`), so it will not load a different runtime. Rebuild against yours: `ORT_ROOT=/opt/onnxruntime-gpu/lib ./build.sh cpu` (`cuda` also makes it the default provider), and run with that directory first on `LD_LIBRARY_PATH`.
+- **Linux x64:** the shipped library is linked to the vendored 1.22.1 symbol version (`VERS_1.22.1`), so it will not load a different runtime. Rebuild against yours, 1.22 or later: `ORT_ROOT=/opt/onnxruntime-gpu/lib ./build.sh cpu` (`cuda` also makes it the default provider), and run with that directory first on `LD_LIBRARY_PATH`.
 
 Measured on an RTX 4090 (YOLO11 fine-tune, 768x768, 40 MB, one 1080p photo, `ep=cpu` vs `ep=cuda`, see `docs/ONNX_CUDA_PLAN.md`): about 460-500 ms per image on the CPU and 42 ms on CUDA on Windows (roughly 11x), 340-510 ms and 44 ms on Linux under WSL2. The time includes JPEG decoding, preprocessing and decoding the detections, which stay on the CPU.
 

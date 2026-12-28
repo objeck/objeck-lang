@@ -158,11 +158,11 @@ The DLLs ship in the package's `bin`; nothing to install. `deploy_windows.cmd` t
 `deploy_windows.cmd` builds against the runtime vendored in `eq/qnn/win/onnx/arm64` and copies its DLLs into `bin`.
 
 ### Linux (CPU)
-- `libonnxruntime.so.1.19.0` (ONNX Runtime, a CPU-only build) ships inside the Linux x64 and Linux ARM64 packages, beside `libobjk_onnx.so` in `lib/native`; nothing to install. `eq/build.sh cpu` links the same copy, vendored in `eq/cuda/lib/x64/lib` or `eq/cuda/lib/arm64/lib` (the aarch64 runtime was vendored in v2026.10.0, `fc454eced8`).
+- `libonnxruntime.so.1.22.1` (ONNX Runtime, a CPU-only build) ships inside the Linux x64 and Linux ARM64 packages, beside `libobjk_onnx.so` in `lib/native`; nothing to install. `eq/build.sh cpu` links the same copy, vendored in `eq/cuda/lib/x64/lib` or `eq/cuda/lib/arm64/lib` (the aarch64 runtime was vendored in v2026.10.0, `fc454eced8`).
 
 ### Linux (CUDA)
 - Not shipped. The vendored runtime is CPU-only, so the Linux package is built with `eq/build.sh cpu`.
-- The provider is chosen per session (`ep=cuda`), so CUDA needs no special build of `libobjk_onnx`; it needs a CUDA-enabled ONNX Runtime, the NVIDIA driver, CUDA 12 and cuDNN 9. The shipped library is linked to the vendored 1.19.0 symbol version, so build one against your runtime: `ORT_ROOT=<dir holding libonnxruntime.so> ./build.sh cpu` (or `./build.sh cuda` to also make `cuda` the default provider), then put that directory on `LD_LIBRARY_PATH`. Against the vendored CPU-only runtime, `ep=cuda` is refused and the error lists the providers the runtime does have.
+- The provider is chosen per session (`ep=cuda`), so CUDA needs no special build of `libobjk_onnx`; it needs a CUDA-enabled ONNX Runtime, the NVIDIA driver, CUDA 12 and cuDNN 9. The shipped library is linked to the vendored 1.22.1 symbol version, so build one against your runtime, which must be 1.22 or later: `ORT_ROOT=<dir holding libonnxruntime.so> ./build.sh cpu` (or `./build.sh cuda` to also make `cuda` the default provider), then put that directory on `LD_LIBRARY_PATH`. Against the vendored CPU-only runtime, `ep=cuda` is refused and the error lists the providers the runtime does have.
 
 ### macOS (CoreML)
 - `libonnxruntime.1.dylib` (ONNX Runtime 1.30.0) ships inside the macOS package, beside `libobjk_onnx.dylib`; nothing to install. Needs macOS 14 or later.
