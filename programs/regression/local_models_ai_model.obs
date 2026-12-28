@@ -147,6 +147,8 @@ class LocalModelsAiModel {
 		Covered();
 		Closed();
 		Reread();
+		Strangers();
+		Large();
 		Strict();
 		Agents(model);
 		Threads(model);
@@ -617,6 +619,80 @@ class LocalModelsAiModel {
 		Discard(folder);
 	}
 
+	# a file the model does not use, however odd, has no say in whether it opens, and none of the
+	# model's own needs a time: a packaged folder can date every file 0
+	function : Strangers() ~ Nil {
+		folder := Scratch("local_models_test_ai_strangers", Files());
+		Write("{$folder}/notes.txt", "not the model's");
+		Undated("{$folder}/notes.txt");
+		Undated("{$folder}/tokenizer_config.json");
+		Undated("{$folder}/model.onnx");
+		# a link that leads nowhere (on Windows a junction, which needs no right to make)
+		link := "{$folder}/old-model.onnx";
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			target_path := "{$(File->GetFullName(folder))}\\nothing-here"->ReplaceAll("/", "\\");
+			Runtime->Command("mklink /J \"{$link_path}\" \"{$target_path}\" > nul");
+		}
+		else {
+			SymbolicLink->Create(link, "nothing-here");
+		};
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("a folder with odd files opens", model->IsOpen());
+		model->SetLog(AiLog->New());
+		Answers("and answers with a log", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			Runtime->Command("rmdir \"{$link_path}\"");
+		}
+		else {
+			File->Delete(link);
+		};
+		Discard(folder);
+	}
+
+	# sets a file's time to 0
+	function : Undated(path : String) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			full := File->GetFullName(path);
+			Runtime->Command("powershell -NoProfile -Command \"(Get-Item -LiteralPath '{$full}').LastWriteTimeUtc = [DateTime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)\"");
+		}
+		else {
+			Runtime->Command("TZ=UTC touch -t 197001010000.00 '{$path}'");
+		};
+	}
+
+	# a file too large to read whole at the open is told by parts of it
+	function : Large() ~ Nil {
+		folder := Scratch("local_models_test_ai_large", Files());
+		file := "{$folder}/model.onnx";
+		graph := System.IO.Filesystem.FileReader->ReadBinaryFile(file);
+		# the graph with 17 MiB in a field (number 100) that a reader of an ONNX graph passes over
+		head := [0xA2, 0x06, 0x80, 0x80, 0xC0, 0x08];
+		padded := Byte->New[graph->Size() + head->Size() + 17 * 1024 * 1024];
+		Runtime->Copy(padded, 0, graph, 0, graph->Size());
+		each(i : head) {
+			padded[graph->Size() + i] := head[i]->As(Byte);
+		};
+		Report("the large graph is written", System.IO.Filesystem.FileWriter->WriteFile(file, padded));
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		model->SetLog(AiLog->New());
+		Answers("a large graph, unchanged", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		padded[padded->Size() - 1] := 1;
+		Report("its end is written", System.IO.Filesystem.FileWriter->WriteFile(file, padded));
+		model->SetLog(AiLog->New());
+		Fails("its end written since the open", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "changed since");
+		model->Close();
+		Discard(folder);
+	}
+
 	# a setting that fails the session must fail the open: no second try without it
 	function : Strict() ~ Nil {
 		# makes ONNX Runtime read the graph as its own format, which an .onnx file is not
@@ -651,6 +727,18 @@ class LocalModelsAiModel {
 			Same("an empty ep is as none", one = Nil ? "none" : one->GetString(), none_named = Nil ? "none" : none_named->GetString());
 			model->Close();
 			plain->Close();
+		};
+
+		# an empty cache directory only turns the cache off: a CoreML build still goes on to the cpu
+		if(OnnxRuntime->GetDefaultProvider()->Equals("coreml")) {
+			config := Map->New()<String, String>;
+			config->Insert("ModelCacheDirectory", "");
+			generator := TextGenerator->New("data/decoder", config);
+			Report("with no cache the generator opens", generator->IsOpen());
+			generator->Close();
+			model := LocalTextModel->New("data/decoder", config);
+			Report("and so does the model", model->IsOpen());
+			model->Close();
 		};
 	}
 
@@ -991,6 +1079,12 @@ class LocalModelsAiModel {
 		plain->GetOptions()->SetMaxTokens(5);
 		want := model->Generate(plain)->GetText();
 		Answers("text parts are the message", model->Generate(request), want);
+		# the answer alone does not tell "hi" from "ih": the prompt does
+		model->SetLog(AiLog->New());
+		parted := model->Generate(request)->GetRequestBody();
+		model->SetLog(AiLog->New());
+		Same("in their order", parted, model->Generate(plain)->GetRequestBody());
+		model->SetLog(Nil);
 
 		recorder := Open();
 		recorder->SetLog(AiLog->New());

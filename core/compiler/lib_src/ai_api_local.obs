@@ -178,7 +178,7 @@ reply->GetText()->PrintLine();
 			if(@provider = Nil & fallback->Equals("coreml") & <>unset) {
 				@provider := "coreml";
 				@generator := Opened(folder, config, @provider);
-				if(<>@generator->IsOpen() & option = Nil) {
+				if(<>@generator->IsOpen() & <>Asked(config, names)) {
 					@provider := "cpu";
 					@generator := Opened(folder, config, @provider);
 				};
@@ -199,13 +199,32 @@ reply->GetText()->PrintLine();
 			};
 		}
 
+		# whether a setting is a provider's own. An empty "ModelCacheDirectory" only turns a cache off
+		function : private : Asked(config : Map<String, String>, names : Vector<String>) ~ Bool {
+			each(name in names) {
+				if(<>OfSession(name) & <>NoCache(config, name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : NoCache(config : Map<String, String>, name : String) ~ Bool {
+			if(<>name->Equals("ModelCacheDirectory")) {
+				return false;
+			};
+			value := config->Find(name);
+			return value <> Nil & value->Size() = 0;
+		}
+
 		method : private : Opened(folder : String, config : Map<String, String>, ep : String) ~ TextGenerator {
 			settings := Map->New()<String, String>;
 			if(config <> Nil) {
 				keys := config->GetKeys()<String>;
 				each(key in keys) {
 					# an "ep" that names none, under whatever letters, must not stand beside this one
-					if(<>key->ToLower()->Equals("ep")) {
+					# nor is the cpu given a cache to turn off
+					if(<>key->ToLower()->Equals("ep") & <>(ep->Equals("cpu") & NoCache(config, key))) {
 						settings->Insert(key, config->Find(key));
 					};
 				};
@@ -305,11 +324,12 @@ reply->GetText()->PrintLine();
 			set := false;
 			critical(@lock) {
 				if(<>Reread()) {
-					set := @generator->SetChatTemplate(source);
-					if(set) {
+					template := @generator->LoadChatTemplate(source);
+					# the files again: they may have changed while they were read
+					if(template <> Nil & <>Reread()) {
+						@generator->UseChatTemplate(template);
 						@template_hash := HashText(source);
-						# changed while they were read
-						set := <>Reread();
+						set := true;
 					};
 				};
 			};
@@ -977,10 +997,43 @@ reply->GetText()->PrintLine();
 			@seen->Insert(path->ToLower(), Stamp(path));
 		}
 
+		# what tells a file from another one at the same place: its size and its bytes, all of them up to
+		# 16 MiB and 64 blocks spread over a larger one. Not its time: File->ModifiedTime ends the VM
+		# for a time of 0 and for a link that leads nowhere
 		function : private : Stamp(path : String) ~ String {
 			size := File->Size(path);
-			time := File->ModifiedTime(path, true)->ToString();
-			return "{$size} {$time}";
+			if(size <= 0) {
+				return "{$size}";
+			};
+			digest : Byte[];
+			if(size <= 16 * 1024 * 1024) {
+				digest := Cipher.Hash->SHA256File(path);
+			}
+			else {
+				digest := Sampled(path, size);
+			};
+			hex := digest = Nil ? "unreadable" : digest->ToHexString();
+			return "{$size} {$hex}";
+		}
+
+		# the hash of blocks of a file, its first and last among them; Nil when it cannot be read
+		function : private : Sampled(path : String, size : Int) ~ Byte[] {
+			reader := FileReader->New(path);
+			if(<>reader->IsOpen()) {
+				return Nil;
+			};
+			block := 4096;
+			taken := Byte->New[64 * block];
+			position := 0;
+			for(i := 0; i < 64; i += 1;) {
+				at := (size - block) * i / 63;
+				# Seek moves from where the reader is
+				reader->Seek(at - position);
+				read := reader->ReadBuffer(i * block, block, taken);
+				position := read > 0 ? at + read : at;
+			};
+			reader->Close();
+			return Cipher.Hash->SHA256(taken);
 		}
 
 		# a folder's path from the root, ending in '/'

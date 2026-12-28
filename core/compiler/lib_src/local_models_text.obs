@@ -975,22 +975,42 @@ reply->GetText()->PrintLine();
 		@return false when the template is refused (see GetError); the one before is kept
 		~#
 		method : public : SetChatTemplate(source : String) ~ Bool {
-			@error := Nil;
-			if(<>@open) {
-				@error := "the model is not open";
-				return false;
-			};
-			template := ChatTemplate->New(source);
-			if(<>template->IsOpen()) {
-				@error := template->GetError();
-				return false;
-			};
-			if(<>template->LoadSpecialTokens(@home)) {
-				@error := "the folder's special tokens cannot be read";
+			template := LoadChatTemplate(source);
+			if(template = Nil) {
 				return false;
 			};
 			@template := template;
 			return true;
+		}
+
+		#~
+		@hidden
+		~#
+		# the two halves of SetChatTemplate, for LocalTextModel, which looks at the folder's files
+		# between them: a template with the folder's special tokens, not yet in use
+		method : public : LoadChatTemplate(source : String) ~ ChatTemplate {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			template := ChatTemplate->New(source);
+			if(<>template->IsOpen()) {
+				@error := template->GetError();
+				return Nil;
+			};
+			if(<>template->LoadSpecialTokens(@home)) {
+				@error := "the folder's special tokens cannot be read";
+				return Nil;
+			};
+			return template;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : UseChatTemplate(template : ChatTemplate) ~ Nil {
+			@template := template;
 		}
 
 		#~
