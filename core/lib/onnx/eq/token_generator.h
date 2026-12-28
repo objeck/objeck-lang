@@ -69,6 +69,7 @@
 #include "kv_buffer.h"
 #include "phi3_sampling.h"
 #include "embedding_input.h"
+#include "whisper_rules.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -134,6 +135,10 @@ struct TokenGeneratorState {
    int64_t cached = 0;                // how many of them the KV cache holds
    std::vector<Ort::Value> cache;     // the present tensors, in the order of past_names
    bool started = false;
+   size_t prompt_length = 0;          // of 'tokens': what Start was given
+
+   // a Whisper decoder's rules, applied to the scores before a token is chosen; Nil: none
+   std::unique_ptr<whisper_rules::Rules> whisper;
 
    // the KV cache written in place (see the top of the file); `cache` is then not used
    bool shared = false;
@@ -639,6 +644,26 @@ static std::string run_shared(TokenGeneratorState& generator, int64_t first, int
    return read_last_logits(outputs[0], count, logits);
 }
 
+// The next token, from the last position's logits: -1 when there is none to choose, with
+// the reason in 'error' where it is not the logits'. The logits are changed.
+static int64_t pick_token(TokenGeneratorState& generator, std::vector<float>& logits, std::string& error) {
+   if(!generator.whisper) {
+      return choose_token(logits, generator.tokens, generator.sampling, generator.random);
+   }
+
+   // transformers' order: the repetition penalty, then the rules, then the draw
+   penalize_repeats(logits, generator.tokens, generator.sampling.repetition_penalty);
+   // a graph may leave its vocabulary open: the logits say it
+   if(!whisper_rules::check(*generator.whisper, (int64_t)logits.size(), error)) {
+      return -1;
+   }
+   whisper_rules::apply(*generator.whisper, generator.tokens.data(), generator.tokens.size(), generator.prompt_length,
+                        logits.data(), logits.size());
+   SamplingSettings sampling = generator.sampling;
+   sampling.repetition_penalty = 1.0;
+   return choose_token(logits, generator.tokens, sampling, generator.random);
+}
+
 // step_token_generator for a KV cache written in place
 static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
    const int64_t total = (int64_t)generator.tokens.size();
@@ -663,9 +688,10 @@ static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
       generator.cached = held;
    }
 
-   token = choose_token(logits, generator.tokens, generator.sampling, generator.random);
+   std::string unpicked;
+   token = pick_token(generator, logits, unpicked);
    if(token < 0) {
-      return "the model gave no logit that is a number";
+      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
    }
    generator.tokens.push_back(token);
    return std::string();
@@ -816,9 +842,10 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    }
    generator.cached = use_cache ? total : 0;
 
-   token = choose_token(logits, generator.tokens, generator.sampling, generator.random);
+   std::string unpicked;
+   token = pick_token(generator, logits, unpicked);
    if(token < 0) {
-      return "the model gave no logit that is a number";
+      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
    }
    generator.tokens.push_back(token);
    return std::string();
@@ -1013,6 +1040,7 @@ static void generator_start(VMContext& context) {
       }
       if(error.empty()) {
          generator->tokens.assign(ids, ids + count);
+         generator->prompt_length = count;
          generator->cache.clear();
          generator->cached = 0;
          generator->random.seed(generator->seed);
@@ -1245,6 +1273,7 @@ static void generator_start_embedded(VMContext& context) {
 
       if(error.empty()) {
          generator->tokens = prompt;
+         generator->prompt_length = prompt.size();
          generator->cache.clear();
          generator->cached = 0;
          generator->embeds.clear();
@@ -1374,6 +1403,67 @@ static void generator_next(VMContext& context) {
       return;
    }
    APITools_SetIntValue(context, 0, (size_t)token);
+}
+
+// context: [0]=out 1 when the rules are set, [1]=out error, [2]=generator,
+// [3]=suppress_tokens, [4]=begin_suppress_tokens, [5]=eos_token_id,
+// [6]=no_timestamps_token_id (-1: none), [7]=max_initial_timestamp_index (-1: no limit),
+// [8]=1 when timestamps are asked for
+static void generator_whisper_rules(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(TokenGeneratorState, generator, GENERATOR_KIND, 2);
+   APITOOLS_ARRAY(suppress_array, 3, APITOOLS_INT_ARRAY);
+   APITOOLS_ARRAY(begin_array, 4, APITOOLS_INT_ARRAY);
+   const int64_t eos = (int64_t)APITools_GetIntValue(context, 5);
+   const int64_t no_timestamps = (int64_t)APITools_GetIntValue(context, 6);
+   const int64_t max_initial = (int64_t)APITools_GetIntValue(context, 7);
+   const bool timestamps = APITools_GetIntValue(context, 8) != 0;
+   APITOOLS_ARGS_OK;
+   if(!generator) {
+      generator_error(context, "the generator is not open");
+      return;
+   }
+   std::unique_lock<std::mutex> guard(generator->lock, std::try_to_lock);
+   if(!guard.owns_lock()) {
+      generator_error(context, "the generator is in use by another thread");
+      return;
+   }
+
+   std::string error;
+   try {
+      std::unique_ptr<whisper_rules::Rules> rules(new whisper_rules::Rules);
+      rules->eos = eos;
+      rules->no_timestamps = no_timestamps;
+      rules->max_initial_timestamp = max_initial;
+      rules->timestamps = timestamps;
+      // far more than any model's vocabulary
+      const size_t most = 1 << 20;
+      for(int which = 0; which < 2 && error.empty(); ++which) {
+         size_t* const array = which ? begin_array : suppress_array;
+         const size_t count = array ? APITools_GetArraySize(array) : 0;
+         if(count > most) {
+            error = "a list of suppressed tokens has " + std::to_string(count) + " entries";
+         }
+         else if(count) {
+            const int64_t* ids = reinterpret_cast<const int64_t*>(array + ARRAY_HEADER_OFFSET);
+            (which ? rules->begin_suppress : rules->suppress).assign(ids, ids + count);
+         }
+      }
+      // a graph that leaves its vocabulary open is checked again against its logits
+      const int64_t vocabulary = generator->vocabulary > 0 ? generator->vocabulary : INT64_MAX;
+      if(error.empty() && whisper_rules::check(*rules, vocabulary, error)) {
+         generator->whisper = std::move(rules);
+         APITools_SetIntValue(context, 0, 1);
+      }
+   }
+   catch(const std::exception& e) {
+      error = e.what();
+   }
+
+   if(!error.empty()) {
+      generator_error(context, error);
+   }
 }
 
 // context: [0]=generator

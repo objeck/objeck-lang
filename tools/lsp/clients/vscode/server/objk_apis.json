@@ -6212,6 +6212,44 @@
 				}
 			}
 		},
+		"API.Onnx.AudioInput": {
+			"description": "Audio decoded by the native library for a speech model: a WAV file or raw PCM becomes one channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a long recording never becomes a large Float[]. Features gives the log-mel input of one 30 second window of it, as Hugging Face's WhisperFeatureExtractor computes it.\n\nWAV files of integer samples (8, 16, 24 or 32 bits) and floating point samples (32 or 64) are read, of up to 32 channels, 1000 to 384000 Hz and 4 hours. Close frees the samples. Threads may read one object's features at once; none may be reading when it is closed.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the samples.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Features": {
+					"descriptions": ["**The log-mel features of the 30 seconds that start at a sample, the rest of the window silence where the audio ends first.**\n\n```method : public : Features(first:Int, mels:Int) ~ Tensor```\n\n\n\nfirst: Int\n\nmels: Int\n\nreturn: Tensor"]
+				},
+				"GetBits": {
+					"descriptions": ["**The source's sample size.**\n\n```method : public : GetBits() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetChannels": {
+					"descriptions": ["**The source's channels, which were averaged into one.**\n\n```method : public : GetChannels() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetDurationMs": {
+					"descriptions": ["**The source's length.**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the audio was not decoded, or why the last Features call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSampleCount": {
+					"descriptions": ["**The samples held, one channel at 16 kHz.**\n\n```method : public : GetSampleCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSampleRate": {
+					"descriptions": ["**The source's rate.**\n\n```method : public : GetSampleRate() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsFloat": {
+					"descriptions": ["**Whether the source's samples were floating point.**\n\n```method : public : IsFloat() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the audio was decoded and is held.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Decodes a WAV file. Test IsOpen before using it.**\n\n```New(wav:Byte[])```\n\n\n\nwav: Byte[]", "**Decodes raw PCM: the samples of a WAV file with no header, little-endian, the channels interleaved. Test IsOpen before using it.**\n\n```New(data:Byte[], rate:Int, channels:Int, bits:Int, is_float:Bool)```\n\n\n\ndata: Byte[]\n\nrate: Int\n\nchannels: Int\n\nbits: Int\n\nis_float: Bool"]
+				}
+			}
+		},
 		"API.Onnx.BFloat16": {
 			"description": "bfloat16 (BF16): the top 16 bits of an FP32 with its own rounding. The range of FP32 and the precision of about two decimal digits. Same calls and the same rounding rules as `Half`, with the range of FP32: 3.4e38 is finite, and a value only becomes infinity past the largest bfloat16.",
 			"functions": {
@@ -6804,6 +6842,9 @@
 				},
 				"Next": {
 					"descriptions": ["**Runs the model and chooses the next token.**\n\n```method : public : Next() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"SetWhisperRules": {
+					"descriptions": ["**Applies a Whisper decoder's rules to the scores before each token is chosen, as Hugging Face's transformers does: the suppressed tokens and, when timestamps are asked for, the order timestamps and text may take. The ids are those of the model folder's generation_config.json. The rules stay for every sequence after, until they are set again; the first token after the prompt given to Start counts as the first generated. A repetition penalty is applied before them.**\n\n```method : public : SetWhisperRules(suppress:Int[], begin_suppress:Int[], eos:Int, no_timestamps:Int, max_initial_timestamp:Int, timestamps:Bool) ~ Bool```\n\n\n\nsuppress: Int[]\n\nbegin_suppress: Int[]\n\neos: Int\n\nno_timestamps: Int\n\nmax_initial_timestamp: Int\n\ntimestamps: Bool\n\nreturn: Bool"]
 				},
 				"SharesKvBuffer": {
 					"descriptions": ["**Whether the KV cache is written in place: the session was opened with the \"kv_share_buffer\" setting, on the CPU or DirectML, and the graph has a KV cache. Each past input and its present output are then one buffer, which is right only for a graph built for it (com.microsoft GroupQueryAttention, as onnxruntime-genai's model builder writes it). A graph whose KV length is fixed, as it is on DirectML, holds that many tokens of prompt and reply together: Start fails for a longer prompt, and Next when the buffer is full.**\n\n```method : public : SharesKvBuffer() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -31661,6 +31702,12 @@
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
+			}
+		],
+		"AudioInput": [
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
 			}
 		],
 		"BFloat16": [

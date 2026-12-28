@@ -1,7 +1,7 @@
 # Speech support: design
 
-For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: the native part of S3, with no library
-wiring yet ([what is built](#built-the-native-part-of-s3)), and stages V1, V2 and V4 of
+For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: stage S3
+([what is built](#built-s3-audio-input-and-whisper-rules)), and stages V1, V2 and V4 of
 [local speech output](#local-speech-output).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
@@ -197,10 +197,18 @@ subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in
 Whether `TextTokenizer` accepts Whisper's `tokenizer.json`; whether a second source file in `ai_api` can use its
 private classes; the exact tensor names of the merged decoder; each provider's accepted formats and size limits.
 
-## Built: the native part of S3
+## Built: S3, audio input and Whisper rules
 
-Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them, and nothing calling them
-yet. Every function returns `false` with a reason; none reads outside the buffer it is given.
+Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them. Every function returns
+`false` with a reason; none reads outside the buffer it is given.
+
+**The wiring.** `audio_entries.h` holds an `Audio` behind a handle, and `API.Onnx.AudioInput` is the class over
+it: `New(wav)` or `New(data, rate, channels, bits, is_float)`, then `Features(first, mels)` for a window, as a
+`Tensor` named `input_features`. The handle's samples are never changed, the bytes are copied before the thread
+is parked, and the mel filters are made again for each window. The rules are reached through
+`TokenGenerator->SetWhisperRules`: the generator applies them to the scores of every step, after the repetition
+penalty and before the draw, with the tokens given to `Start` as the prompt. Nothing runs a Whisper decoder
+with them until S4 gives the generator its cross-attention cache.
 
 **`audio_input.h`** (namespace `audio_input`)
 
@@ -215,7 +223,7 @@ yet. Every function returns `false` with a reason; none reads outside the buffer
 | Features | `log_mel_window` | `WhisperFeatureExtractor` for the 30 seconds from a sample: `mels` x 3000 floats |
 
 `decode_wav` and `decode_pcm` give an `Audio`: one channel at 16 kHz as floats, with the source's rate,
-channels, sample size and length. That is what the handle of the wiring will hold.
+channels, sample size and length. That is what the handle of the wiring holds.
 
 Limits, each a refusal with a reason:
 

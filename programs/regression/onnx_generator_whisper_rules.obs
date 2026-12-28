@@ -1,0 +1,210 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# API.Onnx.TokenGenerator->SetWhisperRules: a Whisper decoder's suppressed tokens and
+# timestamp rules, applied to the scores before a token is chosen.
+#
+# The rules themselves are tested against Hugging Face's logits processors in
+# core/lib/onnx/eq/test/test_whisper_rules.cpp; this is that the generator applies them, to
+# the right tokens of the sequence. It runs on the tiny decoder of data/decoder (made by
+# gen_tiny_decoder.py there): after the prompt 'P' every step scores 'a' 10 and 'b' 9, and
+# after 'R', 'x' 10 and 'y' 9; every other token scores 0, and the lowest id wins a tie.
+#
+# For the timestamp rules the ids are made up: no_timestamps is 'v', so that 'w' is <|0.00|>,
+# and the end token is 10.
+#
+# EXTRA_LIBS: models,onnx,opencv,cipher,json
+~#
+
+use API.Onnx;
+use API.Models;
+use Collection;
+use System.IO.Filesystem;
+
+class OnnxGeneratorWhisperRules {
+	@passed : static : Int;
+	@failed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/decoder/model.onnx")) {
+			"FAIL: data/decoder/model.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		session := Session->New("data/decoder/model.onnx", config);
+		if(<>session->IsOpen()) {
+			"FAIL: the tiny decoder did not open"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Suppressed(session);
+		Penalty(session);
+		Drawn(session);
+		Timestamps(session);
+		Refusals(session);
+
+		session->Close();
+
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	# starts on the one byte and takes 'count' tokens: "98,97,97"
+	function : Run(generator : TokenGenerator, prompt : Int, count : Int) ~ String {
+		ids := Int->New[1];
+		ids[0] := prompt;
+		if(<>generator->Start(ids)) {
+			return generator->GetError();
+		};
+		text := String->New();
+		token := 0;
+		for(i := 0; i < count; i += 1;) {
+			token := generator->Next();
+			if(token < 0) {
+				return generator->GetError();
+			};
+			if(i > 0) {
+				text->Append(",");
+			};
+			text->Append(token);
+		};
+		return text;
+	}
+
+	function : Ids(value : Int) ~ Int[] {
+		ids := Int->New[1];
+		ids[0] := value;
+		return ids;
+	}
+
+	function : Suppressed(session : Session) ~ Nil {
+		none : Int[];
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Same("with no rules", Run(generator, 'P', 3), "97,97,97");
+
+		Report("a suppressed token is taken", generator->SetWhisperRules(Ids('a'), none, 258, -1, -1, false));
+		Report("with no error", generator->GetError() = Nil);
+		Same("it is never chosen", Run(generator, 'P', 3), "98,98,98");
+
+		Report("a token suppressed at the beginning", generator->SetWhisperRules(none, Ids('a'), 258, -1, -1, false));
+		Same("is not the first", Run(generator, 'P', 3), "98,97,97");
+		Same("of every sequence", Run(generator, 'P', 2), "98,97");
+
+		# set after Start, for the tokens that follow
+		Report("rules can change mid-sequence", generator->SetWhisperRules(none, none, 258, -1, -1, false)
+			& generator->Next() = 'a' & generator->SetWhisperRules(Ids('a'), none, 258, -1, -1, false)
+			& generator->Next() = 'b');
+
+		Report("empty rules", generator->SetWhisperRules(Int->New[0], Int->New[0], 258, -1, -1, false));
+		Same("change nothing", Run(generator, 'P', 3), "97,97,97");
+		generator->Close();
+		Report("a closed generator takes none", <>generator->SetWhisperRules(none, none, 258, -1, -1, false));
+		Says("saying why", generator->GetError(), "not open");
+	}
+
+	# a repetition penalty comes first, as in transformers: the rules see its scores
+	function : Penalty(session : Session) ~ Nil {
+		none : Int[];
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 2.0);
+		Same("the penalty alone", Run(generator, 'P', 3), "97,98,97");
+		Report("rules that suppress nothing said", generator->SetWhisperRules(Ids(0), none, 258, -1, -1, false));
+		Same("leave the penalty as it was", Run(generator, 'P', 3), "97,98,97");
+		generator->Close();
+	}
+
+	function : Drawn(session : Session) ~ Nil {
+		none : Int[];
+		generator := TokenGenerator->New(session, 0, 0, 0.1, 0, 1.0, 1.0, 7);
+		Report("rules for a drawing generator", generator->SetWhisperRules(Ids('x'), none, 258, -1, -1, false));
+		Same("a suppressed token is not drawn", Run(generator, 'R', 4), "121,121,121,121");
+		generator->Close();
+	}
+
+	function : Timestamps(session : Session) ~ Nil {
+		none : Int[];
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		# 'w' is <|0.00|>, so 'x' and 'y' are timestamps
+		Report("timestamp rules", generator->SetWhisperRules(none, none, 10, 'v', -1, true));
+		# a timestamp first; then text; the timestamps being likelier, a later one, which may
+		# be said twice to close a segment and open the next; then text
+		Same("the order of timestamps and text", Run(generator, 'R', 5), "120,0,121,121,0");
+
+		Report("the latest first timestamp", generator->SetWhisperRules(none, none, 10, 'v', 0, true));
+		Same("is <|0.00|> here", Run(generator, 'R', 3), "119,0,120");
+
+		Report("timestamps not asked for", generator->SetWhisperRules(none, none, 10, 'v', 0, false));
+		Same("leave the scores alone", Run(generator, 'R', 3), "120,120,120");
+		generator->Close();
+	}
+
+	function : Refusals(session : Session) ~ Nil {
+		none : Int[];
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("first rules", generator->SetWhisperRules(Ids('a'), none, 258, -1, -1, false));
+
+		Report("a suppressed token past the vocabulary is refused",
+			<>generator->SetWhisperRules(Ids(260), none, 258, -1, -1, false));
+		Says("naming it", generator->GetError(), "260");
+		Report("a negative one is refused", <>generator->SetWhisperRules(none, Ids(-3), 258, -1, -1, false));
+		Says("naming that", generator->GetError(), "-3");
+		Report("no end token is refused", <>generator->SetWhisperRules(none, none, -1, -1, -1, false));
+		Says("saying so", generator->GetError(), "end token");
+		Report("timestamps with no timestamp tokens are refused",
+			<>generator->SetWhisperRules(none, none, 10, -1, -1, true));
+		Says("saying that", generator->GetError(), "no timestamp tokens");
+		Report("an end token among the timestamps is refused",
+			<>generator->SetWhisperRules(none, none, 200, 100, -1, true));
+		Says("saying that too", generator->GetError(), "among the timestamp tokens");
+
+		Same("a refusal keeps the rules there were", Run(generator, 'P', 2), "98,98");
+		generator->Close();
+	}
+}

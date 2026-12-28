@@ -939,6 +939,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   and what it does not handle is left as written. Guide: docs/libraries/local_models.md; test
   `local_models_normalizer`.
 
+- **Audio input for speech models** (`API.Onnx`, library `onnx`). `AudioInput` decodes a WAV file or raw PCM
+  to one channel at 16 kHz in the native library, resampled as torchaudio does it, and `Features` gives the
+  log-mel input of a 30 second window as Hugging Face's Whisper feature extractor computes it.
+  `TokenGenerator->SetWhisperRules` applies a Whisper decoder's suppressed tokens and timestamp rules as
+  `transformers` does. They are the parts of a local Whisper model: there is no speech recognition yet.
+  Guide: docs/libraries/onnx.md; tests `onnx_audio_input` and `onnx_generator_whisper_rules`.
+
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
   per execution provider; `Fetch` downloads only what is locked and refuses a file that differs, `Update` is

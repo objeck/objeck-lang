@@ -3733,6 +3733,7 @@ session->Close();
 		@fn_onnx_generator_start_embedded : static : String;
 		@fn_onnx_generator_next : static : String;
 		@fn_onnx_generator_close : static : String;
+		@fn_onnx_generator_whisper_rules : static : String;
 		@generator : Int;
 		@error : String;
 		@seed : Int;
@@ -4023,6 +4024,55 @@ session->Close();
 		}
 
 		#~
+		Applies a Whisper decoder's rules to the scores before each token is chosen, as Hugging
+		Face's transformers does: the suppressed tokens and, when timestamps are asked for, the
+		order timestamps and text may take. The ids are those of the model folder's
+		generation_config.json. The rules stay for every sequence after, until they are set
+		again; the first token after the prompt given to Start counts as the first generated.
+		A repetition penalty is applied before them.
+		@param suppress suppress_tokens: never chosen; Nil for none
+		@param begin_suppress begin_suppress_tokens: not chosen as the first token; Nil for none
+		@param eos eos_token_id, the end token
+		@param no_timestamps no_timestamps_token_id; the timestamps are every id above it; -1 when
+		the model has none
+		@param max_initial_timestamp max_initial_timestamp_index: the latest a first timestamp may
+		be, in steps of 0.02 s; -1 for no limit
+		@param timestamps true to apply the timestamp rules
+		@return true when the rules are set
+		~#
+		method : public : SetWhisperRules(suppress : Int[], begin_suppress : Int[], eos : Int, no_timestamps : Int,
+				max_initial_timestamp : Int, timestamps : Bool) ~ Bool {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return false;
+			};
+
+			timestamp_rules := 0;
+			if(timestamps) {
+				timestamp_rules := 1;
+			};
+
+			array_args := Base->New[9];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(suppress);
+			array_args[4] := IntArrayRef->New(begin_suppress);
+			array_args[5] := IntRef->New(eos);
+			array_args[6] := IntRef->New(no_timestamps);
+			array_args[7] := IntRef->New(max_initial_timestamp);
+			array_args[8] := IntRef->New(timestamp_rules);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_whisper_rules = Nil) { @fn_onnx_generator_whisper_rules := "onnx_generator_whisper_rules"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_whisper_rules, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		#~
 		Runs the model and chooses the next token.
 		@return its id; -1 on failure (see GetError), after which only Start continues
 		~#
@@ -4062,6 +4112,228 @@ session->Close();
 			critical(lib_lock) { if(@fn_onnx_generator_close = Nil) { @fn_onnx_generator_close := "onnx_generator_close"; }; };
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_close, array_args);
 			@generator := 0;
+		}
+	}
+
+	#~
+	Audio decoded by the native library for a speech model: a WAV file or raw PCM becomes one
+	channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a long
+	recording never becomes a large Float[]. Features gives the log-mel input of one 30 second
+	window of it, as Hugging Face's WhisperFeatureExtractor computes it.
+
+	WAV files of integer samples (8, 16, 24 or 32 bits) and floating point samples (32 or 64) are
+	read, of up to 32 channels, 1000 to 384000 Hz and 4 hours. Close frees the samples. Threads
+	may read one object's features at once; none may be reading when it is closed.
+
+	```
+	audio := AudioInput->New(System.IO.Filesystem.FileReader->ReadBinaryFile("speech.wav"));
+	if(audio->IsOpen()) {
+	   features := audio->Features(0, 80);   # [1,80,3000], "input_features"
+	   audio->Close();
+	}
+	else {
+	   audio->GetError()->ErrorLine();
+	};
+	```
+	~#
+	class AudioInput {
+		@fn_onnx_audio_new : static : String;
+		@fn_onnx_audio_new_pcm : static : String;
+		@fn_onnx_audio_features : static : String;
+		@fn_onnx_audio_close : static : String;
+		@audio : Int;
+		@error : String;
+		@samples : Int;
+		@sample_rate : Int;
+		@channels : Int;
+		@bits : Int;
+		@is_float : Bool;
+		@duration_ms : Int;
+
+		#~
+		Decodes a WAV file. Test IsOpen before using it.
+		@param wav the file's bytes
+		~#
+		New(wav : Byte[]) {
+			array_args := Base->New[9];
+			Fill(array_args, wav);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_audio_new = Nil) { @fn_onnx_audio_new := "onnx_audio_new"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_audio_new, array_args);
+			Opened(array_args);
+		}
+
+		#~
+		Decodes raw PCM: the samples of a WAV file with no header, little-endian, the channels
+		interleaved. Test IsOpen before using it.
+		@param data the sample bytes, a whole number of frames
+		@param rate frames a second, 1000 to 384000
+		@param channels samples a frame, 1 to 32
+		@param bits bits a sample: 8 (unsigned), 16, 24 or 32 for integers, 32 or 64 for floating point
+		@param is_float true for floating point samples
+		~#
+		New(data : Byte[], rate : Int, channels : Int, bits : Int, is_float : Bool) {
+			float_samples := 0;
+			if(is_float) {
+				float_samples := 1;
+			};
+
+			array_args := Base->New[13];
+			Fill(array_args, data);
+			array_args[9] := IntRef->New(rate);
+			array_args[10] := IntRef->New(channels);
+			array_args[11] := IntRef->New(bits);
+			array_args[12] := IntRef->New(float_samples);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_audio_new_pcm = Nil) { @fn_onnx_audio_new_pcm := "onnx_audio_new_pcm"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_audio_new_pcm, array_args);
+			Opened(array_args);
+		}
+
+		# the arguments both constructors pass
+		method : private : Fill(array_args : Base[], data : Byte[]) ~ Nil {
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := ByteArrayRef->New(data);
+			for(i := 3; i < 9; i += 1;) {
+				array_args[i] := IntRef->New(0);
+			};
+		}
+
+		method : private : Opened(array_args : Base[]) ~ Nil {
+			@audio := array_args[0]->As(IntRef)->Get();
+			@error := array_args[1]->As(String);
+			@samples := array_args[3]->As(IntRef)->Get();
+			@sample_rate := array_args[4]->As(IntRef)->Get();
+			@channels := array_args[5]->As(IntRef)->Get();
+			@bits := array_args[6]->As(IntRef)->Get();
+			@is_float := array_args[7]->As(IntRef)->Get() <> 0;
+			@duration_ms := array_args[8]->As(IntRef)->Get();
+		}
+
+		#~
+		Whether the audio was decoded and is held.
+		@return true when Features can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @audio <> 0;
+		}
+
+		#~
+		Why the audio was not decoded, or why the last Features call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The samples held, one channel at 16 kHz.
+		@return the count; 16000 is a second
+		~#
+		method : public : GetSampleCount() ~ Int {
+			return @samples;
+		}
+
+		#~
+		The source's rate.
+		@return frames a second
+		~#
+		method : public : GetSampleRate() ~ Int {
+			return @sample_rate;
+		}
+
+		#~
+		The source's channels, which were averaged into one.
+		@return the count
+		~#
+		method : public : GetChannels() ~ Int {
+			return @channels;
+		}
+
+		#~
+		The source's sample size.
+		@return bits a sample
+		~#
+		method : public : GetBits() ~ Int {
+			return @bits;
+		}
+
+		#~
+		Whether the source's samples were floating point.
+		@return true for floating point, false for integers
+		~#
+		method : public : IsFloat() ~ Bool {
+			return @is_float;
+		}
+
+		#~
+		The source's length.
+		@return milliseconds
+		~#
+		method : public : GetDurationMs() ~ Int {
+			return @duration_ms;
+		}
+
+		#~
+		The log-mel features of the 30 seconds that start at a sample, the rest of the window
+		silence where the audio ends first.
+		@param first the window's first sample at 16 kHz, below GetSampleCount
+		@param mels mel bins: 80 or 128 for Whisper; 1 to 256
+		@return an FP32 tensor "input_features" of the shape [1,mels,3000]; Nil on failure
+		(see GetError)
+		~#
+		method : public : Features(first : Int, mels : Int) ~ Tensor {
+			if(@audio = 0) {
+				@error := "the audio is not open";
+				return Nil;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@audio);
+			array_args[3] := IntRef->New(first);
+			array_args[4] := IntRef->New(mels);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_audio_features = Nil) { @fn_onnx_audio_features := "onnx_audio_features"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_audio_features, array_args);
+
+			@error := array_args[1]->As(String);
+			values := array_args[0]->As(FloatArrayRef)->Get();
+			if(@error <> Nil | values = Nil) {
+				return Nil;
+			};
+
+			shape := Int->New[3];
+			shape[0] := 1;
+			shape[1] := mels;
+			shape[2] := values->Size() / mels;
+			return Tensor->New("input_features", shape, values);
+		}
+
+		#~
+		Frees the samples.
+		~#
+		method : public : Close() ~ Nil {
+			if(@audio = 0) {
+				return;
+			};
+
+			array_args := Base->New[1];
+			array_args[0] := IntRef->New(@audio);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_audio_close = Nil) { @fn_onnx_audio_close := "onnx_audio_close"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_audio_close, array_args);
+			@audio := 0;
 		}
 	}
 

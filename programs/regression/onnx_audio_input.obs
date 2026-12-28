@@ -1,0 +1,289 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# API.Onnx.AudioInput: WAV and raw PCM decoded by the native library to one channel at
+# 16 kHz, and the log-mel features of a 30 second window.
+#
+# The features are checked through the tiny Whisper encoder of data/whisper (made by
+# gen_tiny_whisper.py there, which describes it): half a second of audio is one byte, said
+# as tones, and the encoder finds the tones. So the bytes read back are right only when the
+# samples, the resampling, the window and the mel features all are. hi.wav is 16 kHz and
+# french.wav 22050 Hz, which is resampled.
+#
+# EXTRA_LIBS: models,onnx,opencv,cipher,json
+~#
+
+use API.Onnx;
+use API.Models;
+use Collection;
+use System.IO.Filesystem;
+
+class OnnxAudioInput {
+	@passed : static : Int;
+	@failed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/whisper/hi.wav")) {
+			"FAIL: data/whisper/hi.wav not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		encoder := Session->New("data/whisper/onnx/encoder_model.onnx", config);
+		if(<>encoder->IsOpen()) {
+			"FAIL: the tiny encoder did not open"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Wav(encoder);
+		Resampled(encoder);
+		Raw();
+		Window(encoder);
+		Refusals();
+		Closed();
+
+		encoder->Close();
+
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Read(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/whisper/{$name}");
+	}
+
+	# The bytes the encoder hears in a window, "72,105,33"; a slot with no tone is 0, and
+	# those at the end are left out. 'F' in front when the French tone is heard.
+	function : Heard(encoder : Session, features : Tensor) ~ String {
+		if(features = Nil) {
+			return "no features";
+		};
+		inputs := Vector->New()<Tensor>;
+		inputs->AddBack(features);
+		outputs := encoder->Run(inputs);
+		if(outputs = Nil) {
+			return "the encoder did not run";
+		};
+		data := outputs->Get(0)->GetFloats();
+		if(data = Nil | data->Size() <> 15000) {
+			return "not the encoder's output";
+		};
+
+		slots := Int->New[60];
+		last := 0;
+		french := false;
+		byte := 0;
+		bit := 1;
+		row := 0;
+		for(slot := 0; slot < 60; slot += 1;) {
+			# the middle frame of the slot's 25, ten values a frame
+			row := (slot * 25 + 12) * 10;
+			byte := 0;
+			bit := 1;
+			for(tone := 0; tone < 8; tone += 1;) {
+				if(data[row + tone] > 0.4) {
+					byte += bit;
+				};
+				bit *= 2;
+			};
+			if(data[row + 8] > 0.4) {
+				french := true;
+			};
+			slots[slot] := byte;
+			if(byte <> 0) {
+				last := slot + 1;
+			};
+		};
+
+		text := String->New();
+		if(french) {
+			text->Append("F ");
+		};
+		for(i := 0; i < last; i += 1;) {
+			if(i > 0) {
+				text->Append(",");
+			};
+			text->Append(slots[i]);
+		};
+		return text;
+	}
+
+	function : Wav(encoder : Session) ~ Nil {
+		audio := AudioInput->New(Read("hi.wav"));
+		Report("hi.wav opens", audio->IsOpen());
+		Report("hi.wav: no error", audio->GetError() = Nil);
+		Report("hi.wav: the source's rate", audio->GetSampleRate() = 16000);
+		Report("hi.wav: one channel", audio->GetChannels() = 1);
+		Report("hi.wav: 16 bits", audio->GetBits() = 16);
+		Report("hi.wav: integer samples", <>audio->IsFloat());
+		Report("hi.wav: two seconds", audio->GetDurationMs() = 2000);
+		Report("hi.wav: the samples at 16 kHz", audio->GetSampleCount() = 32000);
+
+		features := audio->Features(0, 80);
+		Report("features are made", features <> Nil);
+		if(features <> Nil) {
+			shape := features->GetShape();
+			Report("features: the shape [1,80,3000]",
+				shape->Size() = 3 & shape[0] = 1 & shape[1] = 80 & shape[2] = 3000);
+			Same("features: the name", features->GetName(), "input_features");
+			Report("features: every value", features->GetCount() = 240000);
+		};
+		Same("hi.wav is heard", Heard(encoder, features), "72,105,33");
+
+		wide := audio->Features(0, 128);
+		shape := Int->New[0];
+		if(wide <> Nil) {
+			shape := wide->GetShape();
+		};
+		Report("128 mel bins", shape->Size() = 3 & shape[1] = 128 & wide->GetCount() = 384000);
+		audio->Close();
+	}
+
+	function : Resampled(encoder : Session) ~ Nil {
+		audio := AudioInput->New(Read("french.wav"));
+		Report("french.wav opens", audio->IsOpen());
+		Report("french.wav: the source's rate", audio->GetSampleRate() = 22050);
+		Report("french.wav: the source's length", audio->GetDurationMs() = 1500);
+		Report("french.wav: resampled to 16 kHz", audio->GetSampleCount() = 24000);
+		Same("french.wav is heard", Heard(encoder, audio->Features(0, 80)), "F 195,167,97");
+		audio->Close();
+	}
+
+	# the samples of hi.wav start after its 44 byte header
+	function : Raw() ~ Nil {
+		wav := Read("hi.wav");
+		samples := Byte->New[64000];
+		Runtime->Copy(samples, 0, wav, 44, 64000);
+		audio := AudioInput->New(samples, 16000, 1, 16, false);
+		Report("raw PCM opens", audio->IsOpen());
+		Report("raw PCM: the samples", audio->GetSampleCount() = 32000);
+		Report("raw PCM: the rate stated", audio->GetSampleRate() = 16000);
+		audio->Close();
+
+		# a second of silence in two channels: the floor of the features is exactly -1.5
+		silence := AudioInput->New(Byte->New[64000], 16000, 2, 16, false);
+		Report("silence opens", silence->IsOpen());
+		Report("silence: two channels become one", silence->GetSampleCount() = 16000 & silence->GetChannels() = 2);
+		features := silence->Features(0, 80);
+		wrong := -1;
+		if(features <> Nil) {
+			data := features->GetFloats();
+			wrong := 0;
+			for(i := 0; i < data->Size(); i += 1;) {
+				if(data[i] <> -1.5) {
+					wrong += 1;
+				};
+			};
+		};
+		Report("silence: every feature is -1.5", wrong = 0);
+		silence->Close();
+
+		floats := AudioInput->New(Byte->New[32000], 8000, 1, 32, true);
+		Report("32 bit float PCM", floats->IsOpen() & floats->IsFloat() & floats->GetBits() = 32);
+		Report("32 bit float PCM at 8 kHz: a second, resampled", floats->GetDurationMs() = 1000 & floats->GetSampleCount() = 16000);
+		floats->Close();
+	}
+
+	function : Window(encoder : Session) ~ Nil {
+		audio := AudioInput->New(Read("hi.wav"));
+		# from the third slot on
+		Same("a window from a later sample", Heard(encoder, audio->Features(16000, 80)), "33");
+
+		Report("a window at the end is refused", audio->Features(32000, 80) = Nil);
+		Says("a window at the end: why", audio->GetError(), "window starts at sample 32000");
+		Report("a window before the start is refused", audio->Features(-1, 80) = Nil);
+		Says("a window before the start: why", audio->GetError(), "before the audio");
+		Report("no mel bins are refused", audio->Features(0, 0) = Nil);
+		Says("no mel bins: why", audio->GetError(), "mel bins");
+		Report("too many mel bins are refused", audio->Features(0, 1000) = Nil);
+		Says("too many mel bins: why", audio->GetError(), "mel bins");
+
+		Report("the audio still works after a refusal", audio->Features(0, 80) <> Nil);
+		Report("and its error is cleared", audio->GetError() = Nil);
+		audio->Close();
+	}
+
+	function : Refused(name : String, audio : AudioInput, part : String) ~ Nil {
+		Report(name, <>audio->IsOpen());
+		Says("{$name}: why", audio->GetError(), part);
+		Report("{$name}: no features", audio->Features(0, 80) = Nil);
+		audio->Close();
+	}
+
+	function : Refusals() ~ Nil {
+		none : Byte[];
+		Refused("Nil", AudioInput->New(none), "no audio");
+		Refused("no bytes", AudioInput->New(Byte->New[0]), "too short to be a WAV file");
+		Refused("not a WAV file", AudioInput->New("this is text, not audio at all"->ToByteArray()), "not a WAV file");
+
+		wav := Read("hi.wav");
+		cut := Byte->New[1000];
+		Runtime->Copy(cut, 0, wav, 0, 1000);
+		Refused("a WAV file cut short", AudioInput->New(cut), "are there");
+
+		Refused("Nil PCM", AudioInput->New(none, 16000, 1, 16, false), "no audio");
+		Refused("no rate", AudioInput->New(Byte->New[320], 0, 1, 16, false), "sample rate");
+		Refused("a negative rate", AudioInput->New(Byte->New[320], -16000, 1, 16, false), "sample rate");
+		Refused("a rate past 32 bits", AudioInput->New(Byte->New[320], 4294983296, 1, 16, false), "sample rate");
+		Refused("no channels", AudioInput->New(Byte->New[320], 16000, 0, 16, false), "channels");
+		Refused("12 bit samples", AudioInput->New(Byte->New[320], 16000, 1, 12, false), "samples of 12");
+		Refused("half a frame", AudioInput->New(Byte->New[321], 16000, 1, 16, false), "whole number of");
+	}
+
+	function : Closed() ~ Nil {
+		audio := AudioInput->New(Read("hi.wav"));
+		audio->Close();
+		Report("closed: not open", <>audio->IsOpen());
+		Report("closed: no features", audio->Features(0, 80) = Nil);
+		Says("closed: why", audio->GetError(), "not open");
+		audio->Close();
+		Report("closing twice is harmless", <>audio->IsOpen());
+	}
+}

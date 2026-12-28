@@ -392,6 +392,17 @@
    "reason": "this OpenCV cannot write a video"
   },
   {
+   "test": "onnx_audio_input",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx is not deployed"
+  },
+  {
    "test": "onnx_concurrency",
    "class": "skip_allowed",
    "platforms": [
@@ -426,6 +437,17 @@
   },
   {
    "test": "onnx_float16",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx is not deployed"
+  },
+  {
+   "test": "onnx_generator_whisper_rules",
    "class": "skip_allowed",
    "platforms": [
     "*"

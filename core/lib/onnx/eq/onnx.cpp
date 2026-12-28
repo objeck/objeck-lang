@@ -23,6 +23,9 @@ namespace fs = std::filesystem;
 #include "graph_scan.h"
 #include "vision_run.h"
 
+// Audio input for the speech models
+#include "audio_entries.h"
+
 //
 // Execution provider selection. Every provider this library can request, as the
 // short name a program passes in "ep" and as ONNX Runtime spells it in
@@ -802,5 +805,42 @@ extern "C" {
 #endif
    void onnx_face_recognize_inf(VMContext& context) {
       face_recognize_inf(context);
+   }
+
+   // Audio input (audio_entries.h): a handle holds the decoded samples
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_audio_new(VMContext& context) {
+      audio_open(context, true);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_audio_new_pcm(VMContext& context) {
+      audio_open(context, false);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_audio_features(VMContext& context) {
+      audio_features(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_audio_close(VMContext& context) {
+      audio_close(context);
+   }
+
+   // The rules a Whisper decoder's scores pass through (whisper_rules.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_whisper_rules(VMContext& context) {
+      generator_whisper_rules(context);
    }
 }
