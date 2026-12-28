@@ -56,8 +56,8 @@ CASES = [
 
 
 def open_picture(path):
-    """upright, in RGB"""
-    return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    """upright, in the file's own mode: what becomes of transparency is the processor's to say"""
+    return ImageOps.exif_transpose(Image.open(path))
 
 
 def session(folder, name):
@@ -193,6 +193,9 @@ class Phi3V:
         self.decoder = session(folder, model["decoder"]["filename"])
 
     def picture(self, image):
+        # what the publisher's preprocess does first: transformers puts transparency on white
+        from transformers.image_transforms import convert_to_rgb
+        image = convert_to_rgb(image)
         n = self.TILE
         width, height = image.size
         turned = width < height

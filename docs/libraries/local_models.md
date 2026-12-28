@@ -647,6 +647,7 @@ $ obr look.obe models/phi3v street.jpg
 
 - `AddImage` returns false when the last message is not the user's or was not added (`AddUser` adds nothing when given `Nil`), or there are no bytes; `Chat` and `Stream` on that conversation then fail with the reason.
 - **A picture is read upright.** A photograph's EXIF orientation is applied, so the model sees it as a person does. The publishers' Python processors do not apply it; to compare with one, pass it `ImageOps.exif_transpose(image)`.
+- **What is transparent is white.** A PNG, WebP or GIF with transparency is put over white before anything else, as the publishers' processors do through `transformers`' `convert_to_rgb`. `transformers` before the version that composites there (4.38, for one) drops the alpha instead, which shows whatever colour the file holds under it.
 - A message may have several pictures, and earlier messages keep theirs. `GetImageCount()` and `GetImage(message, number)` give them back.
 - Do not write a picture mark such as `<|image_1|>` or `<image>` in a message: the generator writes them, and a message that holds one is refused.
 - Streaming, options and the reply are as for text. `GetInputTokens()` counts the picture's tokens, which are many: about 1,000 to 2,500 for one photograph. A prompt longer than the context is refused before the vision graph runs.

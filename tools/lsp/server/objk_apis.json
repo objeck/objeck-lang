@@ -38844,6 +38844,7 @@
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"LinkCredentials": ["Web.HTTP.KeyGuard"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
+		"LoadOnWhite": ["API.OpenCV.Image"],
 		"Locations": ["API.LocalModels.ModelStore"],
 		"LockBusy": ["System.AI.Hub.HubClient"],
 		"LockHeld": ["System.AI.Hub.HubClient"],

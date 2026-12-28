@@ -193,7 +193,7 @@ bundle API.LocalModels {
 		}
 
 		method : public : Prepare(image : Byte[], pixels : Bool) ~ Picture {
-			decoded := ImagePreprocessor->Decode(image);
+			decoded := Image->LoadOnWhite(image);
 			if(decoded = Nil) {
 				return Refuse("an image could not be decoded");
 			};
@@ -422,7 +422,7 @@ bundle API.LocalModels {
 		}
 
 		method : public : Prepare(image : Byte[], pixels : Bool) ~ Picture {
-			decoded := ImagePreprocessor->Decode(image);
+			decoded := Image->LoadOnWhite(image);
 			if(decoded = Nil) {
 				return Refuse("an image could not be decoded");
 			};

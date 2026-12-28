@@ -1724,6 +1724,31 @@ extern "C" {
       }
    }
 
+   // The same, with what is transparent put over white (image_decode_on_white)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_load_image_on_white(VMContext& context) {
+      APITools_SetObjectValue(context, 0, nullptr);
+
+      APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
+      const size_t input_size = APITools_GetArraySize(input_array);
+      const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
+      if(!input_bytes) {
+         return;
+      }
+
+      try {
+         cv::Mat image = image_decode_on_white(input_bytes, input_size);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
+      }
+      catch(const std::exception&) {
+         // the caller gets Nil
+      }
+   }
+
    // Resizes an 8-bit image with Pillow's resampling filters (image_input.h)
 #ifdef _WIN32
    __declspec(dllexport)

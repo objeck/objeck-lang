@@ -763,6 +763,41 @@ def phi_folder():
     return folder
 
 
+def on_white(image):
+    """a picture as the publishers' convert_to_rgb (transformers.image_transforms) gives it:
+    anything transparent over white"""
+    if "A" in image.getbands() or image.info.get("transparency") is not None:
+        image = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, (255, 255, 255, 255)), image)
+    return image.convert("RGB")
+
+
+def transparent(folder):
+    """pictures whose transparent pixels are black underneath, as a logo's often are: with the
+    alpha dropped they would be black where a person sees white. By name, upright, on white"""
+    across = np.kron(np.array([[0, 1, 2, 3], [3, 2, 1, 0]]), np.ones((4, 4), int)).astype(np.uint8)
+    colours = np.array([[0, 0, 0, 0], [0, 0, 0, 128], [200, 40, 10, 255], [20, 180, 240, 77]], np.uint8)
+    rgba = Image.fromarray(colours[across])
+    # a quarter turn, so that what is flattened and what is turned have to agree
+    exif = Image.Exif()
+    exif[274] = 6
+    rgba.save(os.path.join(folder, "clear.png"), exif=exif)
+    rgba.save(os.path.join(folder, "webp.webp"), lossless=True, exact=True)
+    paletted = Image.fromarray(across, "P")
+    paletted.putpalette([0, 0, 0, 0, 0, 0, 200, 40, 10, 20, 180, 240])
+    paletted.save(os.path.join(folder, "palette.png"), transparency=bytes([0, 128, 255, 77]))
+    levels = np.array([10, 90, 170, 250], np.uint8)
+    Image.fromarray(levels[across]).save(os.path.join(folder, "keyed.png"), transparency=10)
+    out = {}
+    for name in ["clear.png", "webp.webp", "palette.png", "keyed.png"]:
+        seen = on_white(ImageOps.exif_transpose(Image.open(os.path.join(folder, name))))
+        out[name.split(".")[0]] = seen
+    # the two that would be black corners come out white
+    assert out["keyed"].getpixel((0, 0)) == (255, 255, 255)
+    assert out["palette"].getpixel((0, 0)) == (255, 255, 255)
+    return out
+
+
 def unloadable(source, target):
     """source with a tensor of nine dimensions, always zero, added to its first output: a graph
     that DirectML cannot build and the CPU can, for the CPU retry."""
@@ -824,6 +859,7 @@ def main():
     Image.fromarray(np.kron(levels, np.ones((2, 2), np.uint16))).save(deep_path)
     # for the pixels only: its levels are no digits for the tiny decoder to read
     deep = {"deep": Image.open(deep_path).convert("RGB")}
+    deep.update(transparent(pictures_folder))
 
     def one(name):
         return [("user", "go?", 1)], [shots[name]]
@@ -838,8 +874,10 @@ def main():
                 "idefics3_whole": {name: idefics_reply(*one(name), longest=4) for name in ["square", "red"]},
                 "phi3v_exif": phi_reply([("user", "go?", 1)], [seen]),
                 "idefics3_exif": idefics_reply([("user", "go?", 1)], [seen]),
-                "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name]) for name in ["wide", "tall", "flat", "deep"]},
-                "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name]) for name in ["wide", "tall", "deep"]}}
+                "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name])
+                                for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed"]},
+                "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name])
+                                  for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed"]}}
     write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
     for key, value in expected.items():
         for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):

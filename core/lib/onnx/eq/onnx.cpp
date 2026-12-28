@@ -456,6 +456,10 @@ extern "C" {
 
          Ort::Env* ort_env = get_env();
 
+         // DirectML's GroupQueryAttention gives wrong logits for a cache that grows. The file
+         // is read before the session is made, so a scan that throws leaves none behind
+         const bool growing_cache_wrong = ep == "dml" && model_uses_operator(model_path, "GroupQueryAttention");
+
 #if defined(ONNX_EP_COREML)
          // Persist the compiled CoreML model across runs. Without
          // ModelCacheDirectory the EP compiles the ONNX graph into a temp dir and
@@ -513,8 +517,7 @@ extern "C" {
          }
          registry_add(session, ep, device_id);
 
-         // DirectML's GroupQueryAttention gives wrong logits for a cache that grows
-         if(ep == "dml" && model_uses_operator(model_path, "GroupQueryAttention")) {
+         if(growing_cache_wrong) {
             registry_set_growing_cache_wrong(session);
          }
 

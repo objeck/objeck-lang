@@ -744,7 +744,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
   folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's
   message; `AcceptsImages` says whether a model takes one. Each picture is prepared as the model's publisher
-  does it, turned upright first as its EXIF orientation says. Chatting, streaming and the options are those of a text model. `API.Onnx.FeatureRows`,
+  does it, turned upright first as its EXIF orientation says, and with what is transparent over white. Chatting, streaming and the options are those of a text model. `API.Onnx.FeatureRows`,
   new `TokenGenerator` constructors and `API.OpenCV.Image->ResizePlanes` are the parts below it. It replaces
   `Phi3VisionSession`, which is **deprecated**; its replies differ somewhat from the new ones, since it
   resizes pictures its own way. The `demo_phi3v` programs use the new classes. Guide:

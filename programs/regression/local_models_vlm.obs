@@ -126,7 +126,11 @@ class LocalModelsVlm {
 	}
 
 	function : Picture(name : String) ~ Byte[] {
-		return FileReader->ReadBinaryFile("data/vlm/pictures/{$name}.png");
+		path := "data/vlm/pictures/{$name}.png";
+		if(<>File->Exists(path)) {
+			path := "data/vlm/pictures/{$name}.webp";
+		};
+		return FileReader->ReadBinaryFile(path);
 	}
 
 	function : OnePicture(name : String) ~ ChatPrompt {
@@ -492,8 +496,11 @@ class LocalModelsVlm {
 	# pictures as a person sees them, and the processors' exact numbers
 	function : Upright() ~ Nil {
 		folders := ["phi3v", "idefics3"];
-		# "deep" is a gray PNG of 16 bits a sample, which Pillow clips at 255
-		shots := [["wide", "tall", "flat", "deep"], ["wide", "tall", "tall", "deep"]];
+		# "deep" is a gray PNG of 16 bits a sample, which Pillow clips at 255; the last four are
+		# transparent (RGBA turned by its EXIF tag, a WebP, a palette, a gray with a key) and
+		# go over white
+		shots := [["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed"],
+			["wide", "tall", "tall", "deep", "clear", "webp", "palette", "keyed"]];
 		each(i : folders) {
 			generator := Open("data/vlm/{$folders[i]}", Cpu());
 			if(generator = Nil) {
@@ -503,7 +510,7 @@ class LocalModelsVlm {
 			chat->AddUser("go?");
 			chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/exif.jpg"));
 			Replies("{$folders[i]}: a picture its EXIF tag turns", generator, chat, "{$folders[i]}_exif", Nil);
-			for(j := 0; j < 4; j += 1;) {
+			for(j := 0; j < 8; j += 1;) {
 				Pixels(generator, folders[i], shots[i, j]);
 			};
 			Report("{$folders[i]}: no inputs for a conversation that is refused",
