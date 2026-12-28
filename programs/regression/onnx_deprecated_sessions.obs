@@ -331,6 +331,95 @@ class OnnxDeprecatedSessions {
 		};
 	}
 
+	# a BMP's two headers, saying 100000 x 100000 pixels: more than OpenCV takes, which it says
+	# by throwing
+	function : TooLarge() ~ Byte[] {
+		bytes := Byte->New[54];
+		bytes[0] := 'B';
+		bytes[1] := 'M';
+		bytes[10] := 54;
+		bytes[14] := 40;
+		# 100000 is 0x000186A0, for the width at 18 and the height at 22
+		each(i : 2) {
+			bytes[18 + i * 4] := 0xA0;
+			bytes[19 + i * 4] := 0x86;
+			bytes[20 + i * 4] := 0x01;
+		};
+		bytes[26] := 1;
+		bytes[28] := 24;
+		return bytes;
+	}
+
+	# no bytes (an empty file), and more pixels than OpenCV takes: each session gives Nil. Both
+	# once ended the program with OpenCV's exception
+	function : Unreadable(name : String, picture : Byte[]) ~ Nil {
+		yolo := YoloSession->New("data/vision/session_yolo.onnx", Cpu());
+		Report("yolo refuses {$name}", yolo->Inference(picture, 32, 32, 0.25, ["square", "other"]) = Nil);
+		yolo->Close();
+		resnet := ResNetSession->New("data/vision/session_resnet.onnx", Cpu());
+		Report("resnet refuses {$name}", resnet->Inference(picture, 8, 8, ["first", "second", "third"]) = Nil);
+		resnet->Close();
+		deeplab := DeepLabSession->New("data/vision/session_deeplab.onnx", Cpu());
+		Report("deeplab refuses {$name}", deeplab->Inference(picture, ["background", "one", "two"]) = Nil);
+		deeplab->Close();
+		pose := OpenPoseSession->New("data/vision/session_openpose.onnx", Cpu());
+		Report("openpose refuses {$name}", pose->Inference(picture, ["nose", "neck"]) = Nil);
+		pose->Close();
+		face := FaceSession->New("data/vision/session_face.onnx", "data/vision/session_arc.onnx", Cpu());
+		Report("face detection refuses {$name}", face->Detect(picture, 0.5) = Nil);
+		Report("face recognition refuses {$name}", face->Recognize(picture, 0.5) = Nil);
+		face->Close();
+		seer := Phi3VisionSession->New("data/vision/session_phi3v.onnx",
+			"data/vision/session_phi3v_embed.onnx", "data/vision/session_phi3v_decoder.onnx", Cpu());
+		Report("phi3 vision refuses {$name}", seer->Generate(picture, [1], [3], 2, 0.0, [99]) = Nil);
+		seer->Close();
+	}
+
+	# a black BMP of one pixel by 3000 (each row padded to four bytes), or 3000 by one
+	function : Sliver(wide : Bool) ~ Byte[] {
+		bytes := Byte->New[54 + (wide ? 9000 : 12000)];
+		bytes[0] := 'B';
+		bytes[1] := 'M';
+		bytes[10] := 54;
+		bytes[14] := 40;
+		# 3000 is 0x0BB8
+		if(wide) {
+			bytes[18] := 0xB8;
+			bytes[19] := 0x0B;
+			bytes[22] := 1;
+		}
+		else {
+			bytes[18] := 1;
+			bytes[22] := 0xB8;
+			bytes[23] := 0x0B;
+		};
+		bytes[26] := 1;
+		bytes[28] := 24;
+		return bytes;
+	}
+
+	# a letterbox keeps a pixel of the short side: none once ended the program
+	function : Thin(name : String, picture : Byte[]) ~ Nil {
+		yolo := YoloSession->New("data/vision/session_yolo.onnx", Cpu());
+		Report("yolo answers for {$name}", yolo->Inference(picture, 32, 32, 0.25, ["square", "other"]) <> Nil);
+		yolo->Close();
+		pose := OpenPoseSession->New("data/vision/session_openpose.onnx", Cpu());
+		Report("openpose answers for {$name}", pose->Inference(picture, ["nose", "neck"]) <> Nil);
+		pose->Close();
+	}
+
+	# an input size no picture is resized to
+	function : TooBig(picture : Byte[]) ~ Nil {
+		yolo := YoloSession->New("data/vision/session_yolo.onnx", Cpu());
+		Report("yolo refuses an input of 200000 x 200000",
+			yolo->Inference(picture, 200000, 200000, 0.25, ["square", "other"]) = Nil);
+		yolo->Close();
+		resnet := ResNetSession->New("data/vision/session_resnet.onnx", Cpu());
+		Report("resnet refuses an input of 200000 x 200000",
+			resnet->Inference(picture, 200000, 200000, ["first", "second", "third"]) = Nil);
+		resnet->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -438,6 +527,12 @@ class OnnxDeprecatedSessions {
 		Generated("session_slm_present", false);
 		Generated("session_slm_heads", false);
 		Generated("session_slm_value", false);
+
+		Unreadable("no bytes", Byte->New[0]);
+		Unreadable("an image too large", TooLarge());
+		TooBig(picture);
+		Thin("a picture one pixel wide", Sliver(false));
+		Thin("a picture one pixel high", Sliver(true));
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {

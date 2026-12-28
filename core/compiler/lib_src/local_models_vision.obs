@@ -868,7 +868,7 @@ class OneBox implements DetectionDecoder {
 				readable := image->Size() > 0;
 			};
 			if(<>readable) {
-				Fail(@preprocessor->Reason(placed));
+				Fail("there are no image bytes: was the file read? A missing or empty file gives none");
 				return Nil;
 			};
 			if(outputs = Nil) {

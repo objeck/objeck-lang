@@ -438,7 +438,7 @@ if(input <> Nil) {
 			image_height := placed[4]->As(Int);
 			select(status) {
 				label 1: {
-					return "the bytes are not an image that can be read (deeper than 8 bits, only a PNG of 16 is)";
+					return "the bytes are not an image that can be read: not an image file, one that is cut short, or one of more than 8 bits a channel (of those only a 16-bit PNG is read)";
 				}
 				label 2: {
 					return "an image of {$image_width}x{$image_height} would be resized to {$width}x{$height}, which is too large";

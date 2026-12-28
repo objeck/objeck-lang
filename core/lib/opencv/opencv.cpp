@@ -7,10 +7,58 @@ namespace fs = std::filesystem;
 #endif
 
 #include <atomic>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
+
+// cv::imread and cv::imwrite take a name in the ANSI code page on Windows, so a name that
+// is not ASCII, which here is made UTF-8, names no file. Such a file is read and written by
+// its wide name instead
+#ifdef _WIN32
+static bool opencv_plain_name(const std::wstring& path) {
+   for(const wchar_t c : path) {
+      if(c > 127) {
+         return false;
+      }
+   }
+   return true;
+}
+#endif
+
+// why a call gives Nil or false: OpenCV's own reason
+static void opencv_refused(const std::exception& e) {
+   std::wcerr << L"OpenCV: " << e.what() << std::endl;
+}
+
+static cv::Mat opencv_read_file(const std::wstring& path) {
+#ifdef _WIN32
+   if(!opencv_plain_name(path)) {
+      std::ifstream file(fs::path(path), std::ios::binary);
+      const std::vector<uchar> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      return bytes.empty() ? cv::Mat() : cv::imdecode(bytes, cv::IMREAD_COLOR);
+   }
+#endif
+   return cv::imread(UnicodeToBytes(path), cv::IMREAD_COLOR);
+}
+
+// false when nothing was written; throws, as cv::imwrite does, for an extension that names
+// no format
+static bool opencv_write_file(const std::wstring& path, const cv::Mat& image) {
+#ifdef _WIN32
+   if(!opencv_plain_name(path)) {
+      std::vector<uchar> bytes;
+      if(!cv::imencode(UnicodeToBytes(fs::path(path).extension().wstring()), image, bytes)) {
+         return false;
+      }
+      std::ofstream file(fs::path(path), std::ios::binary);
+      file.write((const char*)bytes.data(), (std::streamsize)bytes.size());
+      return file.good();
+   }
+#endif
+   return cv::imwrite(UnicodeToBytes(path), image);
+}
 
 // Batch image loading: decodes and resizes a list of image files on several threads
 // into one native buffer. Used by System.ML.Cnn.ImageDataset. The bytes of image i are
@@ -19,7 +67,7 @@ namespace fs = std::filesystem;
 // own with the same calls. The workers touch no VM memory, so a batch can be decoded
 // while the VM thread does something else (start now, wait later).
 struct BatchJob {
-   std::vector<std::string> paths;
+   std::vector<std::wstring> paths;
    int size;
    std::vector<unsigned char> pixels; // paths.size() x size x size x 3
    std::vector<unsigned char> ok;
@@ -37,7 +85,7 @@ static size_t batch_next_id = 1;
 
 static void batch_decode_one(BatchJob* job, size_t i) {
    try {
-      cv::Mat image = cv::imread(job->paths[i], cv::IMREAD_COLOR);
+      cv::Mat image = opencv_read_file(job->paths[i]);
       if(image.empty()) {
          return;
       }
@@ -394,7 +442,7 @@ extern "C" {
             if(!path) {
                return;
             }
-            job->paths.push_back(UnicodeToBytes(path));
+            job->paths.push_back(path);
          }
          job->pixels.assign(count * (size_t)size * size * 3, 0);
          job->ok.assign(count, 0);
@@ -543,12 +591,11 @@ extern "C" {
 #endif
    void opencv_load_image_path(VMContext& context) {
       const std::wstring w_image_path = APITools_GetText(context, 1);
-      const std::string image_path = UnicodeToBytes(w_image_path);
       APITOOLS_ARGS_OK;
 
       APITools_SetObjectValue(context, 0, nullptr);
       try {
-         cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
+         cv::Mat image = opencv_read_file(w_image_path);
          if(!image.empty()) {
             APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
          }
@@ -562,7 +609,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_show_image(VMContext& context) {
+   void opencv_show_image(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 0, L"API.OpenCV.Image");
 
       const std::wstring w_title = APITools_GetText(context, 1);
@@ -585,12 +632,15 @@ extern "C" {
          cv::waitKey(250);
       }
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Display image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_show_image_ms(VMContext& context) {
+   void opencv_show_image_ms(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 0, L"API.OpenCV.Image");
 
       const std::wstring w_title = APITools_GetText(context, 1);
@@ -615,12 +665,15 @@ extern "C" {
          cv::waitKey(wait);
       }
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Draw a rectangle on image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_draw_rect(VMContext& context) {
+   void opencv_draw_rect(VMContext& context) try {
       APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
       APITOOLS_OBJECT(rect_obj, 2, L"API.OpenCV.Rect");
       APITOOLS_OBJECT(color_obj, 3, L"API.OpenCV.Scalar");
@@ -654,12 +707,15 @@ extern "C" {
       size_t* image_out_obj = opencv_raw_write(image, context);
       APITools_SetObjectValue(context, 0, image_out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Draw a circle on image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_draw_circle(VMContext& context) {
+   void opencv_draw_circle(VMContext& context) try {
       APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
       APITOOLS_OBJECT(pt_obj, 2, L"API.OpenCV.Point");
       const long radius = (long)APITools_GetIntValue(context, 3);
@@ -692,12 +748,15 @@ extern "C" {
       size_t* image_out_obj = opencv_raw_write(image, context);
       APITools_SetObjectValue(context, 0, image_out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Draw text on image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_draw_text(VMContext& context) {
+   void opencv_draw_text(VMContext& context) try {
       APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
 
       const std::wstring w_text = APITools_GetText(context, 2);
@@ -735,12 +794,15 @@ extern "C" {
       size_t* image_out_obj = opencv_raw_write(image, context);
       APITools_SetObjectValue(context, 0, image_out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Resize an image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_resize_image(VMContext& context) {
+   void opencv_resize_image(VMContext& context) try {
       APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
       APITOOLS_OBJECT(size_obj, 2, L"API.OpenCV.Size");
       const double fx = APITools_GetFloatValue(context, 3);
@@ -772,6 +834,9 @@ extern "C" {
       size_t* image_out_obj = opencv_raw_write(image, context);
       APITools_SetObjectValue(context, 0, image_out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Color Conversion ---
@@ -781,7 +846,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_cvt_color(VMContext& context) {
+   void opencv_cvt_color(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int code = (int)APITools_GetIntValue(context, 2);
       APITOOLS_ARGS_OK;
@@ -803,6 +868,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Filtering ---
@@ -812,7 +880,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_gaussian_blur(VMContext& context) {
+   void opencv_gaussian_blur(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ksize_w = (int)APITools_GetIntValue(context, 2);
       const int ksize_h = (int)APITools_GetIntValue(context, 3);
@@ -836,12 +904,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply median blur to image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_median_blur(VMContext& context) {
+   void opencv_median_blur(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ksize = (int)APITools_GetIntValue(context, 2);
       APITOOLS_ARGS_OK;
@@ -863,12 +934,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply bilateral filter to image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_bilateral_filter(VMContext& context) {
+   void opencv_bilateral_filter(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int d = (int)APITools_GetIntValue(context, 2);
       const double sigmaColor = APITools_GetFloatValue(context, 3);
@@ -892,6 +966,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Edge Detection ---
@@ -901,7 +978,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_canny(VMContext& context) {
+   void opencv_canny(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double threshold1 = APITools_GetFloatValue(context, 2);
       const double threshold2 = APITools_GetFloatValue(context, 3);
@@ -924,12 +1001,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply Sobel edge detection
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_sobel(VMContext& context) {
+   void opencv_sobel(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ddepth = (int)APITools_GetIntValue(context, 2);
       const int dx = (int)APITools_GetIntValue(context, 3);
@@ -953,6 +1033,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Threshold ---
@@ -962,7 +1045,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_threshold(VMContext& context) {
+   void opencv_threshold(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double thresh = APITools_GetFloatValue(context, 2);
       const double maxval = APITools_GetFloatValue(context, 3);
@@ -986,12 +1069,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply adaptive threshold to image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_adaptive_threshold(VMContext& context) {
+   void opencv_adaptive_threshold(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double maxval = APITools_GetFloatValue(context, 2);
       const int adaptive_method = (int)APITools_GetIntValue(context, 3);
@@ -1017,6 +1103,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Morphology ---
@@ -1026,7 +1115,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_erode(VMContext& context) {
+   void opencv_erode(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int shape = (int)APITools_GetIntValue(context, 2);
       const int ksize_w = (int)APITools_GetIntValue(context, 3);
@@ -1051,12 +1140,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply dilation to image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_dilate(VMContext& context) {
+   void opencv_dilate(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int shape = (int)APITools_GetIntValue(context, 2);
       const int ksize_w = (int)APITools_GetIntValue(context, 3);
@@ -1081,12 +1173,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply morphological operation to image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_morphology_ex(VMContext& context) {
+   void opencv_morphology_ex(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int op = (int)APITools_GetIntValue(context, 2);
       const int shape = (int)APITools_GetIntValue(context, 3);
@@ -1112,6 +1207,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Utility ---
@@ -1121,10 +1219,9 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_save_image(VMContext& context) {
+   void opencv_save_image(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const std::wstring w_path = APITools_GetText(context, 2);
-      const std::string path = UnicodeToBytes(w_path);
       APITOOLS_ARGS_OK;
 
       if(!image_obj) {
@@ -1138,15 +1235,18 @@ extern "C" {
          return;
       }
 
-      const bool success = cv::imwrite(path, image);
+      const bool success = opencv_write_file(w_path, image);
       APITools_SetIntValue(context, 0, success ? 1 : 0);
+   }
+   catch(const std::exception& e) {
+      opencv_refused(e);
    }
 
    // Flip image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_flip(VMContext& context) {
+   void opencv_flip(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int flip_code = (int)APITools_GetIntValue(context, 2);
       APITOOLS_ARGS_OK;
@@ -1167,6 +1267,9 @@ extern "C" {
 
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
+   }
+   catch(const std::exception& e) {
+      opencv_refused(e);
    }
 
    // Crop image using ROI
@@ -1259,7 +1362,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_find_contours(VMContext& context) {
+   void opencv_find_contours(VMContext& context) try {
       APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_INT_ARRAY);
 
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
@@ -1310,12 +1413,15 @@ extern "C" {
 
       output_holder[0] = (size_t)int_array;
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Draw contours on image
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_draw_contours(VMContext& context) {
+   void opencv_draw_contours(VMContext& context) try {
       APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
       APITOOLS_ARRAY(contours_array, 2, APITOOLS_INT_ARRAY);
       const int contour_idx = (int)APITools_GetIntValue(context, 3);
@@ -1359,12 +1465,15 @@ extern "C" {
       size_t* image_out_obj = opencv_raw_write(image, context);
       APITools_SetObjectValue(context, 0, image_out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Compute contour area
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_contour_area(VMContext& context) {
+   void opencv_contour_area(VMContext& context) try {
       APITOOLS_ARRAY(contours_array, 1, APITOOLS_INT_ARRAY);
       const int index = (int)APITools_GetIntValue(context, 2);
       APITOOLS_ARGS_OK;
@@ -1398,12 +1507,15 @@ extern "C" {
       const double area = cv::contourArea(contour);
       APITools_SetFloatValue(context, 0, area);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Compute bounding rectangle for a contour
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_bounding_rect(VMContext& context) {
+   void opencv_bounding_rect(VMContext& context) try {
       APITOOLS_ARRAY(contours_array, 1, APITOOLS_INT_ARRAY);
       const int index = (int)APITools_GetIntValue(context, 2);
       APITOOLS_ARGS_OK;
@@ -1444,6 +1556,9 @@ extern "C" {
 
       APITools_SetObjectValue(context, 0, rect_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- VideoWriter ---
@@ -1453,7 +1568,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_new_video_writer(VMContext& context) {
+   void opencv_new_video_writer(VMContext& context) try {
       const std::wstring w_filename = APITools_GetText(context, 1);
       const std::string filename = UnicodeToBytes(w_filename);
       const int fourcc = (int)APITools_GetIntValue(context, 2);
@@ -1470,6 +1585,9 @@ extern "C" {
          delete writer;
          APITools_SetIntValue(context, 0, 0);
       }
+   }
+   catch(const std::exception& e) {
+      opencv_refused(e);
    }
 
    // Write a frame to VideoWriter
@@ -1533,7 +1651,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_get_rotation_matrix_2d(VMContext& context) {
+   void opencv_get_rotation_matrix_2d(VMContext& context) try {
       APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
 
       const double center_x = APITools_GetFloatValue(context, 1);
@@ -1555,12 +1673,15 @@ extern "C" {
 
       output_holder[0] = (size_t)float_array;
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply affine transformation
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_warp_affine(VMContext& context) {
+   void opencv_warp_affine(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       APITOOLS_ARRAY(matrix_array, 2, APITOOLS_FLOAT_ARRAY);
       const int width = (int)APITools_GetIntValue(context, 3);
@@ -1592,12 +1713,15 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    // Apply perspective transformation
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_warp_perspective(VMContext& context) {
+   void opencv_warp_perspective(VMContext& context) try {
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       APITOOLS_ARRAY(matrix_array, 2, APITOOLS_FLOAT_ARRAY);
       const int width = (int)APITools_GetIntValue(context, 3);
@@ -1629,6 +1753,9 @@ extern "C" {
       size_t* out_obj = opencv_raw_write(result, context);
       APITools_SetObjectValue(context, 0, out_obj);
    }
+   catch(const std::exception& e) {
+      opencv_refused(e);
+   }
 
    //
    // --- Image Normalization ---
@@ -1638,7 +1765,7 @@ extern "C" {
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
-   void opencv_normalize(VMContext& context) {
+   void opencv_normalize(VMContext& context) try {
       APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
 
       APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
@@ -1694,6 +1821,9 @@ extern "C" {
       }
 
       output_holder[0] = (size_t)float_array;
+   }
+   catch(const std::exception& e) {
+      opencv_refused(e);
    }
 
    //

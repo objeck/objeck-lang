@@ -379,6 +379,47 @@ class OpenCVTest {
         };
         System.IO.Filesystem.File->Delete(path);
 
+        # --- a file name that is not ASCII is read and written as it is named ---
+        named_path := "core_opencv_";
+        named_path += 0xe9->As(Char);
+        named_path += 0x6a21->As(Char);
+        named_path += " .bmp";
+        Write(named_path, Bmp(2, 1));
+        read := Image->Load(named_path);
+        if(read = Nil) {
+            "  FAIL: Load of a file with a non-ASCII name returned Nil"->PrintLine();
+            passed := false;
+        };
+        System.IO.Filesystem.File->Delete(named_path);
+        if(read <> Nil) {
+            if(<>read->Save(named_path) | <>System.IO.Filesystem.File->Exists(named_path)) {
+                "  FAIL: Save did not write the file of a non-ASCII name"->PrintLine();
+                passed := false;
+            };
+            System.IO.Filesystem.File->Delete(named_path);
+        };
+
+        # --- what OpenCV refuses, by throwing, is false or Nil; each once ended the program ---
+        small := Image->Load(Bmp(2, 1));
+        if(small <> Nil) {
+            if(small->Save("core_opencv_no_extension") | small->Save("core_opencv.nothing") | small->Save("")) {
+                "  FAIL: Save with no extension OpenCV writes returned true"->PrintLine();
+                passed := false;
+            };
+            if(small->GaussianBlur(4, 4, 1.0) <> Nil) {
+                "  FAIL: GaussianBlur of an even kernel returned an image"->PrintLine();
+                passed := false;
+            };
+            if(small->CvtColor(99999) <> Nil) {
+                "  FAIL: CvtColor of no such code returned an image"->PrintLine();
+                passed := false;
+            };
+            if(small->Resize(0.0) <> Nil) {
+                "  FAIL: Resize by nothing returned an image"->PrintLine();
+                passed := false;
+            };
+        };
+
         image := Image->Load(Bmp(2, 1));
         if(image = Nil) {
             "  FAIL: Load of a picture returned Nil"->PrintLine();
