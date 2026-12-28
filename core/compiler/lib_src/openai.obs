@@ -508,25 +508,17 @@ if(opened->IsOk()) {
 			@key := key;
 			@socket := socket;
 			@bound := endpoint;
-			@credentials := Credentials(endpoint);
+			@credentials := Credentials(socket->GetSent());
 			SetEndpoint(endpoint);
 		}
 
-		# the credentials a connection to an endpoint would be opened with now: the key that would be sent, and the
-		# headers whose names say they hold one
-		method : private : Credentials(endpoint : AiEndpoint) ~ String {
+		# the credentials among the headers a handshake carries: those whose names say they hold one, the key's included
+		method : private : Credentials(headers : Vector<String>) ~ String {
 			held := String->New();
-			header := API.OpenAI.OpenAIService->Rest(endpoint)->KeyHeader();
-			if(header->IsOk()) {
-				if(header->Get()->Size() > 1) {
-					held->Append(header->Get()->Get(1));
-				};
-			};
-			extra := endpoint->GetHeaders();
-			for(i := 0; i + 1 < extra->Size(); i += 2;) {
-				name := extra->Get(i)->Trim()->ToLower();
+			for(i := 0; i + 1 < headers->Size(); i += 2;) {
+				name := headers->Get(i)->ToLower();
 				if(AiEndpoint->IsCredentialName(name)) {
-					value := extra->Get(i + 1)->Trim();
+					value := headers->Get(i + 1);
 					held->Append("\n{$name}: {$value}");
 				};
 			};
@@ -549,13 +541,16 @@ if(opened->IsOk()) {
 				return failed;
 			};
 
-			# the key that went out, which is struck from what comes back
+			# the key that went out, which is struck from what comes back. It is read from what the handshake
+			# carried: the endpoint may hold another by now
 			key : String;
-			header := API.OpenAI.OpenAIService->Rest(endpoint)->KeyHeader();
-			if(header->IsOk() & header->Get()->Size() > 1) {
-				value := header->Get()->Get(1);
-				if(value->StartsWith("Bearer ")) {
-					key := value->SubString(7, value->Size() - 7);
+			sent := opened->Get()->As(API.OpenAI.OpenAISocket)->GetSent();
+			for(i := 0; i + 1 < sent->Size(); i += 2;) {
+				if(sent->Get(i)->ToLower()->Equals("authorization")) {
+					value := sent->Get(i + 1);
+					if(value->StartsWith("Bearer ")) {
+						key := value->SubString(7, value->Size() - 7);
+					};
 				};
 			};
 			made := ResponsesSocket->New(model, key, opened->Get(), endpoint);
@@ -575,7 +570,8 @@ if(opened->IsOk()) {
 			if(GetEndpoint() <> @bound) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "a WebSocket stays where it was opened: open another for another endpoint; nothing was sent");
 			};
-			if(<>Credentials(@bound)->Equals(@credentials)) {
+			now := API.OpenAI.OpenAISocket->Carried(@bound);
+			if(<>now->IsOk() | <>Credentials(now->Get()->As(Vector<String>))->Equals(@credentials)) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key or a credential header has changed since the WebSocket was opened: open another; nothing was sent");
 			};
 			if(request->HasBackground()) {
@@ -592,6 +588,7 @@ if(opened->IsOk()) {
 			};
 
 			body := BuildBody(request);
+			HoldCredentials(body);
 			sent := JsonElement->New(JsonElement->JsonType->OBJECT);
 			sent->Insert("type", "response.create");
 			names := body->GetNames();
@@ -2169,9 +2166,51 @@ bundle API.OpenAI {
 		@secure : SecureWebSocket;
 		@plain : WebSocket;
 		@rest : AiRest;
+		@sent : Vector<String>;   # the headers the handshake carried: name, value, ...
 
 		New : private(rest : AiRest) {
 			@rest := rest;
+		}
+
+		method : public : GetSent() ~ Vector<String> {
+			return @sent;
+		}
+
+		method : public : SetSent(sent : Vector<String>) ~ Nil {
+			@sent := sent;
+		}
+
+		# the headers a handshake with an endpoint carries: the program's, and the key's unless one of them
+		# takes its place
+		function : Carried(endpoint : AiEndpoint) ~ AiResult<Vector<String>> {
+			header := OpenAIService->Rest(endpoint)->KeyHeader();
+			if(<>header->IsOk()) {
+				return AiResult->New(header->GetKind(), header->GetError())<Vector<String>>;
+			};
+
+			headers := Vector->New()<String>;
+			extra := endpoint->GetHeaders();
+			named := false;
+			for(i := 0; i + 1 < extra->Size(); i += 2;) {
+				name := extra->Get(i)->Trim();
+				value := extra->Get(i + 1)->Trim();
+				# a header the client would leave out is not left out quietly
+				if(<>Web.HTTP.HeaderCheck->IsValidName(name->ToLower()) | <>Web.HTTP.HeaderCheck->IsValidValue(value)) {
+					return AiResult->New(AiStatus->Kind->CONFIG, "a header of the endpoint cannot be sent: nothing was sent")<Vector<String>>;
+				};
+				if(name->ToLower()->Equals("authorization")) {
+					named := true;
+				};
+				headers->AddBack(name);
+				headers->AddBack(value);
+			};
+			key_header := header->Get();
+			if(<>named & key_header->Size() > 1) {
+				headers->AddBack(key_header->Get(0));
+				headers->AddBack(key_header->Get(1));
+			};
+
+			return AiResult->New(headers)<Vector<String>>;
 		}
 
 		function : Open(endpoint : AiEndpoint, path : String, receive_ms : Int) ~ AiResult<OpenAISocket> {
@@ -2192,10 +2231,11 @@ bundle API.OpenAI {
 				return AiResult->New(AiStatus->Kind->CONFIG, "a WebSocket cannot pin a certificate: nothing was sent")<OpenAISocket>;
 			};
 
-			header := rest->KeyHeader();
-			if(<>header->IsOk()) {
-				return AiResult->New(header->GetKind(), header->GetError())<OpenAISocket>;
+			carried := Carried(endpoint);
+			if(<>carried->IsOk()) {
+				return AiResult->New(carried->GetKind(), carried->GetError())<OpenAISocket>;
 			};
+			headers := carried->Get()->As(Vector<String>);
 			# a credential given as a header, or held in the address, is a key: it goes where a key may go
 			if(endpoint->GetSecrets()->Size() > 0 | <>Web.HTTP.WebCommon->MaskedUrl(url, Nil)->Equals(url)) {
 				refusal := Refusal(endpoint);
@@ -2204,35 +2244,13 @@ bundle API.OpenAI {
 				};
 			};
 
-			# the program's headers, and the key's unless one of them takes its place
-			headers := Vector->New()<String>;
-			extra := endpoint->GetHeaders();
-			named := false;
-			for(i := 0; i + 1 < extra->Size(); i += 2;) {
-				name := extra->Get(i)->Trim();
-				value := extra->Get(i + 1)->Trim();
-				# a header the client would leave out is not left out quietly
-				if(<>Web.HTTP.HeaderCheck->IsValidName(name->ToLower()) | <>Web.HTTP.HeaderCheck->IsValidValue(value)) {
-					return AiResult->New(AiStatus->Kind->CONFIG, "a header of the endpoint cannot be sent: nothing was sent")<OpenAISocket>;
-				};
-				if(name->ToLower()->Equals("authorization")) {
-					named := true;
-				};
-				headers->AddBack(name);
-				headers->AddBack(value);
-			};
-			key_header := header->Get();
-			if(<>named & key_header->Size() > 1) {
-				headers->AddBack(key_header->Get(0));
-				headers->AddBack(key_header->Get(1));
-			};
-
 			start := secure ? 8 : 7;
 			scheme := secure ? "wss://" : "ws://";
 			address := url->SubString(start, url->Size() - start);
 			target := Url->New("{$scheme}{$address}{$path}");
 
 			made := OpenAISocket->New(rest);
+			made->SetSent(headers);
 			wait := endpoint->GetTimeoutMs() > 0 ? endpoint->GetTimeoutMs() : receive_ms;
 			connected := false;
 			status := 0;

@@ -36670,6 +36670,7 @@
 		"Hidden": ["API.AI.ScriptedModel"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
+		"HoldCredentials": ["API.AI.OpenAIModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
 		"Into": ["API.AI.AiHostedTool"],
 		"IsBeyond": ["System.AI.ProbTrace"],

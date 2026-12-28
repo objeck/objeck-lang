@@ -4108,7 +4108,6 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@key : String;
 		@pem : String;
 		@headers : Vector<String>;
-		@secrets : Vector<String>;
 		@timeout_ms : Int;
 		@retries : Int;
 		@keyless : Bool;   # see SetKeyless
@@ -4125,7 +4124,6 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 				};
 			};
 			@headers := Vector->New()<String>;
-			@secrets := Vector->New()<String>;
 			# what the address holds that is secret is masked from here on: in a prompt that is recorded
 			# before the call goes out, and when the call is refused and never goes out
 			AiWire->Hold(url);
@@ -4221,18 +4219,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 			if(name <> Nil & value <> Nil) {
 				@headers->AddBack(name);
 				@headers->AddBack(value);
-				if(IsCredentialName(name) & value->Trim()->Size() > 0) {
-					whole := value->Trim();
-					Redactor->Add(whole);
-					@secrets->AddBack(whole);
-					# "Bearer abc": the token is a secret without its scheme too
-					space := whole->FindLast(' ');
-					if(space > -1 & space + 1 < whole->Size()) {
-						token := whole->SubString(space + 1, whole->Size() - space - 1);
-						Redactor->Add(token);
-						@secrets->AddBack(token);
-					};
-				};
+				GetSecrets();
 			};
 			return @self;
 		}
@@ -4258,7 +4245,25 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@hidden
 		~#
 		method : public : GetSecrets() ~ Vector<String> {
-			return @secrets;
+			# read from the headers as they are now: the program may have changed one since it was added
+			secrets := Vector->New()<String>;
+			for(i := 0; i + 1 < @headers->Size(); i += 2;) {
+				if(IsCredentialName(@headers->Get(i))) {
+					whole := @headers->Get(i + 1)->Trim();
+					if(whole->Size() > 0) {
+						Redactor->Add(whole);
+						secrets->AddBack(whole);
+						# "Bearer abc": the token is a secret without its scheme too
+						space := whole->FindLast(' ');
+						if(space > -1 & space + 1 < whole->Size()) {
+							token := whole->SubString(space + 1, whole->Size() - space - 1);
+							Redactor->Add(token);
+							secrets->AddBack(token);
+						};
+					};
+				};
+			};
+			return secrets;
 		}
 
 		#~
@@ -7823,6 +7828,9 @@ model := ScriptedModel->New(script);
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
 				};
 			};
+			# a tool's JSON is the program's, and may hold another credential than when it was set: what the body
+			# holds now is a secret, as what the server must not hand back and what is kept is judged by it
+			AiKeys->Given(Nil, body);
 			# what the server must not hand back: it may quote what it was sent
 			sent := All(endpoint, key);
 			limit : String;
@@ -7945,6 +7953,8 @@ model := ScriptedModel->New(script);
 
 		# 'wait_ms' is how long a read waits when the endpoint names no limit, 0 for the stream's own
 		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
+			# as for Post: the credentials are those the body holds now
+			AiKeys->Given(Nil, body);
 			written := body->ToString();
 			data := written->ToByteArray();
 			outcome := Connect(endpoint, "POST", url, headers, data, Nil, "application/json", "text/event-stream", who, key, wait_ms);
@@ -13096,6 +13106,15 @@ reply->GetText()->PrintLine();
 				settings->Insert("temperature", JsonElement->New(@temperature));
 			};
 			return settings->ToString();
+		}
+
+		#~
+		@hidden
+		~#
+		# a body that goes out another way than a request of this model does, over a WebSocket: what it holds
+		# under a credential's name is a secret from here on, as it is for a request
+		method : public : HoldCredentials(body : JsonElement) ~ Nil {
+			AiKeys->Given(Nil, body);
 		}
 
 		#~

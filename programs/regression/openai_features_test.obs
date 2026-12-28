@@ -245,6 +245,7 @@ class MockServer from System.Concurrency.Thread {
 		combined->Append(request->GetHeader("sec-websocket-key"));
 		combined->Append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
 		accept := Cipher.Encrypt->Base64(Cipher.Hash->SHA1(combined->ToByteArray()));
+		OpenAIFeaturesTest->Rotate();
 		client->WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
 
 		OpenAIFeaturesTest->Upgraded(request);
@@ -339,6 +340,14 @@ class MockServer from System.Concurrency.Thread {
 			auth := request->GetHeader("authorization");
 			key := auth->SubString(7, auth->Size() - 7);
 			Send(client, "{\"type\":\"error\",\"code\":\"x\",\"message\":\"refused {$key}\"}");
+			return;
+		};
+		if(message->Find("m-ws-tool") > -1) {
+			# a tool's token, quoted back
+			at := message->Find("\"authorization\":\"") + 17;
+			token := message->SubString(at, message->Size() - at);
+			token := token->SubString(token->Find('"'));
+			Send(client, "{\"type\":\"error\",\"code\":\"x\",\"message\":\"refused {$token}\"}");
 			return;
 		};
 		if(message->Find("m-ws-bad") > -1) {
@@ -946,6 +955,16 @@ class OpenAIFeaturesTest {
 			digits := body->SubString(at, 1);
 		};
 		return digits->ToInt();
+	}
+
+	# an endpoint given another key while its handshake is in flight
+	@rotates : static : AiEndpoint;
+
+	function : Rotate() ~ Nil {
+		if(@rotates <> Nil) {
+			@rotates->SetKey("tenant-b-key");
+			@rotates := Nil;
+		};
 	}
 
 	function : Upgraded(request : MockRequest) ~ Nil {
@@ -2656,6 +2675,26 @@ class OpenAIFeaturesTest {
 			Check("a responses socket opens for the key change", false, opened->GetError());
 		};
 
+		# what counts is what the handshake carried: a key that changes while it is in flight does not count
+		endpoint := Endpoint("test-key");
+		@rotates := endpoint;
+		opened := ResponsesSocket->Open(endpoint, "m");
+		@messages := Vector->New()<String>;
+		if(opened->IsOk()) {
+			socket := opened->Get();
+			moved := socket->Generate("x");
+			Check("a key changed during the handshake is not the socket's", <>moved->IsOk() &
+				moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0 &
+				Same(@upgrade->GetHeader("authorization"), "Bearer test-key"), moved->GetError());
+			endpoint->SetKey("test-key");
+			moved := socket->Generate("x");
+			Check("and the one it was opened with is", moved->IsOk() & Same(moved->GetText(), "blue"), moved->GetError());
+			socket->Close();
+		}
+		else {
+			Check("a responses socket opens while the key changes", false, opened->GetError());
+		};
+
 		# and with a credential given as a header
 		endpoint := Endpoint("test-key")->AddHeader("Authorization", "Bearer tenant-a-token");
 		opened := ResponsesSocket->Open(endpoint, "m");
@@ -2725,6 +2764,18 @@ class OpenAIFeaturesTest {
 		if(socket <> Nil) {
 			echoed := socket->Generate("x");
 			Check("a key quoted over a socket is struck", Fails(echoed, "[redacted]") & <>Has(echoed->GetError(), "sk-ws-echo-4Hd2k9"), echoed->GetError());
+			socket->Close();
+		};
+
+		# and so is a tool's token, changed after the tool was set
+		socket := Socket("m-ws-tool", "sk-ws-tool-5Jf3m1");
+		if(socket <> Nil) {
+			tools := JsonParser->TextToElement("[{\"type\":\"mcp\",\"server_label\":\"r\",\"server_url\":\"https://mcp.example.org/r\",\"authorization\":\"ws-first-token-81\"}]");
+			socket->GetOptions()->Set("tools", tools);
+			tools->Get(0)->Insert("authorization", "ws-second-token-82");
+			echoed := socket->Generate("x");
+			Check("a changed tool token quoted over a socket is struck", Fails(echoed, "refused [") &
+				<>Has(echoed->GetError(), "ws-second-token-82"), echoed->GetError());
 			socket->Close();
 		};
 	}
