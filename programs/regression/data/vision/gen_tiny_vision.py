@@ -231,6 +231,74 @@ def old_wide_heads():
         names_classes(name, names)
 
 
+def suppressed_heads():
+    """Outputs of an end-to-end or NMS export, [1, boxes, 6]: two corners, a score and a class
+    number. As many columns as a raw head of two classes turned round has."""
+    def rows(*found):
+        # an export pads to the boxes it may give (300), with rows of zeros
+        values = np.zeros((1, 8, 6), dtype=np.float32)
+        for row, numbers in enumerate(found):
+            values[0, row, :] = numbers
+        return values
+
+    two = rows([4, 4, 20, 20, 0.9, 1], [2, 2, 10, 10, 0.6, 0])
+    many = rows([10, 12, 20, 30, 0.9, 3])
+    empty = np.zeros((1, 8, 6), dtype=np.float32)
+    one = np.asarray([[[4, 4, 20, 20, 0.9, 0]]], dtype=np.float32)
+    names = "{%s}" % ", ".join("%d: 'c%d'" % (i, i) for i in range(80))
+    for name, values in (("yolo_nms", two), ("yolo_nms_many", many), ("yolo_nms_empty", empty),
+                         ("yolo_nms_one", one)):
+        constant(name, values, "images", 32)
+    constant("session_yolo_nms_named", two, "images", 32)
+    names_classes("session_yolo_nms_named", "{0: 'square', 1: 'other'}")
+    constant("session_yolo_nms_many", many, "images", 32)
+    names_classes("session_yolo_nms_many", names)
+
+    image = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")
+
+    def described(name, model, labels=None):
+        description = {"task": "object-detection", "model": model + ".onnx", "decoder": "yolo-v8",
+                       "image": image}
+        if labels:
+            description["labels"] = labels
+        write_json(name + ".json", description)
+
+    described("yolo_nms", "yolo_nms", ["square", "other"])
+    described("yolo_nms_bare", "yolo_nms")
+    described("yolo_nms_many", "yolo_nms_many", ["person"])
+    described("yolo_nms_empty", "yolo_nms_empty", ["square", "other"])
+    described("yolo_nms_one", "yolo_nms_one", ["square", "other"])
+
+    # raw heads that must still be read: a turned one in which the second class is nowhere, and
+    # YOLOv5's of one class turned round
+    seen_once = np.zeros((1, 8, 6), dtype=np.float32)
+    seen_once[0, 0, :] = [20, 20, 6, 6, 0.9, 0]
+    constant("yolo_rows_one", seen_once, "images", 32)
+    described("yolo_rows_one", "yolo_rows_one", ["square", "other"])
+    v5 = np.zeros((1, 8, 6), dtype=np.float32)
+    v5[0, 0, :] = [10, 10, 6, 6, 0.8, 0.5]
+    constant("session_yolo_v5_rows", v5, "images", 32)
+
+    # three classes, the third found, for a description that names one or five
+    three = np.zeros((1, 7, 8), dtype=np.float32)
+    # (every candidate has a box, as in a real head, so only one way round reads as scores)
+    three[0, :4, :] = np.asarray([16, 16, 8, 6], dtype=np.float32)[:, None]
+    three[0, 4:, 0] = [0.1, 0.2, 0.9]
+    constant("yolo_three", three, "images", 32)
+    described("yolo_three_one", "yolo_three", ["square"])
+    described("yolo_three_five", "yolo_three", ["a", "b", "c", "d", "e"])
+    described("yolo_few_one", "yolo_few", ["person"])
+
+
+def sized_descriptions():
+    """A "size" the description gives where the preprocessor resizes by the shortest edge, or
+    not at all."""
+    write_json("sized_cropped.json", {"activation": "none", "image": {"size": [8, 8]}})
+    write_json("sized_as_crop.json", {"activation": "none", "image": {"size": [4, 4]}})
+    write_json("sized_edge.json", {"model": "fixed.onnx", "activation": "none",
+                                   "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4, size=[8, 8])})
+
+
 def old_vision_types():
     """Phi3VisionSession with each pairing of FP32 and FP16 in its image tower and text
     embedding. The decoder's next token is 3 where it is given the image, else 2."""
@@ -242,6 +310,23 @@ def old_vision_types():
         save(name, [node("Cast", ["features"], "visual_features", to=kind)],
              [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
              [value_info("visual_features", [1, 2, 3], kind)], [("features", features)])
+    # FP16 holds 1.0007 as 1.0009765625, rounded to the nearest, and as 1 cut off
+    near = np.zeros((1, 2, 3), dtype=np.float32)
+    near[0, 0, 2] = 1.0007
+    save("session_phi3v_seen_round", [node("Identity", ["features"], "visual_features")],
+         [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+         [value_info("visual_features", [1, 2, 3])], [("features", near)])
+    for name, batch, rank4 in (("session_phi3v_looks_rank4", 1, True), ("session_phi3v_looks_batch", 2, False)):
+        nodes = [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                 node("Add", ["weighed", "bias"], "one")]
+        if rank4:
+            nodes.append(node("Unsqueeze", ["one", "last"], "logits"))
+            shape, constants = [1, "sequence", 4, 1], [("last", ints(3))]
+        else:
+            nodes.append(node("Concat", ["one", "one"], "logits", axis=0))
+            shape, constants = [batch, "sequence", 4], []
+        save(name, nodes, [value_info("inputs_embeds", [1, "sequence", 3])], [value_info("logits", shape)],
+             [("weights", np.zeros((3, 4), dtype=np.float32)), ("bias", floats(0, 0, 1, 0))] + constants)
     save("session_phi3v_embed_fp16", [node("Cast", ["input_ids"], "ids", to=TensorProto.FLOAT),
                                       node("Unsqueeze", ["ids", "two"], "column"),
                                       node("Mul", ["column", "none"], "zeros"),
@@ -992,6 +1077,8 @@ def main():
     old_heads()
     old_wide_heads()
     old_vision_types()
+    suppressed_heads()
+    sized_descriptions()
     old_generator()
     review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])

@@ -611,6 +611,41 @@ class LocalModelsVisionTasks {
 		};
 		named->Close();
 
+		# an end-to-end or NMS export is refused, not read as a raw head of two classes
+		suppressed := ["yolo_nms.json", "yolo_nms_bare.json", "yolo_nms_many.json", "yolo_nms_empty.json",
+			"yolo_nms_one.json"];
+		each(i : suppressed) {
+			detector := Detector(suppressed[i]);
+			Report("{$(suppressed[i])} is not read", detector->Detect(scene, 0.5) = Nil);
+			Says("and is said to be an NMS export", detector->GetError(), "NMS");
+			detector->Close();
+		};
+		turned := Detector("yolo_rows_one.json");
+		boxes := turned->Detect(scene, 0.5);
+		Report("a turned head with a class nowhere is read", boxes <> Nil & boxes->Size() = 1);
+		turned->Close();
+
+		# a description that names some of the model's classes: the rest are LABEL_n
+		some := Detector("yolo_three_one.json");
+		boxes := some->Detect(scene, 0.5);
+		Report("one label of three classes", boxes <> Nil & boxes->Size() = 1);
+		if(boxes <> Nil & boxes->Size() = 1) {
+			Report("a class past the labels", boxes[0]->GetLabel()->Equals("LABEL_2") & boxes[0]->GetClassId() = 2);
+		};
+		Report("the labels are the ones given", some->GetLabels()->Size() = 1);
+		some->Close();
+		some := Detector("yolo_few_one.json");
+		boxes := some->Detect(scene, 0.5);
+		Report("one label of 80 classes and six candidates", boxes <> Nil & boxes->Size() = 1);
+		if(boxes <> Nil & boxes->Size() = 1) {
+			Report("its class is past the labels", boxes[0]->GetLabel()->Equals("LABEL_7"));
+		};
+		some->Close();
+		more := Detector("yolo_three_five.json");
+		Report("more labels than the model has classes", more->Detect(scene, 0.5) = Nil);
+		Says("is refused by both numbers", more->GetError(), "neither dimension");
+		more->Close();
+
 		NoDetector("yolo_iou.json", "iou");
 		NoDetector("bad_agnostic.json", "class_agnostic");
 		NoDetector("null_agnostic.json", "class_agnostic");

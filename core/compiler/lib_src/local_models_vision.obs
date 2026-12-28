@@ -234,26 +234,37 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
-			# Which of the two dimensions holds a candidate's numbers: the one the labels name,
-			# then one that can hold a box and a score, then the one whose scores are
-			# probabilities. A head both can be read from is refused, never guessed at
 			first := shape[1];
 			second := shape[2];
-			if(@classes > 0 & first <> @classes + 4 & second <> @classes + 4) {
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(second = 6 & values <> Nil) {
+				if(values->Size() = first * second & Suppressed(values)) {
+					@error := "the graph's output {$got} is an end-to-end or NMS export's boxes, which the yolo-v8 decoder does not read: export the model without NMS";
+					return Nil;
+				};
+			};
+
+			# Which of the two dimensions holds a candidate's numbers: the one the labels name,
+			# then one that can hold a box and a score, then the one whose scores are
+			# probabilities. A head both can be read from is refused, never guessed at.
+			# Labels may name only the first of the model's classes: both dimensions then have
+			# room for more
+			named := @classes > 0 & (first = @classes + 4 | second = @classes + 4);
+			if(@classes > 0 & <>named & (first < @classes + 4 | second < @classes + 4)) {
 				@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
 				return Nil;
 			};
+			least := @classes > 0 ? @classes + 4 : 5;
 			# [false]: a candidate's numbers are the first dimension; [true]: the second
 			can_hold := Bool->New[2];
-			can_hold[0] := @classes > 0 ? first = @classes + 4 : first >= 5;
-			can_hold[1] := @classes > 0 ? second = @classes + 4 : second >= 5;
+			can_hold[0] := named ? first = @classes + 4 : first >= least;
+			can_hold[1] := named ? second = @classes + 4 : second >= least;
 			if(<>(can_hold[0] | can_hold[1])) {
 				@error := "the yolo-v8 decoder reads a box and a score for each class, and the graph gives {$got}";
 				return Nil;
 			};
 
-			values := output->GetFloats();
-			values := values ?? output->AsFloats();
 			if(values = Nil) {
 				@error := "the graph's output {$got} holds no numbers";
 				return Nil;
@@ -288,7 +299,7 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 			if(readings > 1) {
-				remedy := @classes > 0 ? "" : ": name its classes, as \"labels\" in the description";
+				remedy := named ? "" : ": name all its classes, as \"labels\" in the description";
 				@error := "the yolo-v8 decoder cannot tell which dimension of {$got} holds a candidate's numbers, both read as scores{$remedy}";
 				return Nil;
 			};
@@ -313,6 +324,22 @@ class OneBox implements DetectionDecoder {
 				boxes[j] := kept->Get(j);
 			};
 			return boxes;
+		}
+
+		# whether rows of six are an end-to-end or NMS export's boxes (two corners, a score and a
+		# class number) and not a raw head turned round: in every row the second corner is not
+		# before the first, and the last number is whole. A raw head has sizes where these have the
+		# second corner, smaller than the middle for candidates far from the origin, and
+		# probabilities last
+		function : Suppressed(values : Float[]) ~ Bool {
+			for(i := 0; i + 6 <= values->Size(); i += 6;) {
+				last := values[i + 5];
+				if(<>((values[i + 2] >= values[i]) & (values[i + 3] >= values[i + 1]) & (last >= 0.0) &
+						(last = last->Floor()))) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# each candidate's likeliest class; false when a score is not a probability

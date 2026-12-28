@@ -3,7 +3,7 @@
 # pictures. Both go through the same native libraries and the same execution provider.
 #
 #   parity_vision classify <model folder> <old model.onnx> <labels.txt> <images...>
-#   parity_vision embed    <model folder> <description.json or -> - - <images...>
+#   parity_vision embed    <model folder> <description.json or -> - <images...>
 #   parity_vision detect   <model folder> <old model.onnx> <labels.txt> <images...>
 #   parity_vision faces    <buffalo_l folder> <det.json> <rec.json> <images...>
 #
@@ -199,11 +199,10 @@ class ParityVision {
 			Disagree(embedder->GetError());
 			return;
 		};
-		# the old-model argument is not used here
 		first : Float[];
 		others := 0;
 		unlike := 0;
-		for(i := 1; i < images->Size(); i += 1;) {
+		each(i : images) {
 			values := embedder->Embed(FileReader->ReadBinaryFile(images[i]));
 			if(values = Nil) {
 				Disagree(embedder->GetError());

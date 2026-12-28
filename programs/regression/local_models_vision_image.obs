@@ -549,6 +549,25 @@ class LocalModelsVisionImage {
 			->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])->Prepare(Bytes("wide"));
 		over := Fed("data/vision/processors/resize_crop", "../../fixed.onnx", "../../over_crop.json", "wide");
 		Near("a description's resize keeps the processor's crop", over, want->GetData(), 0.0);
+
+		# a "size" that would set nothing is refused, never passed over
+		Sized("data/vision/processors/resize_crop", "../../fixed.onnx", "../../sized_cropped.json", false);
+		Sized("data/vision/processors/resize_crop", "../../fixed.onnx", "../../sized_as_crop.json", true);
+		Sized("data/vision", "fixed.onnx", "sized_edge.json", false);
+	}
+
+	function : Sized(folder : String, model : String, description : String, opens : Bool) ~ Nil {
+		config := Options(model);
+		config->Insert("description", description);
+		classifier := ImageClassifier->New(folder, config);
+		if(opens) {
+			Report("{$description}: a \"size\" that is the crop opens", classifier->IsOpen());
+		}
+		else {
+			Report("{$description} is refused", <>classifier->IsOpen());
+			Says("for its \"size\"", classifier->GetError(), "\"size\"");
+		};
+		classifier->Close();
 	}
 
 	# ------------------------------------------------------------------------ one native call

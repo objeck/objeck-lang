@@ -339,6 +339,13 @@ class OnnxDeprecatedSessions {
 		NotDetected("session_yolo_four", picture);
 		NotDetected("session_yolo_flat", picture);
 		NotDetected("session_yolo_batch", picture);
+		# an end-to-end or NMS export, [1, boxes, 6], is not a raw head
+		NotDetected("session_yolo_nms_named", picture);
+		NotDetected("session_yolo_nms_many", picture);
+		NotDetected("yolo_nms", picture);
+		NotDetected("yolo_nms_empty", picture);
+		NotDetected("yolo_nms_one", picture);
+		Found("session_yolo_v5_rows", picture, ["square"], 0.4, "square");
 
 		# fewer candidates than a candidate's numbers: the model's classes say which side is which
 		Found("session_yolo_wide", picture, ["square"], 0.9, "LABEL_17");
@@ -393,6 +400,10 @@ class OnnxDeprecatedSessions {
 		Looked("session_phi3v_seen", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
 		Looked("session_phi3v_seen_fp16", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
 		Looked("session_phi3v_seen_fp16", embed, "session_phi3v_looks", picture);
+		Looked("session_phi3v_seen_round", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
+		# logits that are not [1, sequence, vocabulary]
+		Saw("session_phi3v", embed, "session_phi3v_looks_rank4", picture, false);
+		Saw("session_phi3v", embed, "session_phi3v_looks_batch", picture, false);
 		# features of a type that is not written into the embedding are refused
 		Saw("session_phi3v_seen_fp64", embed, "session_phi3v_looks", picture, false);
 		Saw("session_phi3v", embed, "session_phi3v_decoder_int", picture, false);

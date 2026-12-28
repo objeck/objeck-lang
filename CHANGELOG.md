@@ -829,6 +829,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `LABEL_` and its number. An output with fewer candidates than a candidate has numbers, as a small input
   gives, was read turned round; the classes the model names now say which side is which. Test:
   `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read an end-to-end or NMS export as a raw head**: its boxes, `[1, boxes, 6]`,
+  came back with other classes, scores and places, and no error. Such an output is now refused, as
+  `ObjectDetector` refuses it. Test: `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.

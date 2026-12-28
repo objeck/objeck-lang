@@ -277,11 +277,11 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 
 A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default. `null` is an error too in `objeck_model.json`; in `preprocessor_config.json` it means the processor's default, as it does to `transformers`.
 
-The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The class scores are probabilities, as an Ultralytics export gives them; a graph that gives logits is refused, and is read with a `DetectionDecoder` of your own or exported again with its sigmoid. The `scrfd` decoder needs an input whose width and height are multiples of 32.
+The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The labels may name only the first of the model's classes, the rest being `LABEL_` and their numbers. The boxes of an end-to-end or NMS export, `[1, boxes, 6]`, are refused: export the model without NMS. The class scores are probabilities, as an Ultralytics export gives them; a graph that gives logits is refused, and is read with a `DetectionDecoder` of your own or exported again with its sigmoid. The `scrfd` decoder needs an input whose width and height are multiples of 32.
 
 | `image` setting | Meaning |
 |---|---|
-| `size` | `[width, height]`; without it, the graph's own |
+| `size` | `[width, height]`; without it, the graph's own. With `shortest-edge` or `none` the input is the `crop`, and a `size` that is not the `crop` is refused |
 | `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes a side, a picture whose side comes out another size is refused; a graph that fixes both opens only when `shortest_edge` is the lesser of the two |
 | `crop` | `[width, height]` cut from the middle |
 | `pad` | the gray a letterbox is filled with, required for one |
@@ -381,7 +381,7 @@ For settings or a decoder of your own, open the `ObjectDetector` yourself and pa
 
 Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it.
 
-`YoloSession` takes each class's score for a probability, as a standard Ultralytics export gives it, and applies nothing to it. A model that gives logits needs `ObjectDetector` with a `DetectionDecoder` of your own, or an export with its sigmoid: the built-in `yolo-v8` decoder refuses numbers outside 0 to 1.
+`YoloSession` takes each class's score for a probability, as a standard Ultralytics export gives it, and applies nothing to it. A model that gives logits needs `ObjectDetector` with a `DetectionDecoder` of your own, or an export with its sigmoid: the built-in `yolo-v8` decoder refuses numbers outside 0 to 1. Neither reads the boxes of an end-to-end or NMS export, `[1, boxes, 6]`: both refuse them.
 
 `ObjectDetector` can give other boxes than `YoloSession` for the same picture and model:
 

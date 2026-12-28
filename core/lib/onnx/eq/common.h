@@ -879,6 +879,20 @@ static int yolo_named_classes(Ort::Session& session) {
    return count;
 }
 
+// Whether a [1, rows, 6] output is the boxes of an end-to-end or NMS export (two corners, a score
+// and a class number) and not a raw head turned round: in every row the second corner is not before
+// the first, and the last number is whole. A raw head has sizes where these have the second corner,
+// smaller than the middle for candidates far from the origin, and probabilities last
+static bool yolo_suppressed(const float* values, int64_t rows) {
+   for(int64_t i = 0; i < rows; ++i) {
+      const float* row = values + i * 6;
+      if(!(row[2] >= row[0] && row[3] >= row[1] && row[5] >= 0.f && row[5] == std::floor(row[5]))) {
+         return false;
+      }
+   }
+   return true;
+}
+
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
@@ -963,11 +977,18 @@ static void yolo_image_inf(VMContext& context) {
       // [1, numbers, candidates] or [1, candidates, numbers], the smaller of the two being a
       // candidate's numbers: its box's four, and at least one class's score
       const std::vector<int64_t> head = shape_info.GetShape();
-      if(head.size() != 3 || head[0] != 1 || std::min(head[1], head[2]) < 5) {
-         throw output_refused("the model's output is not a YOLO head: [1, 4 + classes, candidates] or the two last turned round");
+      const auto not_a_head = "the model's output is not a YOLO head: [1, 4 + classes, candidates] or the two last turned round";
+      if(head.size() != 3 || head[0] != 1) {
+         throw output_refused(not_a_head);
       }
       std::vector<float> widened;
       const float* output_data = output_floats(output_tensor, widened);
+      if(head[2] == 6 && yolo_suppressed(output_data, head[1])) {
+         throw output_refused("the model's output is an end-to-end or NMS export's boxes, [1, boxes, 6]: export the model without NMS");
+      }
+      if(std::min(head[1], head[2]) < 5) {
+         throw output_refused(not_a_head);
+      }
 
       // Build results
       size_t* yolo_result_obj = APITools_CreateObject(context, L"API.Onnx.YoloResult");
@@ -1902,7 +1923,7 @@ static std::vector<float> extract_last_logits(Ort::Value& logits_tensor, int& vo
    // last-row offset so an unexpected shape yields an empty result rather than
    // an out-of-bounds vector read or a negative pointer offset.
    vocab_size = 0;
-   if(shape.size() < 3) {
+   if(shape.size() != 3 || shape[0] != 1) {
       return {};
    }
    const int seq_len = (int)shape[1];
@@ -2568,7 +2589,7 @@ static void phi3_vision_inf(VMContext& context) {
             else {
                const float* from = vision_outputs[0].GetTensorData<float>();
                for(size_t i = 0; i < count; ++i) {
-                  to[i] = float_to_half_u16(from[i]);
+                  to[i] = f64_to_f16(from[i]);
                }
             }
          }

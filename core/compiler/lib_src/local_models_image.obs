@@ -576,6 +576,8 @@ if(input <> Nil) {
 		@resize : String;
 		@width : Int;
 		@height : Int;
+		# whether the description gave the size, not the processor
+		@size_described : Bool;
 		@shortest_edge : Int;
 		@crop_width : Int;
 		@crop_height : Int;
@@ -824,6 +826,7 @@ if(input <> Nil) {
 				};
 				@width := size[0];
 				@height := size[1];
+				@size_described := true;
 			};
 
 			resize := Member(image, "resize");
@@ -988,6 +991,14 @@ if(input <> Nil) {
 						return Nil;
 					};
 					preprocessor->SetShortestEdge(@shortest_edge);
+				};
+				# the description's "size" is the input's size: resized by its shortest edge, or not
+				# at all, the input is the crop, which "size" does not set
+				if(@size_described & (resize->Equals("shortest-edge") | resize->Equals("none"))) {
+					if(@crop_width <> @width | @crop_height <> @height) {
+						Fail("objeck_model.json's \"image\" has a \"size\" that would set nothing: with \"resize\" \"{$resize}\" the input's size is the \"crop\", so give that");
+						return Nil;
+					};
 				};
 				if(@crop_width > 0 | @crop_height > 0) {
 					preprocessor->SetCenterCrop(@crop_width, @crop_height);
