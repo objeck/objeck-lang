@@ -15516,7 +15516,7 @@
 			"description": "Converts a PCM audio stream to MP3 audio stream",
 			"functions": {
 				"PcmToMp3": {
-					"descriptions": ["**Converts a PCM audio stream to an MP3 audio stream**\n\n```function : PcmToMp3(stream_in:Byte[]) ~ Byte[]```\n\n\n\nstream_in: Byte[]\n\nreturn: Byte[]"]
+					"descriptions": ["**Converts a PCM audio stream to an MP3 audio stream. The rate and channel count are those of the audio given: the samples do not carry them, and wrong ones play at the wrong speed. Cloud speech services commonly return 24000 Hz mono.**\n\n```function : PcmToMp3(pcm:Byte[], sample_rate:Int, channels:Int) ~ Byte[]```\n\n\n\npcm: Byte[]\n\nsample_rate: Int\n\nchannels: Int\n\nreturn: Byte[]"]
 				}
 			}
 		},

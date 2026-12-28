@@ -52,6 +52,19 @@ goes on. Remove an entry in the change that fixes it.
 | `ReadLine` on a UDP socket keeps the first 8191 bytes of a larger datagram | The rest is lost | Use `ReadBuffer` with a large buffer |
 | `ReadLine` on a socket or pipe returns a line longer than 8191 bytes in pieces, and a Windows pipe can split a line written in two parts | One line reads as two | Join pieces until the line end, or read bytes |
 
+## Runtime
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| An allocation that fails, in a program or for the result of a library call, ends the program and cannot be caught | `>>> Unable to allocate memory of size: N <<<` and exit status 1 | Work on the data in smaller pieces, or give the machine more memory |
+
+## MP3 encoding (`Game.SDL2.Aux.Lame`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| `lame_encode_test` reads the MP3 frame by frame but does not decode the audio, so damaged compressed data inside well-formed frames would pass it | Nothing known; a gap in what the test shows | None needed |
+| A clip of a few samples at a rate MP3 does not have (4 stereo frames at 96000 Hz) declares more playable samples in its tag than it was given: the delay and padding LAME reports are copied as they are | The clip plays a fraction of a millisecond long (8 samples where 2 were due, at 48000 Hz) | None needed |
+
 ## Model cache
 
 | Issue | What a user sees | Workaround |
@@ -300,3 +313,11 @@ goes on. Remove an entry in the change that fixes it.
 | With `model=` naming a text decoder, a damaged `objeck_model.json` still refuses the open; a `description` of `{}` falls back to the folder's own graphs without saying so | A refused open, or graphs found by name | Fix or remove the file |
 | The DirectML attention checks are skipped when the probe graph does not open, on a machine that has DirectML too | A test that would pass over a session-opening regression | None needed |
 | The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |
+
+## MP3 writer
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The Lame WAV example accepts a file whose RIFF header claims more bytes than it has | A damaged file with all its samples is encoded | Check the file first |
+| The Lame examples exit with status 0 when a conversion fails | A script may use an older output file | Check for the printed error |
+| Two Lame tests are loose: a one-sample clip with no audio frames passes, and an empty array passes as `Nil` | Nothing today |  |

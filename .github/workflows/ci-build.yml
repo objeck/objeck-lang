@@ -1722,6 +1722,17 @@ jobs:
           core/lib/onnx/eq/test/test_scrfd_decode.cpp -o /tmp/test_scrfd_decode
         /tmp/test_scrfd_decode
 
+    # PcmToMp3 returns Nil, not part of a stream, when LAME fails after it has
+    # started. No input brings that about, so the test redirects the LAME calls
+    # around the real lame.cpp.
+    - name: Run MP3 encoding failure unit test (POSIX)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -O2 \
+          core/lib/lame/test/test_lame_failures.cpp -o /tmp/test_lame_failures -lmp3lame
+        /tmp/test_lame_failures
+
     # Cache the SCRFD detector so the integration check below does not refetch
     # ~17 MB on every run. Keyed by release tag: the asset is immutable.
     - name: Cache InsightFace SCRFD model (linux-x64)

@@ -12,10 +12,13 @@ use Game.SDL2.Aux;
 
 class LameExample {
   function : Main(args : String[]) ~ Nil {
-    # the encoder reads one format only: 16-bit mono samples at 22050 Hz
-    pcm := Tone(440.0, 22050);
+    # 16-bit samples do not say how fast to play them, so the encoder is told:
+    # 24000 a second, the rate cloud speech services commonly return
+    rate := 24000;
+    pcm := Tone(440.0, rate);
 
-    mp3 := Lame->PcmToMp3(pcm);
+    # one channel
+    mp3 := Lame->PcmToMp3(pcm, rate, 1);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
       return;

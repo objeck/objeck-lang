@@ -179,6 +179,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
   `-lib @local_models` (or `@vision`); in an explicit `-lib` list for `rag_adapters`, replace `nlp_onnx` with
   `local_models,ai_hub`.
+- **`Lame->PcmToMp3` (library `lame`) takes the sample rate and the channel count.** It encoded every input
+  as 22050 Hz mono, so audio of another rate, such as the 24000 Hz that cloud speech services return, played
+  at the wrong speed and pitch, and stereo played as mono at half speed. Nothing old is kept beside it.
+
+  Where you wrote `Lame->PcmToMp3(pcm)`, write `Lame->PcmToMp3(pcm, sample_rate, channels)` with the audio's
+  own rate and channels; `Lame->PcmToMp3(pcm, 22050, 1)` encodes as before.
+
+  `sample_rate` is 8000 to 192000 (MP3 has no rate above 48000, so higher ones are resampled) and
+  `channels` is 1 or 2, left and right alternating. The result is `Nil` for a rate or channel count out of
+  range, and for a buffer that is empty or not a whole number of samples for each channel (an odd last byte
+  was dropped before). `libobjk_lame` and `lame.obl` have to be of the same build: a mismatched pair ends
+  with a runtime error naming the function.
 - **Record and replay: `AgentTape` is now `AiLog`, in `ai_api` (`API.AI`), and records a model with no agent
   too.** One log holds the calls made straight to a model and the runs of an agent. Nothing old is kept
   beside the new names; where an entry below says "tape", read "log".
@@ -1060,6 +1072,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   applied by the vision classes of `API.LocalModels`, the `API.Onnx` sessions that take an image file and
   `API.OpenCV`'s `Image->LoadColor`, so boxes are of the picture as shown. Tests:
   `local_models_vision_image`, `onnx_deprecated_sessions`, `query_vision_local`.
+- **An MP3 from `Lame->PcmToMp3` states its length.** The VBR header frame at its start was left blank, so
+  a player had to guess the duration and could not seek accurately. An encoding error also gives `Nil` now,
+  where it gave the part encoded before it. Test: `lame_encode_test`.
+- **`WriteFile` with `Nil` content leaves the file alone and returns `false`** (`FileWriter->WriteFile` and
+  `FileReaderWriter->WriteFile`, both for text and for bytes). The file was opened, which empties it, before
+  the content was looked at: what was there was lost, and the program then ended on the `Nil`. Test:
+  `file_write_nil_keeps_file`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the
