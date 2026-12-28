@@ -1,0 +1,84 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# FaceSession's results in a program that only counts them (data/vision, as in
+# onnx_deprecated_sessions.obs). The native library makes each face's object by the name of its
+# class, and the compiler leaves out a library class nothing uses, so Recognize answered with no
+# faces and Detect's entries were Nil.
+#
+# Do not name FaceResult or FaceDetection here, hold one or an array of them in a local, or call
+# anything on one: that links the class into this program and hides the fault.
+#
+# EXTRA_LIBS: opencv,onnx,models,cipher,json
+~#
+
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class OnnxFaceCount {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
+			return;
+		};
+		picture := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		if(picture = Nil) {
+			"FAIL: data/vision/pictures/scene.png not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		session := FaceSession->New("data/vision/session_face.onnx", "data/vision/session_arc.onnx", config);
+		Report("the models open", session->IsOpen() & session->IsRecognizerOpen());
+
+		recognized := session->Recognize(picture, 0.5);
+		Report("Recognize answers", recognized <> Nil);
+		if(recognized <> Nil) {
+			Report("Recognize: one face", recognized->GetSize() = 1);
+			# compared where it stands: a local would be of the class, and would link it
+			if(recognized->GetSize() = 1) {
+				Report("Recognize: and it is there", recognized->GetResults()[0] <> Nil);
+			};
+		};
+
+		found := session->Detect(picture, 0.5);
+		Report("Detect answers", found <> Nil);
+		if(found <> Nil) {
+			Report("Detect: one face", found->GetSize() = 1);
+			if(found->GetSize() = 1) {
+				Report("Detect: and it is there", found->GetDetections()[0] <> Nil);
+			};
+		};
+		session->Close();
+
+		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

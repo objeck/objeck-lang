@@ -414,6 +414,17 @@
    "reason": "libobjk_onnx is not deployed"
   },
   {
+   "test": "onnx_face_count",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
    "test": "onnx_failed_session",
    "class": "skip_allowed",
    "platforms": [
