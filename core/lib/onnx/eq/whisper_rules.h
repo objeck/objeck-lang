@@ -156,14 +156,18 @@ inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, 
       }
    }
 
-   // log(sum of the timestamps' probabilities) against the largest other log probability;
-   // the softmax's divisor is in both, so the scores themselves are compared. Scores that
-   // are not numbers change nothing, as a comparison with one is false.
-   double largest_text = -std::numeric_limits<double>::infinity();
-   double largest_time = -std::numeric_limits<double>::infinity();
+   // log(sum of the timestamps' probabilities) against the largest other log probability.
+   // In exact arithmetic the softmax's divisor is in both and the scores could be compared
+   // themselves; transformers compares 32 bit log probabilities, where a small difference
+   // rounds away and the two are level, and level is not ahead. A greedy choice turns on
+   // that, so the same steps are taken here in 32 bit floats: log_softmax, then logsumexp
+   // of the timestamps. Scores that are not numbers change nothing, as a comparison with
+   // one is false.
+   const float nothing = -std::numeric_limits<float>::infinity();
+   float largest_text = nothing, largest_time = nothing;
    for(int64_t token = 0; token < all; ++token) {
-      const double score = scores[token];
-      if(std::isnan(score) || score == std::numeric_limits<double>::infinity()) {
+      const float score = scores[token];
+      if(std::isnan(score) || score == std::numeric_limits<float>::infinity()) {
          return;
       }
       if(token < begin) {
@@ -173,14 +177,24 @@ inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, 
          largest_time = std::max(largest_time, score);
       }
    }
-   if(begin >= all || largest_time == -std::numeric_limits<double>::infinity()) {
+   if(begin >= all || largest_time == nothing) {
       return;
    }
-   double sum = 0.0;
-   for(int64_t token = begin; token < all; ++token) {
-      sum += std::exp((double)scores[token] - largest_time);
+   // log_softmax: x - largest - log(sum of exp(x - largest))
+   const float largest = std::max(largest_text, largest_time);
+   float sum = 0.0f;
+   for(int64_t token = 0; token < all; ++token) {
+      sum += std::exp(scores[token] - largest);
    }
-   if(largest_time + std::log(sum) > largest_text) {
+   const float divisor = std::log(sum);
+   const float text = largest_text - largest - divisor;
+   // logsumexp of the timestamps' log probabilities: their largest + log(sum of exp(x - largest))
+   const float time = largest_time - largest - divisor;
+   float time_sum = 0.0f;
+   for(int64_t token = begin; token < all; ++token) {
+      time_sum += std::exp(scores[token] - largest - divisor - time);
+   }
+   if(std::log(time_sum) + time > text) {
       suppress_range(scores, vocabulary, 0, begin);
    }
 }

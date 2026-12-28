@@ -148,7 +148,8 @@ inline bool raw_pcm(const uint8_t* bytes, size_t size, uint32_t rate, uint32_t c
 
 //
 // Finds the samples of a RIFF/WAVE file. Every size the file states must be true: a chunk
-// that says it is longer than the bytes left is refused, as a file cut short would be.
+// that says it is longer than the bytes left is refused, before the samples or after them,
+// as a file cut short would be. The one exception is a size that was never stated (below).
 //
 inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::string& error) {
    view = PcmView();
@@ -172,7 +173,11 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
       error = "The audio is a RIFF file, but not a WAV file";
       return false;
    }
-   const uint64_t stated = (uint64_t)read_u32(bytes + 4) + 8;
+   // A size of 0xFFFFFFFF was never filled in: a program that writes to a pipe cannot go back
+   // to write it (ffmpeg leaves it so). Such a file, or its samples, runs to the last byte
+   // there is. Any other size is the file's own word and must be true.
+   const uint32_t unstated = 0xffffffffu;
+   const uint64_t stated = read_u32(bytes + 4) == unstated ? (uint64_t)size : (uint64_t)read_u32(bytes + 4) + 8;
    if(stated > size) {
       error = "The WAV file says it holds " + std::to_string(stated) + " bytes and " + std::to_string(size) + " are there";
       return false;
@@ -183,13 +188,21 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
    }
    const size_t end = (size_t)stated;   // bytes past what the file states are not part of it
 
-   bool has_format = false;
+   bool has_format = false, has_samples = false;
+   PcmView found;
    uint32_t tag = 0, channels = 0, rate = 0, block = 0, bits = 0;
    size_t at = 12;
    while(end - at >= 8) {
       const uint8_t* header = bytes + at;
-      const uint64_t length = read_u32(header + 4);
+      uint64_t length = read_u32(header + 4);
       const size_t body = at + 8;
+      const bool samples = std::memcmp(header, "data", 4) == 0 && !has_samples;
+      if(samples && length == unstated && has_format) {
+         // to the end, less a frame that the end cut
+         const uint64_t frame = (uint64_t)channels * (bits / 8);
+         length = end - body;
+         length -= frame ? length % frame : 0;
+      }
       if(length > end - body) {
          error = "The WAV file's '" + chunk_name(header) + "' chunk says it holds " + std::to_string(length) +
                  " bytes and " + std::to_string(end - body) + " are left";
@@ -239,21 +252,21 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
          }
          has_format = true;
       }
-      else if(std::memcmp(header, "data", 4) == 0) {
+      else if(samples) {
          if(!has_format) {
             error = "The WAV file has no 'fmt ' chunk before its samples";
             return false;
          }
-         if(!check_pcm(bytes + body, length, rate, channels, bits, tag == 3, view, error)) {
+         if(!check_pcm(bytes + body, length, rate, channels, bits, tag == 3, found, error)) {
             return false;
          }
          if((uint64_t)block != (uint64_t)channels * (bits / 8)) {
-            view = PcmView();
             error = "The WAV file's frames are " + std::to_string(block) + " bytes, which is not " +
                     std::to_string(channels) + " channels of " + std::to_string(bits) + " bits";
             return false;
          }
-         return true;
+         // the chunks after the samples are walked too, so that their sizes are checked
+         has_samples = true;
       }
 
       // a chunk of odd length is followed by one byte of padding
@@ -264,6 +277,10 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
       at = (size_t)next;
    }
 
+   if(has_samples) {
+      view = found;
+      return true;
+   }
    error = has_format ? "The WAV file has no samples ('data' chunk)" : "The WAV file has no 'fmt ' chunk";
    return false;
 }
@@ -280,42 +297,54 @@ inline bool read_mono(const PcmView& view, uint64_t first, size_t count, double*
    }
    const size_t sample_size = view.bits / 8;
    const uint8_t* at = view.data + first * view.channels * sample_size;
-   for(size_t i = 0; i < count; ++i) {
-      double sum = 0.0;
-      for(uint32_t channel = 0; channel < view.channels; ++channel, at += sample_size) {
+   const auto sample = [&view](const uint8_t* from) -> double {
+      if(view.is_float) {
+         if(view.bits == 32) {
+            const uint32_t raw = read_u32(from);
+            float single;
+            std::memcpy(&single, &raw, sizeof(single));
+            return single;
+         }
+         const uint64_t raw = read_u64(from);
          double value;
-         if(view.is_float) {
-            if(view.bits == 32) {
-               const uint32_t raw = read_u32(at);
-               float single;
-               std::memcpy(&single, &raw, sizeof(single));
-               value = single;
-            }
-            else {
-               const uint64_t raw = read_u64(at);
-               std::memcpy(&value, &raw, sizeof(value));
-            }
-            if(!std::isfinite(value)) {
-               error = "The audio's sample " + std::to_string(first + i) + " is not a number";
-               return false;
-            }
-         }
-         else if(view.bits == 8) {
-            value = ((int)at[0] - 128) / 128.0;   // 8 bit PCM is unsigned
-         }
-         else if(view.bits == 16) {
-            value = (int16_t)(uint16_t)read_u16(at) / 32768.0;
-         }
-         else if(view.bits == 24) {
-            const uint32_t raw = (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16);
-            value = ((int32_t)(raw ^ 0x800000u) - 0x800000) / 8388608.0;
-         }
-         else {
-            value = (int32_t)read_u32(at) / 2147483648.0;
+         std::memcpy(&value, &raw, sizeof(value));
+         return value;
+      }
+      if(view.bits == 8) {
+         return ((int)from[0] - 128) / 128.0;   // 8 bit PCM is unsigned
+      }
+      if(view.bits == 16) {
+         return (int16_t)(uint16_t)read_u16(from) / 32768.0;
+      }
+      if(view.bits == 24) {
+         const uint32_t raw = (uint32_t)from[0] | ((uint32_t)from[1] << 8) | ((uint32_t)from[2] << 16);
+         return ((int32_t)(raw ^ 0x800000u) - 0x800000) / 8388608.0;
+      }
+      return (int32_t)read_u32(from) / 2147483648.0;
+   };
+
+   for(size_t i = 0; i < count; ++i, at += view.channels * sample_size) {
+      double sum = 0.0;
+      for(uint32_t channel = 0; channel < view.channels; ++channel) {
+         const double value = sample(at + channel * sample_size);
+         if(!std::isfinite(value)) {
+            error = "The audio's sample " + std::to_string(first + i) + " is not a number";
+            return false;
          }
          sum += value;
       }
-      to[i] = sum / view.channels;
+      if(!std::isfinite(sum)) {
+         // 64 bit samples so large that their sum is past what a double holds, though their
+         // mean is not: each is divided before it is added
+         sum = 0.0;
+         for(uint32_t channel = 0; channel < view.channels; ++channel) {
+            sum += sample(at + channel * sample_size) / view.channels;
+         }
+         to[i] = sum;
+      }
+      else {
+         to[i] = sum / view.channels;
+      }
    }
    return true;
 }
@@ -349,9 +378,17 @@ inline uint64_t resampled_length(uint64_t frames, uint32_t rate, uint32_t to_rat
 //
 // At equal rates the samples are passed through, as torchaudio does.
 //
+struct ResampleWork {
+   uint64_t decoded = 0;       // source frames decoded, counting one again each time it is
+   size_t largest_block = 0;   // the most source frames held at once
+};
+
 inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std::string& error,
-                          uint32_t to_rate = TARGET_RATE) {
+                          uint32_t to_rate = TARGET_RATE, ResampleWork* work = nullptr) {
    samples.clear();
+   if(work) {
+      *work = ResampleWork();
+   }
    if(!view.data || view.frames < 1 || view.rate < MIN_RATE || view.rate > MAX_RATE || view.channels < 1 ||
       to_rate < MIN_RATE || to_rate > MAX_RATE || view.frames > MAX_SECONDS * view.rate) {
       error = "The audio was not checked before it was resampled";
@@ -411,15 +448,28 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
       const uint64_t frames = view.frames;
       for(uint64_t done = 0; done < total; done += BLOCK) {
          const size_t count = (size_t)std::min<uint64_t>(BLOCK, total - done);
-         const uint64_t last = done + count - 1;
-         // input indices are offset by `width`, so that they are never negative
-         const uint64_t input_first = (done / to) * from;                       // + (k - width)
-         const uint64_t input_end = (last / to) * from + (uint64_t)taps;        // one past, offset
+         // What the block's kernels reach, and no more: a kernel is laid on a whole period of
+         // `from` frames, most of which it does not touch. Input indices are offset by
+         // `width`, so that they are never negative.
+         uint64_t input_first = std::numeric_limits<uint64_t>::max(), input_end = 0;   // one past
+         for(size_t i = 0; i < count; ++i) {
+            const uint64_t j = done + i;
+            const size_t p = (size_t)(j % to);
+            const uint64_t reached = (j / to) * from + (uint64_t)row_first[p];
+            input_first = std::min(input_first, reached);
+            input_end = std::max(input_end, reached + (uint64_t)row_count[p]);
+         }
          const size_t input_size = (size_t)(input_end - input_first);
          input.assign(input_size, 0.0);
+         if(work) {
+            work->largest_block = std::max(work->largest_block, input_size);
+         }
          // offset index i holds x[i - width]: the real frames are width .. width + frames
          const uint64_t real_first = std::max<uint64_t>(input_first, (uint64_t)width);
          const uint64_t real_end = std::min<uint64_t>(input_end, (uint64_t)width + frames);
+         if(work && real_end > real_first) {
+            work->decoded += real_end - real_first;
+         }
          if(real_end > real_first &&
             !read_mono(view, real_first - (uint64_t)width, (size_t)(real_end - real_first),
                        input.data() + (size_t)(real_first - input_first), error)) {
@@ -430,7 +480,7 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
          for(size_t i = 0; i < count; ++i) {
             const uint64_t j = done + i;
             const size_t p = (size_t)(j % to);
-            const double* x = input.data() + (size_t)((j / to) * from - input_first) + (size_t)row_first[p];
+            const double* x = input.data() + (size_t)((j / to) * from + (uint64_t)row_first[p] - input_first);
             const double* weights = kernel.data() + p * row_size;
             double sum = 0.0;
             for(int64_t k = 0; k < row_count[p]; ++k) {

@@ -1731,7 +1731,7 @@ jobs:
 
     # Pure-logic unit test for Whisper's suppressed tokens and timestamp rules
     # (no ONNX Runtime/model), against what transformers' logits processors
-    # suppress for 400 cases.
+    # suppress for 400 cases, and for 300 where the timestamps are level with the text.
     - name: Run ONNX Whisper rules unit test (POSIX)
       if: matrix.platform == 'linux-x64'
       shell: bash

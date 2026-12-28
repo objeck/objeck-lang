@@ -5,7 +5,8 @@
  *   c++ -std=c++23 -Wall -Wextra test_whisper_rules.cpp -o t && ./t
  *
  * whisper_goldens.h holds what Hugging Face's own logits processors suppress
- * for 400 cases (gen_goldens.py writes it); the tests before it are worked
+ * for 400 cases, and for 300 more where the timestamps are level with the
+ * text in 32 bit floats (gen_goldens.py writes it); the tests before it are worked
  * out by hand from the rules as the Whisper paper and transformers state
  * them.
  *
@@ -17,6 +18,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <vector>
@@ -282,6 +284,52 @@ static void test_goldens() {
    CHECK(wrong == 0, "each case suppresses what transformers' processors suppress");
 }
 
+// Where the timestamps together are level with the likeliest text: transformers compares
+// 32 bit log probabilities, and a difference that exact arithmetic has can round away.
+static void test_ties() {
+   // by hand: two timestamps at 0 weigh log(2) = 0.69314718; text one step of a float below
+   // that is behind them in exact arithmetic, and level with them in 32 bit log
+   // probabilities, where both come to -0.6931472. Level is not ahead: the text stays.
+   Rules rules;
+   rules.eos = RULE_END;
+   rules.no_timestamps = RULE_NO_TIMESTAMPS;
+   rules.timestamps = true;
+   const int64_t ids[] = { 31, 37, 5 };
+   const float never = -std::numeric_limits<float>::infinity();
+   std::vector<float> scores(RULE_VOCABULARY, never);
+   scores[40] = scores[41] = 0.0f;
+   scores[3] = 0.6931471228599548f;
+   apply(rules, ids, 3, 1, scores.data(), scores.size());
+   CHECK(scores[3] == 0.6931471228599548f, "text one step below the timestamps' weight is level with it, and stays");
+
+   int wrong = 0, kept = 0;
+   size_t cases = 0;
+   for(const RuleTie& tie : RULE_TIES) {
+      ++cases;
+      float level, text;
+      std::memcpy(&level, &tie.level, sizeof(level));
+      std::memcpy(&text, &tie.text, sizeof(text));
+      std::vector<float> tied(RULE_VOCABULARY, never);
+      for(int token = 0; token <= RULE_NO_TIMESTAMPS; ++token) {
+         tied[token] = tie.filled ? -30.0f : never;
+      }
+      for(int bit = 0; bit < 10; ++bit) {
+         if(tie.timestamps >> bit & 1) {
+            tied[RULE_NO_TIMESTAMPS + 2 + bit] = level;
+         }
+      }
+      tied[tie.text_token] = text;
+      apply(rules, ids, 3, 1, tied.data(), tied.size());
+      kept += tied[tie.text_token] == text ? 1 : 0;
+      if(mask_of(tied) != tie.mask) {
+         std::printf("  tie %zu: %s, expected\n          %s\n", cases - 1, mask_of(tied).c_str(), tie.mask);
+         ++wrong;
+      }
+   }
+   CHECK(cases == 300 && kept > 75 && kept < 225, "transformers' level cases are there, and go both ways");
+   CHECK(wrong == 0, "each level case suppresses what transformers' processor suppresses");
+}
+
 int main() {
    test_suppress();
    test_timestamps();
@@ -289,6 +337,7 @@ int main() {
    test_check();
    test_helpers();
    test_goldens();
+   test_ties();
 
    if(failures == 0) {
       std::printf("OK: all whisper rules tests passed\n");

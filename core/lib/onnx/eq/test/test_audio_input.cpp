@@ -324,6 +324,18 @@ static void test_formats() {
    const float most = std::numeric_limits<float>::max();
    CHECK(audio.samples == std::vector<float>({ 0.25f, -0.125f, most, -most }), "a value no float holds becomes the largest float");
 
+   // channels whose sum no double holds, and whose mean one does
+   Format four;
+   four.tag = 3;
+   four.bits = 64;
+   four.channels = 4;
+   samples.clear();
+   for(const double value : { 1.0e308, 1.0e308, -1.0e308, -1.0e308, 1.0e308, 1.0e308, 1.0e308, 1.0e308, 0.5, 0.25, -0.25, 0.5 }) {
+      put_double(samples, value);
+   }
+   CHECK(decode_copy(wav_of(four, samples), audio, error), "four channels of the largest doubles are read");
+   CHECK(audio.samples == std::vector<float>({ 0.0f, most, 0.25f }), "as their mean: silence where they cancel, not the largest float");
+
    // extensible: the same samples behind the longer header
    Format wide;
    wide.extensible = true;
@@ -403,7 +415,8 @@ static void test_bad_input() {
    file[4] += 1;
    CHECK(refused(file, "bytes and"), "a file one byte shorter than it says");
    file = good;
-   file[4] = file[5] = file[6] = file[7] = 0xff;
+   file[4] = 0xfe;
+   file[5] = file[6] = file[7] = 0xff;
    CHECK(refused(file, "bytes and"), "a file that says it is 4 GB");
    bool cut = true;
    for(size_t length = 0; length < good.size(); ++length) {
@@ -415,8 +428,50 @@ static void test_bad_input() {
    file = good;
    file[data_at + 4] = 5;
    CHECK(refused(file, "'data' chunk says it holds 5 bytes and 4 are left"), "a data chunk one byte longer than the file");
-   file[data_at + 4] = file[data_at + 5] = file[data_at + 6] = file[data_at + 7] = 0xff;
-   CHECK(refused(file, "'data' chunk says it holds 4294967295"), "a data chunk of 4 GB");
+   file[data_at + 4] = 0xfe;
+   file[data_at + 5] = file[data_at + 6] = file[data_at + 7] = 0xff;
+   CHECK(refused(file, "'data' chunk says it holds 4294967294"), "a data chunk of 4 GB");
+
+   // Sizes that were never filled in: a program that writes a WAV file to a pipe cannot go
+   // back to write them, and leaves 0xFFFFFFFF (ffmpeg does). Those are read to the end of
+   // the file; a frame the end cut is dropped. No other size past the end is taken.
+   Bytes piped = good;
+   piped[4] = piped[5] = piped[6] = piped[7] = 0xff;
+   piped[data_at + 4] = piped[data_at + 5] = piped[data_at + 6] = piped[data_at + 7] = 0xff;
+   CHECK(decode_copy(piped, audio, error) && audio.samples == std::vector<float>({ 0.5f, -0.5f }),
+         "a file whose sizes were never filled in is read to its end");
+   piped.push_back(0x00);
+   piped.push_back(0x20);
+   piped.push_back(0x7f);
+   CHECK(decode_copy(piped, audio, error) && audio.samples == std::vector<float>({ 0.5f, -0.5f, 0.25f }),
+         "with what was written after, less a frame the end cut");
+   piped = good;
+   piped[data_at + 4] = piped[data_at + 5] = piped[data_at + 6] = piped[data_at + 7] = 0xff;
+   CHECK(decode_copy(piped, audio, error) && audio.samples.size() == 2, "the data size alone");
+   piped.insert(piped.end(), { 0x00, 0x20 });
+   CHECK(decode_copy(piped, audio, error) && audio.samples.size() == 2, "which reads to the end the file states, not past it");
+   piped = good;
+   piped[4] = piped[5] = piped[6] = piped[7] = 0xff;
+   piped.insert(piped.end(), { 'L', 'I', 'S', 'T', 2, 0, 0, 0, 1, 2 });
+   CHECK(decode_copy(piped, audio, error) && audio.samples.size() == 2, "the file size alone: the chunks say where the samples end");
+   piped = good;
+   piped[4] = piped[5] = piped[6] = piped[7] = 0xff;
+   piped[data_at + 4] = piped[data_at + 5] = piped[data_at + 6] = piped[data_at + 7] = 0xff;
+   piped.resize(data_at + 8 + 1);
+   CHECK(refused(piped, "no samples"), "a file never filled in that ends before a whole frame");
+   piped = good;
+   piped[16] = piped[17] = piped[18] = piped[19] = 0xff;
+   CHECK(refused(piped, "'fmt ' chunk says it holds"), "only the samples may be of unstated length");
+
+   // a chunk after the samples is checked as the ones before them are
+   Bytes chunks_after;
+   put_chunk(chunks_after, "fmt ", format_chunk(Format()));
+   put_chunk(chunks_after, "data", two);
+   put_chunk(chunks_after, "id3 ", { 1, 2, 3, 4 });
+   file = riff_of(chunks_after);
+   CHECK(decode_copy(file, audio, error), "a chunk after the samples is passed over");
+   file[file.size() - 8] = 200;
+   CHECK(refused(file, "'id3 ' chunk says it holds 200 bytes and 4 are left"), "unless it says it is longer than the file");
    file = good;
    file[data_at + 4] = 3;
    CHECK(refused(file, "whole number"), "a data chunk that ends inside a frame");
@@ -695,6 +750,31 @@ static void test_resample() {
       }
       CHECK(bounded, "of ordinary size");
    }
+   // and no more of the source is decoded than the output needs: each frame once, and for
+   // each block of output the reach of the filter on either side. A second at the rate whose
+   // period against 16000 is longest:
+   {
+      const uint32_t rate = MAX_RATE - 1;
+      const Bytes odd = pcm16_of(lcg(7, rate));
+      PcmView view;
+      std::vector<float> samples;
+      ResampleWork work;
+      CHECK(raw_pcm(odd.data(), odd.size(), rate, 1, 16, false, view, error) &&
+            resample_mono(view, samples, error, TARGET_RATE, &work) && samples.size() == 16000, "a second at an odd rate");
+      CHECK(work.decoded >= view.frames && work.decoded <= view.frames + view.frames / 20,
+            "decodes each source frame once, and little more");
+      CHECK(work.largest_block <= 150000, "in blocks of what 4096 samples of output need");
+      // one frame of it
+      CHECK(raw_pcm(odd.data(), 2, rate, 1, 16, false, view, error) && resample_mono(view, samples, error, TARGET_RATE, &work) &&
+            samples.size() == 1, "one frame at an odd rate");
+      CHECK(work.decoded == 1 && work.largest_block <= 1024, "decodes one frame, in a block the filter's reach long");
+      // the same samples as before the blocks were cut down: torchaudio's cases above, and
+      const Bytes usual = pcm16_of(lcg(8, 44100));
+      CHECK(raw_pcm(usual.data(), usual.size(), 44100, 1, 16, false, view, error) &&
+            resample_mono(view, samples, error, TARGET_RATE, &work) && samples.size() == 16000, "a second at 44100 Hz");
+      CHECK(work.decoded >= 44100 && work.decoded <= 44100 + 4 * 40 && work.largest_block <= 4096 * 3,
+            "decodes its frames once, and the filter's reach again for each of its four blocks");
+   }
    CHECK(resampled_length(1, 44100) == 1 && resampled_length(441, 44100) == 160 && resampled_length(442, 44100) == 161,
          "the length is rounded up");
 
@@ -737,8 +817,30 @@ static std::vector<float> feature_signal() {
    return signal;
 }
 
+// the sum of each row and of each frame against transformers': a value in the wrong place,
+// which the sampled values and the sum of all values need not show, changes two of them
+static bool sums_agree(const std::vector<float>& features, int mels, const double* row_sums, const double* frame_sums) {
+   // a float's step at these values is 1.2e-7: 2e-7 a value
+   bool agree = true;
+   for(int mel = 0; mel < mels; ++mel) {
+      double total = 0.0;
+      for(size_t frame = 0; frame < WINDOW_FRAMES; ++frame) {
+         total += features[(size_t)mel * WINDOW_FRAMES + frame];
+      }
+      agree = agree && std::fabs(total - row_sums[mel]) <= (double)WINDOW_FRAMES * 2e-7;
+   }
+   for(size_t frame = 0; frame_sums && frame < WINDOW_FRAMES; ++frame) {
+      double total = 0.0;
+      for(int mel = 0; mel < mels; ++mel) {
+         total += features[(size_t)mel * WINDOW_FRAMES + frame];
+      }
+      agree = agree && std::fabs(total - frame_sums[frame]) <= (double)mels * 2e-7 + 1e-8;
+   }
+   return agree;
+}
+
 static void check_features(const std::vector<float>& signal, int mels, size_t first, const FeatureGolden* goldens,
-                           size_t count, double sum) {
+                           size_t count, double sum, const double* row_sums, const double* frame_sums = nullptr) {
    MelFilters filters;
    std::string error;
    std::vector<float> features;
@@ -763,16 +865,40 @@ static void check_features(const std::vector<float>& signal, int mels, size_t fi
    // the design asks for 1e-4; a float's own step near 1 is 1.2e-7
    CHECK(count == 45 && worst <= 2e-6, "each value is WhisperFeatureExtractor's");
    CHECK(std::fabs(total - sum) <= sum_within, "and so is the sum of all of them");
+   CHECK(sums_agree(features, mels, row_sums, frame_sums), "and the sum of each row, and of each frame where those are given");
+   if(frame_sums) {
+      // the sums can tell a value in the wrong place: each of these keeps the sum of all
+      std::vector<float> changed = features;
+      std::swap(changed[10 * WINDOW_FRAMES + 100], changed[10 * WINDOW_FRAMES + 101]);
+      CHECK(!sums_agree(changed, mels, row_sums, frame_sums), "two frames of one row exchanged do not pass");
+      changed = features;
+      for(size_t frame = 0; frame < WINDOW_FRAMES; ++frame) {
+         std::swap(changed[10 * WINDOW_FRAMES + frame], changed[11 * WINDOW_FRAMES + frame]);
+      }
+      CHECK(!sums_agree(changed, mels, row_sums, frame_sums), "two rows exchanged do not pass");
+      changed = features;
+      for(int mel = 0; mel < mels; ++mel) {
+         float* row = changed.data() + (size_t)mel * WINDOW_FRAMES;
+         std::rotate(row, row + WINDOW_FRAMES - 1, row + WINDOW_FRAMES);
+      }
+      CHECK(!sums_agree(changed, mels, row_sums, frame_sums), "every frame one late does not pass");
+   }
 }
 
 static void test_features() {
    const std::vector<float> signal = feature_signal();
-   check_features(signal, 80, 0, FEATURES_80_AT_0, sizeof(FEATURES_80_AT_0) / sizeof(FeatureGolden), FEATURES_80_AT_0_SUM);
-   check_features(signal, 80, 12345, FEATURES_80_AT_12345, sizeof(FEATURES_80_AT_12345) / sizeof(FeatureGolden), FEATURES_80_AT_12345_SUM);
-   check_features(signal, 80, 470000, FEATURES_80_AT_470000, sizeof(FEATURES_80_AT_470000) / sizeof(FeatureGolden), FEATURES_80_AT_470000_SUM);
-   check_features(signal, 128, 0, FEATURES_128_AT_0, sizeof(FEATURES_128_AT_0) / sizeof(FeatureGolden), FEATURES_128_AT_0_SUM);
-   check_features(signal, 128, 12345, FEATURES_128_AT_12345, sizeof(FEATURES_128_AT_12345) / sizeof(FeatureGolden), FEATURES_128_AT_12345_SUM);
-   check_features(signal, 128, 470000, FEATURES_128_AT_470000, sizeof(FEATURES_128_AT_470000) / sizeof(FeatureGolden), FEATURES_128_AT_470000_SUM);
+   check_features(signal, 80, 0, FEATURES_80_AT_0, sizeof(FEATURES_80_AT_0) / sizeof(FeatureGolden), FEATURES_80_AT_0_SUM,
+                  FEATURES_80_AT_0_ROWS);
+   check_features(signal, 80, 12345, FEATURES_80_AT_12345, sizeof(FEATURES_80_AT_12345) / sizeof(FeatureGolden), FEATURES_80_AT_12345_SUM,
+                  FEATURES_80_AT_12345_ROWS, FEATURES_80_AT_12345_FRAMES);
+   check_features(signal, 80, 470000, FEATURES_80_AT_470000, sizeof(FEATURES_80_AT_470000) / sizeof(FeatureGolden), FEATURES_80_AT_470000_SUM,
+                  FEATURES_80_AT_470000_ROWS);
+   check_features(signal, 128, 0, FEATURES_128_AT_0, sizeof(FEATURES_128_AT_0) / sizeof(FeatureGolden), FEATURES_128_AT_0_SUM,
+                  FEATURES_128_AT_0_ROWS);
+   check_features(signal, 128, 12345, FEATURES_128_AT_12345, sizeof(FEATURES_128_AT_12345) / sizeof(FeatureGolden), FEATURES_128_AT_12345_SUM,
+                  FEATURES_128_AT_12345_ROWS);
+   check_features(signal, 128, 470000, FEATURES_128_AT_470000, sizeof(FEATURES_128_AT_470000) / sizeof(FeatureGolden), FEATURES_128_AT_470000_SUM,
+                  FEATURES_128_AT_470000_ROWS, FEATURES_128_AT_470000_FRAMES);
 
    MelFilters filters;
    std::string error;

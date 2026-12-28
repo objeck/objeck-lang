@@ -122,6 +122,12 @@ goes on. Remove an entry in the change that fixes it.
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 
+## Speech input (`audio_input.h`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A WAV file whose samples are inside a `LIST` chunk of type `wavl` (segments of `data` and `slnt`) is not read; only a top-level `data` chunk is | "The WAV file has no samples ('data' chunk)" for a segmented WAV file, which few programs write | Save it as an ordinary WAV file |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

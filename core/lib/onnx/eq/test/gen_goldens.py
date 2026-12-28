@@ -70,6 +70,7 @@ RESAMPLE_CASES = [(44100, 600), (48000, 300), (8000, 100), (22050, 200), (11025,
 FEATURE_SAMPLES = 500000
 FEATURE_FIRSTS = [0, 12345, 470000]
 FEATURE_FRAMES = [0, 1, 2, 640, 1250, 1900, 2100, 2998, 2999]
+FEATURE_FRAME_SUMS = [(80, 12345), (128, 470000)]   # the windows whose every frame has its sum here
 
 
 def feature_signal():
@@ -111,6 +112,16 @@ def audio():
             for mel in (0, 1, mels // 2, mels - 2, mels - 1):
                 lines.append("   " + " ".join(f"{{ {mel}, {frame}, {number(features[mel, frame])} }}," for frame in FEATURE_FRAMES))
             lines += ["};", ""]
+            # the sum of each row, and for two windows of each frame: a value in the wrong place,
+            # which the sum of all of them cannot show, changes two of these
+            sums = [("ROWS", features.astype(np.float64).sum(axis=1))]
+            if (mels, first) in FEATURE_FRAME_SUMS:
+                sums.append(("FRAMES", features.astype(np.float64).sum(axis=0)))
+            for kind, values in sums:
+                lines.append(f"static const double FEATURES_{mels}_AT_{first}_{kind}[] = {{")
+                for start in range(0, len(values), 8):
+                    lines.append("   " + " ".join(f"{value:.10g}," for value in values[start:start + 8]))
+                lines += ["};", ""]
 
     for rate, count in RESAMPLE_CASES:
         signal = torch.from_numpy(lcg(rate, count) / 32768.0)
@@ -135,6 +146,7 @@ END = 30
 NO_TIMESTAMPS = 36
 TIMESTAMP_BEGIN = NO_TIMESTAMPS + 1
 RULE_CASES = 400
+RULE_TIES = 300
 
 
 def rule_scores(case, style):
@@ -148,6 +160,41 @@ def rule_scores(case, style):
     elif style == 3:
         scores[TIMESTAMP_BEGIN:] -= 30.0     # timestamps all but impossible
     return scores.astype(np.float32)
+
+
+def level_in_floats(scores, order, nudge):
+    """Whether the timestamps are ahead of the text, by transformers' steps in 32 bit floats:
+    log_softmax, then logsumexp of the timestamps. torch adds in an order that depends on the
+    processor's vector width, and its exp is its own; `order` is the number of sums kept side
+    by side (1: one after another) and `nudge` moves each exp one step of a float up or down."""
+    single = np.float32
+
+    def total(values):
+        if len(values) < order:
+            order_here = 1
+        else:
+            order_here = order
+        sums = values[:order_here].copy()
+        whole = len(values) - len(values) % order_here
+        for start in range(order_here, whole, order_here):
+            sums = (sums + values[start:start + order_here]).astype(single)
+        result = sums[0]
+        for value in list(sums[1:]) + list(values[whole:] if whole >= order_here else []):
+            result = single(result + value)
+        return result
+
+    def exp(values):
+        result = np.exp(values)
+        if nudge:
+            moved = np.nextafter(result, single(np.inf * nudge), dtype=single)
+            result = np.where((values != 0) & np.isfinite(values), moved, result)
+        return result
+
+    with np.errstate(all="ignore"):
+        apart = scores - scores.max()
+        log_probabilities = apart - np.log(total(exp(apart)))
+        times = log_probabilities[TIMESTAMP_BEGIN:]
+        return bool(single(np.log(total(exp(times - times.max()))) + times.max()) > log_probabilities[:TIMESTAMP_BEGIN].max())
 
 
 def rules():
@@ -202,6 +249,61 @@ def rules():
 
         lines.append(f"   {{ {prompt}, {-1 if maximum is None else maximum}, {'true' if timestamps else 'false'}, {style}, "
                      f"{listed(ids)}, {listed(suppress)}, {listed(begin_suppress)},\n     \"{mask}\" }},")
+    lines += ["};", ""]
+
+    # The timestamps together against the likeliest text token, where they are level:
+    # transformers compares 32 bit log probabilities, in which a difference that exact
+    # arithmetic has can round away. After <|0.00|> and a text token, with `several`
+    # timestamps at one score and the likeliest text at that score + log(several), moved a
+    # few steps of a float either way. The two scores are given bit for bit; every other
+    # score is minus infinity, or -30 for the tokens below the timestamps when `filled`.
+    #
+    # torch's own answer this close to level depends on the machine: on the order its vector
+    # width adds in, and on its exp. Only the cases are kept whose answer does not: where
+    # level_in_floats says what torch says for sums of 1, 8 and 16 side by side and with each
+    # exp a step up or down. About one in eight is dropped. Among those kept are cases that
+    # exact arithmetic decides the other way, which is what these are for.
+    lines += ["// level and text are the bits of 32 bit floats; timestamps has bit i set for token 38 + i;",
+              "// the tokens before these scores are 31, 37, 5 with a prompt of 1",
+              "struct RuleTie {", "   uint32_t level;", "   uint32_t text;", "   int text_token;", "   uint32_t timestamps;",
+              "   bool filled;", "   const char* mask;", "};", "", "static const RuleTie RULE_TIES[] = {"]
+    config = GenerationConfig(eos_token_id=END, no_timestamps_token_id=NO_TIMESTAMPS)
+    processor = WhisperTimeStampLogitsProcessor(config, begin_index=1)
+    sequence = torch.tensor([[31, TIMESTAMP_BEGIN, 5]], dtype=torch.long)
+    text_chosen = exact_differs = case = 0
+    while case < RULE_TIES:
+        several = int(random.integers(2, 11))
+        level = np.float32(random.uniform(-5.0, 5.0))
+        scores = np.full(VOCABULARY, -np.inf, np.float32)
+        chosen = random.choice(np.arange(TIMESTAMP_BEGIN + 1, VOCABULARY), several, replace=False)
+        scores[chosen] = level
+        text = np.float32(np.float64(level) + np.log(several))
+        steps = int(random.integers(-3, 4))
+        for _ in range(abs(steps)):
+            text = np.nextafter(text, np.float32(np.inf if steps > 0 else -np.inf), dtype=np.float32)
+        filled = bool(random.random() < 0.5)
+        if filled:
+            scores[:TIMESTAMP_BEGIN] = -30.0
+        text_token = int(random.integers(0, END))
+        scores[text_token] = text
+        processed = processor(sequence, torch.from_numpy(scores)[None])[0].numpy()
+        mask = "".join("x" if flag else "." for flag in np.isneginf(processed))
+        given = scores.copy()
+        given[NO_TIMESTAMPS] = given[TIMESTAMP_BEGIN] = -np.inf     # what the rules before this one suppress
+        ahead = "." not in mask[:END]
+        if {level_in_floats(given, order, nudge) for order in (1, 8, 16) for nudge in (0, 1, -1)} != {ahead}:
+            continue
+        exact = given.astype(np.float64)
+        weight = exact[chosen[0]] + np.log(several)
+        exact_differs += bool(weight > exact[:TIMESTAMP_BEGIN].max()) != ahead
+        case += 1
+        text_chosen += "." in mask[:END]
+        bits = sum(1 << int(token - TIMESTAMP_BEGIN - 1) for token in chosen)
+        lines.append(f"   {{ 0x{level.view(np.uint32):08x}u, 0x{text.view(np.uint32):08x}u, {text_token}, 0x{bits:03x}u, "
+                     f"{'true' if filled else 'false'}, \"{mask}\" }},")
+    assert RULE_TIES // 4 < text_chosen < RULE_TIES * 3 // 4, text_chosen
+    assert exact_differs >= 8, exact_differs
+    print(exact_differs, "of the level cases are decided the other way by exact arithmetic")
     lines += ["};", "", "#endif"]
     write("whisper_goldens.h", lines)
 
