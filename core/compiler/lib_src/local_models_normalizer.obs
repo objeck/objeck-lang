@@ -30,11 +30,12 @@ bundle API.LocalModels {
 	  is written "09", when "at", "by", "until", "till", "before", "after", "around", "since",
 	  "from" or "between" comes before it, when "UTC" or "GMT" follows, or as the second of "from
 	  9:00 to 17:00" (also "and", "or"). Otherwise it may be a score and is left as written. "am"
-	  or "pm" is read with a number only on the same line.
+	  or "pm" is read with a number only on the same line, and "am" before "I" is the verb.
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
-	  date. A numeric date that does not exist is left as written.
+	  date. A month and its day, a title and its name, and "No." and its number are read together
+	  only on one line. A numeric date that does not exist is left as written.
 	- Units after a number, attached or after a space: km, cm, mm, kg, mg, lb, lbs, oz, ft,
 	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
 	  ml, mL, °C, °F.
@@ -216,6 +217,10 @@ bundle API.LocalModels {
 			core := Part(word, start, stop);
 			trail := Part(word, stop, size);
 
+			if(OfPhone(i)) {
+				return 0;
+			};
+
 			# an abbreviation keeps the period that is part of it
 			used := Abbreviation(i, lead, core, trail, out);
 			if(used > 0) {
@@ -258,6 +263,40 @@ bundle API.LocalModels {
 			out->Append(said);
 			out->Append(trail);
 			return 1;
+		}
+
+		# whether the chunk at i is the area code of a phone number, "212" or "(212)" before
+		# "555-0123", or the "1" or "+1" in front of it
+		method : OfPhone(i : Int) ~ Bool {
+			count := @words->Size();
+			word := Bare(i);
+			if((word->Equals("1") | word->Equals("+1")) & i + 1 < count) {
+				i += 1;
+				word := Bare(i);
+			};
+			if(word->Size() <> 3 | <>AllDigits(word) | i + 1 >= count) {
+				return false;
+			};
+			line := Bare(i + 1);
+			if(line->Size() <> 8 | line->Get(3) <> '-') {
+				return false;
+			};
+			return AllDigits(Part(line, 0, 3)) & AllDigits(Part(line, 4, 8));
+		}
+
+		# the chunk at i without the marks around it
+		method : Bare(i : Int) ~ String {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & IsClosing(word->Get(stop - 1))) {
+				stop -= 1;
+			};
+			return Part(word, start, stop);
 		}
 
 		# what one word on its own is read as, or Nil
@@ -736,6 +775,10 @@ bundle API.LocalModels {
 			said := String->New();
 			point := amount->Find('.');
 			whole := point < 0 ? amount : Part(amount, 0, point);
+			# "$.99"
+			if(point = 0) {
+				whole := "0";
+			};
 			fraction : String;
 			if(point >= 0) {
 				fraction := Part(amount, point + 1, amount->Size());
@@ -927,6 +970,12 @@ bundle API.LocalModels {
 					end -= 1;
 				};
 				half := Meridiem(Part(next, 0, end));
+				# "which of the 5 am I": the verb
+				if((next->Equals("am") | next->Equals("AM")) & i + 2 < @words->Size()) {
+					if(Bare(i + 2)->Equals("I")) {
+						half := Nil;
+					};
+				};
 				if(half <> Nil) {
 					used := 2;
 					after := Part(next, end, next->Size());
@@ -1184,7 +1233,8 @@ bundle API.LocalModels {
 					after_month := Part(trail, 1, trail->Size());
 				};
 			};
-			if(month <> Nil & after_month->Size() = 0 & i + 1 < count) {
+			# a number on the next line is not the month's day
+			if(month <> Nil & after_month->Size() = 0 & i + 1 < count & SameLine(i + 1)) {
 				next := Split(i + 1);
 				word := next[0];
 				day := Day(word);
@@ -1230,12 +1280,15 @@ bundle API.LocalModels {
 
 			# "5 January 2026", "5th of January"
 			day := Day(core);
-			if(day > 0 & trail->Size() = 0 & i + 1 < count) {
+			if(day > 0 & trail->Size() = 0 & i + 1 < count & SameLine(i + 1)) {
 				at := i + 1;
 				next := Split(at);
 				word := next[0];
 				of := word->Equals("of") & next[1]->Size() = 0 & i + 2 < count;
 				if(of) {
+					if(<>SameLine(i + 2)) {
+						return 0;
+					};
 					# only "5th of January": "5 of May's flights" is a count
 					if(IsDigit(core->Get(core->Size() - 1))) {
 						return 0;
@@ -1402,6 +1455,10 @@ bundle API.LocalModels {
 			};
 
 			if(rest->Size() > 0 | i + 1 >= count) {
+				return 0;
+			};
+			# the number or name must be on the same line
+			if(<>SameLine(i + 1)) {
 				return 0;
 			};
 			next := @words->Get(i + 1);

@@ -28,6 +28,7 @@ class Test {
 		Switches();
 		Lines();
 		Clocks();
+		Doubts();
 		Shared();
 
 		if(<>@ok) {
@@ -248,6 +249,33 @@ class Test {
 		Reads("It is 14:05 UTC.", "It is fourteen oh five UTC.");
 		# one link from a time, no further
 		Reads("at 1:00 and 2:00 and 3:00", "at one o'clock and two o'clock and 3:00");
+	}
+
+	# what reads two ways is left as it is
+	function : Doubts() ~ Nil {
+		# "am" before "I" is the verb
+		Reads("Which of the 5 am I supposed to pick?", "Which of the five am I supposed to pick?");
+		Reads("WHICH 5 AM I?", "WHICH five AM I?");
+		Kept("Is it 3:10 am I right?");
+		Reads("At 5 am I woke up.", "At five am I woke up.");
+		Reads("at 5 am we left, 5am I left, 5 a.m. I left, 5 pm I left",
+			"at five a.m. we left, five a.m. I left, five a.m. I left, five p.m. I left");
+
+		# the parts of a phone number
+		Kept("Call (212) 555-0123.");
+		Kept("212 555-0123, +1 (212) 555-0123 or 1 800 555-0199");
+		Reads("(212) people and 555 more", "(two hundred twelve) people and five hundred fifty-five more");
+
+		# a month, a title or "No." does not reach across a line break
+		Reads("April\n5 people attended.", "April\nfive people attended.");
+		Reads("We march in March\r\n2 tickets remain", "We march in March\r\ntwo tickets remain");
+		Reads("We had 5\nJanuary 2026 reports", "We had five\nJanuary twenty twenty-six reports");
+		Reads("Say No.\n5 left", "Say No.\nfive left");
+		Kept("Elm Dr.\nSmith left");
+
+		# a price with no digit before the point
+		Reads("Only $.99 today, -$.05 or $.5.", "Only ninety-nine cents today, minus five cents or point five dollars.");
+		Kept("$. $.x $..5");
 	}
 
 	# one normalizer used by several threads at once

@@ -1576,6 +1576,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(pattern = Nil | pattern->IsEmpty() | content = Nil) {
 				return Nil;
 			};
+			# the pattern is compared at every character; BPE takes what it always took
+			if(@unigram) {
+				if(TextUnicode->Points(pattern)->Size() > 256) {
+					return Nil;
+				};
+			};
 			step := TokenizerStep->New(TokenizerStep->Kind->REPLACE);
 			step->SetContent(TextUnicode->Points(pattern));
 			step->SetReplacement(TextUnicode->Points(content));

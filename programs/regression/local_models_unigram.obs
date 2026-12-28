@@ -34,6 +34,7 @@ class Test {
 		NoUnknown();
 		OldMetaspace();
 		Bounds();
+		LongLiteral();
 		LongText();
 
 		File->Delete("{$@folder}/tokenizer.json");
@@ -375,6 +376,11 @@ class Test {
 		step := "{\"type\":\"Metaspace\",\"replacement\":\"▁\",{$settings}}";
 		tokenizer := Open("{\"pre_tokenizer\":{$step},\"decoder\":{$step},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
 		Gives(tokenizer, "Metaspace with {$settings}", "a a", want);
+		ids := tokenizer->Encode("a a");
+		if(ids <> Nil) {
+			said := tokenizer->Decode(ids);
+			Check("Metaspace decoder with {$settings}: '{$said}'", said->Equals("a a"));
+		};
 	}
 
 	# the stated limits: a piece of 256 characters, and a text that clean-up steps may make 16
@@ -407,6 +413,26 @@ class Test {
 		# and a short text may gain 1024 characters whatever its length
 		tokenizer := Cleaner(Replace("a", Repeated("b", 1000)));
 		Quick("a short text gains a long word", tokenizer, "a", 1000);
+	}
+
+	# a literal Replace is compared at every character, so its pattern is bounded for Unigram
+	function : LongLiteral() ~ Nil {
+		model := Bytes();
+		longest := Repeated("a", 256);
+		longer := Repeated("a", 257);
+		tokenizer := Cleaner(Literal(longest));
+		Check("a Replace of 256 characters", tokenizer->IsOpen());
+		Refused("a Replace of 257 characters", Cleaner(Literal(longer)), "Replace");
+		replace := Literal(longer);
+		Refused("a decoder's Replace of 257 characters",
+			Open("{\"decoder\":{$replace},\"model\":{$model}}"), "Replace");
+		# BPE takes what it took before
+		tokenizer := Open("{\"normalizer\":{$replace},\"model\":{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}}");
+		Check("BPE with a Replace of 257 characters", tokenizer->IsOpen());
+	}
+
+	function : Literal(pattern : String) ~ String {
+		return "{\"type\":\"Replace\",\"pattern\":{\"String\":\"{$pattern}\"},\"content\":\"b\"}";
 	}
 
 	function : Steps(step : String, count : Int) ~ String {
