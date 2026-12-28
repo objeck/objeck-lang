@@ -146,7 +146,7 @@ class Test {
 		Kept("The project will cost $5 to $10 million.");
 		# the plural before a noun is a matter of grammar, not of meaning
 		Reads("The $5 fee is waived.", "The five dollars fee is waived.");
-		Reads("It's a 5 min drive.", "It's a five minutes drive.");
+		Reads("It's a 5 min drive.", "It's a five min drive.");
 		Reads("We Raised $5 Million", "We Raised five Million dollars");
 		Kept("A $5 billion-plus deal");
 		Kept("The Shanghai office charges ¥500");
@@ -306,6 +306,17 @@ class Test {
 		Reads("$1,250 and $1.25", "one thousand two hundred fifty dollars and one dollar and twenty-five cents");
 		# a number that is no sum of money is read as before
 		Reads("It ran 1.250 seconds.", "It ran one point two five zero seconds.");
+		# money anywhere in the sentence, however it is named, keeps such a number
+		Kept("The invoice is for 1.250 US dollars.");
+		Kept("Fees of 1.250 Canadian dollars, 2.500 U.S. dollars and 3.500 Hong Kong dollars.");
+		Kept("The price in euros is 1.250. Send 1.250 bucks. Total (MXN) due: 1.250.");
+		Kept("\u20B91.250, 1.250 \u20A9, Rs. 1.250, kr 1.250 and 1.250 cents.");
+		Kept("The price is 1.250, payable in US-dollar notes.");
+		Kept("It costs 1.250 z\u0142, or 2.500 K\u010D.");
+		Reads("He paid $5 for 1.250 kg at 3.125%, (1.250km) away.",
+			"He paid five dollars for 1.250 kg at 3.125%, (1.250km) away.");
+		Reads("$5 buys 1.25 kg or 0.125 more", "five dollars buys one point two five kilograms or zero point one two five more");
+		Reads("We pay in euros. It ran 1.250 seconds.", "We pay in euros. It ran one point two five zero seconds.");
 		Reads("$1,234.56", "one thousand two hundred thirty-four dollars and fifty-six cents");
 		Reads("-$5", "minus five dollars");
 		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros ¥500");
@@ -410,13 +421,21 @@ class Test {
 		Reads("Q3: -5%", "Q3: minus five percent");
 		Reads("It was -$10 (-$5), then $5", "It was minus ten dollars (minus five dollars), then five dollars");
 		Kept("$5, -$10 and 7. -8");
-		Reads("100 mph, 60km/h, 16GB and 3.2 GHz.", "one hundred miles per hour, sixty kilometers per hour, sixteen gigabytes and three point two gigahertz.");
+		Reads("100 mph, 60km/h, 16MB and 3.2 GHz.", "one hundred miles per hour, sixty kilometers per hour, sixteen megabytes and three point two gigahertz.");
 		Reads("20°C", "twenty degrees Celsius");
 		Reads("-5 °F", "minus five degrees Fahrenheit");
 		Reads("1 hr, 2 hrs, 10ms", "one hour, two hours, ten milliseconds");
 		# units that mean several things are left
 		Reads("5 m 3 in 5 s", "five m three in five s");
 		Kept("5m 3in");
+		# minimum, section, millions, Great Britain, tuberculosis, featuring
+		Reads("Track 2 ft. Rihanna", "Track two ft. Rihanna");
+		Kept("6ft");
+		Reads("Order quantity: 5 min, 50 max.", "Order quantity: five min, fifty max.");
+		Reads("Title 42 sec 1983", "Title forty-two sec nineteen eighty-three");
+		Reads("We sold 5 mm shares in 2012 GB shops; 2022 TB deaths fell.",
+			"We sold five mm shares in twenty twelve GB shops; twenty twenty-two TB deaths fell.");
+		Kept("5min 5sec 5mm 16GB 2TB");
 	}
 
 	function : Abbreviations() ~ Nil {

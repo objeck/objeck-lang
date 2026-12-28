@@ -35,8 +35,9 @@ bundle API.LocalModels {
 	- A sentence with money, a scale somewhere and a number without one of its own ("$5 to
 	  $10 million", "$5, 10, and 20 million", "In 2024 they raised $5 million") keeps all its
 	  numbers as written; a percentage cannot take a scale, and does not count.
-	- A sum of money with three digits after one point, after one to three that do not begin
-	  with 0 ("€1.250", "1.250 euros"), is left: the point may be a thousands point.
+	- In a sentence that names money anywhere (a currency's sign, code or word), a number
+	  with three digits after one point, after one to three that do not begin with 0, is left
+	  ("€1.250", "1.250 US dollars"): the point may be a thousands point.
 	- In a sentence that names another currency than the US dollar ("MXN", "pesos",
 	  "Canadian dollars", "HK$"), "$" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at ".", "!" or "?" before a
 	  capital.
@@ -53,9 +54,8 @@ bundle API.LocalModels {
 	  and its day, and a title and its name, are read together only on one line. A numeric
 	  date that does not exist is left as written.
 	- Units after a number, attached or after a space on the same line (as "million" after
-	  a price must be): km, cm, mm, kg, mg, lb, lbs, oz, ft,
-	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
-	  ml, mL, °C, °F.
+	  a price must be): km, cm, kg, mg, lb, lbs, oz,
+	  mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, °C, °F.
 	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
 	  a capitalized word or a number, which may be a street's name).
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
@@ -64,7 +64,7 @@ bundle API.LocalModels {
 	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), digits in groups
 	of three with a space between ("12 500"), "Sr.", "Jr.", fractions and dates
 	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers, "St.",
-	"m", "in" and "s" after a number, Roman numerals, and numbers joined to letters ("A4",
+	"m", "in", "s", "min", "sec", "mm", "ft", "GB" and "TB" after a number, Roman numerals, and numbers joined to letters ("A4",
 	"COVID-19").
 
 	One object can be used by several threads at once.
@@ -83,6 +83,8 @@ bundle API.LocalModels {
 		@held : Bool[];
 		# the chunks of sentences that name a currency other than the US dollar
 		@abroad : Bool[];
+		# the numbers that read two ways, in sentences that name money
+		@unclear : Bool[];
 
 		# the words of numbers, units and months, built when first needed
 		@ones : String[];
@@ -171,18 +173,20 @@ bundle API.LocalModels {
 					"ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
 					"eighteen", "nineteen"];
 				@tens := ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
-				@symbols := ["km", "cm", "mm", "kg", "mg", "lb", "lbs", "oz", "ft", "mph", "kph", "km/h",
-					"KB", "MB", "GB", "TB", "Hz", "kHz", "MHz", "GHz", "ms", "sec", "min", "hr", "hrs",
+				# not "min" (minimum), "sec" (section), "mm" (millions), "GB" (Great Britain),
+				# "TB" (tuberculosis) or "ft" (featuring)
+				@symbols := ["km", "cm", "kg", "mg", "lb", "lbs", "oz", "mph", "kph", "km/h",
+					"KB", "MB", "Hz", "kHz", "MHz", "GHz", "ms", "hr", "hrs",
 					"kW", "MW", "kWh", "ml", "mL", "°C", "°F"];
-				@singular := ["kilometer", "centimeter", "millimeter", "kilogram", "milligram", "pound", "pound",
-					"ounce", "foot", "mile per hour", "kilometer per hour", "kilometer per hour",
-					"kilobyte", "megabyte", "gigabyte", "terabyte", "hertz", "kilohertz", "megahertz",
-					"gigahertz", "millisecond", "second", "minute", "hour", "hour", "kilowatt", "megawatt",
+				@singular := ["kilometer", "centimeter", "kilogram", "milligram", "pound", "pound",
+					"ounce", "mile per hour", "kilometer per hour", "kilometer per hour",
+					"kilobyte", "megabyte", "hertz", "kilohertz", "megahertz",
+					"gigahertz", "millisecond", "hour", "hour", "kilowatt", "megawatt",
 					"kilowatt hour", "milliliter", "milliliter", "degree Celsius", "degree Fahrenheit"];
-				@plural := ["kilometers", "centimeters", "millimeters", "kilograms", "milligrams", "pounds",
-					"pounds", "ounces", "feet", "miles per hour", "kilometers per hour",
-					"kilometers per hour", "kilobytes", "megabytes", "gigabytes", "terabytes", "hertz",
-					"kilohertz", "megahertz", "gigahertz", "milliseconds", "seconds", "minutes", "hours",
+				@plural := ["kilometers", "centimeters", "kilograms", "milligrams", "pounds",
+					"pounds", "ounces", "miles per hour", "kilometers per hour",
+					"kilometers per hour", "kilobytes", "megabytes", "hertz",
+					"kilohertz", "megahertz", "gigahertz", "milliseconds", "hours",
 					"hours", "kilowatts", "megawatts", "kilowatt hours", "milliliters", "milliliters",
 					"degrees Celsius", "degrees Fahrenheit"];
 				@months := ["January", "February", "March", "April", "May", "June", "July", "August",
@@ -253,18 +257,9 @@ bundle API.LocalModels {
 			if(@abroad[i] & word->Has('$')) {
 				return 0;
 			};
-			# "1.250 euros": a sum of money without a symbol before it
-			number := core;
-			if(number->Size() > 1) {
-				c := number->Get(0);
-				if(c = '+' | IsDash(c)) {
-					number := Part(number, 1, number->Size());
-				};
-			};
-			if(EitherWay(number)) {
-				if(BesideCurrency(i)) {
-					return 0;
-				};
+			# where the sentence names money, "1.250" may be twelve hundred and fifty of it
+			if(@unclear[i]) {
+				return 0;
 			};
 
 			used := Ranged(i);
@@ -354,6 +349,7 @@ bundle API.LocalModels {
 			Load();
 			@held := Bool->New[count];
 			@abroad := Bool->New[count];
+			@unclear := Bool->New[count];
 			first := 0;
 			for(i := 0; i < count; i += 1;) {
 				if(Ends(i)) {
@@ -367,6 +363,7 @@ bundle API.LocalModels {
 							@abroad[j] := true;
 						};
 					};
+					KeepSums(first, i);
 					first := i + 1;
 				};
 			};
@@ -568,52 +565,77 @@ bundle API.LocalModels {
 			return true;
 		}
 
-		# whether a currency's symbol, code or word stands before the number at i, or after it
-		# and any scale
-		method : private : BesideCurrency(i : Int) ~ Bool {
-			if(i > 0 & SameParagraph(i)) {
-				if(NamesCurrency(i - 1)) {
-					return true;
+		# marks the numbers from first to last that read two ways, where the sentence names
+		# money anywhere: "1.250 US dollars", "the price in euros is 1.250"
+		method : private : KeepSums(first : Int, last : Int) ~ Nil {
+			money := false;
+			looked := false;
+			for(i := first; i <= last; i += 1;) {
+				if(Unclear(@words->Get(i))) {
+					# looked for only where it matters
+					if(<>looked) {
+						looked := true;
+						for(j := first; j <= last & <>money; j += 1;) {
+							money := NamesMoney(@words->Get(j));
+						};
+					};
+					@unclear[i] := money;
 				};
 			};
-			count := @words->Size();
-			j := i + 1;
-			if(j < count & SameParagraph(j)) {
-				if(HasScale(Stripped(@words->Get(j))->ToLower())) {
-					j += 1;
-				};
-			};
-			if(j >= count | <>SameParagraph(j)) {
-				return false;
-			};
-			return NamesCurrency(j);
 		}
 
-		# whether the chunk at i, which holds no number, names a currency: a symbol, a code or
-		# a word
-		method : private : NamesCurrency(i : Int) ~ Bool {
-			word := @words->Get(i);
+		# whether a number in a chunk reads two ways, whatever is written onto it
+		function : private : Unclear(word : String) ~ Bool {
 			size := word->Size();
-			symbol := false;
-			each(j : word) {
-				if(IsDigit(word->Get(j))) {
-					return false;
-				};
-				symbol := symbol | IsSymbol(word->Get(j));
-			};
-			if(symbol) {
-				return true;
-			};
 			start := 0;
 			for(at := 0; at <= size; at += 1;) {
 				split := at = size;
 				if(<>split) {
 					c := word->Get(at);
+					split := <>(IsDigit(c) | c = '.' | c = ',');
+				};
+				if(split) {
+					# without the periods and commas around it
+					begin := start;
+					stop := at;
+					while(begin < stop & <>IsDigit(word->Get(begin))) {
+						begin += 1;
+					};
+					while(stop > begin & <>IsDigit(word->Get(stop - 1))) {
+						stop -= 1;
+					};
+					if(EitherWay(Part(word, begin, stop))) {
+						return true;
+					};
+					start := at + 1;
+				};
+			};
+			return false;
+		}
+
+		# whether a chunk names money: a currency's sign, code or word, alone or with what is
+		# written onto it: "US$1.250", "(MXN):", "US-dollar"
+		function : private : NamesMoney(word : String) ~ Bool {
+			# "zł" and "Kč" have a letter that ends the runs below
+			if(word->Has("z\u0142") | word->Has("K\u010D")) {
+				return true;
+			};
+			others := ["bucks", "quid", "Rs", "kr"];
+			size := word->Size();
+			start := 0;
+			for(at := 0; at <= size; at += 1;) {
+				split := at = size;
+				if(<>split) {
+					c := word->Get(at);
+					if(IsCurrencySign(c)) {
+						return true;
+					};
 					split := <>(IsUpper(c) | IsLower(c));
 				};
 				if(split) {
 					if(at > start) {
-						if(IsCurrency(Part(word, start, at))) {
+						run := Part(word, start, at);
+						if(IsCurrency(run) | Elsewhere(run, "") | IsOneOf(run, others)) {
 							return true;
 						};
 					};
@@ -621,6 +643,16 @@ bundle API.LocalModels {
 				};
 			};
 			return false;
+		}
+
+		# "$", the signs beside it in Latin-1, Unicode's block of currency signs and the
+		# signs other blocks hold
+		function : private : IsCurrencySign(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '$' | (cp >= 0xA2 & cp <= 0xA5) | (cp >= 0x20A0 & cp <= 0x20CF) | cp = 0x058F |
+				cp = 0x060B | cp = 0x09F2 | cp = 0x09F3 | cp = 0x09FB | cp = 0x0AF1 | cp = 0x0BF9 |
+				cp = 0x0E3F | cp = 0x17DB | cp = 0xA838 | cp = 0xFDFC | cp = 0xFE69 | cp = 0xFF04 |
+				cp = 0xFFE0 | cp = 0xFFE1 | cp = 0xFFE5 | cp = 0xFFE6;
 		}
 
 		# whether the chunk at i holds a number in digits: "$5", "(212)", "US$5", "5km", and
