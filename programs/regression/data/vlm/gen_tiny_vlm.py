@@ -229,8 +229,9 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None):
     g.node("Cast", ["value_float"], "value", to=TensorProto.INT64)
     g.node("Greater", ["flag", "half"], "is_picture")
     g.node("Equal", ["ids", "go"], "go_each")
-    g.node("Cast", ["go_each"], "go_int", to=TensorProto.INT64)
-    g.node("ArgMax", ["go_int"], "go_at", axis=0, keepdims=0)
+    # ArgMax of floats: ONNX Runtime 1.19, which the Linux build carries, has none of integers
+    g.node("Cast", ["go_each"], "go_number", to=TensorProto.FLOAT)
+    g.node("ArgMax", ["go_number"], "go_at", axis=0, keepdims=0)
 
     g.node("Sub", ["count", "one"], "last")
     g.node("Sub", ["last", "go_at"], "k")
@@ -277,7 +278,8 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None):
 
 def ort_format(source, target):
     """'source' again in ONNX Runtime's own file format. The format is written by the version
-    that reads it: the one the library ships, 1.22."""
+    that reads it: the one the DirectML build ships, 1.22. ONNX Runtime 1.19, on Linux, does not
+    know an attribute 1.22 writes (smooth_softmax), so the test opens this file only with DirectML."""
     try:
         import onnxruntime
     except ImportError:
