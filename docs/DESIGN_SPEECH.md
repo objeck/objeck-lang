@@ -167,7 +167,8 @@ channels, sample size and length. That is what the handle of the wiring will hol
 Limits, each a refusal with a reason:
 
 - 1 to 32 channels, 1000 to 384000 Hz, at most 4 hours (about 920 MB decoded). The length is checked against
-  the bytes before anything is allocated.
+  the bytes before anything is allocated. `resample_mono` asked for a rate above 16 kHz refuses more than
+  `MAX_SAMPLES` (4 hours at 16 kHz) before any size is narrowed, so the count fits 32 bits.
 - Every size a WAV file states must be true: a RIFF size or a chunk longer than the bytes there is refused, so
   a file cut short is; chunks after the samples are checked as those before them are, a file that ends inside
   a chunk's header is refused, and so is an extensible format whose extension is longer than its chunk. Sample data that is not
@@ -178,7 +179,8 @@ Limits, each a refusal with a reason:
   decodes to the samples of the file it was made from.
 - A WAV file whose samples are in a `LIST` chunk of type `wavl` is not read ([backlog](BACKLOG.md)).
 - A floating point sample that is not a number is refused, with its index. A 64 bit sample too large for a
-  float becomes the largest float.
+  float becomes the largest float, of its own sign: the mean of the channels is held to a float's range
+  before it is resampled, so channels of the largest doubles do not sum to infinity and then to no number.
 - The resampler keeps only the taps inside the window, so its table is at most 16000 rows of about 300
   whatever the rate. torchaudio's own table is `2 * width + rate` long a row, which is tens of GB at a rate
   such as 383999 Hz. A block of 4096 output samples decodes the source frames its kernels reach and no more,
@@ -200,7 +202,7 @@ Two things a caller should know:
 `SuppressTokensAtBeginLogitsProcessor`, `SuppressTokensLogitsProcessor` and, when timestamps are asked for,
 `WhisperTimeStampLogitsProcessor`. Each id comes from `generation_config.json` through a `Rules` value:
 `suppress_tokens`, `begin_suppress_tokens`, `eos_token_id`, `no_timestamps_token_id` and
-`max_initial_timestamp_index`. `check` refuses ids outside the model's vocabulary; `token_probability` is the
+`max_initial_timestamp_index`. `check` refuses ids outside the model's vocabulary (a `max_initial_timestamp_index` past the last timestamp is no limit, as in `transformers`); `token_probability` is the
 softmax of one token, for the no-speech probability.
 
 The timestamp rule's last step asks whether the timestamps together are likelier than the likeliest other
@@ -249,7 +251,7 @@ torchaudio 2.11.1:
 | The rules, 400 cases | the three logits processors | the same tokens suppressed in every case |
 | The timestamp rule within three float steps of level, 300 cases | `WhisperTimeStampLogitsProcessor` | the same in every case; exact arithmetic differs in 15 |
 | The timestamp rule with 1500 small timestamps, 150 cases | `WhisperTimeStampLogitsProcessor` | the same in every case; a sum taken one after another differs in 82 |
-| Resampling 44100, 48000, 8000 and 22050 Hz past the first block of 4096 samples | `resample` on float64 input | 1.5e-7 on the 32 samples at the block's edge and on the mean of every 16 samples |
+| Resampling 44100 and 8000 Hz past the first block of 4096 samples (9000 and 4200 samples) | `resample` on float64 input | 1.5e-7 on every sample |
 
 Not measured: real speech, a real model's tokens (S6), and any platform but Windows x64 and Linux x64.
 

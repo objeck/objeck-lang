@@ -67,7 +67,7 @@ def write(name, lines):
 
 RESAMPLE_CASES = [(44100, 600), (48000, 300), (8000, 100), (22050, 200), (11025, 150), (96000, 700), (16000, 50),
                   (12345, 160), (44100, 1)]
-RESAMPLE_LONG = [(44100, 30000), (48000, 13000), (8000, 4500), (22050, 12000)]
+RESAMPLE_LONG = [(44100, 24806), (8000, 2100)]
 FEATURE_SAMPLES = 500000
 FEATURE_FIRSTS = [0, 12345, 470000]
 FEATURE_FRAMES = [0, 1, 2, 640, 1250, 1900, 2100, 2998, 2999]
@@ -131,26 +131,20 @@ def audio():
         for start in range(0, len(resampled), 4):
             lines.append("   " + " ".join(number(value) + "," for value in resampled[start:start + 4]))
         lines += ["};", ""]
-    # Longer than the 4096 samples the resampler makes at a time: the samples on each side of
-    # each block's edge, and the sum of every 16, so that one wrong sample anywhere fails.
-    lines.append("struct ResampleLong { uint32_t rate; size_t frames; size_t count; size_t edge_first; const double* edge; "
-                 "size_t edge_count; const double* sums; size_t sum_count; };")
+    # Longer than the 4096 samples the resampler makes at a time: every sample, to nine
+    # digits (a float's own precision is seven).
+    lines.append("struct ResampleLong { uint32_t rate; size_t frames; const double* samples; size_t count; };")
     longs = []
     for rate, count in RESAMPLE_LONG:
         signal = torch.from_numpy(lcg(rate + 1, count) / 32768.0)
         resampled = torchaudio.functional.resample(signal, rate, 16000).numpy()
-        assert len(resampled) > 4096 + 64
+        assert len(resampled) > 4096 + 64 and np.isfinite(resampled).all()
         name = f"RESAMPLED_LONG_{rate}"
-        edge = resampled[4096 - 16:4096 + 16]
-        lines.append(f"static const double {name}_EDGE[] = {{")
-        for start in range(0, len(edge), 4):
-            lines.append("   " + " ".join(number(value) + "," for value in edge[start:start + 4]))
-        lines += ["};", f"static const double {name}_SUMS[] = {{"]
-        sums = [resampled[start:start + 16].sum() for start in range(0, len(resampled), 16)]
-        for start in range(0, len(sums), 6):
-            lines.append("   " + " ".join(f"{value:.12g}," for value in sums[start:start + 6]))
+        lines.append(f"static const double {name}[] = {{")
+        for start in range(0, len(resampled), 8):
+            lines.append("   " + " ".join(f"{value:.9g}," for value in resampled[start:start + 8]))
         lines += ["};", ""]
-        longs.append(f"   {{ {rate}, {count}, {len(resampled)}, {4096 - 16}, {name}_EDGE, {len(edge)}, {name}_SUMS, {len(sums)} }},")
+        longs.append(f"   {{ {rate}, {count}, {name}, {len(resampled)} }},")
     lines += ["static const ResampleLong RESAMPLED_LONG[] = {"] + longs + ["};", ""]
     lines.append("struct ResampleGolden { uint32_t rate; size_t frames; const double* samples; size_t count; };")
     lines.append("static const ResampleGolden RESAMPLED[] = {")

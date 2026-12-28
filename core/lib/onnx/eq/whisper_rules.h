@@ -80,11 +80,8 @@ inline bool check(const Rules& rules, int64_t vocabulary, std::string& error) {
          error = "The end token, " + std::to_string(rules.eos) + ", is among the timestamp tokens";
          return false;
       }
-      if(rules.max_initial_timestamp >= vocabulary - rules.no_timestamps - 1) {
-         error = "The largest first timestamp, " + std::to_string(rules.max_initial_timestamp) +
-                 ", is past the model's last timestamp token";
-         return false;
-      }
+      // a max_initial_timestamp past the last timestamp is no limit, as in transformers,
+      // whose slice of what to suppress is then empty
    }
    return true;
 }

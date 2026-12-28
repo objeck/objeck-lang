@@ -336,6 +336,26 @@ static void test_formats() {
    CHECK(decode_copy(wav_of(four, samples), audio, error), "four channels of the largest doubles are read");
    CHECK(audio.samples == std::vector<float>({ 0.0f, most, 0.25f }), "as their mean: silence where they cancel, not the largest float");
 
+   // and the largest doubles there are, all one way, when resampling: the mean is past a
+   // double by a rounding, and the sound keeps its side of zero
+   Format three;
+   three.tag = 3;
+   three.bits = 64;
+   three.channels = 3;
+   three.rate = 8000;
+   for(const double sign : { -1.0, 1.0 }) {
+      samples.clear();
+      for(int i = 0; i < 3 * 40; ++i) {
+         put_double(samples, sign * std::numeric_limits<double>::max());
+      }
+      bool same_side = decode_copy(wav_of(three, samples), audio, error) && audio.samples.size() == 80;
+      for(const float value : audio.samples) {
+         same_side = same_side && std::isfinite(value) && value * sign > 0.0f;
+      }
+      CHECK(same_side && audio.samples[0] * sign > 1e38f && audio.samples[40] == (float)sign * most,
+            "the largest doubles in every channel stay on their side of zero");
+   }
+
    // extensible: the same samples behind the longer header
    Format wide;
    wide.extensible = true;
@@ -623,6 +643,18 @@ static void test_bad_input() {
    format.bits = 8;
    format.rate = MIN_RATE;
    CHECK(refused(wav_of(format, Bytes((size_t)(MAX_SECONDS * MIN_RATE + 1), 128)), "longer than"), "audio longer than the limit");
+
+   // to another rate than 16 kHz: more samples than MAX_SAMPLES are refused before any is
+   // made (11184811 frames from 1 kHz to 384 kHz are 128 more than 32 bits count)
+   const Bytes many(11184811, 128);
+   PcmView view;
+   std::vector<float> resampled(3, 1.0f);
+   CHECK(raw_pcm(many.data(), many.size(), MIN_RATE, 1, 8, false, view, error), "three hours at 1 kHz are audio");
+   CHECK(resampled_length(view.frames, MIN_RATE, MAX_RATE) == 4294967424ull && MAX_SAMPLES < 0xffffffffull,
+         "which at 384 kHz is more samples than 32 bits count");
+   CHECK(!resample_mono(view, resampled, error, MAX_RATE) && resampled.empty() && error.find("more than") != std::string::npos,
+         "more samples than the limit are not made");
+   CHECK(resample_mono(view, resampled, error) && resampled.size() == 11184811ull * 16, "at 16 kHz the same audio is");
 }
 
 // A valid file with bytes changed, cut and grown at random: whatever comes back, nothing is
@@ -733,8 +765,7 @@ static void test_resample() {
    }
    CHECK(cases == 9, "all of torchaudio's cases are there");
 
-   // past the first 4096 samples, which are made a block at a time: the samples on each side
-   // of the first block's edge, and every sample through the sum of each 16
+   // past the first 4096 samples, which are made a block at a time: every sample
    cases = 0;
    for(const ResampleLong& golden : RESAMPLED_LONG) {
       ++cases;
@@ -746,29 +777,26 @@ static void test_resample() {
       if(audio.samples.size() != golden.count) {
          continue;
       }
-      const auto wrong_sums = [&golden](const std::vector<float>& samples) {
-         size_t wrong = 0;
-         for(size_t sum = 0; sum < golden.sum_count; ++sum) {
-            double total = 0.0;
-            for(size_t i = sum * 16; i < std::min(samples.size(), sum * 16 + 16); ++i) {
-               total += samples[i];
-            }
-            wrong += std::fabs(total - golden.sums[sum]) > 16 * 1.5e-7 ? 1 : 0;
+      // a sample that is not a number is wrong: no comparison with one is true
+      const auto wrong = [&golden](const std::vector<float>& samples) {
+         size_t count = 0;
+         for(size_t i = 0; i < golden.count; ++i) {
+            count += std::fabs((double)samples[i] - golden.samples[i]) <= 1.5e-7 ? 0 : 1;
          }
-         return wrong;
+         return count;
       };
-      double worst = 0.0;
-      for(size_t i = 0; i < golden.edge_count; ++i) {
-         worst = std::max(worst, std::fabs((double)audio.samples[golden.edge_first + i] - golden.edge[i]));
-      }
-      CHECK(golden.edge_count == 32 && worst <= 1.5e-7, "the samples on each side of a block's edge are torchaudio's");
-      CHECK(golden.sum_count == (golden.count + 15) / 16 && wrong_sums(audio.samples) == 0, "and so is the sum of every 16 samples");
-      // the sums can tell one wrong sample: the first of the second block with its sign changed
+      CHECK(wrong(audio.samples) == 0, "each sample past the first block is torchaudio's too");
       std::vector<float> changed = audio.samples;
       changed[4096] = -changed[4096];
-      CHECK(std::fabs(audio.samples[4096]) > 1e-4 && wrong_sums(changed) == 1, "one sample of the wrong sign does not pass");
+      CHECK(std::fabs(audio.samples[4096]) > 1e-4 && wrong(changed) == 1, "one sample of the wrong sign does not pass");
+      changed = audio.samples;
+      std::swap(changed[4150], changed[4151]);
+      CHECK(wrong(changed) == 2, "nor two samples exchanged");
+      changed = audio.samples;
+      changed[4150] = std::numeric_limits<float>::quiet_NaN();
+      CHECK(wrong(changed) == 1, "nor a sample that is not a number");
    }
-   CHECK(cases == 4, "all of torchaudio's longer cases are there");
+   CHECK(cases == 2, "all of torchaudio's longer cases are there");
 
    // What a resampler is for, by hand: a tone below half the new rate comes through at its
    // level, and one above it, which would come out as a false tone (12 kHz as 4 kHz), is

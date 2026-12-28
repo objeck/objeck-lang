@@ -48,6 +48,7 @@ const uint32_t TARGET_RATE = 16000;        // what Whisper was trained on
 const uint32_t MIN_RATE = 1000;            // below this it is not sound
 const uint32_t MAX_RATE = 384000;          // the highest rate audio hardware uses
 const uint32_t MAX_CHANNELS = 32;
+const uint64_t MAX_SAMPLES = 4 * 60 * 60 * 16000ull;   // the most samples made: MAX_SECONDS at 16 kHz, which 32 bits count
 const uint64_t MAX_SECONDS = 4 * 60 * 60;  // the longest recording accepted; 4 hours is about 920 MB decoded
 
 const size_t FFT_SIZE = 400;               // 25 ms
@@ -353,11 +354,15 @@ inline bool read_mono(const PcmView& view, uint64_t first, size_t count, double*
          for(uint32_t channel = 0; channel < view.channels; ++channel) {
             sum += sample(at + channel * sample_size) / view.channels;
          }
-         to[i] = sum;
       }
       else {
-         to[i] = sum / view.channels;
+         sum /= view.channels;
       }
+      // No float holds more than the largest float, which is what such a sample becomes;
+      // taken here, so that the resampler's sums of them stay numbers and keep their sign
+      // (the largest doubles would sum to infinity, and infinities of both signs to no number).
+      const double most = std::numeric_limits<float>::max();
+      to[i] = std::max(-most, std::min(most, sum));
    }
    return true;
 }
@@ -412,6 +417,12 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
    const uint64_t divisor = std::gcd(view.rate, to_rate);
    const uint64_t from = view.rate / divisor, to = to_rate / divisor;
    const uint64_t total = resampled_length(view.frames, view.rate, to_rate);
+   if(total > MAX_SAMPLES) {
+      // only at a rate above 16 kHz; checked before any size is cut to a size_t of 32 bits
+      error = "The audio would be " + std::to_string(total) + " samples at " + std::to_string(to_rate) +
+              " Hz, more than the " + std::to_string(MAX_SAMPLES) + " that are made";
+      return false;
+   }
    try {
       samples.resize((size_t)total);
       std::vector<double> input;

@@ -183,10 +183,22 @@ static void test_check() {
    bad.eos = 14;
    CHECK(!check(bad, VOCABULARY, error), "an end token among the timestamps");
    bad = rules;
-   bad.max_initial_timestamp = 7;
-   CHECK(!check(bad, VOCABULARY, error), "a first timestamp limit past the last timestamp");
+   // a first timestamp limit past the last timestamp is no limit: transformers' slice of
+   // what to suppress is empty, and so is what apply suppresses
    bad.max_initial_timestamp = 6;
    CHECK(check(bad, VOCABULARY, error), "a limit that is the last timestamp");
+   for(const int64_t limit : { (int64_t)7, (int64_t)50, std::numeric_limits<int64_t>::max() }) {
+      bad.max_initial_timestamp = limit;
+      CHECK(check(bad, VOCABULARY, error), "a first timestamp limit past the last timestamp is accepted");
+      std::vector<float> first(VOCABULARY, 0.0f);
+      const int64_t prompt[] = { 11 };
+      apply(bad, prompt, 1, 1, first.data(), first.size());
+      bool open = true;
+      for(int token = 0; token < (int)VOCABULARY; ++token) {
+         open = open && (first[token] == 0.0f) == (token > NO_TIMESTAMPS && token != 19);   // 19 is suppressed by name
+      }
+      CHECK(open, "and leaves every timestamp that is not suppressed open to the first token");
+   }
    bad.timestamps = false;
    bad.no_timestamps = -1;
    bad.max_initial_timestamp = 1000;
