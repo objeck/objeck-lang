@@ -923,7 +923,7 @@ inputs, which is what the shape is for.
 
 ### GPU inference: IO binding, half precision, shared sessions
 
-A `Session` chooses its execution provider with the `ep` config key (`cpu`, `cuda`, `tensorrt`, `dml`, `qnn`, `vitisai`, `coreml`). The ONNX Runtime beside `libobjk_onnx` must carry the provider ([Choosing the provider](../core/lib/onnx/README.md#choosing-the-provider)); a session asks the runtime and **refuses** an absent one, so nothing is silently moved to the CPU. CUDA 12, cuDNN 9 and the NVIDIA driver are yours to supply; no Objeck release ships them. `OnnxRuntime->HasProvider("cuda")` asks what is available. A session option, or a provider option ONNX Runtime does not know, is refused with a reason rather than ignored.
+A `Session` chooses its execution provider with the `ep` config key (`cpu`, `cuda`, `tensorrt`, `dml`, `qnn`, `vitisai`, `coreml`). The ONNX Runtime beside `libobjk_onnx` must carry the provider ([Choosing the provider](../core/lib/onnx/README.md#choosing-the-provider)); a session asks the runtime and **refuses** an absent one, so nothing is silently moved to the CPU. CUDA 12, cuDNN 9 and the NVIDIA driver are yours to supply; no Objeck release ships them. `OnnxRuntime->HasProvider("cuda")` asks what is available. A [session option](../core/lib/onnx/README.md#tensorrt-session-options-and-cuda-graphs) (`intra_op_threads`, `graph_optimization` and others) with a value that cannot be read is refused with a reason. Every other key is a provider option, and what happens to an unknown one depends on the provider: CUDA refuses it, `cpu` takes no options and says on standard error that it ignores it, and DirectML accepts it without a message, so check the spelling.
 
 ```ruby
 config := Map->New()<String, String>;
