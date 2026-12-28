@@ -862,7 +862,12 @@ bundle API.LocalModels {
 				};
 			};
 
-			said := String->New();
+			# "a $5 bill", "a $5 million contract": the amount says what kind, so it keeps the singular
+			counted := many;
+			if(sign = 0 & lead->Size() = 0 & after->Size() = 0 & Priced(i, i + used)) {
+				counted := one;
+			};
+
 			point := amount->Find('.');
 			whole := point < 0 ? amount : Part(amount, 0, point);
 			# "$.99"
@@ -884,7 +889,50 @@ bundle API.LocalModels {
 				return 0;
 			};
 			value := Value(digits);
+			hundredths := 0;
+			if(scale = Nil & fraction <> Nil & fraction->Size() = 2 & cent <> Nil) {
+				hundredths := Value(fraction);
+			};
 
+			# "$5 million dollars": the currency is written after the amount as well
+			written : String;
+			rest : String;
+			j := i + used;
+			if(after->Size() = 0 & j < @words->Size() & SameLine(j)) {
+				names := [one, many];
+				if(hundredths > 0) {
+					names := [one, many, cent, cents];
+				};
+				next := @words->Get(j);
+				end := next->Size();
+				while(end > 0 & IsClosing(next->Get(end - 1))) {
+					end -= 1;
+				};
+				head := Part(next, 0, end);
+				if(IsOneOf(head->ToLower(), names)) {
+					# "$5 Dollar General": a capitalized word that starts a name is not the currency
+					if(end = next->Size() & head->Size() > 0 & IsUpper(head->Get(0)) & j + 1 < @words->Size() &
+							SameLine(j + 1) & IsUpper(@words->Get(j + 1)->Get(0))) {
+						return 0;
+					};
+					written := head;
+					rest := Part(next, end, next->Size());
+				}
+				else if(Restated(j, names)) {
+					return 0;
+				};
+			};
+
+			# the currency's words after the number: ours, or else the one written
+			first := value = 1 ? one : counted;
+			space := " ";
+			if(written <> Nil) {
+				first := written;
+				counted := written;
+				space := @gaps->Get(j);
+			};
+
+			said := String->New();
 			if(scale <> Nil) {
 				number := Unsigned(amount, false);
 				if(number = Nil) {
@@ -893,20 +941,20 @@ bundle API.LocalModels {
 				said->Append(number);
 				said->Append(used = 2 ? @gaps->Get(i + 1) : " ");
 				said->Append(scale);
-				said->Append(' ');
-				said->Append(many);
+				said->Append(space);
+				said->Append(counted);
 			}
 			else if(fraction = Nil) {
 				said->Append(Cardinal(value));
-				said->Append(' ');
-				said->Append(value = 1 ? one : many);
+				said->Append(space);
+				said->Append(first);
 			}
 			else if(fraction->Size() = 2 & cent <> Nil) {
-				hundredths := Value(fraction);
 				if(value > 0 | hundredths = 0) {
 					said->Append(Cardinal(value));
-					said->Append(' ');
-					said->Append(value = 1 ? one : many);
+					# with cents to follow, a written word is already said
+					said->Append(hundredths = 0 ? space : " ");
+					said->Append(hundredths = 0 ? first : (value = 1 ? one : many));
 					if(hundredths > 0) {
 						said->Append(" and ");
 					};
@@ -923,8 +971,12 @@ bundle API.LocalModels {
 					return 0;
 				};
 				said->Append(number);
-				said->Append(' ');
-				said->Append(many);
+				said->Append(space);
+				said->Append(written <> Nil ? written : many);
+			};
+			if(written <> Nil) {
+				used += 1;
+				after := rest;
 			};
 
 			out->Append(lead);
@@ -934,6 +986,101 @@ bundle API.LocalModels {
 			out->Append(said);
 			out->Append(after);
 			return used;
+		}
+
+		# whether the currency's word comes after all, as in "US dollars", "Hong Kong
+		# dollars", "hundred dollars" or "million-dollar": no more than three such words on
+		# from the chunk at i, on its line and with nothing between that ends a phrase
+		method : private : Restated(i : Int, names : String[]) ~ Bool {
+			for(k := i; k < i + 4 & k < @words->Size(); k += 1;) {
+				if(<>SameLine(k)) {
+					return false;
+				};
+				word := @words->Get(k);
+				size := word->Size();
+				end := size;
+				while(end > 0 & IsClosing(word->Get(end - 1))) {
+					end -= 1;
+				};
+				head := Part(word, 0, end);
+
+				# any part of "US-dollar", "dollar-denominated" or "dollars/day"
+				start := 0;
+				for(n := 0; n <= head->Size(); n += 1;) {
+					split := n = head->Size();
+					if(<>split) {
+						c := head->Get(n)->As(Int);
+						split := c = '-' | c = '/' | c = '\'' | c = 0x2019;
+					};
+					if(split) {
+						if(IsOneOf(Part(head, start, n)->ToLower(), names)) {
+							return true;
+						};
+						start := n + 1;
+					};
+				};
+
+				# only a qualifier may stand between: "US", "U.S.", "Hong Kong", "hundred"
+				dotted := end = size - 1 & word->Get(end) = '.' & head->Find('.') >= 0;
+				if(end < size & <>dotted) {
+					return false;
+				};
+				if(head->Size() = 0) {
+					return false;
+				};
+				if(<>(IsUpper(head->Get(0)) | head->Equals("hundred") | head->Equals("grand") |
+						head->Equals("mil") | head->Equals("mn") | head->Equals("bn"))) {
+					return false;
+				};
+			};
+			return false;
+		}
+
+		function : private : IsOneOf(word : String, names : String[]) ~ Bool {
+			each(i : names) {
+				if(word->Equals(names[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether "a" or "an" stands before the amount at i and what it is the price of at
+		# next: a closed list of nouns, because any other word may be a verb or the start
+		# of something else
+		method : private : Priced(i : Int, next : Int) ~ Bool {
+			if(i < 1 | next >= @words->Size()) {
+				return false;
+			};
+			if(<>SameLine(i) | <>SameLine(next)) {
+				return false;
+			};
+
+			article := Bare(i - 1);
+			if(<>@words->Get(i - 1)->EndsWith(article)) {
+				return false;
+			};
+			# a capital "A" inside a sentence is a letter: "plan A"
+			if(<>(article->Equals("a") | article->Equals("an") | article->Equals("An") |
+					(article->Equals("A") & <>InSentence(i - 1)))) {
+				return false;
+			};
+
+			noun := Bare(next);
+			if(<>@words->Get(next)->StartsWith(noun)) {
+				return false;
+			};
+			nouns := ["bet", "bill", "bond", "bonus", "budget", "charge", "check", "contract", "coupon",
+				"credit", "deal", "deductible", "deposit", "discount", "donation", "fee", "fine", "fund",
+				"grant", "increase", "investment", "lawsuit", "loan", "note", "payment", "penalty", "price",
+				"prize", "project", "purchase", "refund", "reward", "settlement", "surcharge", "tax",
+				"ticket", "tip", "voucher", "wager"];
+			each(j : nouns) {
+				if(noun->Equals(nouns[j])) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# ------------------------------------------------------------------------------------
@@ -1062,7 +1209,7 @@ bundle API.LocalModels {
 				half := Meridiem(Part(next, 0, end));
 				# "which of the 5 am I": the verb
 				if((next->Equals("am") | next->Equals("AM")) & i + 2 < @words->Size()) {
-					if(Bare(i + 2)->Equals("I")) {
+					if(SameLine(i + 2) & Bare(i + 2)->Equals("I")) {
 						half := Nil;
 					};
 				};

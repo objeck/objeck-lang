@@ -89,6 +89,33 @@ class Test {
 		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros five hundred yen");
 		Reads("$10k $2.5M $3bn $5B", "ten thousand dollars two point five million dollars three billion dollars five billion dollars");
 		Reads("It cost $5 million.", "It cost five million dollars.");
+		# "a" or "an", an amount and what it is the price of
+		Reads("A $5 million contract, a $5 bill.", "A five million dollar contract, a five dollar bill.");
+		Reads("(an $8 fee) and a $2.5M deal, a £5 note, a €20 deposit!",
+			"(an eight dollar fee) and a two point five million dollar deal, a five pound note, a twenty euro deposit!");
+		# anything less clear keeps the plural
+		Reads("a $5 buys lunch, a $5 to him, the $5 bill, $5 fee",
+			"a five dollars buys lunch, a five dollars to him, the five dollars bill, five dollars fee");
+		Reads("a $5, bill me. Plan A $5 fee", "a five dollars, bill me. Plan A five dollars fee");
+		Reads("a $5\nbill and a\n$5 fee", "a five dollars\nbill and a\nfive dollars fee");
+		Reads("a $5.50 fee", "a five dollars and fifty cents fee");
+		# the currency written after the amount too is said once, as written
+		Reads("$5 million dollars, $1 dollar and $5 dollars.", "five million dollars, one dollar and five dollars.");
+		Reads("£5 million pounds sterling, €2bn euros! ¥500 yen", "five million pounds sterling, two billion euros! five hundred yen");
+		Reads("($5 Dollars) and a €5 euro note", "(five Dollars) and a five euro note");
+		Reads("a $5 dollar bill, a $5 million dollar contract", "a five dollar bill, a five million dollar contract");
+		Reads("£0.99 pence, $.50 cents, $5.50 dollars.", "ninety-nine pence, fifty cents, five dollars and fifty cents.");
+		Reads("$5.00 dollars", "five dollars");
+		# another currency's word is not the same word
+		Reads("$5 million euros", "five million dollars euros");
+		Reads("$5 cents", "five dollars cents");
+		# punctuation between them: two different things
+		Reads("$5, dollars rose. $5 Monday. Dollars fell.", "five dollars, dollars rose. five dollars Monday. Dollars fell.");
+		# the word belongs to the amount but is not right after it: all of it stays
+		Kept("$5 million US dollars, $5 U.S. dollars and $5 Hong Kong dollars");
+		Kept("$5 New Zealand dollars. $5 Million Dollars! $5 hundred dollars");
+		Kept("a $5 million-dollar deal, $5 million dollar-denominated bonds, $5 US-dollar notes");
+		Kept("a $5 Dollar General card, $5 dollars/day");
 		Reads("($5.5 billion), €1 thousand!", "(five point five billion dollars), one thousand euros!");
 		Reads("\"$3.\"", "\"three dollars.\"");
 	}
@@ -231,6 +258,11 @@ class Test {
 		Reads("I counted 5\nam I right?", "I counted five\nam I right?");
 		Reads("at 09:00\npm was", "at nine o'clock\npm was");
 		Reads("I counted 5\r\nam I", "I counted five\r\nam I");
+		# a currency word on the next line is not the amount's
+		Reads("$5 million\ndollars", "five million dollars\ndollars");
+		Reads("$5 US\ndollars", "five dollars US\ndollars");
+		# the "I" of a new line says nothing about "am"
+		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
 		# nor a unit, a scale word, a time zone or a year
 		Reads("Weigh 5\nkg now", "Weigh five\nkg now");
 		Reads("Dressing: $5\nthousand island dressing", "Dressing: five dollars\nthousand island dressing");
