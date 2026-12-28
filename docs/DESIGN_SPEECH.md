@@ -15,7 +15,7 @@ second.
 | Old `API.OpenAI.Audio` and `API.Ollama.Audio` | Removed |
 | Local audio input | WAV and raw PCM, then MP3 through the shipped LAME, and FLAC through a vendored public-domain decoder |
 | Generated speech in a log | Stored inline |
-| Local speech output | Included (added 2026-12-28). The model is not chosen yet: it must need nothing under the GPL |
+| Local speech output | Included (added 2026-12-28): Phonon 31M, English only. See below |
 | Not in this release | Streaming transcription or speech, neutral live voice, word timestamps (local), diarization, voice activity detection, beam search and temperature fallback, chunking cloud uploads, Ogg, Opus, M4A and AAC decoding |
 
 ## API
@@ -81,7 +81,7 @@ key scan runs over those bytes too: test its speed on several MB, and that rando
 | `openai` and compatible servers | `/audio/transcriptions`: language, prompt, keywords; timestamps for Whisper-type models, `UNSUPPORTED` for `gpt-transcribe` | `/audio/speech`: voice, instructions, speed 0.25 to 4, mp3, opus, aac, flac, wav, pcm |
 | `gemini` | a chat call with an audio part and a fixed instruction; no timestamps | audio response with a voice; raw PCM wrapped as WAV; no speed |
 | `ollama` | `/v1/audio/transcriptions`: language, prompt | `/v1/audio/speech`: voice, wav or pcm |
-| local | Whisper | a voice model, to be chosen |
+| local | Whisper | Phonon 31M |
 
 The adapters live in `ai_api`. It does not link `net_server`, so the multipart body is built by hand, as the
 Ollama library does. Realtime and live sessions stay provider-specific. Audio inside a conversation stays on
@@ -139,7 +139,33 @@ layouts are refused by name.
 | S5 | `SpeechRecognizer`, `LocalTranscriber` | local `AiModel`, S1, S4 |
 | S6 | Parity, documentation, platforms | S5 |
 | S7 | MP3 and FLAC input | S3 |
-| S8 | Local speech output behind `AiSynthesizer` | S1, the choice of model |
+| S8 | Local speech output behind `AiSynthesizer` (stages V0 to V6 below) | S1 for the adapter |
+
+## Local speech output
+
+**Model:** Gradium's Phonon 31M English through its `onnx-community` export, on the CPU. Weights and voices are
+Apache-2.0 and it needs no phonemizer or dictionary, so nothing under the GPL is involved. Supertonic 3 is the
+fallback; it speaks more languages but its licence restricts use. The multilingual and 40M Phonon checkpoints
+are non-commercial: they are not blocked and not listed as supported. The training data and the origin of the
+voices are not disclosed, and the documentation says so.
+
+**Native:** `voice_generator.h` (the two graphs, their state, the frame loop, PCM out) and `voice_rules.h` with no
+VM code (noise from our own generator, so a seed gives the same audio on every platform; stop and length
+rules). **Objeck:** `VoiceSynthesizer` in `local_models_voice.obs`, `LocalSynthesizer` behind `AiSynthesizer`,
+an English text normaliser (numbers, money, dates, abbreviations; on by default), and in the tokenizer the
+Unigram model, the Metaspace pre-tokenizer and the pattern subset the model's clean-up rules use. Speed control
+and other languages are refused. Precision is fp32; quantized graphs are listed only after a test on each
+platform.
+
+| Stage | Work |
+|---|---|
+| V0 | Download the export; confirm file names, tensors, voices and both graphs on each platform's runtime |
+| V1 | Tokenizer additions and the pattern matcher |
+| V2 | Native loop and rules, tiny graphs |
+| V3 | `VoiceSynthesizer` |
+| V4 | Text normaliser |
+| V5 | `AiSynthesizer` adapter and log |
+| V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
 ## To check early
 
