@@ -11881,12 +11881,17 @@ bundle System.IO.Filesystem {
 		Write string to file
 		@param name filename
 		@param content string to write
-		@return true if the file was written and closed without error, false otherwise
+		@return true if the file was written and closed without error, false otherwise; also false for Nil content, which leaves the file as it was
 		```
 		System.IO.FileWriter->WriteFile("output.txt", "Hello, World!");
 		```
 		~#
 		function : WriteFile(name : String, content : String) ~ Bool {
+			# before the open, which empties the file that is there
+			if(content = Nil) {
+				return false;
+			};
+
 			writer : FileWriter := FileWriter->New(name);
 			if(writer->IsOpen()) {
 				writer->WriteString(content);
@@ -11900,13 +11905,18 @@ bundle System.IO.Filesystem {
 		Write bytes to file
 		@param name filename
 		@param content to write
-		@return true if the file was written and closed without error, false otherwise
+		@return true if the file was written and closed without error, false otherwise; also false for Nil content, which leaves the file as it was
 		```
 		data := Byte[]{72, 101, 108, 108, 111};
 		System.IO.FileWriter->WriteFile("bytes.bin", data);
 		```
 		~#
 		function : WriteFile(name : String, content : Byte[]) ~ Bool {
+			# before the open, which empties the file that is there
+			if(content = Nil) {
+				return false;
+			};
+
 			writer : FileWriter := FileWriter->New(name);
 			if(writer->IsOpen()) {
 				writer->WriteBuffer(content);
@@ -12190,9 +12200,14 @@ bundle System.IO.Filesystem {
 		Write string to file
 		@param name filename
 		@param content string to write
-		@return true if the file was written and closed without error, false otherwise
+		@return true if the file was written and closed without error, false otherwise; also false for Nil content, which leaves the file as it was
 		~#
 		function : WriteFile(name : String, content : String) ~ Bool {
+			# before the open, which empties the file that is there
+			if(content = Nil) {
+				return false;
+			};
+
 			writer : FileWriter := FileWriter->New(name);
 			if(writer->IsOpen()) {
 				writer->WriteString(content);
@@ -12206,9 +12221,14 @@ bundle System.IO.Filesystem {
 		Write bytes to file
 		@param name filename
 		@param content to write
-		@return true if the file was written and closed without error, false otherwise
+		@return true if the file was written and closed without error, false otherwise; also false for Nil content, which leaves the file as it was
 		~#
 		function : WriteFile(name : String, content : Byte[]) ~ Bool {
+			# before the open, which empties the file that is there
+			if(content = Nil) {
+				return false;
+			};
+
 			writer : FileWriter := FileWriter->New(name);
 			if(writer->IsOpen()) {
 				writer->WriteBuffer(content);

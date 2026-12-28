@@ -86,11 +86,14 @@ static bool EncodeMp3(const unsigned char* input, size_t input_size, int sample_
   mp3_output.insert(mp3_output.end(), mp3_buffer.begin(), mp3_buffer.begin() + flush_bytes);
 
   // A VBR stream begins with a frame LAME leaves blank until the whole of it is
-  // encoded. Without it a player has no frame count, and guesses the length.
+  // encoded. Without it a player has no frame count, and guesses the length, so
+  // a stream it cannot be put into is a failure.
   const size_t tag_size = lame_get_lametag_frame(lame_context.get(), mp3_buffer.data(), mp3_buffer.size());
-  if(tag_size > 0 && tag_size <= mp3_buffer.size() && tag_size <= mp3_output.size()) {
-    memcpy(mp3_output.data(), mp3_buffer.data(), tag_size);
+  if(tag_size == 0 || tag_size > mp3_buffer.size() || tag_size > mp3_output.size()) {
+    std::cerr << "LAME encoding error: no VBR tag\n";
+    return false;
   }
+  memcpy(mp3_output.data(), mp3_buffer.data(), tag_size);
 
   return true;
 }

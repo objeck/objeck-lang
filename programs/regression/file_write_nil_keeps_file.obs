@@ -1,0 +1,77 @@
+#~
+# FileWriter->WriteFile and FileReaderWriter->WriteFile with Nil content.
+#
+# Both opened the file before they looked at the content, and opening empties it:
+# a Nil from whatever made the content (an encoder that refused its input, say)
+# erased the file that was there, and the program then ended on the Nil. The call
+# has to return false and leave the name as it was, a file or nothing.
+~#
+
+use System.IO.Filesystem;
+
+class FileWriteNilTest {
+	@failures : Int;
+	@path : String;
+
+	function : Main(args : String[]) ~ Nil {
+		FileWriteNilTest->New()->Run();
+	}
+
+	New() {
+		@failures := 0;
+		@path := "{$System.Runtime->GetTempDir()}/write_nil_{$System.Runtime->GetProcessId()}.txt";
+	}
+
+	method : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+		}
+		else {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	method : Seed() ~ Nil {
+		Check("the old file is written", FileWriter->WriteFile(@path, "old contents"));
+	}
+
+	method : Kept(what : String, written : Bool) ~ Nil {
+		Check("{$what} returns false", <>written);
+		content := FileReader->ReadFile(@path);
+		Check("{$what} leaves the old file", content <> Nil & content->Equals("old contents"));
+	}
+
+	method : Run() ~ Nil {
+		Seed();
+		Kept("FileWriter, Nil bytes", FileWriter->WriteFile(@path, Nil->As(Byte[])));
+		Seed();
+		Kept("FileWriter, Nil string", FileWriter->WriteFile(@path, Nil->As(String)));
+		Seed();
+		Kept("FileReaderWriter, Nil bytes", FileReaderWriter->WriteFile(@path, Nil->As(Byte[])));
+		Seed();
+		Kept("FileReaderWriter, Nil string", FileReaderWriter->WriteFile(@path, Nil->As(String)));
+
+		# and where there was no file, none is made
+		File->Delete(@path);
+		FileWriter->WriteFile(@path, Nil->As(Byte[]));
+		FileWriter->WriteFile(@path, Nil->As(String));
+		FileReaderWriter->WriteFile(@path, Nil->As(Byte[]));
+		FileReaderWriter->WriteFile(@path, Nil->As(String));
+		Check("Nil content makes no file", <>File->Exists(@path));
+
+		# empty content is content: it empties the file
+		Seed();
+		Check("empty bytes are written", FileWriter->WriteFile(@path, Byte->New[0]));
+		Check("empty bytes empty the file", File->Size(@path) = 0);
+		File->Delete(@path);
+
+		if(@failures = 0) {
+			"All tests passed"->PrintLine();
+		}
+		else {
+			"{$@failures} test(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

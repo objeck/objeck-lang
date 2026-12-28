@@ -9,8 +9,17 @@ class Test {
 			bytes_in := FileReader->ReadBinaryFile(args[0]);
 			# the speech services' PCM: 24000 Hz, mono
 			bytes_out := Lame->PcmToMp3(bytes_in, 24000, 1);
-			FileWriter->WriteFile(file_out, bytes_out);
-			"Wrote: {$file_out}..."->PrintLine();
+			if(bytes_out = Nil) {
+				"Could not encode the input, {$file_out} was not written"->ErrorLine();
+				return;
+			};
+
+			if(FileWriter->WriteFile(file_out, bytes_out)) {
+				"Wrote: {$file_out}..."->PrintLine();
+			}
+			else {
+				"Could not write: {$file_out}"->ErrorLine();
+			};
 		};
 	}
 }

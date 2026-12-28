@@ -783,6 +783,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **An MP3 from `Lame->PcmToMp3` states its length.** The VBR header frame at its start was left blank, so
   a player had to guess the duration and could not seek accurately. An encoding error also gives `Nil` now,
   where it gave the part encoded before it. Test: `lame_encode_test`.
+- **`WriteFile` with `Nil` content leaves the file alone and returns `false`** (`FileWriter->WriteFile` and
+  `FileReaderWriter->WriteFile`, both for text and for bytes). The file was opened, which empties it, before
+  the content was looked at: what was there was lost, and the program then ended on the `Nil`. Test:
+  `file_write_nil_keeps_file`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

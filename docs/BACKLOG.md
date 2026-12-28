@@ -50,6 +50,12 @@ goes on. Remove an entry in the change that fixes it.
 | `ReadLine` on a UDP socket keeps the first 8191 bytes of a larger datagram | The rest is lost | Use `ReadBuffer` with a large buffer |
 | `ReadLine` on a socket or pipe returns a line longer than 8191 bytes in pieces, and a Windows pipe can split a line written in two parts | One line reads as two | Join pieces until the line end, or read bytes |
 
+## Runtime
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| An allocation that fails, in a program or for the result of a library call, ends the program and cannot be caught | `>>> Unable to allocate memory of size: N <<<` and exit status 1 | Work on the data in smaller pieces, or give the machine more memory |
+
 ## Model cache
 
 | Issue | What a user sees | Workaround |

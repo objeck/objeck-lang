@@ -117,8 +117,12 @@ class WavToMp3 {
       "encoding failed"->ErrorLine();
       return;
     };
-    FileWriter->WriteFile("speech.mp3", mp3);
-    "wrote speech.mp3 from {$(pcm->Size())} bytes of samples, {$rate} Hz, {$channels} channel(s)"->PrintLine();
+    if(FileWriter->WriteFile("speech.mp3", mp3)) {
+      "wrote speech.mp3 from {$(pcm->Size())} bytes of samples, {$rate} Hz, {$channels} channel(s)"->PrintLine();
+    }
+    else {
+      "could not write speech.mp3"->ErrorLine();
+    };
   }
 
   # a number of the header, stored low byte first
