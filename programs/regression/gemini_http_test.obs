@@ -836,6 +836,7 @@ class GeminiHttpTest {
 		TestBrokenEvent();
 		TestBrokenAndBlocked();
 		TestReplayedArguments();
+		TestBrokenOfTwo();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -4018,7 +4019,13 @@ class GeminiHttpTest {
 			Same("{$i}: the text before it", Value(body, "contents/[1]/parts/[0]/text"), "let me see");
 			Same("{$i}: the other call as it was", Value(body, "contents/[1]/parts/[2]/functionCall/args/a"), "1");
 			raw := reply->GetRaw();
-			Check("{$i}: the reply still says what the model wrote", <>Value(raw, "candidates/[0]/content/parts/[1]/functionCall/args")->Equals("{}"));
+			wrote := raw->FindElements("candidates/[0]/content/parts/[1]/functionCall/args");
+			fixture := JsonParser->TextToElement(J("{'a':" + kinds[i] + "}"))->Get("a");
+			same := false;
+			if(wrote <> Nil) {
+				same := wrote->GetType() = fixture->GetType() & wrote->ToString()->Equals(fixture->ToString());
+			};
+			Check("{$i}: the reply still says what the model wrote", same);
 		};
 
 		# the other spelling
@@ -4031,6 +4038,53 @@ class GeminiHttpTest {
 		conversation->AddToolResult("c1", "f", "no", true);
 		body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
 		Same("function_call too", Value(body, "contents/[1]/parts/[0]/function_call/args"), "{}");
+
+		# one spelling null beside the other: the call is replaced under the one that holds it
+		spellings := ["functionCall", "function_call"];
+		each(i : spellings) {
+			held := spellings[i];
+			beside := spellings[1 - i];
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'" + beside + "':null,'" + held + "':{'name':'f','id':'c1','args':[]}}]},'finishReason':'STOP'}]}");
+			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+			Check("{$held} beside a null: a call", reply->IsOk() & Calls(reply) = 1);
+			conversation := AiConversation->New();
+			conversation->AddUser("hi");
+			conversation->AddAssistant(reply, "gemini");
+			conversation->AddToolResult("c1", "f", "no", true);
+			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
+			Same("{$held} beside a null: replaced", Value(body, "contents/[1]/parts/[0]/{$held}/args"), "{}");
+			turn := body->FindElements("contents/[1]");
+			again := Gem("test-key")->ParseBody(J("{'candidates':[{'content':") + turn->ToString() + J(",'finishReason':'STOP'}]}"));
+			Check("{$held} beside a null: what is sent can be read", again->IsOk() & Calls(again) = 1);
+		};
+	}
+
+	function : TestBrokenOfTwo() ~ Nil {
+		"-- one of two answers broken: reported at once, with its reason"->PrintLine();
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetCandidateCount(2);
+		partly := Data("{'candidates':[{'index':0,'content':{'parts':[{'text':'so far '}]}}]}");
+		broken := Data("{'candidates':[{'index':1,'finishReason':'MALFORMED_RESPONSE'}]}");
+		ends := ["", "data: [DONE]\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(partly + broken + ends[i]);
+			stream := Gem("test-key")->Stream(request);
+			Same("{$i}: what came before", Handed(stream), "text:so far ;");
+			Broken("{$i}: the other unfinished", stream->GetReply(), "MALFORMED_RESPONSE");
+			Broken("{$i}: the same, recorded", Got(Gem("test-key")->ParseStream(J(partly + broken + ends[i]))), "MALFORMED_RESPONSE");
+		};
+
+		# the connection stays open: the other answer is not waited for
+		Reset();
+		PushOpenEvents(broken, -1, 5000, false);
+		timer := System.Time.Timer->New(true);
+		reply := Got(Gem("test-key")->Stream(request));
+		elapsed := timer->GetElapsedTime();
+		Broken("held open", reply, "MALFORMED_RESPONSE");
+		Check("held open: not waited for", elapsed < 4.0);
+		System.Concurrency.Thread->Sleep(4000);
 	}
 
 	function : TestStreamEdges() ~ Nil {
