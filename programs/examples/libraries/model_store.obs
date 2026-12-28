@@ -46,7 +46,7 @@ class Models {
       # the first time: resolve the revision, download, and write the commit, the licence and
       # each file's size and SHA-256 to the lock file
       repo := "Xenova/distilbert-base-uncased-finetuned-sst-2-english";
-      folder := store->Add(name, repo, ["config.json", "tokenizer.json", "onnx/model.onnx"]);
+      folder := store->Add(name, repo, ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"]);
     }
     else {
       # afterwards: exactly the locked files, or an error. Nothing is asked of the Hub when

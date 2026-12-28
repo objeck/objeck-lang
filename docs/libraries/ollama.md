@@ -167,12 +167,17 @@ class DescribeOllama {
     conversation := AiConversation->New();
     conversation->AddUserParts(parts);
     # a model that reads images, such as llava
-    OllamaModel->New("llava")->Generate(AiRequest->New(conversation))->GetText()->PrintLine();
+    reply := OllamaModel->New("llava")->Generate(AiRequest->New(conversation));
+    text := reply->IsOk() ? reply->GetText() : reply->GetError();
+    text->PrintLine();
 
     # one vector for each text
     vectors := OllamaEmbedder->New("nomic-embed-text")->Embed(["How fast does moss grow?"]);
     if(vectors->IsOk()) {
       "{$(vectors->GetDimension())} dimensions"->PrintLine();
+    }
+    else {
+      vectors->GetError()->PrintLine();
     };
   }
 }

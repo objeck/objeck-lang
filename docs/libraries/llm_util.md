@@ -138,7 +138,7 @@ no answer (TRANSPORT): the model call failed: no response from the Ollama server
 
 That is without an Ollama server running. With one, the program prints the JSON object.
 
-`StructuredCall` puts the schema in the system prompt and checks the reply in your program, so it works the same with every model. A reply cut off at the model's output limit (stop reason `length`) is never taken, even when what is left fits the schema (`12` of `12345`) or repair could close it: it is retried, and the last one ends as a failure that says so. `SetNativeSchema(true)` also sends the schema with the request, for a model that takes one; of the models here only `ScriptedModel` does today, and the others refuse the call as `UNSUPPORTED`.
+`StructuredCall` puts the schema in the system prompt and checks the reply in your program, so it works the same with every model. A reply cut off at the model's output limit (stop reason `length`) is never taken, even when what is left fits the schema (`12` of `12345`) or repair could close it: it is retried, and the last one ends as a failure that says so. `SetNativeSchema(true)` also sends the schema with the request, for a model that takes one: `AnthropicModel`, the Gemini models, `OllamaModel` and `ScriptedModel` do, and `OpenAIChatModel` refuses the call as `UNSUPPORTED`.
 
 For a single request of your own, `reply->GetJson()` reads the reply as JSON and holds it to the schema set with `AiOptions->SetSchema` (see [AI models](ai_api.md#json-that-fits-a-schema)).
 

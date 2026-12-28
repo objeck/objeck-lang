@@ -1727,7 +1727,12 @@ class LocalAgent {
     agent := Agent->New(OllamaModel->New("qwen3:8b"), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
     result := agent->Run("What is 17 plus 25? Use the add tool.");
-    "answer: {$(result->GetText())}"->PrintLine();
+    if(result->IsCompleted()) {
+      "answer: {$(result->GetText())}"->PrintLine();
+    }
+    else {
+      "run ended ({$(result->GetStopReason())}): {$(result->GetError())}"->PrintLine();
+    };
   }
 }
 ```

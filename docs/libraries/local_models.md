@@ -27,7 +27,7 @@ class Models {
     folder : String;
     if(store->GetCommit("sentiment") = Nil) {
       # the first time: resolve, download, and write the lock file
-      folder := store->Add("sentiment", repo, ["config.json", "tokenizer.json", "onnx/model.onnx"]);
+      folder := store->Add("sentiment", repo, ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"]);
     }
     else {
       # afterwards: exactly the locked files, or an error
