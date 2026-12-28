@@ -157,3 +157,11 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## MP3 writer
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The Lame WAV example accepts a file whose RIFF header claims more bytes than it has | A damaged file with all its samples is encoded | Check the file first |
+| The Lame examples exit with status 0 when a conversion fails | A script may use an older output file | Check for the printed error |
+| Two Lame tests are loose: a one-sample clip with no audio frames passes, and an empty array passes as `Nil` | Nothing today |  |
