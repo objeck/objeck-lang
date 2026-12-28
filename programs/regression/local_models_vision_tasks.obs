@@ -341,7 +341,21 @@ class LocalModelsVisionTasks {
 		Refused("no_size.json", "size");
 		Refused("no_pad.json", "pad");
 		Refused("wrong_size.json", "8x8");
-		Refused("shortest.json", "shape");
+		# a 4 x 4 graph: a shortest edge of 5 never gives that size, one of 4 does for a square
+		# picture
+		Refused("shortest_never.json", "shortest edge of 5");
+		square := ImageClassifier->New("data/vision", Cpu("shortest.json"));
+		Report("a shortest edge that can give the size opens", square->IsOpen());
+		if(square->IsOpen()) {
+			Report("a square picture fits", square->Classify(Bytes("red"), 1) <> Nil);
+			Report("a wide one does not", square->Classify(Bytes("wide"), 1) = Nil);
+			Says("its size is said", square->GetError(), "6x4");
+			Report("and the next square one fits", square->Classify(Bytes("red"), 1) <> Nil);
+		}
+		else {
+			square->GetError()->PrintLine();
+		};
+		square->Close();
 		Refused("model_outside.json", "not a file of the folder");
 		Refused("bad_two_inputs.json", "one image");
 		Refused("bad_one_channel.json", "3");
@@ -465,6 +479,14 @@ class LocalModelsVisionTasks {
 		};
 		Report("embed_narrow opens", unpooled->IsOpen());
 		unpooled->Close();
+		unsaid := ["embed_unsaid_mean", "embed_unsaid_cls"];
+		each(i : unsaid) {
+			name := unsaid[i];
+			which := ImageEmbedder->New("data/vision", Cpu("{$name}.json"));
+			Report("{$name}: pooling which of two outputs", <>which->IsOpen());
+			Says("{$name} is told", which->GetError(), "name the one to pool");
+			which->Close();
+		};
 		max := ImageEmbedder->New("data/vision", Cpu("embed_max.json"));
 		Report("another pooling does not open", <>max->IsOpen());
 		Says("is said", max->GetError(), "cls");

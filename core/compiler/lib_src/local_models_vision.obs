@@ -750,9 +750,15 @@ class OneBox implements DetectionDecoder {
 				@input_height := made_height;
 			}
 			else if(graph_width > 0 | graph_height > 0) {
-				# with one side left open a shortest edge can give the other, image by image
+				# A shortest edge makes an image's lesser side that long, so two fixed sides are
+				# reached by some images when the lesser is it, and by none otherwise. With one
+				# side open it can give the other, image by image
 				if(graph_width > 0 & graph_height > 0 & <>@preprocessor->KeepsSize()) {
-					return Fail("the graph takes images of one size ({$got}) and the folder's settings keep the image's shape: add a \"crop\" or another \"resize\"");
+					edge := @preprocessor->GetShortestEdge();
+					lesser := graph_width < graph_height ? graph_width : graph_height;
+					if(edge <> lesser) {
+						return Fail("the graph takes images of one size ({$got}), which a shortest edge of {$edge} never gives: add a \"crop\" or another \"resize\"");
+					};
 				};
 				# each image has to come to the size the graph fixes
 				@only_width := graph_width;
@@ -983,6 +989,22 @@ class OneBox implements DetectionDecoder {
 			return list;
 		}
 
+		#~
+		@hidden
+		~#
+		# Why a setting that is about one output's numbers cannot be used when the graph has
+		# several and "output" names none; else Nil
+		method : public : Unsaid(setting : String) ~ String {
+			names := @session->GetModelInfo()->GetOutputNames();
+			if(ImageSettings->Member(@description, "output") <> Nil | names->Size() < 2) {
+				return Nil;
+			};
+			return "{$@description_name}: \"{$setting}\" is set and the graph has the outputs {$Listed(names)}: name the one to pool with \"output\"";
+		}
+
+		#~
+		@hidden
+		~#
 		# the row of numbers of a [1, n] output, or [n], or [1, n, 1, 1]
 		method : public : Row(output : Tensor) ~ Float[] {
 			shape := output->GetShape();
@@ -1383,6 +1405,13 @@ embedder->Close();
 			if(<>@model->Open(config, true)) {
 				@error := @model->GetError();
 				return;
+			};
+			if(@pooling <> 0) {
+				@error := @model->Unsaid("pooling");
+				if(@error <> Nil) {
+					@model->Close();
+					return;
+				};
 			};
 			@output := @model->PickOutput(["image_embeds", "pooler_output", "embeddings"]);
 			if(@output = Nil) {

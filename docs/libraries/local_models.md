@@ -267,7 +267,7 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `labels` | classifier, object detector | a list of names, or a file with one on each line |
 | `activation` | classifier | `softmax`, `sigmoid` or `none` |
 | `output` | classifier, embedders | the graph's output to read |
-| `pooling` | image embedder | for an output with a row per patch: `cls` or `mean` |
+| `pooling` | image embedder | for an output with a row per patch: `cls` or `mean`; a graph with several outputs then needs `output` |
 | `normalize` | embedders | `false` keeps the numbers as the model gives them |
 | `decoder` | detectors | `yolo-v8` or `scrfd` |
 | `iou` | detectors | the overlap above which the weaker of two boxes is dropped (0.45; faces 0.4) |
@@ -282,13 +282,15 @@ The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned rou
 | `image` setting | Meaning |
 |---|---|
 | `size` | `[width, height]`; without it, the graph's own |
-| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes one side only, a picture whose side comes out another size is refused |
+| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes a side, a picture whose side comes out another size is refused; a graph that fixes both opens only when `shortest_edge` is the lesser of the two |
 | `crop` | `[width, height]` cut from the middle |
 | `pad` | the gray a letterbox is filled with, required for one |
 | `filter` | `opencv-linear` (the default), or Pillow's `nearest`, `bilinear`, `bicubic`, `box`, `hamming`, `lanczos` |
 | `color` | `rgb` or `bgr`, required |
 | `scale`, `mean`, `std` | the input is (pixel * `scale` - `mean`) / `std`; `scale` is required |
 | `layout` | `nchw` or `nhwc`, where the graph's shape does not say |
+
+A picture is read as 8 bits a channel. A PNG of 16 bits is converted as Pillow's `convert("RGB")` converts it, which is what a `transformers` pipeline feeds a model: a gray one is clipped at 255, one with color or alpha keeps the high byte. Any other file deeper than 8 bits (a 16-bit TIFF or PGM, say) is refused; save it as 8 bits, scaled the way your data means.
 
 The descriptions for the InsightFace models:
 

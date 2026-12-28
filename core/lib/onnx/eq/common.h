@@ -2464,6 +2464,9 @@ static void phi3_vision_inf(VMContext& context) {
       auto vf_info = vision_outputs[0].GetTensorTypeAndShapeInfo();
       auto vf_shape = vf_info.GetShape();
       auto vf_type = vf_info.GetElementType();
+      if(vf_shape.size() != 3 || vf_shape[0] != 1 || vf_shape[1] < 1 || vf_shape[2] < 1) {
+         throw output_refused("the image tower's output is not [1, tokens, hidden]");
+      }
       int64_t vf_tokens = vf_shape[1];
       int64_t hidden_size = vf_shape[2];
       std::wcerr << L"=> Visual features: [" << vf_shape[0] << L"," << vf_tokens
@@ -2504,7 +2507,18 @@ static void phi3_vision_inf(VMContext& context) {
          embed_in_names, embed_inputs.data(), embed_inputs.size(),
          embed_out_names, 1);
 
-      // inputs_embeds: [1, seq_len, hidden_size]
+      // inputs_embeds: [1, seq_len, hidden_size]. The visual features are written into it, so
+      // it has to be of the image tower's hidden size and hold a row for each token
+      const auto check_embeds = [hidden_size](const Ort::Value& embeds, int64_t tokens) {
+         const auto shape = embeds.GetTensorTypeAndShapeInfo().GetShape();
+         if(shape.size() != 3 || shape[0] != 1 || shape[1] != tokens) {
+            throw output_refused("the text embedding's output is not [1, tokens, hidden]");
+         }
+         if(shape[2] != hidden_size) {
+            throw output_refused("the image tower's hidden size is not the text embedding's");
+         }
+      };
+      check_embeds(embed_outputs[0], seq_len);
       auto embed_type = embed_outputs[0].GetTensorTypeAndShapeInfo().GetElementType();
 
       // Step 5: Fuse visual features into embeddings at placeholder positions
@@ -2772,6 +2786,7 @@ static void phi3_vision_inf(VMContext& context) {
                embed_out_names, 1);
 
             // Re-fuse visual features
+            check_embeds(step_embed_out[0], step_seq);
             auto se_type = step_embed_out[0].GetTensorTypeAndShapeInfo().GetElementType();
             if(se_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 && vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
                uint16_t* ed = step_embed_out[0].GetTensorMutableData<uint16_t>();

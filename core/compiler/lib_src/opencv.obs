@@ -482,7 +482,9 @@ image := Image->Load(raw);
 		#~
 		Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image
 		and one with an alpha channel become three channels, and the EXIF orientation is
-		applied. Load keeps what the file holds; a model wants this one.
+		applied. Load keeps what the file holds; a model wants this one. A PNG of 16 bits a
+		channel is converted as Pillow's convert("RGB") does it (a gray one is clipped at 255,
+		others keep the high byte); other files deeper than 8 bits are refused.
 		@param image_bytes the bytes of an image file
 		@return the image; Nil when the bytes are not one
 

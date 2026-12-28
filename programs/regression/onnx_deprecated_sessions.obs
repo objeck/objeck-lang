@@ -211,6 +211,27 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
+	# Phi3VisionSession, which is not deprecated: an image tower that does not answer
+	# [1, tokens, hidden] is refused, as are a text embedding that does not answer one row of the
+	# same hidden size for each token
+	function : Saw(tower : String, embed : String, picture : Byte[], answers : Bool) ~ Nil {
+		session := Phi3VisionSession->New("data/vision/{$tower}.onnx",
+			"data/vision/{$embed}.onnx", "data/vision/session_phi3v_decoder.onnx", Cpu());
+		Report("{$tower} opens", session->IsOpen());
+		result := session->Generate(picture, [1], [3], 2, 0.0, [99]);
+		if(<>answers) {
+			Report("{$tower} is refused", result = Nil);
+		}
+		else {
+			Report("{$tower} answers", result <> Nil);
+			if(result <> Nil) {
+				tokens := result->GetTokens();
+				Report("{$tower}: its tokens", tokens->Size() = 2 & tokens[0] = 2 & tokens[1] = 2);
+			};
+		};
+		session->Close();
+	}
+
 	function : Generated(model : String, answers : Bool) ~ Nil {
 		session := Phi3Session->New("data/vision/{$model}.onnx", Cpu());
 		Report("{$model} opens", session->IsOpen());
@@ -311,6 +332,14 @@ class OnnxDeprecatedSessions {
 		NotPosed("session_openpose_fp64", picture);
 		# heatmaps under 8 x 8 are not taken for heatmaps
 		NotPosed("session_openpose_small", picture);
+
+		embed := "session_phi3v_embed";
+		Saw("session_phi3v", embed, picture, true);
+		Saw("session_phi3v_flat", embed, picture, false);
+		Saw("session_phi3v_batch", embed, picture, false);
+		Saw("session_phi3v_narrow", embed, picture, false);
+		Saw("session_phi3v_wide", embed, picture, false);
+		Saw("session_phi3v", "session_phi3v_embed_short", picture, false);
 
 		Generated("session_slm", true);
 		Generated("session_slm_int", false);

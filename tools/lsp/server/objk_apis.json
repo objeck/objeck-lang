@@ -7321,7 +7321,7 @@
 			}
 		},
 		"API.Onnx.YoloSession": {
-			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.",
+			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.\n\nEach class's score is taken for its probability, as a standard Ultralytics export gives it. A model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the program's own, or an export with its sigmoid.",
 			"functions": {
 				"Inference": {
 					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\nlabels := [\"person\", \"car\", \"dog\"];\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
@@ -8909,7 +8909,7 @@
 					"descriptions": ["**Load image from file**\n\n```function : Load(image_path:String) ~ API.OpenCV.Image```\n\n\n\nimage_path: String\n\nreturn: API.OpenCV.Image\n\n```\nimage := Image->Load(\"photo.jpg\");\nif(<>image->IsEmpty()) {\n  \"Loaded: {$image->Columns()}x{$image->Rows()}\"->PrintLine();\n};\n```", "**Load image from bytes**\n\n```function : Load(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nraw := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->Load(raw);\n\"Rows: {$image->Rows()}, Cols: {$image->Columns()}\"->PrintLine();\n```"]
 				},
 				"LoadColor": {
-					"descriptions": ["**Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image and one with an alpha channel become three channels, and the EXIF orientation is applied. Load keeps what the file holds; a model wants this one.**\n\n```function : LoadColor(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nbytes := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->LoadColor(bytes);\n```"]
+					"descriptions": ["**Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image and one with an alpha channel become three channels, and the EXIF orientation is applied. Load keeps what the file holds; a model wants this one. A PNG of 16 bits a channel is converted as Pillow's convert(\"RGB\") does it (a gray one is clipped at 255, others keep the high byte); other files deeper than 8 bits are refused.**\n\n```function : LoadColor(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nbytes := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->LoadColor(bytes);\n```"]
 				},
 				"MedianBlur": {
 					"descriptions": ["**Applies median blur to the image**\n\n```method : public : MedianBlur(ksize:Int) ~ Image```\n\n\n\nksize: Int\n\nreturn: Image\n\n```\nimage := Image->Load(\"noisy.jpg\");\ndenoised := image->MedianBlur(3);\ndenoised->Save(\"denoised.jpg\");\n```"]
@@ -17360,7 +17360,7 @@
 			}
 		},
 		"Query.Structured.Vision.ImageHeader": {
-			"description": "An image's format and size, read from the first bytes of its file without decoding it: PNG, JPEG, BMP, GIF and WebP",
+			"description": "An image's format and size, read from the first bytes of its file without decoding it: PNG, JPEG, BMP, GIF and WebP. The size is the picture's as it is shown: where a JPEG's or a PNG's EXIF orientation turns it a quarter round, width and height are the turned ones, as the pixels a detector decodes are",
 			"functions": {
 				"GetChannels": {
 					"descriptions": ["**Gets the color channels: 1 grey, 2 grey and alpha, 3 color (also for a palette), 4 color and alpha**\n\n```method : public : GetChannels() ~ Int```\n\n\n\nreturn: Int"]
@@ -17400,7 +17400,7 @@
 			}
 		},
 		"Query.Structured.Vision.VisionSource": {
-			"description": "A folder of images as two tables. Image files are those named .png, .jpg, .jpeg, .bmp, .gif or .webp, in name order, with every subfolder's after its own folder's when recursive.\n\n- 'images': id, path, name, folder (the subfolder below the root, '' at the top), format, width, height, channels, bytes (file size), modified, detections (how many objects were found; empty with no detector) and error (why the file could not be read or the detector failed; empty otherwise). Format, size and channels come from the file's header, without decoding the image.\n- 'detections': id, image_id (the image's id), path, label, class_id, score, x, y, width, height and area, one row per object found, with the box in the image's pixels.\n\nA file that is not the image its name says is a row with an error, not a failure of the whole load, and so is an image the detector could not process. A scan hint's row limit caps how many images are read.",
+			"description": "A folder of images as two tables. Image files are those named .png, .jpg, .jpeg, .bmp, .gif or .webp, in name order, with every subfolder's after its own folder's when recursive.\n\n- 'images': id, path, name, folder (the subfolder below the root, '' at the top), format, width, height, channels, bytes (file size), modified, detections (how many objects were found; empty with no detector) and error (why the file could not be read or the detector failed; empty otherwise). Format, size and channels come from the file's header, without decoding the image; width and height are the picture's as shown, its EXIF orientation applied (see ImageHeader).\n- 'detections': id, image_id (the image's id), path, label, class_id, score, x, y, width, height and area, one row per object found, with the box in the image's pixels.\n\nA file that is not the image its name says is a row with an error, not a failure of the whole load, and so is an image the detector could not process. A scan hint's row limit caps how many images are read.",
 			"functions": {
 				"GetError": {
 					"descriptions": ["**Gets the reason the last load failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -38730,6 +38730,7 @@
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
+		"GetShortestEdge": ["API.LocalModels.ImagePreprocessor"],
 		"GetSource": ["API.AI.AiReply"],
 		"GetText": ["API.Google.Gemini.EndPoint"],
 		"GetThread": ["API.AI.AiStream"],
@@ -38885,6 +38886,7 @@
 		"Restored": ["API.AI.AiLog"],
 		"Retext": ["API.AI.AiPart"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
+		"Row": ["API.LocalModels.DetectionDecoder"],
 		"RunAgent": ["API.Agent.AgentScope"],
 		"RunImage": ["API.Onnx.Session"],
 		"RunScoped": ["API.Agent.Agent"],
@@ -38956,6 +38958,7 @@
 		"Truncate": ["API.AI.AiConversation"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
+		"Unsaid": ["API.LocalModels.DetectionDecoder"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AnthropicModel"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],

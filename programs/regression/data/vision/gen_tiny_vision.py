@@ -306,6 +306,34 @@ def old_generator():
     graph("session_slm_heads", TensorProto.FLOAT, TensorProto.FLOAT, heads=2)
 
 
+def old_vision():
+    """For API.Onnx's Phi3VisionSession: an image tower that answers 'features' for any picture,
+    a text embedding that answers zeros, and a decoder whose next token is 2."""
+    size = [1, 17, 3, 336, 336]
+    for name, features in (("session_phi3v", np.zeros((1, 2, 3), dtype=np.float32)),
+                           ("session_phi3v_flat", np.zeros((2, 3), dtype=np.float32)),
+                           ("session_phi3v_batch", np.zeros((2, 2, 3), dtype=np.float32)),
+                           # a hidden size under and over the text embedding's 3
+                           ("session_phi3v_narrow", np.zeros((1, 2, 2), dtype=np.float32)),
+                           ("session_phi3v_wide", np.zeros((1, 2, 64), dtype=np.float32))):
+        save(name, [node("Identity", ["features"], "visual_features")],
+             [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+             [value_info("visual_features", list(features.shape))], [("features", features)])
+    save("session_phi3v_embed", [node("Cast", ["input_ids"], "ids", to=TensorProto.FLOAT),
+                                 node("Unsqueeze", ["ids", "two"], "column"),
+                                 node("Mul", ["column", "none"], "inputs_embeds")],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, "sequence", 3])], [("two", ints(2)), ("none", floats(0, 0, 0))])
+    # one token's embedding, however many it is asked for
+    save("session_phi3v_embed_short", [node("Identity", ["one"], "inputs_embeds")],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, 1, 3])], [("one", np.zeros((1, 1, 3), dtype=np.float32))])
+    save("session_phi3v_decoder", [node("MatMul", ["inputs_embeds", "weights"], "weighed"),
+                                   node("Add", ["weighed", "bias"], "logits")],
+         [value_info("inputs_embeds", [1, "sequence", 3])], [value_info("logits", [1, "sequence", 4])],
+         [("weights", np.zeros((3, 4), dtype=np.float32)), ("bias", floats(0, 0, 1, 0))])
+
+
 def rectangle(size):
     """Nodes that find the white rectangle of a [1, 3, size, size] input scaled to 0..1:
     x1, y1, x2, y2 (each [1, 1]) and 'any', 1 when there is one."""
@@ -475,10 +503,11 @@ def bad_graphs():
 
 # ---------------------------------------------------------------------------- pictures
 def png(name, pixels, depth=8):
-    """A PNG of [h, w], [h, w, 3] or [h, w, 4] values; depth 16 for two bytes a value."""
+    """A PNG of [h, w], [h, w, 2] (gray and alpha), [h, w, 3] or [h, w, 4] values; depth 16 for
+    two bytes a value."""
     pixels = np.asarray(pixels)
     channels = 1 if pixels.ndim == 2 else pixels.shape[2]
-    color = {1: 0, 3: 2, 4: 6}[channels]
+    color = {1: 0, 2: 4, 3: 2, 4: 6}[channels]
     height, width = pixels.shape[:2]
     values = pixels.reshape(height, -1)
     rows = b"".join(b"\0" + values[y].astype(">u2" if depth == 16 else np.uint8).tobytes() for y in range(height))
@@ -491,6 +520,26 @@ def png(name, pixels, depth=8):
         out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0)))
         out.write(chunk(b"IDAT", zlib.compress(rows, 9)))
         out.write(chunk(b"IEND", b""))
+
+
+def deep_pictures():
+    """16 bits a channel. What Pillow's convert("RGB") makes of them, which is what a Hugging Face
+    pipeline feeds a model, depends on the file: it clips a gray one at 255 and takes the high
+    byte of one with alpha or color."""
+    values = np.array([[0, 4, 200, 255], [256, 1024, 0x80FF, 65535]], dtype=np.uint16)
+    alpha = np.full_like(values, 65535)
+    png("gray16.png", values, depth=16)
+    png("graya16.png", np.stack([values, alpha], axis=2), depth=16)
+    png("rgb16.png", np.stack([values, values, values], axis=2), depth=16)
+    for name, wanted in (("gray16", [0, 4, 200, 255, 255, 255, 255, 255]),
+                         ("graya16", [0, 0, 0, 0, 1, 4, 128, 255]),
+                         ("rgb16", [0, 0, 0, 0, 1, 4, 128, 255])):
+        got = np.asarray(Image.open(path("pictures", name + ".png")).convert("RGB"))[..., 0]
+        assert got.ravel().tolist() == wanted, "Pillow reads %s.png as %s" % (name, got.tolist())
+    # deeper than 8 bits and not a PNG, which the library refuses
+    Image.fromarray(values).save(path("pictures", "deep.tif"))
+    with open(path("pictures", "deep.pgm"), "wb") as out:
+        out.write(b"P5 4 2 1023\n" + (values >> 6).astype(">u2").tobytes())
 
 
 def pictures():
@@ -523,6 +572,7 @@ def pictures():
     rgba[..., 3] = 7
     png("rgba.png", rgba)
     png("sixteen.png", np.full((4, 4, 3), 0x8040, dtype=np.uint16), depth=16)
+    deep_pictures()
     with open(path("pictures", "broken.png"), "wb") as out:
         out.write(b"\x89PNG\r\n\x1a\nnot a picture")
     return {"wide": wide, "tall": tall, "small": small}
@@ -670,6 +720,8 @@ def descriptions():
     write_json("wrong_size.json", {"model": "means.onnx", "image": dict(stretched, size=[8, 8])})
     write_json("shortest.json", {"model": "fixed.onnx",
                                  "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    write_json("shortest_never.json", {"model": "fixed.onnx",
+                                       "image": dict(PLAIN, resize="shortest-edge", shortest_edge=5)})
     write_json("model_outside.json", {"model": "../vision/means.onnx", "image": stretched})
     for graph in ("bad_two_inputs", "bad_one_channel", "bad_batch", "bad_grid", "bad_nan"):
         write_json(graph + ".json", {"model": graph + ".onnx", "image": stretched})
@@ -692,6 +744,10 @@ def descriptions():
     write_json("embed_narrow.json", narrow)
     for pooling in ("cls", "mean"):
         write_json("embed_narrow_%s.json" % pooling, dict(narrow, pooling=pooling))
+    # two outputs and "pooling", which of them not said
+    for pooling in ("cls", "mean"):
+        write_json("embed_unsaid_%s.json" % pooling,
+                   {"model": "embed.onnx", "pooling": pooling, "normalize": False, "image": stretched})
     write_json("embed_missing.json", {"model": "embed.onnx", "output": "nothing", "image": stretched})
 
     scene = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="letterbox", pad=114)
@@ -798,6 +854,7 @@ def main():
     old_faces()
     old_segmenter()
     old_pose()
+    old_vision()
     old_generator()
     review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])

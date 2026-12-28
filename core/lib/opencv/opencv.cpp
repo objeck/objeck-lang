@@ -1698,8 +1698,8 @@ extern "C" {
    // compiled in for one model. The arithmetic is in image_input.h.
    //
 
-   // Decodes image bytes to 8-bit BGR, whatever the file holds: gray and alpha images become
-   // three channels and the EXIF orientation is applied, as cv::IMREAD_COLOR does it.
+   // Decodes image bytes to 8-bit BGR: gray and alpha images become three channels and the
+   // EXIF orientation is applied (image_decode, which a model's input is made with too)
 #ifdef _WIN32
    __declspec(dllexport)
 #endif
@@ -1709,19 +1709,18 @@ extern "C" {
       APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
       const size_t input_size = APITools_GetArraySize(input_array);
       const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
-      if(!input_bytes || input_size < 1 || input_size > (size_t)INT_MAX) {
+      if(!input_bytes) {
          return;
       }
 
       try {
-         const std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
-         cv::Mat image = cv::imdecode(image_data, cv::IMREAD_COLOR);
-         if(!image.empty() && image.type() == CV_8UC3) {
+         cv::Mat image = image_decode(input_bytes, input_size);
+         if(!image.empty()) {
             APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
          }
       }
       catch(const std::exception&) {
-         // not an image: the caller gets Nil
+         // the caller gets Nil
       }
    }
 

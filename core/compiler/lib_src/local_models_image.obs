@@ -413,7 +413,7 @@ if(input <> Nil) {
 			image_height := placed[4]->As(Int);
 			select(status) {
 				label 1: {
-					return "the bytes are not an image that can be read";
+					return "the bytes are not an image that can be read (deeper than 8 bits, only a PNG of 16 is)";
 				}
 				label 2: {
 					return "an image of {$image_width}x{$image_height} would be resized to {$width}x{$height}, which is too large";
@@ -517,6 +517,14 @@ if(input <> Nil) {
 				return [@width, @height];
 			};
 			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# the shortest edge's size, 0 when there is none
+		method : public : GetShortestEdge() ~ Int {
+			return @shortest_edge;
 		}
 
 		#~

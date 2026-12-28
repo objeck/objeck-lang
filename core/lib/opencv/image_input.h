@@ -22,6 +22,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 // the largest side and pixel count the entry points make
@@ -451,7 +452,23 @@ static void image_write_placed(const ImagePlaced& placed, double* out) {
    out[8] = (double)placed.offset_y;
 }
 
-// an image file's pixels as 8-bit BGR, the EXIF orientation applied; empty when it is not one
+// A PNG of 16 bits a sample as 8 bits, as Pillow's convert("RGB") makes it: a gray one is
+// clipped at 255, and one with alpha or color keeps the high byte of each sample
+static cv::Mat image_narrow_png(const cv::Mat& deep, bool gray) {
+   cv::Mat image(deep.rows, deep.cols, CV_8UC3);
+   for(int y = 0; y < deep.rows; ++y) {
+      const uint16_t* from = deep.ptr<uint16_t>(y);
+      uint8_t* to = image.ptr<uint8_t>(y);
+      for(int x = 0; x < deep.cols * 3; ++x) {
+         to[x] = (uint8_t)(gray ? std::min<uint16_t>(from[x], 255) : from[x] >> 8);
+      }
+   }
+   return image;
+}
+
+// An image file's pixels as 8-bit BGR, the EXIF orientation applied; empty when the bytes
+// are not an image. Deeper than 8 bits, only a PNG of 16 is read: what Pillow makes of
+// other deep files differs from OpenCV's by format, so they are refused
 static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
    if(!bytes || size < 1 || size > (size_t)INT_MAX) {
       return cv::Mat();
@@ -459,9 +476,15 @@ static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
    try {
       // a header over the caller's bytes, which imdecode only reads
       const cv::Mat encoded(1, (int)size, CV_8U, (void*)bytes);
-      cv::Mat image = cv::imdecode(encoded, cv::IMREAD_COLOR);
+      // ANYDEPTH: an 8-bit file decodes as without it, a deeper one keeps its depth
+      cv::Mat image = cv::imdecode(encoded, cv::IMREAD_COLOR | cv::IMREAD_ANYDEPTH);
       if(!image.empty() && image.type() == CV_8UC3) {
          return image;
+      }
+      // the signature, then IHDR, whose color type is the file's 26th byte, 0 for gray
+      if(!image.empty() && image.type() == CV_16UC3 && size > 25 &&
+         !std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8)) {
+         return image_narrow_png(image, bytes[25] == 0);
       }
    }
    catch(const std::exception&) {

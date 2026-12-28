@@ -391,6 +391,8 @@ class ParityVision {
 				Disagree("{$name}: {$count} faces and {$old_count}");
 			};
 
+			# one old face for one new one: two new faces on one old one do not pass
+			taken := Bool->New[theirs->Size()];
 			each(b : boxes) {
 				box := boxes[b];
 				# the old face nearest this one
@@ -399,7 +401,7 @@ class ParityVision {
 				each(o : theirs) {
 					bounds := theirs[o]->GetDetection()->GetBounds();
 					d := (box->GetX() - bounds->GetX())->Abs() + (box->GetY() - bounds->GetY())->Abs();
-					if(d < apart) {
+					if(d < apart & <>taken[o]) {
 						apart := d;
 						best := o;
 					};
@@ -407,6 +409,7 @@ class ParityVision {
 				if(best < 0) {
 					continue;
 				};
+				taken[best] := true;
 				bounds := theirs[best]->GetDetection()->GetBounds();
 				# the old boxes are whole pixels and may leave the picture
 				d := (box->GetX() - bounds->GetX())->Abs();

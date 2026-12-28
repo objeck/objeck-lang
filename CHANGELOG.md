@@ -815,7 +815,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `ResNetSession` and `FaceSession`, and `DeepLabSession` and `OpenPoseSession`, gave garbage for an FP16
   export, or ended the program reading past the output. FP16 outputs are now read; another type, an empty output, or for `YoloSession` an output that is
   not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
-  the reason and a `Nil` result. `Phi3Session` likewise refuses logits it
+  the reason and a `Nil` result; so is a `Phi3VisionSession` image tower that does not answer
+  `[1, tokens, hidden]`, which was read past, and a text embedding whose hidden size or token count does not
+  fit the image's features, which was written past. `Phi3Session` likewise refuses logits it
   cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
   `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
