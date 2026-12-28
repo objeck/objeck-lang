@@ -111,67 +111,6 @@ static void free_writer(size_t native) {
    delete writer;
 }
 
-// Every format's decoder makes room for a picture from the size its header says, before it
-// reads the pixels. While a WatchSides is alive, room on its thread for a side over
-// IMAGE_MOST_SIDE is refused and the size kept, so no header has to be read here. Under 16 MB
-// is left to the caller's own check: it costs little, and a decoder's one row buffers are that
-struct RefusedSize {
-   bool watching = false;
-   int width = 0;
-   int height = 0;
-};
-static thread_local RefusedSize refused_size;
-
-class SideLimit : public cv::MatAllocator {
-public:
-   cv::MatAllocator* under = nullptr;
-
-   cv::UMatData* allocate(int dims, const int* sizes, int type, void* data, size_t* step, cv::AccessFlag flags,
-                          cv::UMatUsageFlags usage) const override {
-      if(refused_size.watching && !data && dims == 2 && (sizes[0] > IMAGE_MOST_SIDE || sizes[1] > IMAGE_MOST_SIDE) &&
-         (size_t)sizes[0] * (size_t)sizes[1] * CV_ELEM_SIZE(type) > ((size_t)1 << 24)) {
-         refused_size.height = sizes[0];
-         refused_size.width = sizes[1];
-         CV_Error(cv::Error::StsOutOfRange, "a side of the picture is over the limit");
-      }
-      return under->allocate(dims, sizes, type, data, step, flags, usage);
-   }
-   bool allocate(cv::UMatData* data, cv::AccessFlag flags, cv::UMatUsageFlags usage) const override {
-      return under->allocate(data, flags, usage);
-   }
-   void deallocate(cv::UMatData* data) const override {
-      under->deallocate(data);
-   }
-};
-
-// makes SideLimit OpenCV's allocator while any thread watches
-class WatchSides {
-   static std::mutex lock;
-   static int watchers;
-   static SideLimit limit;
-
-public:
-   WatchSides() {
-      std::lock_guard<std::mutex> guard(lock);
-      if(!watchers++) {
-         limit.under = cv::Mat::getDefaultAllocator();
-         cv::Mat::setDefaultAllocator(&limit);
-      }
-      refused_size = RefusedSize();
-      refused_size.watching = true;
-   }
-   ~WatchSides() {
-      refused_size.watching = false;
-      std::lock_guard<std::mutex> guard(lock);
-      if(!--watchers) {
-         cv::Mat::setDefaultAllocator(limit.under);
-      }
-   }
-};
-std::mutex WatchSides::lock;
-int WatchSides::watchers = 0;
-SideLimit WatchSides::limit;
-
 extern "C" {
    // initialize library
 #ifdef _WIN32
@@ -1800,7 +1739,6 @@ extern "C" {
       }
 
       try {
-         const WatchSides watch;
          cv::Mat image = image_decode_on_white(input_bytes, input_size);
          if(!image.empty()) {
             APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
@@ -1808,17 +1746,6 @@ extern "C" {
       }
       catch(const std::exception&) {
          // the caller gets Nil
-      }
-
-      // a picture refused for its size comes back with the size and no pixels, for the caller's
-      // own check to name
-      if(refused_size.width) {
-         size_t* image_obj = APITools_CreateObject(context, L"API.OpenCV.Image");
-         image_obj[0] = CV_8UC3;
-         image_obj[1] = refused_size.width;
-         image_obj[2] = refused_size.height;
-         image_obj[3] = (size_t)APITools_MakeByteArray(context, 0);
-         APITools_SetObjectValue(context, 0, image_obj);
       }
    }
 

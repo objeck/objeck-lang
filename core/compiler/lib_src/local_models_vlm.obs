@@ -114,8 +114,8 @@ bundle API.LocalModels {
 			return Nil;
 		}
 
-		# The width and height a PNG, JPEG, GIF or WebP file says it has; Nil when it says
-		# none here, and then the decoded picture's are what is checked
+		# The width and height a PNG, JPEG, GIF, WebP, BMP or TIFF file says it has; Nil when
+		# it says none here, and then the decoded picture's are what is checked
 		method : HeaderSize(bytes : Byte[]) ~ Int[] {
 			if(bytes = Nil) {
 				return Nil;
@@ -139,6 +139,21 @@ bundle API.LocalModels {
 					return [Number(bytes, 26, 2, false) and 0x3fff, Number(bytes, 28, 2, false) and 0x3fff];
 				};
 				return Nil;
+			};
+			# after the 14 bytes of a BMP's file header, the size of the header that follows
+			# tells its form; a negative height is a picture stored from the top
+			if(size >= 26 & Holds(bytes, 0, "BM")) {
+				header := Number(bytes, 14, 4, false);
+				if(header = 12) {
+					return [Number(bytes, 18, 2, false), Number(bytes, 20, 2, false)];
+				};
+				if(header < 36) {
+					return Nil;
+				};
+				return [Magnitude(Number(bytes, 18, 4, false)), Magnitude(Number(bytes, 22, 4, false))];
+			};
+			if(size >= 8 & (Holds(bytes, 0, "II") | Holds(bytes, 0, "MM"))) {
+				return TiffSize(bytes);
 			};
 			if(size < 4) {
 				return Nil;
@@ -168,6 +183,38 @@ bundle API.LocalModels {
 				};
 			};
 			return Nil;
+		}
+
+		# a TIFF's first directory: tag 256 is the width and 257 the height, each a SHORT or a
+		# LONG, the first of each counting
+		function : private : TiffSize(bytes : Byte[]) ~ Int[] {
+			size := bytes->Size();
+			big := Holds(bytes, 0, "MM");
+			if(Number(bytes, 2, 2, big) <> 42) {
+				return Nil;
+			};
+			directory := Number(bytes, 4, 4, big);
+			if(directory + 2 > size) {
+				return Nil;
+			};
+			sides := [-1, -1];
+			count := Number(bytes, directory, 2, big);
+			for(i := 0; i < count & directory + 14 + i * 12 <= size; i += 1;) {
+				at := directory + 2 + i * 12;
+				side := Number(bytes, at, 2, big) - 256;
+				if(side >= 0 & side <= 1) {
+					kind := Number(bytes, at + 2, 2, big);
+					if(sides[side] < 0 & (kind = 3 | kind = 4)) {
+						sides[side] := Number(bytes, at + 8, kind = 3 ? 2 : 4, big);
+					};
+				};
+			};
+			return sides[0] < 0 | sides[1] < 0 ? Nil : sides;
+		}
+
+		# a 32-bit number read as unsigned, as the size of the signed one
+		function : private : Magnitude(number : Int) ~ Int {
+			return number < 0x80000000 ? number : 0x100000000 - number;
 		}
 
 		# whether the file's bytes at 'at' are those of 'text'

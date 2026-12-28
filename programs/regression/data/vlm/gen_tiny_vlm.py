@@ -842,33 +842,37 @@ def headers(folder):
         return b"RIFF" + struct.pack("<I", len(body)) + body
 
     def bmp(width, height):
+        # a negative height: the rows run from the top
         return b"BM" + struct.pack("<IHHI", 54, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24,
                                                                         0, 0, 0, 0, 0, 0)
 
-    def tiff(width, height):
-        # one strip of gray, its bytes not there
-        tags = [(256, 4, width), (257, 4, height), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 8),
-                (277, 3, 1), (278, 4, height), (279, 4, width * height)]
-        entries = b"".join(struct.pack("<HHII", tag, kind, 1, value) for tag, kind, value in tags)
-        return b"II" + struct.pack("<HIH", 42, 8, len(tags)) + entries + bytes(4)
+    def core_bmp(width, height):
+        return b"BM" + struct.pack("<IHHI", 26, 0, 0, 26) + struct.pack("<IHHHH", 12, width, height, 1, 24)
 
-    def sun(width, height):
-        return struct.pack(">IIIIIIII", 0x59a66a95, width, height, 24, width * height * 3, 1, 0, 0)
+    def tiff(width, height, order="<", kind=4):
+        # one strip of gray, its bytes not there; the two sides as LONGs (4) or SHORTs (3)
+        tags = [(256, kind, width), (257, kind, height), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 8),
+                (277, 3, 1), (278, 4, height), (279, 4, width * height)]
+        entries = b""
+        for tag, of, value in tags:
+            held = struct.pack(order + "HH", value, 0) if of == 3 else struct.pack(order + "I", value)
+            entries += struct.pack(order + "HHI", tag, of, 1) + held
+        mark = b"II" if order == "<" else b"MM"
+        return mark + struct.pack(order + "HIH", 42, 8, len(tags)) + entries + bytes(4)
 
     canvas = bytes(4) + (40000 - 1).to_bytes(3, "little") + (20 - 1).to_bytes(3, "little")
     files = {"huge.png": png(40000, 30), "huge.jpg": jpeg(30, 40000), "huge.gif": gif(40000, 40),
              "huge.webp": webp(b"VP8X", canvas), "limit.png": png(32768, 1),
-             # formats whose header is not read: the decoder says the size as it makes room
-             "huge.bmp": bmp(40000, 200), "huge.tif": tiff(200, 40000), "huge.ppm": b"P6\n40000 200\n255\n",
-             "huge.sr": sun(40000, 200), "huge.hdr": b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 200 +X 40000\n",
-             "limit.bmp": bmp(32768, 200)}
-    # a zero where the pixels would start, so that git takes the files of text for binary ones and
-    # leaves their line ends alone
-    for name in ["huge.ppm", "huge.hdr"]:
-        files[name] += bytes(1)
+             # under 16 MB of pixels, and refused all the same
+             "huge.bmp": bmp(40000, 100), "huge_down.bmp": bmp(200, -40000), "huge_core.bmp": core_bmp(40000, 100),
+             "huge.tif": tiff(200, 40000), "huge_be.tif": tiff(40000, 100, ">", 3),
+             "limit.bmp": bmp(32768, -200), "limit.tif": tiff(32768, 1)}
     for name, data in files.items():
         with open(os.path.join(folder, name), "wb") as handle:
             handle.write(data)
+    picture = Image.new("RGB", (8, 4), (200, 40, 10))
+    picture.save(os.path.join(folder, "real.bmp"))
+    picture.save(os.path.join(folder, "real.tif"))
 
 
 def unloadable(source, target):

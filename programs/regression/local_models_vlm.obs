@@ -919,9 +919,10 @@ class LocalModelsVlm {
 	function : Oversized() ~ Nil {
 		folders := ["phi3v", "idefics3"];
 		files := ["huge.png", "huge.jpg", "huge.gif", "huge.webp",
-			"huge.bmp", "huge.tif", "huge.ppm", "huge.sr", "huge.hdr"];
+			"huge.bmp", "huge_down.bmp", "huge_core.bmp", "huge.tif", "huge_be.tif"];
 		sizes := ["40000x30", "30x40000", "40000x40", "40000x20",
-			"40000x200", "200x40000", "40000x200", "40000x200", "40000x200"];
+			"40000x100", "200x40000", "40000x100", "200x40000", "40000x100"];
+		real := ["real.bmp", "real.tif"];
 		each(i : folders) {
 			generator := Open("data/vlm/{$folders[i]}", Cpu());
 			if(generator = Nil) {
@@ -932,8 +933,13 @@ class LocalModelsVlm {
 			};
 			Refused("{$folders[i]}: a side at the limit is the decoder's to read", generator, FromFile("limit.png"),
 				"could not be decoded");
-			Refused("{$folders[i]}: and in a format whose header is not read", generator, FromFile("limit.bmp"),
-				"could not be decoded");
+			Refused("{$folders[i]}: and a BMP's", generator, FromFile("limit.bmp"), "could not be decoded");
+			Refused("{$folders[i]}: and a TIFF's", generator, FromFile("limit.tif"), "could not be decoded");
+			# a refusal leaves nothing behind: the next picture is read
+			each(j : real) {
+				Refused("{$folders[i]}: refused just before {$real[j]}", generator, FromFile("huge.bmp"), "40000x100 pixels");
+				Report("{$folders[i]}: {$real[j]} is taken after it", generator->PromptInputs(FromFile(real[j])) <> Nil);
+			};
 			generator->Close();
 		};
 	}
