@@ -1,6 +1,6 @@
 # SKIP_ALLOWED: libobjk_lame is not deployed
 #~
-# Audio.Lame->PcmToMp3 encodes PCM to MP3.
+# Game.SDL2.Aux.Lame->PcmToMp3 encodes PCM to MP3.
 #
 # EXTRA_LIBS: lame
 #
@@ -11,16 +11,15 @@
 # noticed if that call site had been broken.
 #
 # The input is a synthesised sine wave rather than a fixture file, so the test
-# carries no binary asset and cannot fail on a missing one. The assertions are
-# deliberately structural rather than exact: MP3 encoding is lossy, the encoder
-# version and its VBR decisions may change the exact byte count, and asserting a
-# specific length would make this a test of the LAME build rather than of the
-# binding. What must hold is that a real encode happened:
+# carries no binary asset and cannot fail on a missing one. The sizes are not
+# asserted exactly, as they belong to the LAME build. What the binding decides is
+# read back from the MP3 itself: the sample rate and channel mode of the first
+# frame, and the frame count in the VBR tag, which gives the length. The binding
+# once encoded everything as 22050 Hz mono, so 24000 Hz speech played slow, and
+# it left the tag frame blank, so a player could only guess the length.
 #
-#   * output is produced at all, and is not the input passed back
-#   * it starts with an MP3 frame header (0xFF 0xEx / 0xFx) or an ID3 tag
-#   * it is materially smaller than the PCM it came from, which is what
-#     compression means and what a stub returning its input would fail
+# The rest are refusals: a rate, a channel count or a buffer length that cannot
+# be right gives Nil.
 #
 # Skips rather than fails when the native library is absent, and probes for the
 # file rather than relying on a failed load: EXT_LIB_LOAD calls exit(1), so
@@ -70,21 +69,22 @@ class LameEncodeTest {
 	}
 
 	#~
-	One second of 440Hz at 22050Hz mono, 16-bit little-endian -- the format
-	lame.cpp reads (it treats the input as an array of shorts).
+	One second of 440Hz, 16-bit little-endian, the same tone in every channel
 	~#
-	method : Tone() ~ Byte[] {
-		samples := 22050;
-		pcm := Byte->New[samples * 2];
-		for(i := 0; i < samples; i += 1;) {
-			t := i->As(Float) / 22050.0;
+	method : Tone(rate : Int, channels : Int) ~ Byte[] {
+		pcm := Byte->New[rate * channels * 2];
+		for(i := 0; i < rate; i += 1;) {
+			t := i->As(Float) / rate->As(Float);
 			v := (8000.0 * (2.0 * 3.14159265 * 440.0 * t)->Sin())->As(Int);
 			if(v < 0) {
 				v += 65536;
 			};
 
-			pcm[i * 2] := (v and 255)->As(Byte);
-			pcm[i * 2 + 1] := ((v / 256) and 255)->As(Byte);
+			each(c : channels) {
+				at := (i * channels + c) * 2;
+				pcm[at] := (v and 255)->As(Byte);
+				pcm[at + 1] := ((v / 256) and 255)->As(Byte);
+			};
 		};
 
 		return pcm;
@@ -96,44 +96,119 @@ class LameEncodeTest {
 			return;
 		};
 
-		pcm := Tone();
-		pcm_size := pcm->Size();
-		"  encoding {$pcm_size} bytes of PCM"->PrintLine();
+		# input rate, channels, the rate the MP3 has to have
+		Encodes(22050, 1, 22050);
+		Encodes(24000, 1, 24000);
+		Encodes(24000, 2, 24000);
+		Encodes(44100, 2, 44100);
+		# the ends of the accepted range; MP3 has no rate above 48000
+		Encodes(8000, 1, 8000);
+		Encodes(192000, 2, 48000);
 
-		mp3 := Lame->PcmToMp3(pcm);
-		if(mp3 = Nil) {
-			Check("PcmToMp3 returns data", false);
-			Finish();
-			return;
-		};
+		pcm := Tone(24000, 1);
+		Refuses("a rate of 0", pcm, 0, 1);
+		Refuses("a negative rate", pcm, -24000, 1);
+		Refuses("a rate under 8000", pcm, 7999, 1);
+		Refuses("a rate over 192000", pcm, 192001, 1);
+		# 24000 in the low 32 bits, which a narrowing cast would let through
+		Refuses("a rate of 2^32 + 24000", pcm, 4294991296, 1);
+		Refuses("0 channels", pcm, 24000, 0);
+		Refuses("3 channels", pcm, 24000, 3);
+		Refuses("-1 channels", pcm, 24000, -1);
+		Refuses("an empty buffer", Byte->New[0], 24000, 1);
+		Refuses("half a mono sample", Byte->New[1], 24000, 1);
+		Refuses("an odd mono length", Byte->New[4801], 24000, 1);
+		Refuses("an odd count of stereo samples", Byte->New[4802], 24000, 2);
+		Refuses("Nil", Nil, 24000, 1);
 
-		mp3_size := mp3->Size();
-		"  got {$mp3_size} bytes of MP3"->PrintLine();
-
-		Check("PcmToMp3 returns data", mp3_size > 0);
-		if(mp3_size = 0) {
-			Finish();
-			return;
-		};
-
-		# A stub that handed the input back would pass a mere "not empty" check.
-		Check("the output is not the input passed through", mp3_size <> pcm_size);
-
-		# Compression is the point: 16-bit PCM at this bitrate compresses several
-		# times over. Half is a very loose bound on "actually encoded".
-		Check("the output is materially smaller than the PCM", mp3_size < pcm_size / 2);
-
-		# An MP3 frame starts 0xFF followed by 0xEx or 0xFx; some encoders emit an
-		# ID3 tag first. Anything else is not an MP3 stream.
-		b0 := (mp3[0]->As(Int)) and 255;
-		b1 := (mp3[1]->As(Int)) and 255;
-		b2 := (mp3[2]->As(Int)) and 255;
-		frame := (b0 = 255) & ((b1 and 224) = 224);
-		id3 := (b0 = 73) & (b1 = 68) & (b2 = 51);
-		"  first bytes: {$b0} {$b1} {$b2}"->PrintLine();
-		Check("the output begins with an MP3 frame header or ID3 tag", frame | id3);
+		# the shortest input there is: one sample for each channel
+		shortest := Lame->PcmToMp3(Byte->New[4], 24000, 2);
+		Check("one stereo sample is encoded", shortest <> Nil);
 
 		Finish();
+	}
+
+	method : Refuses(what : String, pcm : Byte[], rate : Int, channels : Int) ~ Nil {
+		mp3 := Lame->PcmToMp3(pcm, rate, channels);
+		Check("refuses {$what}", mp3 = Nil);
+	}
+
+	method : Encodes(rate : Int, channels : Int, mp3_rate : Int) ~ Nil {
+		name := "{$rate} Hz, {$channels} channel(s)";
+		pcm := Tone(rate, channels);
+		mp3 := Lame->PcmToMp3(pcm, rate, channels);
+		if(mp3 = Nil) {
+			Check("{$name}: returns data", false);
+			return;
+		};
+
+		# compression is the point; half is a very loose bound on "actually encoded"
+		Check("{$name}: is materially smaller than the PCM", mp3->Size() > 4 & mp3->Size() < pcm->Size() / 2);
+		if(mp3->Size() <= 48) {
+			return;
+		};
+
+		b1 := Octet(mp3, 1);
+		b2 := Octet(mp3, 2);
+		frame := Octet(mp3, 0) = 255 & (b1 and 224) = 224;
+		Check("{$name}: begins with an MP3 frame header", frame);
+		if(<>frame) {
+			return;
+		};
+
+		# 3 is MPEG-1, 2 is MPEG-2 and 0 is MPEG-2.5, each with half the rates of the one before
+		version := (b1 / 8) and 3;
+		index := (b2 / 4) and 3;
+		found_rate := 0;
+		if(index = 0) {
+			found_rate := 44100;
+		}
+		else if(index = 1) {
+			found_rate := 48000;
+		}
+		else if(index = 2) {
+			found_rate := 32000;
+		};
+		if(version = 2) {
+			found_rate /= 2;
+		}
+		else if(version = 0) {
+			found_rate /= 4;
+		};
+		Check("{$name}: the MP3 is at {$mp3_rate} Hz (found {$found_rate})", found_rate = mp3_rate);
+
+		mono := (Octet(mp3, 3) / 64) = 3;
+		Check("{$name}: the MP3 has the channels given", mono = (channels = 1));
+
+		# the VBR tag follows the side information, whose size depends on both
+		tag := 4;
+		if(version = 3) {
+			tag += mono ? 17 : 32;
+		}
+		else {
+			tag += mono ? 9 : 17;
+		};
+		# "Xing" or "Info", then flags, whose lowest bit says a frame count follows
+		tagged := (Octet(mp3, tag) = 'X'->As(Int) & Octet(mp3, tag + 1) = 'i'->As(Int)) |
+			(Octet(mp3, tag) = 'I'->As(Int) & Octet(mp3, tag + 1) = 'n'->As(Int));
+		tagged := tagged & (Octet(mp3, tag + 7) and 1) = 1;
+		Check("{$name}: the length is written in the VBR tag", tagged);
+		if(<>tagged) {
+			return;
+		};
+
+		frames := 0;
+		each(i : 4) {
+			frames := frames * 256 + Octet(mp3, tag + 8 + i);
+		};
+		per_frame := version = 3 ? 1152 : 576;
+		milliseconds := frames * per_frame * 1000 / found_rate;
+		# the second of audio given, and the encoder's padding of a few frames
+		Check("{$name}: plays for about a second ({$milliseconds} ms)", milliseconds >= 1000 & milliseconds <= 1200);
+	}
+
+	function : Octet(bytes : Byte[], at : Int) ~ Int {
+		return bytes[at]->As(Int) and 255;
 	}
 
 	method : Finish() ~ Nil {

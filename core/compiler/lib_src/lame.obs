@@ -28,19 +28,25 @@ bundle Game.SDL2.Aux {
 		# time it is evaluated, which on a hot path is an allocation and a
 		# copy per call. Static because these are class-wide constants and a
 		# static function cannot read an instance field.
-		@fn_lame_pcm_mp3 : static : String;
+		@fn_lame_encode_pcm : static : String;
 		#~
-		Converts a PCM audio stream to an MP3 audio stream
-		@param stream_in raw PCM audio bytes
-		@return MP3-encoded bytes, Nil if the input is Nil or encoding fails
+		Converts a PCM audio stream to an MP3 audio stream. The rate and channel count are
+		those of the audio given: the samples do not carry them, and wrong ones play at the
+		wrong speed. Cloud speech services commonly return 24000 Hz mono.
+		@param pcm signed 16-bit little-endian samples, left and right alternating for stereo
+		@param sample_rate samples per second for each channel, 8000 to 192000; MP3 has no rate above 48000, so higher ones are resampled
+		@param channels 1 for mono, 2 for stereo
+		@return MP3-encoded bytes; Nil if pcm is Nil, empty or not a whole number of samples for each channel, if the rate or channel count is out of range, or if encoding fails
 		~#
-		function : PcmToMp3(stream_in : Byte[]) ~ Byte[] {
-			if(stream_in <> Nil) {
-				array_args := Base->New[2];
+		function : PcmToMp3(pcm : Byte[], sample_rate : Int, channels : Int) ~ Byte[] {
+			if(pcm <> Nil) {
+				array_args := Base->New[4];
 				array_args[0] := ByteArrayRef->New(Nil->As(Byte[]));
-				array_args[1] := ByteArrayRef->New(stream_in);
-				if(@fn_lame_pcm_mp3 = Nil) { @fn_lame_pcm_mp3 := "lame_pcm_mp3"; };
-				Proxy->GetDllProxy()->CallFunction(@fn_lame_pcm_mp3, array_args);
+				array_args[1] := ByteArrayRef->New(pcm);
+				array_args[2] := IntRef->New(sample_rate);
+				array_args[3] := IntRef->New(channels);
+				if(@fn_lame_encode_pcm = Nil) { @fn_lame_encode_pcm := "lame_encode_pcm"; };
+				Proxy->GetDllProxy()->CallFunction(@fn_lame_encode_pcm, array_args);
 
 				holder := array_args[0]->As(ByteArrayRef);
 				return holder->Get();

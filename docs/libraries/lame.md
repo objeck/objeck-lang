@@ -10,7 +10,19 @@ Turn raw audio samples into MP3 data, to save recordings or generated sound in a
 | Compile with | `-lib lame` |
 | Needs | nothing on Windows and macOS; on Linux the LAME library (`tools/install_deps.sh`) |
 
-The input format is fixed: **16-bit mono samples at 22050 Hz**, low byte first. Anything else is encoded as if it were that, and plays at the wrong speed or as noise.
+The samples are **signed 16-bit, low byte first**. They do not say how fast to play them, or how many channels they hold, so you pass both:
+
+```ruby
+mp3 := Lame->PcmToMp3(pcm, sample_rate, channels);
+```
+
+| Parameter | What it takes |
+|---|---|
+| `pcm` | A `Byte[]` of samples. With two channels they alternate, left then right. Its length is a multiple of 2 (mono) or 4 (stereo) |
+| `sample_rate` | Samples per second for each channel, 8000 to 192000. It has to be the rate of the audio: a wrong one plays at the wrong speed. Cloud speech services commonly return 24000 |
+| `channels` | 1 for mono, 2 for stereo |
+
+The result is `Nil` if `pcm` is `Nil`, empty or of a length that does not fit, if the rate or channel count is out of range, or if encoding fails. MP3 has no rate above 48000 Hz, so higher ones are resampled.
 
 ## Example
 
@@ -22,10 +34,13 @@ use Game.SDL2.Aux;
 
 class LameExample {
   function : Main(args : String[]) ~ Nil {
-    # the encoder reads one format only: 16-bit mono samples at 22050 Hz
-    pcm := Tone(440.0, 22050);
+    # 16-bit samples do not say how fast to play them, so the encoder is told:
+    # 24000 a second, the rate cloud speech services commonly return
+    rate := 24000;
+    pcm := Tone(440.0, rate);
 
-    mp3 := Lame->PcmToMp3(pcm);
+    # one channel
+    mp3 := Lame->PcmToMp3(pcm, rate, 1);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
       return;
@@ -66,12 +81,12 @@ wrote tone.mp3, under a quarter of the raw size: true
 How it works:
 
 - `Tone` fills a `Byte[]` with two bytes per sample.
-- `Lame->PcmToMp3` returns the MP3 bytes, or `Nil` if encoding fails.
+- `Lame->PcmToMp3` takes the samples, their rate and the channel count, and returns the MP3 bytes, or `Nil`.
 - The result is a whole stream, so writing it to a file is all that is left to do.
 
 ## Convert a WAV file
 
-A plain WAV file is a short header followed by the same kind of samples:
+A plain WAV file is a 44 byte header followed by the same kind of samples, and the header gives the channel count and the rate:
 
 ```ruby
 use Game.SDL2.Aux, System.IO.Filesystem;
@@ -84,37 +99,52 @@ class WavToMp3 {
       return;
     };
 
-    # a plain WAV file is a 44 byte header followed by the samples; it must be
-    # 16-bit mono at 22050 Hz, and this program does not check that
+    # this reads the plain layout only: a 44 byte header, then 16-bit samples
+    channels := Number(wav, 22, 2);
+    rate := Number(wav, 24, 4);
+    if(Number(wav, 34, 2) <> 16) {
+      "speech.wav does not hold 16-bit samples"->ErrorLine();
+      return;
+    };
+
     pcm := Byte->New[wav->Size() - 44];
     each(i : pcm) {
       pcm[i] := wav[i + 44];
     };
 
-    mp3 := Lame->PcmToMp3(pcm);
+    mp3 := Lame->PcmToMp3(pcm, rate, channels);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
       return;
     };
     FileWriter->WriteFile("speech.mp3", mp3);
-    "wrote speech.mp3 from {$(pcm->Size())} bytes of samples"->PrintLine();
+    "wrote speech.mp3 from {$(pcm->Size())} bytes of samples, {$rate} Hz, {$channels} channel(s)"->PrintLine();
+  }
+
+  # a number of the header, stored low byte first
+  function : Number(bytes : Byte[], at : Int, size : Int) ~ Int {
+    value := 0;
+    for(i := size - 1; i >= 0; i -= 1;) {
+      value := value * 256 + (bytes[at + i]->As(Int) and 255);
+    };
+    return value;
   }
 }
 ```
 
-With a two-second, 22050 Hz mono `speech.wav`:
+With a two-second, 24000 Hz mono `speech.wav`:
 
 ```text
 $ obc -src wav.obs -lib lame
 $ obr wav.obe
-wrote speech.mp3 from 88200 bytes of samples
+wrote speech.mp3 from 96000 bytes of samples, 24000 Hz, 1 channel(s)
 ```
 
 ## Main classes
 
 | Class | What you do with it |
 |---|---|
-| `Lame` | `PcmToMp3` turns sample bytes into MP3 bytes |
+| `Lame` | `PcmToMp3` turns sample bytes, their rate and channel count into MP3 bytes |
 
 ## More
 
