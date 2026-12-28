@@ -518,7 +518,8 @@ extern "C" {
          if(device_option != provider_options.end()) {
             device_id = atoi(device_option->second.c_str());
          }
-         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0);
+         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0,
+                      tuning_options.kv_share_required == 1);
 
          APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }

@@ -17,6 +17,15 @@ runs to its limit.
     fixed.onnx      one token a run, a KV buffer and a mask of FIXED tokens: what a session
                     on DirectML is given through free dimension overrides
     bad_mask.onnx   fixed.onnx with a mask one longer than its KV buffer
+    open_mask.onnx  fixed.onnx with a mask whose length is open, under a name that is not
+                    onnxruntime-genai's (mask_length): what DirectML has to refuse
+    open_positions.onnx  fixed.onnx with position_ids whose length is open (pos_seq)
+    mask_probe.onnx fixed.onnx with logits that also depend on the attention mask's length
+                    and on how many ones it has: a mask of another shape or count writes
+                    other tokens
+    expected_ids.txt  the tokens of all of these, from a loop written here over ONNX Runtime
+                    on the CPU with a cache that grows and no buffer written in place. The
+                    probe's are model.onnx's logits with the probe's two rows added here.
 
     python gen_tiny_gqa.py      # needs the onnx package (and numpy); onnxruntime to check
 """
@@ -40,6 +49,7 @@ HIDDEN = HEADS * SIZE
 LAYERS = 2
 CONTEXT = 64
 FIXED = 24
+PROBE = 32
 
 
 def weights():
@@ -53,20 +63,26 @@ def weights():
     bias = np.full(VOCABULARY, -1000.0)
     bias[32:127] = 0.0
     values["bias"] = bias
+    # mask_probe.onnx: a row for the mask's length and one for its count of ones
+    values["probe_length"] = random.randn(PROBE, VOCABULARY) * 4.0
+    values["probe_count"] = random.randn(PROBE, VOCABULARY) * 4.0
     return {name: value.astype(np.float32) for name, value in values.items()}
 
 
-def graph(fixed=0, mask_extra=0):
+def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=False):
     batch = 1 if fixed else "batch_size"
     fed = 1 if fixed else "sequence_length"
     past = fixed if fixed else "past_sequence_length"
     total = fixed + mask_extra if fixed else "total_sequence_length"
 
     inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [batch, fed]),
-              helper.make_tensor_value_info("attention_mask", TensorProto.INT64, [batch, total]),
-              helper.make_tensor_value_info("position_ids", TensorProto.INT64, [batch, fed])]
+              helper.make_tensor_value_info("attention_mask", TensorProto.INT64,
+                                            [batch, "mask_length" if open_mask else total]),
+              helper.make_tensor_value_info("position_ids", TensorProto.INT64,
+                                            [batch, "pos_seq" if open_positions else fed])]
     outputs = [helper.make_tensor_value_info("logits", TensorProto.FLOAT, [batch, fed, VOCABULARY])]
-    values = [numpy_helper.from_array(value, name) for name, value in weights().items()]
+    values = [numpy_helper.from_array(value, name) for name, value in weights().items()
+              if probe or not name.startswith("probe_")]
     values += [numpy_helper.from_array(np.array([1], np.int64), "axis1"),
                numpy_helper.from_array(np.array(1, np.int64), "one")]
     nodes = []
@@ -104,7 +120,14 @@ def graph(fixed=0, mask_extra=0):
         node("Tanh", [f"o_out.{layer}"], f"squashed.{layer}")
         hidden = node("Add", [hidden, f"squashed.{layer}"], f"hidden.{layer + 1}")
     node("MatMul", [hidden, "unembedding"], "scores")
-    node("Add", ["scores", "bias"], "logits")
+    if probe:
+        node("Add", ["scores", "bias"], "plain_logits")
+        node("Gather", ["probe_length", "total_int64"], "length_row", axis=0)   # [vocabulary]
+        node("Gather", ["probe_count", "mask_sum"], "count_row", axis=0)        # [1, 1, vocabulary]
+        node("Add", ["plain_logits", "length_row"], "with_length")
+        node("Add", ["with_length", "count_row"], "logits")
+    else:
+        node("Add", ["scores", "bias"], "logits")
 
     model = helper.make_model(helper.make_graph(nodes, "tiny_gqa", inputs, outputs, values),
                               producer_name="gen_tiny_gqa",
@@ -122,7 +145,7 @@ def check():
     """The buffer written in place gives the tokens of the cache that grows, and a spoilt cache others."""
     import onnxruntime
 
-    def tokens_of(name, prompt, count, rows=0, one=False, spoil=0):
+    def tokens_of(name, prompt, count, rows=0, one=False, spoil=0, probe=0):
         session = onnxruntime.InferenceSession(os.path.join(HERE, name), providers=["CPUExecutionProvider"])
         names = [f"past_key_values.{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")]
         held = {name: np.zeros((1, HEADS, rows, SIZE), np.float32) for name in names}
@@ -152,10 +175,15 @@ def check():
                     held[names[spoil - 1]][0, 0, 1, :] = 0.0
             cached = end
             if cached == len(tokens):
-                written.append(int(np.argmax(logits[0, -1])))
+                last = logits[0, -1]
+                if probe:
+                    # what mask_probe.onnx adds for a mask of 'probe' tokens with 'end' ones
+                    last = last + values["probe_length"][probe] + values["probe_count"][end]
+                written.append(int(np.argmax(last)))
                 tokens.append(written[-1])
         return written
 
+    values = weights()
     prompt = [ord("S"), ord("e"), ord("e")]
     grown = tokens_of("model.onnx", prompt, CONTEXT - len(prompt))
     assert tokens_of("model.onnx", prompt, CONTEXT - len(prompt), rows=CONTEXT) == grown, "in place differs"
@@ -165,6 +193,20 @@ def check():
         assert tokens_of("model.onnx", prompt, CONTEXT - len(prompt), spoil=tensor) != grown, \
             f"one entry lost from cache tensor {tensor} shows nothing"
     assert len(set(grown)) >= 12 and all(32 <= token < 127 for token in grown), "the text is too plain"
+
+    # The expected tokens, all from the cache that grows. The probe's come from model.onnx and
+    # the two rows added here, so nothing of them was made with a mask of fixed length.
+    room = FIXED - len(prompt) + 1
+    probed = tokens_of("model.onnx", prompt, room, probe=FIXED)
+    assert probed != grown[:room], "the probe changes nothing"
+    assert tokens_of("mask_probe.onnx", prompt, room, rows=FIXED, one=True) == probed, "the probe graph differs"
+    second = [ord("T"), ord("w"), ord("o"), ord(" ")]
+    second_grown = tokens_of("model.onnx", second, CONTEXT - len(second))
+    assert second_grown[:8] != grown[:8], "the two prompts write the same"
+    lines = {"see": prompt, "see_grown": grown, "see_probe": probed, "two": second, "two_grown": second_grown,
+             "two_probe": tokens_of("model.onnx", second, FIXED - len(second) + 1, probe=FIXED)}
+    write("expected_ids.txt", "".join(f"{name} {' '.join(str(token) for token in ids)}\n"
+                                      for name, ids in lines.items()))
     print("checked:", "".join(chr(token) for token in grown))
 
 
@@ -177,7 +219,10 @@ def main():
         "model": {"context_length": CONTEXT, "eos_token_id": END, "decoder": {"filename": "model.onnx"}},
         "search": {"do_sample": False, "past_present_share_buffer": True}}, indent=1) + "\n")
 
-    variants = {"model": {}, "fixed": {"fixed": FIXED}, "bad_mask": {"fixed": FIXED, "mask_extra": 1}}
+    variants = {"model": {}, "fixed": {"fixed": FIXED}, "bad_mask": {"fixed": FIXED, "mask_extra": 1},
+                "open_mask": {"fixed": FIXED, "open_mask": True},
+                "open_positions": {"fixed": FIXED, "open_positions": True},
+                "mask_probe": {"fixed": FIXED, "probe": True}}
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")

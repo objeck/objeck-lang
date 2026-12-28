@@ -714,10 +714,21 @@ reply->GetText()->PrintLine();
 			# A graph made for a KV cache written in place (GroupQueryAttention, as
 			# onnxruntime-genai runs it) says so in its folder, and the session is told below:
 			# with a cache that grows DirectML writes text that is wrong without saying so.
+			# The folder's word is about the decoder it names: another graph of the folder,
+			# chosen with the "model" option or found first, is not given the buffer unasked.
+			# On DirectML it is not given a cache that grows either (share_required).
 			share_buffer := false;
 			shared := Member(Member(genai, "search"), "past_present_share_buffer");
 			if(shared <> Nil) {
 				share_buffer := shared->GetType() = JsonElement->JsonType->TRUE;
+			};
+			share_required := share_buffer;
+			named := Text(genai_decoder, "filename");
+			if(named <> Nil) {
+				share_buffer := share_buffer & graph->Equals("{$@folder}{$named}");
+			}
+			else if(config <> Nil & config->Has("model")) {
+				share_buffer := false;
 			};
 
 			@tokenizer := TextTokenizer->New(@folder);
@@ -807,7 +818,13 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
-			# the context is how many tokens the KV buffer holds where its length is fixed (DirectML)
+			# The context is how many tokens the KV buffer holds where its length is fixed
+			# (DirectML). kv_share_required has DirectML refuse a session with no such buffer,
+			# which is the cache that grows: right on the CPU, wrong tokens there.
+			if(share_required) {
+				options->Remove("kv_share_required");
+				options->Insert("kv_share_required", "1");
+			};
 			if(share_buffer & <>options->Has("kv_share_buffer")) {
 				options->Insert("kv_share_buffer", @context->ToString());
 			};

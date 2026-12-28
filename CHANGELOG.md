@@ -802,8 +802,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
   which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
   generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.
+  What is refused rather than run wrong: such a folder opened on DirectML with `kv_share_buffer` `0` (the
+  cache that grows is right on the CPU only; the session setting `kv_share_required` carries the folder's
+  word), and on DirectML a graph that still has an open length, the attention mask's included, with the
+  `free_dimension.<name>` setting that fixes it. The folder's word is about the decoder it names: another
+  graph chosen with the `model` option is not given the buffer unasked (on DirectML it then does not
+  open until `kv_share_buffer` is set).
   Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
-  `programs/tests/local_models/kv_buffer_limits.obs` and `generator_parity` (a real folder).
+  `core/lib/onnx/eq/test/test_kv_buffer.cpp` (guard bytes, shapes and masks, no ONNX Runtime),
+  `programs/tests/local_models/kv_buffer_directml.obs` (the tiny decoder on DirectML),
+  `kv_buffer_limits.obs` and `generator_parity` (a real folder).
 
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE

@@ -206,8 +206,21 @@ that grows.
   for the tokens held. ONNX Runtime's own graph capture
   (`ep.dml.enable_graph_capture`) was tried first and gave zeros after the
   first run. The buffers are the provider's memory, which cannot be copied from
-  here, so the length is fixed for the session; a graph whose dimensions have
-  other names is refused with what to set (`free_dimension.<name>`).
+  here, so the length is fixed for the session. Every length has to come out
+  fixed, the mask's at the buffer's: a graph that names a dimension otherwise
+  would be fed a mask as long as the sequence, a shape the session was not
+  compiled for, so it is refused when the generator is made, with the setting
+  that fixes it ("open the session with free_dimension.mask_length set to
+  4096"). No message there offers `kv_share_buffer` 0.
+- *A folder that needs it.* `TextGenerator` also sets `kv_share_required`, and
+  on DirectML a generator is then refused when `kv_share_buffer` is 0: the
+  cache that grows would write wrong tokens. On the CPU 0 gives that cache,
+  which is right there. The folder's word describes the decoder
+  `genai_config.json` names; a graph chosen with the `model` option that is not
+  that file is not given `kv_share_buffer` (on the CPU it runs with the cache
+  that grows) but keeps `kv_share_required`, so on DirectML it is refused until
+  the program sets `kv_share_buffer` itself. Loud, where the other choice is
+  wrong text.
 - *CPU.* The shapes stay open. The buffer starts at the prompt and 16 tokens and
   doubles, the rows held being copied; the mask is as long as the sequence.
 - *Bounds.* Before every run the generator checks that the tokens the cache will
@@ -217,15 +230,24 @@ that grows.
   length a run past the end writes wrong text and no error. Behind that check,
   ONNX Runtime holds a bound output to the buffer's shape, so a graph that would
   write a longer cache fails the run, and each CPU buffer has guard bytes at
-  both ends that are checked after every run.
+  both ends that are checked after every run, one that failed too. Buffers
+  written past are given up, so the next sequence starts on new ones.
 - *Tests.* `local_models_text_generator` runs a tiny `GroupQueryAttention`
   decoder (`data/decoder_gqa`) on the CPU: in place against growing, growth,
   fixed shapes both declared and by free dimension overrides, a buffer filled
   to its last token and then one more, a prompt of the buffer's length and one
-  longer, and a graph that would write past its buffer.
-  `programs/tests/local_models/kv_buffer_limits.obs` does the same on a real
-  folder at the full context, and `generator_parity` compares replies with a
-  Python reference that has the same two modes (`--provider dml --kv-buffer`).
+  longer, and a graph that would write past its buffer. Its expected tokens
+  (`expected_ids.txt`) come from a Python loop with a cache that grows, and
+  `mask_probe.onnx` writes other tokens unless its mask is the buffer's length
+  with a one for each token held. `core/lib/onnx/eq/test/test_kv_buffer.cpp`
+  runs the guard bytes, the shape rules and the mask with no ONNX Runtime (CI,
+  Linux). Two tests need a machine CI does not have:
+  `programs/tests/local_models/kv_buffer_directml.obs` runs the tiny decoder on
+  DirectML, the refusals included, and `kv_buffer_limits.obs` runs a real
+  folder at the full context, comparing every token with a Python reference
+  made on the CPU with a cache that grows (`--limits`). `generator_parity`
+  compares replies with a Python reference that has the same two modes
+  (`--provider dml --kv-buffer`).
 
 **Tokenizers** (built: stage 3). A `TextTokenizer` class (`Encode(text)`, `Decode(ids)`) with
 byte-level BPE (Qwen, Llama 3, SmolVLM) and metaspace BPE (Phi-3; a fixed

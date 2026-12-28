@@ -3,7 +3,7 @@ ONNX Runtime, for generator_parity.obs to check TextGenerator against.
 
     python -I -X utf8 generator_parity_reference.py <model folder> <out.json>
         [--model onnx/model_q4.onnx] [--penalty 1.0] [--tokens 48]
-        [--provider cpu|dml] [--kv-buffer 0]
+        [--provider cpu|dml] [--kv-buffer 0] [--limits 0]
 
 Needs onnxruntime, numpy and transformers, and torch for a penalty other than 1. The prompt
 is transformers' apply_chat_template and tokenizer, the next token transformers' repetition
@@ -15,6 +15,12 @@ buffer of N tokens. With --provider dml (the onnxruntime-directml package) the b
 DirectML's, the graph is given fixed shapes through onnxruntime-genai's dimension names, and
 it is run one token at a time: what TextGenerator does there. On DirectML these graphs write
 wrong text with a cache that grows, so --provider dml needs --kv-buffer.
+
+--limits N also records what kv_buffer_limits.obs checks at the end of a KV buffer of N
+tokens: the 9 tokens after a prompt of N - 8, and the one after a prompt of N. Run it on the
+CPU without --kv-buffer, on the graph kv_buffer_limits.obs runs: the tokens are then from a
+cache that grows, with nothing of a buffer written in place or a mask of fixed length in
+them. A prompt of thousands of tokens takes the CPU minutes.
 """
 
 import argparse
@@ -37,6 +43,8 @@ CHATS = [
     [{"role": "user", "content": "Count from 1 to 30, separated by commas."}],
 ]
 COMPLETIONS = ["The capital of France is", "def fibonacci(n):\n", "\u3053\u3093\u306b\u3061\u306f"]
+# kv_buffer_limits.obs builds its long prompt from this sentence
+SENTENCE = "The quick brown fox jumps over the lazy dog, and the dog, who has seen it all before, does not look up. "
 
 
 def cache_shapes(session, folder):
@@ -166,6 +174,7 @@ def main():
     parser.add_argument("--tokens", type=int, default=48)
     parser.add_argument("--provider", choices=("cpu", "dml"), default="cpu")
     parser.add_argument("--kv-buffer", type=int, default=0)
+    parser.add_argument("--limits", type=int, default=0)
     args = parser.parse_args()
     if args.provider == "dml" and args.kv_buffer < 1:
         parser.error("--provider dml needs --kv-buffer")
@@ -216,9 +225,26 @@ def main():
         case["reason"] = "end" if written[-1] in stops else "length"
         count += len(written)
 
+    record = {"graph": graph, "penalty": args.penalty, "tokens": args.tokens, "provider": args.provider,
+              "kv_buffer": args.kv_buffer, "runtime": onnxruntime.__version__, "cases": cases}
+    if args.limits > 0:
+        text = ""
+        source = []
+        while len(source) < args.limits + 1:
+            text += SENTENCE
+            source = tokenizer.encode(text)
+
+        def after(prompt, limit):
+            # no stop tokens: kv_buffer_limits.obs runs TokenGenerator, which has none
+            if args.kv_buffer > 0:
+                return generate_in_place(session, empty, set(), prompt, 1.0, limit, args.kv_buffer, args.provider)
+            return generate(session, empty, set(), prompt, 1.0, limit)
+
+        record["limits"] = {"rows": args.limits, "source": source[:args.limits + 1],
+                            "last": after(source[:args.limits - 8], 9), "full": after(source[:args.limits], 1)}
+        print(f"limits at {args.limits} tokens: {time.time() - started:.1f} s")
     with open(args.out, "w", encoding="utf-8") as handle:
-        json.dump({"graph": graph, "penalty": args.penalty, "tokens": args.tokens, "provider": args.provider,
-                   "kv_buffer": args.kv_buffer, "runtime": onnxruntime.__version__, "cases": cases}, handle)
+        json.dump(record, handle)
     print(f"{len(cases)} cases, {count} tokens, {time.time() - started:.1f} s, stop ids {sorted(stops)}")
 
 

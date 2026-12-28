@@ -1697,6 +1697,17 @@ jobs:
           core/lib/onnx/eq/test/test_phi3_sampling.cpp -o /tmp/test_phi3_sampling
         /tmp/test_phi3_sampling
 
+    # Pure-logic unit test for the KV buffer written in place: guard bytes, what a
+    # graph may declare (on DirectML every length fixed) and the attention mask.
+    # No ONNX Runtime, model or display adapter.
+    - name: Run ONNX KV buffer unit test (POSIX)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -Wextra -O2 \
+          core/lib/onnx/eq/test/test_kv_buffer.cpp -o /tmp/test_kv_buffer
+        /tmp/test_kv_buffer
+
     # Pure-logic unit test for the SCRFD anchor decode (no ONNX Runtime/model).
     # Face detection returned zero results for every image at every threshold
     # from v2026.5.3 through v2026.8.1 -- the stride guard compared a row count
