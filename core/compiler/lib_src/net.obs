@@ -2166,15 +2166,13 @@ stream->Close();
 		tells apart
 		~#
 		method : public : ReadBody() ~ Byte[] {
-			# a body of a known length, up to 1 GB, is read straight into the array that is returned: gathered in
-			# the buffer and copied out it would be held twice, and three times while the buffer grows. Over that
-			# size the length is not taken at its word, and the buffer grows with what arrives
+			# a body of a known length is read straight into the array that is returned: gathered in the buffer and
+			# copied out it would be held twice, and three times while the buffer grows
 			# The LF of a line that ended in a CR has to have been dropped first
 			SkipLineFeed();
 			if(@input <> Nil & <>@chunked & <>@done & <>@by_line & <>@skip_lf & <>@in_tail & @remaining > 0) {
-				size := @tail - @head + @remaining;
-				if(size <= @max_body & size <= 1073741824) {
-					return ReadSized(size);
+				if(@remaining <= @max_body - (@tail - @head)) {
+					return ReadSized(@tail - @head + @remaining);
 				};
 			};
 
@@ -2201,10 +2199,16 @@ stream->Close();
 			return bytes;
 		}
 
-		# the rest of a body of a known length, 'size' bytes with what is buffered; what came of one cut short
+		# the rest of a body of a known length, 'size' bytes with what is buffered; what came of one cut short. The
+		# length is only the server's word, so the array starts at 8 MB at most and doubles as the bytes arrive; the
+		# first size is the length halved down, so that the last is the length itself and nothing is copied out
 		method : private : ReadSized(size : Int) ~ Byte[] {
-			bytes := Byte->New[size];
 			filled := @tail - @head;
+			capacity := size;
+			while(capacity > 8388608) {
+				capacity -= capacity / 2;
+			};
+			bytes := Byte->New[Int->Max(capacity, filled)];
 			if(filled > 0) {
 				Runtime->Copy(bytes, 0, @pending, @head, filled);
 			};
@@ -2212,7 +2216,12 @@ stream->Close();
 			@scan := @tail;
 
 			while(filled < size) {
-				read := Raw(filled, Int->Min(size - filled, @block->Size()), bytes);
+				if(filled = bytes->Size()) {
+					grown := Byte->New[Int->Min(size, filled * 2)];
+					Runtime->Copy(grown, 0, bytes, 0, filled);
+					bytes := grown;
+				};
+				read := Raw(filled, Int->Min(bytes->Size() - filled, @block->Size()), bytes);
 				if(read <= 0) {
 					Truncated();
 					cut := Byte->New[filled];

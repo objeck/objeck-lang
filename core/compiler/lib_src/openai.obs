@@ -501,12 +501,14 @@ if(opened->IsOk()) {
 		@key : String;
 		@busy : Bool;
 		@bound : AiEndpoint;   # where the connection was made
+		@bound_key : String;   # and the endpoint's key then: the connection is authenticated with it
 
 		New : private(model : String, key : String, socket : API.OpenAI.OpenAISocket, endpoint : AiEndpoint) {
 			Parent(model, key);
 			@key := key;
 			@socket := socket;
 			@bound := endpoint;
+			@bound_key := endpoint->GetKey();
 			SetEndpoint(endpoint);
 		}
 
@@ -551,6 +553,14 @@ if(opened->IsOk()) {
 			};
 			if(GetEndpoint() <> @bound) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "a WebSocket stays where it was opened: open another for another endpoint; nothing was sent");
+			};
+			key := @bound->GetKey();
+			changed := key = Nil ? @bound_key <> Nil : true;
+			if(key <> Nil & @bound_key <> Nil) {
+				changed := <>key->Equals(@bound_key);
+			};
+			if(changed) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key has changed since the WebSocket was opened: open another for the new key; nothing was sent");
 			};
 			if(request->HasBackground()) {
 				if(request->IsBackground()) {

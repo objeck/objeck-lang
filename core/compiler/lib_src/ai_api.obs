@@ -12940,6 +12940,11 @@ while(stream->HasNext()) {
 					parts->Get(i)->Relabel(media_type);
 				};
 			};
+			# the other choices were asked for in the same format
+			others := reply->GetCandidates();
+			each(i : others) {
+				Label(others->Get(i), media_type);
+			};
 		}
 
 		# where requests go: the endpoint the program set, else the provider's own

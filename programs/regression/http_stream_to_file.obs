@@ -24,6 +24,8 @@
 #   /missing   404 with a body: the existing file is untouched, the body is in the response
 #   /short     Content-Length 1000 and only 500 bytes: Nil, no file, no .part left behind
 #   /large     64 MB with Content-Length, read by HttpStream: held once, not twice
+#   /claims    Content-Length of 1 GB and only 2 MB: what was claimed is not allocated
+#   /cut       Content-Length 1000 and only 500 bytes, closed cleanly: ReadBody gives the 500
 #
 # and a TLS server answers /chunked and /missing for HttpsClient, with a self-signed
 # certificate pinned as the only trust anchor (openssl, as tls_ip_san makes them).
@@ -82,6 +84,16 @@ class Replies {
 			for(i := 0; i < 64; i += 1;) {
 				out->WriteBuffer(0, block->Size(), block);
 			};
+		}
+		else if(line->Has(" /claims ")) {
+			Head(out, "200 OK", "Content-Length: 1073741824");
+			for(i := 0; i < 2; i += 1;) {
+				out->WriteBuffer(0, block->Size(), block);
+			};
+		}
+		else if(line->Has(" /cut ")) {
+			Head(out, "200 OK", "Content-Length: 1000");
+			out->WriteBuffer(0, 500, block);
 		}
 		else if(line->Has(" /medium ")) {
 			Head(out, "200 OK", "Content-Length: 3145728");
@@ -266,7 +278,22 @@ class HttpStreamToFile {
 		base := "http://127.0.0.1:{$port}";
 		path := "{$@prefix}.bin";
 
-		# a stream reads a body of a known length into the one array it returns. First, while the heap is
+		# a length the server claims is not allocated before the bytes arrive
+		stream := HttpStream->New("GET", Url->New(base + "/claims"));
+		stream->SetBodyLimit(Int->MaxSize());
+		sent := stream->Send(Nil, Nil);
+		before := Runtime->GetProperty("runtime.memory.allocated")->ToInt();
+		body := stream->ReadBody();
+		grew := Runtime->GetProperty("runtime.memory.allocated")->ToInt() - before;
+		Check("http: a body shorter than it claimed is said to be cut", sent & stream->IsTruncated() & body->Size() = 2097152 & Repeats(body));
+		Check("http: and what it claimed was not allocated", grew < 134217728);
+		if(grew >= 134217728) {
+			"    the heap grew by {$grew} bytes"->PrintLine();
+		};
+		body := Nil;
+		stream->Close();
+
+		# a stream reads a body of a known length into the one array it returns. Early, while the heap is
 		# small: what an earlier case leaves to be collected would hide what this one takes
 		stream := HttpStream->New("GET", Url->New(base + "/large"));
 		sent := stream->Send(Nil, Nil);
@@ -298,11 +325,11 @@ class HttpStreamToFile {
 		response := Nil;
 
 		# and one cut short is still said to be
-		stream := HttpStream->New("GET", Url->New(base + "/short"));
-		if(stream->Send(Nil, Nil)) {
-			body := stream->ReadBody();
-			Check("http: ReadBody of a body cut short says so", stream->IsTruncated() & stream->GetError() <> Nil & body->Size() <= 500);
-		};
+		stream := HttpStream->New("GET", Url->New(base + "/cut"));
+		sent := stream->Send(Nil, Nil);
+		body := stream->ReadBody();
+		Check("http: ReadBody of a body cut short says so and gives what came", sent & stream->IsTruncated() &
+			stream->GetError() <> Nil & body->Size() = 500 & Repeats(body));
 		stream->Close();
 
 		# chunks larger than the old 256 KB limit, one with an extension

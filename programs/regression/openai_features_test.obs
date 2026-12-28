@@ -1003,7 +1003,8 @@ class OpenAIFeaturesTest {
 			if(body->Find("m-soon") > -1 | body->Find("m-late") > -1) {
 				@attempts += 1;
 				if(@attempts = 1) {
-					until := body->Find("m-soon") > -1 ? "07:28:01" : "07:29:01";
+					# two seconds, so that it is not taken for the second a retry waits by itself
+					until := body->Find("m-soon") > -1 ? "07:28:02" : "07:29:01";
 					return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Date: Wed, 21 Oct 2037 07:28:00 GMT\r\nRetry-After: Wed, 21 Oct 2037 {$until} GMT");
 				};
 				if(body->Find("\"stream\":true") > -1) {
@@ -1706,18 +1707,20 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		reply := Ask("m-soon");
 		elapsed := timer->GetElapsedTime();
-		Check("a date within a minute is waited for", reply->IsOk() & @attempts = 2 & elapsed >= 0.9 & elapsed < 2.5, "{$@attempts}, {$elapsed} s");
+		Check("a date within a minute is waited for", reply->IsOk() & @attempts = 2 & elapsed >= 1.9 & elapsed < 3.5, "{$@attempts}, {$elapsed} s");
 		@attempts := 0;
 		timer := System.Time.Timer->New(true);
 		reply := Drain(Model("m-soon")->Stream(AiRequest->New("x")), String->New(), String->New());
 		elapsed := timer->GetElapsedTime();
-		Check("by a stream too", reply->IsOk() & @attempts = 2 & elapsed >= 0.9 & elapsed < 2.5, "{$@attempts}, {$elapsed} s");
+		Check("by a stream too", reply->IsOk() & @attempts = 2 & elapsed >= 1.9 & elapsed < 3.5, "{$@attempts}, {$elapsed} s");
 		@attempts := 0;
 		reply := Ask("m-late");
 		Check("one further off than a minute is not", <>reply->IsOk() & @attempts = 1, "sent {$@attempts} times");
 		@attempts := 0;
+		timer := System.Time.Timer->New(true);
 		reply := Ask("m-past");
-		Check("one already past is asked again", reply->IsOk() & @attempts = 2, "sent {$@attempts} times");
+		elapsed := timer->GetElapsedTime();
+		Check("one already past is asked again at once", reply->IsOk() & @attempts = 2 & elapsed < 0.9, "{$@attempts}, {$elapsed} s");
 		@attempts := 0;
 		timer := System.Time.Timer->New(true);
 		reply := Ask("m-zeros");
@@ -2629,6 +2632,28 @@ class OpenAIFeaturesTest {
 			Check("a socket given another endpoint sends nothing", <>moved->IsOk() & moved->GetKind() = AiStatus->Kind->CONFIG &
 				@messages->Size() = before, moved->GetError());
 			socket->Close();
+		};
+
+		# the connection is authenticated with the key it was opened under: after SetKey it is another account's
+		endpoint := Endpoint("test-key");
+		opened := ResponsesSocket->Open(endpoint, "m");
+		@messages := Vector->New()<String>;
+		if(opened->IsOk()) {
+			socket := opened->Get();
+			endpoint->SetKey("tenant-b-key");
+			moved := socket->Generate("x");
+			Check("a socket whose endpoint was given another key sends nothing", <>moved->IsOk() &
+				moved->GetKind() = AiStatus->Kind->CONFIG & Has(moved->GetError(), "key") & @messages->Size() = 0, moved->GetError());
+			endpoint->SetKey(Nil);
+			moved := socket->Generate("x");
+			Check("or none", <>moved->IsOk() & moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
+			endpoint->SetKey("test-key");
+			moved := socket->Generate("x");
+			Check("and with the key it was opened under it is used again", moved->IsOk() & Same(moved->GetText(), "blue"), moved->GetError());
+			socket->Close();
+		}
+		else {
+			Check("a responses socket opens for the key change", false, opened->GetError());
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them
