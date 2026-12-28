@@ -10381,6 +10381,18 @@ reply := stream->GetReply();
 			};
 		}
 
+		# the lines of a recorded body that are not read yet, which stay unread; nothing for a connection
+		method : public : GetUnread() ~ String {
+			text := String->New();
+			if(@lines <> Nil) {
+				for(i := @line; i < @lines->Size(); i += 1;) {
+					text->Append(@lines->Get(i));
+					text->Append('\n');
+				};
+			};
+			return text;
+		}
+
 		method : public : ReadLine() ~ String {
 			if(@http <> Nil) {
 				return @http->ReadLine();
@@ -15996,6 +16008,26 @@ model->Generate(request)->GetText()->PrintLine();
 			return @message->Brings(data);
 		}
 
+		# whether what a recording still holds starts an answer the reply does not have
+		method : private : Late() ~ Bool {
+			if(@opened <> Nil) {
+				return false;
+			};
+			events := AiSse->New(AiBody->New(@body->GetUnread()));
+			event := events->Next();
+			while(event <> Nil) {
+				if(More(event->GetData())) {
+					return true;
+				};
+				event := events->Next();
+			};
+			rest := events->GetRest();
+			if(rest = Nil) {
+				return false;
+			};
+			return More(rest->GetData());
+		}
+
 		# the body is read, or the stream failed: the reply
 		method : private : End() ~ Nil {
 			@over := true;
@@ -16003,7 +16035,6 @@ model->Generate(request)->GetText()->PrintLine();
 			error := error ?? @error;
 			kind := AiStatus->Kind->PROTOCOL;
 			# a broken answer is the outcome, however far the other answers and the body got
-			broken : String;
 			if(error = Nil) {
 				broken := @message->GetBroken();
 				if(broken <> Nil) {
@@ -16041,14 +16072,20 @@ model->Generate(request)->GetText()->PrintLine();
 				}
 				else {
 					# after the end mark only what says again what the reply holds may follow (TailEvents->Seal)
+					late := false;
 					if(@done) {
 						@message->Tell(@tail);
 						@tail->Seal();
+						# a sealed tail lets another candidate's trailer by, and in a recording that one may be an answer
+						late := Late();
 						reason := @body->AfterEnd();
 					};
 					if(reason <> Nil) {
 						kind := AiStatus->Kind->TRANSPORT;
 						error := "the stream ended after the finish reason, before its body did: {$reason}";
+					}
+					else if(late) {
+						error := "the stream held an event after the end of the reply";
 					};
 				};
 			};
@@ -16056,11 +16093,9 @@ model->Generate(request)->GetText()->PrintLine();
 			@out->Flush();
 
 			response : String;
-			if(error = Nil | broken <> Nil) {
+			if(error = Nil) {
 				# what the server was sent is struck from the response as it is from a whole reply's text
 				response := @out->Struck(@message->Get()->ToString());
-			};
-			if(error = Nil) {
 				json := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(json)) {
 					@reply := @reader->Read(json);

@@ -547,6 +547,18 @@ class GeminiHttpTest {
 		return element->ToString();
 	}
 
+	# the object at a path of a request body as text, or "<not an object>": the text "{}" is not the object
+	function : ObjectText(json : JsonElement, path : String) ~ String {
+		element := json->FindElements(path);
+		if(element = Nil) {
+			return "<none>";
+		};
+		if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+			return "<not an object>";
+		};
+		return element->ToString();
+	}
+
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
 			"  [PASS] {$name}"->PrintLine();
@@ -4014,7 +4026,7 @@ class GeminiHttpTest {
 			conversation->AddToolResult("c1", "f", "the arguments must be a JSON object", true);
 			conversation->AddToolResult("c2", "g", "done", false);
 			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-			Same("{$i}: an empty object goes back", Value(body, "contents/[1]/parts/[1]/functionCall/args"), "{}");
+			Check("{$i}: an empty object goes back", ObjectText(body, "contents/[1]/parts/[1]/functionCall/args")->Equals("{}"));
 			Same("{$i}: with its signature", Value(body, "contents/[1]/parts/[1]/thoughtSignature"), "sig-1");
 			Same("{$i}: its id", Value(body, "contents/[1]/parts/[1]/functionCall/id"), "c1");
 			Same("{$i}: the text before it", Value(body, "contents/[1]/parts/[0]/text"), "let me see");
@@ -4038,7 +4050,7 @@ class GeminiHttpTest {
 		conversation->AddAssistant(reply, "gemini");
 		conversation->AddToolResult("c1", "f", "no", true);
 		body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-		Same("function_call too", Value(body, "contents/[1]/parts/[0]/function_call/args"), "{}");
+		Check("function_call too", ObjectText(body, "contents/[1]/parts/[0]/function_call/args")->Equals("{}"));
 
 		# one spelling null beside the other: the call is replaced under the one that holds it
 		spellings := ["functionCall", "function_call"];
@@ -4054,7 +4066,7 @@ class GeminiHttpTest {
 			conversation->AddAssistant(reply, "gemini");
 			conversation->AddToolResult("c1", "f", "no", true);
 			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-			Same("{$held} beside a null: replaced", Value(body, "contents/[1]/parts/[0]/{$held}/args"), "{}");
+			Check("{$held} beside a null: replaced", ObjectText(body, "contents/[1]/parts/[0]/{$held}/args")->Equals("{}"));
 			turn := body->FindElements("contents/[1]");
 			again := Gem("test-key")->ParseBody(J("{'candidates':[{'content':") + turn->ToString() + J(",'finishReason':'STOP'}]}"));
 			Check("{$held} beside a null: what is sent can be read", again->IsOk() & Calls(again) = 1);
@@ -4126,12 +4138,28 @@ class GeminiHttpTest {
 		reply := Got(Gem("test-key")->ParseStream(J(first + usage)));
 		Check("recorded, one answer and its usage", reply->IsOk() & Total(reply)->Equals("12") & reply->GetCandidates()->Size() = 0);
 
-		# a recorded call keeps what was read of a broken stream
+		# an answer that starts after the end mark is not one more of the same reply
+		mark := "data: [DONE]\n\n";
+		late := [broken, second, broken->SubString(broken->Size() - 2)];
+		each(i : late) {
+			reply := Got(Gem("test-key")->ParseStream(J(first + mark + late[i])));
+			Check("after the end mark {$i}: a failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL);
+			Has("after the end mark {$i}: says so", reply->GetError() ?? "", "after the end");
+		};
+		reply := Got(Gem("test-key")->ParseStream(J(first + second + mark + ": ping\n\n")));
+		Check("a ping after the end mark", reply->IsOk() & reply->GetCandidates()->Size() = 1);
+
+		# a recorded call keeps no body of a stream that fails: one put together again would not be what came, and
+		# a key sent back in two parts would stay in it
 		Reset();
-		PushEvents(first + broken);
-		two->SetRecorder(AiLog->New());
-		reply := Got(Gem("test-key")->Stream(two));
-		Has("the answer's body is kept", reply->GetResponseBody() ?? "<none>", "MALFORMED_RESPONSE");
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'test-secret-','thoughtSignature':'s'},{'text':'123456'}]}}]}") +
+			Data("{'candidates':[{'finishReason':'MALFORMED_RESPONSE'}]}"));
+		request := AiRequest->New("hi");
+		request->SetRecorder(AiLog->New());
+		reply := Got(Gem("test-secret-123456")->Stream(request));
+		Broken("a recorded broken stream", reply, "MALFORMED_RESPONSE");
+		Check("what was sent is kept", reply->GetRequestBody() <> Nil);
+		Check("no answer body", reply->GetResponseBody() = Nil);
 	}
 
 	function : TestStreamEdges() ~ Nil {
