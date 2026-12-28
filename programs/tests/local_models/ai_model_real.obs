@@ -235,7 +235,13 @@ class AiModelReal {
 		stop->GetOptions()->SetStop([",5"]);
 		reply := model->Generate(stop);
 		Show("stop string", reply);
-		Check("a stop string is not in the text", reply->IsOk() & <>reply->GetText()->Has(",5"));
+		# the model has to have written the string for this to say anything
+		stopped := false;
+		if(reply->IsOk()) {
+			stopped := reply->GetRawStopReason()->Equals("stop_string") & reply->GetText()->EndsWith("4") &
+				<>reply->GetText()->Has(",5");
+		};
+		Check("a stop string ends the reply and is not in the text", stopped);
 
 		model->SetOptions(Nil);
 		drawn := model->Generate("Name a colour.");

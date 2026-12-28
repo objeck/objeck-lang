@@ -446,7 +446,8 @@ if(stream <> Nil) {
 		@return the prompt
 		~#
 		method : public : GetPrompt() ~ String {
-			return @prompt;
+			# a copy: the prompt is what was encoded, whatever the caller does with this one
+			return @prompt->Clone();
 		}
 
 		#~
@@ -1006,7 +1007,8 @@ reply->GetText()->PrintLine();
 				@error := @tokenizer->GetError();
 				return Nil;
 			};
-			return Start(prompt, ids, options);
+			# the caller's string can change while the reply is being written
+			return Start(prompt->Clone(), ids, options);
 		}
 
 		#~
@@ -1016,6 +1018,26 @@ reply->GetText()->PrintLine();
 		@return the stream, to be closed; Nil on failure (see GetError)
 		~#
 		method : public : Stream(chat : ChatPrompt, options : TextOptions) ~ TextStream {
+			prompt := RenderChat(chat);
+			if(prompt = Nil) {
+				return Nil;
+			};
+			# the template wrote the special tokens itself
+			ids := @tokenizer->Encode(prompt, false);
+			if(ids = Nil) {
+				@error := @tokenizer->GetError();
+				return Nil;
+			};
+			return Start(prompt, ids, options);
+		}
+
+		#~
+		What the chat template writes for a conversation: the prompt Chat and Stream give the model,
+		with the start of the reply. No tokens are made and the model does not run.
+		@param chat the messages
+		@return the prompt; Nil on failure (see GetError)
+		~#
+		method : public : RenderChat(chat : ChatPrompt) ~ String {
 			@error := Nil;
 			if(<>@open) {
 				@error := "the model is not open";
@@ -1036,15 +1058,8 @@ reply->GetText()->PrintLine();
 			prompt := @template->Render(chat, true);
 			if(prompt = Nil) {
 				@error := @template->GetError();
-				return Nil;
 			};
-			# the template wrote the special tokens itself
-			ids := @tokenizer->Encode(prompt, false);
-			if(ids = Nil) {
-				@error := @tokenizer->GetError();
-				return Nil;
-			};
-			return Start(prompt, ids, options);
+			return prompt;
 		}
 
 		#~

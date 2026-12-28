@@ -33,6 +33,9 @@ The tokenizer is byte-level with no merges: a byte's id is the byte, then <|endo
 256, <|im_start|> 257 and <|im_end|> 258, the end token. The model's vocabulary has one id
 more, as a real model's is often larger than its tokenizer's.
 
+slow.onnx is model.onnx with work added to every step, so that a step takes long enough for a
+deadline to pass while it runs.
+
     python gen_tiny_decoder.py      # needs the onnx package (and numpy)
 """
 
@@ -54,6 +57,9 @@ HEADS = 2
 SIZE = 4
 LAYERS = 2
 CONTEXT = 64
+# of slow.onnx: the side of the matrices it multiplies, and how many times, for each step
+SLOW_SIDE = 1024
+SLOW_PRODUCTS = 12
 WRONG = ord("!")
 
 SUM = -2
@@ -89,7 +95,7 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4):
+          long_logits=False, batch=1, present_rank=4, slow=False):
     rows, second, of_token = script()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
@@ -247,7 +253,25 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
             node("Expand", ["flat", "long_shape"], "logits_float")
         else:
             node("Identity", ["by_position"], "logits_float")
-    node("Cast", ["logits_float"], logits_name, to=element)
+    said = "logits_float"
+    if slow:
+        # work no step can skip, so that each takes long enough to measure: products of a matrix that
+        # is made from the ids, all 1/side so that they stay the same size, added to the logits as 0
+        values.extend([constant("square", [SLOW_SIDE, SLOW_SIDE]), constant("nothing", 0.0, np.float32),
+                       constant("share", 1.0 / SLOW_SIDE, np.float32), constant("below", -1.0, np.float32)])
+        node("Cast", [row_ids], "slow_ids", to=TensorProto.FLOAT)
+        node("ReduceMax", ["slow_ids"], "slow_id", keepdims=0)
+        node("Mul", ["slow_id", "nothing"], "slow_zero")
+        node("Add", ["slow_zero", "share"], "slow_value")
+        node("Expand", ["slow_value", "square"], "matrix")
+        product = "matrix"
+        for index in range(SLOW_PRODUCTS):
+            product = node("MatMul", [product, "matrix"], f"product.{index}")
+        node("ReduceMax", [product], "peak", keepdims=0)
+        node("Less", ["peak", "below"], "never")
+        node("Cast", ["never"], "never_float", to=TensorProto.FLOAT)
+        said = node("Add", ["logits_float", "never_float"], "logits_slow")
+    node("Cast", [said], logits_name, to=element)
 
     outputs = [helper.make_tensor_value_info(logits_name, element, [1, "n", VOCABULARY])]
     for index, name in enumerate(names):
@@ -329,6 +353,7 @@ def main():
         "bad_long_logits": {"long_logits": True},
         "bad_batch": {"batch": 2},
         "bad_present_rank": {"present_rank": 3},
+        "slow": {"slow": True},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))

@@ -16,6 +16,7 @@
 use API.AI;
 use API.Agent;
 use API.LocalModels;
+use API.Onnx;
 use Collection;
 use Data.JSON;
 use System.Concurrency;
@@ -126,6 +127,8 @@ class LocalModelsAiModel {
 		model := Open();
 		Refusals(model);
 		Templates();
+		History();
+		Greedy(model);
 		Unopened();
 		Broken(model);
 		Replies(model);
@@ -133,10 +136,12 @@ class LocalModelsAiModel {
 		Options(model);
 		Conversations(model);
 		Deadline(model);
+		LateStep();
 		Agents(model);
 		Threads(model);
 		Recording();
 		Identity();
+		Replays();
 		model->Close();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -211,27 +216,32 @@ class LocalModelsAiModel {
 		Answers("lenient leaves an option out", reply, "ello, world!");
 		Report("and says which", reply->GetDropped()->Size() = 1 & reply->GetDropped()->Get(0)->Equals("effort"));
 
-		# a schema the model can't be held to is still checked
-		request := Text("H");
-		schema := JsonParser->TextToElement("{\"type\": \"integer\"}");
-		request->GetOptions()->SetSchema("number", schema)->SetLenient(true);
-		reply := model->Generate(request);
-		Report("an answer that does not fit the schema is not JSON", reply->IsOk() & reply->GetJson() = Nil);
+		# a schema the model can't be held to is still checked. "S" writes a digit of the sum of what
+		# it read, then others: stopping at the second leaves one digit, which is JSON
+		types := ["integer", "string"];
+		each(i : types) {
+			request := Text("S");
+			schema := JsonParser->TextToElement("{\"type\": \"{$(types[i])}\"}");
+			request->GetOptions()->SetStop(["4"])->SetSchema("value", schema)->SetLenient(true);
+			reply := model->Generate(request);
+			Answers("the digit, asked as {$(types[i])}", reply, "3");
+			json := reply->GetJson();
+			if(i = 0) {
+				Report("a number fits integer", json <> Nil);
+			}
+			else {
+				Report("a number does not fit string", json = Nil);
+				Says("by the schema", reply->GetJsonError(), "does not fit the schema");
+			};
+		};
 
 		# the folder is greedy: top_p and top_k alone would do nothing
 		request := Text("H");
 		request->GetOptions()->SetTopP(0.5);
-		Fails("top_p on a greedy default", model->Generate(request), AiStatus->Kind->CONFIG, "temperature");
-		request := Text("H");
-		request->GetOptions()->SetTopK(5)->SetLenient(true);
-		Fails("top_k on a greedy default, lenient too", model->Generate(request), AiStatus->Kind->CONFIG, "temperature");
+		Fails("top_p on a greedy default", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_p");
 		request := Text("H");
 		request->GetOptions()->SetTopP(1.0);
 		Answers("top_p 1 asks for nothing", model->Generate(request), "ello, world!");
-		request := Text("H");
-		request->GetOptions()->SetTopK(5)->SetTopP(0.5)->SetTemperature(0.0);
-		Answers("with temperature 0 asked for, they are the caller's choice", model->Generate(request), "ello, world!");
-
 		request := Text("H");
 		request->GetOptions()->SetTemperature(-1.0);
 		Fails("a bad temperature", model->Generate(request), AiStatus->Kind->CONFIG, "temperature");
@@ -283,8 +293,8 @@ class LocalModelsAiModel {
 		conversation->AddUser("H");
 		conversation->AddAssistant(AiReply->Say("fine"), "scripted");
 		conversation->AddUser("unseen");
-		Fails("a user message the template drops", model->Generate(AiRequest->New(conversation)),
-			AiStatus->Kind->UNSUPPORTED, "user message");
+		Fails("turns the template drops", model->Generate(AiRequest->New(conversation)),
+			AiStatus->Kind->UNSUPPORTED, "an assistant message");
 
 		model->SetChatTemplate("{{ raise_exception('roles must alternate') }}");
 		Fails("a template that refuses", model->Generate("H"), AiStatus->Kind->CONFIG, "roles must alternate");
@@ -300,6 +310,194 @@ class LocalModelsAiModel {
 		Answers("a completion needs none", plain->Generate(Text("H")), "ello, world!");
 		plain->Close();
 		Discard(folder);
+	}
+
+	# the prompt a recorded reply was made from
+	function : Prompted(reply : AiReply) ~ String {
+		body := reply->GetRequestBody();
+		if(body = Nil) {
+			return "no request was kept";
+		};
+		return JsonParser->TextToElement(body)->Get("prompt")->GetString();
+	}
+
+	# a system prompt, a user turn, an answer and another user turn
+	function : Turns(system : String, first : String, answer : String, last : String) ~ AiRequest {
+		conversation := AiConversation->New();
+		if(system <> Nil) {
+			conversation->SetSystem(system);
+		};
+		conversation->AddUser(first);
+		conversation->AddAssistant(AiReply->Say(answer), "scripted");
+		conversation->AddUser(last);
+		request := AiRequest->New(conversation);
+		request->GetOptions()->SetMaxTokens(2);
+		return request;
+	}
+
+	function : Loses(model : LocalTextModel, name : String, template : String, request : AiRequest, what : String) ~ Nil {
+		Report("{$name}: the template is taken", model->SetChatTemplate(template));
+		Fails(name, model->Generate(request), AiStatus->Kind->UNSUPPORTED, what);
+	}
+
+	function : Keeps(model : LocalTextModel, name : String, template : String, request : AiRequest) ~ Nil {
+		Report("{$name}: the template is taken", model->SetChatTemplate(template));
+		reply := model->Generate(request);
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+		}
+		else {
+			Report(name, true);
+		};
+	}
+
+	# a template that leaves out an earlier turn, or the system prompt, must not answer
+	function : History() ~ Nil {
+		model := Open();
+		turns := Turns(Nil, "H remember Ada", "I will", "H remember Ada");
+		Loses(model, "only the last message", "{{ messages[-1].content }}", turns, "a user message");
+		Loses(model, "only the last two", "{% for m in messages[-2:] %}{{ m.content }}{% endfor %}", turns, "a user message");
+		Loses(model, "no assistant turns",
+			"{% for m in messages %}{% if m.role != 'assistant' %}{{ m.content }}\n{% endif %}{% endfor %}", turns, "an assistant message");
+		Loses(model, "no earlier user turns",
+			"{% for m in messages %}{% if m.role != 'user' or loop.last %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "I will", "H"), "a user message");
+		Loses(model, "no system, which the user quotes",
+			"{% for m in messages %}{% if m.role != 'system' %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "H Be brief.", "I will", "go on"), "the system prompt");
+
+		# templates that write everything, in ways of their own
+		Keeps(model, "the system prompt at the start of the last message",
+			"{% for m in messages %}{% if m.role != 'system' %}{% if loop.last and messages[0].role == 'system' %}H {{ messages[0].content }}\n{% endif %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "H", "I will", "go on"));
+		Keeps(model, "reasoning left out of an earlier answer",
+			"{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1] | trim }}{% else %}{{ m.content | trim }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "  H  ", "<think>hm</think> fine", "go on"));
+		Keeps(model, "an empty answer, which is nothing to write",
+			"{% for m in messages %}{% if m.content %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "", "go on"));
+		model->Close();
+	}
+
+	# at temperature 0, wherever it comes from, top_p and top_k change nothing
+	function : Greedy(model : LocalTextModel) ~ Nil {
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopP(0.5);
+		Fails("top_p with temperature 0 asked for", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_p");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopK(5);
+		Fails("top_k with temperature 0 asked for", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_k");
+		zero := Open();
+		zero->SetTemperature(0.0);
+		request := Text("H");
+		request->GetOptions()->SetTopK(5);
+		Fails("top_k with the model's temperature of 0", zero->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_k");
+		zero->SetOptions(AiOptions->New()->SetTopP(0.5));
+		Fails("the model's own top_p too", zero->Generate(Text("H")), AiStatus->Kind->UNSUPPORTED, "top_p");
+		zero->Close();
+
+		request := Text("H");
+		request->GetOptions()->SetTopP(0.5)->SetTopK(5)->SetLenient(true);
+		reply := model->Generate(request);
+		Answers("lenient leaves them out", reply, "ello, world!");
+		Same("and says so", Dropped(reply), "top_k,top_p");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopP(0.5)->SetEffort("low")->SetLenient(true);
+		reply := model->Generate(request);
+		Answers("with another option the model lacks", reply, "ello, world!");
+		Same("both are named", Dropped(reply), "effort,top_p");
+		stream := model->Stream(request);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		Same("streamed too", Dropped(stream->GetReply()), "effort,top_p");
+		stream->Close();
+
+		# a replayed reply names what the recorded call left out
+		recorder := Open();
+		log := AiLog->New();
+		recorder->SetLog(log);
+		request := Text("H");
+		request->GetOptions()->SetTopP(0.5)->SetEffort("low")->SetLenient(true);
+		Same("recorded", Dropped(recorder->Generate(request)), "effort,top_p");
+		log->Rewind();
+		# a closed model runs nothing, so what answers now is the recording
+		recorder->Close();
+		reply := recorder->Generate(request);
+		Answers("replayed by a closed model", reply, "ello, world!");
+		Same("and says the same", Dropped(reply), "effort,top_p");
+
+		# these say what greedy does
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopK(1)->SetTopP(1.0);
+		Answers("top_k 1 and top_p 1 are greedy", model->Generate(request), "ello, world!");
+	}
+
+	# the dropped options, sorted
+	function : Dropped(reply : AiReply) ~ String {
+		dropped := reply->GetDropped();
+		names := Vector->New()<String>;
+		each(i : dropped) {
+			at := 0;
+			while(at < names->Size() & at >= 0) {
+				if(names->Get(at)->Compare(dropped->Get(i)) < 0) {
+					at += 1;
+				}
+				else {
+					break;
+				};
+			};
+			names->Insert(at, dropped->Get(i));
+		};
+		list := String->New();
+		each(i : names) {
+			if(i > 0) {
+				list->Append(',');
+			};
+			list->Append(names->Get(i));
+		};
+		return list;
+	}
+
+	function : Millis() ~ Int {
+		return Runtime->GetProperty("runtime.uptime_ms")->ToInt();
+	}
+
+	# a deadline that passes while the last token is being made: slow.onnx takes long over each
+	function : LateStep() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			error := slow->GetError();
+			Report("the slow decoder opens: {$error}", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		Answers("the slow decoder writes", slow->Generate(request), "e");
+		started := Millis();
+		slow->Generate(request);
+		took := Millis() - started;
+		Report("a step takes long enough to measure ({$took} ms)", took >= 40);
+
+		# a stop string ends the reply in the step that finds it
+		ending := Text("H");
+		ending->GetOptions()->SetStop(["e"]);
+		Answers("the first step ends the reply", slow->Generate(ending), "");
+
+		slow->SetDeadlineMs(took / 4);
+		Fails("a last step past the deadline", slow->Generate(ending), AiStatus->Kind->TIMEOUT, "deadline");
+		stream := slow->Stream(ending);
+		Report("streamed, it has no piece", <>stream->HasNext());
+		Fails("streamed", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		stream->Close();
+		stream := slow->Stream(request);
+		Report("a piece made late is not handed out", <>stream->HasNext());
+		Fails("and its reply", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		stream->Close();
+		slow->Close();
 	}
 
 	function : Unopened() ~ Nil {
@@ -474,14 +672,19 @@ class LocalModelsAiModel {
 		want := model->Generate(plain)->GetText();
 		Answers("text parts are the message", model->Generate(request), want);
 
-		chat := AiChat->New(model);
+		recorder := Open();
+		recorder->SetLog(AiLog->New());
+		chat := AiChat->New(recorder);
 		chat->SetOptions(AiOptions->New()->SetMaxTokens(4));
 		first := chat->Send("hi");
 		Report("a chat's first turn", first->IsOk());
 		second := chat->Send("again");
 		Report("its second", second->IsOk());
-		Report("has read the first", second->GetInputTokens() > first->GetInputTokens() + 10);
+		wrote := first->GetText();
+		Same("is given every turn", Prompted(second),
+			"<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n{$wrote}<|im_end|>\n<|im_start|>user\nagain<|im_end|>\n<|im_start|>assistant\n");
 		Report("the history is kept", chat->GetConversation()->Size() = 4);
+		recorder->Close();
 	}
 
 	function : Deadline(model : LocalTextModel) ~ Nil {
@@ -572,47 +775,137 @@ class LocalModelsAiModel {
 		File->Delete(path);
 	}
 
+	# what GetSettings says of the model in a folder, which is closed again
+	function : Settings(folder : String, config : Map<String, String>) ~ JsonElement {
+		model := LocalTextModel->New(folder, config);
+		leaving { model->Close(); };
+		return JsonParser->TextToElement(model->GetSettings());
+	}
+
+	function : Named(folder : String) ~ String {
+		identity := Settings(folder, Cpu(Nil))->Get("identity");
+		return identity = Nil ? "none" : identity->ToString();
+	}
+
 	function : Identity() ~ Nil {
-		files := ["model.onnx", "tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
-			"chat_template.jinja"];
-		settings := JsonParser->TextToElement(Open()->GetSettings());
+		files := Files();
+		settings := Settings("data/decoder", Cpu(Nil));
 		hashes := settings->Get("identity")->Get("sha256");
 		Report("a plain folder is named by its files' hashes", hashes <> Nil & hashes->Has("model.onnx") &
 			hashes->Has("tokenizer.json") & hashes->Has("chat_template.jinja"));
 		Report("of 64 characters", hashes->Get("model.onnx")->GetString()->Size() = 64);
-		Report("the settings hold the folder's defaults", settings->Get("defaults") <> Nil & settings->Get("ep") <> Nil);
+		Report("the settings hold the folder's defaults", settings->Get("defaults") <> Nil);
 		Report("and no path", <>settings->ToString()->Has("data/"));
+		Same("and the provider asked for", settings->Get("ep")->GetString(), "cpu");
+
+		# with no "ep", the settings name the provider ONNX Runtime took
+		unset := LocalTextModel->New("data/decoder");
+		if(unset->IsOpen()) {
+			ep := JsonParser->TextToElement(unset->GetSettings())->Get("ep");
+			Same("the default provider is named", ep = Nil ? "none" : ep->GetString(), OnnxRuntime->GetDefaultProvider());
+		}
+		else {
+			error := unset->GetError();
+			"the default provider did not open the decoder, so its name is not checked: {$error}"->PrintLine();
+		};
+		unset->Close();
 
 		# the same files elsewhere are the same model; a changed one is another
 		copy := Scratch("local_models_test_ai_copy", files);
-		there := JsonParser->TextToElement(LocalTextModel->New(copy, Cpu(Nil))->GetSettings());
-		Same("the same files are the same model", there->Get("identity")->ToString(), settings->Get("identity")->ToString());
-		System.IO.Filesystem.FileWriter->WriteFile("{$copy}/config.json",
-			"{\"max_position_embeddings\": 32, \"num_attention_heads\": 2, \"hidden_size\": 8}");
-		changed := JsonParser->TextToElement(LocalTextModel->New(copy, Cpu(Nil))->GetSettings());
-		Report("a changed file is another", <>changed->Get("identity")->ToString()->Equals(settings->Get("identity")->ToString()));
+		same := Named(copy);
+		twin := Scratch("local_models_test_ai_other", files);
+		Same("the same files are the same model", Named(twin), same);
+		Discard(twin);
+		Write("{$copy}/README.md", "about");
+		File->Copy("data/decoder/half.onnx", "{$copy}/half.onnx");
+		Same("a readme and another graph are not part of it", Named(copy), same);
+		# weights a graph may name anything
+		Write("{$copy}/weights.bin", "one");
+		weighed := Named(copy);
+		Report("a file beside the graph is part of it", <>weighed->Equals(same));
+		Write("{$copy}/weights.bin", "two");
+		Report("and so is what it holds", <>Named(copy)->Equals(weighed));
+		Directory->Create("{$copy}/data");
+		Write("{$copy}/data/more.bin", "one");
+		deeper := Named(copy);
+		Write("{$copy}/data/more.bin", "two");
+		Report("in a folder below too", <>Named(copy)->Equals(deeper));
 		Discard(copy);
 
-		# a snapshot of the cache with a manifest is named by its repository and commit
-		commit := "0123456789abcdef0123456789abcdef01234567";
+		# a snapshot of the cache with a manifest is named by its repository and commit, and its files
 		root := "local_models_test_ai_hub_{$(Runtime->GetProcessId())}";
-		repo := "{$root}/models--org--tiny";
-		snapshot := "{$repo}/snapshots/{$commit}";
-		Directory->CreatePath(snapshot);
-		Directory->CreatePath("{$repo}/manifests");
-		each(i : files) {
-			File->Copy("data/decoder/{$files[i]}", "{$snapshot}/{$files[i]}");
-		};
-		System.IO.Filesystem.FileWriter->WriteFile("{$repo}/manifests/{$commit}.json",
-			"{\"version\": 1, \"repo\": \"org/tiny\", \"commit\": \"{$commit}\", \"files\": []}");
+		snapshot := Snapshot(root);
 		model := LocalTextModel->New(snapshot, Cpu(Nil));
 		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
-		Report("a cached snapshot is named by its commit", identity->Has("repo") & identity->Has("commit") & <>identity->Has("sha256"));
+		Report("a cached snapshot is named by its commit", identity->Has("repo") & identity->Has("commit"));
+		Report("and by its files", identity->Has("sha256"));
 		Same("its repository", identity->Get("repo")->GetString(), "org/tiny");
 		Same("and graph", identity->Get("graph")->GetString(), "model.onnx");
 		reply := model->Generate(Text("H"));
 		Same("and as the model", reply->GetModel(), "org/tiny");
 		model->Close();
+		Directory->Delete(root);
+	}
+
+	function : Files() ~ String[] {
+		return ["model.onnx", "tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
+			"chat_template.jinja"];
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		System.IO.Filesystem.FileWriter->WriteFile(path, text);
+	}
+
+	# the tiny decoder as ModelStore would have fetched it, under 'root'
+	function : Snapshot(root : String) ~ String {
+		commit := "0123456789abcdef0123456789abcdef01234567";
+		repo := "{$root}/models--org--tiny";
+		snapshot := "{$repo}/snapshots/{$commit}";
+		Directory->CreatePath(snapshot);
+		Directory->CreatePath("{$repo}/manifests");
+		files := Files();
+		each(i : files) {
+			File->Copy("data/decoder/{$files[i]}", "{$snapshot}/{$files[i]}");
+		};
+		Write("{$repo}/manifests/{$commit}.json",
+			"{\"version\": 1, \"repo\": \"org/tiny\", \"commit\": \"{$commit}\", \"files\": []}");
+		return snapshot;
+	}
+
+	# a reply recorded from the folder, then asked of it again after 'name' was written in it
+	function : Changed(what : String, folder : String, name : String, text : String) ~ Nil {
+		path := "local_models_test_ai_changed_{$(Runtime->GetProcessId())}.jsonl";
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		log := AiLog->New();
+		model->SetLog(log);
+		Answers("{$what}: recorded", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		log->Save(path);
+
+		again := LocalTextModel->New(folder, Cpu(Nil));
+		again->SetLog(AiLog->Load(path));
+		Answers("{$what}: unchanged, it replays", again->Generate(Text("H")), "ello, world!");
+		again->Close();
+
+		Write("{$folder}/{$name}", text);
+		changed := LocalTextModel->New(folder, Cpu(Nil));
+		changed->SetLog(AiLog->Load(path));
+		Fails("{$what}: changed, it does not", changed->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		changed->Close();
+		File->Delete(path);
+	}
+
+	# a log is not replayed by a model whose files are not the recorded ones
+	function : Replays() ~ Nil {
+		copy := Scratch("local_models_test_ai_replay", Files());
+		Write("{$copy}/weights.bin", "one");
+		Changed("weights under a name of their own", copy, "weights.bin", "two");
+		Discard(copy);
+
+		root := "local_models_test_ai_cache_{$(Runtime->GetProcessId())}";
+		snapshot := Snapshot(root);
+		Changed("a file of a cached snapshot", snapshot, "config.json",
+			"{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
 		Directory->Delete(root);
 	}
 

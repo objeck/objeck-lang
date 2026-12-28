@@ -4702,7 +4702,24 @@ class Echo from AiModel {
 			reply->SetElapsedMs(AiJs->Now() - started);
 			reply->Expect(schema);
 			if(dropped->Size() > 0) {
-				reply->SetDropped(dropped);
+				# added to what is there: a model may leave out an option itself, and a replayed reply
+				# already names what the recorded call left out
+				names := Vector->New()<String>;
+				had := reply->GetDropped();
+				each(i : had) {
+					names->AddBack(had->Get(i));
+				};
+				each(i : dropped) {
+					left := dropped->Get(i);
+					there := false;
+					each(j : names) {
+						there := there | names->Get(j)->Equals(left);
+					};
+					if(<>there) {
+						names->AddBack(left);
+					};
+				};
+				reply->SetDropped(names);
 			};
 			if(log <> Nil) {
 				if(<>log->Answer(asked, name, settings, reply)) {

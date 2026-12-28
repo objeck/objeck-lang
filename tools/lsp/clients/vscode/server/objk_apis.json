@@ -1351,7 +1351,7 @@
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the repository and commit of a snapshot that API.LocalModels fetched into its cache, else the SHA-256 of the graph, of the weight files named after it, and of the files that describe the model. Those files are read the first time this is asked, which is when a call is recorded or replayed.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of every file in the graph's folder and below it, where a graph keeps its weights under whatever names, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Other graphs, readmes, licenses, logs and hidden files are left out. The files are read the first time this is asked, which is when a call is recorded or replayed: keep nothing that changes in the model folder.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -4094,6 +4094,9 @@
 				},
 				"New": {
 					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime).**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"RenderChat": {
+					"descriptions": ["**What the chat template writes for a conversation: the prompt Chat and Stream give the model, with the start of the reply. No tokens are made and the model does not run.**\n\n```method : public : RenderChat(chat:ChatPrompt) ~ String```\n\n\n\nchat: ChatPrompt\n\nreturn: String"]
 				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, for a model whose template is missing or cannot be run. The folder's special tokens are given to it.**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]

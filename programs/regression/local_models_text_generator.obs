@@ -99,6 +99,7 @@ class LocalModelsTextGenerator {
 		Chats(generator);
 		StopStrings(generator);
 		Streaming(generator);
+		Kept(generator);
 		Unknown(generator);
 		Sampling(generator);
 		Options(generator);
@@ -356,6 +357,25 @@ class LocalModelsTextGenerator {
 		Report("a stream closed early has no more pieces", <>stream->HasNext() & stream->Next() = Nil);
 		Report("and no reply", stream->GetReply() = Nil);
 		generator->SetChatTemplate("{% for m in messages %}{{ m.content }}{% endfor %}");
+	}
+
+	# the prompt of a stream is what was encoded, whatever the caller does with the strings
+	function : Kept(generator : TextGenerator) ~ Nil {
+		prompt := "H"->Clone();
+		stream := generator->StreamCompletion(prompt, Nil);
+		prompt->Append(" and more");
+		Same("the caller's string is not the stream's", stream->GetPrompt(), "H");
+		stream->GetPrompt()->Append(" and more");
+		Same("nor is the one it gives out", stream->GetPrompt(), "H");
+		Pieces(stream);
+		Same("the reply holds what was encoded", stream->GetReply()->GetPrompt(), "H");
+		stream->Close();
+
+		chat := ChatPrompt->New();
+		chat->AddMessage("user", "H");
+		rendered := generator->RenderChat(chat);
+		reply := generator->Chat(chat, Nil);
+		Same("RenderChat writes the prompt Chat gives the model", rendered ?? "none", reply->GetPrompt());
 	}
 
 	# ids the model has and the tokenizer does not fail the reply; a special token is left out

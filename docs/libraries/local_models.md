@@ -293,6 +293,7 @@ generator := TextGenerator->New(folder, config);
 | `Stream(chat, options)` | the same as `Chat`, a piece at a time |
 | `GetDefaultOptions()` | the options the folder asks for, a copy to change |
 | `SetChatTemplate(source)` | a template of your own, for a folder that has none or one that cannot run |
+| `RenderChat(chat)` | what the template writes for a conversation, the prompt `Chat` gives the model, without running it |
 | `StreamCompletion(text, options)` | the same as `Complete`, a piece at a time |
 | `HasChatTemplate()` | whether the folder gave a template that runs, so that `Chat` can answer |
 | `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()`, `GetGraphPath()` | what was read from the folder |
@@ -416,14 +417,14 @@ What it can't do fails, and the model is not run:
 - **Tools.** A model folder does not say how a tool call is read back, so a request with tools, or a conversation with tool calls or results, fails as `UNSUPPORTED`. An `Agent` with no tools runs; one with tools fails.
 - **Schemas** are not sent to the model: `SetSchema` fails as `UNSUPPORTED`. `StructuredCall`, which puts the schema into the system prompt and checks the answer, works, and so does `reply->GetJson()` with a lenient request.
 - **Images, audio and documents**, and every option not in the table above. `SetLenient(true)` leaves out options only.
-- **A system prompt or user message that the chat template does not write** into the prompt: the model would answer without having seen it.
-- **`top_p` or `top_k` with no temperature** on a folder whose default is greedy: they would do nothing. That is `CONFIG`; set a temperature above 0 as well.
+- **A turn or a system prompt that the chat template does not write** into the prompt, as with a template that keeps only the last messages or has no place for a role: the model would answer without having seen it. To find out, the template is also run with a number in place of each message, and the numbers must come through in order (the system prompt's anywhere). What a template does to the words of an earlier answer, such as leaving its reasoning out, is the template's.
+- **`top_p` or `top_k` at a temperature of 0**, whether that is the folder's own, the model's or the request's: the likeliest token is always taken, so they would do nothing (`top_k` 1 and `top_p` 1 say the same, and are accepted). That is `UNSUPPORTED`. Set a temperature above 0, or `SetLenient(true)` to leave them out; `GetDropped()` on the reply names them.
 
-A generation that breaks is a `PROTOCOL` failure, never a short reply that looks finished. A deadline (`SetDeadlineMs`, which `Agent` sets) is looked at between tokens; the first token, which reads the whole prompt, is not interrupted.
+A generation that breaks is a `PROTOCOL` failure, never a short reply that looks finished. A deadline (`SetDeadlineMs`, which `Agent` sets) is looked at before and after each token, so a reply whose last token is made too late is a `TIMEOUT`. A token that is being made is not interrupted, the first of which reads the whole prompt.
 
 One model can be shared by several threads; their tokens are written one at a time.
 
-**Which model answered.** `GetSettings()`, which an `AiLog` records, names the folder and identifies the model: the repository and commit for a snapshot that `ModelStore` fetched, else the SHA-256 of the graph, the weight files named after it, and the tokenizer and configuration files. The files are read the first time a call is recorded or replayed, which for a 2.7 GB model takes some seconds. A replay needs the same files in place and does not run the model.
+**Which model answered.** `GetSettings()`, which an `AiLog` records, identifies the model by the SHA-256 of every file in the graph's folder and below it, where a graph keeps its weights under whatever names, and of the tokenizer and configuration files; a snapshot that `ModelStore` fetched has its repository and commit too. Other graphs, readmes, licenses, logs and hidden files are left out. The files are read the first time a call is recorded or replayed, which for a 2.7 GB model takes some seconds, so keep nothing else large or changing in a model folder. A replay needs the same files in place and does not run the model.
 
 ## Main classes
 
