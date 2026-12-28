@@ -6542,6 +6542,9 @@
 				},
 				"GetSize": {
 					"descriptions": ["**Number of detected faces.**\n\n```method : public : GetSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ToString": {
+					"descriptions": ["**String representation, one face a line**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -6553,6 +6556,9 @@
 				},
 				"GetSize": {
 					"descriptions": ["**Number of recognised faces.**\n\n```method : public : GetSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ToString": {
+					"descriptions": ["**String representation, one face a line**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
