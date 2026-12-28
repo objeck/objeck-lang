@@ -1,0 +1,15 @@
+# EXPECT_COMPILE_ERROR: Invalid mathematical operation
+#~
+The order of two enum values is not compared; converted to numbers,
+'m1->As(Int) < m2->As(Int)', it is (enum_converted_compare.obs).
+~#
+enum Mode := 1 { A, B, C }
+
+class BadEnumOrderCompare {
+	function : Main(args : String[]) ~ Nil {
+		m1 := Mode->A;
+		m2 := Mode->C;
+		x := m1 < m2;
+		x->PrintLine();
+	}
+}

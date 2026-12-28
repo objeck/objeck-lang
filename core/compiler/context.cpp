@@ -5494,6 +5494,38 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
 }
 
 /****************************
+ * Whether a '?:' of two objects is of its second branch's class: that class is a
+ * parent of the first's, or an interface it implements. Classes only, by their
+ * full names: a type parameter, an enum and a class with type arguments are
+ * left to the first branch, as before.
+ ****************************/
+bool ContextAnalyzer::ConditionalTakesSecondType(Type* if_type, Type* else_type)
+{
+  if(!if_type || !else_type || if_type->GetType() != CLASS_TYPE || else_type->GetType() != CLASS_TYPE ||
+     if_type->HasGenerics() || else_type->HasGenerics() || !TypeParameterName(if_type).empty() || !TypeParameterName(else_type).empty()) {
+    return false;
+  }
+
+  Type* first = TypeFactory::Instance()->MakeType(if_type);
+  Type* second = TypeFactory::Instance()->MakeType(else_type);
+  if(!ResolveClassEnumType(first) || !ResolveClassEnumType(second) || first->GetName() == second->GetName() ||
+     HasProgramOrLibraryEnum(first->GetName()) || HasProgramOrLibraryEnum(second->GetName())) {
+    return false;
+  }
+
+  Class* first_class = SearchProgramClasses(first->GetName());
+  LibraryClass* first_lib_class = first_class ? nullptr : SearchLibraryClasses(first->GetName(), program->GetLibUses(current_class->GetFileName()));
+  Class* second_class = SearchProgramClasses(second->GetName());
+  LibraryClass* second_lib_class = second_class ? nullptr : SearchLibraryClasses(second->GetName(), program->GetLibUses(current_class->GetFileName()));
+  if((!first_class && !first_lib_class) || (!second_class && !second_lib_class)) {
+    return false;
+  }
+
+  const std::wstring second_name = second_class ? second_class->GetName() : second_lib_class->GetName();
+  return ValidDownCast(second_name, first_class, first_lib_class);
+}
+
+/****************************
  * Analyzes a ternary
  * conditional
  ****************************/
@@ -5537,6 +5569,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
   };
 
   if(if_type && else_type) {
+    Type* result_type = if_type;
     const int if_dimension = value_dimension(if_conditional, if_type);
     // an array branch paired with a scalar branch (or arrays of different rank)
     // is a mismatch like any other; checked first because the class-type branch
@@ -5550,6 +5583,14 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
       // Animal[] was taken for a Dog[] ('t ? dogs : animals')
       if(if_dimension > 0) {
         AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(if_type), else_type, else_conditional, depth + 1);
+      }
+      // The second branch is of a parent of the first's class, 'no ? pup : dog': the value is a
+      // Dog. Typed as the first branch, the Dog was cast to a Puppy when the second branch was
+      // taken ("Invalid object cast: 'Dog' to 'Puppy'"), also where a Dog was asked for,
+      // 'x : Dog := no ? pup : dog'.
+      else if(ConditionalTakesSecondType(if_type, else_type)) {
+        AnalyzeClassCast(else_type, if_conditional, depth + 1);
+        result_type = else_type;
       }
       else {
         AnalyzeClassCast(if_type, else_conditional, depth + 1);
@@ -5575,7 +5616,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     // first call's, so 'c ? cols->Get(0)->GetType() : ColumnType->INT' was typed
     // a Col, and returning it as a ColumnType failed "Invalid cast between enum
     // and class". A Nil first branch takes the other branch's type.
-    conditional->SetEvalType(if_type->GetType() == NIL_TYPE ? else_type : if_type, true);
+    conditional->SetEvalType(if_type->GetType() == NIL_TYPE ? else_type : result_type, true);
     conditional->GetEvalType()->SetDimension(if_type->GetType() == NIL_TYPE ? value_dimension(else_conditional, else_type) : if_dimension);
     current_method->SetAndOr(true);
 
@@ -16123,7 +16164,8 @@ PARSER_NO_INLINE void ContextAnalyzer::AnalyzeCalculationOperands(CalculatedExpr
     if(IsBooleanExpression(left) || IsBooleanExpression(right)) {
       ProcessError(expression, L"Invalid mathematical operation");
     }
-    else if(IsEnumExpression(left) && IsEnumExpression(right)) {
+    // (two enum values converted to numbers are numbers: 'm1->As(Int) < m2->As(Int)')
+    else if(IsEnumExpression(left) && IsEnumExpression(right) && !(IsNumberConversion(left) && IsNumberConversion(right))) {
       ProcessError(expression, L"Invalid mathematical operation");
     }
     else if((left->GetEvalType() && left->GetEvalType()->GetType() == NIL_TYPE) || (right->GetEvalType() && right->GetEvalType()->GetType() == NIL_TYPE)) {
@@ -19357,6 +19399,31 @@ bool ContextAnalyzer::IsEnumExpression(Expression* expression)
   return false;
 }
 
+// A value converted to a number, 'm->As(Int)': the conversion is of the value an expression
+// ends in, not of the receiver of its last call
+bool ContextAnalyzer::IsNumberConversion(Expression* expression)
+{
+  while(expression->GetMethodCall()) {
+    expression = expression->GetMethodCall();
+  }
+
+  Type* cast_type = expression->GetCastType();
+  if(!cast_type || cast_type->GetDimension() != 0 || IsReceiverCast(expression)) {
+    return false;
+  }
+
+  switch(cast_type->GetType()) {
+  case BYTE_TYPE:
+  case CHAR_TYPE:
+  case INT_TYPE:
+  case FLOAT_TYPE:
+    return true;
+
+  default:
+    return false;
+  }
+}
+
 // An integer or character literal used as a select label: nothing may be called
 // on it (the call was ignored and the literal's own value used), and it cannot
 // label a select on a string, whose labels are compared by hash.
@@ -21151,6 +21218,12 @@ void ContextAnalyzer::AnalyzeVariableCast(Type* to_type, Expression* expression)
     const std::wstring to_class_name = to_type->GetName();
     if(SearchProgramEnums(to_class_name) ||
        SearchLibraryEnums(to_class_name, program->GetLibUses(current_class->GetFileName()))) {
+      return;
+    }
+
+    // A type parameter is no class to look up: '@v->Get(0)->As(T)' was "Undefined class: 'T'"
+    // where '@v->As(T)' compiles. The cast is checked as a variable's is (AnalyzeCast).
+    if(!TypeParameterName(to_type).empty() || (current_method && current_method->HasGenericName(to_class_name))) {
       return;
     }
 

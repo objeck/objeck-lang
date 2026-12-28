@@ -1030,6 +1030,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
+- **Compiler: a `?:` whose second branch is of a parent of the first's class is of the parent.** With a
+  `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second branch was taken:
+  "Invalid object cast: 'Dog' to 'Puppy'". The conditional was typed as its first branch and the other
+  cast to it. It is a `Dog` (so is one whose second branch is an interface the first's class implements,
+  or a `Base`). `p : Puppy := no ? pup : dog;` still compiles and is checked when it runs; a call of a
+  method only `Puppy` has on such a conditional, `(c ? pup : dog)->Small()`, is now refused, where it
+  compiled and failed when `dog` was taken. Also in 2026.12.0.
+- **Compiler: two enum values converted to numbers can be compared.** `m1->As(Int) < m2->As(Int)` (and
+  `>`, `<=`, `>=`, and with `As(Float)`) was "Invalid mathematical operation", where `+` and a comparison
+  with a number compiled. Also in 2026.12.0.
+- **Compiler: what a call returns can be cast to a type parameter of the class.**
+  `return @v->Get(0)->As(T);` in a generic class was "Undefined class: 'T'", where a variable's cast,
+  `@v->As(T)`, compiles. The object is held to the instance's type argument when the cast runs, as
+  the variable's is. Also in 2026.12.0.
 - **Compiler: a call on a variable of a library's enum loads.** With
   `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
   `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when

@@ -1,0 +1,108 @@
+#~~
+# A '?:' whose second branch is of a parent of the first's class.
+#
+# The conditional was typed as its first branch and the second cast to it:
+# 'x : Dog := no ? pup : dog' with a Puppy from Dog ended the program when the
+# second branch was taken, "Invalid object cast: 'Dog' to 'Puppy'". It is a
+# Dog, the class both branches are of.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+class Dog implements Named {
+	New() {}
+	method : public : Kind() ~ Int { return 1; }
+	method : public : Label() ~ String { return "dog"; }
+}
+
+class Puppy from Dog {
+	New() { Parent(); }
+	method : public : Small() ~ Int { return 2; }
+}
+
+class ConditionalParentBranch {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		no := false;
+		yes := true;
+		pup := Puppy->New();
+		dog := Dog->New();
+
+		# the declared target is the parent
+		a : Dog := no ? pup : dog;
+		Check("second branch taken, declared Dog", a->TypeOf(Puppy) ? 1 : 0, 0);
+		b : Dog := yes ? pup : dog;
+		Check("first branch taken, declared Dog", b->TypeOf(Puppy) ? 1 : 0, 1);
+
+		# no declared target
+		c := no ? pup : dog;
+		Check("second branch taken, inferred", c->TypeOf(Puppy) ? 1 : 0, 0);
+		Check("inferred, a call", c->Kind(), 1);
+		d := yes ? pup : dog;
+		Check("first branch taken, inferred", d->TypeOf(Puppy) ? 1 : 0, 1);
+
+		# the parent first, as before
+		e := no ? dog : pup;
+		Check("parent first, second branch taken", e->TypeOf(Puppy) ? 1 : 0, 1);
+		f := yes ? dog : pup;
+		Check("parent first, first branch taken", f->TypeOf(Puppy) ? 1 : 0, 0);
+
+		# a call on the conditional, an argument and a return
+		Check("call on the conditional", (no ? pup : dog)->Kind(), 1);
+		Check("argument", Kind(no ? pup : dog), 1);
+		Check("returned", Pick(false, pup, dog)->TypeOf(Puppy) ? 1 : 0, 0);
+		Check("returned, first", Pick(true, pup, dog)->TypeOf(Puppy) ? 1 : 0, 1);
+
+		# an interface the first branch's class implements
+		named : Named := dog;
+		g := no ? pup : named;
+		Check("interface second", g->Label()->Size(), 3);
+
+		# a library's parent: every class is a Base
+		base : Base := dog;
+		h := no ? "text" : base;
+		Check("Base second", h->TypeOf(Dog) ? 1 : 0, 1);
+		i := yes ? "text" : base;
+		Check("Base second, first taken", i->TypeOf(String) ? 1 : 0, 1);
+
+		# a conditional in a conditional
+		j := no ? (no ? pup : dog) : dog;
+		Check("nested", j->TypeOf(Puppy) ? 1 : 0, 0);
+
+		# the first branch's class still, when the second is its child's value in a Dog
+		held : Dog := pup;
+		k : Puppy := no ? pup : held;
+		Check("a Puppy asked for", k->Small(), 2);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Kind(dog : Dog) ~ Int {
+		return dog->Kind();
+	}
+
+	function : Pick(first : Bool, pup : Puppy, dog : Dog) ~ Dog {
+		return first ? pup : dog;
+	}
+
+	function : Check(name : String, got : Int, want : Int) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, want {$want}"->PrintLine();
+		};
+	}
+}

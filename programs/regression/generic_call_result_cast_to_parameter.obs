@@ -1,0 +1,97 @@
+#~~
+# What a call returns, cast to a type parameter of the class:
+# 'return @v->Get(0)->As(T);'.
+#
+# The cast of a call's result looked its class up by name, and a type
+# parameter is no class: "Undefined class: 'T'", where a variable's cast,
+# '@b->As(T)', compiles.
+~~#
+
+use Collection;
+
+class Animal {
+	New() {}
+	method : public : Legs() ~ Int { return 4; }
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+	method : public : Bark() ~ Int { return 7; }
+}
+
+class Kennel<T : Animal> {
+	@all : Vector<Animal>;
+	@one : Animal;
+
+	New(t : T) {
+		@all := Vector->New()<Animal>;
+		@all->AddBack(t);
+		@one := t;
+	}
+
+	method : public : One() ~ Animal { return @one; }
+
+	# a variable's cast, as before
+	method : public : Field() ~ T {
+		value := @one->As(T);
+		return value;
+	}
+
+	method : public : Returned() ~ T {
+		return @all->Get(0)->As(T);
+	}
+
+	method : public : Stored() ~ T {
+		value := @all->Get(0)->As(T);
+		return value;
+	}
+
+	method : public : Own() ~ T {
+		return One()->As(T);
+	}
+
+	method : public : Argument() ~ Int {
+		return Legs(@all->Get(0)->As(T));
+	}
+
+	method : Legs(t : T) ~ Int {
+		return t->Legs();
+	}
+}
+
+class Unbounded<T> {
+	@all : Vector<Base>;
+
+	New(t : T) {
+		@all := Vector->New()<Base>;
+		@all->AddBack(t->As(Base));
+	}
+
+	method : public : Returned() ~ T {
+		return @all->Get(0)->As(T);
+	}
+}
+
+class GenericCallResultCastToParameter {
+	function : Main(args : String[]) ~ Nil {
+		fail := 0;
+		kennel := Kennel->New(Dog->New())<Dog>;
+
+		if(kennel->Field()->Bark() <> 7) { "FAIL: field"->PrintLine(); fail += 1; };
+		if(kennel->Returned()->Bark() <> 7) { "FAIL: returned"->PrintLine(); fail += 1; };
+		if(kennel->Stored()->Bark() <> 7) { "FAIL: stored"->PrintLine(); fail += 1; };
+		if(kennel->Own()->Bark() <> 7) { "FAIL: own method"->PrintLine(); fail += 1; };
+		if(kennel->Argument() <> 4) { "FAIL: argument"->PrintLine(); fail += 1; };
+
+		text := Unbounded->New("text")<String>;
+		if(text->Returned()->Size() <> 4) { "FAIL: unbounded"->PrintLine(); fail += 1; };
+
+		if(fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
