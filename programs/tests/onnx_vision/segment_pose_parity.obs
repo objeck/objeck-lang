@@ -16,6 +16,11 @@
 # person the reference has and no other, every point of each, within 1 pixel and 0.01 of
 # its score. Anything that could not be compared fails.
 #
+# The 1 pixel holds against ultralytics 8.4.264, which maps a letterbox back through the same
+# whole pixels as the library. A yolo-pose.txt made with a release that maps points back with
+# one ratio and unrounded padding can differ by up to one pixel of the model's input (several
+# pixels of a large photo), and fails here: see docs/libraries/local_models.md.
+#
 # Compile with: obc -src segment_pose_parity -lib cipher,collect,xml,json,@local_models
 # Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
 ~#

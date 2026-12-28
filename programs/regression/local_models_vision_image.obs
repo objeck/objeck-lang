@@ -317,6 +317,9 @@ class LocalModelsVisionImage {
 			Near("the processor '{$name}' reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
 		};
 
+		got := Fed("data/vision/processors/pil_vit", "../../identity.onnx", "../../none.json", "wide");
+		Near("a processor named for its Pillow class reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
+
 		# a value that is wrong is an error, also when the description says how to resize
 		wrong := ["bad_flag", "bad_mean", "bad_resample"];
 		said := ["do_resize", "image_mean", "resample"];

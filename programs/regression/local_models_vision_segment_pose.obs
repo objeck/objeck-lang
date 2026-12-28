@@ -444,6 +444,18 @@ class LocalModelsVisionSegmentPose {
 			Report("crop", false);
 		};
 
+		# the same folder under the name of the class that works with Pillow
+		pil := ImageSegmenter->New("data/vision/segment_pose/segformer_pil", Cpu(Nil));
+		Report("a SegFormer folder named for its Pillow class opens", pil->IsOpen());
+		if(pil->IsOpen()) {
+			SameMap("as the other, wide", pil->Segment(Bytes("wide")), "segformer_wide");
+		}
+		else {
+			error := pil->GetError();
+			error->PrintLine();
+		};
+		pil->Close();
+
 		# a folder as a SegFormer export is
 		segmenter := ImageSegmenter->New("data/vision/segment_pose/segformer", Cpu(Nil));
 		Report("a SegFormer folder opens", segmenter->IsOpen());
@@ -708,6 +720,7 @@ class LocalModelsVisionSegmentPose {
 		};
 		points := pose->GetKeypoints();
 		lines := FileReader->ReadFile("data/vision/segment_pose/{$file}.txt")->Split("\n");
+		names := ["red", "green", "blue"];
 		found := 0;
 		sum := 0.0;
 		each(line in lines) {
@@ -715,7 +728,7 @@ class LocalModelsVisionSegmentPose {
 			if(parts->Size() = 4) {
 				k := parts[0]->ToInt();
 				score := parts[3]->ToFloat();
-				Point("{$name}, point {$k}", points[k], points[k]->GetName(), score, parts[1]->ToFloat(),
+				Point("{$name}, point {$k}", points[k], names[k], score, parts[1]->ToFloat(),
 					parts[2]->ToFloat());
 				sum += score;
 				found += 1;
@@ -798,6 +811,18 @@ class LocalModelsVisionSegmentPose {
 			error->PrintLine();
 		};
 		vitpose->Close();
+
+		# the same folder under the name of the class that works with Pillow
+		pil := PoseEstimator->New("data/vision/segment_pose/vitpose_pil", Cpu(Nil));
+		Report("a ViTPose folder named for its Pillow class opens", pil->IsOpen());
+		if(pil->IsOpen()) {
+			SamePose("as the other", pil->Estimate(bytes, inside), "pose_inside");
+		}
+		else {
+			error := pil->GetError();
+			error->PrintLine();
+		};
+		pil->Close();
 
 		# a crop that no description asks for: the processor config's own
 		cut := PoseEstimator->New("data/vision/segment_pose/vitpose_cropped", Cpu(Nil));

@@ -264,11 +264,16 @@ def descriptions():
 
     # a folder as a SegFormer export is
     write_json(os.path.join("segformer", "config.json"), {"id2label": {str(i): n for i, n in enumerate(NAMES)}})
-    write_json(os.path.join("segformer", "preprocessor_config.json"),
-               {"image_processor_type": "SegformerFeatureExtractor", "size": {"height": 16, "width": 16},
-                "resample": 2, "image_mean": [0.485, 0.456, 0.406], "image_std": [0.229, 0.224, 0.225],
-                "do_reduce_labels": True})
+    segformer = {"image_processor_type": "SegformerFeatureExtractor", "size": {"height": 16, "width": 16},
+                 "resample": 2, "image_mean": [0.485, 0.456, 0.406], "image_std": [0.229, 0.224, 0.225],
+                 "do_reduce_labels": True}
+    write_json(os.path.join("segformer", "preprocessor_config.json"), segformer)
     model_folder("segformer", "seg")
+    # the same under the name of the class that works with Pillow
+    write_json(os.path.join("segformer_pil", "config.json"), {"id2label": {str(i): n for i, n in enumerate(NAMES)}})
+    write_json(os.path.join("segformer_pil", "preprocessor_config.json"),
+               dict(segformer, image_processor_type="SegformerImageProcessorPil"))
+    model_folder("segformer_pil", "seg")
 
     letterbox = {"size": [32, 32], "resize": "letterbox", "pad": 114, "filter": "nearest", "color": "rgb",
                  "scale": 0.00392156862745098}
@@ -324,14 +329,18 @@ def descriptions():
     write_json("heat_unnamed.json", {k: v for k, v in heat.items() if k != "keypoints"})
 
     # a folder as a ViTPose export is: no description
-    write_json(os.path.join("vitpose", "config.json"),
-               {"id2label": {str(i): n for i, n in enumerate(NAMES)}, "edges": [[0, 1], [1, 2]]})
-    write_json(os.path.join("vitpose", "preprocessor_config.json"),
-               {"image_processor_type": "VitPoseImageProcessor", "size": {"height": 64, "width": 48},
-                "do_affine_transform": True, "do_rescale": True, "do_normalize": False,
-                "rescale_factor": 0.00392156862745098, "image_mean": [0.485, 0.456, 0.406],
-                "image_std": [0.229, 0.224, 0.225], "normalize_factor": 200})
+    names = {"id2label": {str(i): n for i, n in enumerate(NAMES)}, "edges": [[0, 1], [1, 2]]}
+    vitpose = {"image_processor_type": "VitPoseImageProcessor", "size": {"height": 64, "width": 48},
+               "do_affine_transform": True, "do_rescale": True, "do_normalize": False,
+               "rescale_factor": 0.00392156862745098, "image_mean": [0.485, 0.456, 0.406],
+               "image_std": [0.229, 0.224, 0.225], "normalize_factor": 200}
+    write_json(os.path.join("vitpose", "config.json"), names)
+    write_json(os.path.join("vitpose", "preprocessor_config.json"), vitpose)
     model_folder("vitpose", "heat")
+    write_json(os.path.join("vitpose_pil", "config.json"), names)
+    write_json(os.path.join("vitpose_pil", "preprocessor_config.json"),
+               dict(vitpose, image_processor_type="VitPoseImageProcessorPil"))
+    model_folder("vitpose_pil", "heat")
 
     # one whose processor config cuts the input after it is made, which a box sampled
     # straight into the input does not allow for

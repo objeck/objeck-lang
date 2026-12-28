@@ -674,9 +674,13 @@ if(input <> Nil) {
 			if(type = Nil) {
 				return Unread("preprocessor_config.json has no image_processor_type");
 			};
+			# a class is also named for what it works with: torch ("Fast") or Pillow ("Pil")
 			name := type;
 			if(type->EndsWith("Fast")) {
 				name := type->SubString(0, type->Size() - 4);
+			}
+			else if(type->EndsWith("Pil")) {
+				name := type->SubString(0, type->Size() - 3);
 			};
 			if(name->EndsWith("FeatureExtractor")) {
 				name := name->SubString(0, name->Size() - 16);

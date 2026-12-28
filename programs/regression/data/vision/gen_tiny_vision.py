@@ -1042,6 +1042,9 @@ def descriptions():
     vit = dict(PROCESSORS["vit"][1], image_processor_type="ViTImageProcessor")
     write_json(os.path.join("processors", "one_number", "preprocessor_config.json"),
                dict(vit, image_mean=0.5, image_std=0.5))
+    # the name of the class that works with Pillow, as some configs have it
+    write_json(os.path.join("processors", "pil_vit", "preprocessor_config.json"),
+               dict(vit, image_processor_type="ViTImageProcessorPil"))
     # a null in a processor is the class's default, as transformers reads it
     write_json(os.path.join("processors", "null_switches", "preprocessor_config.json"),
                dict(vit, do_pad=None, do_resize=None, do_rescale=None, do_normalize=None))
