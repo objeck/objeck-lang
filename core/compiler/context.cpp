@@ -4475,7 +4475,13 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
     std::vector<std::wstring> encoded_names;
     for(size_t i = 0; i < declarations.size(); ++i) {
       Type* declared = declarations[i]->GetEntry()->GetType();
-      encoded_names.push_back(declared && declared->GetType() == CLASS_TYPE ? declared->GetName() : L"");
+      // (and a parameter that is a function naming one, '\((T) ~ T) ~ T')
+      if(declared && declared->GetType() == FUNC_TYPE) {
+        encoded_names.push_back(LambdaFunctionIdent(declared));
+      }
+      else {
+        encoded_names.push_back(declared && declared->GetType() == CLASS_TYPE ? declared->GetName() : L"");
+      }
     }
 
     // check method and restore context; a lambda nested in a lambda body re-enters
@@ -4583,6 +4589,19 @@ void ContextAnalyzer::BuildLambdaFunction(Lambda* lambda, Type* lambda_type, con
  * maps lambda decelerations
  * to parameter std::list
  ****************************/
+std::wstring ContextAnalyzer::LambdaFunctionIdent(Type* func_type)
+{
+  const std::wstring func_name = func_type->GetName();
+  if(func_name.empty()) {
+    return L"m." + EncodeFunctionType(func_type->GetFunctionParameters(), func_type->GetFunctionReturn());
+  }
+  else if(func_name.compare(0, 2, L"m.") == 0) {
+    return func_name;
+  }
+
+  return L"m." + func_name;
+}
+
 ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names)
 {
   ExpressionList* expressions = TreeFactory::Instance()->MakeExpressionList();
@@ -4627,18 +4646,8 @@ ExpressionList* ContextAnalyzer::MapLambdaDeclarations(DeclarationList* declarat
     // reported undefined. Pass the `m.(...)~R` encoding instead, which
     // EncodeFunctionReference maps back to the function type; it matches the
     // "m." encoding Method::EncodeType gives the parameter in the signature.
-    case FUNC_TYPE: {
-      const std::wstring func_name = dclr_type->GetName();
-      if(func_name.empty()) {
-        ident = L"m." + EncodeFunctionType(dclr_type->GetFunctionParameters(), dclr_type->GetFunctionReturn());
-      }
-      else if(func_name.compare(0, 2, L"m.") == 0) {
-        ident = func_name;
-      }
-      else {
-        ident = L"m." + func_name;
-      }
-    }
+    case FUNC_TYPE:
+      ident = encoded_names && i < encoded_names->size() && !(*encoded_names)[i].empty() ? (*encoded_names)[i] : LambdaFunctionIdent(dclr_type);
       break;
 
     case ALIAS_TYPE:
@@ -7854,7 +7863,12 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
   // the first, and was the second's with the bounds written the other way.
   // (Where none is the one to choose, or an argument is a lambda that waits
   // for its method, it is the first bound that takes the call, as before.)
-  if(bounds_named > 1 && (params_analyzed == method_call || args_typed)) {
+  // (An element of what a call returns was the first bound's alone, so a
+  // call the first bound takes stays its own: 'Items(x)[0]->Pick(y)' with
+  // 'Pick(Base)' in the first bound and 'Pick(Right)' in the second was the
+  // first's, and compiled. Another bound is asked where the first refuses.)
+  const bool first_bound_first = element && type->GetDimension() > 0;
+  if(bounds_named > 1 && !first_bound_first && (params_analyzed == method_call || args_typed)) {
     std::vector<std::pair<Class*, LibraryClass*> > taking;
     bool first_named = false;
     if(BoundTakesCall(klass, klass ? nullptr : lib_klass, method_call, first_named)) {
@@ -21085,13 +21099,6 @@ void ContextAnalyzer::AnalyzeVariableCast(Type* to_type, Expression* expression)
 {
   if(to_type && to_type->GetType() == CLASS_TYPE && expression->GetCastType() && to_type->GetDimension() < 1 &&
      to_type->GetName() != L"System.Base" && to_type->GetName() != L"Base") {
-    // (a type parameter of this class reads as its bound, as it does for a
-    // variable's cast: for what a call returns, 'c->Get()->As(T)', its name
-    // was looked up as a class, "Undefined class: 'T'")
-    if(!to_type->IsResolved() && current_class && current_class->GetGenericClass(to_type->GetName()) &&
-       current_class->GetGenericClass(to_type->GetName())->HasGenericInterface()) {
-      ResolveClassEnumType(to_type);
-    }
     const std::wstring to_class_name = to_type->GetName();
     if(SearchProgramEnums(to_class_name) ||
        SearchLibraryEnums(to_class_name, program->GetLibUses(current_class->GetFileName()))) {
@@ -22114,7 +22121,14 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
 
   // an argument is boxed or unboxed to fit: the method every argument fits
   // at least as well as it fits any other, or none
-  const int boxed_index = SelectBoxedMatch(valid_matches);
+  int boxed_index = SelectBoxedMatch(valid_matches);
+  if(boxed_index == -2) {
+    // (only here, where the call was refused)
+    boxed_index = SelectBoxedByBounds(valid_matches);
+    if(boxed_index < 0) {
+      boxed_index = -2;
+    }
+  }
   if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;
@@ -22192,7 +22206,14 @@ Method* MethodCallSelector::GetSelection()
 
   // an argument is boxed or unboxed to fit: the method every argument fits
   // at least as well as it fits any other, or none
-  const int boxed_index = SelectBoxedMatch(valid_matches);
+  int boxed_index = SelectBoxedMatch(valid_matches);
+  if(boxed_index == -2) {
+    // (only here, where the call was refused)
+    boxed_index = SelectBoxedByBounds(valid_matches);
+    if(boxed_index < 0) {
+      boxed_index = -2;
+    }
+  }
   if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;

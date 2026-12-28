@@ -11,6 +11,7 @@ goes on. Remove an entry in the change that fixes it.
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
 | `b->As(T)->ToString()` on a class type parameter that has no bound is refused (one with a bound is called as its bound) | Compile error | Assign to a local of type `T` first |
+| What a call returns cannot be cast to a class type parameter: `c->Get()->As(T)` is "Undefined class: 'T'". Accepting it needs the cast checked against the object's own `T`, which no `As(T)` is yet | Compile error | Assign the result to a local, then cast it |
 | A generic class cannot be a type bound | Compile error | Bound by a plain class or interface |
 | `As(T)` for a method's own type parameter is not checked while the program runs | A wrong cast is found later than it should be | |
 | `Pick<T : Named>(Int) ~ T` wins `Pick(1)<Cat>` over `Pick(Float) ~ Cell<Cat>` though `Cat` is not `Named` | Compile error | `Pick(1.0)<Cat>` |
@@ -26,6 +27,9 @@ goes on. Remove an entry in the change that fixes it.
 | `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
 | An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
 | A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
+| A call with arguments on an enum value passes them in the wrong order: `e->Pow(3)` for a `Tone` of 2 is 9, and so are `tones[0]->Pow(3)`, `One()->Pow(3)`, `Tone->LOW->Pow(3)` and `e->As(Int)->Pow(3)`. Only an element of a call's result, `Tones()[0]->Pow(3)`, is right. Treating every enum receiver as the call's first argument fixed these and crashed the compiler on `?->` and `??` chains, so it was not applied | A wrong result, silently | Assign `e->As(Int)` to an `Int` local and call on that |
+| `Tone->LOW->As(Float)->Pow(3.0)` is 0 | A wrong result | Cast a variable, not the item |
+| An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
 | The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
 
 ## Characters and saved data

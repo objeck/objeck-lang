@@ -12,6 +12,8 @@
 # compile check: a wrong value is far harder to notice than a build failure.
 ~~#
 
+enum Tone := 2 { LOW, MID, HIGH }
+
 class Item {
 	@name : String;
 	New(name : String) { @name := name; }
@@ -19,6 +21,7 @@ class Item {
 	method : public : Tag(suffix : String) ~ String { return @name + suffix; }
 	method : public : Join(a : String, n : Int) ~ String { return @name + a + n->ToString(); }
 	method : public : Before(that : Item) ~ String { return @name + "<" + that->GetName(); }
+	method : public : Tones() ~ Tone[] { return IndexedCallResult->GetTones(); }
 	method : public : Twice(n : Int) ~ Item { return Item->New(@name + n->ToString()); }
 }
 
@@ -36,6 +39,7 @@ class Holder {
 		@items[1] := Item->New("second");
 	}
 	method : public : GetItems() ~ Item[] { return @items; }
+	method : public : GetTones() ~ Tone[] { return IndexedCallResult->GetTones(); }
 }
 
 class IndexedCallResult {
@@ -118,12 +122,31 @@ class IndexedCallResult {
 		CheckInt("String[] element Find()", GetStrs()[1]->Find("ta"), 2);
 		Check("String[] element StartsWith()", GetStrs()[i]->StartsWith("be")->ToString(), "true");
 		Check("object element, argument of its class", h->GetItems()[0]->Before(h->GetItems()[1]), "first<second");
-		# a primitive element is its call's first argument, as it was
-		CheckInt("Int[] element, argument", GetInts()[1]->Max(5), 20);
-		CheckInt("Int[] element, larger argument", GetInts()[1]->Max(25), 25);
-		Check("Float[] element, argument", GetFloats()[1]->Max(1.0)->ToString(), 2.5->ToString());
-		# and the array itself, not indexed, is its call's first argument
-		CheckInt("un-indexed call result, argument", CountOf(GetInts(), 20), 1);
+		# A primitive element is its call's first argument, as it was. (Calls that
+		# give another answer with the two exchanged: 'Max' does not.)
+		CheckInt("Int[] element Pow()", GetInts()[0]->Pow(2), 100);
+		CheckInt("Int[] element Pow(), variable index", GetInts()[i]->Pow(2), 400);
+		Check("Float[] element Pow()", GetFloats()[1]->Pow(2.0)->ToString(), 6.25->ToString());
+		CheckInt("Byte[] element, cast, Pow()", GetBytes()[0]->As(Int)->Pow(2), 100);
+		CheckInt("Char[] element, cast, Pow()", GetChars()[0]->As(Int)->Pow(2), 9409);
+		# An enum's element is an Int, though its type is written as a class: its
+		# call is the Int's, the element first.
+		CheckInt("enum element Pow()", GetTones()[0]->Pow(3), 8);
+		CheckInt("enum element Pow(), second", GetTones()[1]->Pow(2), 16);
+		CheckInt("enum element via instance call", h->GetTones()[0]->Pow(3), 8);
+		CheckInt("enum element after an object element", h->GetItems()[0]->Tones()[1]->Pow(2), 16);
+		# the array itself, not indexed, is its call's first argument, and an
+		# element of what that returns is one more receiver
+		CheckInt("un-indexed call result, arguments, then an element", GetInts()->ToBytes(1, 1)->ToInts()[0], 20);
+		CheckInt("and a call on that element", GetInts()->ToBytes(1, 1)->ToInts()[0]->Pow(2), 400);
+		# inside a '?->' region and after a '??'
+		none : Holder := Nil;
+		guarded_tag := h?->GetItems()[0]->Tag("!");
+		Check("?-> object element, argument", guarded_tag, "first!");
+		guarded_pow := h?->GetTones()[0]->Pow(3);
+		CheckInt("?-> enum element Pow()", guarded_pow, 8);
+		Check("?? object element, argument", (none ?? h)->GetItems()[1]->Join("-", 7), "second-7");
+		CheckInt("?? enum element Pow()", (none ?? h)->GetTones()[0]->Pow(3), 8);
 
 		# usable as an ordinary operand
         CheckInt("element in arithmetic", GetInts()[0] + GetInts()[1], 30);
@@ -154,18 +177,19 @@ class IndexedCallResult {
 		return bytes;
 	}
 
+	function : GetTones() ~ Tone[] {
+		tones := Tone->New[2];
+		tones[0] := Tone->LOW;
+		tones[1] := Tone->HIGH;
+		return tones;
+	}
+
+	function : GetChars() ~ Char[] { return ['a', 'b']; }
+
 	function : MakeShown() ~ Shown[] {
 		shown := Shown->New[1];
 		shown[0] := Card->New();
 		return shown;
-	}
-
-	function : CountOf(values : Int[], value : Int) ~ Int {
-		count := 0;
-		each(k : values) {
-			if(values[k] = value) { count += 1; };
-		};
-		return count;
 	}
 
 	function : MakeItems() ~ Item[] {

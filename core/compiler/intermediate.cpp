@@ -7634,6 +7634,12 @@ bool IntermediateEmitter::ReceiverIsFirstParameter(MethodCall* method_call)
       case frontend::FLOAT_TYPE:
         return true;
 
+      // An enum's element is an Int: 'Tones()[0]->Pow(3)' is Int->Pow(element, 3),
+      // a function of a hidden '$' class, which no call on an object is.
+      case frontend::CLASS_TYPE:
+        return is_element && method_call->GetLibraryMethod() && method_call->GetLibraryMethod()->IsStatic() &&
+          method_call->GetLibraryMethod()->GetLibraryClass()->GetName().compare(0, 8, L"System.$") == 0;
+
       default:
         return false;
       }

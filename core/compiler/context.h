@@ -514,6 +514,24 @@ template<typename S> int SelectByBounds(const std::vector<S*> &matches)
   return -1;
 }
 
+/****************************
+ * Where boxing leaves no method the best ('Pick(Animal, IntRef)' and
+ * 'Pick(Mammal, IntRef)' for a 'T : Dog' and a 1) and every method boxes
+ * and converts its arguments alike, an argument of a type parameter is
+ * measured from its bounds as it is without a boxed one. Returns the
+ * method's index, or -1.
+ ****************************/
+template<typename S> int SelectBoxedByBounds(const std::vector<S*> &valid)
+{
+  for(size_t i = 1; i < valid.size(); ++i) {
+    if(valid[i]->GetParameterMatches() != valid[0]->GetParameterMatches()) {
+      return -1;
+    }
+  }
+
+  return SelectByBounds(valid);
+}
+
 class LibraryMethodCallSelector {
   MethodCall* method_call;
   std::vector<LibraryMethodCallSelection*> matches;
@@ -1267,6 +1285,7 @@ std::vector<std::wstring> alt_error_method_names;
   }
 
   // maps lambda decelerations to parameter list
+  std::wstring LambdaFunctionIdent(Type* func_type);
   ExpressionList* MapLambdaDeclarations(DeclarationList* declarations, const std::vector<std::wstring>* encoded_names = nullptr);
 
   // error processing

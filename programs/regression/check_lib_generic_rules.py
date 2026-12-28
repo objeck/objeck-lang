@@ -865,7 +865,6 @@ class PZm { New() {}
 class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
 class PZc<T : Mammal> { New() {}
   method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
-  method : public : Link(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); }
   method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
 }
 class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
@@ -881,6 +880,21 @@ class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
 class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
   method : public : Items() ~ T[] { return @items; }
   method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
+}
+class PZt { New() {} function : Pick(a : Animal, r : IntRef) ~ String { return "animal"; } function : Pick(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  method : public : Take(a : Animal, r : IntRef) ~ String { return "animal"; } method : public : Take(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  function : Far(a : Animal, r : IntRef, b : Mammal) ~ String { return "animal"; } function : Far(a : Mammal, r : IntRef, b : Animal) ~ String { return "mammal"; }
+}
+interface PZf { method : virtual : public : Pick(a : Base) ~ String; method : virtual : public : Only(n : Int) ~ String; }
+interface PZs { method : virtual : public : Pick(a : PZs) ~ String; method : virtual : public : Other(n : Int) ~ String; }
+class PZh implements PZf, PZs { New() {}
+  method : public : Pick(a : Base) ~ String { return "first"; } method : public : Pick(a : PZs) ~ String { return "second"; }
+  method : public : Only(n : Int) ~ String { return "only" + n->ToString(); } method : public : Other(n : Int) ~ String { return "other" + n->ToString(); }
+}
+class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Mk() ~ ((T) ~ T) ~ T { return \((T) ~ T) ~ T : (g) => g(@v); }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
+    return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -1701,7 +1715,6 @@ class PZm { New() {}
 class PZa from Cat implements Aged { New(n : String) { Parent(n); } method : public : Age() ~ Int { return 17; } }
 class PZc<T : Mammal> { New() {}
   method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
-  method : public : Link(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); }
   method : public : Elem(a : Base[]) ~ String { return a[0]->As(T)->Name(); }
 }
 class PZn<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }
@@ -1717,6 +1730,21 @@ class PZl<T : Mammal> { @v : T; New(v : T) { @v := v; }
 class PZb<T : Named & Aged> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
   method : public : Items() ~ T[] { return @items; }
   method : public : In() ~ String { return Items()[0]->Label() + Items()[0]->Age()->ToString() + Items()->Size()->ToString(); }
+}
+class PZt { New() {} function : Pick(a : Animal, r : IntRef) ~ String { return "animal"; } function : Pick(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  method : public : Take(a : Animal, r : IntRef) ~ String { return "animal"; } method : public : Take(a : Mammal, r : IntRef) ~ String { return "mammal"; }
+  function : Far(a : Animal, r : IntRef, b : Mammal) ~ String { return "animal"; } function : Far(a : Mammal, r : IntRef, b : Animal) ~ String { return "mammal"; }
+}
+interface PZf { method : virtual : public : Pick(a : Base) ~ String; method : virtual : public : Only(n : Int) ~ String; }
+interface PZs { method : virtual : public : Pick(a : PZs) ~ String; method : virtual : public : Other(n : Int) ~ String; }
+class PZh implements PZf, PZs { New() {}
+  method : public : Pick(a : Base) ~ String { return "first"; } method : public : Pick(a : PZs) ~ String { return "second"; }
+  method : public : Only(n : Int) ~ String { return "only" + n->ToString(); } method : public : Other(n : Int) ~ String { return "other" + n->ToString(); }
+}
+class PZg<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Mk() ~ ((T) ~ T) ~ T { return \((T) ~ T) ~ T : (g) => g(@v); }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \((T) ~ String, T) ~ String : (g, x) => g(x);
+    return f(\(T) ~ T : (x) => x)->Name() + h(\(T) ~ String : (x) => x->Name(), @v); }
 }
 class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
 class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
@@ -37154,24 +37182,23 @@ class Qr3302<A : Dog, B : Dog> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b
      'edd', False),
     # A value cast to a type parameter of the class, then called:
     # 'b->As(T)->Name()' was looked up in a class named 'T' ("Undefined class
-    # reference"), and what a call returns, cast, was "Undefined class: 'T'".
-    # The call is the bound's, as it is on a variable of type 'T'.
+    # reference"). The call is the bound's, as it is on a variable of type
+    # 'T'. (What a call returns is not cast to one: see the refusals.)
     ('r34_cast_parameter_call_library',
      r'''''',
      r'''    c := PZc->New()<Pup>; a := Base->New[1]; a[0] := Pup->New("e");
-    (c->Var(Pup->New("v")) + c->Link(Cell->New(Pup->New("l")->As(Base))<Base>) + c->Elem(a) + PZn->New()<Person>->Both(Person->New()))->PrintLine();''',
-     'vlepp3', False),
+    (c->Var(Pup->New("v")) + c->Elem(a) + PZn->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vepp3', False),
     ('r34_cast_parameter_call_own',
      r'''class Qr3401<T : Mammal> { @b : Base; New(b : Base) { @b := b; }
   method : public : Var(b : Base) ~ String { return b->As(T)->Name(); }
   method : public : Field() ~ String { return @b->As(T)->Name() + (@b)->As(T)->Name(); }
-  method : public : Link(c : Cell<Base>) ~ String { t : T := c->Get()->As(T); return t->Name() + c->Get()->As(T)->Name(); }
   method : public : Give(b : Base) ~ T { return b->As(T); }
-  method : public : Again(b : Base) ~ String { return Give(b)->As(T)->Name(); } }
+  method : public : Local(c : Cell<Base>) ~ String { b := c->Get(); t : T := b->As(T); return t->Name() + Give(b)->Name(); } }
 class Qr3402<T : Named & Aged> { New() {} method : public : Both(b : Base) ~ String { return b->As(T)->Label() + b->As(T)->Age()->ToString(); } }''',
      r'''    g := Qr3401->New(Pup->New("f"))<Pup>;
-    (g->Var(Pup->New("v")) + g->Field() + g->Link(Cell->New(Pup->New("l")->As(Base))<Base>) + g->Again(Pup->New("a")) + Qr3402->New()<Person>->Both(Person->New()))->PrintLine();''',
-     'vffllapp3', False),
+    (g->Var(Pup->New("v")) + g->Field() + g->Local(Cell->New(Pup->New("l")->As(Base))<Base>) + Qr3402->New()<Person>->Both(Person->New()))->PrintLine();''',
+     'vffllpp3', False),
     # A lambda whose type names a type parameter of the class that has a
     # bound: its function's signature was written with 'T' and looked up, or
     # its return compared, with the bound's name ("Undefined function/method
@@ -37212,6 +37239,37 @@ class Qr3602 { function : Run<T : Named & Aged>(box : Qr3601<T>) ~ Int { return 
   method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p->As(Mammal), p->As(Animal)) + " " + Items()[0]->Pick(p->As(Animal), p); } }''',
      r'''    Qr3603->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
      'mammal_animal animal_mammal', False),
+    # (a boxed argument beside it: no method was the best by boxing, and the
+    # call was "ambiguous" before the bounds were asked)
+    ('r32_bound_ranks_boxed_argument',
+     r'''class Qr3221 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, 1) + " " + PZt->Pick(v, IntRef->New(1)) + " " + PZt->New()->Take(v, 1); } }
+class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Animal, r : IntRef) ~ String { return "own_animal"; } function : Own(a : Mammal, r : IntRef) ~ String { return "own_mammal"; }
+  method : public : Run() ~ String { return PZt->Pick(@v, 1) + " " + Own(@v, 2); } }''',
+     r'''    (Qr3221->Run(Pup->New("p")) + " " + Qr3222->New(Pup->New("p"))<Pup>->Run())->PrintLine();''',
+     'mammal mammal mammal mammal own_mammal', False),
+    # (a parameter that is a function naming the type parameter)
+    ('r35_lambda_function_parameter',
+     r'''class Qr3521<T : Mammal> { @v : T; New(v : T) { @v := v; }
+  method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); h := \(() ~ T, Cell<T>) ~ String : (g, c) => g()->Name() + c->Get()->Name();
+    return f(\(T) ~ T : (x) => x)->Name() + h(\() ~ T : () => @v, Cell->New(@v)<T>); } }''',
+     r'''    l := PZg->New(Pup->New("p"))<Pup>; m := l->Mk();
+    (l->Run() + m(\(Pup) ~ Pup : (x) => x)->Label() + " " + Qr3521->New(Pup->New("q"))<Pup>->Run())->PrintLine();''',
+     'pppup qqq', False),
+    # (a call the first bound takes is the first bound's, as it was while an
+    # element of a call's result was looked up there alone; another bound is
+    # asked where the first has no such method)
+    ('r36_indexed_result_first_bound_kept',
+     r'''class Qr3621<T : PZf & PZs> { New() {} method : public : Items(x : T) ~ T[] { a := T->New[1]; a[0] := x; return a; }
+  method : public : Run(x : T, y : T) ~ String { return Items(x)[0]->Pick(y) + " " + Items(x)[0]->Only(1) + " " + Items(x)[0]->Other(2); } }''',
+     r'''    h := PZh->New(); Qr3621->New()<PZh>->Run(h, h)->PrintLine();''',
+     'first only1 other2', False),
+    # (and where two bounds take the call alike it is the first bound's: a
+    # variable of type 'T' is refused for the same call)
+    ('r36_indexed_result_first_bound_of_two',
+     r'''class Qr3613<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
+  method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
+     r'''    Qr3613->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
+     'mammal_animal', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -53415,11 +53473,24 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Bark(..)'",
      "Undefined function/method call: 'Bark(..)'"),
-    ('r34_cast_result_no_method_refused',
-     r'''class Qr3412<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Bark(); } }''',
+    # What a call returns is not cast to a type parameter: the cast is
+    # checked against the bound alone when it runs, so a 'Box<Dog>' would
+    # hand out an Animal as its 'T'. It is refused, as it was.
+    ('r34_cast_result_refused',
+     r'''class Qr3412<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ T { return c->Get()->As(T); } }''',
      r'''"x"->PrintLine();''',
-     "Undefined function/method call: 'Bark(..)'",
-     "Undefined function/method call: 'Bark(..)'"),
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
+    ('r34_cast_result_call_refused',
+     r'''class Qr3413<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
+    ('r34_cast_own_result_refused',
+     r'''class Qr3414<T : Mammal> { New() {} method : public : Id(b : Base) ~ Base { return b; } method : public : Run(b : Base) ~ T { t : T := Id(b)->As(T); return t; } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined class: 'T'",
+     "Undefined class: 'T'"),
     # A lambda's type parameter of the class is that one: not its bound, a
     # class, or another parameter with the same bound.
     ('r35_lambda_as_bound_refused',
@@ -53466,15 +53537,23 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Age(..)'",
      "Undefined function/method call: 'Age(..)'"),
-    # (methods of two bounds that take the call alike: it was compiled, and
-    # the program refused when it was loaded, "a method called on an object
-    # of another class")
-    ('r36_indexed_result_bound_tie_refused',
-     r'''class Qr3613<T : PTa & PTb> { @items : T[]; New(v : T) { @items := T->New[1]; @items[0] := v; }
-  method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
+    # (boxing and the bounds together leave none the best)
+    ('r32_bound_ranks_boxed_tie_refused',
+     r'''class Qr3231 { function : Run<T : Pup>(v : T) ~ String { return PZt->Far(v, 1, v); } }''',
      r'''"x"->PrintLine();''',
-     TIE,
-     TIE),
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit"),
+    # (a function parameter of the lambda names the type parameter, not its bound)
+    ('r35_lambda_function_parameter_as_bound_refused',
+     r'''class Qr3531<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f : ((Mammal) ~ Mammal) ~ Mammal := \((T) ~ T) ~ T : (g) => g(@v); return "x"; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '((Mammal) ~ Mammal) ~ Mammal' and '((T) ~ T) ~ T'",
+     "Incompatible generic type arguments: '((Mammal) ~ Mammal) ~ Mammal' and '((T) ~ T) ~ T'"),
+    ('r35_lambda_function_argument_of_bound_refused',
+     r'''class Qr3532<T : Mammal> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { f := \((T) ~ T) ~ T : (g) => g(@v); return f(\(Mammal) ~ Mammal : (x) => x)->Name(); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'f(..)'",
+     "Undefined function/method call: 'f(..)'"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))
