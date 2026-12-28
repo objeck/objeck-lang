@@ -137,6 +137,11 @@ class Test {
 		Reads("e.g. apples, i.e. fruit", "for example apples, that is fruit");
 		Reads("Apples, pears, etc. Then vs. them.", "Apples, pears, et cetera. Then versus them.");
 		Reads("and so on, etc.", "and so on, et cetera.");
+		# the sentence's period inside a quote or a bracket stays
+		Reads("She said, \"Bring pens, paper, etc.\" Then she left.",
+			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
+		Reads("(pens, etc.) Then", "(pens, et cetera.) Then");
+		Reads("\"etc.\", he said, \"etc.\" and more", "\"et cetera\", he said, \"et cetera\" and more");
 		Reads("approx. 5 at No. 7", "approximately five at number seven");
 		# no name after it
 		Kept("Elm Dr. The end. Say No. Ask the Dr.");
@@ -226,8 +231,13 @@ class Test {
 		Reads("I counted 5\nam I right?", "I counted five\nam I right?");
 		Reads("at 09:00\npm was", "at nine o'clock\npm was");
 		Reads("I counted 5\r\nam I", "I counted five\r\nam I");
-		Reads("Weigh 5\nkg now", "Weigh five\nkilograms now");
-		Reads("It cost $5\nmillion.", "It cost five\nmillion dollars.");
+		# nor a unit, a scale word, a time zone or a year
+		Reads("Weigh 5\nkg now", "Weigh five\nkg now");
+		Reads("Dressing: $5\nthousand island dressing", "Dressing: five dollars\nthousand island dressing");
+		Reads("It cost $5\r\nmillion.", "It cost five dollars\r\nmillion.");
+		Kept("Run at 3:10\nUTC");
+		Reads("May 5\n2026 budget", "May five\ntwenty twenty-six budget");
+		Reads("I saw 5 March\n2026 banners", "I saw five March\ntwenty twenty-six banners");
 		Reads("5  km and $2   billion at 9 \t am.", "five  kilometers and two   billion dollars at nine \t a.m.");
 		Reads("January 5,\n2026", "January fifth,\ntwenty twenty-six");
 	}

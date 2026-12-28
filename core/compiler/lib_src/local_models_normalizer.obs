@@ -37,7 +37,8 @@ bundle API.LocalModels {
 	  date, but for "March", "April", "May", "June", "August", "Jan" and "Mar", which need "5th",
 	  a year or "on" before them. A month and its day, a title and its name, and "No." and its
 	  number are read together only on one line. A numeric date that does not exist is left as written.
-	- Units after a number, attached or after a space: km, cm, mm, kg, mg, lb, lbs, oz, ft,
+	- Units after a number, attached or after a space on the same line (as "million" after
+	  a price must be): km, cm, mm, kg, mg, lb, lbs, oz, ft,
 	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
 	  ml, mL, °C, °F.
 	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", "No. 5" inside a sentence, and
@@ -847,7 +848,7 @@ bundle API.LocalModels {
 			};
 			# "$5 million"
 			after := trail;
-			if(scale = Nil & trail->Size() = 0 & i + 1 < @words->Size()) {
+			if(scale = Nil & trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
 				next := @words->Get(i + 1);
 				end := next->Size();
 				while(end > 0 & IsClosing(next->Get(end - 1))) {
@@ -976,7 +977,7 @@ bundle API.LocalModels {
 			if(stop < size) {
 				unit := Unit(Part(core, stop, size), single);
 			}
-			else if(trail->Size() = 0 & i + 1 < @words->Size()) {
+			else if(trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
 				next := @words->Get(i + 1);
 				end := next->Size();
 				while(end > 0 & IsClosing(next->Get(end - 1))) {
@@ -1136,6 +1137,9 @@ bundle API.LocalModels {
 			if(trail->Size() > 0 | i + 1 >= @words->Size()) {
 				return false;
 			};
+			if(<>SameLine(i + 1)) {
+				return false;
+			};
 			zone := Split(i + 1)[0];
 			return zone->Equals("UTC") | zone->Equals("GMT");
 		}
@@ -1275,7 +1279,8 @@ bundle API.LocalModels {
 					tail := next[1];
 					used := 2;
 					# "5, 2026" or "5 2026"
-					if(i + 2 < count & (tail->Size() = 0 | tail->Equals(","))) {
+					# a year on the next line belongs to the date only after a comma
+					if(i + 2 < count & (tail->Equals(",") | (tail->Size() = 0 & SameLine(i + 2)))) {
 						third := Split(i + 2);
 						year := FourDigits(third[0]);
 						if(year > 0) {
@@ -1357,7 +1362,7 @@ bundle API.LocalModels {
 				};
 				tail := next[1];
 				year := -1;
-				if(at + 1 < count & (tail->Size() = 0 | tail->Equals(","))) {
+				if(at + 1 < count & (tail->Equals(",") | (tail->Size() = 0 & SameLine(at + 1)))) {
 					third := Split(at + 1);
 					year := FourDigits(third[0]);
 					if(year > 0) {
@@ -1486,11 +1491,11 @@ bundle API.LocalModels {
 				if(core->Equals(plain[k])) {
 					out->Append(lead);
 					out->Append(said[k]);
-					out->Append(rest);
-					# "etc." may end the sentence too
-					if(core->Equals("etc") & rest->Size() = 0 & EndsSentence(i + 1)) {
+					# "etc." may end the sentence too, inside a quote or a bracket as well
+					if(core->Equals("etc") & OnlyWraps(rest) & EndsSentence(i + 1)) {
 						out->Append('.');
 					};
+					out->Append(rest);
 					return 1;
 				};
 			};
@@ -1532,6 +1537,18 @@ bundle API.LocalModels {
 				};
 			};
 			return 0;
+		}
+
+		# whether nothing but quotes and brackets that close is here
+		function : private : OnlyWraps(text : String) ~ Bool {
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i)->As(Int);
+				if(c <> '"' & c <> '\'' & c <> ')' & c <> ']' & c <> '}' & c <> 0x201D & c <> 0x2019 & c <> 0xBB) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# whether a sentence is under way at the chunk at i

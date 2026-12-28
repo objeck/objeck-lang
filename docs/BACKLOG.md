@@ -132,6 +132,8 @@ goes on. Remove an entry in the change that fixes it.
 | A `TokenizerStream` fed a very long run of byte tokens keeps them all and reads them again at every one | A stream of such ids takes time that grows with the square of their number | Use `Decode` |
 | A clean-up pattern with thousands of alternatives checks each of them at every character | A `tokenizer.json` written to do it is very slow on long text | Use model folders from a source you trust |
 | The streaming tests in `local_models_unigram` join every piece | A stream that held all its text until `Finish` would pass | None needed |
+| `TextNormalizer` reads any `H:MM` with a leading zero as a time, a duration too | `Duration: 09:00 (mm:ss).` is read "Duration: nine o'clock (mm:ss)." | Write `9:00`, or turn the normaliser off |
+| A Metaspace step with `"add_prefix_space": false` and no `prepend_scheme` is refused, as `tokenizers` 0.22.2 and 0.23.3 refuse it | The tokenizer does not open | Add `"prepend_scheme": "never"` |
 | The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Generic cast check tests

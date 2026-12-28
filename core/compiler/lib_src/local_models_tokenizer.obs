@@ -2504,11 +2504,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					};
 				};
 				if(same) {
+					# checked first, so that a long replacement is not written only to be refused
+					if(limit >= 0 & out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
 					each(k : replacement) {
 						out->AddBack(replacement[k]);
-					};
-					if(limit >= 0 & out->Size() > limit) {
-						return Nil;
 					};
 					i += length;
 				}

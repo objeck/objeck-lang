@@ -569,11 +569,11 @@ bundle API.LocalModels {
 					for(i := kept; i < at; i += 1;) {
 						out->AddBack(points[i]);
 					};
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
-					};
-					if(out->Size() > limit) {
-						return Nil;
 					};
 					kept := stop;
 					last := stop;
@@ -610,11 +610,11 @@ bundle API.LocalModels {
 			out := IntVector->New();
 			each(i : points) {
 				if(set->Has(points[i])) {
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
-					};
-					if(out->Size() > limit) {
-						return Nil;
 					};
 				}
 				else {
@@ -630,11 +630,11 @@ bundle API.LocalModels {
 			each(i : points) {
 				if(set->Has(points[i])) {
 					if(<>inside) {
+						if(out->Size() + replacement->Size() > limit) {
+							return Nil;
+						};
 						each(r : replacement) {
 							out->AddBack(replacement[r]);
-						};
-						if(out->Size() > limit) {
-							return Nil;
 						};
 						inside := true;
 					};
@@ -654,11 +654,11 @@ bundle API.LocalModels {
 			each(i : points) {
 				cp := points[i];
 				if(previous = 10 & set->Has(cp)) {
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
 					each(r : replacement) {
 						out->AddBack(replacement[r]);
-					};
-					if(out->Size() > limit) {
-						return Nil;
 					};
 					found := true;
 				}

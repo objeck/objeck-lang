@@ -219,7 +219,7 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 It reads something only where the writing shows what it is, and otherwise leaves it as written:
 
 - `30s` is a decade only as `'30s`, `early 30s`, `in her 30s` or `in the 30s`; `1990s` also after `the`. A bare `30s` may be thirty seconds.
-- `3:10` may be a time, a score or a ratio, whatever word stands before it. It is read as a time when `am` or `pm` follows on the same line, when `UTC` or `GMT` follows, or when the hour is written `09`. `am` before `I` is the verb.
+- `3:10` may be a time, a score or a ratio, whatever word stands before it. It is read as a time when `am` or `pm` follows on the same line, when `UTC` or `GMT` follows, or when the hour is written `09`. `am` before `I` is the verb. **Known limit:** a duration written that way is read as a time too, so `Duration: 09:00 (mm:ss)` becomes `Duration: nine o'clock (mm:ss)`; write `9:00`, or turn the normaliser off.
 - `12 500` may be one number: digits in groups of three with a space between are all left.
 - After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
 - `No.` is `number` only inside a sentence, `Dr.` is left after a street's name (`Elm Dr.`), and `Sr.` and `Jr.` are left.
@@ -228,7 +228,8 @@ Some readings are still choices, and can be wrong for your text:
 
 - A date written with slashes is month first (US) unless that is impossible.
 - A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
-- Another capitalized month followed by a number from 1 to 31 is read as a date, so `October 3 miles` becomes `October third miles`. The two must be on one line, as must a title and its name, and `No.` and its number.
+- Another capitalized month followed by a number from 1 to 31 is read as a date, so `October 3 miles` becomes `October third miles`. The two must be on one line.
+- A number is read together with the next word (a unit, `million`, `am`, `UTC`, a month) only on one line, as are a title and its name, and `No.` and its number. A year on the next line belongs to a date only after a comma.
 
 What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
 
