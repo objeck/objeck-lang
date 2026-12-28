@@ -4108,6 +4108,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@key : String;
 		@pem : String;
 		@headers : Vector<String>;
+		@secrets : Vector<String>;
 		@timeout_ms : Int;
 		@retries : Int;
 		@keyless : Bool;   # see SetKeyless
@@ -4124,6 +4125,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 				};
 			};
 			@headers := Vector->New()<String>;
+			@secrets := Vector->New()<String>;
 			# what the address holds that is secret is masked from here on: in a prompt that is recorded
 			# before the call goes out, and when the call is refused and never goes out
 			AiWire->Hold(url);
@@ -4245,25 +4247,41 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@hidden
 		~#
 		method : public : GetSecrets() ~ Vector<String> {
-			# read from the headers as they are now: the program may have changed one since it was added
-			secrets := Vector->New()<String>;
+			# read from the headers as they are now: the program may have changed one since it was added. What one
+			# held before stays a secret: a request that went out with it may still be on its way
+			secrets := @secrets;
 			for(i := 0; i + 1 < @headers->Size(); i += 2;) {
 				if(IsCredentialName(@headers->Get(i))) {
 					whole := @headers->Get(i + 1)->Trim();
 					if(whole->Size() > 0) {
-						Redactor->Add(whole);
-						secrets->AddBack(whole);
+						secrets := Held(secrets, whole);
 						# "Bearer abc": the token is a secret without its scheme too
 						space := whole->FindLast(' ');
 						if(space > -1 & space + 1 < whole->Size()) {
-							token := whole->SubString(space + 1, whole->Size() - space - 1);
-							Redactor->Add(token);
-							secrets->AddBack(token);
+							secrets := Held(secrets, whole->SubString(space + 1, whole->Size() - space - 1));
 						};
 					};
 				};
 			};
+			@secrets := secrets;
 			return secrets;
+		}
+
+		# 'secrets' with a value in it: the same list when it holds the value already, else a new one, so that a
+		# list another thread is reading is not changed under it
+		method : private : Held(secrets : Vector<String>, value : String) ~ Vector<String> {
+			each(i : secrets) {
+				if(secrets->Get(i)->Equals(value)) {
+					return secrets;
+				};
+			};
+			Redactor->Add(value);
+			longer := Vector->New()<String>;
+			each(i : secrets) {
+				longer->AddBack(secrets->Get(i));
+			};
+			longer->AddBack(value);
+			return longer;
 		}
 
 		#~
@@ -7830,7 +7848,7 @@ model := ScriptedModel->New(script);
 			};
 			# a tool's JSON is the program's, and may hold another credential than when it was set: what the body
 			# holds now is a secret, as what the server must not hand back and what is kept is judged by it
-			AiKeys->Given(Nil, body);
+			AiKeys->Configured(body);
 			# what the server must not hand back: it may quote what it was sent
 			sent := All(endpoint, key);
 			limit : String;
@@ -7954,7 +7972,7 @@ model := ScriptedModel->New(script);
 		# 'wait_ms' is how long a read waits when the endpoint names no limit, 0 for the stream's own
 		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
 			# as for Post: the credentials are those the body holds now
-			AiKeys->Given(Nil, body);
+			AiKeys->Configured(body);
 			written := body->ToString();
 			data := written->ToByteArray();
 			outcome := Connect(endpoint, "POST", url, headers, data, Nil, "application/json", "text/event-stream", who, key, wait_ms);
@@ -8402,7 +8420,7 @@ model := ScriptedModel->New(script);
 		}
 
 		# whether the endpoint's own headers name this one, in any case
-		function : private : Named(extra : Vector<String>, name : String) ~ Bool {
+		function : Named(extra : Vector<String>, name : String) ~ Bool {
 			i := 0;
 			while(i + 1 < extra->Size()) {
 				if(extra->Get(i)->Trim()->ToLower()->Equals(name->Trim()->ToLower())) {
@@ -8705,7 +8723,7 @@ model := ScriptedModel->New(script);
 			@endpoint := endpoint;
 			@host := host;
 			@who := "{$name} at {$AiWire->Shown(endpoint->GetUrl())}";
-			@key := AiKeys->Find(endpoint, Nil, variable, Nil, Nil, host);
+			@key := AiKeys->Find(endpoint, Nil, variable, Nil, Nil, host, "Authorization");
 			@base := endpoint->GetUrl();
 			@carrier := "Authorization";
 		}
@@ -8725,7 +8743,7 @@ model := ScriptedModel->New(script);
 			@endpoint := endpoint;
 			@host := host;
 			@who := "{$name} at {$AiWire->Shown(endpoint->GetUrl())}";
-			@key := AiKeys->Find(endpoint, Nil, variable, second, file, host);
+			@key := AiKeys->Find(endpoint, Nil, variable, second, file, host, header);
 			@base := endpoint->GetUrl();
 			@carrier := header;
 		}
@@ -9069,6 +9087,35 @@ model := ScriptedModel->New(script);
 			Given(name, value, false);
 		}
 
+		# the credentials of a request body, where a program configures them: every member but the conversation,
+		# and the tools an item of the conversation brings. What was said, a tool call's arguments and a tool's
+		# result among it, holds no credential of the request's, whatever its members are called
+		function : Configured(body : JsonElement) ~ Nil {
+			if(<>AiJs->IsObject(body)) {
+				return;
+			};
+			names := body->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				value := body->Get(name);
+				if(name->Equals("messages") | name->Equals("input") | name->Equals("contents")) {
+					if(AiJs->IsArray(value)) {
+						for(j := 0; j < value->Size(); j += 1;) {
+							item := value->Get(j);
+							if(AiJs->IsObject(item)) {
+								if(item->Has("tools")) {
+									Given("tools", item->Get("tools"));
+								};
+							};
+						};
+					};
+				}
+				else {
+					Given(name, value);
+				};
+			};
+		}
+
 		function : private : Given(name : String, value : JsonElement, credential : Bool) ~ Nil {
 			if(value = Nil) {
 				return;
@@ -9225,14 +9272,15 @@ model := ScriptedModel->New(script);
 		@param env_two second environment variable, or Nil
 		@param file key file, of which the first line is used, or Nil for none
 		@param home the provider's own host, in lower case: the only one a key the program did not give goes to
-		@return the key, or Nil when there is none
+		@param carrier the header the key goes in; a header of the endpoint's by that name is sent in its place
+		@return the key to send, or Nil when there is none or the endpoint's header takes its place
 		~#
 		# the endpoint's key, else the model's. When neither is set and the address is the provider's own (IsHome):
 		# the first environment variable that is set, else the first line of the key file. A key the program never
 		# named goes nowhere else: not to a gateway, not to a host that is spelled nearly as the provider's, not over
 		# http. Nor is one looked up when the program gave a header of its own that carries the provider's
 		# authentication (HasAuthHeader); any other header leaves the lookup as it is
-		function : Find(endpoint : AiEndpoint, given : String, env_one : String, env_two : String, file : String, home : String) ~ String {
+		function : Find(endpoint : AiEndpoint, given : String, env_one : String, env_two : String, file : String, home : String, carrier : String) ~ String {
 			# the constructor's key is a secret also when the endpoint's is the one that is sent
 			own := Bare(given);
 			if(own <> Nil) {
@@ -9245,6 +9293,13 @@ model := ScriptedModel->New(script);
 			};
 			if(explicit <> Nil) {
 				Redactor->Add(explicit);
+			};
+			# a header of the endpoint's by the name the key would go in is sent in its place: the key is not sent,
+			# and so is not struck from what comes back
+			if(AiWire->Named(endpoint->GetHeaders(), carrier)) {
+				return Nil;
+			};
+			if(explicit <> Nil) {
 				return explicit;
 			};
 			if(<>IsHome(endpoint->GetUrl(), home) | HasAuthHeader(endpoint)) {
@@ -10336,7 +10391,7 @@ reply := stream->GetReply();
 			};
 
 			endpoint := Target();
-			key := AiKeys->Find(endpoint, @key, "ANTHROPIC_API_KEY", Nil, "anthropic_api_key.dat", "api.anthropic.com");
+			key := AiKeys->Find(endpoint, @key, "ANTHROPIC_API_KEY", Nil, "anthropic_api_key.dat", "api.anthropic.com", "x-api-key");
 			# over http a server on this machine may want no key; over https there has to be one, or a header of the
 			# program's that authenticates the request: the provider's own at its address, a gateway's credential elsewhere
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "api.anthropic.com")) {
@@ -12912,7 +12967,7 @@ while(stream->HasNext()) {
 			};
 
 			endpoint := Target();
-			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com");
+			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com", "Authorization");
 			# over http a server on this machine may want no key; over https there has to be one, or a header of the
 			# program's that authenticates the request (the provider's own at its address, a gateway's credential
 			# elsewhere), or the program's word that the server wants none
@@ -13114,7 +13169,7 @@ reply->GetText()->PrintLine();
 		# a body that goes out another way than a request of this model does, over a WebSocket: what it holds
 		# under a credential's name is a secret from here on, as it is for a request
 		method : public : HoldCredentials(body : JsonElement) ~ Nil {
-			AiKeys->Given(Nil, body);
+			AiKeys->Configured(body);
 		}
 
 		#~
@@ -13930,7 +13985,7 @@ reply->GetText()->PrintLine();
 			};
 
 			endpoint := Target();
-			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com");
+			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com", "Authorization");
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "api.openai.com")) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "api.openai.com", "OPENAI_API_KEY", "openai_api_key.dat"));
 			};
@@ -19932,7 +19987,7 @@ reply := stream->GetReply();
 			};
 
 			endpoint := Target();
-			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com");
+			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "x-goog-api-key");
 			# over http a server on this machine may want no key; over https there has to be one, or a header of the
 			# program's that authenticates the request: the provider's own at its address, a gateway's credential elsewhere
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "generativelanguage.googleapis.com")) {
@@ -20882,7 +20937,7 @@ model->Generate(request)->GetText()->PrintLine();
 		~#
 		method : Exchange(request : AiRequest) ~ AiReply {
 			endpoint := Target();
-			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com");
+			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "x-goog-api-key");
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "generativelanguage.googleapis.com")) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "generativelanguage.googleapis.com", "GOOGLE_API_KEY", "gemini_api_key.dat"));
 			};
@@ -24892,7 +24947,7 @@ while(stream->HasNext()) {
 			endpoint := Target();
 			url := endpoint->GetUrl();
 			# the environment's key is Ollama Cloud's: it goes to no other server
-			key := AiKeys->Find(endpoint, Nil, "OLLAMA_API_KEY", Nil, Nil, "ollama.com");
+			key := AiKeys->Find(endpoint, Nil, "OLLAMA_API_KEY", Nil, Nil, "ollama.com", "Authorization");
 
 			headers := Vector->New()<String>;
 			if(key <> Nil) {
@@ -25848,7 +25903,7 @@ made := embedder->Embed(["red apples"]);
 		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
 			endpoint := Target();
 			# first of all: the key is registered when it is looked up, and a call that is refused is logged too
-			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com");
+			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com", "Authorization");
 			unnamed := AiEmbeds->Unnamed(@model);
 			if(unnamed <> Nil) {
 				return unnamed;
@@ -26061,7 +26116,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
 			endpoint := Target();
 			# first of all: the key is registered when it is looked up, and a call that is refused is logged too
-			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com");
+			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "x-goog-api-key");
 			unnamed := AiEmbeds->Unnamed(@model);
 			if(unnamed <> Nil) {
 				return unnamed;
@@ -26228,7 +26283,7 @@ made := embedder->Embed(["red apples", "green pears"]);
 			url := endpoint->GetUrl();
 			# the environment's key is Ollama Cloud's: it goes to no other server. Looked up first, which
 			# registers it: a call that is refused is logged too
-			key := AiKeys->Find(endpoint, Nil, "OLLAMA_API_KEY", Nil, Nil, "ollama.com");
+			key := AiKeys->Find(endpoint, Nil, "OLLAMA_API_KEY", Nil, Nil, "ollama.com", "Authorization");
 			unnamed := AiEmbeds->Unnamed(@model);
 			if(unnamed <> Nil) {
 				return unnamed;

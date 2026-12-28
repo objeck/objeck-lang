@@ -1037,7 +1037,7 @@
 					"descriptions": ["**Takes what a request went out with out of a reply read from an answer, as a model's call does**\n\n```method : public : Clean(reply:AiReply) ~ AiReply```\n\n\n\nreply: AiReply\n\nreturn: AiReply"]
 				},
 				"Find": {
-					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\nreturn: String"]
+					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String, carrier:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\ncarrier: String\n\nreturn: String"]
 				},
 				"FromEnvironment": {
 					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
