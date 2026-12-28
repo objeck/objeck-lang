@@ -124,7 +124,7 @@ reply->GetText()->PrintLine();
 		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
 			@lock := ThreadMutex->New("local-text-model");
 			@folder := folder;
-			@name := NameOf(Spelled(folder));
+			@name := NameOf(Stored(Spelled(folder)));
 			settings := Map->New()<String, String>;
 			if(config <> Nil) {
 				keys := config->GetKeys()<String>;
@@ -562,7 +562,7 @@ reply->GetText()->PrintLine();
 				if(value <> Nil) {
 					stop := String->New[value->Size()];
 					each(i : stop) {
-						stop[i] := value->Get(i)->GetString();
+						stop[i] := value->Get(i)->GetString()->Clone();
 					};
 					options->SetStop(stop);
 				};
@@ -942,6 +942,40 @@ reply->GetText()->PrintLine();
 			return "{$current}{$path}";
 		}
 
+		# a path with its names as the folders list them: a volume that ignores case opens them however
+		# they are typed. A name that cannot be looked up stays as typed
+		function : private : Stored(path : String) ~ String {
+			if(path = Nil) {
+				return path;
+			};
+			slash := path->FindLast('/');
+			if(slash < 0) {
+				return path;
+			};
+			above := "";
+			if(slash > 0) {
+				above := Stored(path->SubString(slash));
+			};
+			name := path->SubString(slash + 1, path->Size() - slash - 1);
+			if(name->Size() > 0) {
+				lower := name->ToLower();
+				found : String;
+				entries := Directory->List("{$above}/");
+				each(i : entries) {
+					if(entries[i]->Equals(name)) {
+						return "{$above}/{$name}";
+					};
+					if(entries[i]->ToLower()->Equals(lower)) {
+						found := entries[i];
+					};
+				};
+				if(found <> Nil) {
+					name := found;
+				};
+			};
+			return "{$above}/{$name}";
+		}
+
 		# "owner/name" for a folder inside a Hub cache, else the folder's own name
 		function : private : NameOf(folder : String) ~ String {
 			if(folder = Nil) {
@@ -1092,10 +1126,10 @@ reply->GetText()->PrintLine();
 			return Cipher.Hash->SHA256(taken);
 		}
 
-		# a folder's path from the root, ending in '/'
+		# a folder's path from the root as it is stored, ending in '/'
 		function : private : Full(folder : String) ~ String {
 			full := File->GetFullName(folder);
-			full := Slashed(full ?? folder);
+			full := Stored(Slashed(full ?? folder));
 			if(<>full->EndsWith('/')) {
 				full->Append('/');
 			};
