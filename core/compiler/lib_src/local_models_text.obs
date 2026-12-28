@@ -129,7 +129,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		}
 
 		#~
-		Sets strings at which the reply ends. The one reached is not part of the text.
+		Sets strings at which the reply ends. The one reached is not part of the text. One may hold
+		the text of a special token, as "<|im_start|>", which the reply's text never shows.
 		@param stop one or more strings, none of them empty
 		@return self
 		~#
@@ -397,6 +398,14 @@ if(stream <> Nil) {
 		@stop_ids : Int[];
 		@stop : String[];
 
+		# for the stop strings with a special token in them, which the text leaves out: each special
+		# token written and where in the text it came. Nil when no stop string has one
+		@marked : Vector<String>;
+		@tokens : Vector<String>;
+		@places : IntVector;
+		@reached : String;           # the one of them that Marked found
+		@kept : Int;                 # the held characters that may yet be the start of one
+
 		@ids : IntVector;
 		@decoder : TokenizerStream;
 		@pending : String;
@@ -419,6 +428,19 @@ if(stream <> Nil) {
 			@limit := limit;
 			@stop_ids := stop_ids;
 			@stop := stop;
+			if(stop <> Nil) {
+				marked := Vector->New()<String>;
+				each(i : stop) {
+					if(tokenizer->HoldsSpecial(stop[i])) {
+						marked->AddBack(stop[i]);
+					};
+				};
+				if(marked->Size() > 0) {
+					@marked := marked;
+					@tokens := Vector->New()<String>;
+					@places := IntVector->New();
+				};
+			};
 			@ids := IntVector->New();
 			@decoder := TokenizerStream->New(tokenizer);
 			@pending := String->New();
@@ -531,6 +553,11 @@ if(stream <> Nil) {
 				return;
 			};
 			@ids->AddBack(id);
+			if(@marked <> Nil) {
+				if(@tokenizer->IsSpecial(id)) {
+					Mark(id);
+				};
+			};
 
 			each(i : @stop_ids) {
 				if(@stop_ids[i] = id) {
@@ -576,6 +603,14 @@ if(stream <> Nil) {
 					found := @stop[i];
 				};
 			};
+			@kept := 0;
+			if(@marked <> Nil) {
+				position := Marked();
+				if(position >= 0 & (at < 0 | position < at)) {
+					at := position;
+					found := @reached;
+				};
+			};
 			if(at >= 0) {
 				Give(at);
 				@pending := String->New();
@@ -585,7 +620,7 @@ if(stream <> Nil) {
 
 			# the longest end of the text that begins a stop string
 			size := @pending->Size();
-			held := 0;
+			held := @kept;
 			each(j : @stop) {
 				stop := @stop[j];
 				length := stop->Size() - 1;
@@ -593,7 +628,7 @@ if(stream <> Nil) {
 					length := size;
 				};
 				while(length > held) {
-					if(Begins(stop, size - length)) {
+					if(Begins(@pending, stop, size - length)) {
 						held := length;
 					}
 					else {
@@ -604,11 +639,103 @@ if(stream <> Nil) {
 			Give(size - held);
 		}
 
-		# whether the held text from 'start' to its end begins 'stop'
-		method : Begins(stop : String, start : Int) ~ Bool {
-			size := @pending->Size();
+		# a special token was written, after the text of the ids before it
+		method : Mark(id : Int) ~ Nil {
+			before := Int->New[@ids->Size() - 1];
+			each(i : before) {
+				before[i] := @ids->Get(i);
+			};
+			@places->AddBack(@tokenizer->Decode(before, true)->Size());
+			@tokens->AddBack(@tokenizer->GetToken(id));
+		}
+
+		# looks for the stop strings with a special token in them in the text with those tokens where
+		# the model wrote them. Returns where in the held text the first one found begins, or -1, and
+		# sets @reached to it; sets @kept to the held characters that may yet be the start of one
+		method : Marked() ~ Int {
+			text := String->New(@text);
+			text->Append(@pending);
+			size := text->Size();
+
+			raw := String->New();
+			starts := IntVector->New();      # where each token put in begins in raw
+			lengths := IntVector->New();
+			taken := 0;
+			each(i : @places) {
+				place := @places->Get(i);
+				# one whose text has not come yet, which the decoder held back, waits for it
+				if(place <= size) {
+					if(place > taken) {
+						raw->Append(text->SubString(taken, place - taken));
+						taken := place;
+					};
+					starts->AddBack(raw->Size());
+					lengths->AddBack(@tokens->Get(i)->Size());
+					raw->Append(@tokens->Get(i));
+				};
+			};
+			if(taken < size) {
+				raw->Append(text->SubString(taken, size - taken));
+			};
+
+			given := @text->Size();
+			at := -1;
+			held := 0;
+			each(j : @marked) {
+				stop := @marked->Get(j);
+				position := raw->Find(stop);
+				if(position >= 0) {
+					position := Unmarked(position, starts, lengths) - given;
+					if(position < 0) {
+						position := 0;
+					};
+					if(at < 0 | position < at) {
+						at := position;
+						@reached := stop;
+					};
+				};
+
+				length := stop->Size() - 1;
+				if(length > raw->Size()) {
+					length := raw->Size();
+				};
+				while(length > held) {
+					if(Begins(raw, stop, raw->Size() - length)) {
+						held := length;
+					}
+					else {
+						length -= 1;
+					};
+				};
+			};
+			if(held > 0) {
+				@kept := size - Unmarked(raw->Size() - held, starts, lengths);
+				if(@kept > @pending->Size()) {
+					@kept := @pending->Size();
+				};
+			};
+			return at;
+		}
+
+		# the place in the text of a place in the marked text
+		function : private : Unmarked(position : Int, starts : IntVector, lengths : IntVector) ~ Int {
+			place := position;
+			each(i : starts) {
+				start := starts->Get(i);
+				if(start < position) {
+					inside := position - start;
+					length := lengths->Get(i);
+					place -= inside < length ? inside : length;
+				};
+			};
+			return place;
+		}
+
+		# whether 'text' from 'start' to its end begins 'stop'
+		function : private : Begins(text : String, stop : String, start : Int) ~ Bool {
+			size := text->Size();
 			for(i := start; i < size; i += 1;) {
-				if(@pending->Get(i) <> stop->Get(i - start)) {
+				if(text->Get(i) <> stop->Get(i - start)) {
 					return false;
 				};
 			};

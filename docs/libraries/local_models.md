@@ -311,7 +311,7 @@ generator := TextGenerator->New(folder, config);
 | `SetTopP(p)` | draw from the likeliest that together have probability `p` | 1 |
 | `SetRepetitionPenalty(r)` | the score of a token already in the prompt or reply is divided by `r` | 1 |
 | `SetSeed(n)` | the same seed gives the same draws | drawn for each call |
-| `SetStop(strings)` | the reply ends before any of them | none |
+| `SetStop(strings)` | the reply ends before any of them; one may hold a special token's text, such as `<\|im_start\|>`, which the reply never shows | none |
 
 The setters return the options, so they chain. A new `TextOptions` is greedy; `GetDefaultOptions` gives what the folder asks for, which for many chat models is sampling (Qwen2.5 asks for temperature 0.7, top-k 20, top-p 0.8 and a penalty of 1.1). For a result you can repeat, set the temperature to 0 or set a seed.
 

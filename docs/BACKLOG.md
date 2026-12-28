@@ -152,6 +152,7 @@ goes on. Remove an entry in the change that fixes it.
 | `search.random_seed` of `genai_config.json` is neither applied nor refused | Each call without a seed of its own draws with a new one | Set the seed on the call or the model |
 | `ep` `coreml` in a build of `libobjk_onnx` without CoreML, beside an ONNX Runtime that offers it, opens the session without CoreML | It runs on the cpu, and `GetSettings` and a log name `coreml` | Use a CoreML build, or name `cpu` |
 | `LocalTextModel` takes a `</think>` that starts a line of an earlier answer for the end of its reasoning, also when the answer only quotes it there | A template that cuts reasoning leaves out what came before it, and the call is not refused | Keep a quoted tag off the start of a line |
+| On Linux and macOS, a graph that names weight files differing only in case (`weights.bin`, `Weights.bin`) has them taken for one file by `LocalTextModel`'s identity | The first recorded or replayed call fails, though nothing changed | Give the files names that differ in more than case |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)

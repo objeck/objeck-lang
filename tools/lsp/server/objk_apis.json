@@ -4149,7 +4149,7 @@
 					"descriptions": ["**Sets the seed of the draws. The same seed, model, provider and prompt give the same reply. Without it, each call draws its own, which TextReply gives.**\n\n```method : public : SetSeed(seed:Int) ~ TextOptions```\n\n\n\nseed: Int\n\nreturn: TextOptions"]
 				},
 				"SetStop": {
-					"descriptions": ["**Sets strings at which the reply ends. The one reached is not part of the text.**\n\n```method : public : SetStop(stop:String[]) ~ TextOptions```\n\n\n\nstop: String[]\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets strings at which the reply ends. The one reached is not part of the text. One may hold the text of a special token, as \"<|im_start|>\", which the reply's text never shows.**\n\n```method : public : SetStop(stop:String[]) ~ TextOptions```\n\n\n\nstop: String[]\n\nreturn: TextOptions"]
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ TextOptions```\n\n\n\ntemperature: Float\n\nreturn: TextOptions"]
@@ -37572,6 +37572,7 @@
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
+		"HoldsSpecial": ["API.LocalModels.TextTokenizer"],
 		"Into": ["API.AI.AiHostedTool"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
