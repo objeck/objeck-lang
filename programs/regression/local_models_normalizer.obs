@@ -96,7 +96,17 @@ class Test {
 		Reads("$5 to $10, $5 million to $10 million", "five dollars to ten dollars, five million dollars to ten million dollars");
 		Reads("$5k to $10 million", "five thousand dollars to ten million dollars");
 		# not joined to it
-		Reads("$5, $10 million was lost", "five dollars, ten million dollars was lost");
+		Reads("$5, €10 million; $5; $10 million", "five dollars, ten million euros; five dollars; ten million dollars");
+		Reads("$5, $10, $20 each", "five dollars, ten dollars, twenty dollars each");
+		# a list that says its scale once, with commas alone
+		Kept("Funding scenarios: $5, $10, $20 million.");
+		Kept("$5, $10 million was lost");
+		Kept("$5, $10, $20, $50 billion; £5, £10, £20m; US$5, US$10 mln");
+		Kept("$1.50, $2,500, $3 million and €5, $10, $20 million");
+		Reads("$5, $10 million, $20 million", "$5, $10 million, twenty million dollars");
+		# a range with a scale at both ends is complete in itself
+		Reads("$5, $10 million to $20 million", "five dollars, ten million dollars to twenty million dollars");
+		Reads("$5, $10M \u2013 $20M", "five dollars, ten million dollars \u2013 twenty million dollars");
 		Reads("It costs $5. And $10 million was lost.", "It costs five dollars. And ten million dollars was lost.");
 		Reads("He paid $5 and spent $10 million", "He paid five dollars and spent ten million dollars");
 		Reads("$5 a share, or $10 million", "five dollars a share, or ten million dollars");
@@ -405,7 +415,8 @@ class Test {
 		Reads("May 5\n2026 budget", "May five\ntwenty twenty-six budget");
 		Reads("I saw 5 March\n2026 banners", "I saw five March\ntwenty twenty-six banners");
 		Reads("5  km and $2   billion at 9 \t am.", "five  kilometers and two   billion dollars at nine \t a.m.");
-		Reads("January 5,\n2026", "January fifth,\ntwenty twenty-six");
+		# on its own 2400 is "two thousand four hundred"
+		Reads("January 5,\n2400", "January fifth,\ntwenty-four hundred");
 	}
 
 	# H:MM is a time when am or pm follows, when UTC or GMT follows, or when the hour is
@@ -459,6 +470,15 @@ class Test {
 
 		Reads("Are you in? No. 5 of us are.", "Are you in? No. five of us are.");
 		Reads("Gate No. 7", "Gate number seven");
+		# a quote starts what is said, and a sentence may end inside one
+		Reads("She said, \u201CNo. 5 is too many.\u201D", "She said, \u201CNo. five is too many.\u201D");
+		Reads("She said, \"No. 5 is too many.\" He said, 'No. 5' and \u2018No. 5\u2019 too",
+			"She said, \"No. five is too many.\" He said, 'No. five' and \u2018No. five\u2019 too");
+		Reads("Il dit, \u00ABNo. 5\u00BB, puis \u00AB No. 5 \u00BB, then (\"No. 5\")",
+			"Il dit, \u00ABNo. five\u00BB, puis \u00AB No. five \u00BB, then (\"No. five\")");
+		Reads("He asked, \"Are you in?\" No. 5 of us are. (Sure.) No. 5 of us.",
+			"He asked, \"Are you in?\" No. five of us are. (Sure.) No. five of us.");
+		Reads("Gate \"A\" No. 7", "Gate \"A\" number seven");
 
 		Reads("at 123 Elm Dr. John lives", "at one hundred twenty-three Elm Dr. John lives");
 		Reads("Thank you, Dr. Smith. Ask Dr. Jones.", "Thank you, Doctor Smith. Ask Doctor Jones.");

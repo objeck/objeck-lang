@@ -1169,11 +1169,17 @@ bundle API.LocalModels {
 				if(<>(joined | (comma & parts[0]))) {
 					return 0;
 				};
-				# the last amount is joined by more than a comma: "$5, $10 or $20 million" is a
-				# range, "$5, $10 million was lost" is not
-				if(parts[1] | ScaleAhead(n) <> 0 | (parts[0] & Foreign(n))) {
+				scaled := parts[1] | ScaleAhead(n) <> 0;
+				if(scaled | (parts[0] & Foreign(n))) {
+					# "$5, $10, $20 million" may say its scale once for the whole list
 					if(<>joined) {
-						return 0;
+						if(<>scaled | Symbol(k) <> Symbol(n)) {
+							return 0;
+						};
+						# unless that last one begins a range that is complete without it
+						if(Opens(n, parts[1])) {
+							return 0;
+						};
 					};
 					return n + 1 - i;
 				};
@@ -1275,6 +1281,48 @@ bundle API.LocalModels {
 				};
 			};
 			return Unit(word, false) <> Nil | Meridiem(word) <> Nil | Month(word) <> Nil;
+		}
+
+		# whether the amount at n, with its scale, begins a range whose other end has a scale
+		# too: "$5 million to $10 million"
+		method : private : Opens(n : Int, attached : Bool) ~ Bool {
+			size := @words->Size();
+			k := attached ? n + 1 : n + 2;
+			if(k + 1 >= size | <>SameParagraph(k)) {
+				return false;
+			};
+			word := @words->Get(k)->ToLower();
+			if(word->Equals("up")) {
+				k += 1;
+				word := @words->Get(k)->ToLower();
+			};
+			dash := false;
+			if(word->Size() = 1) {
+				dash := IsDash(word->Get(0));
+			};
+			if(<>(dash | word->Equals("to") | word->Equals("through") | word->Equals("thru"))) {
+				return false;
+			};
+			k += 1;
+			if(k >= size | <>SameParagraph(k)) {
+				return false;
+			};
+			parts := Amount(k);
+			if(parts = Nil) {
+				return false;
+			};
+			return parts[1] | ScaleAhead(k) <> 0;
+		}
+
+		# the currency's symbol in the amount at i, 0 when it has none
+		method : private : Symbol(i : Int) ~ Int {
+			word := @words->Get(i);
+			each(j : word) {
+				if(IsSymbol(word->Get(j))) {
+					return word->Get(j)->As(Int);
+				};
+			};
+			return 0;
 		}
 
 		# what the chunk at i is, if it is an amount or a number: whether it has a currency's
@@ -2226,8 +2274,9 @@ bundle API.LocalModels {
 				return 0;
 			};
 			next := @words->Get(i + 1);
-			# "No." alone may be an answer: it is "number" only inside a sentence
-			if(core->Equals("No") & IsDigit(next->Get(0)) & InSentence(i)) {
+			# "No." alone may be an answer: it is "number" only inside a sentence, and not where
+			# a quote may start one
+			if(core->Equals("No") & IsDigit(next->Get(0)) & InSentence(i) & <>Quoted(i, lead)) {
 				out->Append(lead);
 				out->Append("number");
 				return 1;
@@ -2329,6 +2378,37 @@ bundle API.LocalModels {
 			before := @words->Get(i - 1);
 			c := before->Get(before->Size() - 1);
 			return c <> '.' & c <> '!' & c <> '?' & c <> ':';
+		}
+
+		# whether a quote opens at the chunk at i, whose marks before it are 'lead', or the
+		# chunk before it may end a sentence inside quotes or brackets
+		method : private : Quoted(i : Int, lead : String) ~ Bool {
+			each(j : lead) {
+				if(IsQuote(lead->Get(j))) {
+					return true;
+				};
+			};
+
+			before := @words->Get(i - 1);
+			stop := before->Size();
+			while(stop > 0) {
+				c := before->Get(stop - 1);
+				if(c = '.' | c = '!' | c = '?' | c = ':' | c->As(Int) = 0x2026) {
+					return true;
+				};
+				if(<>(IsQuote(c) | IsClosing(c) | IsMarkdown(c))) {
+					return false;
+				};
+				stop -= 1;
+			};
+			# nothing but marks, as the quote of "<< No. 5"
+			return true;
+		}
+
+		function : private : IsQuote(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '"' | cp = '\'' | (cp >= 0x2018 & cp <= 0x201F) | cp = 0xAB | cp = 0xBB |
+				cp = 0x2039 | cp = 0x203A;
 		}
 
 		function : private : IsStarter(word : String) ~ Bool {
