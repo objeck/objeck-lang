@@ -462,6 +462,40 @@ static void test_bad_input() {
    piped = good;
    piped[16] = piped[17] = piped[18] = piped[19] = 0xff;
    CHECK(refused(piped, "'fmt ' chunk says it holds"), "only the samples may be of unstated length");
+   // samples of unstated length end the file: what the end cut off a frame is not a chunk.
+   // Six channels of 16 bits, and eight bytes of a seventh frame's twelve:
+   Format six;
+   six.channels = 6;
+   Bytes cut_frame = wav_of(six, Bytes(24, 0x10));
+   const size_t six_data = cut_frame.size() - 24 - 8;
+   cut_frame[4] = cut_frame[5] = cut_frame[6] = cut_frame[7] = 0xff;
+   cut_frame[six_data + 4] = cut_frame[six_data + 5] = cut_frame[six_data + 6] = cut_frame[six_data + 7] = 0xff;
+   cut_frame.insert(cut_frame.end(), 8, 0xff);
+   CHECK(decode_copy(cut_frame, audio, error) && audio.samples.size() == 2 && audio.source_channels == 6,
+         "eight bytes of a cut frame are dropped, not read as a chunk");
+   for(size_t extra = 1; extra < 12; ++extra) {
+      Bytes longer = wav_of(six, Bytes(24, 0x10));
+      longer[six_data + 4] = longer[six_data + 5] = longer[six_data + 6] = longer[six_data + 7] = 0xff;
+      longer[4] = (uint8_t)(longer[4] + extra);
+      longer.insert(longer.end(), extra, 'A');
+      CHECK(decode_copy(longer, audio, error) && audio.samples.size() == 2, "whatever the length of what was cut");
+   }
+
+   // a chunk header that the file's end cuts, inside the size the file states
+   file = good;
+   file.insert(file.end(), { 'L', 'I', 'S', 'T' });
+   file[4] += 4;
+   CHECK(refused(file, "ends inside a chunk's header"), "four bytes of a chunk header at the end");
+   file.insert(file.end(), { 0, 0, 0 });
+   file[4] += 3;
+   CHECK(refused(file, "ends inside a chunk's header"), "seven bytes of one");
+   file.push_back(0);
+   file[4] += 1;
+   CHECK(decode_copy(file, audio, error) && audio.samples.size() == 2, "a whole header of an empty chunk is a chunk");
+   file = good;
+   file.push_back(0);
+   file[4] += 1;
+   CHECK(refused(file, "ends inside a chunk's header"), "one byte after the samples");
 
    // a chunk after the samples is checked as the ones before them are
    Bytes chunks_after;
@@ -553,6 +587,9 @@ static void test_bad_input() {
    file = wav_of(format, two);
    file[20 + 16] = 21;
    CHECK(refused(file, "too short"), "an extension shorter than it must be");
+   file = wav_of(format, two);
+   file[20 + 16] = 23;
+   CHECK(refused(file, "says its extension is 23 bytes and 22 are there"), "an extension longer than its chunk");
    chunks.clear();
    Bytes short_format = format_chunk(format);
    short_format.resize(24);
@@ -695,6 +732,43 @@ static void test_resample() {
       CHECK(worst <= 1.5e-7, "each sample is torchaudio's, to a float's precision");
    }
    CHECK(cases == 9, "all of torchaudio's cases are there");
+
+   // past the first 4096 samples, which are made a block at a time: the samples on each side
+   // of the first block's edge, and every sample through the sum of each 16
+   cases = 0;
+   for(const ResampleLong& golden : RESAMPLED_LONG) {
+      ++cases;
+      const Bytes bytes = pcm16_of(lcg(golden.rate + 1, golden.frames));
+      Audio audio;
+      std::string error;
+      CHECK(decode_pcm(bytes.data(), bytes.size(), golden.rate, 1, 16, false, audio, error) &&
+            audio.samples.size() == golden.count && golden.count > 4096 + 64, "audio of more than one block is resampled");
+      if(audio.samples.size() != golden.count) {
+         continue;
+      }
+      const auto wrong_sums = [&golden](const std::vector<float>& samples) {
+         size_t wrong = 0;
+         for(size_t sum = 0; sum < golden.sum_count; ++sum) {
+            double total = 0.0;
+            for(size_t i = sum * 16; i < std::min(samples.size(), sum * 16 + 16); ++i) {
+               total += samples[i];
+            }
+            wrong += std::fabs(total - golden.sums[sum]) > 16 * 1.5e-7 ? 1 : 0;
+         }
+         return wrong;
+      };
+      double worst = 0.0;
+      for(size_t i = 0; i < golden.edge_count; ++i) {
+         worst = std::max(worst, std::fabs((double)audio.samples[golden.edge_first + i] - golden.edge[i]));
+      }
+      CHECK(golden.edge_count == 32 && worst <= 1.5e-7, "the samples on each side of a block's edge are torchaudio's");
+      CHECK(golden.sum_count == (golden.count + 15) / 16 && wrong_sums(audio.samples) == 0, "and so is the sum of every 16 samples");
+      // the sums can tell one wrong sample: the first of the second block with its sign changed
+      std::vector<float> changed = audio.samples;
+      changed[4096] = -changed[4096];
+      CHECK(std::fabs(audio.samples[4096]) > 1e-4 && wrong_sums(changed) == 1, "one sample of the wrong sign does not pass");
+   }
+   CHECK(cases == 4, "all of torchaudio's longer cases are there");
 
    // What a resampler is for, by hand: a tone below half the new rate comes through at its
    // level, and one above it, which would come out as a false tone (12 kHz as 4 kHz), is

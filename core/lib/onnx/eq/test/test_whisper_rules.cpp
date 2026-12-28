@@ -201,7 +201,36 @@ static void test_check() {
    apply(wild, ids.data(), ids.size(), 1, scores.data(), scores.size());
    wild.no_timestamps = std::numeric_limits<int64_t>::max() - 1;
    apply(wild, ids.data(), ids.size(), 4, scores.data(), scores.size());
-   CHECK(true, "unchecked values are survived");
+   CHECK(scores == std::vector<float>(VOCABULARY, 0.0f), "timestamp tokens past the vocabulary suppress nothing in it");
+
+   // the largest and smallest values there are, in every field and id: no sum of them is
+   // taken that a 64 bit integer does not hold (the undefined-behaviour sanitizer's part)
+   const int64_t most = std::numeric_limits<int64_t>::max(), least = std::numeric_limits<int64_t>::min();
+   const std::vector<int64_t> extreme_ids = { 11, most, 3, most, least, most };
+   for(const int64_t no_timestamps : { most, most - 1, (int64_t)12, (int64_t)0 }) {
+      for(const int64_t max_initial : { most, most - 1, (int64_t)3, (int64_t)-1, least }) {
+         for(const int64_t eos : { most, least, END }) {
+            for(const size_t prompt : { (size_t)1, (size_t)6, (size_t)2 }) {
+               wild = rules_of(true, max_initial);
+               wild.no_timestamps = no_timestamps;
+               wild.eos = eos;
+               wild.suppress = { most, least };
+               wild.begin_suppress = { least, most };
+               scores.assign(VOCABULARY, 0.0f);
+               scores[0] = 50.0f;
+               apply(wild, extreme_ids.data(), extreme_ids.size(), prompt, scores.data(), scores.size());
+               if(no_timestamps >= (int64_t)VOCABULARY) {
+                  CHECK(scores[0] == 50.0f && scores[1] == 0.0f && scores[19] == 0.0f, "nothing in the vocabulary is a timestamp");
+               }
+            }
+         }
+      }
+   }
+   Rules largest = rules_of(true);
+   largest.no_timestamps = most;
+   CHECK(timestamp_begin(largest) == most && !is_timestamp(largest, most), "past the largest id there is no timestamp");
+   CHECK(std::isfinite(timestamp_seconds(largest, least)) && std::isfinite(timestamp_seconds(rules_of(true), most)),
+         "and a time is a number whatever the token");
 }
 
 static void test_helpers() {
@@ -330,6 +359,62 @@ static void test_ties() {
    CHECK(wrong == 0, "each level case suppresses what transformers' processor suppresses");
 }
 
+// A real model's 1501 timestamps: one likely, 1500 far behind it, which decide together.
+static void test_many_small_timestamps() {
+   Rules rules;
+   rules.eos = MASS_END;
+   rules.no_timestamps = MASS_NO_TIMESTAMPS;
+   rules.timestamps = true;
+   const int64_t ids[] = { 257, 5 };
+   const float never = -std::numeric_limits<float>::infinity();
+   const int begin = MASS_NO_TIMESTAMPS + 1;
+
+   // By hand: <|0.00|> at 0 and 1500 timestamps at -17.5, each e^-17.5 = 2.5e-8 of the
+   // first: below half a step of a float at 1, so added one after another in 32 bit floats
+   // each is lost and the timestamps weigh log(1) = 0. Together they are 3.76e-5, and the
+   // timestamps weigh log(1.0000376) = 3.76e-5: ahead of text at 2e-5, which is suppressed.
+   std::vector<float> scores(MASS_VOCABULARY, never);
+   scores[begin] = 0.0f;
+   for(int token = begin + 1; token < MASS_VOCABULARY; ++token) {
+      scores[token] = -17.5f;
+   }
+   scores[5] = 0.00002f;
+   apply(rules, ids, 2, 1, scores.data(), scores.size());
+   CHECK(scores[5] == never, "1500 timestamps too small to count one by one outweigh the text together");
+   // and text ahead of all of them stays
+   scores[5] = 0.00005f;
+   apply(rules, ids, 2, 1, scores.data(), scores.size());
+   CHECK(scores[5] == 0.00005f, "text ahead of all of them together stays");
+
+   int wrong = 0, ahead = 0;
+   size_t cases = 0;
+   for(const RuleMass& mass : RULE_MASSES) {
+      ++cases;
+      float low, text;
+      std::memcpy(&low, &mass.low, sizeof(low));
+      std::memcpy(&text, &mass.text, sizeof(text));
+      scores.assign(MASS_VOCABULARY, never);
+      for(int token = 0; token < begin; ++token) {
+         scores[token] = mass.filled ? -25.0f : never;
+      }
+      scores[begin] = 0.0f;
+      for(int token = begin + 1; token < MASS_VOCABULARY; ++token) {
+         scores[token] = low;
+      }
+      scores[mass.text_token] = text;
+      apply(rules, ids, 2, 1, scores.data(), scores.size());
+      const bool suppressed = scores[mass.text_token] == never;
+      ahead += mass.ahead ? 1 : 0;
+      if(suppressed != mass.ahead) {
+         std::printf("  mass %zu: text %s, and transformers' is %s\n", cases - 1, suppressed ? "suppressed" : "kept",
+                     mass.ahead ? "suppressed" : "kept");
+         ++wrong;
+      }
+   }
+   CHECK(cases == 150 && ahead > 37 && ahead < 113, "transformers' cases are there, and go both ways");
+   CHECK(wrong == 0, "each suppresses the text exactly when transformers' processor does");
+}
+
 int main() {
    test_suppress();
    test_timestamps();
@@ -338,6 +423,7 @@ int main() {
    test_helpers();
    test_goldens();
    test_ties();
+   test_many_small_timestamps();
 
    if(failures == 0) {
       std::printf("OK: all whisper rules tests passed\n");

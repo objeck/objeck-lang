@@ -169,11 +169,13 @@ Limits, each a refusal with a reason:
 - 1 to 32 channels, 1000 to 384000 Hz, at most 4 hours (about 920 MB decoded). The length is checked against
   the bytes before anything is allocated.
 - Every size a WAV file states must be true: a RIFF size or a chunk longer than the bytes there is refused, so
-  a file cut short is; chunks after the samples are checked as those before them are. Sample data that is not
+  a file cut short is; chunks after the samples are checked as those before them are, a file that ends inside
+  a chunk's header is refused, and so is an extensible format whose extension is longer than its chunk. Sample data that is not
   a whole number of frames is refused. RF64, RIFX and compressed formats are named in the message.
 - The one exception: a RIFF size or a `data` size of `0xFFFFFFFF` was never filled in, as when ffmpeg writes a
   WAV file to a pipe. The file, or its samples, then runs to the last byte there is, less a frame that the end
-  cut. A file ffmpeg piped decodes to the samples of the file it was made from.
+  cut: samples of unstated length end the file, and no chunk is looked for after them. A file ffmpeg piped
+  decodes to the samples of the file it was made from.
 - A WAV file whose samples are in a `LIST` chunk of type `wavl` is not read ([backlog](BACKLOG.md)).
 - A floating point sample that is not a number is refused, with its index. A 64 bit sample too large for a
   float becomes the largest float.
@@ -204,11 +206,35 @@ softmax of one token, for the no-speech probability.
 The timestamp rule's last step asks whether the timestamps together are likelier than the likeliest other
 token. `transformers` answers in 32 bit log probabilities, where a difference that exact arithmetic has can
 round away and leave the two level, and level is not ahead; a greedy choice turns on it. The header takes the
-same steps in 32 bit floats (`log_softmax`, then `logsumexp` of the timestamps). It cannot be torch bit for
-bit: within a few steps of a float of level, torch's own answer depends on the order its vector width adds in
-(16 at a time with AVX-512, 8 with AVX2) and on its `exp`. Of 3000 scores built to be within three float steps
-of level, torch's answer did not depend on either for 87%; exact arithmetic gives another answer for 5% of
-those, and the header agrees with torch on the 300 of them that the test holds.
+same steps in 32 bit floats (`log_softmax`, then `logsumexp` of the timestamps), and adds as torch adds. The
+order matters: a real model has 1501 timestamps, and added one after another in 32 bit floats, each of 1500
+small ones is below half a step of the sum and is lost, however much they weigh together. torch's
+`log_softmax` adds in as many lanes as the processor's vectors are wide, and its `sum`, which `logsumexp`
+uses, adds in pairs of halves. The header adds the first in 16 lanes (AVX-512's, which the reference values
+were made with) and the second in pairs, on every machine, and takes each `exp` and `log` as the nearest
+float to the exact value, so that the same scores give the same token everywhere.
+
+The orders were chosen by measuring each against torch 2.16.0 (AVX-512) on four sets of scores. The counts
+are answers that differ from torch's:
+
+| Sum of `log_softmax` / of `logsumexp` | 1500 timestamps at -17.5, text at 2e-5 | 3000 scores within three float steps of level, 48 tokens | 2000 scores where 1500 small timestamps decide, text well off level | 1500 of those with text within three float steps of level |
+|---|---|---|---|---|
+| One after another / the same (what the header did before) | differs | 154 | 426 | 169 |
+| 8 lanes / 8 lanes | agrees | 174 | 53 | 163 |
+| 16 lanes / 16 lanes | agrees | 44 | 33 | 202 |
+| In pairs / in pairs | agrees | 191 | 4 | 262 |
+| In 64 bit floats, rounded once / the same | agrees | 194 | 6 | 684 |
+| **16 lanes / in pairs** (the header) | agrees | 44 | 4 | 261 |
+
+It cannot be torch bit for bit. Within a few steps of a float of level, torch's own answer depends on its
+vector width, on its own `exp` and `log` (with numpy's `log`, which like torch's is not always the nearest
+float, the 44 are 8) and, for many timestamps, on the exact order of its `sum`: the last column is that
+case, and no order tried is within 160 of 1500 there, where torch's own `sum` on the same terms is 5 off.
+Those are scores built to be level to the last bits; off level, the header and torch agree. The test holds
+300 level cases and 150 with 1500 small timestamps for which torch's answer did not depend on the lanes (4,
+8 or 16) or on a step of each `exp`: about one in eight level cases built is dropped for that, and none of
+the others. Exact arithmetic decides 15 of the 300 the other way, and a sum taken one after another 82 of
+the 150.
 
 **Agreement with the references**, measured on 2026-12-28 with transformers 5.23.0, torch 2.16.0 and
 torchaudio 2.11.1:
@@ -221,13 +247,15 @@ torchaudio 2.11.1:
 | Resampling from 13 rates, 1000 to 192000 Hz | `resample` on float64 input | 6e-8, a float's rounding |
 | The same | `resample` on float32 input | 5e-6 at 44100 Hz; up to 1e-3 at rates such as 16001 Hz, again the distance between torchaudio's own two paths |
 | The rules, 400 cases | the three logits processors | the same tokens suppressed in every case |
-| The timestamp rule within three float steps of level, 300 cases | `WhisperTimeStampLogitsProcessor` | the same in every case; exact arithmetic differs in 12 |
+| The timestamp rule within three float steps of level, 300 cases | `WhisperTimeStampLogitsProcessor` | the same in every case; exact arithmetic differs in 15 |
+| The timestamp rule with 1500 small timestamps, 150 cases | `WhisperTimeStampLogitsProcessor` | the same in every case; a sum taken one after another differs in 82 |
+| Resampling 44100, 48000, 8000 and 22050 Hz past the first block of 4096 samples | `resample` on float64 input | 1.5e-7 on the 32 samples at the block's edge and on the mean of every 16 samples |
 
 Not measured: real speech, a real model's tokens (S6), and any platform but Windows x64 and Linux x64.
 
 **Tests**: `core/lib/onnx/eq/test/test_audio_input.cpp` and `test_whisper_rules.cpp`, built with `g++` in CI
-on the Linux x64 leg where `test_phi3_sampling.cpp` is; the first runs again under the address and
-undefined-behaviour sanitizers. Their reference values are in `audio_goldens.h` and `whisper_goldens.h`,
+on the Linux x64 leg where `test_phi3_sampling.cpp` is; both run again under the address and
+undefined-behaviour sanitizers (the rules with ids and settings at the ends of a 64 bit integer). Their reference values are in `audio_goldens.h` and `whisper_goldens.h`,
 written by `gen_goldens.py` from torchaudio and transformers for inputs made of whole numbers, so nothing in
 them comes from the code under test. The transform is compared with its defining sum; one mel weight, a
 tone's features and the resampler's pass and stop bands are worked out by hand in the test. A window's

@@ -149,7 +149,8 @@ inline bool raw_pcm(const uint8_t* bytes, size_t size, uint32_t rate, uint32_t c
 //
 // Finds the samples of a RIFF/WAVE file. Every size the file states must be true: a chunk
 // that says it is longer than the bytes left is refused, before the samples or after them,
-// as a file cut short would be. The one exception is a size that was never stated (below).
+// as a file cut short would be, and so is a file that ends inside a chunk's header. The
+// one exception is a size that was never stated (below).
 //
 inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::string& error) {
    view = PcmView();
@@ -188,7 +189,7 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
    }
    const size_t end = (size_t)stated;   // bytes past what the file states are not part of it
 
-   bool has_format = false, has_samples = false;
+   bool has_format = false, has_samples = false, to_the_end = false;
    PcmView found;
    uint32_t tag = 0, channels = 0, rate = 0, block = 0, bits = 0;
    size_t at = 12;
@@ -202,6 +203,7 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
          const uint64_t frame = (uint64_t)channels * (bits / 8);
          length = end - body;
          length -= frame ? length % frame : 0;
+         to_the_end = true;
       }
       if(length > end - body) {
          error = "The WAV file's '" + chunk_name(header) + "' chunk says it holds " + std::to_string(length) +
@@ -230,6 +232,11 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
             static const uint8_t rest[14] = { 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
             if(length < 40 || read_u16(format + 16) < 22) {
                error = "The WAV file's extensible 'fmt ' chunk is too short";
+               return false;
+            }
+            if(read_u16(format + 16) > length - 18) {
+               error = "The WAV file's 'fmt ' chunk says its extension is " + std::to_string(read_u16(format + 16)) +
+                       " bytes and " + std::to_string(length - 18) + " are there";
                return false;
             }
             if(std::memcmp(format + 26, rest, sizeof(rest)) != 0) {
@@ -269,12 +276,18 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
          has_samples = true;
       }
 
-      // a chunk of odd length is followed by one byte of padding
-      const uint64_t next = (uint64_t)body + length + (length & 1);
-      if(next >= end) {
+      if(to_the_end) {
+         // samples of unstated length are the rest of the file: no chunk follows them, and
+         // what is left of a frame that the end cut is not the header of one
+         at = end;
          break;
       }
-      at = (size_t)next;
+      // a chunk of odd length is followed by one byte of padding, which the last may lack
+      at = (size_t)std::min<uint64_t>((uint64_t)body + length + (length & 1), end);
+   }
+   if(at != end) {
+      error = "The WAV file ends inside a chunk's header: " + std::to_string(end - at) + " bytes are left, and a header is 8";
+      return false;
    }
 
    if(has_samples) {

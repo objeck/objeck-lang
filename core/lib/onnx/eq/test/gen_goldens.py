@@ -67,6 +67,7 @@ def write(name, lines):
 
 RESAMPLE_CASES = [(44100, 600), (48000, 300), (8000, 100), (22050, 200), (11025, 150), (96000, 700), (16000, 50),
                   (12345, 160), (44100, 1)]
+RESAMPLE_LONG = [(44100, 30000), (48000, 13000), (8000, 4500), (22050, 12000)]
 FEATURE_SAMPLES = 500000
 FEATURE_FIRSTS = [0, 12345, 470000]
 FEATURE_FRAMES = [0, 1, 2, 640, 1250, 1900, 2100, 2998, 2999]
@@ -130,6 +131,27 @@ def audio():
         for start in range(0, len(resampled), 4):
             lines.append("   " + " ".join(number(value) + "," for value in resampled[start:start + 4]))
         lines += ["};", ""]
+    # Longer than the 4096 samples the resampler makes at a time: the samples on each side of
+    # each block's edge, and the sum of every 16, so that one wrong sample anywhere fails.
+    lines.append("struct ResampleLong { uint32_t rate; size_t frames; size_t count; size_t edge_first; const double* edge; "
+                 "size_t edge_count; const double* sums; size_t sum_count; };")
+    longs = []
+    for rate, count in RESAMPLE_LONG:
+        signal = torch.from_numpy(lcg(rate + 1, count) / 32768.0)
+        resampled = torchaudio.functional.resample(signal, rate, 16000).numpy()
+        assert len(resampled) > 4096 + 64
+        name = f"RESAMPLED_LONG_{rate}"
+        edge = resampled[4096 - 16:4096 + 16]
+        lines.append(f"static const double {name}_EDGE[] = {{")
+        for start in range(0, len(edge), 4):
+            lines.append("   " + " ".join(number(value) + "," for value in edge[start:start + 4]))
+        lines += ["};", f"static const double {name}_SUMS[] = {{"]
+        sums = [resampled[start:start + 16].sum() for start in range(0, len(resampled), 16)]
+        for start in range(0, len(sums), 6):
+            lines.append("   " + " ".join(f"{value:.12g}," for value in sums[start:start + 6]))
+        lines += ["};", ""]
+        longs.append(f"   {{ {rate}, {count}, {len(resampled)}, {4096 - 16}, {name}_EDGE, {len(edge)}, {name}_SUMS, {len(sums)} }},")
+    lines += ["static const ResampleLong RESAMPLED_LONG[] = {"] + longs + ["};", ""]
     lines.append("struct ResampleGolden { uint32_t rate; size_t frames; const double* samples; size_t count; };")
     lines.append("static const ResampleGolden RESAMPLED[] = {")
     for rate, count in RESAMPLE_CASES:
@@ -147,6 +169,7 @@ NO_TIMESTAMPS = 36
 TIMESTAMP_BEGIN = NO_TIMESTAMPS + 1
 RULE_CASES = 400
 RULE_TIES = 300
+RULE_MASSES = 150
 
 
 def rule_scores(case, style):
@@ -162,39 +185,57 @@ def rule_scores(case, style):
     return scores.astype(np.float32)
 
 
-def level_in_floats(scores, order, nudge):
-    """Whether the timestamps are ahead of the text, by transformers' steps in 32 bit floats:
-    log_softmax, then logsumexp of the timestamps. torch adds in an order that depends on the
-    processor's vector width, and its exp is its own; `order` is the number of sums kept side
-    by side (1: one after another) and `nudge` moves each exp one step of a float up or down."""
+def level_in_floats(scores, begin, lanes, nudge):
+    """Whether the timestamps (from `begin`) are ahead of the text, by transformers' steps in 32
+    bit floats: log_softmax, then logsumexp of the timestamps. torch adds log_softmax's sum in
+    as many lanes as the processor's vectors are wide (16 with AVX-512, 8 with AVX2, 4 with
+    NEON) and logsumexp's sum in pairs; its exp is its own. `lanes` is the first, and `nudge`
+    moves each exp one step of a float up or down. exp and log are the nearest float to the
+    exact value, as whisper_rules.h takes them. (The two logs are not moved: a step of either
+    is a step of the result, which decides any case that is level to within a step.)"""
     single = np.float32
 
-    def total(values):
-        if len(values) < order:
-            order_here = 1
-        else:
-            order_here = order
-        sums = values[:order_here].copy()
-        whole = len(values) - len(values) % order_here
-        for start in range(order_here, whole, order_here):
-            sums = (sums + values[start:start + order_here]).astype(single)
-        result = sums[0]
-        for value in list(sums[1:]) + list(values[whole:] if whole >= order_here else []):
+    def in_lanes(values):
+        if len(values) < lanes:
+            return in_turn(values)
+        sums = values[:lanes].copy()
+        whole = len(values) - len(values) % lanes
+        for start in range(lanes, whole, lanes):
+            sums = (sums + values[start:start + lanes]).astype(single)
+        return in_turn(list(sums) + list(values[whole:]))
+
+    def in_turn(values):
+        result = single(0)
+        for value in values:
             result = single(result + value)
         return result
 
+    def in_pairs(values):
+        if len(values) <= 8:
+            return in_turn(values)
+        half = len(values) // 2
+        return single(in_pairs(values[:half]) + in_pairs(values[half:]))
+
     def exp(values):
-        result = np.exp(values)
+        result = np.exp(values.astype(np.float64)).astype(single)
         if nudge:
             moved = np.nextafter(result, single(np.inf * nudge), dtype=single)
             result = np.where((values != 0) & np.isfinite(values), moved, result)
         return result
 
+    def log(value):
+        return single(np.log(np.float64(value)))
+
     with np.errstate(all="ignore"):
         apart = scores - scores.max()
-        log_probabilities = apart - np.log(total(exp(apart)))
-        times = log_probabilities[TIMESTAMP_BEGIN:]
-        return bool(single(np.log(total(exp(times - times.max()))) + times.max()) > log_probabilities[:TIMESTAMP_BEGIN].max())
+        log_probabilities = apart - log(in_lanes(exp(apart)))
+        times = log_probabilities[begin:]
+        return bool(single(log(in_pairs(exp(times - times.max()))) + times.max()) > log_probabilities[:begin].max())
+
+
+def robust(scores, begin, ahead):
+    """torch's answer does not hang on its vector width or its exp"""
+    return {level_in_floats(scores, begin, lanes, nudge) for lanes in (4, 8, 16) for nudge in (0, 1, -1)} == {ahead}
 
 
 def rules():
@@ -260,8 +301,8 @@ def rules():
     #
     # torch's own answer this close to level depends on the machine: on the order its vector
     # width adds in, and on its exp. Only the cases are kept whose answer does not: where
-    # level_in_floats says what torch says for sums of 1, 8 and 16 side by side and with each
-    # exp a step up or down. About one in eight is dropped. Among those kept are cases that
+    # level_in_floats says what torch says for sums in 4, 8 and 16 lanes and with each exp a
+    # step up or down. About one in eight is dropped. Among those kept are cases that
     # exact arithmetic decides the other way, which is what these are for.
     lines += ["// level and text are the bits of 32 bit floats; timestamps has bit i set for token 38 + i;",
               "// the tokens before these scores are 31, 37, 5 with a prompt of 1",
@@ -270,8 +311,9 @@ def rules():
     config = GenerationConfig(eos_token_id=END, no_timestamps_token_id=NO_TIMESTAMPS)
     processor = WhisperTimeStampLogitsProcessor(config, begin_index=1)
     sequence = torch.tensor([[31, TIMESTAMP_BEGIN, 5]], dtype=torch.long)
-    text_chosen = exact_differs = case = 0
+    text_chosen = exact_differs = case = tried = 0
     while case < RULE_TIES:
+        tried += 1
         several = int(random.integers(2, 11))
         level = np.float32(random.uniform(-5.0, 5.0))
         scores = np.full(VOCABULARY, -np.inf, np.float32)
@@ -291,7 +333,7 @@ def rules():
         given = scores.copy()
         given[NO_TIMESTAMPS] = given[TIMESTAMP_BEGIN] = -np.inf     # what the rules before this one suppress
         ahead = "." not in mask[:END]
-        if {level_in_floats(given, order, nudge) for order in (1, 8, 16) for nudge in (0, 1, -1)} != {ahead}:
+        if not robust(given, TIMESTAMP_BEGIN, ahead):
             continue
         exact = given.astype(np.float64)
         weight = exact[chosen[0]] + np.log(several)
@@ -303,7 +345,54 @@ def rules():
                      f"{'true' if filled else 'false'}, \"{mask}\" }},")
     assert RULE_TIES // 4 < text_chosen < RULE_TIES * 3 // 4, text_chosen
     assert exact_differs >= 8, exact_differs
-    print(exact_differs, "of the level cases are decided the other way by exact arithmetic")
+    print(exact_differs, "of the level cases are decided the other way by exact arithmetic;", tried, "tried for", case)
+    lines += ["};", ""]
+
+    # A real model's 1501 timestamps, one of them likely and 1500 far behind it: what the
+    # 1500 weigh together decides, and each alone is below a float's step of the sum, so a
+    # sum taken one after another in 32 bit floats loses all of them. The vocabulary is the
+    # tiny Whisper model's: text below 256, the end 256, <|notimestamps|> 265.
+    mass_vocabulary, mass_end, mass_no_timestamps = 1767, 256, 265
+    mass_begin = mass_no_timestamps + 1
+    lines += [f"static const int MASS_VOCABULARY = {mass_vocabulary};", f"static const int MASS_END = {mass_end};",
+              f"static const int MASS_NO_TIMESTAMPS = {mass_no_timestamps};", "",
+              "// The scores: <|0.00|> 0, each later timestamp `low`, the token `text_token` `text` (both the",
+              "// bits of 32 bit floats), every other token minus infinity or, when `filled`, -25. The tokens",
+              "// before them are 257, 5 with a prompt of 1. `ahead`: the timestamps win, and text is suppressed.",
+              "struct RuleMass {", "   uint32_t low;", "   uint32_t text;", "   int text_token;", "   bool filled;",
+              "   bool ahead;", "};", "", "static const RuleMass RULE_MASSES[] = {"]
+    config = GenerationConfig(eos_token_id=mass_end, no_timestamps_token_id=mass_no_timestamps)
+    processor = WhisperTimeStampLogitsProcessor(config, begin_index=1)
+    sequence = torch.tensor([[257, 5]], dtype=torch.long)
+    case = serial_differs = wins = tried = 0
+    while case < RULE_MASSES:
+        tried += 1
+        scores = np.full(mass_vocabulary, -np.inf, np.float32)
+        filled = bool(random.random() < 0.5)
+        if filled:
+            scores[:mass_begin] = -25.0
+        low = np.float32(random.uniform(-19.0, -9.0))
+        scores[mass_begin] = 0.0
+        scores[mass_begin + 1:] = low
+        weight = np.log(np.sum(np.exp(scores[mass_begin:].astype(np.float64))))
+        # from well behind the timestamps to well ahead, and often between the first alone and all
+        text = np.float32(weight * random.uniform(0.02, 1.9))
+        text_token = int(random.integers(0, mass_end))
+        scores[text_token] = text
+        processed = processor(sequence, torch.from_numpy(scores)[None])[0].numpy()
+        ahead = bool(np.isneginf(processed[text_token]))
+        given = scores.copy()
+        given[mass_no_timestamps] = -np.inf
+        if not robust(given, mass_begin, ahead):
+            continue
+        # one after another, the 1500 are lost and the timestamps weigh what the first does: 0
+        serial_differs += ahead and float(text) > 0.0
+        wins += ahead
+        case += 1
+        lines.append(f"   {{ 0x{low.view(np.uint32):08x}u, 0x{text.view(np.uint32):08x}u, {text_token}, "
+                     f"{'true' if filled else 'false'}, {'true' if ahead else 'false'} }},")
+    assert serial_differs >= 20 and RULE_MASSES // 4 < wins < RULE_MASSES * 3 // 4, (serial_differs, wins)
+    print(serial_differs, "of the cases of many small timestamps are lost by a sum taken one after another;", tried, "tried for", case)
     lines += ["};", "", "#endif"]
     write("whisper_goldens.h", lines)
 

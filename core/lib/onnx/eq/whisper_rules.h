@@ -91,7 +91,8 @@ inline bool check(const Rules& rules, int64_t vocabulary, std::string& error) {
 
 // the first timestamp token, <|0.00|>
 inline int64_t timestamp_begin(const Rules& rules) {
-   return rules.no_timestamps + 1;
+   const int64_t most = std::numeric_limits<int64_t>::max();
+   return rules.no_timestamps == most ? most : rules.no_timestamps + 1;   // no sum past the largest id
 }
 
 inline bool is_timestamp(const Rules& rules, int64_t token) {
@@ -100,7 +101,72 @@ inline bool is_timestamp(const Rules& rules, int64_t token) {
 
 // the time a timestamp token says, from the start of its 30 second window
 inline double timestamp_seconds(const Rules& rules, int64_t token) {
-   return (double)(token - timestamp_begin(rules)) * SECONDS_A_TIMESTAMP;
+   return ((double)token - (double)timestamp_begin(rules)) * SECONDS_A_TIMESTAMP;
+}
+
+//
+// Sums of 32 bit floats in the orders torch adds in. Added one after another, a term below
+// half a step of the sum so far is lost, and 1500 small timestamps weigh nothing however
+// much they weigh together; torch does not add so, and what it gives is restated here.
+// `term(i)` is the i-th of `count` terms.
+//
+// torch's log_softmax adds in as many lanes as its vectors are wide, then the lanes, then
+// what is left over (aten/src/ATen/cpu/vec/functional.h, reduce_all). The width is the
+// processor's: 16 with AVX-512, which is what the reference values were made with, 8 with
+// AVX2, 4 with NEON. 16 is taken here on every machine, so that the same scores give the
+// same token everywhere.
+//
+// e to a power and the natural logarithm of a 32 bit float, each rounded once from the 64
+// bit one: the nearest float there is on every machine, where a C library's own 32 bit
+// ones can be a step off (MinGW's log of 7 is) and the step can decide a level case.
+inline float exp_of(float value) {
+   return (float)std::exp((double)value);
+}
+
+inline float log_of(float value) {
+   return (float)std::log((double)value);
+}
+
+template <typename Term>
+inline float sum_in_lanes(size_t count, const Term& term) {
+   const size_t LANES = 16;
+   float lanes[LANES];
+   float sum = 0.0f;
+   size_t next = 0;
+   if(count >= LANES) {
+      for(size_t lane = 0; lane < LANES; ++lane) {
+         lanes[lane] = term(lane);
+      }
+      const size_t whole = count - count % LANES;
+      for(next = LANES; next < whole; next += LANES) {
+         for(size_t lane = 0; lane < LANES; ++lane) {
+            lanes[lane] += term(next + lane);
+         }
+      }
+      sum = lanes[0];
+      for(size_t lane = 1; lane < LANES; ++lane) {
+         sum += lanes[lane];
+      }
+   }
+   for(; next < count; ++next) {
+      sum += term(next);
+   }
+   return sum;
+}
+
+// torch's sum, which logsumexp uses, adds in pairs of halves: each term meets a sum of its
+// own size. The terms `first` to `end`.
+template <typename Term>
+inline float sum_in_pairs(size_t first, size_t end, const Term& term) {
+   if(end - first <= 8) {
+      float sum = 0.0f;
+      for(size_t i = first; i < end; ++i) {
+         sum += term(i);
+      }
+      return sum;
+   }
+   const size_t middle = first + (end - first) / 2;
+   return sum_in_pairs(first, middle, term) + sum_in_pairs(middle, end, term);
 }
 
 inline void suppress_range(float* scores, size_t vocabulary, int64_t from, int64_t to) {
@@ -126,8 +192,13 @@ inline void suppress_range(float* scores, size_t vocabulary, int64_t from, int64
 inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, size_t count, bool first,
                                   float* scores, size_t vocabulary) {
    const int64_t all = (int64_t)vocabulary;
-   const int64_t begin = std::min<int64_t>(std::max<int64_t>(timestamp_begin(rules), 0), all);
-   suppress_range(scores, vocabulary, rules.no_timestamps, rules.no_timestamps + 1);
+   const int64_t begin = timestamp_begin(rules);
+   if(rules.no_timestamps >= 0 && rules.no_timestamps < all) {
+      scores[rules.no_timestamps] = -std::numeric_limits<float>::infinity();
+   }
+   if(begin < 1 || begin >= all) {
+      return;   // the vocabulary has no timestamp: check() refuses this, and nothing here relies on it
+   }
 
    const bool last_was_timestamp = count >= 1 && generated[count - 1] >= begin;
    const bool penultimate_was_timestamp = count < 2 || generated[count - 2] >= begin;
@@ -151,7 +222,7 @@ inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, 
 
    if(first) {
       suppress_range(scores, vocabulary, 0, begin);
-      if(rules.max_initial_timestamp >= 0) {
+      if(rules.max_initial_timestamp >= 0 && rules.max_initial_timestamp < all - begin - 1) {
          suppress_range(scores, vocabulary, begin + rules.max_initial_timestamp + 1, all);
       }
    }
@@ -161,8 +232,8 @@ inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, 
    // themselves; transformers compares 32 bit log probabilities, where a small difference
    // rounds away and the two are level, and level is not ahead. A greedy choice turns on
    // that, so the same steps are taken here in 32 bit floats: log_softmax, then logsumexp
-   // of the timestamps. Scores that are not numbers change nothing, as a comparison with
-   // one is false.
+   // of the timestamps, each with its sum in torch's order. Scores that are not numbers
+   // change nothing, as a comparison with one is false.
    const float nothing = -std::numeric_limits<float>::infinity();
    float largest_text = nothing, largest_time = nothing;
    for(int64_t token = 0; token < all; ++token) {
@@ -182,19 +253,16 @@ inline void apply_timestamp_rules(const Rules& rules, const int64_t* generated, 
    }
    // log_softmax: x - largest - log(sum of exp(x - largest))
    const float largest = std::max(largest_text, largest_time);
-   float sum = 0.0f;
-   for(int64_t token = 0; token < all; ++token) {
-      sum += std::exp(scores[token] - largest);
-   }
-   const float divisor = std::log(sum);
+   const float divisor = log_of(sum_in_lanes(vocabulary, [scores, largest](size_t token) {
+      return exp_of(scores[token] - largest);
+   }));
    const float text = largest_text - largest - divisor;
    // logsumexp of the timestamps' log probabilities: their largest + log(sum of exp(x - largest))
    const float time = largest_time - largest - divisor;
-   float time_sum = 0.0f;
-   for(int64_t token = begin; token < all; ++token) {
-      time_sum += std::exp(scores[token] - largest - divisor - time);
-   }
-   if(std::log(time_sum) + time > text) {
+   const float time_sum = sum_in_pairs((size_t)begin, vocabulary, [scores, largest, divisor, time](size_t token) {
+      return exp_of(scores[token] - largest - divisor - time);
+   });
+   if(log_of(time_sum) + time > text) {
       suppress_range(scores, vocabulary, 0, begin);
    }
 }
