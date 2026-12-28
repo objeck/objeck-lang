@@ -163,16 +163,62 @@ def few_candidates():
     constant("yolo_few", across, "images", 32)
 
 
+def session_yolo(name, first, second, none, sigmoid, turned=False):
+    """A YOLO output [1, 6, 8] of two boxes, for API.Onnx's deprecated YoloSession. With
+    'sigmoid' the graph gives each class's probability, through a Sigmoid as an Ultralytics
+    export does, and 'first', 'second' and 'none' are what comes out of it. Without it they are
+    logits, as the graph gives them. 'turned' splits the classes, puts them back and turns the
+    last two dimensions round."""
+    box = np.zeros((1, 4, 8), dtype=np.float32)
+    box[0, :, 0] = [10, 10, 6, 6]
+    box[0, :, 1] = [22, 22, 6, 6]
+    scores = np.zeros((1, 2, 8), dtype=np.float32)
+    scores[0, :, :] = none
+    scores[0, 0, 0] = first
+    scores[0, 0, 1] = second
+    if sigmoid:
+        scores = np.log(np.clip(scores, 1e-9, 1 - 1e-7) / (1 - np.clip(scores, 1e-9, 1 - 1e-7))).astype(np.float32)
+    nodes = [
+        node("ReduceMean", ["images"], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+        node("Add", ["box", "none"], "boxes"),
+        node("Add", ["scores", "none"], "raw"),
+    ]
+    classes = "raw"
+    if sigmoid:
+        nodes.append(node("Sigmoid", ["raw"], "given"))
+        classes = "given"
+    if turned:
+        nodes += [
+            node("Split", [classes], ["first_class", "other_class"], axis=1),
+            node("Concat", ["boxes", "first_class", "other_class"], "across", axis=1),
+            node("Transpose", ["across"], "output0", perm=[0, 2, 1]),
+        ]
+    else:
+        nodes.append(node("Concat", ["boxes", classes], "output0", axis=1))
+    save(name, nodes, [value_info("images", [1, 3, 32, 32])],
+         [value_info("output0", [1, 8, 6] if turned else [1, 6, 8])],
+         [("nothing", floats(0).reshape(())), ("box", box), ("scores", scores)])
+
+
+def either_way():
+    """[1, 84, 6] again, its last two candidates all 0: read the other way round, as 84
+    candidates of 2 classes, every score is 0, so the numbers do not say which way is right."""
+    across = np.zeros((1, 84, 6), dtype=np.float32)
+    across[0, 0:4, 0] = [16, 16, 8, 6]
+    across[0, 4 + 7, 0] = 0.9
+    constant("yolo_either", across, "images", 32)
+
+
 def old_sessions():
     """For API.Onnx's deprecated ResNetSession and YoloSession: logits whose first one is above
-    every probability, and a YOLO head of probabilities beside one of logits."""
+    every probability, and YOLO heads of probabilities and of logits. The logits of
+    'session_yolo_quiet' are all from 0 to 1, as probabilities are."""
     constant("session_resnet", [[2.0, 5.0, 1.0]], "data", 8)
-    for name, high, low, none in (("session_yolo", 0.9, 0.1, 0.0), ("session_yolo_logits", 3.0, -2.0, -9.0)):
-        head = np.zeros((1, 6, 8), dtype=np.float32)
-        head[0, 4:, :] = none
-        head[0, :, 0] = [10, 10, 6, 6, high, none]
-        head[0, :, 1] = [22, 22, 6, 6, low, none]
-        constant(name, head, "images", 32)
+    session_yolo("session_yolo", 0.9, 0.1, 0.0, True)
+    session_yolo("session_yolo_turned", 0.9, 0.1, 0.0, True, turned=True)
+    session_yolo("session_yolo_logits", 3.0, -2.0, -9.0, False)
+    session_yolo("session_yolo_quiet", 0.2, 0.1, 0.0, False)
 
 
 def rectangle(size):
@@ -301,6 +347,34 @@ def scrfd(name, outputs=9):
          [value_info(out, [rows, columns]) for out, _, rows, columns in made], constants)
 
 
+def flat_embedding():
+    """face_embed with its row squeezed to a vector, as some exports give one face's."""
+    nodes = [
+        node("Flatten", ["pixel_values"], "row", axis=1),
+        node("Squeeze", ["row", "zero_axis"], "embedding"),
+    ]
+    save("face_embed_flat", nodes, [value_info("pixel_values", ["batch", 3, 8, 8])],
+         [value_info("embedding", ["n"])], [("zero_axis", ints(0))])
+
+
+def scrfd_rows(name, size, rows):
+    """Nine outputs of SCRFD's shapes for a size x size input, all zero: 'rows' for strides 8,
+    16 and 32."""
+    nodes = [
+        node("ReduceMean", ["input.1"], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = []
+    for stride, count in zip((8, 16, 32), rows):
+        for kind, columns in (("score", 1), ("box", 4), ("mark", 10)):
+            out = "out_%s%d" % (kind, stride)
+            constants.append((out + "_zero", np.zeros((count, columns), dtype=np.float32)))
+            nodes.append(node("Add", [out + "_zero", "none"], out))
+            outputs.append(value_info(out, [count, columns]))
+    save(name, nodes, [value_info("input.1", [1, 3, size, size])], outputs, constants)
+
+
 def bad_graphs():
     save("bad_two_inputs", [node("Add", ["a", "b"], "y")],
          [value_info("a", [1, 3, 4, 4]), value_info("b", [1, 3, 4, 4])], [value_info("y", [1, 3, 4, 4])])
@@ -348,6 +422,12 @@ def pictures():
     scene[8:32, 12:40] = 255
     png("scene.png", scene)
     png("empty.png", np.full((48, 64, 3), 40, dtype=np.uint8))
+    # the scene stored a quarter turn anticlockwise, 48x64, with the EXIF orientation (6) that
+    # shows it as scene.png again
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
+        path("pictures", "turned.jpg"), quality=100, subsampling=0, exif=exif)
 
     png("red.png", np.tile(np.array([250, 20, 10], dtype=np.uint8), (8, 8, 1)))
     png("gray.png", np.tile((np.arange(16, dtype=np.uint8) * 16).reshape(4, 4), (1, 1)))
@@ -540,6 +620,9 @@ def descriptions():
     del no_decoder["decoder"]
     write_json("yolo_no_decoder.json", no_decoder)
     write_json("yolo_other_decoder.json", dict(detect, decoder="scrfd"))
+    # a switch written as a string is neither true nor false
+    write_json("bad_agnostic.json", dict(detect, class_agnostic="true"))
+    write_json("bad_normalize.json", {"model": "embed.onnx", "normalize": "false", "image": stretched})
 
     face_image = {"color": "rgb", "scale": 1.0 / 255.0, "size": [64, 64], "resize": "letterbox", "pad": 114}
     faces = {"task": "face-detection", "model": "scrfd.onnx", "decoder": "scrfd", "image": face_image}
@@ -556,6 +639,15 @@ def descriptions():
     del missing["align"]
     write_json("face_no_align.json", missing)
     write_json("face_resize.json", dict(embedder, image=dict(PLAIN, resize="stretch")))
+    write_json("face_flat.json", dict(embedder, model="face_embed_flat.onnx"))
+    write_json("face_bad_normalize.json", dict(embedder, normalize=0))
+    write_json("scrfd_small.json", dict(faces, model="bad_scrfd_small.onnx", image=dict(face_image, size=[24, 24])))
+    write_json("scrfd_anchors.json", dict(faces, model="bad_scrfd_anchors.onnx"))
+    write_json("shortest_open.json", {"model": "open_width.onnx", "activation": "none",
+                                      "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    write_json(os.path.join("processors", "bad_flag", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "do_resize": "false", "size": 4, "resample": 2,
+                "do_normalize": False})
 
 
 def review_descriptions():
@@ -579,6 +671,10 @@ def review_descriptions():
     write_json("over_crop.json", {"activation": "none", "image": {"resize": "stretch", "size": [8, 8]}})
     write_json("yolo_few.json", {"task": "object-detection", "model": "yolo_few.onnx", "decoder": "yolo-v8",
                                  "image": dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")})
+    either = {"task": "object-detection", "model": "yolo_either.onnx", "decoder": "yolo-v8",
+              "image": dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")}
+    write_json("yolo_either.json", either)
+    write_json("yolo_either_named.json", dict(either, labels=["c%d" % i for i in range(80)]))
     write_json("nan_embed.json", {"model": "bad_nan.onnx", "image": stretched})
     write_json("nan_face.json", {"model": "bad_nan.onnx", "align": [1, 1, 3, 1, 2, 2, 1, 3, 3, 3],
                                  "image": dict(PLAIN, size=[4, 4])})
@@ -589,6 +685,7 @@ def main():
     constant("one_logit", [[-4.0]])
     constant("two_logits", [[40.0, 50.0]])
     few_candidates()
+    either_way()
     typed_identity("open_fp16", TensorProto.FLOAT16)
     typed_identity("open_uint8", TensorProto.UINT8)
     old_sessions()
@@ -605,6 +702,13 @@ def main():
     yolo("bad_yolo_logits", logits=True)
     scrfd("scrfd")
     scrfd("bad_scrfd_six", outputs=6)
+    # 24x24 makes grids of 3, 2 and 1: not the input over the stride, rounded down
+    scrfd_rows("bad_scrfd_small", 24, [18, 8, 2])
+    # two anchors a cell at strides 8 and 16, four at 32
+    scrfd_rows("bad_scrfd_anchors", 64, [128, 32, 16])
+    # a height the graph fixes and a width it leaves open
+    identity("open_width", [1, 3, 4, "width"])
+    flat_embedding()
     bad_graphs()
     images = pictures()
     descriptions()

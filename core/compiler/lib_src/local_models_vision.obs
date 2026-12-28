@@ -234,22 +234,20 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
-			# which of the two dimensions holds a candidate's numbers: the labels say, or else
-			# the numbers do, below
+			# Which of the two dimensions holds a candidate's numbers: the one the labels name,
+			# then one that can hold a box and a score, then the one whose scores are
+			# probabilities. A head both can be read from is refused, never guessed at
 			first := shape[1];
 			second := shape[2];
-			across := false;
-			if(@classes > 0) {
-				if(first <> @classes + 4 & second <> @classes + 4) {
-					@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
-					return Nil;
-				};
-				across := first <> @classes + 4;
-			}
-			else {
-				across := second < first;
+			if(@classes > 0 & first <> @classes + 4 & second <> @classes + 4) {
+				@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
+				return Nil;
 			};
-			if((across ? second : first) < 5 & (@classes > 0 | (across ? first : second) < 5)) {
+			# [false]: a candidate's numbers are the first dimension; [true]: the second
+			can_hold := Bool->New[2];
+			can_hold[0] := @classes > 0 ? first = @classes + 4 : first >= 5;
+			can_hold[1] := @classes > 0 ? second = @classes + 4 : second >= 5;
+			if(<>(can_hold[0] | can_hold[1])) {
 				@error := "the yolo-v8 decoder reads a box and a score for each class, and the graph gives {$got}";
 				return Nil;
 			};
@@ -265,30 +263,33 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
-			# Without labels the smaller dimension is taken for a candidate's numbers, and when
-			# what are then the classes' scores are not probabilities (they are boxes' pixels)
-			# the other: a head of fewer candidates than classes is read too
-			ways := @classes > 0 ? 1 : 2;
-			numbers := 0;
-			candidates := 0;
+			# read each way that can be: 'across' when a candidate's numbers are side by side,
+			# which they are as the second dimension
+			readings := 0;
+			across := false;
 			best_scores : Float[];
 			best_classes : Int[];
-			read := false;
-			for(way := 0; way < ways & <>read; way += 1;) {
-				turned := way = 0 ? across : <>across;
-				numbers := turned ? second : first;
-				candidates := turned ? first : second;
-				if(numbers >= 5) {
-					best_scores := Float->New[candidates];
-					best_classes := Int->New[candidates];
-					read := Best(values, candidates, numbers - 4, turned, best_scores, best_classes);
-					if(read) {
+			for(way := 0; way < 2; way += 1;) {
+				if(can_hold[way]) {
+					turned := way = 1;
+					count := turned ? first : second;
+					scores := Float->New[count];
+					ids := Int->New[count];
+					if(Best(values, count, (turned ? second : first) - 4, turned, scores, ids)) {
+						readings += 1;
 						across := turned;
+						best_scores := scores;
+						best_classes := ids;
 					};
 				};
 			};
-			if(<>read) {
+			if(readings = 0) {
 				@error := "the yolo-v8 decoder expects each class's probability, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
+				return Nil;
+			};
+			if(readings > 1) {
+				remedy := @classes > 0 ? "" : ": name its classes, as \"labels\" in the description";
+				@error := "the yolo-v8 decoder cannot tell which dimension of {$got} holds a candidate's numbers, both read as scores{$remedy}";
 				return Nil;
 			};
 			numbers := across ? second : first;
@@ -361,7 +362,15 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
+			# A grid is the input over its stride only when the division is exact: 24 pixels make
+			# 2 cells at stride 16 in a convolution and 1 by dividing
+			if(input_width < 32 | input_height < 32 | input_width % 32 <> 0 | input_height % 32 <> 0) {
+				@error := "the scrfd decoder needs an input whose width and height are multiples of 32, not {$input_width}x{$input_height}: set \"size\" of the description's \"image\", as [640, 640]";
+				return Nil;
+			};
+
 			strides := [8, 16, 32];
+			anchors := 0;
 			kept := Vector->New()<ObjectBox>;
 			each(s : strides) {
 				stride := strides[s];
@@ -377,8 +386,11 @@ class OneBox implements DetectionDecoder {
 					return Nil;
 				};
 				per_cell := scores->Size() / cells;
-				if(per_cell < 1 | scores->Size() <> cells * per_cell | distances->Size() <> scores->Size() * 4 |
-						points->Size() <> scores->Size() * 10) {
+				if(anchors = 0) {
+					anchors := per_cell;
+				};
+				if(per_cell < 1 | per_cell <> anchors | scores->Size() <> cells * per_cell |
+						distances->Size() <> scores->Size() * 4 | points->Size() <> scores->Size() * 10) {
 					@error := "the scrfd outputs of stride {$stride} do not agree with a {$input_width}x{$input_height} input";
 					return Nil;
 				};
@@ -737,10 +749,11 @@ class OneBox implements DetectionDecoder {
 				@input_height := made_height;
 			}
 			else if(graph_width > 0 | graph_height > 0) {
-				if(<>@preprocessor->KeepsSize()) {
+				# with one side left open a shortest edge can give the other, image by image
+				if(graph_width > 0 & graph_height > 0 & <>@preprocessor->KeepsSize()) {
 					return Fail("the graph takes images of one size ({$got}) and the folder's settings keep the image's shape: add a \"crop\" or another \"resize\"");
 				};
-				# nothing resizes: each image has to have the graph's size
+				# each image has to come to the size the graph fixes
 				@only_width := graph_width;
 				@only_height := graph_height;
 			};
@@ -824,7 +837,10 @@ class OneBox implements DetectionDecoder {
 		method : private : OtherSize(width : Int, height : Int) ~ String {
 			takes_width := @only_width > 0 ? "{$@only_width}" : "any";
 			takes_height := @only_height > 0 ? "{$@only_height}" : "any";
-			return "the model takes images of {$takes_width}x{$takes_height} and this one is {$width}x{$height}, which nothing resizes: give a \"resize\" in objeck_model.json's \"image\"";
+			if(@preprocessor->KeepsSize()) {
+				return "the model takes images of {$takes_width}x{$takes_height} and this one is {$width}x{$height}, which nothing resizes: give a \"resize\" in objeck_model.json's \"image\"";
+			};
+			return "the model takes images of {$takes_width}x{$takes_height} (width x height) and the folder's settings make this one {$width}x{$height}: add a \"crop\" or use another \"resize\" in objeck_model.json's \"image\"";
 		}
 
 		method : public : RunPixels(decoded : Image, outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
@@ -1342,6 +1358,11 @@ embedder->Close();
 				@error := @model->GetError();
 				return;
 			};
+			if(ImageSettings->BadFlag(@model->GetDescription(), ["normalize"]) <> Nil) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"normalize\" is not true or false";
+				return;
+			};
 			@normalize := ImageSettings->Flag(@model->GetDescription(), "normalize", true);
 			if(ImageSettings->Member(@model->GetDescription(), "pooling") <> Nil) {
 				word := ImageSettings->Text(@model->GetDescription(), "pooling");
@@ -1599,6 +1620,11 @@ embedder->Close();
 			# the decoder: the caller's, else the one the description names
 			@decoder := decoder;
 			kind := ImageSettings->Text(description, "decoder");
+			if(kind = Nil & ImageSettings->Member(description, "decoder") <> Nil) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"decoder\" is not a name";
+				return;
+			};
 			if(@decoder = Nil) {
 				if(kind = Nil) {
 					known := face = Nil ? "yolo-v8" : "scrfd";
@@ -1629,6 +1655,11 @@ embedder->Close();
 					@error := "{$name}: \"iou\" is not a number from 0 to 1";
 					return;
 				};
+			};
+			if(ImageSettings->BadFlag(description, ["class_agnostic"]) <> Nil) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"class_agnostic\" is not true or false";
+				return;
 			};
 			@agnostic := ImageSettings->Flag(description, "class_agnostic", false);
 
@@ -2142,6 +2173,10 @@ embedder->Close();
 			};
 			if(<>spread) {
 				@error := "{$name}: \"align\"'s ten numbers are one point, which aligns nothing";
+				return;
+			};
+			if(ImageSettings->BadFlag(description, ["normalize"]) <> Nil) {
+				@error := "{$name}: \"normalize\" is not true or false";
 				return;
 			};
 			@normalize := ImageSettings->Flag(description, "normalize", true);

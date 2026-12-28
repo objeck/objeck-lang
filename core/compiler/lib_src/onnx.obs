@@ -173,7 +173,10 @@ bundle API.Onnx {
 		@fn_onnx_close_session : static : String;
 		@fn_onnx_new_session : static : String;
 		@fn_onnx_yolo_image_inf : static : String;
+		@fn_onnx_yolo_scores : static : String;
 		@session : Int;
+		# 1 when the graph gives each class's probability, 0 when it gives logits
+		@probabilities : Int;
 
 		#~
 		Constructor.
@@ -220,6 +223,16 @@ bundle API.Onnx {
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_new_session, array_args);
 			value := array_args[0]->As(IntRef);
 			@session := value->Get();
+
+			# read once, from the graph: never from a picture's numbers
+			if(@session <> 0) {
+				score_args := Base->New[2];
+				score_args[0] := IntRef->New(0);
+				score_args[1] := model;
+				critical(lib_lock) { if(@fn_onnx_yolo_scores = Nil) { @fn_onnx_yolo_scores := "onnx_yolo_scores"; }; };
+				Proxy->GetDllProxy()->CallFunction(@fn_onnx_yolo_scores, score_args);
+				@probabilities := score_args[0]->As(IntRef)->Get();
+			};
 		}
 
 		#~
@@ -287,7 +300,7 @@ session->Close();
 				return Nil;
 			};
 
-			array_args := Base->New[7];
+			array_args := Base->New[8];
 
 			array_args[0] := Nil;
 			array_args[1] := IntRef->New(@session);
@@ -296,6 +309,7 @@ session->Close();
 			array_args[4] := IntRef->New(width);
 			array_args[5] := FloatRef->New(conf_threshold);
 			array_args[6] := StringArrayRef->New(labels);
+			array_args[7] := IntRef->New(@probabilities);
 
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
 			lib_lock := Proxy->Lock();

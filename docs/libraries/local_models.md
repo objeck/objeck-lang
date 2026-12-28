@@ -275,10 +275,14 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `align` | face embedder | `arcface`, or the ten numbers of where the model expects the five landmarks |
 | `image` | all | how an image becomes the input, below |
 
+A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default.
+
+The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The `scrfd` decoder needs an input whose width and height are multiples of 32.
+
 | `image` setting | Meaning |
 |---|---|
 | `size` | `[width, height]`; without it, the graph's own |
-| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another) |
+| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes one side only, a picture whose side comes out another size is refused |
 | `crop` | `[width, height]` cut from the middle |
 | `pad` | the gray a letterbox is filled with, required for one |
 | `filter` | `opencv-linear` (the default), or Pillow's `nearest`, `bilinear`, `bicubic`, `box`, `hamming`, `lanczos` |
@@ -359,7 +363,7 @@ catalog->Query("select label, count(*) as n from detections group by label")->To
 detector->Close();
 ```
 
-For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
+For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels. The table's `width` and `height` are the picture's as shown, its EXIF orientation applied, which is what the boxes are in. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
 
 ### Moving from the `API.Onnx` classes
 
@@ -373,7 +377,15 @@ For settings or a decoder of your own, open the `ObjectDetector` yourself and pa
 | `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->EmbedAll(bytes, faces)` |
 | `FaceSession->Compare(a, b)` | `FaceEmbedder->Similarity(a, b)` |
 
-Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it. `ObjectDetector` suppresses overlapping boxes of one class, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same). One difference in the numbers:
+Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it.
+
+`ObjectDetector` can give other boxes than `YoloSession` for the same picture and model:
+
+- It suppresses overlapping boxes of one class at a time, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same).
+- It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first, so two boxes that lie mostly outside the picture can both be kept.
+- Its letterbox rounds a resized side as Python does and pads by whole pixels, and boxes are mapped back by the size actually made, as Ultralytics does. `YoloSession` can differ by a pixel of the model's input.
+
+One difference for faces:
 
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
 

@@ -279,6 +279,16 @@ static bool pillow_resize(const cv::Mat& source, cv::Mat& result, int width, int
 // float as numpy computes a float32 array. 'rgb' reverses the channel order; 'planar' writes
 // one channel after another (NCHW), else the channels of each pixel together (NHWC). mean and
 // std are in the order of the output's channels. 'out' holds rows * cols * 3 values.
+// Whether the numbers of a normalization give a tensor: finite as the FP32 they are used in,
+// and no deviation 0, which one too small for FP32 becomes
+static bool image_normalization_ok(double scale, const float mean[3], const float deviation[3]) {
+   bool ok = std::isfinite(scale);
+   for(int c = 0; c < 3; ++c) {
+      ok = ok && std::isfinite(mean[c]) && std::isfinite(deviation[c]) && deviation[c] != 0.f;
+   }
+   return ok;
+}
+
 template <typename T>
 static void image_tensor(const cv::Mat& image, bool rgb, bool planar, double scale, const float mean[3],
                          const float deviation[3], T* out) {
@@ -503,6 +513,10 @@ static void image_place(cv::Mat& pixels, const ImagePlan& plan, ImagePlaced& pla
    placed.offset_x = placed.offset_y = 0;
    if(pixels.empty()) {
       placed.status = IMAGE_NOT_READ;
+      return;
+   }
+   if(!image_normalization_ok(plan.scale, plan.mean, plan.deviation)) {
+      placed.status = IMAGE_NO_TENSOR;
       return;
    }
 

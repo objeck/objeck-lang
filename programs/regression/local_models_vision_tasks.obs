@@ -366,6 +366,23 @@ class LocalModelsVisionTasks {
 			placed->Close();
 		};
 
+		# a graph that fixes the height and leaves the width: the shortest edge can be the height
+		wide := ImageClassifier->New("data/vision", Cpu("shortest_open.json"));
+		Report("one fixed side and a shortest edge open", wide->IsOpen());
+		if(wide->IsOpen()) {
+			hit := wide->Classify(Bytes("wide"), 100);
+			Report("a wide picture fits", hit <> Nil);
+			if(hit <> Nil) {
+				Report("at its own width", hit[0]->GetScores()->Size() = 3 * 4 * 6);
+			};
+			Report("a tall picture does not", wide->Classify(Bytes("tall"), 1) = Nil);
+			Says("its size is said", wide->GetError(), "4x6");
+		}
+		else {
+			wide->GetError()->PrintLine();
+		};
+		wide->Close();
+
 		# what only a run shows
 		counts := ImageClassifier->New("data/vision", Cpu("bad_labels.json"));
 		Report("labels are counted against the output", counts->IsOpen() & counts->Classify(Bytes("red")) = Nil);
@@ -432,6 +449,9 @@ class LocalModelsVisionTasks {
 		max := ImageEmbedder->New("data/vision", Cpu("embed_max.json"));
 		Report("another pooling does not open", <>max->IsOpen());
 		Says("is said", max->GetError(), "cls");
+		quoted := ImageEmbedder->New("data/vision", Cpu("bad_normalize.json"));
+		Report("\"normalize\" as a string does not open", <>quoted->IsOpen());
+		Says("normalize is named", quoted->GetError(), "normalize");
 		missing := ImageEmbedder->New("data/vision", Cpu("embed_missing.json"));
 		Report("an output that is not there", <>missing->IsOpen());
 		Says("lists those there are", missing->GetError(), "pooler_output");
@@ -522,7 +542,21 @@ class LocalModelsVisionTasks {
 		Says("are said", logits->GetError(), "probability");
 		logits->Close();
 
+		# a head of fewer candidates than classes whose numbers read as scores either way
+		either := Detector("yolo_either.json");
+		Report("a head that reads both ways is not guessed at", either->Detect(scene, 0.5) = Nil);
+		Says("and labels are asked for", either->GetError(), "cannot tell");
+		either->Close();
+		named := Detector("yolo_either_named.json");
+		boxes := named->Detect(scene, 0.5);
+		Report("the labels say which way", boxes <> Nil & boxes->Size() = 1);
+		if(boxes <> Nil & boxes->Size() = 1) {
+			Box("its box", boxes[0], "c7", 0.9, 24.0, 19.5, 16.0, 9.0);
+		};
+		named->Close();
+
 		NoDetector("yolo_iou.json", "iou");
+		NoDetector("bad_agnostic.json", "class_agnostic");
 		NoDetector("yolo_no_decoder.json", "decoder");
 		NoDetector("yolo_other_decoder.json", "scrfd");
 		NoDetector("described.json", "image-classification");
@@ -572,6 +606,16 @@ class LocalModelsVisionTasks {
 		Report("and are not read", short->Detect(scene, 0.5) = Nil);
 		Says("and are said", short->GetError(), "9 outputs");
 		short->Close();
+		# an input whose grids are not its size over the stride
+		small := FaceDetector->New("data/vision", Cpu("scrfd_small.json"));
+		Report("a 24x24 detector opens", small->IsOpen());
+		Report("and is not read", small->Detect(scene, 0.5) = Nil);
+		Says("the size it needs is said", small->GetError(), "multiples of 32");
+		small->Close();
+		uneven := FaceDetector->New("data/vision", Cpu("scrfd_anchors.json"));
+		Report("strides of unlike anchors are not read", uneven->IsOpen() & uneven->Detect(scene, 0.5) = Nil);
+		Says("the strides are said", uneven->GetError(), "do not agree");
+		uneven->Close();
 		wrong := FaceDetector->New("data/vision", Cpu("yolo.json"));
 		Report("an object model is not a face model", <>wrong->IsOpen());
 		Says("which is said", wrong->GetError(), "face-detection");
@@ -660,6 +704,20 @@ class LocalModelsVisionTasks {
 		Report("normalize opens", unit->IsOpen());
 		unit->Close();
 
+		# a graph that gives a face's embedding as a vector, with no batch dimension
+		flat := FaceEmbedder->New("data/vision", Cpu("face_flat.json"));
+		Report("a flat embedder opens", flat->IsOpen());
+		AllNear("a flat embedding", flat->Embed(wide, face), want);
+		two := flat->EmbedAll(wide, [face, second]);
+		Report("flat embeddings, one a face", two <> Nil & two->Size() = 2);
+		if(two <> Nil & two->Size() = 2) {
+			AllNear("the first flat one", two->Get(0)->Get(), want);
+			AllNear("the second flat one", two->Get(1)->Get(), by_hand);
+		};
+		flat->Close();
+		quoted := FaceEmbedder->New("data/vision", Cpu("face_bad_normalize.json"));
+		Report("\"normalize\" as a number does not open", <>quoted->IsOpen());
+		Says("a face's normalize is named", quoted->GetError(), "normalize");
 		refused := ["face_arcface.json", "face_short.json", "face_no_align.json", "face_resize.json"];
 		parts := ["112x112", "ten numbers", "align", "aligned face"];
 		each(i : refused) {

@@ -37,6 +37,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include "scrfd_decode.h"
+#include "yolo_scores.h"
 #include "session_registry.h"
 
 // ONNX Runtime's global state -- its thread pools, its logging manager, and on
@@ -857,6 +858,28 @@ static size_t* opencv_raw_write(cv::Mat& image, VMContext& context) {
 // Inference
 //
 
+// Whether a model gives a YOLO head's classes as probabilities (1) or as logits (0), by its
+// graph: asked once, when a YoloSession opens
+static void yolo_scores(VMContext& context) {
+   const wchar_t* model_arg = APITools_GetStringValue(context, 1);
+   APITOOLS_ARGS_OK;
+
+   bool probabilities = false;
+   if(model_arg) {
+      try {
+#ifdef _WIN32
+         probabilities = yolo_graph_gives_probabilities(std::filesystem::path(model_arg));
+#else
+         probabilities = yolo_graph_gives_probabilities(std::filesystem::path(UnicodeToBytes(model_arg)));
+#endif
+      }
+      catch(const std::exception&) {
+         // taken for logits, as a graph that cannot be read is
+      }
+   }
+   APITools_SetIntValue(context, 0, probabilities ? 1 : 0);
+}
+
 // Process Yolo image using ONNX model
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
@@ -871,6 +894,8 @@ static void yolo_image_inf(VMContext& context) {
    const int resize_width = (int)APITools_GetIntValue(context, 4);
 
    const double conf_threshold = APITools_GetFloatValue(context, 5);
+   // what the graph was read to give when the session opened (yolo_scores.h)
+   const bool logits = APITools_GetIntValue(context, 7) == 0;
    APITOOLS_ARGS_OK;
    const double iou_threshold = 0.45; //  default NMS IoU
 
@@ -1014,18 +1039,6 @@ static void yolo_image_inf(VMContext& context) {
       }
       else {
          std::wcerr << L"Unexpected channels per candidate: " << c_total << std::endl;
-      }
-
-      // A head gives each class (and objectness) as a probability, as Ultralytics exports do,
-      // or as a logit. A sigmoid belongs to the second only: it turns a probability into a
-      // number between 0.5 and 0.73, and every box then passes a threshold below that
-      bool logits = false;
-      const int64_t first_score = has_obj ? idx_obj : idx_cls0;
-      for(int64_t i = 0; i < num_candidates && !logits; ++i) {
-         const float* p = data_ptr + i * num_channels;
-         for(int64_t j = first_score; j < num_channels && !logits; ++j) {
-            logits = p[j] < 0.f || p[j] > 1.f;
-         }
       }
 
       // collect candidates

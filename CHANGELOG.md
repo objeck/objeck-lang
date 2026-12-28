@@ -705,6 +705,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
 
+  Migration notes, from `YoloSession` to `ObjectDetector`; the same picture and model can give other boxes:
+  - `ObjectDetector` suppresses overlapping boxes of one class at a time, as Ultralytics does, so two boxes
+    of different classes at one place are both kept. `YoloSession` suppresses across classes;
+    `"class_agnostic": true` in the description restores that.
+  - It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first. Two boxes
+    that lie mostly outside the picture can both be kept where one was, even with `class_agnostic`.
+  - The letterbox rounds a resized side as Python does (a half to the even number) and pads by whole
+    pixels, and a box is mapped back by the size the picture was actually resized to, matching Ultralytics.
+    `YoloSession` can differ by a pixel of the model's input: a 1280x721 picture is resized to 640x360
+    where it was 640x361. Boxes are `Float` pixels held to the picture's edges.
+
 - **A model folder's detector for the image tables** (`Query.Structured.Vision`, new library
   `query_vision_local`). `ModelDetector` is a `Detector` over `ObjectDetector`, so `VisionSource` can use
   any detector `API.LocalModels` reads. It is a library of its own: a program compiled with
@@ -791,11 +802,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
   Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
-  score was not the model's. A sigmoid is now applied only to a model that gives logits. A program that
+  score was not the model's. A sigmoid is now applied only to a model that gives logits, which is read from
+  the model's graph when the session opens (a `Sigmoid` before the output or none). A program that
   chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.
+- **A folder of images gave a turned photo's size as stored**: `VisionSource` and `ImageHeader` read the
+  width and height from the header and not the EXIF orientation, while a detector's boxes are in the pixels
+  as shown, so a box could lie outside the size in its own row. Width and height of a JPEG or PNG are now
+  those of the picture as shown. Tests: `query_source_vision`, `query_vision_local`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

@@ -256,7 +256,7 @@ class ParityVision {
 				bottom := y + bounds->GetHeight();
 				"  old {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
 			};
-			Matched(name, boxes, classes);
+			Matched(name, boxes, classes, Image->LoadColor(bytes));
 		};
 
 		bytes := FileReader->ReadBinaryFile(images[0]);
@@ -278,9 +278,20 @@ class ParityVision {
 		detector->Close();
 	}
 
-	# each old box has its box among the new ones; a new one over is one the old class dropped
-	# for overlapping a box of another class
-	function : Matched(name : String, boxes : ObjectBox[], classes : YoloClassification[]) ~ Nil {
+	# How far an old box's edge can lie from the new one's: the old class rounded to whole
+	# pixels, and its letterbox could round the resized height the other way, which is one
+	# pixel of the model's 640 input
+	function : Allowed(pixels : Image) ~ Float {
+		side := pixels->Columns() > pixels->Rows() ? pixels->Columns() : pixels->Rows();
+		return 1.5 + side->ToFloat() / 640.0;
+	}
+
+	# Each old box has its box among the new ones, at its score and edges. A new box over is one
+	# the old class dropped for overlapping a better box of another class
+	function : Matched(name : String, boxes : ObjectBox[], classes : YoloClassification[], pixels : Image) ~ Nil {
+		allowed := Allowed(pixels);
+		last_column := pixels->Columns() - 1.0;
+		last_row := pixels->Rows() - 1.0;
 		taken := Bool->New[boxes->Size()];
 		each(c : classes) {
 			bounds := classes[c]->GetBounds();
@@ -288,10 +299,15 @@ class ParityVision {
 			each(b : boxes) {
 				box := boxes[b];
 				if(found < 0 & <>taken[b] & box->GetClassId() = classes[c]->GetId()) {
-					if((box->GetScore() - classes[c]->GetConfidence())->Abs() <= 0.01 &
-							(box->GetX() - bounds->GetX())->Abs() <= 4.0 & (box->GetY() - bounds->GetY())->Abs() <= 4.0 &
-							(box->GetWidth() - bounds->GetWidth())->Abs() <= 4.0 &
-							(box->GetHeight() - bounds->GetHeight())->Abs() <= 4.0) {
+					# the old class held a box to the last pixel, the new one to the picture's edge
+					right := box->GetX() + box->GetWidth();
+					right := right < last_column ? right : last_column;
+					bottom := box->GetY() + box->GetHeight();
+					bottom := bottom < last_row ? bottom : last_row;
+					if((box->GetScore() - classes[c]->GetConfidence())->Abs() <= 0.001 &
+							(box->GetX() - bounds->GetX())->Abs() <= allowed & (box->GetY() - bounds->GetY())->Abs() <= allowed &
+							(right - bounds->GetX() - bounds->GetWidth())->Abs() <= allowed &
+							(bottom - bounds->GetY() - bounds->GetHeight())->Abs() <= allowed) {
 						found := b;
 					};
 				};
@@ -308,7 +324,7 @@ class ParityVision {
 				box := boxes[b];
 				covered := false;
 				each(o : boxes) {
-					if(taken[o] & boxes[o]->GetClassId() <> box->GetClassId()) {
+					if(taken[o] & boxes[o]->GetClassId() <> box->GetClassId() & boxes[o]->GetScore() >= box->GetScore()) {
 						covered := covered | Overlap(box, boxes[o]) > 0.45;
 					};
 				};
@@ -420,8 +436,9 @@ class ParityVision {
 				same_points := embedder->Embed(bytes, ObjectBox->New(0, old_score, 0.0, 0.0, 1.0, 1.0, old_marks));
 				same := FaceEmbedder->Similarity(same_points, theirs[best]->GetEmbedding());
 				least_same := same < least_same ? same : least_same;
-				if(<>(d <= 4.0 & e <= 4.0 & f <= 4.0 & g <= 4.0) | <>((score - old_score)->Abs() <= 0.001) |
-						<>(cosine >= 0.95) | <>(same >= 0.999)) {
+				allowed := Allowed(Image->LoadColor(bytes));
+				if(<>(d <= allowed & e <= allowed & f <= allowed & g <= allowed) | <>((score - old_score)->Abs() <= 0.001) |
+						<>(cosine >= 0.98) | <>(same >= 0.999)) {
 					Disagree("{$name}: a face, by the lines here");
 				};
 

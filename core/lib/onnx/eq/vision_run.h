@@ -197,6 +197,10 @@ static void image_run(VMContext& context) {
                std::vector<int64_t> made = info.GetShape();
                const size_t count = info.GetElementCount();
                if(face_count > 0) {
+                  // a vector with no batch dimension is one row
+                  if(made.size() == 1) {
+                     made.insert(made.begin(), 1);
+                  }
                   // one row a face, stacked
                   if(made.empty() || made[0] != 1 || (run > 0 && (made.size() != out_shapes[i].size() ||
                      !std::equal(made.begin() + 1, made.end(), out_shapes[i].begin() + 1)))) {

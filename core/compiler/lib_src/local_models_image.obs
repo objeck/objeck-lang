@@ -466,9 +466,20 @@ if(input <> Nil) {
 			if(@mean->Size() <> 3 | @std->Size() <> 3) {
 				return "mean and std need three numbers each";
 			};
+			# the tensor is made in FP32, where a number too small is 0 and one too large infinite.
+			# Said as what is in range, so that what is not a number is refused too
+			if(<>(@scale->Abs() <= 3.4e38)) {
+				return "scale must be a finite number that FP32 holds";
+			};
+			each(i : @mean) {
+				if(<>(@mean[i]->Abs() <= 3.4e38)) {
+					return "mean's numbers must be ones that FP32 holds";
+				};
+			};
 			each(i : @std) {
-				if(@std[i] = 0.0) {
-					return "std must not be 0";
+				magnitude := @std[i]->Abs();
+				if(<>(magnitude >= 1.17549435e-38 & magnitude <= 3.4e38)) {
+					return "std must not be 0, nor a number too small or too large for FP32";
 				};
 			};
 			return Nil;
@@ -605,6 +616,11 @@ if(input <> Nil) {
 			mobilevit := name->Equals("MobileViTImageProcessor");
 			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit)) {
 				return Fail("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
+			};
+			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize"];
+			unclear := BadFlag(config, switches);
+			if(unclear <> Nil) {
+				return Fail("preprocessor_config.json's {$unclear} is not true or false");
 			};
 			if(Flag(config, "do_pad", false)) {
 				return Fail("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
@@ -1026,6 +1042,20 @@ if(input <> Nil) {
 				return -1.0;
 			};
 			return value->GetFloat();
+		}
+
+		# the first of those members that is there and is neither true nor false, or Nil. A
+		# switch written as "false" or 0 must not be read as its default
+		function : public : BadFlag(element : JsonElement, names : String[]) ~ String {
+			each(i : names) {
+				value := Member(element, names[i]);
+				if(value <> Nil) {
+					if(value->GetType() <> JsonElement->JsonType->TRUE & value->GetType() <> JsonElement->JsonType->FALSE) {
+						return names[i];
+					};
+				};
+			};
+			return Nil;
 		}
 
 		function : public : Flag(element : JsonElement, name : String, otherwise : Bool) ~ Bool {

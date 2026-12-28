@@ -3,7 +3,8 @@
 # The scores of API.Onnx's deprecated ResNetSession and YoloSession, on tiny graphs that answer
 # the same whatever they are fed (data/vision, made by gen_tiny_vision.py there). ResNetSession
 # names the class of the highest probability, and YoloSession gives a head of probabilities as
-# they are, and applies the sigmoid to a head of logits.
+# they are, and applies the sigmoid to a head of logits. Which of the two a model gives is read
+# from its graph, a Sigmoid before the output or none, never from a picture's numbers.
 #
 # Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
 #
@@ -70,13 +71,13 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
-	function : Detected(model : String, picture : Byte[], score : Float) ~ Nil {
+	function : Detected(model : String, picture : Byte[], threshold : Float, score : Float) ~ Nil {
 		session := YoloSession->New("data/vision/{$model}.onnx", Cpu());
 		Report("{$model} opens", session->IsOpen());
 		if(<>session->IsOpen()) {
 			return;
 		};
-		result := session->Inference(picture, 32, 32, 0.25, ["square", "other"]);
+		result := session->Inference(picture, 32, 32, threshold, ["square", "other"]);
 		Report("{$model} answers", result <> Nil);
 		if(result <> Nil) {
 			found := result->GetClassifications();
@@ -106,9 +107,14 @@ class OnnxDeprecatedSessions {
 
 		Classified(picture);
 		# probabilities as the model gives them: 0.9 is kept and 0.1 is not
-		Detected("session_yolo", picture, 0.9);
+		Detected("session_yolo", picture, 0.25, 0.9);
+		# the same split, joined and turned round after the Sigmoid
+		Detected("session_yolo_turned", picture, 0.25, 0.9);
 		# logits of 3 and -2: a sigmoid, as before
-		Detected("session_yolo_logits", picture, 1.0 / (1.0 + (0.0 - 3.0)->Exp()));
+		Detected("session_yolo_logits", picture, 0.25, 1.0 / (1.0 + (0.0 - 3.0)->Exp()));
+		# logits of 0.2 and 0.1, which look like probabilities: the sigmoid all the same, so that
+		# 0.2 is above 0.53 and 0.1 is not
+		Detected("session_yolo_quiet", picture, 0.53, 1.0 / (1.0 + (0.0 - 0.2)->Exp()));
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {

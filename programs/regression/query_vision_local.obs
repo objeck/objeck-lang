@@ -38,6 +38,7 @@ class QueryVisionLocal {
 
 		Detects();
 		Source();
+		Turned();
 
 		"passed={$@passed} failed={$@failed}"->PrintLine();
 		if(@failed > 0 | @passed = 0) {
@@ -117,6 +118,49 @@ class QueryVisionLocal {
 		Report("and of a second picture too", missing->Detect("scene.png", scene, 64, 48) = Nil &
 			Has(missing->GetError(), "no_such_model_folder"));
 		missing->Close();
+	}
+
+	# a JPEG stored a quarter turn round, with the EXIF orientation that shows it as scene.png:
+	# the table's size and the boxes are both of the picture as shown
+	function : Turned() ~ Nil {
+		root := "query_vision_local_turned_tmp";
+		Directory->Create(root);
+		Write("{$root}/turned.jpg", FileReader->ReadBinaryFile("data/vision/pictures/turned.jpg"));
+		detector := Model("yolo.json", 0.75);
+		tables := VisionSource->New(root, detector)->Read();
+		detector->Close();
+		File->Delete("{$root}/turned.jpg");
+		Directory->Delete(root);
+		Report("the turned picture is read", tables <> Nil);
+		if(tables = Nil) {
+			return;
+		};
+
+		images := tables[0];
+		found := tables[1];
+		Report("one row, one box", images->Size() = 1 & found->Size() = 1);
+		if(images->Size() <> 1 | found->Size() <> 1) {
+			return;
+		};
+		width := Cell(images, "width");
+		height := Cell(images, "height");
+		Report("its size is the shown picture's", width = 64 & height = 48);
+		x := Cell(found, "x");
+		y := Cell(found, "y");
+		wide := Cell(found, "width");
+		high := Cell(found, "height");
+		# a JPEG's edges may be a pixel or two off
+		near := (x - 12)->Abs() <= 2 & (y - 8)->Abs() <= 2 & (wide - 28)->Abs() <= 3 & (high - 24)->Abs() <= 3;
+		if(<>near) {
+			"box at {$x},{$y} {$wide}x{$high}"->PrintLine();
+		};
+		Report("the box is where the rectangle shows", near);
+		Report("and inside the size the row gives", x + wide <= width & y + high <= height);
+	}
+
+	# the first row's number
+	function : Cell(table : Table, column : String) ~ Int {
+		return table->GetColumn(column)->GetInt(0);
 	}
 
 	function : Has(text : String, part : String) ~ Bool {

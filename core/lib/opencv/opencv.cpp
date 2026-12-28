@@ -1816,6 +1816,9 @@ extern "C" {
       const double* stds = reinterpret_cast<const double*>(std_array + ARRAY_HEADER_OFFSET);
       const float mean[3] = { (float)means[0], (float)means[1], (float)means[2] };
       const float deviation[3] = { (float)stds[0], (float)stds[1], (float)stds[2] };
+      if(!image_normalization_ok(scale, mean, deviation)) {
+         return;
+      }
 
       try {
          cv::Mat image = opencv_raw_read(image_obj, context);
