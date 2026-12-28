@@ -168,6 +168,13 @@ class MockServer from System.Concurrency.Thread {
 		};
 
 		request := MockRequest->New(verb, target, headers, body);
+		if(target->EndsWith("/resp_sick") & OpenAIFeaturesTest->Sick()) {
+			# asked again: a 503 whose body stops short and stays open past any wait
+			client->WriteString("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{\"error\":");
+			client->Flush();
+			System.Concurrency.Thread->Sleep(3000);
+			return true;
+		};
 		if(target->EndsWith("/resp_trickle")) {
 			# a byte now and then, so that no single read waits long
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\nConnection: close\r\n\r\n");
@@ -957,6 +964,14 @@ class OpenAIFeaturesTest {
 		return digits->ToInt();
 	}
 
+	@sick : static : Int;
+
+	# whether the sick response has been asked for before
+	function : Sick() ~ Bool {
+		@sick += 1;
+		return @sick > 1;
+	}
+
 	# an endpoint given another key while its handshake is in flight
 	@rotates : static : AiEndpoint;
 
@@ -1141,6 +1156,9 @@ class OpenAIFeaturesTest {
 			};
 			@polls += 1;
 			return MockReply->New(200, @polls < 3 ? PendingReply() : DoneReply());
+		};
+		if(path->Equals("/v1/responses/resp_sick")) {
+			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_sick"));
 		};
 		if(path->Equals("/v1/responses/resp_q")) {
 			return MockReply->New(200, QueuedReply()->ReplaceAll("resp_bg", "resp_q"));
@@ -1698,11 +1716,45 @@ class OpenAIFeaturesTest {
 		sent := Sent();
 		Is(sent, "input/0/type", "function_call_output");
 		Is(sent, "input/1/type", "custom_tool_call_output");
+		# a replay tells the two kinds of result apart, and a log that holds neither difference replays as it did
+		by_id := AiConversation->New();
+		by_id->AddToolResult("call_r", "run_sql", "7 rows", false);
+		by_json := AiConversation->New();
+		by_json->AddToolResult(AiToolCall->New("call_r", "run_sql", Json("{'query':'SELECT 4'}")), "7 rows", false);
+		by_text := AiConversation->New();
+		by_text->AddToolResult(AiToolCall->FromText("call_r", "run_sql", "SELECT 4"), "7 rows", false);
+		grammar := AiToolSpec->New("run_sql", "Runs SQL", Json("{'type':'object'}"))->SetGrammar("regex", "SELECT .*");
+		Replays("a function result, asked the same", by_id, by_id, Nil, true);
+		Replays("and with its call given", by_id, by_json, Nil, true);
+		Replays("a function result replayed as a custom one", by_id, by_text, Nil, false);
+		Replays("and the other way", by_text, by_json, Nil, false);
+		Replays("a custom result, by name and then with its call", by_id, by_text, grammar, true);
+		Replays("a custom result replayed as a function one", by_id, by_json, grammar, false);
 		unnamed := AiConversation->New();
 		nothing : AiToolCall;
 		unnamed->AddToolResult(nothing, "x", false);
 		refused := Model("m")->Generate(AiRequest->New(unnamed)->SetPreviousReplyId("resp_0"));
 		Check("a result for no call is refused", <>refused->IsOk() & refused->GetKind() = AiStatus->Kind->CONFIG, refused->GetError());
+	}
+
+	# records a continuation that sends 'sent', and replays it with 'asked'; 'tool' is offered with both, or Nil
+	function : Replays(name : String, sent : AiConversation, asked : AiConversation, tool : AiToolSpec, same : Bool) ~ Nil {
+		model := Model("m");
+		log := AiLog->New();
+		model->SetLog(log);
+		request := AiRequest->New(sent)->SetPreviousReplyId("resp_0");
+		if(tool <> Nil) {
+			request->AddTool(tool);
+		};
+		recorded := model->Generate(request);
+		log->Rewind();
+		request := AiRequest->New(asked)->SetPreviousReplyId("resp_0");
+		if(tool <> Nil) {
+			request->AddTool(tool);
+		};
+		requests := @requests->Size();
+		replayed := model->Generate(request);
+		Check("{$name}: replay {$same}", recorded->IsOk() & replayed->IsOk() = same & @requests->Size() = requests, replayed->GetError());
 	}
 
 	function : TestErrors() ~ Nil {
@@ -1976,6 +2028,12 @@ class OpenAIFeaturesTest {
 		@gone := 0;
 		waited := StoredResponse->Wait(Endpoint(), "resp_gone", 950, 1000);
 		Check("a response that went away while Wait waited is not still queued", <>waited->IsOk() & waited->GetHttpStatus() = 404, waited->GetError());
+
+		# the time runs out while an error's body is being read: that says nothing about the response either
+		waited := StoredResponse->Wait(Endpoint(), "resp_sick", 100, 900);
+		Check("Wait keeps the last reply when an error body outlasts the time", waited->IsOk() &
+			Same(waited->GetRawStopReason(), "queued"), waited->GetError());
+		System.Concurrency.Thread->Sleep(3000);
 
 		# a gateway that takes the connection and says nothing: the open waits no longer than it was told
 		mute := System.IO.Net.TCPSocketServer->New(0);

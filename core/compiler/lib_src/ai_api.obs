@@ -8128,6 +8128,7 @@ model := ScriptedModel->New(script);
 					}
 					else {
 						content := stream->ReadBody();
+						cut := limit_ms > 0 & TimedOut(stream->GetError()) & AiJs->Now() - started >= limit_ms - 50;
 						stream->Close();
 						granted := stream->GetHeader("x-goog-upload-url");
 						answer := JsonParser->BytesToReplyText(content);
@@ -8161,6 +8162,10 @@ model := ScriptedModel->New(script);
 							}
 							else {
 								outcome := AiOutcome->New(AiStatus->Kind->HTTP, "HTTP {$status}, {$message}")->Sent(status, retries + 1);
+							};
+							# the time ran out while the body of the error was being read: that is what happened
+							if(cut) {
+								outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "{$who} answered HTTP {$status} and its body did not come in time")->Sent(status, retries + 1);
 							};
 							outcome->Wire(Nil, answer);
 							outcome->SetUploadAddress(granted);
@@ -29542,7 +29547,60 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		# one message of the conversation, as one string to compare
-		method : Describe(entry : AiMessage) ~ String {
+		# the messages of a request as a replay compares them
+		method : private : Described(request : AiRequest) ~ Vector<String> {
+			entries := request->GetConversation()->GetEntries();
+			called := Vector->New()<String>;
+			described := Vector->New()<String>;
+			each(i : entries) {
+				entry := entries->Get(i);
+				described->AddBack(Describe(entry, Kinded(entry, called, request)));
+				calls := entry->GetToolCalls();
+				each(j : calls) {
+					called->AddBack(calls->Get(j)->GetId() ?? "");
+				};
+			};
+			return described;
+		}
+
+		# whether a tool result goes out as another kind than its id and name alone would give it: it was given
+		# with a call the conversation does not hold, and what that call gave its tool is not what the request's
+		# tool of that name takes. Any other result is described as it always was
+		method : private : Kinded(entry : AiMessage, called : Vector<String>, request : AiRequest) ~ Bool {
+			if(<>entry->IsByCall()) {
+				return false;
+			};
+			each(i : called) {
+				if(AiJs->Same(called->Get(i), entry->GetCallId())) {
+					return false;
+				};
+			};
+			return entry->IsTextInput() <> TakesText(request, entry->GetToolName());
+		}
+
+		method : private : TakesText(request : AiRequest, name : String) ~ Bool {
+			tools := request->GetTools();
+			each(i : tools) {
+				if(AiJs->Same(tools->Get(i)->GetName(), name)) {
+					return tools->Get(i)->IsTextInput();
+				};
+			};
+			options := request->GetOptions();
+			if(options <> Nil) {
+				raw := options->Get("set:tools");
+				if(AiJs->IsArray(raw)) {
+					each(i : raw->Size()) {
+						tool := raw->Get(i);
+						if(AiJs->Same(AiJs->Text(tool, "type"), "custom") & AiJs->Same(AiJs->Text(tool, "name"), name)) {
+							return true;
+						};
+					};
+				};
+			};
+			return false;
+		}
+
+		method : Describe(entry : AiMessage, kinded : Bool) ~ String {
 			item := AiJs->Object();
 			item->Insert("role", entry->GetRole());
 			item->Insert("text", entry->GetText());
@@ -29579,6 +29637,9 @@ if(log->GetMismatch() <> Nil) {
 			if(entry->IsError()) {
 				item->Insert("error", true);
 			};
+			if(kinded) {
+				item->Insert("custom", entry->IsTextInput());
+			};
 			if(entry->HasParts()) {
 				item->Insert("parts", Seen(entry->GetParts()));
 			};
@@ -29594,15 +29655,12 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		# the conversation now, and how many of its messages the last model call already had
-		method : Messages(conversation : AiConversation, same : Int[]) ~ Vector<String> {
-			entries := conversation->GetEntries();
-			messages := Vector->New()<String>;
+		method : Messages(request : AiRequest, same : Int[]) ~ Vector<String> {
+			messages := Described(request);
 			same[0] := 0;
 			agreeing := true;
-			each(i : entries) {
-				message := Describe(entries->Get(i));
-				messages->AddBack(message);
-				if(agreeing & i < @seen->Size() & message->Equals(@seen->Get(i))) {
+			each(i : messages) {
+				if(agreeing & i < @seen->Size() & messages->Get(i)->Equals(@seen->Get(i))) {
 					same[0] += 1;
 				}
 				else {
@@ -29627,7 +29685,7 @@ if(log->GetMismatch() <> Nil) {
 		# reads the request that is about to go out, whichever thread asks
 		method : private : Asked(request : AiRequest) ~ Nil {
 			@sent_same := Int->New[1];
-			@sent := Messages(request->GetConversation(), @sent_same);
+			@sent := Messages(request, @sent_same);
 			@sent_head := Head(request);
 		}
 
@@ -30624,11 +30682,7 @@ if(log->GetMismatch() <> Nil) {
 			critical(@lock) {
 				gave_up := @gave_up;
 				head := Head(request);
-				entries := request->GetConversation()->GetEntries();
-				messages := Vector->New()<String>;
-				each(i : entries) {
-					messages->AddBack(Describe(entries->Get(i)));
-				};
+				messages := Described(request);
 				# first, whether a text of the request could not be kept apart from another by masking
 				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
 				asked->AddBack(head);
@@ -31004,10 +31058,10 @@ if(log->GetMismatch() <> Nil) {
 
 			asked := String->New();
 			asked->Append(Head(request));
-			entries := request->GetConversation()->GetEntries();
-			each(i : entries) {
+			described := Described(request);
+			each(i : described) {
 				asked->Append('\n');
-				asked->Append(Describe(entries->Get(i)));
+				asked->Append(described->Get(i));
 			};
 			now := @settings ?? "none";
 
@@ -31357,7 +31411,6 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : NextModel(request : AiRequest) ~ JsonElement {
-			conversation := request->GetConversation();
 			@asked += 1;
 			call := @asked;
 			event := Take("model", "the model is asked (call {$call})");
@@ -31412,7 +31465,7 @@ if(log->GetMismatch() <> Nil) {
 			};
 
 			unused := Int->New[1];
-			messages := Messages(conversation, unused);
+			messages := Messages(request, unused);
 			count := messages->Size();
 			recorded := expected->Size();
 			for(i := 0; i < count & i < recorded; i += 1;) {
@@ -31454,7 +31507,7 @@ if(log->GetMismatch() <> Nil) {
 			asked := String->New();
 			asked->Append(Head(request));
 			unused := Int->New[1];
-			messages := Messages(request->GetConversation(), unused);
+			messages := Messages(request, unused);
 			each(i : messages) {
 				asked->Append('\n');
 				asked->Append(messages->Get(i));
