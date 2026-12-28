@@ -1,0 +1,636 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# API.LocalModels' vision tasks on tiny graphs whose answer says what they were fed
+# (data/vision, made by gen_tiny_vision.py there): ImageClassifier, ImageEmbedder,
+# ObjectDetector, FaceDetector and FaceEmbedder, with the reading of a model folder and of a
+# model description, and what each refuses.
+#
+# The detector graphs find the white rectangle of scene.png in their own input, so a box
+# that comes back where the rectangle is says that the letterbox and the way back agree.
+#
+# Every session is on the CPU provider: the numbers are the graph's, and a CI machine has
+# no display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+
+# a program's own decoder: one box, in the input's pixels, whatever the graph says
+class OneBox implements DetectionDecoder {
+	@fail : Bool;
+
+	New(fail : Bool) {
+		@fail := fail;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[] {
+		if(@fail) {
+			return Nil;
+		};
+		if(outputs->Size() <> 1 | input_width <> 32 | input_height <> 32 | threshold <> 0.5) {
+			return ObjectBox->New[0];
+		};
+		boxes := ObjectBox->New[2];
+		boxes[0] := ObjectBox->New(1, 0.75, 6.0, 8.0, 14.0, 12.0);
+		# a class past the labels, partly off the input
+		boxes[1] := ObjectBox->New(9, 0.8, -10.0, -10.0, 16.0, 20.0);
+		return boxes;
+	}
+
+	method : public : GetError() ~ String {
+		return "the decoder gave up";
+	}
+}
+
+class LocalModelsVisionTasks {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Near(name : String, got : Float, want : Float) ~ Nil {
+		near := (got - want)->Abs() < 0.0001;
+		if(<>near) {
+			"{$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+		Report(name, near);
+	}
+
+	function : AllNear(name : String, got : Float[], want : Float[]) ~ Nil {
+		if(got = Nil) {
+			"{$name}: nothing"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		same := got->Size() = want->Size();
+		if(same) {
+			each(i : got) {
+				if(<>((got[i] - want[i])->Abs() < 0.0001)) {
+					a := got[i];
+					b := want[i];
+					"{$name}: number {$i} is {$a}, wanted {$b}"->PrintLine();
+					same := false;
+				};
+			};
+		}
+		else {
+			count := got->Size();
+			"{$name}: {$count} numbers"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Box(name : String, box : ObjectBox, what : String, score : Float, x : Float, y : Float,
+			width : Float, height : Float) ~ Nil {
+		if(box = Nil) {
+			Report(name, false);
+			return;
+		};
+		got := box->ToString();
+		same := box->GetLabel()->Equals(what) & (box->GetScore() - score)->Abs() < 0.0001 &
+			(box->GetX() - x)->Abs() < 0.01 & (box->GetY() - y)->Abs() < 0.01 &
+			(box->GetWidth() - width)->Abs() < 0.01 & (box->GetHeight() - height)->Abs() < 0.01;
+		if(<>same) {
+			"{$name}: got {$got}"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Bytes(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vision/pictures/{$name}.png");
+	}
+
+	function : Cpu(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	function : Softmax(logits : Float[]) ~ Float[] {
+		sum := 0.0;
+		each(i : logits) {
+			sum += logits[i]->Exp();
+		};
+		scores := Float->New[logits->Size()];
+		each(i : logits) {
+			scores[i] := logits[i]->Exp() / sum;
+		};
+		return scores;
+	}
+
+	function : Refused(description : String, part : String) ~ Nil {
+		classifier := ImageClassifier->New("data/vision", Cpu(description));
+		Report("{$description} does not open", <>classifier->IsOpen());
+		Says(description, classifier->GetError(), part);
+		classifier->Close();
+	}
+
+	# ------------------------------------------------------------------------ classification
+	function : Classification() ~ Nil {
+		red := Bytes("red");
+		# red.png is (250, 20, 10); as the folder's processor scales it
+		r := (250.0 / 255.0 - 0.5) / 0.5;
+		g := (20.0 / 255.0 - 0.5) / 0.5;
+		b := (10.0 / 255.0 - 0.5) / 0.5;
+
+		# a folder a Hugging Face export could have written: config.json, preprocessor_config.json
+		# and onnx/model.onnx
+		classifier := ImageClassifier->New("data/vision/means", Cpu(Nil));
+		Report("a folder of an export opens", classifier->IsOpen());
+		if(<>classifier->IsOpen()) {
+			classifier->GetError()->PrintLine();
+			return;
+		};
+		labels := classifier->GetLabels();
+		Report("its labels are id2label's", labels <> Nil & labels->Size() = 5 & labels[0]->Equals("red") &
+			labels[4]->Equals("last"));
+
+		scores := Softmax([r, g, b, r, b]);
+		best := classifier->Classify(red);
+		Report("red is classified", best <> Nil);
+		if(best <> Nil) {
+			Report("its label", best->GetLabel()->Equals("red") & best->GetIndex() = 0);
+			Near("its score is the softmax", best->GetScore(), scores[0]);
+			AllNear("every label's score", best->GetScores(), scores);
+			Report("an image is not truncated", <>best->IsTruncated());
+		};
+		top := classifier->Classify(red, 3);
+		Report("top 3", top <> Nil & top->Size() = 3);
+		if(top <> Nil) {
+			Report("best first, the earlier of equals first", top[0]->GetIndex() = 0 & top[1]->GetIndex() = 3 &
+				top[2]->GetIndex() = 1);
+		};
+		all := classifier->Classify(red, 99);
+		Report("no more than the model has", all <> Nil & all->Size() = 5);
+		Report("a top_k of 0 is refused", classifier->Classify(red, 0) = Nil);
+		Says("and said", classifier->GetError(), "top_k");
+		Report("a broken picture", classifier->Classify(Bytes("broken")) = Nil);
+		Says("is said", classifier->GetError(), "not an image");
+		Report("no bytes", classifier->Classify(Nil) = Nil);
+		Report("the next call clears the error", classifier->Classify(red) <> Nil & classifier->GetError() = Nil);
+		classifier->Close();
+		Report("closed", <>classifier->IsOpen() & classifier->Classify(red) = Nil);
+		Says("closed is said", classifier->GetError(), "not open");
+
+		# a description: its labels, no activation, a stretch with no preprocessor_config.json
+		described := ImageClassifier->New("data/vision", Cpu("described.json"));
+		Report("a description opens", described->IsOpen());
+		if(described->IsOpen()) {
+			hit := described->Classify(red);
+			Report("the described model answers", hit <> Nil);
+			if(hit <> Nil) {
+				AllNear("the pixels as they are", hit->GetScores(), [250.0, 20.0, 10.0, 250.0, 10.0]);
+				Report("by name", hit->GetLabel()->Equals("red"));
+			};
+		}
+		else {
+			described->GetError()->PrintLine();
+		};
+		described->Close();
+
+		# labels from a file, sigmoid
+		file_labels := ImageClassifier->New("data/vision", Cpu("labels_file.json"));
+		Report("a labels file", file_labels->IsOpen() & file_labels->GetLabels()->Size() = 5);
+		if(file_labels->IsOpen()) {
+			hit := file_labels->Classify(Bytes("gray"), 5);
+			Report("sigmoid scores", hit <> Nil);
+			if(hit <> Nil) {
+				# gray.png stretched to 4x4 is itself: 0, 16, ... 240 in every channel
+				scores := hit[0]->GetScores();
+				Near("sigmoid of the mean", scores[0], 1.0 / (1.0 + (-120.0)->Exp()));
+				Near("sigmoid of 0", scores[3], 0.5);
+				Report("each on its own", hit[0]->GetScore() > 0.99 & hit[1]->GetScore() > 0.99);
+			};
+		};
+		file_labels->Close();
+
+		# no labels anywhere, no activation said: LABEL_i and softmax
+		plain := ImageClassifier->New("data/vision", Cpu("softmax.json"));
+		Report("no labels", plain->IsOpen() & plain->GetLabels() = Nil);
+		if(plain->IsOpen()) {
+			hit := plain->Classify(red);
+			Report("labels are made up", hit <> Nil & hit->GetLabel()->Equals("LABEL_0") &
+				plain->GetLabels()->Size() = 5);
+			if(hit <> Nil) {
+				Near("softmax of large numbers", hit->GetScore(), 0.5);
+			};
+		};
+		plain->Close();
+
+		# blue first, a scale, a mean and a std in the channels' order
+		bgr := ImageClassifier->New("data/vision", Cpu("bgr.json"));
+		Report("bgr opens", bgr->IsOpen());
+		if(bgr->IsOpen()) {
+			hit := bgr->Classify(red);
+			if(hit <> Nil) {
+				AllNear("(pixel * scale - mean) / std, blue first", hit->GetScores(),
+					[2.0, 2.0, 15.25, 2.0, 15.25]);
+			};
+		};
+		bgr->Close();
+
+		# whole pixels, channels last
+		bytes := ImageClassifier->New("data/vision", Cpu("bytes.json"));
+		Report("a UINT8 NHWC model opens", bytes->IsOpen());
+		if(bytes->IsOpen()) {
+			hit := bytes->Classify(red);
+			Report("it answers", hit <> Nil);
+			if(hit <> Nil) {
+				AllNear("its means", hit->GetScores(), [250.0, 20.0, 10.0]);
+			};
+		}
+		else {
+			bytes->GetError()->PrintLine();
+		};
+		bytes->Close();
+
+		# the same folder with the "model" option naming the graph
+		config := Cpu("described.json");
+		config->Insert("model", "fixed.onnx");
+		second := ImageClassifier->New("data/vision", config);
+		Report("the model option wins", second->IsOpen());
+		if(second->IsOpen()) {
+			Report("and its labels no longer fit", second->Classify(red) = Nil);
+			Says("which is said", second->GetError(), "48 scores");
+		};
+		second->Close();
+	}
+
+	function : Refusals() ~ Nil {
+		missing := ImageClassifier->New("data/vision/nowhere");
+		Report("no folder", <>missing->IsOpen());
+		Says("no folder is named", missing->GetError(), "nowhere");
+		none := ImageClassifier->New(Nil);
+		Report("a Nil folder", <>none->IsOpen() & none->GetError() <> Nil);
+		bare := ImageClassifier->New("data/vision", Cpu(Nil));
+		Report("a folder with no graph", <>bare->IsOpen());
+		Says("is said", bare->GetError(), "model.onnx");
+
+		Refused("nowhere.json", "nowhere.json");
+		Refused("bad_task.json", "object-detection");
+		Refused("bad_key.json", "activaton");
+		Refused("bad_image_key.json", "resise");
+		Refused("bad_labels_file.json", "nowhere.txt");
+		Refused("bad_activation.json", "activation");
+		Refused("bytes_scaled.json", "UINT8");
+		Refused("no_image.json", "color");
+		Refused("no_color.json", "color");
+		Refused("no_scale.json", "scale");
+		Refused("no_resize.json", "resize");
+		Refused("no_size.json", "size");
+		Refused("no_pad.json", "pad");
+		Refused("wrong_size.json", "8x8");
+		Refused("shortest.json", "shape");
+		Refused("model_outside.json", "not a file of the folder");
+		Refused("bad_two_inputs.json", "one image");
+		Refused("bad_one_channel.json", "3");
+		Refused("bad_batch.json", "batch");
+		Refused("names.txt", "JSON");
+
+		# a graph that fixes no dimension says nothing about where the colors are
+		Refused("open.json", "layout");
+		places := ["open_nchw.json", "open_nhwc.json"];
+		firsts := [250.0, 20.0];
+		each(i : places) {
+			placed := ImageClassifier->New("data/vision", Cpu(places[i]));
+			Report("{$places[i]} opens", placed->IsOpen());
+			if(placed->IsOpen()) {
+				hit := placed->Classify(Bytes("red"), 48);
+				if(hit <> Nil) {
+					scores := hit[0]->GetScores();
+					Near("{$places[i]}: its second number", scores[1], firsts[i]);
+				};
+				Report("{$places[i]} answers", hit <> Nil);
+			};
+			placed->Close();
+		};
+
+		# what only a run shows
+		counts := ImageClassifier->New("data/vision", Cpu("bad_labels.json"));
+		Report("labels are counted against the output", counts->IsOpen() & counts->Classify(Bytes("red")) = Nil);
+		Says("both numbers", counts->GetError(), "5 scores and the folder names 2");
+		counts->Close();
+		grid := ImageClassifier->New("data/vision", Cpu("bad_grid.json"));
+		Report("a grid is not a classification", grid->IsOpen() & grid->Classify(Bytes("red")) = Nil);
+		Says("a grid is said", grid->GetError(), "one row");
+		grid->Close();
+		nan := ImageClassifier->New("data/vision", Cpu("bad_nan.json"));
+		Report("numbers that are not", nan->IsOpen() & nan->Classify(Bytes("red")) = Nil);
+		Says("are said", nan->GetError(), "not numbers");
+		nan->Close();
+	}
+
+	# ------------------------------------------------------------------------ embeddings
+	function : Embedding() ~ Nil {
+		red := Bytes("red");
+		length := (250.0 * 250.0 + 20.0 * 20.0 + 10.0 * 10.0)->Sqrt();
+
+		embedder := ImageEmbedder->New("data/vision", Cpu("embed.json"));
+		Report("an embedder opens", embedder->IsOpen());
+		if(<>embedder->IsOpen()) {
+			embedder->GetError()->PrintLine();
+			return;
+		};
+		a := embedder->Embed(red);
+		AllNear("the pooled output, of length 1", a, [250.0 / length, 20.0 / length, 10.0 / length]);
+		b := embedder->Embed(Bytes("gray"));
+		Near("like itself", ImageEmbedder->Similarity(a, a), 1.0);
+		if(a <> Nil & b <> Nil) {
+			Near("like another", ImageEmbedder->Similarity(a, b), (a[0] + a[1] + a[2]) * (1.0 / 3.0->Sqrt()));
+		};
+		Near("nothing to compare", ImageEmbedder->Similarity(a, [1.0]), 0.0);
+		Near("nothing to compare to Nil", ImageEmbedder->Similarity(a, Nil), 0.0);
+		Report("a broken picture embeds nothing", embedder->Embed(Bytes("broken")) = Nil);
+		embedder->Close();
+		Report("closed", embedder->Embed(red) = Nil);
+
+		raw := ImageEmbedder->New("data/vision", Cpu("embed_raw.json"));
+		if(raw->IsOpen()) {
+			AllNear("as the model gives it", raw->Embed(red), [250.0, 20.0, 10.0]);
+		};
+		Report("normalize false opens", raw->IsOpen());
+		raw->Close();
+
+		hidden := ImageEmbedder->New("data/vision", Cpu("embed_hidden.json"));
+		Report("two rows are not an embedding", hidden->IsOpen() & hidden->Embed(red) = Nil);
+		Says("\"pooling\" is asked for", hidden->GetError(), "pooling");
+		hidden->Close();
+		# the second row is three times the first
+		cls := ImageEmbedder->New("data/vision", Cpu("embed_cls.json"));
+		if(cls->IsOpen()) {
+			AllNear("pooling cls takes the first row", cls->Embed(red), [250.0, 20.0, 10.0]);
+		};
+		Report("pooling cls opens", cls->IsOpen());
+		cls->Close();
+		mean := ImageEmbedder->New("data/vision", Cpu("embed_mean.json"));
+		if(mean->IsOpen()) {
+			AllNear("pooling mean averages them", mean->Embed(red), [500.0, 40.0, 20.0]);
+		};
+		Report("pooling mean opens", mean->IsOpen());
+		mean->Close();
+		max := ImageEmbedder->New("data/vision", Cpu("embed_max.json"));
+		Report("another pooling does not open", <>max->IsOpen());
+		Says("is said", max->GetError(), "cls");
+		missing := ImageEmbedder->New("data/vision", Cpu("embed_missing.json"));
+		Report("an output that is not there", <>missing->IsOpen());
+		Says("lists those there are", missing->GetError(), "pooler_output");
+	}
+
+	# ------------------------------------------------------------------------ detection
+	function : Detector(description : String) ~ ObjectDetector {
+		detector := ObjectDetector->New("data/vision", Cpu(description));
+		if(<>detector->IsOpen()) {
+			reason := detector->GetError();
+			"{$description}: {$reason}"->PrintLine();
+		};
+		Report("{$description} opens", detector->IsOpen());
+		return detector;
+	}
+
+	function : NoDetector(description : String, part : String) ~ Nil {
+		detector := ObjectDetector->New("data/vision", Cpu(description));
+		Report("{$description} does not open", <>detector->IsOpen());
+		Says(description, detector->GetError(), part);
+		detector->Close();
+	}
+
+	function : Detection() ~ Nil {
+		scene := Bytes("scene");
+
+		# scene.png is 64x48, white from (12, 8) to (40, 32); the input is 32x32, so half the
+		# size with 4 rows above
+		names := ["yolo.json", "yolo_transposed.json"];
+		each(n : names) {
+			detector := Detector(names[n]);
+			boxes := detector->Detect(scene, 0.3);
+			Report("three boxes", boxes <> Nil & boxes->Size() = 3);
+			if(boxes <> Nil & boxes->Size() = 3) {
+				Box("the rectangle", boxes[0], "square", 0.9, 12.0, 8.0, 28.0, 24.0);
+				Box("the same box of another class", boxes[1], "other", 0.7, 12.0, 8.0, 28.0, 24.0);
+				Box("a box held to the picture", boxes[2], "square", 0.6, 0.0, 42.0, 8.0, 6.0);
+				Report("class ids", boxes[0]->GetClassId() = 0 & boxes[1]->GetClassId() = 1);
+				Report("no landmarks", boxes[0]->GetLandmarks() = Nil);
+			};
+			high := detector->Detect(scene, 0.75);
+			Report("a threshold, and the overlap dropped", high <> Nil & high->Size() = 1);
+			none := detector->Detect(scene, 0.95);
+			Report("nothing is an empty array", none <> Nil & none->Size() = 0);
+			empty := detector->Detect(Bytes("empty"), 0.65);
+			Report("no rectangle, no box", empty <> Nil & empty->Size() = 0);
+			Report("a threshold past 1", detector->Detect(scene, 1.5) = Nil);
+			Says("is said", detector->GetError(), "threshold");
+			Report("a broken picture", detector->Detect(Bytes("broken"), 0.5) = Nil);
+			detector->Close();
+			Report("closed", detector->Detect(scene, 0.5) = Nil);
+		};
+
+		agnostic := Detector("yolo_agnostic.json");
+		boxes := agnostic->Detect(scene, 0.3);
+		Report("across classes", boxes <> Nil & boxes->Size() = 2);
+		if(boxes <> Nil & boxes->Size() = 2) {
+			Box("the best of a place", boxes[0], "square", 0.9, 12.0, 8.0, 28.0, 24.0);
+			Box("and the other place", boxes[1], "square", 0.6, 0.0, 42.0, 8.0, 6.0);
+		};
+		agnostic->Close();
+
+		loose := Detector("yolo_loose.json");
+		boxes := loose->Detect(scene, 0.3);
+		Report("an iou of 1 drops none", boxes <> Nil & boxes->Size() = 4);
+		if(boxes <> Nil & boxes->Size() = 4) {
+			Box("the second, one input pixel over", boxes[1], "square", 0.8, 14.0, 8.0, 28.0, 24.0);
+		};
+		loose->Close();
+
+		nameless := Detector("yolo_nameless.json");
+		boxes := nameless->Detect(scene, 0.75);
+		Report("no labels", nameless->GetLabels() = Nil);
+		if(boxes <> Nil & boxes->Size() = 1) {
+			Box("a label is made up", boxes[0], "LABEL_0", 0.9, 12.0, 8.0, 28.0, 24.0);
+		}
+		else {
+			Report("one box without labels", false);
+		};
+		nameless->Close();
+
+		three := Detector("yolo_three.json");
+		Report("labels of another model", three->Detect(scene, 0.5) = Nil);
+		Says("are said", three->GetError(), "3 classes");
+		three->Close();
+		logits := Detector("yolo_logits.json");
+		Report("scores that are not probabilities", logits->Detect(scene, 0.5) = Nil);
+		Says("are said", logits->GetError(), "probability");
+		logits->Close();
+
+		NoDetector("yolo_iou.json", "iou");
+		NoDetector("yolo_no_decoder.json", "decoder");
+		NoDetector("yolo_other_decoder.json", "scrfd");
+		NoDetector("described.json", "image-classification");
+
+		# a decoder of the program's own
+		own := ObjectDetector->New("data/vision", Cpu("yolo.json"), OneBox->New(false));
+		Report("a program's decoder", own->IsOpen());
+		boxes := own->Detect(scene, 0.5);
+		Report("its boxes", boxes <> Nil & boxes->Size() = 2);
+		if(boxes <> Nil & boxes->Size() = 2) {
+			Box("best first, mapped and held", boxes[0], "LABEL_9", 0.8, 0.0, 0.0, 12.0, 12.0);
+			Box("mapped to the picture", boxes[1], "other", 0.75, 12.0, 8.0, 28.0, 24.0);
+		};
+		own->Close();
+		failing := ObjectDetector->New("data/vision", Cpu("yolo_no_decoder.json"), OneBox->New(true));
+		Report("a decoder stands in for \"decoder\"", failing->IsOpen());
+		Report("a decoder that fails", failing->Detect(scene, 0.5) = Nil);
+		Says("says why", failing->GetError(), "gave up");
+		failing->Close();
+	}
+
+	# ------------------------------------------------------------------------ faces
+	function : Faces() ~ Nil {
+		scene := Bytes("scene");
+		faces := FaceDetector->New("data/vision", Cpu("scrfd.json"));
+		Report("a face detector opens", faces->IsOpen());
+		if(<>faces->IsOpen()) {
+			faces->GetError()->PrintLine();
+			return;
+		};
+		boxes := faces->Detect(scene, 0.5);
+		Report("two faces", boxes <> Nil & boxes->Size() = 2);
+		if(boxes <> Nil & boxes->Size() = 2) {
+			Box("the rectangle's face", boxes[0], "face", 0.9, 12.0, 8.0, 28.0, 24.0);
+			AllNear("its landmarks", boxes[0]->GetLandmarks(),
+				[19.0, 14.0, 33.0, 14.0, 26.0, 20.0, 19.0, 26.0, 33.0, 26.0]);
+			Box("the coarse stride's face", boxes[1], "face", 0.55, 0.0, 16.0, 8.0, 16.0);
+			AllNear("landmarks are not held to the picture", boxes[1]->GetLandmarks(),
+				[0.0, 24.0, 0.0, 24.0, 0.0, 24.0, 0.0, 24.0, 0.0, 24.0]);
+		};
+		high := faces->Detect(scene, 0.58);
+		Report("a threshold", high <> Nil & high->Size() = 1);
+		faces->Close();
+
+		short := FaceDetector->New("data/vision", Cpu("scrfd_short.json"));
+		Report("six outputs open", short->IsOpen());
+		Report("and are not read", short->Detect(scene, 0.5) = Nil);
+		Says("and are said", short->GetError(), "9 outputs");
+		short->Close();
+		wrong := FaceDetector->New("data/vision", Cpu("yolo.json"));
+		Report("an object model is not a face model", <>wrong->IsOpen());
+		Says("which is said", wrong->GetError(), "face-detection");
+
+		# the embedder's input is the face, moved to where "align" says: here by whole pixels, so
+		# that the embedding is the picture's own pixels
+		wide := Bytes("wide");
+		marks := [12.0, 8.0, 15.0, 8.0, 13.5, 10.0, 12.0, 12.0, 15.0, 12.0];
+		face := ObjectBox->New(0, 0.9, 10.0, 6.0, 8.0, 8.0, marks);
+		whole := Image->LoadColor(wide)->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		want := Float->New[192];
+		for(c := 0; c < 3; c += 1;) {
+			for(y := 0; y < 8; y += 1;) {
+				for(x := 0; x < 8; x += 1;) {
+					want[c * 64 + y * 8 + x] := whole[c * 37 * 23 + (y + 6) * 37 + (x + 10)];
+				};
+			};
+		};
+
+		embedder := FaceEmbedder->New("data/vision", Cpu("face.json"));
+		Report("a face embedder opens", embedder->IsOpen());
+		if(<>embedder->IsOpen()) {
+			embedder->GetError()->PrintLine();
+			return;
+		};
+		made := embedder->Embed(wide, face);
+		AllNear("the aligned pixels", made, want);
+		Report("no face", embedder->Embed(wide, Nil) = Nil);
+		Report("a box with no landmarks", embedder->Embed(wide, ObjectBox->New(0, 0.9, 1.0, 1.0, 4.0, 4.0)) = Nil);
+		Says("is said", embedder->GetError(), "landmarks");
+		same := [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0];
+		Report("landmarks at one place", embedder->Embed(wide, ObjectBox->New(0, 0.9, 1.0, 1.0, 4.0, 4.0, same)) = Nil);
+		Says("are said", embedder->GetError(), "alignment");
+		Report("a broken picture", embedder->Embed(Bytes("broken"), face) = Nil);
+		embedder->Close();
+		Report("closed", embedder->Embed(wide, face) = Nil);
+
+		unit := FaceEmbedder->New("data/vision", Cpu("face_unit.json"));
+		if(unit->IsOpen()) {
+			one := unit->Embed(wide, face);
+			Near("of length 1 by default", FaceEmbedder->Similarity(one, one), 1.0);
+			if(one <> Nil) {
+				sum := 0.0;
+				each(i : one) {
+					sum += one[i] * one[i];
+				};
+				Near("its length", sum->Sqrt(), 1.0);
+			};
+		};
+		Report("normalize opens", unit->IsOpen());
+		unit->Close();
+
+		refused := ["face_arcface.json", "face_short.json", "face_no_align.json", "face_resize.json"];
+		parts := ["112x112", "ten numbers", "align", "aligned face"];
+		each(i : refused) {
+			bad := FaceEmbedder->New("data/vision", Cpu(refused[i]));
+			Report("{$refused[i]} does not open", <>bad->IsOpen());
+			Says(refused[i], bad->GetError(), parts[i]);
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/vision/identity.onnx")) {
+			"FAIL: data/vision/identity.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Classification();
+		Refusals();
+		Embedding();
+		Detection();
+		Faces();
+
+		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

@@ -7,11 +7,11 @@ Programs that run vision and language models on your own machine with OpenCV and
 ## Run one
 
 ```text
-obc -src demo_resnet.obs -lib onnx,models,opencv,cipher,json
+obc -src demo_resnet.obs -lib @local_models
 obr demo_resnet.obe data/media/dog.jpg data
 ```
 
-Every `.obs` file here compiles with that `-lib` line. That second command needs `data/models/resnet34.onnx` and `data/models/resnet_labels.txt`; the programs were compiled, not run, when this page was written.
+Every `.obs` file here compiles with that `-lib` line. That second command needs `data/models/resnet34.onnx` and `data/models/resnet_labels.txt`. The classifier, detector and face programs use [`API.LocalModels`](../../../docs/libraries/local_models.md#pictures-classification-detection-and-faces), and read what each model takes from the descriptions in `data/` (`resnet34.json`, `yolo.json`, `face_detect.json`, `face_embed.json`).
 
 | File | What it is for | Arguments |
 |---|---|---|

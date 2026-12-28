@@ -1,0 +1,78 @@
+#~~
+# Integration check for API.LocalModels' FaceDetector on a real SCRFD model: the folder and
+# its description, the letterbox, the model's nine outputs, the decoding and the overlap
+# rule. The decoding is also tested on a tiny graph by the regression suite; what only this
+# covers is that a real model's outputs are still what the decoder expects.
+#
+#   obc -src test_face_detector.obs -lib @local_models
+#   obr test_face_detector.obe <folder with det_10g.onnx> <description.json> <image> [min_faces]
+#
+# The description is programs/frameworks/opencv_onnx/data/face_detect.json.
+# Exit: 0 = at least min_faces found, each with landmarks inside the image; 1 = failure.
+~~#
+
+use API.LocalModels, API.OpenCV, Collection, System.IO.Filesystem;
+
+class TestFaceDetector {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: test_face_detector <model folder> <description.json> <image> [min_faces]"->PrintLine();
+			Runtime->Exit(1);
+		};
+		min_faces := 1;
+		if(args->Size() > 3) {
+			min_faces := args[3]->ToInt();
+		};
+
+		bytes := FileReader->ReadBinaryFile(args[2]);
+		if(bytes = Nil) {
+			"FAIL: cannot read {$args[2]}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("description", args[1]);
+		detector := FaceDetector->New(args[0], config);
+		if(<>detector->IsOpen()) {
+			reason := detector->GetError();
+			"FAIL: {$reason}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		faces := detector->Detect(bytes, 0.5);
+		if(faces = Nil) {
+			reason := detector->GetError();
+			"FAIL: {$reason}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		detector->Close();
+
+		found := faces->Size();
+		if(found < min_faces) {
+			"FAIL: found {$found} face(s), expected at least {$min_faces}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		picture := Image->LoadColor(bytes);
+		width := picture->Columns()->ToFloat();
+		height := picture->Rows()->ToFloat();
+		each(i : faces) {
+			info := faces[i]->ToString();
+			"  [{$i}] {$info}"->PrintLine();
+			marks := faces[i]->GetLandmarks();
+			if(marks = Nil) {
+				"FAIL: a face with no landmarks"->PrintLine();
+				Runtime->Exit(1);
+			};
+			each(k : marks) {
+				limit := k % 2 = 0 ? width : height;
+				if(marks[k] < 0.0 | marks[k] > limit) {
+					"FAIL: a landmark outside the image"->PrintLine();
+					Runtime->Exit(1);
+				};
+			};
+		};
+
+		"PASS: found {$found} face(s), expected at least {$min_faces}"->PrintLine();
+	}
+}

@@ -1,0 +1,9 @@
+{
+ "task": "face-embedding",
+ "model": "face_embed.onnx",
+ "normalize": false,
+ "image": {
+  "color": "rgb",
+  "scale": 1
+ }
+}

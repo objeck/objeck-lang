@@ -971,8 +971,8 @@ pooled := BertEmbedder->MeanPool(values, 2, 128, 768, mask);
 	}
 
 	#~
-	One text's classification: the top label, its score, and every label's score in label
-	order.
+	One classification, of a text or an image: the top label, its score, and every label's
+	score in label order.
 	~#
 	class Prediction {
 		@top_label : String;
@@ -1031,7 +1031,7 @@ pooled := BertEmbedder->MeanPool(values, 2, 128, 768, mask);
 
 		#~
 		Whether the text was longer than the model's maximum length and was cut to fit.
-		@return true when truncated
+		@return true when truncated; false for an image
 		~#
 		method : public : IsTruncated() ~ Bool {
 			return @truncated;
@@ -1795,7 +1795,7 @@ classifier->Close();
 		}
 
 		function : public : Settings() ~ String[] {
-			return ["config.json", "tokenizer_config.json"];
+			return ["config.json", "tokenizer_config.json", "preprocessor_config.json", "objeck_model.json"];
 		}
 
 		method : public : Path(name : String) ~ String {

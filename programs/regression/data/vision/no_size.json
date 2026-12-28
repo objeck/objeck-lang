@@ -1,0 +1,9 @@
+{
+ "model": "identity.onnx",
+ "image": {
+  "color": "rgb",
+  "scale": 1,
+  "resize": "stretch",
+  "filter": "nearest"
+ }
+}

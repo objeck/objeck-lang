@@ -690,6 +690,21 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **Pictures and faces with a model folder** (`API.LocalModels`, library `local_models`). `ImageClassifier`,
+  `ImageEmbedder`, `ObjectDetector`, `FaceDetector` and `FaceEmbedder` read what a model takes from its
+  folder (`config.json`, `preprocessor_config.json`) or from a short description of it
+  (`objeck_model.json`), and a fact neither gives is an error that names it. A Hugging Face export of
+  ResNet, ViT, DeiT, ConvNext or MobileViT needs no description, and its pictures are
+  resized with Pillow's filters, so the model gets the pixels `transformers` would give it. A detector of
+  your own is a `DetectionDecoder`; `ImagePreprocessor` makes a graph's input from an image's bytes.
+  `API.OpenCV.Image` gains `LoadColor`, `Resample`, `Pad`, `ToTensor` and `AlignPoints`. They replace
+  `YoloSession`, `ResNetSession`, `FaceSession` and their result classes of `API.Onnx`, which are
+  **deprecated**: they work in this release and are removed in the next. The new classes do not give
+  quite the old numbers: `YoloSession` applies a sigmoid to scores that are already probabilities, so none
+  is below 0.5, and `FaceSession` maps a face back half an input pixel off where the letterbox padding is
+  odd. Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
+  `local_models_vision_tasks`.
+
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
   Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling

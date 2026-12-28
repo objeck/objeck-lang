@@ -1,0 +1,12 @@
+{
+ "model": "means.onnx",
+ "image": {
+  "color": "rgb",
+  "size": [
+   4,
+   4
+  ],
+  "resize": "stretch",
+  "filter": "nearest"
+ }
+}

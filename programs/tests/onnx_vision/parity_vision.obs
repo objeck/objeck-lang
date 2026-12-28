@@ -1,0 +1,371 @@
+#~
+# API.LocalModels' vision classes against the classes they replace, on real models and
+# pictures. Both go through the same native libraries and the same execution provider.
+#
+#   parity_vision classify <model folder> <old model.onnx> <labels.txt> <images...>
+#   parity_vision embed    <model folder> <description.json or -> - - <images...>
+#   parity_vision detect   <model folder> <old model.onnx> <labels.txt> <images...>
+#   parity_vision faces    <buffalo_l folder> <det.json> <rec.json> <images...>
+#
+# A model folder holds the model and, where it ships no configuration, an objeck_model.json.
+# "classify" takes a folder alone ("-" for the old model) for models the old class cannot
+# run, and prints the top five, to compare with another runtime.
+#
+# Compile with: obc -src parity_vision -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect
+# Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+use System.Time;
+
+class ParityVision {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 5) {
+			"usage: parity_vision classify|detect|faces <folder> <old model|det.json> <labels|rec.json> <images...>"->PrintLine();
+			return;
+		};
+		images := String->New[args->Size() - 4];
+		each(i : images) {
+			images[i] := args[i + 4];
+		};
+
+		task := args[0];
+		if(task->Equals("classify")) {
+			Classify(args[1], args[2], args[3], images);
+		}
+		else if(task->Equals("embed")) {
+			Embed(args[1], args[2], images);
+		}
+		else if(task->Equals("detect")) {
+			Detect(args[1], args[2], args[3], images);
+		}
+		else if(task->Equals("faces")) {
+			Faces(args[1], args[2], args[3], images);
+		}
+		else {
+			"unknown task"->PrintLine();
+		};
+	}
+
+	function : Config(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		ep := System.Runtime->GetEnvironmentVariable("OBJECK_PARITY_EP");
+		ep := ep ?? "cpu";
+		config->Insert("ep", ep);
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	function : OldConfig() ~ Map<String, String> {
+		return Config(Nil);
+	}
+
+	function : Name(path : String) ~ String {
+		parts := path->Replace("\\", "/")->Split("/");
+		return parts[parts->Size() - 1];
+	}
+
+	# ------------------------------------------------------------------------ classification
+	function : Classify(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
+		classifier := ImageClassifier->New(folder, Config(Nil));
+		if(<>classifier->IsOpen()) {
+			classifier->GetError()->PrintLine();
+			return;
+		};
+		old : ResNetSession;
+		labels : String[];
+		if(<>old_model->Equals("-")) {
+			old := ResNetSession->New(old_model, OldConfig());
+			labels := classifier->GetLabels();
+		};
+
+		worst := 0.0;
+		differ := 0;
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			top := classifier->Classify(bytes, 5);
+			if(top = Nil) {
+				reason := classifier->GetError();
+				"{$name}: {$reason}"->PrintLine();
+				differ += 1;
+				continue;
+			};
+			line := name->Clone();
+			each(t : top) {
+				index := top[t]->GetIndex();
+				score := top[t]->GetScore();
+				line += " | {$index} {$score}";
+			};
+			line->PrintLine();
+
+			if(old <> Nil) {
+				result := old->Inference(bytes, 224, 224, labels);
+				confidences := result->GetConfidences();
+				scores := top[0]->GetScores();
+				each(c : scores) {
+					apart := (scores[c] - confidences[c])->Abs();
+					worst := apart > worst ? apart : worst;
+				};
+				if(result->GetId() <> top[0]->GetIndex()) {
+					differ += 1;
+					id := result->GetId();
+					theirs := confidences[id];
+					index := top[0]->GetIndex();
+					mine := scores[index];
+					"  {$name}: old's top is {$id} ({$theirs}), new's {$index} ({$mine})"->PrintLine();
+				};
+			};
+		};
+		if(old <> Nil) {
+			count := images->Size();
+			"old vs new over {$count} images: {$differ} with another top-1, largest score difference {$worst}"->PrintLine();
+		};
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 50; i += 1;) {
+			classifier->Classify(bytes);
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 20.0;
+		"new: {$new_time} ms an image"->PrintLine();
+		if(old <> Nil) {
+			timer->Start();
+			for(i := 0; i < 50; i += 1;) {
+				old->Inference(bytes, 224, 224, labels);
+			};
+			timer->End();
+			old_time := timer->GetElapsedTime() * 20.0;
+			"old: {$old_time} ms an image"->PrintLine();
+			old->Close();
+		};
+		classifier->Close();
+	}
+
+	# ------------------------------------------------------------------------ embeddings
+	# "-" for no description; prints each embedding, to compare with another runtime
+	function : Embed(folder : String, description : String, images : String[]) ~ Nil {
+		if(description->Equals("-")) {
+			description := Nil;
+		};
+		embedder := ImageEmbedder->New(folder, Config(description));
+		if(<>embedder->IsOpen()) {
+			embedder->GetError()->PrintLine();
+			return;
+		};
+		# the old-model argument is not used here
+		for(i := 1; i < images->Size(); i += 1;) {
+			values := embedder->Embed(FileReader->ReadBinaryFile(images[i]));
+			if(values = Nil) {
+				embedder->GetError()->PrintLine();
+				continue;
+			};
+			line := Name(images[i]);
+			each(v : values) {
+				value := values[v];
+				line += " {$value}";
+			};
+			line->PrintLine();
+		};
+		embedder->Close();
+	}
+
+	# ------------------------------------------------------------------------ detection
+	function : Detect(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
+		detector := ObjectDetector->New(folder, Config(Nil));
+		if(<>detector->IsOpen()) {
+			detector->GetError()->PrintLine();
+			return;
+		};
+		old := YoloSession->New(old_model, OldConfig());
+		labels := detector->GetLabels();
+
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			boxes := detector->Detect(bytes, 0.25);
+			if(boxes = Nil) {
+				reason := detector->GetError();
+				"{$name}: {$reason}"->PrintLine();
+				continue;
+			};
+			count := boxes->Size();
+			"{$name}: new {$count}"->PrintLine();
+			each(b : boxes) {
+				class_id := boxes[b]->GetClassId();
+				score := boxes[b]->GetScore();
+				x := boxes[b]->GetX();
+				y := boxes[b]->GetY();
+				right := x + boxes[b]->GetWidth();
+				bottom := y + boxes[b]->GetHeight();
+				"  new {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
+			};
+			result := old->Inference(bytes, 640, 640, 0.25, labels);
+			classes := result->GetClassifications();
+			each(c : classes) {
+				class_id := classes[c]->GetId();
+				score := classes[c]->GetConfidence();
+				bounds := classes[c]->GetBounds();
+				x := bounds->GetX();
+				y := bounds->GetY();
+				right := x + bounds->GetWidth();
+				bottom := y + bounds->GetHeight();
+				"  old {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
+			};
+		};
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 30; i += 1;) {
+			detector->Detect(bytes, 0.25);
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 1000.0 / 30.0;
+		timer->Start();
+		for(i := 0; i < 30; i += 1;) {
+			old->Inference(bytes, 640, 640, 0.25, labels);
+		};
+		timer->End();
+		old_time := timer->GetElapsedTime() * 1000.0 / 30.0;
+		"new: {$new_time} ms an image, old: {$old_time} ms"->PrintLine();
+		old->Close();
+		detector->Close();
+	}
+
+	# ------------------------------------------------------------------------ faces
+	function : Faces(folder : String, detect_description : String, embed_description : String,
+			images : String[]) ~ Nil {
+		detect := Config(detect_description);
+		detect->Insert("model", "det_10g.onnx");
+		detector := FaceDetector->New(folder, detect);
+		embed := Config(embed_description);
+		embed->Insert("model", "w600k_r50.onnx");
+		embedder := FaceEmbedder->New(folder, embed);
+		if(<>detector->IsOpen() | <>embedder->IsOpen()) {
+			reason := detector->GetError();
+			reason := reason ?? embedder->GetError();
+			reason->PrintLine();
+			return;
+		};
+		old := FaceSession->New("{$folder}/det_10g.onnx", "{$folder}/w600k_r50.onnx", OldConfig());
+
+		faces := 0;
+		unmatched := 0;
+		worst_box := 0.0;
+		least := 1.0;
+		least_same := 1.0;
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			boxes := detector->Detect(bytes, 0.5);
+			if(boxes = Nil) {
+				reason := detector->GetError();
+				"{$name}: {$reason}"->PrintLine();
+				continue;
+			};
+			theirs := old->Recognize(bytes, 0.5)->GetResults();
+			count := boxes->Size();
+			old_count := theirs->Size();
+			"{$name}: new {$count} faces, old {$old_count}"->PrintLine();
+			if(count <> old_count) {
+				unmatched += 1;
+			};
+
+			each(b : boxes) {
+				box := boxes[b];
+				# the old face nearest this one
+				best := -1;
+				apart := 1.0e18;
+				each(o : theirs) {
+					bounds := theirs[o]->GetDetection()->GetBounds();
+					d := (box->GetX() - bounds->GetX())->Abs() + (box->GetY() - bounds->GetY())->Abs();
+					if(d < apart) {
+						apart := d;
+						best := o;
+					};
+				};
+				if(best < 0) {
+					continue;
+				};
+				bounds := theirs[best]->GetDetection()->GetBounds();
+				# the old boxes are whole pixels and may leave the picture
+				d := (box->GetX() - bounds->GetX())->Abs();
+				e := (box->GetY() - bounds->GetY())->Abs();
+				f := (box->GetX() + box->GetWidth() - bounds->GetX() - bounds->GetWidth())->Abs();
+				g := (box->GetY() + box->GetHeight() - bounds->GetY() - bounds->GetHeight())->Abs();
+				worst_box := d > worst_box ? d : worst_box;
+				worst_box := e > worst_box ? e : worst_box;
+				worst_box := f > worst_box ? f : worst_box;
+				worst_box := g > worst_box ? g : worst_box;
+
+				mine := embedder->Embed(bytes, box);
+				if(mine = Nil) {
+					reason := embedder->GetError();
+					"  {$reason}"->PrintLine();
+					continue;
+				};
+				cosine := FaceEmbedder->Similarity(mine, theirs[best]->GetEmbedding());
+				score := box->GetScore();
+				old_score := theirs[best]->GetDetection()->GetScore();
+				"  score {$score} / {$old_score}, box apart {$d} {$e} {$f} {$g}, embedding cosine {$cosine}"->PrintLine();
+				least := cosine < least ? cosine : least;
+				faces += 1;
+
+				# the embedder alone: the old landmarks, so that both align the same points
+				old_marks := theirs[best]->GetDetection()->GetLandmarks();
+				same_points := embedder->Embed(bytes, ObjectBox->New(0, old_score, 0.0, 0.0, 1.0, 1.0, old_marks));
+				same := FaceEmbedder->Similarity(same_points, theirs[best]->GetEmbedding());
+				least_same := same < least_same ? same : least_same;
+
+				# how the new landmarks differ from the old, in the letterbox's own pixels: the old
+				# code took off half the padding, with its fraction, where the picture is pasted at a
+				# whole pixel
+				pixels := Image->LoadColor(bytes);
+				side := pixels->Columns() > pixels->Rows() ? pixels->Columns() : pixels->Rows();
+				ratio := 640.0 / side->ToFloat();
+				marks := box->GetLandmarks();
+				across := (marks[0] - old_marks[0]) * ratio;
+				down := (marks[1] - old_marks[1]) * ratio;
+				spread := 0.0;
+				each(k : marks) {
+					shift := k % 2 = 0 ? across : down;
+					d := ((marks[k] - old_marks[k]) * ratio - shift)->Abs();
+					spread := d > spread ? d : spread;
+				};
+				"    with the old landmarks: cosine {$same}; new - old landmarks, input pixels: {$across} {$down}, spread {$spread}"->PrintLine();
+			};
+		};
+		"{$faces} faces: largest box difference {$worst_box} px, least cosine {$least} ({$least_same} from the same landmarks); images with another count: {$unmatched}"->PrintLine();
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 20; i += 1;) {
+			boxes := detector->Detect(bytes, 0.5);
+			each(b : boxes) {
+				embedder->Embed(bytes, boxes[b]);
+			};
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 50.0;
+		timer->Start();
+		for(i := 0; i < 20; i += 1;) {
+			old->Recognize(bytes, 0.5);
+		};
+		timer->End();
+		old_time := timer->GetElapsedTime() * 50.0;
+		"new: {$new_time} ms an image, old: {$old_time} ms"->PrintLine();
+		old->Close();
+		detector->Close();
+		embedder->Close();
+	}
+}

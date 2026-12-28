@@ -9,8 +9,9 @@ use System.AI.Hub;
 use System.IO.Filesystem;
 
 #~
-Models that run on this machine: text embeddings and classification from BERT-family ONNX
-models, and the management of model files. ModelStore pins a project's models in a lock
+Models that run on this machine: text embeddings, classification and generation, image
+classification, object detection and faces, from ONNX model folders, and the management of
+model files. ModelStore pins a project's models in a lock
 file; ModelCache lists, verifies and removes what the cache holds.
 
 Compile with -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect. The
@@ -52,8 +53,9 @@ bundle API.LocalModels {
 	  is missing or is not held by the lock file. A cache that already holds the locked files is used without a request. A
 	  download that differs replaces nothing and is not kept.
 	- The folder Fetch and Add give holds nothing the task classes open that the lock file
-	  does not hold as it is: graphs, config.json, the tokenizer and its settings. Other files
-	  are not looked at, and a local folder is the project's own.
+	  does not hold as it is: graphs, config.json, the tokenizer and its settings,
+	  preprocessor_config.json and objeck_model.json. Other files are not looked at, and a
+	  local folder is the project's own.
 	- Update is the only call that moves a commit.
 
 	The licence the Hub reports is recorded and shown. It is not enforced, and nothing is

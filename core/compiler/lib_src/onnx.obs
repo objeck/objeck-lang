@@ -144,6 +144,10 @@ bundle API.Onnx {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing,
+	labels and output format from the model folder. This class is removed in the release after
+	2026.12.1.
+
 	YOLO inference session for object detection (v8 and above).
 	Supports YOLO11/YOLO12 with fused head, letterbox preprocessing,
 	and automatic FP16/FP32 input handling.
@@ -312,6 +316,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectDetector, whose Detect returns ObjectBox[]. This class is
+	removed with YoloSession, in the release after 2026.12.1.
+
 	YOLO inference result containing raw output, shape, dimensions and classifications
 	~#
 	class YoloResult {
@@ -474,6 +481,9 @@ each(cls in result->GetClassifications()) {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectBox. This class is removed with YoloSession, in the
+	release after 2026.12.1.
+
 	YOLO classification result for a single detected object
 	~#
 	class YoloClassification {
@@ -543,6 +553,9 @@ each(cls in result->GetClassifications()) {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ImageClassifier, which reads the input size, preprocessing and
+	labels from the model folder. This class is removed in the release after 2026.12.1.
+
 	ResNet inference session for image classification.
 	Performs ImageNet-style classification with softmax probability normalization.
 
@@ -703,6 +716,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Prediction, what ImageClassifier returns. This class is removed
+	with ResNetSession, in the release after 2026.12.1.
+
 	ResNet classification results containing per-class confidences and top-1 prediction
 	~#
 	class ResNetResult {
@@ -2480,6 +2496,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector, whose Detect returns ObjectBox[]. This class is
+	removed with FaceSession, in the release after 2026.12.1.
+
 	Collection of face detections returned by FaceSession->Detect().
 	Mirrors the OpenPoseResult pattern - C++ fills the detections field directly.
 	~#
@@ -2507,6 +2526,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder. This class is removed with
+	FaceSession, in the release after 2026.12.1.
+
 	Collection of face recognition results returned by FaceSession->Recognize().
 	Each entry contains a FaceDetection plus a 512-dim ArcFace embedding.
 	~#
@@ -2534,6 +2556,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectBox, which carries a face's five landmarks. This class is
+	removed with FaceSession, in the release after 2026.12.1.
+
 	Single face detection result from SCRFD, containing the bounding box,
 	confidence score, and five facial landmarks.
 	~#
@@ -2581,6 +2606,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceEmbedder, which returns the embedding of an ObjectBox. This
+	class is removed with FaceSession, in the release after 2026.12.1.
+
 	Face recognition result: detection plus 512-dim ArcFace embedding.
 	Use FaceSession->Compare() to measure similarity between two embeddings.
 	~#
@@ -2618,6 +2646,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder, which read the model's settings
+	from its folder. This class is removed in the release after 2026.12.1.
+
 	Face recognition session wrapping an SCRFD detector and an ArcFace recognizer.
 	Detect() returns bounding boxes and landmarks; Recognize() additionally extracts
 	512-dim embeddings for identity comparison via Compare().

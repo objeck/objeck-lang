@@ -1,0 +1,10 @@
+{
+ "task": "face-embedding",
+ "model": "face_embed.onnx",
+ "normalize": false,
+ "align": "arcface",
+ "image": {
+  "color": "rgb",
+  "scale": 1
+ }
+}

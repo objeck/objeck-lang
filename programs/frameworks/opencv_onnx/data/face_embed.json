@@ -1,0 +1,7 @@
+{
+  "task": "face-embedding",
+  "model": "w600k_r50.onnx",
+  "align": "arcface",
+  "image": { "color": "rgb", "scale": 1, "mean": [127.5, 127.5, 127.5],
+             "std": [127.5, 127.5, 127.5] }
+}

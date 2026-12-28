@@ -1,137 +1,120 @@
 #~~
-# Face recognition demo — SCRFD detector + ArcFace recognizer (InsightFace buffalo_l)
-# Tests: detection, embedding dimension, same-person similarity, different-person dissimilarity
+# Face recognition demo -- an SCRFD detector and an ArcFace embedder (InsightFace buffalo_l)
+# Tests: detection, embedding length, same-person similarity, different-person dissimilarity
 #
-# Models required (~191 MB, from InsightFace buffalo_l):
+# Models required (~191 MB, from InsightFace buffalo_l; non-commercial research licence):
 #   curl -L -o buffalo_l.zip \
 #     https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
 #   unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx -d data/models/
+# The two descriptions they need, data/face_detect.json and data/face_embed.json, are here.
 #
 # Guide: https://github.com/objeck/objeck-lang/blob/master/docs/MODELS.md#onnx-models
 ~~#
 
-use System.IO.Filesystem, API.OpenCV, API.Onnx;
+use System.IO.Filesystem, API.LocalModels, Collection;
 
 class DemoFace {
-	@DET_MODEL : static : String;
-	@REC_MODEL : static : String;
-	@IMG_DIR   : static : String;
-	@THRESHOLD : static : Float;
+	@detector : static : FaceDetector;
+	@embedder : static : FaceEmbedder;
 
-	function : Init() ~ Nil {
-		@DET_MODEL := "./data/models/det_10g.onnx";
-		@REC_MODEL := "./data/models/w600k_r50.onnx";
-		@IMG_DIR   := "./data/faces/";
-		@THRESHOLD := 0.35;
+	function : Described(name : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("description", "../{$name}.json");
+		return config;
 	}
 
-	function : LoadImage(path : String) ~ Byte[] {
-		img := Image->Load(path);
-		if(img = Nil | img->IsEmpty()) {
+	function : LoadImage(name : String) ~ Byte[] {
+		path := "./data/faces/{$name}";
+		bytes := FileReader->ReadBinaryFile(path);
+		if(bytes = Nil) {
 			"  [warn] cannot load: {$path}"->PrintLine();
+		};
+		return bytes;
+	}
+
+	# the embedding of the first face of a picture, or Nil
+	function : Embedding(name : String) ~ Float[] {
+		bytes := LoadImage(name);
+		if(bytes = Nil) {
 			return Nil;
 		};
-		return img->Convert(Image->Format->JPEG);
+		faces := @detector->Detect(bytes, 0.5);
+		if(faces = Nil) {
+			@detector->GetError()->PrintLine();
+			return Nil;
+		};
+		if(faces->Size() = 0) {
+			"  No face in {$name}"->PrintLine();
+			return Nil;
+		};
+		return @embedder->Embed(bytes, faces[0]);
 	}
 
-	function : RunDetectionTest(session : FaceSession) ~ Nil {
+	function : RunDetectionTest() ~ Nil {
 		"\n--- Detection test ---"->PrintLine();
-		img := LoadImage(@IMG_DIR + "group.jpg");
-		if(img = Nil) { "  SKIP"->PrintLine(); return; };
+		bytes := LoadImage("group.jpg");
+		if(bytes = Nil) { "  SKIP"->PrintLine(); return; };
 
-		result := session->Detect(img, 0.5);
-		if(result = Nil) { "  No result returned"->PrintLine(); return; };
+		faces := @detector->Detect(bytes, 0.5);
+		if(faces = Nil) { @detector->GetError()->PrintLine(); return; };
 
-		n := result->GetSize();
+		n := faces->Size();
 		"  Detected {$n} face(s):"->PrintLine();
-		dets := result->GetDetections();
-		for(i := 0; i < n; i += 1;) {
-			info := dets[i]->ToString();
+		each(i : faces) {
+			info := faces[i]->ToString();
 			"  [{$i}] {$info}"->PrintLine();
 		};
 	}
 
-	function : RunEmbeddingDimTest(session : FaceSession) ~ Nil {
-		"\n--- Embedding dimension / norm test ---"->PrintLine();
-		img := LoadImage(@IMG_DIR + "person_a_1.jpg");
-		if(img = Nil) { "  SKIP"->PrintLine(); return; };
+	function : RunEmbeddingTest() ~ Nil {
+		"\n--- Embedding length test ---"->PrintLine();
+		embedding := Embedding("person_a_1.jpg");
+		if(embedding = Nil) { "  SKIP"->PrintLine(); return; };
 
-		result := session->Recognize(img, 0.5);
-		if(result = Nil | result->GetSize() = 0) {
-			"  No face detected"->PrintLine(); return;
-		};
-
-		faces := result->GetResults();
-		emb := faces[0]->GetEmbedding();
-		n   := emb->Size();
+		n := embedding->Size();
 		"  Embedding size: {$n}"->PrintLine();
 		if(n = 512) { "  Result: PASS"->PrintLine(); }
 		else { "  Result: FAIL (expected 512)"->PrintLine(); };
 	}
 
-	function : RunSamePersonTest(session : FaceSession) ~ Nil {
-		"\n--- Same-person test (expect sim > {$@THRESHOLD}) ---"->PrintLine();
+	# above 0.35, ArcFace's embeddings are one person
+	function : Compare(first : String, second : String, same : Bool) ~ Nil {
+		a := Embedding(first);
+		b := Embedding(second);
+		if(a = Nil | b = Nil) { "  SKIP"->PrintLine(); return; };
 
-		img1 := LoadImage(@IMG_DIR + "person_a_1.jpg");
-		img2 := LoadImage(@IMG_DIR + "person_a_2.jpg");
-		if(img1 = Nil | img2 = Nil) { "  SKIP"->PrintLine(); return; };
-
-		r1 := session->Recognize(img1, 0.5);
-		r2 := session->Recognize(img2, 0.5);
-
-		if(r1 = Nil | r1->GetSize() = 0) { "  No face in person_a_1.jpg"->PrintLine(); return; };
-		if(r2 = Nil | r2->GetSize() = 0) { "  No face in person_a_2.jpg"->PrintLine(); return; };
-
-		r1_faces := r1->GetResults();
-		r2_faces := r2->GetResults();
-		sim := FaceSession->Compare(r1_faces[0]->GetEmbedding(), r2_faces[0]->GetEmbedding());
-		"  Similarity: {$sim}"->PrintLine();
-		if(sim > @THRESHOLD) {
-			"  Result: SAME [pass]"->PrintLine();
-		}
-		else {
-			"  Result: DIFFERENT [fail]"->PrintLine();
-		};
-	}
-
-	function : RunDifferentPersonTest(session : FaceSession) ~ Nil {
-		"\n--- Different-person test (expect sim < {$@THRESHOLD}) ---"->PrintLine();
-
-		img1 := LoadImage(@IMG_DIR + "person_a_1.jpg");
-		img2 := LoadImage(@IMG_DIR + "person_b_1.jpg");
-		if(img1 = Nil | img2 = Nil) { "  SKIP"->PrintLine(); return; };
-
-		r1 := session->Recognize(img1, 0.5);
-		r2 := session->Recognize(img2, 0.5);
-
-		if(r1 = Nil | r1->GetSize() = 0) { "  No face in person_a_1.jpg"->PrintLine(); return; };
-		if(r2 = Nil | r2->GetSize() = 0) { "  No face in person_b_1.jpg"->PrintLine(); return; };
-
-		r1_faces := r1->GetResults();
-		r2_faces := r2->GetResults();
-		sim := FaceSession->Compare(r1_faces[0]->GetEmbedding(), r2_faces[0]->GetEmbedding());
-		"  Similarity: {$sim}"->PrintLine();
-		if(sim > @THRESHOLD) {
-			"  Result: SAME [fail]"->PrintLine();
-		}
-		else {
-			"  Result: DIFFERENT [pass]"->PrintLine();
-		};
+		similarity := FaceEmbedder->Similarity(a, b);
+		"  Similarity: {$similarity}"->PrintLine();
+		said := similarity > 0.35 ? "SAME" : "DIFFERENT";
+		passed := (similarity > 0.35) = same ? "pass" : "fail";
+		"  Result: {$said} [{$passed}]"->PrintLine();
 	}
 
 	function : Main(args : String[]) ~ Nil {
-		Init();
 		"=== Face recognition demo (SCRFD + ArcFace) ==="->PrintLine();
 		"Loading models..."->PrintLine();
 
-		session := FaceSession->New(@DET_MODEL, @REC_MODEL);
+		@detector := FaceDetector->New("./data/models", Described("face_detect"));
+		if(<>@detector->IsOpen()) {
+			@detector->GetError()->ErrorLine();
+			return;
+		};
+		@embedder := FaceEmbedder->New("./data/models", Described("face_embed"));
+		if(<>@embedder->IsOpen()) {
+			@embedder->GetError()->ErrorLine();
+			@detector->Close();
+			return;
+		};
 
-		RunDetectionTest(session);
-		RunEmbeddingDimTest(session);
-		RunSamePersonTest(session);
-		RunDifferentPersonTest(session);
+		RunDetectionTest();
+		RunEmbeddingTest();
+		"\n--- Same-person test (expect similarity > 0.35) ---"->PrintLine();
+		Compare("person_a_1.jpg", "person_a_2.jpg", true);
+		"\n--- Different-person test (expect similarity < 0.35) ---"->PrintLine();
+		Compare("person_a_1.jpg", "person_b_1.jpg", false);
 
 		"\nDone."->PrintLine();
-		session->Close();
+		@detector->Close();
+		@embedder->Close();
 	}
 }

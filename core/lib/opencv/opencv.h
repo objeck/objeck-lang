@@ -17,6 +17,8 @@
 // are still 4.x, which has no such header, hence the version guard.
 #if defined(CV_VERSION_MAJOR) && CV_VERSION_MAJOR >= 5
 #include <opencv2/geometry/2d.hpp>
+// estimateAffinePartial2D, for the landmark alignment
+#include <opencv2/geometry/3d.hpp>
 #endif
 
 #include "../../vm/lib_api.h"

@@ -4597,6 +4597,170 @@
 				}
 			}
 		},
+		"API.LocalModels.DetectionDecoder": {
+			"description": "Turns a detection graph's outputs into boxes. ObjectDetector and FaceDetector read the outputs of the models they know with decoders of their own (\"yolo-v8\" and \"scrfd\" in a model description); a program writes one of these for any other.\n\nA decoder says what the model found, in the pixels of the model's input. The detector maps the boxes onto the image, drops the overlapping ones of a class and names them.",
+			"functions": {
+				"Decode": {
+					"descriptions": ["**Reads one image's outputs.**\n\n```method : public : virutal : Decode(outputs:Vector&lt;Tensor&gt;, input_width:Int, input_height:Int, threshold:Float) ~ ObjectBox[]```\n\n\n\noutputs: Vector&lt;Tensor&gt;\n\ninput_width: Int\n\ninput_height: Int\n\nthreshold: Float\n\nreturn: ObjectBox[]"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : virutal : GetError() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.LocalModels.FaceDetector": {
+			"description": "Finds faces in a picture and their five landmarks, with a model in a folder. InsightFace's SCRFD detectors (det_10g.onnx of buffalo_l, for one) ship no configuration, so the folder needs a description, below.\n\nOf two boxes that overlap by more than \"iou\" (0.4) of their union, the one with the lower score is dropped. InsightFace publishes buffalo_l's weights for non-commercial research.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Detect": {
+					"descriptions": ["**The faces in an image.**\n\n```method : public : Detect(image:Byte[], threshold:Float) ~ ObjectBox[]```\n\n\n\nimage: Byte[]\n\nthreshold: Float\n\nreturn: ObjectBox[]"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["****\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings, as ImageClassifier takes them.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;", "**Opens the model of a folder whose outputs a decoder of the program's own reads.**\n\n```New(folder:String, decoder:DetectionDecoder)```\n\n\n\nfolder: String\n\ndecoder: DetectionDecoder", "**Opens the model of a folder with settings and a decoder of the program's own.**\n\n```New(folder:String, config:Map&lt;String,String&gt;, decoder:DetectionDecoder)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;\n\ndecoder: DetectionDecoder"]
+				}
+			}
+		},
+		"API.LocalModels.FaceEmbedder": {
+			"description": "A face as a list of numbers that is near another picture's of the same person, with a model in a folder (ArcFace, as w600k_r50.onnx of InsightFace's buffalo_l). The face FaceDetector found is first turned and scaled so that its five landmarks lie where the model was trained to see them. The folder needs a description:",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Embed": {
+					"descriptions": ["**The embedding of one face of an image.**\n\n```method : public : Embed(image:Byte[], face:ObjectBox) ~ Float[]```\n\n\n\nimage: Byte[]\n\nface: ObjectBox\n\nreturn: Float[]"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["****\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings, as ImageClassifier takes them.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"Similarity": {
+					"descriptions": ["**How alike two faces' embeddings are: the cosine of the angle between them.**\n\n```function : Similarity(a:Float[], b:Float[]) ~ Float```\n\n\n\na: Float[]\n\nb: Float[]\n\nreturn: Float"]
+				}
+			}
+		},
+		"API.LocalModels.ImageClassifier": {
+			"description": "Names what is in a picture, with a model in a folder. It runs on this machine through ONNX Runtime and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else the description's \"model\", else model.onnx, else onnx/model.onnx | | how an image becomes the input | preprocessor_config.json; the description's \"image\" overrides it | | where the colors are | the description's \"layout\", else the graph's shape, else (with a preprocessor_config.json) before the height | | the labels | the description's \"labels\", else config.json's id2label, else LABEL_0, LABEL_1, ... | | how logits become scores | the description's \"activation\", else config.json's problem_type |\n\nA folder a Hugging Face export wrote needs nothing more. A model with no such files, as the ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the \"description\" option names):",
+			"functions": {
+				"Classify": {
+					"descriptions": ["**The likeliest label of an image.**\n\n```method : public : Classify(image:Byte[]) ~ Prediction```\n\n\n\nimage: Byte[]\n\nreturn: Prediction", "**The likeliest labels of an image, best first.**\n\n```method : public : Classify(image:Byte[], top_k:Int) ~ Prediction[]```\n\n\n\nimage: Byte[]\n\ntop_k: Int\n\nreturn: Prediction[]"]
+				},
+				"Close": {
+					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLabels": {
+					"descriptions": ["****\n\n```method : public : GetLabels() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"IsOpen": {
+					"descriptions": ["****\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph and \"description\" a model description, each relative to the folder; every other entry is a session option.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				}
+			}
+		},
+		"API.LocalModels.ImageEmbedder": {
+			"description": "A picture as a list of numbers that is near another's when the two are alike, with a model in a folder (CLIP's or SigLIP's image tower, DINOv2 and the like).\n\nThe folder says what it says for ImageClassifier. The description may also name the graph's \"output\" (without it: the only one, else image_embeds, pooler_output or embeddings) and set \"normalize\" to false, to keep the numbers as the model gives them rather than scaled to length 1. An output with a row for each patch, [1, patches, size], as the last_hidden_state of a ViT or DINOv2 export, needs \"pooling\": \"cls\" for the first row, or \"mean\" for the mean of the rows.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Embed": {
+					"descriptions": ["**The embedding of an image.**\n\n```method : public : Embed(image:Byte[]) ~ Float[]```\n\n\n\nimage: Byte[]\n\nreturn: Float[]"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["****\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings, as ImageClassifier takes them.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"Similarity": {
+					"descriptions": ["**How alike two embeddings are: the cosine of the angle between them.**\n\n```function : Similarity(a:Float[], b:Float[]) ~ Float```\n\n\n\na: Float[]\n\nb: Float[]\n\nreturn: Float"]
+				}
+			}
+		},
+		"API.LocalModels.ImageInput": {
+			"description": "An image as a model takes it: the tensor's numbers and shape, and how a point of it maps back to the image it came from.",
+			"functions": {
+				"GetData": {
+					"descriptions": ["****\n\n```method : public : GetData() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"GetHeight": {
+					"descriptions": ["****\n\n```method : public : GetHeight() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetImageHeight": {
+					"descriptions": ["****\n\n```method : public : GetImageHeight() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetImageWidth": {
+					"descriptions": ["****\n\n```method : public : GetImageWidth() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetShape": {
+					"descriptions": ["****\n\n```method : public : GetShape() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
+				"GetWidth": {
+					"descriptions": ["****\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"ToImageX": {
+					"descriptions": ["**Where a point of the model's input lies in the image. It is not held to the image's edges: a point of a letterbox's padding lies outside.**\n\n```method : public : ToImageX(x:Float) ~ Float```\n\n\n\nx: Float\n\nreturn: Float"]
+				},
+				"ToImageY": {
+					"descriptions": ["****\n\n```method : public : ToImageY(y:Float) ~ Float```\n\n\n\ny: Float\n\nreturn: Float"]
+				}
+			}
+		},
+		"API.LocalModels.ImagePreprocessor": {
+			"description": "How an image becomes a model's input: resized, perhaps cropped, its channels ordered and each pixel scaled, (pixel * scale - mean) / std.\n\nThe task classes build one from the model's folder, so a program needs this only to feed a graph of its own through API.Onnx.Session. A new one does not resize, gives the channels red, green, blue, one after another (NCHW), and the pixels as they are.",
+			"functions": {
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Prepare": {
+					"descriptions": ["**Makes a model's input of an image.**\n\n```method : public : Prepare(image:Byte[]) ~ ImageInput```\n\n\n\nimage: Byte[]\n\nreturn: ImageInput"]
+				},
+				"SetCenterCrop": {
+					"descriptions": ["**Cuts the middle out of the resized image. A side shorter than the crop is filled with black on both sides.**\n\n```method : public : SetCenterCrop(width:Int, height:Int) ~ ImagePreprocessor```\n\n\n\nwidth: Int\n\nheight: Int\n\nreturn: ImagePreprocessor"]
+				},
+				"SetFilter": {
+					"descriptions": ["**Resizes with one of Pillow's filters, giving Python's pixels. Without it the resize is OpenCV's bilinear.**\n\n```method : public : SetFilter(filter:ResampleFilter) ~ ImagePreprocessor```\n\n\n\nfilter: ResampleFilter\n\nreturn: ImagePreprocessor"]
+				},
+				"SetLetterbox": {
+					"descriptions": ["**Resizes to fit a size keeping the image's shape, and fills the rest, half on each side, with a gray.**\n\n```method : public : SetLetterbox(width:Int, height:Int, pad:Int) ~ ImagePreprocessor```\n\n\n\nwidth: Int\n\nheight: Int\n\npad: Int\n\nreturn: ImagePreprocessor"]
+				},
+				"SetNormalization": {
+					"descriptions": ["**Sets what is done to each pixel: (pixel * scale - mean) / std.**\n\n```method : public : SetNormalization(scale:Float, mean:Float[], std:Float[]) ~ ImagePreprocessor```\n\n\n\nscale: Float\n\nmean: Float[]\n\nstd: Float[]\n\nreturn: ImagePreprocessor"]
+				},
+				"SetPlanar": {
+					"descriptions": ["**Sets the tensor's layout.**\n\n```method : public : SetPlanar(planar:Bool) ~ ImagePreprocessor```\n\n\n\nplanar: Bool\n\nreturn: ImagePreprocessor"]
+				},
+				"SetRgb": {
+					"descriptions": ["**Sets the order of the channels.**\n\n```method : public : SetRgb(rgb:Bool) ~ ImagePreprocessor```\n\n\n\nrgb: Bool\n\nreturn: ImagePreprocessor"]
+				},
+				"SetShortestEdge": {
+					"descriptions": ["**Resizes so that the image's shorter side has a length, keeping its shape. The longer side is cut down to whole pixels, as Python's image processors do.**\n\n```method : public : SetShortestEdge(edge:Int) ~ ImagePreprocessor```\n\n\n\nedge: Int\n\nreturn: ImagePreprocessor"]
+				},
+				"SetStretch": {
+					"descriptions": ["**Resizes to a size, whatever the image's shape.**\n\n```method : public : SetStretch(width:Int, height:Int) ~ ImagePreprocessor```\n\n\n\nwidth: Int\n\nheight: Int\n\nreturn: ImagePreprocessor"]
+				}
+			}
+		},
 		"API.LocalModels.ModelCache": {
 			"description": "The local model cache, which HubClient and ModelStore fill: what is in it, whether it is still what was downloaded, and removing it.\n\nEach snapshot has a manifest of its files' sizes and SHA-256, written when they pass their checks. A snapshot cached before there were manifests has none: it is listed as unverified, and is not removed, until it is fetched again or matched against a lock file. Remove deletes only snapshots whose manifest lists all they hold, never from Python's cache, and never through a link.",
 			"functions": {
@@ -4658,8 +4822,66 @@
 				}
 			}
 		},
+		"API.LocalModels.ObjectBox": {
+			"description": "One thing found in an image: what it is, how sure the model is, and the box around it in the image's own pixels. A face also has its five landmarks.",
+			"functions": {
+				"GetClassId": {
+					"descriptions": ["****\n\n```method : public : GetClassId() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetHeight": {
+					"descriptions": ["****\n\n```method : public : GetHeight() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetLabel": {
+					"descriptions": ["****\n\n```method : public : GetLabel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLandmarks": {
+					"descriptions": ["**A face's five points, x then y for each: left eye, right eye, nose, left and right corner of the mouth, as seen in the image.**\n\n```method : public : GetLandmarks() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"GetScore": {
+					"descriptions": ["****\n\n```method : public : GetScore() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetWidth": {
+					"descriptions": ["****\n\n```method : public : GetWidth() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetX": {
+					"descriptions": ["****\n\n```method : public : GetX() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetY": {
+					"descriptions": ["****\n\n```method : public : GetY() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"New": {
+					"descriptions": ["**A box, as a DetectionDecoder makes it.**\n\n```New(class_id:Int, score:Float, x:Float, y:Float, width:Float, height:Float)```\n\n\n\nclass_id: Int\n\nscore: Float\n\nx: Float\n\ny: Float\n\nwidth: Float\n\nheight: Float", "**A box with landmarks, as a face decoder makes it.**\n\n```New(class_id:Int, score:Float, x:Float, y:Float, width:Float, height:Float, landmarks:Float[])```\n\n\n\nclass_id: Int\n\nscore: Float\n\nx: Float\n\ny: Float\n\nwidth: Float\n\nheight: Float\n\nlandmarks: Float[]"]
+				},
+				"ToString": {
+					"descriptions": ["****\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.LocalModels.ObjectDetector": {
+			"description": "Finds objects in a picture, with a model in a folder. It reads the folder as ImageClassifier does, and needs to know in addition how the graph's outputs are read: the description's \"decoder\" (\"yolo-v8\", for Ultralytics exports of YOLOv8 and later), or a DetectionDecoder of the program's own. An Ultralytics export needs a description:",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Detect": {
+					"descriptions": ["**The objects in an image.**\n\n```method : public : Detect(image:Byte[], threshold:Float) ~ ObjectBox[]```\n\n\n\nimage: Byte[]\n\nthreshold: Float\n\nreturn: ObjectBox[]"]
+				},
+				"GetError": {
+					"descriptions": ["****\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLabels": {
+					"descriptions": ["****\n\n```method : public : GetLabels() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"IsOpen": {
+					"descriptions": ["****\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings, as ImageClassifier takes them.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;", "**Opens the model of a folder whose outputs a decoder of the program's own reads.**\n\n```New(folder:String, decoder:DetectionDecoder)```\n\n\n\nfolder: String\n\ndecoder: DetectionDecoder", "**Opens the model of a folder with settings and a decoder of the program's own.**\n\n```New(folder:String, config:Map&lt;String,String&gt;, decoder:DetectionDecoder)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;\n\ndecoder: DetectionDecoder"]
+				}
+			}
+		},
 		"API.LocalModels.Prediction": {
-			"description": "One text's classification: the top label, its score, and every label's score in label order.",
+			"description": "One classification, of a text or an image: the top label, its score, and every label's score in label order.",
 			"functions": {
 				"GetIndex": {
 					"descriptions": ["**The top label's index.**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
@@ -6634,7 +6856,7 @@
 			}
 		},
 		"API.Onnx.FaceDetection": {
-			"description": "Single face detection result from SCRFD, containing the bounding box, confidence score, and five facial landmarks.",
+			"description": "Deprecated: use API.LocalModels' ObjectBox, which carries a face's five landmarks. This class is removed with FaceSession, in the release after 2026.12.1.\n\nSingle face detection result from SCRFD, containing the bounding box, confidence score, and five facial landmarks.",
 			"functions": {
 				"GetBounds": {
 					"descriptions": ["**Bounding box in original image coordinates.**\n\n```method : public : GetBounds() ~ Rect```\n\n\n\nreturn: Rect"]
@@ -6651,7 +6873,7 @@
 			}
 		},
 		"API.Onnx.FaceDetectionResult": {
-			"description": "Collection of face detections returned by FaceSession->Detect(). Mirrors the OpenPoseResult pattern - C++ fills the detections field directly.",
+			"description": "Deprecated: use API.LocalModels' FaceDetector, whose Detect returns ObjectBox[]. This class is removed with FaceSession, in the release after 2026.12.1.\n\nCollection of face detections returned by FaceSession->Detect(). Mirrors the OpenPoseResult pattern - C++ fills the detections field directly.",
 			"functions": {
 				"GetDetections": {
 					"descriptions": ["**Array of detected faces (bounding boxes + landmarks).**\n\n```method : public : GetDetections() ~ FaceDetection[]```\n\n\n\nreturn: FaceDetection[]"]
@@ -6662,7 +6884,7 @@
 			}
 		},
 		"API.Onnx.FaceRecognitionResult": {
-			"description": "Collection of face recognition results returned by FaceSession->Recognize(). Each entry contains a FaceDetection plus a 512-dim ArcFace embedding.",
+			"description": "Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder. This class is removed with FaceSession, in the release after 2026.12.1.\n\nCollection of face recognition results returned by FaceSession->Recognize(). Each entry contains a FaceDetection plus a 512-dim ArcFace embedding.",
 			"functions": {
 				"GetResults": {
 					"descriptions": ["**Array of face results (detection + embedding).**\n\n```method : public : GetResults() ~ FaceResult[]```\n\n\n\nreturn: FaceResult[]"]
@@ -6673,7 +6895,7 @@
 			}
 		},
 		"API.Onnx.FaceResult": {
-			"description": "Face recognition result: detection plus 512-dim ArcFace embedding. Use FaceSession->Compare() to measure similarity between two embeddings.",
+			"description": "Deprecated: use API.LocalModels' FaceEmbedder, which returns the embedding of an ObjectBox. This class is removed with FaceSession, in the release after 2026.12.1.\n\nFace recognition result: detection plus 512-dim ArcFace embedding. Use FaceSession->Compare() to measure similarity between two embeddings.",
 			"functions": {
 				"GetDetection": {
 					"descriptions": ["**The face detection (bounding box + landmarks).**\n\n```method : public : GetDetection() ~ FaceDetection```\n\n\n\nreturn: FaceDetection"]
@@ -6687,7 +6909,7 @@
 			}
 		},
 		"API.Onnx.FaceSession": {
-			"description": "Face recognition session wrapping an SCRFD detector and an ArcFace recognizer. Detect() returns bounding boxes and landmarks; Recognize() additionally extracts 512-dim embeddings for identity comparison via Compare().",
+			"description": "Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder, which read the model's settings from its folder. This class is removed in the release after 2026.12.1.\n\nFace recognition session wrapping an SCRFD detector and an ArcFace recognizer. Detect() returns bounding boxes and landmarks; Recognize() additionally extracts 512-dim embeddings for identity comparison via Compare().",
 			"functions": {
 				"Compare": {
 					"descriptions": ["**Compute cosine similarity between two L2-normalised ArcFace embeddings. Returns a value in [-1, 1]; typically >0.35 indicates the same person.**\n\n```function : Compare(emb1:Float[], emb2:Float[]) ~ Float```\n\n\n\nemb1: Float[]\n\nemb2: Float[]\n\nreturn: Float\n\n```\nr1 := session->Recognize(image1, 0.5);\nr2 := session->Recognize(image2, 0.5);\nsim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults()[0]->GetEmbedding());\n\"Same person? {$sim > 0.35}\"->PrintLine();\n```"]
@@ -6935,7 +7157,7 @@
 			}
 		},
 		"API.Onnx.ResNetResult": {
-			"description": "ResNet classification results containing per-class confidences and top-1 prediction",
+			"description": "Deprecated: use API.LocalModels' Prediction, what ImageClassifier returns. This class is removed with ResNetSession, in the release after 2026.12.1.\n\nResNet classification results containing per-class confidences and top-1 prediction",
 			"functions": {
 				"GetConfidence": {
 					"descriptions": ["**Get classification confidence**\n\n```method : public : GetConfidence() ~ Float```\n\n\n\nreturn: Float\n\n```\n\"Confidence: {$result->GetConfidence()}\"->PrintLine();\n```"]
@@ -6958,7 +7180,7 @@
 			}
 		},
 		"API.Onnx.ResNetSession": {
-			"description": "ResNet inference session for image classification. Performs ImageNet-style classification with softmax probability normalization.",
+			"description": "Deprecated: use API.LocalModels' ImageClassifier, which reads the input size, preprocessing and labels from the model folder. This class is removed in the release after 2026.12.1.\n\nResNet inference session for image classification. Performs ImageNet-style classification with softmax probability normalization.",
 			"functions": {
 				"Inference": {
 					"descriptions": ["**ResNet image inference**\n\n```method : public : Inference(image:Byte[], height:Int, labels:String[]) ~ API.Onnx.ResNetResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nlabels: String[]\n\nreturn: API.Onnx.ResNetResult\n\n```\nlabels := [\"cat\", \"dog\", \"bird\"];\nsession := ResNetSession->New(\"resnet50.onnx\");\nimage := FileReader->ReadBinaryFile(\"animal.jpg\");\nresult := session->Inference(image, 224, 224, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  \"Top class: {$result->GetName()} ({$result->GetConfidence()})\"->PrintLine();\n};\nsession->Close();\n```"]
@@ -7044,7 +7266,7 @@
 			}
 		},
 		"API.Onnx.YoloClassification": {
-			"description": "YOLO classification result for a single detected object",
+			"description": "Deprecated: use API.LocalModels' ObjectBox. This class is removed with YoloSession, in the release after 2026.12.1.\n\nYOLO classification result for a single detected object",
 			"functions": {
 				"GetBounds": {
 					"descriptions": ["**Get classification bounds**\n\n```method : public : GetBounds() ~ Rect```\n\n\n\nreturn: Rect"]
@@ -7067,7 +7289,7 @@
 			}
 		},
 		"API.Onnx.YoloResult": {
-			"description": "YOLO inference result containing raw output, shape, dimensions and classifications",
+			"description": "Deprecated: use API.LocalModels' ObjectDetector, whose Detect returns ObjectBox[]. This class is removed with YoloSession, in the release after 2026.12.1.\n\nYOLO inference result containing raw output, shape, dimensions and classifications",
 			"functions": {
 				"GetClassifications": {
 					"descriptions": ["**Gets an array of classifications**\n\n```method : public : GetClassifications() ~ YoloClassification[]```\n\n\n\nreturn: YoloClassification[]\n\n```\neach(cls in result->GetClassifications()) {\n  \"{$cls->GetName()} ({$cls->GetConfidence()})\"->PrintLine();\n};\n```"]
@@ -7096,7 +7318,7 @@
 			}
 		},
 		"API.Onnx.YoloSession": {
-			"description": "YOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.",
+			"description": "Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing, labels and output format from the model folder. This class is removed in the release after 2026.12.1.\n\nYOLO inference session for object detection (v8 and above). Supports YOLO11/YOLO12 with fused head, letterbox preprocessing, and automatic FP16/FP32 input handling.",
 			"functions": {
 				"Inference": {
 					"descriptions": ["**Yolo image inference, support for models v8 and above**\n\n```method : public : Inference(image:Byte[], height:Int, conf_threshold:Float, labels:String[]) ~ API.Onnx.YoloResult```\n\n\n\nimage: Byte[]\n\nheight: Int\n\nwidth: Int\n\nconf_threshold: Float\n\nlabels: String[]\n\nreturn: API.Onnx.YoloResult\n\n```\nlabels := [\"person\", \"car\", \"dog\"];\nsession := YoloSession->New(\"yolo11n.onnx\");\nimage := FileReader->ReadBinaryFile(\"photo.jpg\");\nresult := session->Inference(image, 640, 640, 0.5, labels);\nif(result <> Nil) {   # Nil when the image or the session is bad\n  each(cls in result->GetClassifications()) {\n    \"{$cls->GetName()}: {$cls->GetConfidence()}\"->PrintLine();\n  };\n};\nsession->Close();\n```"]
@@ -8614,6 +8836,9 @@
 				"AdaptiveThreshold": {
 					"descriptions": ["**Applies an adaptive threshold to an array**\n\n```method : public : AdaptiveThreshold(maxval:Float, adaptive_method:Int, threshold_type:Int, block_size:Int, C:Float) ~ Image```\n\n\n\nmaxval: Float\n\nadaptive_method: Int\n\nthreshold_type: Int\n\nblock_size: Int\n\nC: Float\n\nreturn: Image"]
 				},
+				"AlignPoints": {
+					"descriptions": ["**Warps the image so that the points given land on the targets as nearly as a rotation, a scale and a shift can put them, and cuts out width x height. This is how a face is aligned to the five points its recognizer was trained on.**\n\n```method : public : AlignPoints(points:Float[], targets:Float[], width:Int, height:Int) ~ API.OpenCV.Image```\n\n\n\npoints: Float[]\n\ntargets: Float[]\n\nwidth: Int\n\nheight: Int\n\nreturn: API.OpenCV.Image"]
+				},
 				"BilateralFilter": {
 					"descriptions": ["**Applies bilateral filter to the image**\n\n```method : public : BilateralFilter(d:Int, sigmaColor:Float, sigmaSpace:Float) ~ Image```\n\n\n\nd: Int\n\nsigmaColor: Float\n\nsigmaSpace: Float\n\nreturn: Image"]
 				},
@@ -8680,6 +8905,9 @@
 				"Load": {
 					"descriptions": ["**Load image from file**\n\n```function : Load(image_path:String) ~ API.OpenCV.Image```\n\n\n\nimage_path: String\n\nreturn: API.OpenCV.Image\n\n```\nimage := Image->Load(\"photo.jpg\");\nif(<>image->IsEmpty()) {\n  \"Loaded: {$image->Columns()}x{$image->Rows()}\"->PrintLine();\n};\n```", "**Load image from bytes**\n\n```function : Load(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nraw := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->Load(raw);\n\"Rows: {$image->Rows()}, Cols: {$image->Columns()}\"->PrintLine();\n```"]
 				},
+				"LoadColor": {
+					"descriptions": ["**Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image and one with an alpha channel become three channels, and the EXIF orientation is applied. Load keeps what the file holds; a model wants this one.**\n\n```function : LoadColor(image_bytes:Byte[]) ~ API.OpenCV.Image```\n\n\n\nimage_bytes: Byte[]\n\nreturn: API.OpenCV.Image\n\n```\nbytes := System.IO.Filesystem.FileReader->ReadBinaryFile(\"photo.jpg\");\nimage := Image->LoadColor(bytes);\n```"]
+				},
 				"MedianBlur": {
 					"descriptions": ["**Applies median blur to the image**\n\n```method : public : MedianBlur(ksize:Int) ~ Image```\n\n\n\nksize: Int\n\nreturn: Image\n\n```\nimage := Image->Load(\"noisy.jpg\");\ndenoised := image->MedianBlur(3);\ndenoised->Save(\"denoised.jpg\");\n```"]
 				},
@@ -8688,6 +8916,12 @@
 				},
 				"Normalize": {
 					"descriptions": ["**Normalizes the image for neural network preprocessing. Converts the image to float, normalizes to [0,1], converts BGR to RGB, subtracts the given mean values, and divides by the given std values per channel. Returns the result as a flattened CHW tensor (Float[]).**\n\n```method : public : Normalize(mean_r:Float, mean_g:Float, mean_b:Float, std_r:Float, std_g:Float, std_b:Float) ~ Float[]```\n\n\n\nmean_r: Float\n\nmean_g: Float\n\nmean_b: Float\n\nstd_r: Float\n\nstd_g: Float\n\nstd_b: Float\n\nreturn: Float[]"]
+				},
+				"Pad": {
+					"descriptions": ["**Adds a border around an 8-bit image.**\n\n```method : public : Pad(left:Int, top:Int, right:Int, bottom:Int, value:Int) ~ API.OpenCV.Image```\n\n\n\nleft: Int\n\ntop: Int\n\nright: Int\n\nbottom: Int\n\nvalue: Int\n\nreturn: API.OpenCV.Image"]
+				},
+				"Resample": {
+					"descriptions": ["**Resizes with Pillow's filters, giving the pixels Python's PIL.Image.resize gives. A model exported from Hugging Face was trained on images resized that way, and Resize (OpenCV's filters, which do not widen when an image is made smaller) gives others. For 8-bit images of 1 or 3 channels.**\n\n```method : public : Resample(width:Int, height:Int, filter:ResampleFilter) ~ API.OpenCV.Image```\n\n\n\nwidth: Int\n\nheight: Int\n\nfilter: ResampleFilter\n\nreturn: API.OpenCV.Image"]
 				},
 				"Resize": {
 					"descriptions": ["**Resizes an image**\n\n```method : public : Resize(sz:Size, fx:Float, fy:Float, interpolation:InterpolationFlags) ~ API.OpenCV.Image```\n\n\n\nsz: Size\n\nfx: Float\n\nfy: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image\n\n```\nimage := Image->Load(\"photo.jpg\");\nresized := image->Resize(Size->New(320, 240));\nresized->Save(\"thumb.jpg\");\n```", "**Resizes an image**\n\n```method : public : Resize(fx:Float, fy:Float, interpolation:InterpolationFlags) ~ API.OpenCV.Image```\n\n\n\nfx: Float\n\nfy: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image", "**Resizes an image**\n\n```method : public : Resize(f:Float, ) ~ API.OpenCV.Image```\n\n\n\nf: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image"]
@@ -8709,6 +8943,9 @@
 				},
 				"Threshold": {
 					"descriptions": ["**Applies a fixed-level threshold to each array element**\n\n```method : public : Threshold(thresh:Float, maxval:Float, type:Int) ~ Image```\n\n\n\nthresh: Float\n\nmaxval: Float\n\ntype: Int\n\nreturn: Image"]
+				},
+				"ToTensor": {
+					"descriptions": ["**The pixels of an 8-bit BGR image as a model's input: (pixel * scale - mean) / std.**\n\n```method : public : ToTensor(rgb:Bool, planar:Bool, scale:Float, mean:Float[], std:Float[]) ~ Float[]```\n\n\n\nrgb: Bool\n\nplanar: Bool\n\nscale: Float\n\nmean: Float[]\n\nstd: Float[]\n\nreturn: Float[]"]
 				},
 				"Type": {
 					"descriptions": ["**Gets image type**\n\n```method : public : Type() ~ Int```\n\n\n\nreturn: Int"]
@@ -31526,6 +31763,48 @@
 				"file": "local_models.obl"
 			}
 		],
+		"DetectionDecoder": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"FaceDetector": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"FaceEmbedder": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ImageClassifier": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ImageEmbedder": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ImageInput": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ImagePreprocessor": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"ModelCache": [
 			{
 				"bundle": "API.LocalModels",
@@ -31533,6 +31812,18 @@
 			}
 		],
 		"ModelStore": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ObjectBox": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ObjectDetector": [
 			{
 				"bundle": "API.LocalModels",
 				"file": "local_models.obl"
@@ -36241,6 +36532,21 @@
 				{ "name": "MORPH_GRADIENT", "value": "4", "description": "" }
 			]
 		},
+		"API.OpenCV.ResampleFilter": {
+			"name": "ResampleFilter",
+			"bundle": "API.OpenCV",
+			"class": "",
+			"kind": "consts",
+			"description": "Pillow's resampling filters, for Image->Resample. The numbers are Pillow's own, which a preprocessor_config.json gives as \"resample\".",
+			"items": [
+				{ "name": "NEAREST", "value": "0", "description": "" },
+				{ "name": "LANCZOS", "value": "1", "description": "" },
+				{ "name": "BILINEAR", "value": "2", "description": "" },
+				{ "name": "BICUBIC", "value": "3", "description": "" },
+				{ "name": "BOX", "value": "4", "description": "" },
+				{ "name": "HAMMING", "value": "5", "description": "" }
+			]
+		},
 		"API.OpenCV.RetrievalModes": {
 			"name": "RetrievalModes",
 			"bundle": "API.OpenCV",
@@ -38353,6 +38659,7 @@
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
+		"Decode": ["API.LocalModels.ImagePreprocessor"],
 		"DecodePart": ["API.LocalModels.TextTokenizer"],
 		"DeletePath": ["API.Google.Gemini.EndPoint"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
@@ -38371,6 +38678,8 @@
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
 		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
+		"Fits": ["API.LocalModels.ImagePreprocessor"],
+		"FixedSize": ["API.LocalModels.ImagePreprocessor"],
 		"FromJson": ["API.Google.Gemini.Candidate"],
 		"FromTheModel": ["API.Google.Gemini.Candidate"],
 		"GaveUp": ["API.AI.AiLog"],
@@ -38425,6 +38734,8 @@
 		"IsOriginAllowed": ["API.MCP.McpService"],
 		"IsOwn": ["API.AI.AiOptions"],
 		"IsPlain": ["API.AI.AiReply"],
+		"IsPlanar": ["API.LocalModels.ImagePreprocessor"],
+		"IsRawPixels": ["API.LocalModels.ImagePreprocessor"],
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsThought": ["API.Google.Gemini.EndPoint"],
@@ -38462,7 +38773,8 @@
 		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
+		"Name": ["API.LocalModels.ObjectBox"],
+		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.ImageInput", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38504,7 +38816,7 @@
 		"Place": ["API.AI.AiLog"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
-		"Problem": ["API.AI.AiMessage", "API.LocalModels.TextOptions"],
+		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],

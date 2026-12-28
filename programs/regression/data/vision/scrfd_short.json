@@ -1,0 +1,15 @@
+{
+ "task": "face-detection",
+ "model": "bad_scrfd_six.onnx",
+ "decoder": "scrfd",
+ "image": {
+  "color": "rgb",
+  "scale": 0.00392156862745098,
+  "size": [
+   64,
+   64
+  ],
+  "resize": "letterbox",
+  "pad": 114
+ }
+}

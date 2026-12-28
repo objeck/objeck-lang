@@ -30,14 +30,14 @@ The [ONNX library page](../../../docs/libraries/onnx.md) goes on from here: runn
 
 | Class | Model | Task |
 |---|---|---|
-| `YoloSession` | YOLOv11/v12 | Object detection |
-| `ResNetSession` | ResNet-34 | Image classification |
+| `YoloSession` | YOLOv11/v12 | Deprecated: use `API.LocalModels.ObjectDetector` |
+| `ResNetSession` | ResNet-34 | Deprecated: use `API.LocalModels.ImageClassifier` |
 | `DeepLabSession` | DeepLabV3 | Semantic segmentation |
 | `OpenPoseSession` | OpenPose | Human pose estimation |
 | `TokenGenerator` | Any text decoder (Phi-3, Qwen, ...) | Text generation, a token at a time; `API.LocalModels.TextGenerator` uses it |
 | `Phi3Session` | Phi-3 Mini 4K | Deprecated: use `TextGenerator` |
 | `Phi3VisionSession` | Phi-3 Vision 128K | Multimodal image understanding |
-| `FaceSession` | SCRFD + ArcFace R50 | Face detection + recognition |
+| `FaceSession` | SCRFD + ArcFace R50 | Deprecated: use `API.LocalModels.FaceDetector` and `FaceEmbedder` |
 
 See [MODELS.md](MODELS.md) for download links, file layouts, and sizes.
 
@@ -63,7 +63,7 @@ if(OnnxRuntime->HasProvider("cuda")) {
   config->Insert("ep", "cuda");
   config->Insert("device_id", "0");     # other keys are provider options
 };
-session := YoloSession->New("yolo11n.onnx", config);
+session := Session->New("model.onnx", config);
 if(<>session->IsOpen()) {
   "no session, see the message above"->PrintLine();
 };

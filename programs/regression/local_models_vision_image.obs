@@ -1,0 +1,388 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# How an image becomes a vision model's input: API.OpenCV's LoadColor, Resample, Pad,
+# ToTensor and AlignPoints, API.LocalModels' ImagePreprocessor, and the reading of
+# preprocessor_config.json.
+#
+# The reference numbers in data/vision come from the code the library has to agree with
+# (gen_tiny_vision.py there): Pillow's resize filters, Hugging Face's image processors with
+# their Pillow backend, and OpenCV's letterbox as Ultralytics makes it. A graph that gives
+# its input back (identity.onnx) shows what a model folder's settings fed it.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsVisionImage {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Bytes(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vision/pictures/{$name}.png");
+	}
+
+	function : Numbers(path : String) ~ Float[] {
+		text := FileReader->ReadFile("data/vision/{$path}");
+		if(text = Nil) {
+			return Float->New[0];
+		};
+		values := Vector->New()<FloatRef>;
+		lines := text->Split("\n");
+		each(line in lines) {
+			trimmed := line->Trim();
+			if(trimmed->Size() > 0) {
+				values->AddBack(trimmed->ToFloat());
+			};
+		};
+		numbers := Float->New[values->Size()];
+		each(i : numbers) {
+			numbers[i] := values->Get(i)->Get();
+		};
+		return numbers;
+	}
+
+	# the two have one length and no number further apart than 'within'
+	function : Near(name : String, got : Float[], want : Float[], within : Float) ~ Nil {
+		if(got = Nil | want = Nil) {
+			"{$name}: nothing to compare"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		if(got->Size() <> want->Size() | want->Size() = 0) {
+			got_size := got->Size();
+			want_size := want->Size();
+			"{$name}: {$got_size} numbers, wanted {$want_size}"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		worst := 0.0;
+		at := 0;
+		each(i : got) {
+			apart := (got[i] - want[i])->Abs();
+			if(<>(apart <= worst)) {
+				worst := apart;
+				at := i;
+			};
+		};
+		if(<>(worst <= within)) {
+			a := got[at];
+			b := want[at];
+			"{$name}: number {$at} is {$a}, wanted {$b}"->PrintLine();
+		};
+		Report(name, worst <= within);
+	}
+
+	function : Raw(image : Image, rgb : Bool, planar : Bool) ~ Float[] {
+		if(image = Nil) {
+			return Nil;
+		};
+		return image->ToTensor(rgb, planar, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+	}
+
+	# the model that gives its input back, fed as a description says
+	function : Fed(folder : String, model : String, description : String, picture : String) ~ Float[] {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("model", model);
+		config->Insert("description", description);
+		classifier := ImageClassifier->New(folder, config);
+		if(<>classifier->IsOpen()) {
+			reason := classifier->GetError();
+			"{$folder} {$description} did not open: {$reason}"->PrintLine();
+			return Nil;
+		};
+		hit := classifier->Classify(Bytes(picture));
+		values : Float[];
+		if(hit = Nil) {
+			reason := classifier->GetError();
+			"{$folder} {$description}: {$reason}"->PrintLine();
+		}
+		else {
+			values := hit->GetScores();
+		};
+		classifier->Close();
+		return values;
+	}
+
+	# ------------------------------------------------------------------------ Pillow's filters
+	function : Resampled() ~ Nil {
+		filters := [ResampleFilter->NEAREST, ResampleFilter->LANCZOS, ResampleFilter->BILINEAR,
+			ResampleFilter->BICUBIC, ResampleFilter->BOX, ResampleFilter->HAMMING];
+		names := ["nearest", "lanczos", "bilinear", "bicubic", "box", "hamming"];
+		widths := [13, 53, 11];
+		heights := [9, 41, 40];
+
+		source := Image->LoadColor(Bytes("wide"));
+		Report("wide.png is read", source <> Nil);
+		if(source = Nil) {
+			return;
+		};
+		each(f : filters) {
+			name := names[f];
+			each(s : widths) {
+				width := widths[s];
+				height := heights[s];
+				made := source->Resample(width, height, filters[f]);
+				Near("Pillow {$name} {$width}x{$height}", Raw(made, true, false),
+					Numbers("resample/{$name}_{$width}x{$height}.txt"), 0.0);
+			};
+		};
+		# height shrinking far more than width: the columns are resampled first
+		tall := Image->LoadColor(Bytes("tall"));
+		each(f : filters) {
+			name := names[f];
+			Near("Pillow {$name} tall to 17x5", Raw(tall->Resample(17, 5, filters[f]), true, false),
+				Numbers("resample/tall_{$name}_17x5.txt"), 0.0);
+		};
+		Report("resample refuses a width of 0", source->Resample(0, 9, ResampleFilter->BICUBIC) = Nil);
+		Report("resample refuses a huge size", source->Resample(100000, 100000, ResampleFilter->BICUBIC) = Nil);
+
+		# the same through a description's "filter", planar this time
+		each(f : filters) {
+			name := names[f];
+			got := Fed("data/vision", "identity.onnx", "resample/{$name}_13x9.json", "wide");
+			want := Numbers("resample/{$name}_13x9.txt");
+			planar : Float[];
+			if(want->Size() = 351) {
+				planar := Float->New[351];
+				for(y := 0; y < 9; y += 1;) {
+					for(x := 0; x < 13; x += 1;) {
+						for(c := 0; c < 3; c += 1;) {
+							planar[c * 117 + y * 13 + x] := want[(y * 13 + x) * 3 + c];
+						};
+					};
+				};
+			};
+			Near("a description's {$name} filter", got, planar, 0.0);
+		};
+	}
+
+	# ------------------------------------------------------------------------ preprocessor_config.json
+	function : Processors() ~ Nil {
+		names := ["vit", "deit", "convnext", "clip", "mobilevit"];
+		pictures := ["wide", "tall", "small"];
+		each(n : names) {
+			name := names[n];
+			each(p : pictures) {
+				picture := pictures[p];
+				got := Fed("data/vision/processors/{$name}", "../../identity.onnx", "../../none.json", picture);
+				Near("{$name}'s processor on {$picture}", got, Numbers("processors/{$name}/{$picture}.txt"),
+					0.000001);
+			};
+		};
+
+		# a graph that fixes no dimension, as Hugging Face's exports are: the config's models
+		# take the colors first
+		open_graph := Fed("data/vision/processors/vit", "../../open.onnx", "../../none.json", "wide");
+		Near("an export with every dimension open", open_graph, Numbers("processors/vit/wide.txt"), 0.000001);
+
+		# a ConvNext of 384 and more is stretched, not cropped: one row of it is kept
+		got := Fed("data/vision/processors/convnext_large", "../../identity.onnx", "../../none.json", "tall");
+		row : Float[];
+		if(got <> Nil) {
+			if(got->Size() = 3 * 384 * 384) {
+				row := Float->New[3 * 384];
+				for(c := 0; c < 3; c += 1;) {
+					for(x := 0; x < 384; x += 1;) {
+						row[c * 384 + x] := got[c * 384 * 384 + 100 * 384 + x];
+					};
+				};
+			};
+		};
+		Near("a large ConvNext's processor", row, Numbers("processors/convnext_large/tall.txt"), 0.000001);
+
+		unknown := ImageClassifier->New("data/vision/processors/../unknown", Options("../identity.onnx"));
+		Report("an unknown processor does not open", <>unknown->IsOpen());
+		Says("an unknown processor is named", unknown->GetError(), "DonutImageProcessor");
+		no_std := ImageClassifier->New("data/vision/no_std", Options("../identity.onnx"));
+		Report("a processor short of a fact does not open", <>no_std->IsOpen());
+		Says("the missing fact is named", no_std->GetError(), "image_std");
+	}
+
+	function : Options(model : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("model", model);
+		return config;
+	}
+
+	# ------------------------------------------------------------------------ letterbox
+	function : Letterboxed() ~ Nil {
+		pictures := ["wide", "tall"];
+		each(p : pictures) {
+			picture := pictures[p];
+			got := Fed("data/vision", "identity.onnx", "identity_letterbox.json", picture);
+			Near("a letterbox of {$picture}", got, Numbers("letterbox/{$picture}.txt"), 0.000001);
+		};
+
+		preprocessor := ImagePreprocessor->New()->SetLetterbox(16, 16, 114);
+		input := preprocessor->Prepare(Bytes("wide"));
+		Report("a letterbox is made", input <> Nil);
+		if(input <> Nil) {
+			shape := input->GetShape();
+			Report("its shape", shape->Size() = 4 & shape[0] = 1 & shape[1] = 3 & shape[2] = 16 & shape[3] = 16);
+			Report("its sizes", input->GetWidth() = 16 & input->GetHeight() = 16 & input->GetImageWidth() = 37 &
+				input->GetImageHeight() = 23);
+			# 37x23 into 16x16: a ratio of 16/37, 10 rows and 3 above them
+			Report("its left edge is the image's", input->ToImageX(0.0)->Abs() < 0.0001 &
+				(input->ToImageX(16.0) - 37.0)->Abs() < 0.0001);
+			Report("its rows map back", input->ToImageY(3.0)->Abs() < 0.0001 &
+				(input->ToImageY(13.0) - 23.125)->Abs() < 0.0001);
+		};
+
+		# the other way to lay the numbers out
+		last := ImagePreprocessor->New()->SetPlanar(false)->Prepare(Bytes("small"));
+		Report("channels last is made", last <> Nil);
+		if(last <> Nil) {
+			shape := last->GetShape();
+			Report("channels last shape", shape[1] = 6 & shape[2] = 5 & shape[3] = 3);
+		};
+	}
+
+	# ------------------------------------------------------------------------ preprocessor by hand
+	function : ByHand() ~ Nil {
+		# a crop larger than the picture is filled with black, the odd pixel before the image
+		cropped := ImagePreprocessor->New()->SetCenterCrop(8, 9)->Prepare(Bytes("small"));
+		Report("a padded crop is made", cropped <> Nil);
+		if(cropped <> Nil) {
+			Report("its size", cropped->GetWidth() = 8 & cropped->GetHeight() = 9);
+			# 5 wide into 8: 2 before, 1 after; 6 high into 9: 2 before, 1 after
+			Report("its offset", (cropped->ToImageX(2.0))->Abs() < 0.0001 & (cropped->ToImageY(2.0))->Abs() < 0.0001);
+			data := cropped->GetData();
+			Report("its corner is black", data[0] = 0.0);
+		};
+
+		bad := ImagePreprocessor->New()->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 0.0, 1.0]);
+		Report("a std of 0 makes nothing", bad->Prepare(Bytes("small")) = Nil);
+		Says("a std of 0 is said", bad->GetError(), "std");
+		sizeless := ImagePreprocessor->New()->SetStretch(0, 4);
+		Report("a width of 0 makes nothing", sizeless->Prepare(Bytes("small")) = Nil);
+		Says("a width of 0 is said", sizeless->GetError(), "out of range");
+		plain := ImagePreprocessor->New();
+		Report("a broken file makes nothing", plain->Prepare(Bytes("broken")) = Nil);
+		Says("a broken file is said", plain->GetError(), "not an image");
+		Report("no bytes make nothing", plain->Prepare(Byte->New[0]) = Nil);
+		Report("an error is cleared by the next call", plain->Prepare(Bytes("small")) <> Nil & plain->GetError() = Nil);
+	}
+
+	# ------------------------------------------------------------------------ API.OpenCV
+	function : Loaded() ~ Nil {
+		red := Image->LoadColor(Bytes("red"));
+		Report("red.png is read", red <> Nil);
+		if(red <> Nil) {
+			blue_first := Raw(red, false, false);
+			Report("BGR order", blue_first[0] = 10.0 & blue_first[1] = 20.0 & blue_first[2] = 250.0);
+			red_first := Raw(red, true, true);
+			Report("RGB order, planar", red_first[0] = 250.0 & red_first[64] = 20.0 & red_first[128] = 10.0);
+		};
+
+		# whatever the file holds, three channels of 8 bits
+		gray := Raw(Image->LoadColor(Bytes("gray")), true, false);
+		Report("gray is three channels", gray <> Nil & gray->Size() = 48);
+		if(gray <> Nil) {
+			Report("gray's channels are equal", gray[3] = 16.0 & gray[4] = 16.0 & gray[5] = 16.0);
+		};
+		rgba := Raw(Image->LoadColor(Bytes("rgba")), true, false);
+		Report("alpha is dropped", rgba <> Nil & rgba->Size() = 48);
+		if(rgba <> Nil) {
+			Report("the colors stay", rgba[0] = 200.0 & rgba[1] = 100.0 & rgba[2] = 50.0);
+		};
+		sixteen := Raw(Image->LoadColor(Bytes("sixteen")), true, false);
+		Report("16 bits become 8", sixteen <> Nil & sixteen->Size() = 48);
+		if(sixteen <> Nil) {
+			Report("16 bits are scaled", sixteen[0] >= 127.0 & sixteen[0] <= 129.0);
+		};
+		Report("a broken file is not an image", Image->LoadColor(Bytes("broken")) = Nil);
+		Report("Nil is not an image", Image->LoadColor(Nil) = Nil);
+
+		if(red <> Nil) {
+			padded := red->Pad(1, 2, 3, 4, 9);
+			Report("a pad grows the image", padded <> Nil);
+			if(padded <> Nil) {
+				Report("its size", padded->Columns() = 12 & padded->Rows() = 14);
+				values := Raw(padded, true, false);
+				Report("its border", values[0] = 9.0 & values[1] = 9.0 & values[2] = 9.0);
+			};
+			Report("a pad refuses a negative side", red->Pad(-1, 0, 0, 0, 0) = Nil);
+			Report("a tensor needs three means", red->ToTensor(true, true, 1.0, [0.0], [1.0, 1.0, 1.0]) = Nil);
+		};
+
+		# points moved by 10 across and 6 down: the pixels from there, unchanged
+		wide := Image->LoadColor(Bytes("wide"));
+		if(wide <> Nil) {
+			to := [2.0, 2.0, 5.0, 2.0, 3.5, 4.0, 2.0, 6.0, 5.0, 6.0];
+			points := [12.0, 8.0, 15.0, 8.0, 13.5, 10.0, 12.0, 12.0, 15.0, 12.0];
+			aligned := Raw(wide->AlignPoints(points, to, 8, 8), true, true);
+			whole := Raw(wide, true, true);
+			want := Float->New[192];
+			for(c := 0; c < 3; c += 1;) {
+				for(y := 0; y < 8; y += 1;) {
+					for(x := 0; x < 8; x += 1;) {
+						want[c * 64 + y * 8 + x] := whole[c * 37 * 23 + (y + 6) * 37 + (x + 10)];
+					};
+				};
+			};
+			Near("points moved without turning or scaling", aligned, want, 0.0);
+			same := [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0];
+			Report("points at one place align nothing", wide->AlignPoints(same, to, 8, 8) = Nil);
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/vision/identity.onnx")) {
+			"FAIL: data/vision/identity.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Loaded();
+		Resampled();
+		Processors();
+		Letterboxed();
+		ByHand();
+
+		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

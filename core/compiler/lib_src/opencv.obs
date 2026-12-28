@@ -356,6 +356,11 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_is_empty_image : static : String;
 		@fn_opencv_load_image_bytes : static : String;
 		@fn_opencv_load_image_path : static : String;
+		@fn_opencv_load_image_color : static : String;
+		@fn_opencv_resample_image : static : String;
+		@fn_opencv_pad_image : static : String;
+		@fn_opencv_image_tensor : static : String;
+		@fn_opencv_align_points : static : String;
 		@fn_opencv_median_blur : static : String;
 		@fn_opencv_morphology_ex : static : String;
 		@fn_opencv_normalize : static : String;
@@ -468,6 +473,133 @@ image := Image->Load(raw);
 
 			if(@fn_opencv_load_image_bytes = Nil) { @fn_opencv_load_image_bytes := "opencv_load_image_bytes"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_bytes, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image
+		and one with an alpha channel become three channels, and the EXIF orientation is
+		applied. Load keeps what the file holds; a model wants this one.
+		@param image_bytes the bytes of an image file
+		@return the image; Nil when the bytes are not one
+
+```
+bytes := System.IO.Filesystem.FileReader->ReadBinaryFile("photo.jpg");
+image := Image->LoadColor(bytes);
+```
+		~#
+		function : LoadColor(image_bytes : Byte[]) ~ API.OpenCV.Image {
+			if(image_bytes = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			array_args[0] := Nil;
+			array_args[1] := ByteArrayRef->New(image_bytes);
+
+			if(@fn_opencv_load_image_color = Nil) { @fn_opencv_load_image_color := "opencv_load_image_color"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_color, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Resizes with Pillow's filters, giving the pixels Python's PIL.Image.resize gives. A
+		model exported from Hugging Face was trained on images resized that way, and Resize
+		(OpenCV's filters, which do not widen when an image is made smaller) gives others.
+		For 8-bit images of 1 or 3 channels.
+		@param width the new width
+		@param height the new height
+		@param filter which filter
+		@return the resized image; Nil for another kind of image or a size out of range
+		~#
+		method : public : Resample(width : Int, height : Int, filter : ResampleFilter) ~ API.OpenCV.Image {
+			array_args := Base->New[5];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(width);
+			array_args[3] := IntRef->New(height);
+			array_args[4] := IntRef->New(filter->As(Int));
+
+			if(@fn_opencv_resample_image = Nil) { @fn_opencv_resample_image := "opencv_resample_image"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_resample_image, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Adds a border around an 8-bit image.
+		@param left columns added on the left
+		@param top rows added above
+		@param right columns added on the right
+		@param bottom rows added below
+		@param value what every channel of the border holds, 0 to 255
+		@return the larger image; Nil for a width below 0 or a value out of range
+		~#
+		method : public : Pad(left : Int, top : Int, right : Int, bottom : Int, value : Int) ~ API.OpenCV.Image {
+			array_args := Base->New[7];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(left);
+			array_args[3] := IntRef->New(top);
+			array_args[4] := IntRef->New(right);
+			array_args[5] := IntRef->New(bottom);
+			array_args[6] := IntRef->New(value);
+
+			if(@fn_opencv_pad_image = Nil) { @fn_opencv_pad_image := "opencv_pad_image"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_pad_image, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		The pixels of an 8-bit BGR image as a model's input: (pixel * scale - mean) / std.
+		@param rgb true for the channels in the order red, green, blue
+		@param planar true for one channel after another (NCHW), false for the three channels of
+		each pixel together (NHWC)
+		@param scale what a pixel is multiplied by, e.g. 1/255
+		@param mean subtracted from each channel, in the output's order
+		@param std each channel is divided by it
+		@return rows * columns * 3 numbers; Nil for another kind of image
+		~#
+		method : public : ToTensor(rgb : Bool, planar : Bool, scale : Float, mean : Float[], std : Float[]) ~ Float[] {
+			array_args := Base->New[7];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(rgb ? 1 : 0);
+			array_args[3] := IntRef->New(planar ? 1 : 0);
+			array_args[4] := FloatRef->New(scale);
+			array_args[5] := FloatArrayRef->New(mean);
+			array_args[6] := FloatArrayRef->New(std);
+
+			if(@fn_opencv_image_tensor = Nil) { @fn_opencv_image_tensor := "opencv_image_tensor"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_image_tensor, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
+		Warps the image so that the points given land on the targets as nearly as a
+		rotation, a scale and a shift can put them, and cuts out width x height. This is how a
+		face is aligned to the five points its recognizer was trained on.
+		@param points the points in this image, x then y for each
+		@param targets where they belong in the result, x then y for each
+		@param width the result's width
+		@param height the result's height
+		@return the aligned image; Nil when the points do not define a warp
+		~#
+		method : public : AlignPoints(points : Float[], targets : Float[], width : Int, height : Int) ~ API.OpenCV.Image {
+			array_args := Base->New[6];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := FloatArrayRef->New(points);
+			array_args[3] := FloatArrayRef->New(targets);
+			array_args[4] := IntRef->New(width);
+			array_args[5] := IntRef->New(height);
+
+			if(@fn_opencv_align_points = Nil) { @fn_opencv_align_points := "opencv_align_points"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_align_points, array_args);
 
 			return array_args[0]->As(API.OpenCV.Image);
 		}
@@ -1584,6 +1716,19 @@ cropped->Save("cropped.jpg");
 	    LINE_4 := 4,
 	    LINE_8 := 8,
 	    LINE_AA := 16
+	}
+
+	#~
+	Pillow's resampling filters, for Image->Resample. The numbers are Pillow's own, which a
+	preprocessor_config.json gives as "resample".
+	~#
+	consts ResampleFilter {
+		NEAREST := 0,
+		LANCZOS := 1,
+		BILINEAR := 2,
+		BICUBIC := 3,
+		BOX := 4,
+		HAMMING := 5
 	}
 
 	#~

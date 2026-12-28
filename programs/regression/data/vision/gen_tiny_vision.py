@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Writes the tiny models, pictures and reference numbers that the local_models_vision_*.obs
+tests run.
+
+A real vision model is tens to hundreds of megabytes and the regression tree ships none.
+What the tests need is graphs whose answer says what they were fed:
+
+    identity.onnx     the input, flattened: with no activation a classifier's scores are the
+                      tensor itself, in order
+    means.onnx        each channel's mean, then the first and the last value of the input
+    bytes.onnx        the means of a UINT8 input laid out [1, height, width, 3]
+    embed.onnx        two outputs, "last_hidden_state" and "pooler_output" (the means)
+    face_embed.onnx   the input, flattened: an aligned face's embedding is its pixels
+    yolo.onnx         a YOLOv8 output whose first box is the white rectangle of the picture,
+                      found by the graph in its input
+    scrfd.onnx        the nine outputs of an SCRFD detector, its first face the white rectangle
+    bad_*.onnx        graphs the task classes refuse
+
+The reference numbers come from the code that the library has to agree with: Hugging Face's
+image processors (their Pillow backend) and OpenCV.
+
+    python gen_tiny_vision.py     # needs onnx, numpy, pillow 13 or later, transformers, opencv-python
+"""
+
+import json
+import os
+import struct
+import zlib
+
+import numpy as np
+import onnx
+from onnx import TensorProto, helper, numpy_helper
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def path(*names):
+    full = os.path.join(HERE, *names)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    return full
+
+
+def write_json(name, value):
+    with open(path(name), "w", newline="\n") as out:
+        json.dump(value, out, indent=1)
+        out.write("\n")
+
+
+def write_numbers(name, values):
+    """One float32 a line, written so that reading it gives the same float32 back."""
+    with open(path(name), "w", newline="\n") as out:
+        for value in np.asarray(values, dtype=np.float32).ravel():
+            out.write("%.9g\n" % value)
+
+
+# ---------------------------------------------------------------------------- graphs
+def value_info(name, shape, kind=TensorProto.FLOAT):
+    return helper.make_tensor_value_info(name, kind, shape)
+
+
+def save(name, nodes, inputs, outputs, constants=()):
+    used = {i for n in nodes for i in n.input}
+    graph = helper.make_graph(nodes, name, inputs, outputs,
+                              [numpy_helper.from_array(v, n) for n, v in constants if n in used])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
+    model.ir_version = 8
+    onnx.checker.check_model(model)
+    onnx.save(model, path(name + ".onnx"))
+
+
+def floats(*values):
+    return np.array(values, dtype=np.float32)
+
+
+def ints(*values):
+    return np.array(values, dtype=np.int64)
+
+
+def node(op, inputs, outputs, **attributes):
+    return helper.make_node(op, inputs, outputs if isinstance(outputs, list) else [outputs], **attributes)
+
+
+def identity(name, shape):
+    save(name, [node("Flatten", ["pixel_values"], "logits", axis=1)],
+         [value_info("pixel_values", shape)], [value_info("logits", ["batch", "n"])])
+
+
+def means():
+    nodes = [
+        node("ReduceMean", ["pixel_values"], "means", axes=[2, 3], keepdims=0),
+        node("Flatten", ["pixel_values"], "flat", axis=1),
+        node("Gather", ["flat", "first"], "a", axis=1),
+        node("Gather", ["flat", "last"], "b", axis=1),
+        node("Concat", ["means", "a", "b"], "logits", axis=1),
+    ]
+    save("means", nodes, [value_info("pixel_values", ["batch", 3, 4, 4])],
+         [value_info("logits", ["batch", 5])], [("first", ints(0)), ("last", ints(-1))])
+
+
+def byte_means():
+    nodes = [
+        node("Cast", ["pixel_values"], "float", to=TensorProto.FLOAT),
+        node("ReduceMean", ["float"], "logits", axes=[1, 2], keepdims=0),
+    ]
+    save("bytes", nodes, [value_info("pixel_values", ["batch", "h", "w", 3], TensorProto.UINT8)],
+         [value_info("logits", ["batch", 3])])
+
+
+def embed():
+    nodes = [
+        node("ReduceMean", ["pixel_values"], "pooled", axes=[2, 3], keepdims=0),
+        node("Unsqueeze", ["pooled", "one"], "once"),
+        node("Mul", ["once", "triple"], "thrice"),
+        node("Concat", ["once", "thrice"], "hidden", axis=1),
+    ]
+    save("embed", nodes, [value_info("pixel_values", ["batch", 3, "h", "w"])],
+         [value_info("hidden", ["batch", 2, 3]), value_info("pooled", ["batch", 3])],
+         [("one", ints(1)), ("triple", floats(3))])
+    # the names a Hugging Face export gives them
+    model = onnx.load(path("embed.onnx"))
+    names = {"hidden": "last_hidden_state", "pooled": "pooler_output"}
+    for n in model.graph.node:
+        n.input[:] = [names.get(i, i) for i in n.input]
+        n.output[:] = [names.get(o, o) for o in n.output]
+    for o in model.graph.output:
+        o.name = names.get(o.name, o.name)
+    onnx.checker.check_model(model)
+    onnx.save(model, path("embed.onnx"))
+
+
+def rectangle(size):
+    """Nodes that find the white rectangle of a [1, 3, size, size] input scaled to 0..1:
+    x1, y1, x2, y2 (each [1, 1]) and 'any', 1 when there is one."""
+    backward = ("backward", np.arange(size - 1, -1, -1, dtype=np.int64))
+    constants = [backward, ("threshold", floats(0.9)), ("size", ints(size)), ("flat", ints(1, -1))]
+    nodes = [
+        node("ReduceMin", ["pixels"], "darkest", axes=[1], keepdims=1),
+        node("Greater", ["darkest", "threshold"], "is_lit"),
+        node("Cast", ["is_lit"], "lit", to=TensorProto.FLOAT),
+        node("ReduceMax", ["lit"], "any4", axes=[1, 2, 3], keepdims=0),
+        node("ReduceMax", ["lit"], "columns4", axes=[1, 2], keepdims=0),
+        node("ReduceMax", ["lit"], "rows4", axes=[1, 3], keepdims=0),
+        node("Reshape", ["columns4", "flat"], "columns"),
+        node("Reshape", ["rows4", "flat"], "rows"),
+        node("Reshape", ["any4", "flat"], "any"),
+    ]
+    for axis, line, first, past in (("x", "columns", "x1", "x2"), ("y", "rows", "y1", "y2")):
+        nodes += [
+            node("ArgMax", [line], first + "i", axis=1, keepdims=1),
+            node("Gather", [line, "backward"], line + "_back", axis=1),
+            node("ArgMax", [line + "_back"], past + "b", axis=1, keepdims=1),
+            node("Sub", ["size", past + "b"], past + "i"),
+            node("Cast", [first + "i"], first, to=TensorProto.FLOAT),
+            node("Cast", [past + "i"], past, to=TensorProto.FLOAT),
+        ]
+    return nodes, constants
+
+
+def yolo(name, transposed=False, logits=False):
+    size = 32
+    nodes, constants = rectangle(size)
+    nodes[0] = node("ReduceMin", ["images"], "darkest", axes=[1], keepdims=1)
+    nodes += [
+        node("Add", ["x1", "x2"], "sx"), node("Mul", ["sx", "half"], "cx"),
+        node("Add", ["y1", "y2"], "sy"), node("Mul", ["sy", "half"], "cy"),
+        node("Sub", ["x2", "x1"], "w"), node("Sub", ["y2", "y1"], "h"),
+        node("Add", ["cx", "one"], "cx_next"),
+        node("Mul", ["any", "nine"], "p9"), node("Mul", ["any", "eight"], "p8"),
+        node("Mul", ["any", "seven"], "p7"), node("Mul", ["any", "zero"], "p0"),
+        # candidates as rows: cx, cy, w, h, class 0, class 1
+        node("Concat", ["cx", "cy", "w", "h", "p9", "p0"], "c0", axis=1),
+        # the same object again, one pixel over: the same class, so it is dropped
+        node("Concat", ["cx_next", "cy", "w", "h", "p8", "p0"], "c1", axis=1),
+        # the same box for another class: kept unless the description says class_agnostic
+        node("Concat", ["cx", "cy", "w", "h", "p0", "p7"], "c2", axis=1),
+        node("Concat", ["c0", "c1", "c2", "rest"], "rows_first", axis=0),
+        node("Transpose", ["rows_first"], "across", perm=[1, 0]),
+        node("Unsqueeze", ["across" if not transposed else "rows_first", "zero_axis"], "output0"),
+    ]
+    high = 3.0 if logits else 0.6
+    rest = np.zeros((5, 6), dtype=np.float32)
+    # one that reaches below the picture, and is cut to it
+    rest[0] = [2, 27, 4, 4, high, 0.0]
+    # one wholly in the padding below the picture, which is no box at all
+    rest[1] = [16, 30, 4, 2, 0.5, 0.0]
+    # one below any threshold the tests use
+    rest[2] = [8, 16, 4, 4, 0.0, 0.05]
+    constants += [("half", floats(0.5).reshape(1, 1)), ("one", floats(1).reshape(1, 1)),
+                  ("nine", floats(0.9).reshape(1, 1)), ("eight", floats(0.8).reshape(1, 1)),
+                  ("seven", floats(0.7).reshape(1, 1)), ("zero", floats(0).reshape(1, 1)),
+                  ("rest", rest), ("zero_axis", ints(0))]
+    shape = [1, 8, 6] if transposed else [1, 6, 8]
+    save(name, nodes, [value_info("images", [1, 3, size, size])], [value_info("output0", shape)], constants)
+
+
+def scrfd(name, outputs=9):
+    size = 64
+    nodes, constants = rectangle(size)
+    nodes[0] = node("ReduceMin", ["input.1"], "darkest", axes=[1], keepdims=1)
+    constants += [("eight", floats(8).reshape(1, 1)), ("minus_eight", floats(-8).reshape(1, 1)),
+                  ("nine", floats(0.9).reshape(1, 1)), ("six", floats(0.6).reshape(1, 1)),
+                  ("one", floats(1).reshape(1, 1)), ("zero_axis", ints(0))]
+    nodes += [
+        # the first anchor of the finest stride is at (0, 0): its distances reach the rectangle
+        node("Div", ["x1", "minus_eight"], "left"), node("Div", ["y1", "minus_eight"], "top"),
+        node("Div", ["x2", "eight"], "right"), node("Div", ["y2", "eight"], "bottom"),
+        node("Concat", ["left", "top", "right", "bottom"], "box0", axis=1),
+        node("Add", ["x1", "one"], "x1n"), node("Add", ["x2", "one"], "x2n"),
+        node("Div", ["x1n", "minus_eight"], "left1"), node("Div", ["x2n", "eight"], "right1"),
+        node("Concat", ["left1", "top", "right1", "bottom"], "box1", axis=1),
+        node("Mul", ["any", "nine"], "score0"), node("Mul", ["any", "six"], "score1"),
+        node("Sub", ["x2", "x1"], "w"), node("Sub", ["y2", "y1"], "h"),
+    ]
+    # five points at fixed places in the rectangle
+    points = [(0.25, 0.25), (0.75, 0.25), (0.5, 0.5), (0.25, 0.75), (0.75, 0.75)]
+    names = []
+    for i, (fx, fy) in enumerate(points):
+        constants += [("fx%d" % i, floats(fx).reshape(1, 1)), ("fy%d" % i, floats(fy).reshape(1, 1))]
+        for axis, side, low in (("x", "w", "x1"), ("y", "h", "y1")):
+            nodes += [
+                node("Mul", [side, "f%s%d" % (axis, i)], "o%s%d" % (axis, i)),
+                node("Add", [low, "o%s%d" % (axis, i)], "p%s%d" % (axis, i)),
+                node("Div", ["p%s%d" % (axis, i), "eight"], "k%s%d" % (axis, i)),
+            ]
+            names.append("k%s%d" % (axis, i))
+    nodes.append(node("Concat", names, "marks", axis=1))
+
+    # strides 16 and 32: nothing but one face at stride 32's cell (0, 1), its box half outside
+    scores32 = np.zeros((8, 1), dtype=np.float32)
+    boxes32 = np.zeros((8, 4), dtype=np.float32)
+    marks32 = np.zeros((8, 10), dtype=np.float32)
+    scores32[4] = 0.55
+    boxes32[4] = [0.25, 0.25, 0.25, 0.25]
+    constants += [("score_rest", np.zeros((126, 1), dtype=np.float32)),
+                  ("box_rest", np.zeros((126, 4), dtype=np.float32)),
+                  ("mark_rest", np.zeros((126, 10), dtype=np.float32)),
+                  ("score16", np.zeros((32, 1), dtype=np.float32)),
+                  ("box16", np.zeros((32, 4), dtype=np.float32)),
+                  ("mark16", np.zeros((32, 10), dtype=np.float32)),
+                  ("score32", scores32), ("box32", boxes32), ("mark32", marks32)]
+    nodes += [
+        node("Concat", ["score0", "score1", "score_rest"], "score8", axis=0),
+        node("Concat", ["box0", "box1", "box_rest"], "box8", axis=0),
+        node("Concat", ["marks", "marks", "mark_rest"], "mark8", axis=0),
+    ]
+    # out of order: the outputs are told apart by their shapes
+    made = [("out_box32", "box32", 8, 4), ("out_score8", "score8", 128, 1), ("out_mark16", "mark16", 32, 10),
+            ("out_score32", "score32", 8, 1), ("out_box8", "box8", 128, 4), ("out_mark32", "mark32", 8, 10),
+            ("out_box16", "box16", 32, 4), ("out_mark8", "mark8", 128, 10), ("out_score16", "score16", 32, 1)]
+    made = made[:outputs]
+    for out, source, _, _ in made:
+        nodes.append(node("Identity", [source], out))
+    save(name, nodes, [value_info("input.1", [1, 3, size, size])],
+         [value_info(out, [rows, columns]) for out, _, rows, columns in made], constants)
+
+
+def bad_graphs():
+    save("bad_two_inputs", [node("Add", ["a", "b"], "y")],
+         [value_info("a", [1, 3, 4, 4]), value_info("b", [1, 3, 4, 4])], [value_info("y", [1, 3, 4, 4])])
+    identity("bad_one_channel", [1, 1, 4, 4])
+    identity("bad_batch", [2, 3, 4, 4])
+    identity("fixed", [1, 3, 4, 4])
+    save("bad_grid", [node("Identity", ["pixel_values"], "logits")],
+         [value_info("pixel_values", [1, 3, 4, 4])], [value_info("logits", [1, 3, 4, 4])])
+    save("bad_nan", [node("Flatten", ["pixel_values"], "flat", axis=1), node("Mul", ["flat", "nan"], "logits")],
+         [value_info("pixel_values", [1, 3, 4, 4])], [value_info("logits", [1, 48])],
+         [("nan", floats(float("nan")))])
+
+
+# ---------------------------------------------------------------------------- pictures
+def png(name, pixels, depth=8):
+    """A PNG of [h, w], [h, w, 3] or [h, w, 4] values; depth 16 for two bytes a value."""
+    pixels = np.asarray(pixels)
+    channels = 1 if pixels.ndim == 2 else pixels.shape[2]
+    color = {1: 0, 3: 2, 4: 6}[channels]
+    height, width = pixels.shape[:2]
+    values = pixels.reshape(height, -1)
+    rows = b"".join(b"\0" + values[y].astype(">u2" if depth == 16 else np.uint8).tobytes() for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    with open(path("pictures", name), "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\n")
+        out.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0)))
+        out.write(chunk(b"IDAT", zlib.compress(rows, 9)))
+        out.write(chunk(b"IEND", b""))
+
+
+def pictures():
+    draw = np.random.RandomState(20261201)
+    wide = draw.randint(0, 256, (23, 37, 3)).astype(np.uint8)
+    tall = draw.randint(0, 256, (33, 19, 3)).astype(np.uint8)
+    small = draw.randint(0, 256, (6, 5, 3)).astype(np.uint8)
+    png("wide.png", wide)
+    png("tall.png", tall)
+    png("small.png", small)
+
+    # white on a dark gray, even edges so that halving it keeps them
+    scene = np.full((48, 64, 3), 40, dtype=np.uint8)
+    scene[8:32, 12:40] = 255
+    png("scene.png", scene)
+    png("empty.png", np.full((48, 64, 3), 40, dtype=np.uint8))
+
+    png("red.png", np.tile(np.array([250, 20, 10], dtype=np.uint8), (8, 8, 1)))
+    png("gray.png", np.tile((np.arange(16, dtype=np.uint8) * 16).reshape(4, 4), (1, 1)))
+    rgba = np.zeros((4, 4, 4), dtype=np.uint8)
+    rgba[..., 0] = 200
+    rgba[..., 1] = 100
+    rgba[..., 2] = 50
+    rgba[..., 3] = 7
+    png("rgba.png", rgba)
+    png("sixteen.png", np.full((4, 4, 3), 0x8040, dtype=np.uint16), depth=16)
+    with open(path("pictures", "broken.png"), "wb") as out:
+        out.write(b"\x89PNG\r\n\x1a\nnot a picture")
+    return {"wide": wide, "tall": tall, "small": small}
+
+
+# ---------------------------------------------------------------------------- references
+IMAGENET_MEAN = [0.485, 0.456, 0.406]
+IMAGENET_STD = [0.229, 0.224, 0.225]
+
+PROCESSORS = {
+    "vit": ("ViTImageProcessor", {"size": {"height": 8, "width": 12}, "resample": 2,
+                                  "image_mean": [0.5, 0.5, 0.5], "image_std": [0.5, 0.5, 0.5]}),
+    "deit": ("DeiTImageProcessor", {"size": {"height": 12, "width": 12}, "resample": 3, "do_center_crop": True,
+                                    "crop_size": {"height": 8, "width": 8},
+                                    "image_mean": IMAGENET_MEAN, "image_std": IMAGENET_STD}),
+    "convnext": ("ConvNextFeatureExtractor", {"size": {"shortest_edge": 14}, "crop_pct": 0.875, "resample": 3,
+                                              "image_mean": IMAGENET_MEAN, "image_std": IMAGENET_STD}),
+    "convnext_large": ("ConvNextImageProcessor", {"size": {"shortest_edge": 384}, "resample": 3,
+                                                  "image_mean": IMAGENET_MEAN, "image_std": IMAGENET_STD}),
+    "clip": ("CLIPImageProcessor", {"size": {"shortest_edge": 10}, "resample": 3, "do_center_crop": True,
+                                    "crop_size": {"height": 10, "width": 10},
+                                    "image_mean": [0.48145466, 0.4578275, 0.40821073],
+                                    "image_std": [0.26862954, 0.26130258, 0.27577711]}),
+    "mobilevit": ("MobileViTFeatureExtractor", {"size": {"shortest_edge": 12}, "resample": 2,
+                                                "do_center_crop": True,
+                                                "crop_size": {"height": 8, "width": 8},
+                                                "do_flip_channel_order": True}),
+}
+
+
+def processors(images):
+    import transformers
+
+    for name, (kind, settings) in PROCESSORS.items():
+        write_json(os.path.join("processors", name, "preprocessor_config.json"),
+                   dict(settings, image_processor_type=kind))
+        reference = kind.replace("FeatureExtractor", "ImageProcessor") + "Pil"
+        arguments = dict(settings)
+        arguments.pop("crop_pct", None)
+        if "crop_pct" in settings:
+            arguments["crop_pct"] = settings["crop_pct"]
+        processor = getattr(transformers, reference)(**arguments)
+        # the large ConvNext resizes to 384 by 384: a row of it is kept, not all 442,368 numbers
+        for picture in ("wide", "tall", "small"):
+            made = processor(images=Image.fromarray(images[picture]), return_tensors="np")["pixel_values"][0]
+            if name == "convnext_large":
+                made = made[:, 100, :]
+            write_numbers(os.path.join("processors", name, picture + ".txt"), made)
+
+
+def resampled(images):
+    """Pillow's filters, on a picture made smaller, larger, and narrower but taller; and on
+    one whose height shrinks far more than its width, where Pillow 13 takes the columns first."""
+    filters = {"nearest": 0, "lanczos": 1, "bilinear": 2, "bicubic": 3, "box": 4, "hamming": 5}
+    for name, number in filters.items():
+        for width, height in ((13, 9), (53, 41), (11, 40)):
+            made = Image.fromarray(images["wide"]).resize((width, height), resample=number)
+            write_numbers(os.path.join("resample", "%s_%dx%d.txt" % (name, width, height)),
+                          np.asarray(made, dtype=np.float32))
+
+
+    for name, number in filters.items():
+        made = Image.fromarray(images["tall"]).resize((17, 5), resample=number)
+        write_numbers(os.path.join("resample", "tall_%s_17x5.txt" % name), np.asarray(made, dtype=np.float32))
+
+
+def letterboxed(images):
+    """Ultralytics' letterbox, with OpenCV's bilinear resize."""
+    import cv2
+
+    for picture in ("wide", "tall"):
+        bgr = images[picture][:, :, ::-1]
+        height, width = bgr.shape[:2]
+        ratio = min(16 / width, 16 / height)
+        new_width, new_height = int(round(width * ratio)), int(round(height * ratio))
+        small = cv2.resize(bgr, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
+        left = int(round((16 - new_width) / 2 - 0.1))
+        top = int(round((16 - new_height) / 2 - 0.1))
+        boxed = cv2.copyMakeBorder(small, top, 16 - new_height - top, left, 16 - new_width - left,
+                                   cv2.BORDER_CONSTANT, value=(114, 114, 114))
+        tensor = boxed[:, :, ::-1].astype(np.float32) / 255.0
+        write_numbers(os.path.join("letterbox", picture + ".txt"), tensor.transpose(2, 0, 1))
+
+
+# ---------------------------------------------------------------------------- descriptions
+PLAIN = {"color": "rgb", "scale": 1}
+
+
+def descriptions():
+    labels = ["red", "green", "blue", "first", "last"]
+    stretched = dict(PLAIN, size=[4, 4], resize="stretch", filter="nearest")
+
+    write_json(os.path.join("means", "config.json"), {"id2label": {str(i): l for i, l in enumerate(labels)}})
+    write_json(os.path.join("means", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "size": {"height": 4, "width": 4}, "resample": 2,
+                "image_mean": [0.5, 0.5, 0.5], "image_std": [0.5, 0.5, 0.5]})
+    with open(path("means", "onnx", "model.onnx"), "wb") as out:
+        with open(path("means.onnx"), "rb") as source:
+            out.write(source.read())
+
+    base = {"task": "image-classification", "model": "means.onnx", "labels": labels, "activation": "none",
+            "image": stretched}
+    write_json("described.json", base)
+    with open(path("names.txt"), "w", newline="\n") as out:
+        out.write("\n".join(labels) + "\n\n")
+    write_json("labels_file.json", dict(base, labels="names.txt", activation="sigmoid"))
+    write_json("softmax.json", {"model": "means.onnx", "image": stretched})
+    write_json("bgr.json", dict(base, image=dict(stretched, color="bgr", scale=0.5, mean=[1, 2, 3], std=[2, 4, 8])))
+    write_json("bytes.json", {"model": "bytes.onnx", "activation": "none", "image": stretched})
+    write_json("bytes_scaled.json", {"model": "bytes.onnx", "image": dict(stretched, scale=0.5)})
+    write_json("identity.json", {"model": "identity.onnx", "activation": "none",
+                                 "image": dict(PLAIN, resize="none")})
+    # beside a folder's preprocessor_config.json: the graph, and nothing done to its numbers
+    write_json("none.json", {"activation": "none"})
+    open_image = dict(PLAIN, size=[4, 4], resize="stretch")
+    write_json("open.json", {"model": "open.onnx", "activation": "none", "image": open_image})
+    write_json("open_nchw.json", {"model": "open.onnx", "activation": "none", "image": dict(open_image, layout="nchw")})
+    write_json("open_nhwc.json", {"model": "open.onnx", "activation": "none", "image": dict(open_image, layout="nhwc")})
+    write_json("identity_letterbox.json",
+               {"model": "identity.onnx", "activation": "none",
+                "image": {"size": [16, 16], "resize": "letterbox", "pad": 114, "color": "rgb",
+                          "scale": 1.0 / 255.0}})
+    for name in ("nearest", "lanczos", "bilinear", "bicubic", "box", "hamming"):
+        for width, height in ((13, 9), (53, 41), (11, 40)):
+            write_json(os.path.join("resample", "%s_%dx%d.json" % (name, width, height)),
+                       {"model": "identity.onnx", "activation": "none",
+                        "image": {"size": [width, height], "resize": "stretch", "filter": name, "color": "rgb",
+                                  "scale": 1, "layout": "nchw"}})
+    # what is refused, and why
+    write_json("bad_task.json", dict(base, task="object-detection"))
+    write_json("bad_key.json", dict(base, activaton="none"))
+    write_json("bad_image_key.json", dict(base, image=dict(stretched, resise="stretch")))
+    write_json("bad_labels.json", dict(base, labels=["one", "two"]))
+    write_json("bad_labels_file.json", dict(base, labels="nowhere.txt"))
+    write_json("bad_activation.json", dict(base, activation="relu"))
+    write_json("no_image.json", {"model": "means.onnx"})
+    for key in ("color", "scale", "resize", "size"):
+        image = dict(stretched)
+        del image[key]
+        if key == "size":
+            write_json("no_size.json", {"model": "identity.onnx", "image": image})
+        else:
+            write_json("no_%s.json" % key, {"model": "means.onnx", "image": image})
+    write_json("no_pad.json", {"model": "means.onnx", "image": dict(stretched, resize="letterbox")})
+    write_json("wrong_size.json", {"model": "means.onnx", "image": dict(stretched, size=[8, 8])})
+    write_json("shortest.json", {"model": "fixed.onnx",
+                                 "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    write_json("model_outside.json", {"model": "../vision/means.onnx", "image": stretched})
+    for graph in ("bad_two_inputs", "bad_one_channel", "bad_batch", "bad_grid", "bad_nan"):
+        write_json(graph + ".json", {"model": graph + ".onnx", "image": stretched})
+    write_json(os.path.join("unknown", "preprocessor_config.json"),
+               {"image_processor_type": "DonutImageProcessor", "size": {"height": 4, "width": 4}})
+    write_json(os.path.join("no_std", "preprocessor_config.json"),
+               {"image_processor_type": "ViTImageProcessor", "size": 4, "resample": 2,
+                "image_mean": [0.5, 0.5, 0.5]})
+
+    write_json("embed.json", {"task": "image-embedding", "model": "embed.onnx", "image": stretched})
+    write_json("embed_raw.json", {"model": "embed.onnx", "normalize": False, "image": stretched})
+    write_json("embed_hidden.json", {"model": "embed.onnx", "output": "last_hidden_state", "image": stretched})
+    for pooling in ("cls", "mean", "max"):
+        write_json("embed_%s.json" % pooling,
+                   {"model": "embed.onnx", "output": "last_hidden_state", "pooling": pooling,
+                    "normalize": False, "image": stretched})
+    write_json("embed_missing.json", {"model": "embed.onnx", "output": "nothing", "image": stretched})
+
+    scene = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="letterbox", pad=114)
+    detect = {"task": "object-detection", "model": "yolo.onnx", "labels": ["square", "other"],
+              "decoder": "yolo-v8", "image": scene}
+    write_json("yolo.json", detect)
+    write_json("yolo_transposed.json", dict(detect, model="yolo_transposed.onnx"))
+    write_json("yolo_agnostic.json", dict(detect, class_agnostic=True))
+    write_json("yolo_loose.json", dict(detect, iou=1))
+    nameless = dict(detect)
+    del nameless["labels"]
+    write_json("yolo_nameless.json", nameless)
+    write_json("yolo_three.json", dict(detect, labels=["a", "b", "c"]))
+    write_json("yolo_logits.json", dict(detect, model="bad_yolo_logits.onnx"))
+    write_json("yolo_iou.json", dict(detect, iou=2))
+    no_decoder = dict(detect)
+    del no_decoder["decoder"]
+    write_json("yolo_no_decoder.json", no_decoder)
+    write_json("yolo_other_decoder.json", dict(detect, decoder="scrfd"))
+
+    face_image = {"color": "rgb", "scale": 1.0 / 255.0, "size": [64, 64], "resize": "letterbox", "pad": 114}
+    faces = {"task": "face-detection", "model": "scrfd.onnx", "decoder": "scrfd", "image": face_image}
+    write_json("scrfd.json", faces)
+    write_json("scrfd_short.json", dict(faces, model="bad_scrfd_six.onnx"))
+
+    embedder = {"task": "face-embedding", "model": "face_embed.onnx", "normalize": False,
+                "align": [2, 2, 5, 2, 3.5, 4, 2, 6, 5, 6], "image": PLAIN}
+    write_json("face.json", embedder)
+    write_json("face_unit.json", dict(embedder, normalize=True))
+    write_json("face_arcface.json", dict(embedder, align="arcface"))
+    write_json("face_short.json", dict(embedder, align=[1, 2, 3]))
+    missing = dict(embedder)
+    del missing["align"]
+    write_json("face_no_align.json", missing)
+    write_json("face_resize.json", dict(embedder, image=dict(PLAIN, resize="stretch")))
+
+
+def main():
+    identity("identity", ["batch", 3, "height", "width"])
+    # as Hugging Face exports them: nothing fixed
+    identity("open", ["batch", "channels", "height", "width"])
+    means()
+    byte_means()
+    embed()
+    identity("face_embed", ["batch", 3, 8, 8])
+    yolo("yolo")
+    yolo("yolo_transposed", transposed=True)
+    yolo("bad_yolo_logits", logits=True)
+    scrfd("scrfd")
+    scrfd("bad_scrfd_six", outputs=6)
+    bad_graphs()
+    images = pictures()
+    descriptions()
+    processors(images)
+    resampled(images)
+    letterboxed(images)
+
+
+if __name__ == "__main__":
+    main()

@@ -1775,6 +1775,13 @@ jobs:
         # continue-on-error keeps it from reddening the matrix.
         "$DEPLOY/bin/obr" /tmp/test_face_detect.obe "$ASSETS/det_10g.onnx" "$ASSETS/face.jpg" 1
 
+        # The same model and picture through API.LocalModels' FaceDetector, which reads
+        # the folder and a description of the model
+        "$DEPLOY/bin/obc" -src test_face_detector.obs -lib @local_models \
+          -dest /tmp/test_face_detector.obe
+        "$DEPLOY/bin/obr" /tmp/test_face_detector.obe "$ASSETS" \
+          "$(pwd)/../../frameworks/opencv_onnx/data/face_detect.json" "$ASSETS/face.jpg" 1
+
     # ============================================
     # Network Tests (quarantined / non-gating)
     #
@@ -2024,7 +2031,7 @@ jobs:
           ../../../compiler/lib_src/local_models_unicode.obs \
           ../../../compiler/lib_src/local_models_template.obs \
           ../../../compiler/lib_src/local_models_template_run.obs \
-          ../../../compiler/lib_src/local_models_text.obs \
+          ../../../compiler/lib_src/local_models_text.obs ../../../compiler/lib_src/local_models_image.obs ../../../compiler/lib_src/local_models_vision.obs \
           ../../../compiler/lib_src/ml_clip.obs \
           ../../../compiler/lib_src/ai_hub.obs \
           ../../../compiler/lib_src/lame.obs \
