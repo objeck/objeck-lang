@@ -99,8 +99,8 @@ static bool parse_flag(const std::string& value, int& out) {
    return false;
 }
 
-static bool parse_count(const std::string& value, int& out) {
-   if(value.empty() || value.size() > 6) {
+static bool parse_count(const std::string& value, int& out, size_t most_digits = 6) {
+   if(value.empty() || value.size() > most_digits) {
       return false;
    }
    int total = 0;
@@ -156,8 +156,9 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
          consumed.push_back(key);
       }
       else if(folded == "kv_share_buffer") {
-         if(!parse_count(value, tuning.kv_share_buffer)) {
-            refuse_option(key, value, "a whole number of tokens, 0 for a KV cache that grows");
+         // to the most tokens a buffer is ever made for (token_generator.h's MOST_SHARED_ROWS)
+         if(!parse_count(value, tuning.kv_share_buffer, 7) || tuning.kv_share_buffer > (1 << 22)) {
+            refuse_option(key, value, "a whole number of tokens up to 4194304, 0 for a KV cache that grows");
             return false;
          }
          consumed.push_back(key);

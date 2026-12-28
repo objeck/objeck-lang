@@ -892,6 +892,8 @@ class LocalModelsTextGenerator {
 		config->Insert("kv_share_required", "2");
 		Report("kv_share_required is 0 or 1", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
 
+		Report("kv_share_buffer takes 4194304", Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194304))->IsOpen());
+		Report("and no more", <>Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194305))->IsOpen());
 		config := Cpu(Nil);
 		config->Insert("kv_share_buffer", "many");
 		Report("kv_share_buffer takes a number", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
@@ -967,7 +969,7 @@ class LocalModelsTextGenerator {
 		# not open, so a reply here was written in place.
 		folder := "local_models_test_kv_{$Runtime->GetProcessId()}";
 		Directory->Create(folder);
-		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "genai_config.json", "fixed.onnx", "model.onnx"];
+		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "genai_config.json", "fixed.onnx", "model.onnx", "gqa.onnx"];
 		each(i : all) {
 			File->Delete("{$folder}/{$all[i]}");
 		};
@@ -1052,6 +1054,24 @@ class LocalModelsTextGenerator {
 			Report("the expected tokens", SameIds(reply->GetTokenIds(), written, 21));
 		};
 		generator->Close();
+
+		# A context of seven digits and more: on the CPU the buffer starts at the prompt, and
+		# the number only turns it on.
+		File->Copy("data/decoder_gqa/model.onnx", "{$folder}/gqa.onnx");
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"gqa.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		contexts := ["1048576", "8000000"];
+		each(i : contexts) {
+			Write("{$folder}/config.json", "{\"max_position_embeddings\": {$contexts[i]}, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+			generator := TextGenerator->New(folder, Cpu("gqa.onnx"));
+			error := generator->GetError();
+			Report("a context of {$contexts[i]} opens: {$error}", generator->IsOpen());
+			if(generator->IsOpen()) {
+				reply := generator->Complete("See", generator->GetDefaultOptions()->SetMaxTokens(10));
+				Report("and writes the expected tokens", reply <> Nil & SameIds(reply->GetTokenIds(), written, 10));
+			};
+			generator->Close();
+		};
 
 		each(i : all) {
 			File->Delete("{$folder}/{$all[i]}");
@@ -1193,10 +1213,22 @@ class LocalModelsTextGenerator {
 		Report("so do config.json's", generator->IsOpen());
 		generator->Close();
 
-		# a folder that says its KV buffer is written in place, with a graph that is not built
-		# for it (this one joins past and new with Concat): the reply fails, with the reason,
-		# and nothing is written past the buffer
+		# A folder that says its KV buffer is written in place and does not say which decoder
+		# that is about: no graph is given the buffer on that word. This one joins past and new
+		# with Concat, and runs as it would without the word.
 		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		reply := generator->Complete("H", Nil);
+		Report("a word about no named decoder turns nothing on", reply <> Nil);
+		if(reply <> Nil) {
+			Same("and the graph writes its text", reply->GetText(), "ello, world!");
+		};
+		generator->Close();
+
+		# with the decoder named, and a graph that is not built for it: the reply fails, with
+		# the reason, and nothing is written past the buffer
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"decoder\": {\"filename\": \"model.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
 		generator := TextGenerator->New(folder, Cpu(Nil));
 		Report("a folder that asks for an in-place KV buffer opens", generator->IsOpen());
 		Report("a graph not built for one gives no reply", generator->Complete("H", Nil) = Nil);

@@ -733,7 +733,8 @@ reply->GetText()->PrintLine();
 				};
 				share_buffer := share_buffer & (graph->Equals("{$@folder}{$named}") | (full <> Nil & full->Equals(decoder)));
 			}
-			else if(config <> Nil & config->Has("model")) {
+			else {
+				# a word about no named decoder is about no graph this folder can point to
 				share_buffer := false;
 			};
 			share_required := share_buffer;
@@ -838,7 +839,8 @@ reply->GetText()->PrintLine();
 				options->Insert("kv_share_required", "1");
 			};
 			if(share_buffer & <>given_buffer) {
-				options->Insert("kv_share_buffer", @context->ToString());
+				# no more than the most tokens a buffer is ever made for (token_generator.h)
+				options->Insert("kv_share_buffer", (@context > 4194304 ? 4194304 : @context)->ToString());
 			};
 			@session := Session->New(graph, options);
 			if(<>@session->IsOpen()) {
