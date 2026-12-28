@@ -1,24 +1,25 @@
-use API.Ollama;
+use API.AI, API.Ollama;
 
 # Ollama Cloud; set OLLAMA_API_KEY first
 class Test {
     function : Main(args : String[]) ~ Nil {
-        EndPoint->SetApiKey(System.Runtime->GetEnvironmentVariable("OLLAMA_API_KEY"));
+        # the key is read from OLLAMA_API_KEY for this address
+        cloud := AiEndpoint->OllamaCloud();
 
-        results := Cloud->Search("Objeck programming language", 3);
-        if(results <> Nil) {
-            each(result in results) {
+        results := Cloud->Search(cloud, "Objeck programming language", 3);
+        if(results->IsOk()) {
+            each(result in results->Get()) {
                 result->GetTitle()->PrintLine();
                 result->GetUrl()->PrintLine();
             };
         }
         else {
-            EndPoint->GetLastError()->PrintLine();
+            results->GetError()->PrintLine();
         };
 
-        balance := Cloud->Balance();
-        if(balance <> Nil) {
-            purchased := balance->GetPurchasedUsd();
+        balance := Cloud->Balance(cloud);
+        if(balance->IsOk()) {
+            purchased := balance->Get()->GetPurchasedUsd();
             "purchased credit: ${$purchased}"->PrintLine();
         };
     }

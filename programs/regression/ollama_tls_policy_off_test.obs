@@ -1,16 +1,17 @@
-# EXTRA_LIBS: ollama,net,json,cipher,misc
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 Ollama's API key is not sent over a TLS connection the VM does not verify, when
 certificate checking was turned off, by OBJECK_TLS_INSECURE_SKIP_VERIFY=1, for the first TLS
 connection and the variable was cleared afterwards. The VM keeps the policy it read for the
 process, so rereading the variable (the old rule) says "verified" while it is not.
 The https server presents a self-signed certificate for DNS:localhost, pinned with
-EndPoint->SetCertificate (the fixture ollama_http_test uses; openssl on PATH). The
+AiEndpoint->SetCertificate (the fixture ollama_http_test uses; openssl on PATH). The
 VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the
 answer for the process, so each order is its own process: this file and
 ollama_tls_policy_on_test.obs. The key is a dummy.
 ~#
 use API.Ollama;
+use API.AI;
 use Collection, System.IO.Filesystem, System.IO.Net;
 
 # what the https mock saw: the Authorization header of every request
@@ -81,6 +82,7 @@ class OllamaTlsPolicyOff {
 	@secure_port : static : Int;
 	@cert : static : String;
 	@key : static : String;
+	@endpoint : static : AiEndpoint;
 
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
@@ -185,39 +187,46 @@ class OllamaTlsPolicyOff {
 			Runtime->Exit(1);
 		};
 
-		EndPoint->SetHost("https://localhost:{$@secure_port}");
-		EndPoint->SetCertificate(@cert);
-		EndPoint->SetApiKey(Nil);
+		@endpoint := AiEndpoint->New("https://localhost:{$@secure_port}")->SetCertificate(@cert);
 		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
 		Run();
 		Finish();
 	}
 
+	function : Ask() ~ AiReply {
+		model := OllamaModel->New("m");
+		model->SetEndpoint(@endpoint);
+		return model->Generate(AiRequest->Completion("hi"));
+	}
+
 	function : Run() ~ Nil {
 		"-- checking off at the first TLS connection, variable cleared afterwards"->PrintLine();
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		reply := Completion->Generate("m", "hi");
-		Check("a keyless request is answered", reply <> Nil);
+		reply := Ask();
+		Check("a keyless request is answered", reply->IsOk());
 		Check("and carries no key", Mock->Count() = 1 & Mock->Keyed() = 0);
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
-		EndPoint->SetApiKey("sk-dummy-policy-1");
+		@endpoint->SetKey("sk-dummy-policy-1");
 		before := Mock->Count();
-		reply := Completion->Generate("m", "hi");
-		Check("the keyed request is refused", reply = Nil & Has(EndPoint->GetLastError(), "refusing to use an API key"));
-		Check("and says why", Has(EndPoint->GetLastError(), "certificate checking off"));
+		reply := Ask();
+		Check("the keyed request is refused", <>reply->IsOk() & Has(reply->GetError(), "refusing to use an API key"));
+		Check("and says why", Has(reply->GetError(), "certificate checking off"));
 		Check("the server saw no request", Mock->Count() = before);
 
-		chat := Chat->New("qwen3", false);
-		stream := chat->Stream("hi");
-		Check("nor does a stream go out", stream = Nil & Mock->Count() = before & Mock->Keyed() = 0);
+		model := OllamaModel->New("qwen3");
+		model->SetEndpoint(@endpoint);
+		streamed := model->Stream("hi")->GetReply();
+		Check("nor does a stream go out", <>streamed->IsOk() & Mock->Count() = before & Mock->Keyed() = 0);
+		listed := Model->List(@endpoint);
+		Check("nor does a model listing", <>listed->IsOk() & Has(listed->GetError(), "refusing to use an API key") & Mock->Count() = before);
 
 		Check("no request ever carried the key", Mock->Keyed() = 0);
 
 		# the documented opt-in still works
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		reply := Completion->Generate("m", "hi");
-		Check("with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 the key goes", reply <> Nil & Mock->Keyed() = 1);
+		reply := Ask();
+		Check("with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 the key goes", reply->IsOk() & Mock->Keyed() = 1);
 	}
 }

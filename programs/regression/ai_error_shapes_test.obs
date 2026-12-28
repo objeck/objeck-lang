@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 1200
 #~
 The shapes in which a server's error can arrive in a body that was received whole, run through
@@ -811,14 +811,12 @@ class AiErrorShapesTest {
 	}
 
 	function : RunOllama() ~ Bool {
-		API.Ollama.EndPoint->SetHost("https://localhost:{$@port}");
-		API.Ollama.EndPoint->SetCertificate(@cert);
-		chat := API.Ollama.Chat->New("m", false);
-		stream := chat->Stream("hi");
-		if(stream = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@port}")->SetCertificate(@cert);
+		stream := API.AI.OllamaModel->New("m")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		return stream->GetReply() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : RunHttpStream(variant : Int) ~ Bool {

@@ -9,7 +9,7 @@ process. The text before and after the cursor is sent to a model ONLY when the u
 has chosen a provider:
 
   ollama     a local Ollama server (http://localhost:11434 unless 'ollamaHost' says
-             otherwise: a remote host receives the code too)
+             otherwise: a remote host receives the code too), through API.AI's OllamaModel
   anthropic  Anthropic's API, through API.AI's AnthropicModel; needs
              ANTHROPIC_API_KEY or anthropic_api_key.dat, as the model reads them
   openai     OpenAI's API, through API.OpenAI; needs openai_api_key.dat
@@ -264,11 +264,18 @@ bundle LSP {
 		function : Ask(provider : String, host : String, model : String, prompt : String) ~ String {
 			select(provider) {
 				label "ollama" {
-					if(host <> Nil) {
-						API.Ollama.EndPoint->SetHost(host);
+					asked := API.AI.AiRequest->Completion(prompt);
+					asked->GetOptions()->SetMaxTokens(128)->SetTemperature(0.2);
+					address := host ?? "http://localhost:11434";
+					# ghost text is not worth a second try, and a stuck call keeps the next one waiting
+					endpoint := API.AI.AiEndpoint->New(address)->SetRetries(0)->SetTimeoutMs(60000);
+					local_model := API.AI.OllamaModel->New(model);
+					local_model->SetEndpoint(endpoint);
+					answer := local_model->Generate(asked);
+					if(<>answer->IsOk()) {
+						return Nil;
 					};
-					options := API.Ollama.Options->New()->SetTemperature(0.2)->SetNumPredict(128);
-					return API.Ollama.Completion->Generate(model, prompt, options);
+					return answer->GetText();
 				}
 
 				label "anthropic" {

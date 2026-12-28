@@ -418,7 +418,7 @@ each(j in jobs) {
 
 ## Streamed replies: what reaches the result
 
-Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
+Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why; `OllamaModel` and `AnthropicModel` hand out the failed reply itself). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
 
 What the rule means in practice:
 
@@ -438,8 +438,8 @@ What the rule means in practice:
 - **A reply that was whole is held to what a streamed one is (gate 80).** `Completion->ParseCompletion`, `Completion->Complete` (OpenAI chat, which had no check of its own), `Model->ParseResponse` (Gemini) and `Reply->Parse` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
 - **A stream you close is not a stream you read to its end.** `Close()` on a Gemini or OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the candidate or completion says `IsComplete()` is `false`: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, `HasNext()` returning `false`, gives a reply that is complete. The same is `false` when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.
 - **What an interaction was created with is kept.** A Gemini `interaction.created` that carries `usage` has it held and put together with the usage of `interaction.completed` (the end's counts are the same or larger, or the stream fails); a usage that only the start gave is the reply's. The steps are returned in the order of their `index`, whatever the order of the events, and an index that is missing (0 and 2 with no 1) fails.
-- **Members only an announcement or the first line gave are the reply's.** An Anthropic `container`, `stop_details` and `diagnostics` (from `message_start` or `message_delta`) reach `Reply->GetContainer()`, `GetContainerId()`, `GetStopDetails()` and `GetDiagnostics()`, and two that disagree fail; an empty `role` is accepted as a missing one. An Ollama `context` reaches `Reply->GetContext()`. An OpenAI chat `service_tier` is the last tier a chunk gave (a text, so `auto` then `default` stands) and a `system_fingerprint` that is empty may be filled by a later chunk; two different non-empty fingerprints fail.
-- **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is `Nil` with `GetLastError()` naming the member, instead of a record with a member read as 0 or left out. An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
+- **Members only an announcement or the first line gave are the reply's.** An Anthropic `container`, `stop_details` and `diagnostics` (from `message_start` or `message_delta`) reach `Reply->GetContainer()`, `GetContainerId()`, `GetStopDetails()` and `GetDiagnostics()`, and two that disagree fail; an empty `role` is accepted as a missing one. An Ollama `context` is in `GetRaw()` of the reply. An OpenAI chat `service_tier` is the last tier a chunk gave (a text, so `auto` then `default` stands) and a `system_fingerprint` that is empty may be filled by a later chunk; two different non-empty fingerprints fail.
+- **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is `Nil` with `GetLastError()` naming the member, instead of a record with a member read as 0 or left out (the `API.Ollama` calls and the `API.AI` models give a failed result that names the member). An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
 - **The streams recorded from the real APIs are a test (gate 80).** `programs/regression/data/live_captures` holds 22 recorded streams (OpenAI Responses and chat, Anthropic, Gemini content and interactions; keys, ids of the account and the like are masked) and `reader_conservation_test` reads each through its reader and requires that every member reaches the result, is said again by a later event (a count that runs up, a blob the finished item replaces) or is on the table above. It found that `tool_usage` (a running total) and the `obfuscation`, `sequence_number` and `interaction_id` members were not on the table, and that a Gemini `interaction.status_update` named an interaction that nothing compared. A further 23 captures of a real Ollama 0.40.18 (`ollama_*.txt`: chat and generate streams, with a tool call, thinking, log probabilities, raw and an option that does not exist; the whole replies, listings, `/api/show` of qwen3 and llama3.1 and the server's errors; thinking streams are cut to their first and last five lines) are read by the same test and by `ollama_live_captures_test`. The streams carry no Gemini log probabilities (the API refuses them in streaming mode) and no error events of the other providers.
 - **MCP over HTTP reads an event stream as the SSE specification does.** The `data:` lines of one event are joined with a line feed. A message with a `method` (a notification, or a request of the server's) is not the reply, an event for another request is passed over, and a request that is answered twice must be answered the same way both times (the JSON is compared by value): two different replies are an error that names the request id.
 
@@ -452,7 +452,7 @@ What a reader may leave out of its result is only this, and each row says why (t
 | Anthropic | `type` of an event, block or piece; `index` of a block; a `role` of `assistant`; the `output_tokens` that `message_start` gives | framing; the role is a constant, and the count of the end is cumulative and supersedes the start's |
 | Gemini content | the `index` of a candidate | only the first candidate is put together, so the number is 0 by construction. The `role` is not on the table: it is in the candidate's content |
 | Gemini interactions | `event_type` and `type`; `interaction_id` of a status event (when it is there it must be the stream's own; one that comes in a `status_update` before `interaction.created` is remembered and compared with the interaction's); the `in_progress` and `requires_action` statuses (a status told on its own that is `failed`, `cancelled` or any other word fails the stream) | framing: the end's status is the one kept. The `index` of a step is not on this table in effect: the steps are returned in the order of their indices, and the indices must be 0, 1, 2 with none missing |
-| Ollama generate and chat | a `role` of `assistant`; the `created_at` of a line that is not the last | the role is a constant (any other word fails the stream); each line is stamped with its own time and the last one is the reply's (the last line's `created_at` is its own datum: a line that says `done` is held to every member it carries, and the exception does not excuse its payload). A generate stream holds only the members of `/api/generate` (`response`, `thinking`, `context`) and a chat stream only those of `/api/chat` (`message`), also on the last line; the durations of a line are whole numbers of nanoseconds that fit 64 bits (a real Ollama sends integers). The `context` array of a generate reply is not left out: `Reply->GetContext()` returns it (`Nil` when there is none), every number must be a whole number from 0 up, and two lines that give different contexts fail |
+| Ollama generate and chat | a `role` of `assistant`; the `created_at` of a line that is not the last | the role is a constant (any other word fails the stream); each line is stamped with its own time and the last one is the reply's (the last line's `created_at` is its own datum: a line that says `done` is held to every member it carries, and the exception does not excuse its payload). A generate stream holds only the members of `/api/generate` (`response`, `thinking`, `context`) and a chat stream only those of `/api/chat` (`message`), also on the last line; the durations of a line are whole numbers of nanoseconds that fit 64 bits (a real Ollama sends integers). The `context` array of a generate reply is not left out: `GetRaw()` of the reply holds it, every number must be a whole number from 0 up, and two lines that give different contexts fail |
 
 The test checks a datum structurally: each leaf of a stream is looked for in the part of the result that its path belongs to (an explicit table of paths and getters per reader), not anywhere in the dump, and it is run over a second scripted stream per reader written from the providers' published schemas (every kind of Responses item, annotation and delta, Anthropic block kind, Gemini part and candidate member, interaction step kind, chat delta and usage detail, and the members of an Ollama line).
 
@@ -749,52 +749,62 @@ Run open-source models locally. No API key, no data leaves your machine.
 
 **Prerequisites:** [Install Ollama](https://ollama.com) and pull a model: `ollama pull llama3.2`
 
-**Compile:** `obc -src your.obs -lib net,json,cipher,misc,ollama`
+A model on an Ollama server is `OllamaModel` in `API.AI` (compile with `-lib @ai_api`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). Looking after the server (listing, pulling and creating models, speech, Ollama Cloud's search and account) is `API.Ollama` (library `ollama`). Both are on the [library page](libraries/ollama.md), with how to move from the classes `API.Ollama` had for asking a model, which are gone.
 
 ```ruby
-use API.Ollama;
+use API.AI;
 
-# One-shot generation
-response := Completion->Generate("llama3.2", "What is 2 + 2?");
-response->PrintLine();
+# one answer
+model := OllamaModel->New("llama3.2");
+model->Generate("What is 2 + 2?")->GetText()->PrintLine();
 ```
 
 ```ruby
-# With temperature control
-opts := Options->New()->SetTemperature(0.2);
-response := Completion->Generate("llama3.2", "List 3 capitals of Europe.", opts);
-response->PrintLine();
+# options of one request, and Ollama's own settings for every call
+model := OllamaModel->New("llama3.2");
+model->SetNumCtx(8192)->SetKeepAlive("10m")->SetOption("min_p", 0.05);
+request := AiRequest->New("List 3 capitals of Europe.");
+request->GetOptions()->SetTemperature(0.2);
+model->Generate(request)->GetText()->PrintLine();
 ```
 
 ```ruby
 # Multi-turn chat
-chat := Chat->New("llama3.2");
-r1 := chat->Send("My name is Alice.");
-r2 := chat->Send("What is my name?");
-r2->PrintLine();   # "Your name is Alice."
+chat := AiChat->New(OllamaModel->New("llama3.2"));
+chat->Send("My name is Alice.");
+chat->Send("What is my name?")->GetText()->PrintLine();
 ```
 
 ```ruby
 # Vision (multimodal models)
-image := System.IO.Filesystem.File->New("photo.jpg");
-response := Completion->Generate("llava", "Describe this image.", image);
-response->PrintLine();
+image := System.IO.Filesystem.FileReader->ReadBinaryFile("photo.jpg");
+parts := Collection.Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("Describe this image."));
+parts->AddBack(AiPart->Image("image/jpeg", image));
+conversation := AiConversation->New();
+conversation->AddUserParts(parts);
+OllamaModel->New("llava")->Generate(AiRequest->New(conversation))->GetText()->PrintLine();
 ```
 
 ```ruby
 # Local embeddings
-values := Model->Embeddings("nomic-embed-text", "machine learning");
-dim := values->Size();
+vectors := OllamaEmbedder->New("nomic-embed-text")->Embed(["machine learning"]);
+dim := vectors->GetDimension();
 "Dimensions: {$dim}"->PrintLine();
 ```
 
 ```ruby
+use API.Ollama, API.AI;
+
 # Model management
-models := Model->List();
-each(m in models) {
-    m->GetPulled()->GetName()->PrintLine();
+server := AiEndpoint->Ollama();
+models := Model->List(server);
+if(models->IsOk()) {
+    each(m in models->Get()) {
+        m->GetPulled()->GetName()->PrintLine();
+    };
 };
-Model->Pull("phi3");
+Model->Pull(server, "phi3");
 ```
 
 ---
@@ -1251,7 +1261,7 @@ a call that was waiting for its result still is, and the next `Send` fails.
 
 **What the provider models send.** The API is wider than some provider models are so far.
 `AnthropicModel` sends parts, items, function and hosted tools, the options Claude has, and streams
-([library page](libraries/ai_api.md#claude)). `GeminiModel` and `OllamaModel` send text, function tools,
+([library page](libraries/ai_api.md#claude)). `OllamaModel` sends text, images, function tools, Ollama's settings, a JSON schema and raw completions, whole replies and streams ([library page](libraries/ollama.md)). `GeminiModel` sends text, function tools,
 `max_tokens` and `temperature`; `OpenAIChatModel` sends those and `effort`. Anything a model does not send
 fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
 `ScriptedModel` accepts all of it, so a program can be written and tested against the whole surface.
@@ -1323,7 +1333,7 @@ To use a real model, swap the model. Each looks for its key in the argument, the
 | `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` |
 | `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server, which gets only a key you pass: the variable and the file are read for `https://api.openai.com` alone) |
 | `GeminiModel` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` |
-| `OllamaModel` | `New(model)` | none; `http://localhost:11434`, `SetHost` to change; the model must support tools |
+| `OllamaModel` | `New(model)` | none; `http://localhost:11434`, `SetEndpoint` to change; the model must support tools |
 | `ScriptedModel` | `New(script)` | none |
 
 ```ruby
@@ -3975,7 +3985,7 @@ obc -src program.obs -lib @ai -dest program.obe
 | `@std` | `json`, `json_stream`, `net`, `cipher` | everyday networked apps |
 | `@web` | `net_h2`, `net_quic`, `web_server`, `json_rpc`, `net_server`, `net`, `json`, `cipher` | HTTP/2, HTTP/3, the embedded server, JSON-RPC |
 | `@data` | `xml`, `regex`, `csv`, `query`, `rss`, `misc`, `net`, `json`, `cipher` | parsing and querying structured data |
-| `@ml` | `gemini`, `openai`, `ollama`, `net_server`, `misc`, `net`, `json`, `cipher` | LLM clients: OpenAI, Gemini, Ollama |
+| `@ml` | `gemini`, `openai`, `ollama`, `ai_api`, `agent`, `actor`, `mcp` and what they need | LLM clients, `API.AI` models and agents |
 | `@ai` | `ai`, `ml`, `ml_lab`, `ml_boost`, `ml_vector`, `ml_report`, `ml_verify`, `ml_timeseries`, `stats`, `plot`, `nlp`, `nlp_topics`, `csv`, `json`, and others listed in `configobjk.ini` | local System.ML / System.ML.Lab / System.ML.Boost / System.ML.TimeSeries / System.Stats / System.Plot / System.AI / System.NLP / System.NLP.Topics work |
 | `@ai_api` | `ai_api`, `llm_util`, `regex`, `net`, `json`, `cipher`, `misc` | `API.AI`: models, embedders, structured calls, logs |
 | `@rag` | `rag`, `rag_adapters`, `ml_vector`, `ai_api` and what it needs, BERT, CLIP and their dependencies | `System.ML.Rag` with the BERT and CLIP embedders |
@@ -4018,8 +4028,8 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Batch embeddings | `Model::BatchEmbedContent` | `gemini` | Gemini |
 | File upload | `FileManager` | `gemini` | Gemini |
 | Context caching | `CachedContent` | `gemini` | Gemini |
-| Local text gen | `Completion` / `Chat` | `ollama` | None |
-| Local embeddings | `Model::Embeddings` | `ollama` | None |
+| Local chat models | `OllamaModel` | `@ai_api` | None |
+| Local embeddings | `OllamaEmbedder` | `@ai_api` | None |
 | Face recognition | `FaceSession` | `onnx` | None |
 | Object detection | `YoloSession` | `onnx` | None |
 | Local SLM | `TextGenerator` | `local_models` | None |
@@ -4090,6 +4100,7 @@ gemini/   gemini_image.obs    gemini_audio.obs     gemini_files.obs
 
 ollama/   test_0.obs (generate)   test_1.obs (vision)
           test_2.obs (chat)       test_3.obs (models)
+          test_4.obs (tools)      test_5.obs (cloud)
 
 opencv_onnx/  demo_face.obs    demo_yolo.obs    demo_resnet.obs
               demo_phi3_*.obs  demo_phi3v_*.obs

@@ -1,16 +1,15 @@
-# EXTRA_LIBS: ollama,net,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,json,cipher,misc
 #~
-Completion->ParseGenerateResponse: the response handling behind every
-Completion->Generate overload, made a function of the body text so it can be
-tested without a server.
+OllamaModel->ParseCompletion: the response handling behind every completion
+(/api/generate), on the body text, so it can be tested without a server.
 
-The original inline code had its else-if bound to the OUTER if, so a body of
+The first code that read one had its else-if bound to the OUTER if, so a body of
 {"error": "..."} -- the shape Ollama actually returns -- skipped the error
 branch and reported nothing, while a body that was not JSON at all ran it and
 dereferenced Nil.
 ~#
 
-use API.Ollama;
+use API.AI;
 
 class OllamaParseTest {
   @failures : static : Int;
@@ -38,18 +37,18 @@ class OllamaParseTest {
     good += "hello";
     good += '"';
     good += "}";
-    text := Completion->ParseGenerateResponse(good);
-    Check("a response body yields its text", text <> Nil & text->Equals("hello"));
+    model := OllamaModel->New("m");
+    reply := model->ParseCompletion(good);
+    Check("a response body yields its text", reply->IsOk() & reply->GetText()->Equals("hello"));
 
     # escapes are decoded once: a quote, a real backslash, a u-escape (decoding
     # twice would turn the path's backslash-n into a line break)
-    escaped := Completion->ParseGenerateResponse("{\"response\":\"a\\\"b C:\\\\new \\u00e9\"}");
+    escaped := model->ParseCompletion("{\"response\":\"a\\\"b C:\\\\new \\u00e9\"}");
     want := "a\"b C:\\new ";
     want->Append(0xE9->As(Char));
-    Check("a response with escapes yields the decoded text", escaped <> Nil & escaped->Equals(want));
+    Check("a response with escapes yields the decoded text", escaped->IsOk() & escaped->GetText()->Equals(want));
 
     # the error shape Ollama actually sends
-    EndPoint->SetLastError(Nil);
     bad := "{";
     bad += '"';
     bad += "error";
@@ -59,18 +58,18 @@ class OllamaParseTest {
     bad += "model not found";
     bad += '"';
     bad += "}";
-    text := Completion->ParseGenerateResponse(bad);
-    Check("an error body yields Nil", text = Nil);
-    err := EndPoint->GetLastError();
-    Check("an error body sets the last error", err <> Nil & err->Find("model not found") > -1);
+    reply := model->ParseCompletion(bad);
+    Check("an error body is a failure", <>reply->IsOk());
+    err := reply->GetError();
+    Check("an error body's message is the reply's error", err <> Nil & err->Find("model not found") > -1);
 
     # not JSON at all: must not dereference Nil
-    text := Completion->ParseGenerateResponse("this is not json");
-    Check("a non-JSON body yields Nil without crashing", text = Nil);
+    reply := model->ParseCompletion("this is not json");
+    Check("a non-JSON body is a failure, without crashing", <>reply->IsOk());
 
     # Nil body
-    text := Completion->ParseGenerateResponse(Nil);
-    Check("a Nil body yields Nil", text = Nil);
+    reply := model->ParseCompletion(Nil);
+    Check("a Nil body is a failure", <>reply->IsOk());
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

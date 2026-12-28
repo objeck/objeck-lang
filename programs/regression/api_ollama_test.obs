@@ -1,6 +1,6 @@
 # SKIP_ALLOWED: Ollama not running
-# EXTRA_LIBS: ollama,net,json,cipher,misc
-use API.Ollama, Collection;
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,json,cipher,misc
+use API.AI, API.Ollama, Collection;
 
 class ApiOllamaTest {
 	function : Main(args : String[]) ~ Nil {
@@ -8,48 +8,43 @@ class ApiOllamaTest {
 
 		# --- Offline tests ---
 
-		# Host configuration
-		EndPoint->SetHost("http://myhost:1234");
-		if(<>EndPoint->GetHost()->Equals("http://myhost:1234")) {
-			"  FAIL: SetHost/GetHost"->PrintLine();
+		# the server address
+		if(<>AiEndpoint->Ollama()->GetUrl()->Equals("http://localhost:11434")) {
+			"  FAIL: the default address"->PrintLine();
 			pass := false;
 		};
-		# reset to default
-		EndPoint->SetHost("http://localhost:11434");
-
-		# Options class
-		opts := Options->New();
-		opts->SetTemperature(0.7)->SetTopP(0.9)->SetTopK(40);
-		opts_json := opts->ToJson();
-		if(opts_json = Nil) {
-			"  FAIL: Options ToJson returned Nil"->PrintLine();
+		if(<>AiEndpoint->New("http://myhost:1234")->GetUrl()->Equals("http://myhost:1234")) {
+			"  FAIL: an address of one's own"->PrintLine();
 			pass := false;
 		};
 
-		# Tool class
-		params := Data.JSON.JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"location\":{\"type\":\"string\"}}}");
-		tool := Tool->New("get_weather", "Get the weather", params);
-		tool_json := tool->ToJson();
-		if(tool_json = Nil) {
-			"  FAIL: Tool ToJson returned Nil"->PrintLine();
+		# settings of Ollama's own
+		model := OllamaModel->New("m");
+		model->SetTemperature(0.7);
+		model->SetNumCtx(4096);
+		model->SetOption("repeat_penalty", 1.1);
+		if(<>model->GetSettings()->Has("options")) {
+			"  FAIL: the options are not among the settings"->PrintLine();
 			pass := false;
 		};
 
 		# --- Online tests (skip if Ollama not running) ---
 		# OLLAMA_HOST (e.g. http://myserver:11434) selects a non-default server
+		server := AiEndpoint->Ollama();
 		host := System.Runtime->GetEnvironmentVariable("OLLAMA_HOST");
 		if(host <> Nil & host->Size() > 0) {
 			if(<>host->StartsWith("http")) {
 				host := "http://{$host}";
 			};
-			EndPoint->SetHost(host);
+			server := AiEndpoint->New(host);
 		};
 
-		models := Model->List();
-		if(models = Nil) {
+		listed := Model->List(server);
+		if(<>listed->IsOk()) {
 			"SKIP: Ollama not running"->PrintLine();
 		}
 		else {
+			models := listed->Get();
 			# Model list
 			"  Ollama models found: {$models->Size()}"->PrintLine();
 
@@ -79,8 +74,8 @@ class ApiOllamaTest {
 			}
 			else {
 				# Show returns the model information record
-				shown := Model->Show(model_name);
-				if(shown = Nil | shown->GetInfo() = Nil) {
+				shown := Model->Show(server, model_name);
+				if(<>shown->IsOk() | shown->Get()->GetInfo() = Nil) {
 					"  FAIL: Show did not return a model information record"->PrintLine();
 					pass := false;
 				}
@@ -88,22 +83,24 @@ class ApiOllamaTest {
 					"  Show OK"->PrintLine();
 				};
 
-				response := Completion->Generate(model_name, "Say hello in one word");
-				if(response = Nil | response->IsEmpty()) {
-					"  FAIL: Generate returned empty"->PrintLine();
+				ollama := OllamaModel->New(model_name);
+				ollama->SetEndpoint(server);
+				response := ollama->Generate(AiRequest->Completion("Say hello in one word"));
+				if(<>response->IsOk() | response->GetText()->IsEmpty()) {
+					error := response->GetError() ?? "an empty text";
+					"  FAIL: the completion failed: {$error}"->PrintLine();
 					pass := false;
 				}
 				else {
 					"  Generate OK"->PrintLine();
 				};
 
-				# Chat with options
-				chat := Chat->New(model_name);
-				opts := Options->New();
-				opts->SetTemperature(0.1);
-				chat_response := chat->Send("What is 2+2? Answer with just the number.", opts);
-				if(chat_response = Nil | chat_response->IsEmpty()) {
-					"  FAIL: Chat Send returned empty"->PrintLine();
+				# a chat with a setting
+				ollama->SetTemperature(0.1);
+				answer := ollama->Generate("What is 2+2? Answer with just the number.");
+				if(<>answer->IsOk() | answer->GetText()->IsEmpty()) {
+					error := answer->GetError() ?? "an empty text";
+					"  FAIL: the chat failed: {$error}"->PrintLine();
 					pass := false;
 				}
 				else {

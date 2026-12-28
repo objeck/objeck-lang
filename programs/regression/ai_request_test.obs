@@ -408,6 +408,14 @@ class AiRequestTest {
 
   function : TestProviders() ~ Nil {
     "The provider models"->PrintLine();
+    # a slash at the end of an address is left off, so a path never starts with two; one that
+    # belongs to a query stays
+    slashed := OllamaModel->New("m");
+    slashed->SetEndpoint(AiEndpoint->New("http://127.0.0.1:9/"));
+    Check("a slash at the end of an address is left off",
+      slashed->GetSettings()->Has("\"address\":\"http://127.0.0.1:9\""));
+    slashed->SetEndpoint(AiEndpoint->New("http://127.0.0.1:9/api?path=/"));
+    Check("a slash that ends a query is kept", slashed->GetSettings()->Has("path=/"));
     # nothing listens there: a request that got through would fail with another kind
     endpoint := AiEndpoint->New("http://127.0.0.1:9")->SetRetries(0)->SetTimeoutMs(2000);
     anthropic := AnthropicModel->New("m", "test-key-not-real");
@@ -421,7 +429,7 @@ class AiRequestTest {
     Refuses(anthropic, " top_p top_k stop thinking thinking_budget service_tier tool_choice parallel_tool_calls schema set:extra parts items hosted_tools strict_tools effort stream ");
     Refuses(openai, " effort ");
     Refuses(gemini, " ");
-    Refuses(ollama, " ");
+    Refuses(ollama, " top_p top_k seed stop thinking frequency_penalty presence_penalty logprobs schema set:extra parts items completion effort stream ");
   }
 
   function : TestProviderOptions() ~ Nil {

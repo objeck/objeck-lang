@@ -565,7 +565,7 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 | [OpenAI](docs/libraries/openai.md) | Ask OpenAI's models questions, and work with images and audio (needs a paid API key) | `openai,net,net_server,json,misc,cipher` |
 | [Gemini](docs/libraries/gemini.md) | Ask Google's models questions, and work with images and files (needs an API key) | `gemini,net,net_server,json,misc,cipher` |
 | [AI models](docs/libraries/ai_api.md) | Ask Claude, OpenAI, Gemini, Ollama or a stand-in model the same way, and record and replay the calls | `ai_api,llm_util,regex,json,net,cipher,misc` |
-| [Ollama](docs/libraries/ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,net,json,cipher,misc` |
+| [Ollama](docs/libraries/ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,ai_api,llm_util,regex,json,net,cipher,misc` |
 | [Agent](docs/libraries/agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,ai_api,llm_util,regex,json,net,cipher,misc` |
 | [MCP](docs/libraries/mcp.md) | Offer your functions to AI assistants such as Claude (Model Context Protocol) | `gen_collect,json,net,net_server,cipher,misc,mcp` |
 | [LLM utilities](docs/libraries/llm_util.md) | Fill in prompts and check that a model's answer has the shape you asked for | `@ai_api` |

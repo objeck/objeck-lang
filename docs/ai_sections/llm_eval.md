@@ -129,7 +129,7 @@ The other providers differ in the adapter file, the `-lib` list and the key:
 | Anthropic | `adapter_anthropic.obs` | `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` |
 | OpenAI | `adapter_openai.obs` | `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` or `openai_api_key.dat` |
 | Gemini | `adapter_gemini.obs` | `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` or `gemini_api_key.dat` |
-| Ollama | `adapter_ollama.obs` | `net,cipher,misc,ollama` | none (a local server) |
+| Ollama | `adapter_ollama.obs` | `net,cipher,misc,ai_api,llm_util,regex` | none (a local server) |
 | any command line | `adapter_command.obs` | nothing more | none |
 
 Flags of `eval.obs` (an adapter adds `--model` and `--temperature`; the command adapter adds `--command`, `--name` and `--call-timeout`):

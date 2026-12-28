@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,json,cipher,misc
 # TIMEOUT: 120
 #~
 A getter-differential oracle over the parsers of Ollama records, whole replies and listings (the lines of a stream are read in
@@ -8,6 +8,12 @@ For each sample (a reply that is whole) the oracle writes down the fingerprint: 
 record in it, says (the //ORACLE-CLASS lines name the classes and the getters; tools/cicd/check_oracle_getters.py fails when a public getter
 of such a class is not in the list). A value is written with its kind and its length, so that no value can be taken for another.
 A getter that hands JSON back as it came (//ORACLE-EXCLUDED) is not written: what it holds is what the server sent.
+
+A whole chat or generate reply is read by API.AI's OllamaModel (ParseBody, ParseCompletion), a listing or a model's record by
+API.Ollama's Model. AiReply->GetRaw holds the whole reply, so it is not written into the fingerprint (every value would then be in a
+getter, and nothing taken out would go unsaid): it is checked on its own, and the members that no getter of a reply says (created_at,
+done, the durations, the remote model and host, the context, the message's role, a call's index, the bytes of a log probability) are
+read from it, in the lines that start with 'wire.', so that a value of the wrong kind in one of them must still refuse the reply.
 
 For every node of the sample (each member, each entry of a list, each object and list) copies are made that differ in that one place, and the
 parser must refuse the copy or give the fingerprint of the sample, as follows:
@@ -28,9 +34,12 @@ written: a date, a name), '^path' (a null in it is a null of a getter that hands
 use Collection;
 use Data.JSON;
 use API.Ollama;
-# ORACLE-CLASS ollama.obs ToolCall GetName,GetId,GetIndex,GetArguments,ToJson
-# ORACLE-CLASS ollama.obs Logprob GetToken,GetLogprob,GetBytes,GetTopLogprobs
-# ORACLE-CLASS ollama.obs Reply GetText,GetThinking,GetContext,GetRole,GetModel,GetToolCalls,HasToolCalls,GetLogprobs,GetImages,IsDone,GetDoneReason,GetCreatedAt,GetRemoteModel,GetRemoteHost,GetTotalDuration,GetLoadDuration,GetPromptEvalCount,GetPromptEvalCachedCount,GetPromptEvalDuration,GetEvalCount,GetEvalDuration,GetTokensPerSecond
+use API.AI;
+# ORACLE-CLASS ai_api.obs AiReply GetAttempts,GetCacheReadTokens,GetCacheWriteTokens,GetCandidates,GetCitations,GetDropped,GetElapsedMs,GetEndpoint,GetError,GetFingerprint,GetHttpStatus,GetId,GetInputTokens,GetJson,GetJsonError,GetKindName,GetLogprobs,GetMedia,GetModel,GetOutputTokens,GetPartial,GetParts,GetRaw,GetRawStopReason,GetReasoningTokens,GetRequestBody,GetRequestedModel,GetResponseBody,GetSource,GetStopReason,GetText,GetThinking,GetToolCalls,HasToolCalls,IsOk,IsPlain,Itemized
+# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetName
+# ORACLE-CLASS ai_api.obs AiPart GetCall,GetCallId,GetData,GetFileId,GetKindName,GetMediaType,GetParts,GetSignature,GetText,GetTitle,GetToolName,GetUrl,IsContent,IsError,Problem
+# ORACLE-CLASS ai_api.obs AiCitation GetEnd,GetSource,GetStart,GetText,GetTitle,GetUrl
+# ORACLE-CLASS ai_api.obs AiLogprob GetAlternatives,GetLogprob,GetToken
 # ORACLE-CLASS ollama.obs ModelPulled GetName,GetModel,GetModifiedTime,GetExpiresAt,GetSize,GetSizeVram,GetContextLength,GetRemoteModel,GetRemoteHost,GetDigest,GetCapabilities
 # ORACLE-CLASS ollama.obs ModelInfo GetModelFile,GetParameters,GetTemplate,GetLicense,GetLicenses,GetSystem,GetRenderer,GetParser,GetTemplateSource,GetModifiedAt,GetRequires,GetVoices,GetCapabilities,GetThinkingValues,GetThinkingLevels,GetDefaultThinking,SupportsThinking,GetModelInfo
 # ORACLE-CLASS ollama.obs ModelDetails GetParentModel,GetFormat,GetFamily,GetFamilies,GetParameterSize,GetQuantizationLevel
@@ -723,85 +732,168 @@ class Oracle {
 	}
 
 	function : RawKeys() ~ String {
-		return "";
+		return "reply.GetRaw";
 	}
-	function : FpToolCall(b : String, p : String, o : API.Ollama.ToolCall) ~ Nil {
+
+	function : FpCall(b : String, p : String, o : AiToolCall) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetName", o->GetName());
 		Fp(b, p + ".GetId", o->GetId());
-		Fp(b, p + ".GetIndex", o->GetIndex()->ToString());
+		Fp(b, p + ".GetName", o->GetName());
 		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
-		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
 	}
 
-	function : FpLogprob(b : String, p : String, o : API.Ollama.Logprob) ~ Nil {
+	function : FpCitation(b : String, p : String, o : AiCitation) ~ Nil {
+		Fp(b, p + ".GetStart", o->GetStart()->ToString());
+		Fp(b, p + ".GetEnd", o->GetEnd()->ToString());
+		Fp(b, p + ".GetSource", o->GetSource());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+	}
+
+	function : FpPart(b : String, p : String, o : AiPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetCallId", o->GetCallId());
+		Fp(b, p + ".GetFileId", o->GetFileId());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetMediaType", o->GetMediaType());
+		Fp(b, p + ".GetSignature", o->GetSignature());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetToolName", o->GetToolName());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+		Fp(b, p + ".IsContent", o->IsContent()->ToString());
+		Fp(b, p + ".IsError", o->IsError()->ToString());
+		Fp(b, p + ".Problem", o->Problem());
+		data := o->GetData();
+		Fp(b, p + ".GetData", data = Nil ? Nil : "{$data->Size()}");
+		FpCall(b, p + ".GetCall", o->GetCall());
+		FpParts(b, p + ".GetParts", o->GetParts());
+	}
+
+	function : FpParts(b : String, p : String, o : Vector<AiPart>) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".Size", o->Size()->ToString());
+		each(i : o) {
+			FpPart(b, p + "[{$i}]", o->Get(i));
+		};
+	}
+
+	function : FpLogprob(b : String, p : String, o : AiLogprob) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetToken", o->GetToken());
 		Fp(b, p + ".GetLogprob", o->GetLogprob()->ToString());
-		Fp(b, p + ".GetBytes", Bytes(o->GetBytes()));
-		v_GetTopLogprobs := o->GetTopLogprobs();
-		if(v_GetTopLogprobs <> Nil) {
-			Fp(b, p + ".GetTopLogprobs.Size", v_GetTopLogprobs->Size()->ToString());
-			each(i : v_GetTopLogprobs) {
-				FpLogprob(b, p + ".GetTopLogprobs[{$i}]", v_GetTopLogprobs->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetTopLogprobs", Nil);
+		others := o->GetAlternatives();
+		Fp(b, p + ".GetAlternatives.Size", others->Size()->ToString());
+		each(i : others) {
+			FpLogprob(b, p + ".GetAlternatives[{$i}]", others->Get(i));
 		};
 	}
 
-	function : FpReply(b : String, p : String, o : API.Ollama.Reply) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
+	function : FpReply(b : String, p : String, o : AiReply) ~ Nil {
+		Fp(b, p + ".GetAttempts", o->GetAttempts()->ToString());
+		Fp(b, p + ".GetCacheReadTokens", o->GetCacheReadTokens()->ToString());
+		Fp(b, p + ".GetCacheWriteTokens", o->GetCacheWriteTokens()->ToString());
+		Fp(b, p + ".GetElapsedMs", o->GetElapsedMs()->ToString());
+		Fp(b, p + ".GetHttpStatus", o->GetHttpStatus()->ToString());
+		Fp(b, p + ".GetInputTokens", o->GetInputTokens()->ToString());
+		Fp(b, p + ".GetOutputTokens", o->GetOutputTokens()->ToString());
+		Fp(b, p + ".GetReasoningTokens", o->GetReasoningTokens()->ToString());
+		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		Fp(b, p + ".IsOk", o->IsOk()->ToString());
+		Fp(b, p + ".IsPlain", o->IsPlain()->ToString());
+		Fp(b, p + ".Itemized", o->Itemized()->ToString());
+		Fp(b, p + ".GetEndpoint", o->GetEndpoint());
+		Fp(b, p + ".GetError", o->GetError());
+		Fp(b, p + ".GetFingerprint", o->GetFingerprint());
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetJsonError", o->GetJsonError());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetRawStopReason", o->GetRawStopReason());
+		Fp(b, p + ".GetRequestBody", o->GetRequestBody());
+		Fp(b, p + ".GetRequestedModel", o->GetRequestedModel());
+		Fp(b, p + ".GetResponseBody", o->GetResponseBody());
+		Fp(b, p + ".GetStopReason", o->GetStopReason());
 		Fp(b, p + ".GetText", o->GetText());
 		Fp(b, p + ".GetThinking", o->GetThinking());
-		Fp(b, p + ".GetContext", Ints(o->GetContext()));
-		Fp(b, p + ".GetRole", o->GetRole());
-		Fp(b, p + ".GetModel", o->GetModel());
-		v_GetToolCalls := o->GetToolCalls();
-		if(v_GetToolCalls <> Nil) {
-			Fp(b, p + ".GetToolCalls.Size", v_GetToolCalls->Size()->ToString());
-			each(i : v_GetToolCalls) {
-				FpToolCall(b, p + ".GetToolCalls[{$i}]", v_GetToolCalls->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetToolCalls", Nil);
+		Fp(b, p + ".GetDropped", Strs(o->GetDropped()));
+		Fp(b, p + ".GetSource", o->GetSource() = Nil ? Nil : "a source");
+		Fp(b, p + ".GetCandidates.Size", o->GetCandidates()->Size()->ToString());
+		odds := o->GetLogprobs();
+		Fp(b, p + ".GetLogprobs.Size", odds->Size()->ToString());
+		each(i : odds) {
+			FpLogprob(b, p + ".GetLogprobs[{$i}]", odds->Get(i));
 		};
-		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
-		v_GetLogprobs := o->GetLogprobs();
-		if(v_GetLogprobs <> Nil) {
-			Fp(b, p + ".GetLogprobs.Size", v_GetLogprobs->Size()->ToString());
-			each(i : v_GetLogprobs) {
-				FpLogprob(b, p + ".GetLogprobs[{$i}]", v_GetLogprobs->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetLogprobs", Nil);
+		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		# presence only: see the head of the file
+		FpRaw(b, p + ".GetRaw", o->GetRaw() = Nil ? Nil : "json");
+		FpParts(b, p + ".GetParts", o->GetParts());
+		FpParts(b, p + ".GetPartial", o->GetPartial());
+		FpParts(b, p + ".GetMedia", o->GetMedia());
+		cited := o->GetCitations();
+		Fp(b, p + ".GetCitations.Size", cited->Size()->ToString());
+		each(i : cited) {
+			FpCitation(b, p + ".GetCitations[{$i}]", cited->Get(i));
 		};
-		Fp(b, p + ".GetImages", Strs(o->GetImages()));
-		Fp(b, p + ".IsDone", o->IsDone()->ToString());
-		Fp(b, p + ".GetDoneReason", o->GetDoneReason());
-		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt());
-		Fp(b, p + ".GetRemoteModel", o->GetRemoteModel());
-		Fp(b, p + ".GetRemoteHost", o->GetRemoteHost());
-		Fp(b, p + ".GetTotalDuration", o->GetTotalDuration()->ToString());
-		Fp(b, p + ".GetLoadDuration", o->GetLoadDuration()->ToString());
-		Fp(b, p + ".GetPromptEvalCount", o->GetPromptEvalCount()->ToString());
-		Fp(b, p + ".GetPromptEvalCachedCount", o->GetPromptEvalCachedCount()->ToString());
-		Fp(b, p + ".GetPromptEvalDuration", o->GetPromptEvalDuration()->ToString());
-		Fp(b, p + ".GetEvalCount", o->GetEvalCount()->ToString());
-		Fp(b, p + ".GetEvalDuration", o->GetEvalDuration()->ToString());
-		Fp(b, p + ".GetTokensPerSecond", o->GetTokensPerSecond()->ToString());
+		calls := o->GetToolCalls();
+		Fp(b, p + ".GetToolCalls.Size", calls->Size()->ToString());
+		each(i : calls) {
+			FpCall(b, p + ".GetToolCalls[{$i}]", calls->Get(i));
+		};
+	}
+
+	# ---- what a reply holds that no getter of AiReply says, read from GetRaw
+	function : Member(element : JsonElement, name : String) ~ JsonElement {
+		if(element = Nil) {
+			return Nil;
+		};
+
+		return element->GetType() = JsonElement->JsonType->OBJECT ? element->Get(name) : Nil->As(JsonElement);
+	}
+
+	function : FpWireLogprobs(b : String, p : String, list : JsonElement) ~ Nil {
+		if(list = Nil) {
+			return;
+		};
+		if(list->GetType() <> JsonElement->JsonType->ARRAY) {
+			return;
+		};
+		each(i : list->Size()) {
+			Fp(b, "{$p}[{$i}].bytes", Js(Member(list->Get(i), "bytes")));
+			FpWireLogprobs(b, "{$p}[{$i}].top_logprobs", Member(list->Get(i), "top_logprobs"));
+		};
+	}
+
+	function : FpWire(b : String, raw : JsonElement) ~ Nil {
+		names := ["created_at", "done", "total_duration", "load_duration", "prompt_eval_duration", "eval_duration", "remote_model", "remote_host", "context"];
+		each(i : names) {
+			name := names[i];
+			Fp(b, "wire.{$name}", Js(Member(raw, name)));
+		};
+		message := Member(raw, "message");
+		Fp(b, "wire.role", Js(Member(message, "role")));
+		calls := Member(message, "tool_calls");
+		if(calls <> Nil) {
+			if(calls->GetType() = JsonElement->JsonType->ARRAY) {
+				each(i : calls->Size()) {
+					Fp(b, "wire.tool_calls[{$i}].index", Js(Member(Member(calls->Get(i), "function"), "index")));
+				};
+			};
+		};
+		FpWireLogprobs(b, "wire.logprobs", Member(raw, "logprobs"));
 	}
 
 	function : FpPulled(b : String, p : String, o : API.Ollama.ModelPulled) ~ Nil {
@@ -883,54 +975,48 @@ class Oracle {
 	}
 
 	function : Parse(kind : Int, text : String) ~ String {
-		API.Ollama.EndPoint->SetLastError(Nil);
 		b := String->New();
 		if(kind = 0) {
 			list0 := API.Ollama.Model->ParseModelList(text);
-			if(list0 = Nil) { return Nil; };
-			each(i : list0) { FpModelOf(b, "[{$i}]", list0->Get(i)); };
+			if(<>list0->IsOk()) { return Nil; };
+			models := list0->Get();
+			each(i : models) { FpModelOf(b, "[{$i}]", models->Get(i)); };
 		}
 		else if(kind = 1) {
 			one1 := API.Ollama.Model->ParseShowResponse(text);
-			if(one1 = Nil) { return Nil; };
-			FpModelOf(b, "show", one1);
+			if(<>one1->IsOk()) { return Nil; };
+			FpModelOf(b, "show", one1->Get());
 		}
 		else if(kind = 2) {
 			version := API.Ollama.Model->ParseVersionResponse(text);
-			if(version = Nil) { return Nil; };
-			Fp(b, "version", version);
+			if(<>version->IsOk()) { return Nil; };
+			Fp(b, "version", version->Get());
 		}
 		else if(kind = 3) {
-			ok := API.Ollama.Model->ParseStatusResponse(text);
-			if(<>ok) { return Nil; };
+			if(<>API.Ollama.Model->ParseStatusResponse(text)->IsOk()) { return Nil; };
 			Fp(b, "status", "success");
 		}
-		else if(kind = 4) {
-			rows := API.Ollama.Model->ParseEmbedResponse(text);
-			if(rows = Nil) { return Nil; };
-			dims := rows->Size();
-			Fp(b, "rows", dims[0]->ToString());
-			Fp(b, "columns", dims[1]->ToString());
-			for(r := 0; r < dims[0]; r += 1;) {
-				line := "";
-				for(c := 0; c < dims[1]; c += 1;) {
-					line += rows[r, c]->ToString() + ",";
-				};
-				Fp(b, "row{$r}", line);
-			};
-		}
-		else if(kind = 5) {
-			one5 := API.Ollama.Reply->Parse(text);
-			if(one5 = Nil) { return Nil; };
-			FpReply(b, "reply", one5);
-		}
-		else if(kind = 6) {
-			text_out := API.Ollama.Completion->ParseGenerateResponse(text);
-			if(text_out = Nil) { return Nil; };
-			Fp(b, "text", text_out);
+		else {
+			model := OllamaModel->New("m");
+			reply := kind = 4 ? model->ParseBody(text) : model->ParseCompletion(text);
+			if(<>reply->IsOk()) { return Nil; };
+			FpReply(b, "reply", reply);
+			FpWire(b, reply->GetRaw());
 		};
 
 		return b;
+	}
+
+	# GetRaw is the reply as it was sent
+	function : CheckRaw(s : Sample) ~ Nil {
+		if(s->GetKind() < 4) {
+			return;
+		};
+		sent := Q(s->GetJson());
+		model := OllamaModel->New("m");
+		reply := s->GetKind() = 4 ? model->ParseBody(sent) : model->ParseCompletion(sent);
+		raw := reply->GetRaw();
+		Check("{$s->GetName()}: GetRaw is the reply as it was sent", raw <> Nil & raw->ToString()->Equals(JsonParser->TextToElement(sent)->ToString()));
 	}
 
 	function : Samples() ~ Vector<Sample> {
@@ -940,12 +1026,10 @@ class Oracle {
 		list->AddBack(Sample->New("Ollama show", 1, "{'modelfile':'FROM x','parameters':'stop a','template':'{{ .Prompt }}','system':'s','license':'MIT','details':{'parent_model':'','format':'gguf','family':'llama','families':['llama','clip'],'parameter_size':'8.0B','quantization_level':'Q4_0'},'model_info':{'general.architecture':'llama','general.parameter_count':8030261248},'capabilities':['completion','tools'],'modified_at':'2026-01-01T00:00:00Z','renderer':'r','parser':'p','requires':'0.6.4'}", "", ".model_info,~.details.parent_model"));
 		list->AddBack(Sample->New("Ollama version", 2, "{'version':'0.6.4'}", "version", ""));
 		list->AddBack(Sample->New("Ollama pull status", 3, "{'status':'success'}", "status", ""));
-		list->AddBack(Sample->New("Ollama embed", 4, "{'model':'e','embeddings':[[0.1,0.2],[0.3,0.4]],'total_duration':10,'load_duration':1,'prompt_eval_count':3}", "embeddings", "-.load_duration,-.model,-.prompt_eval_count,-.total_duration"));
-		list->AddBack(Sample->New("Ollama chat reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','message':{'role':'assistant','content':'hi','thinking':'t'},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama chat reply", 4, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','message':{'role':'assistant','content':'hi','thinking':'t'},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
 		list->AddBack(Sample->New("Ollama generate reply", 5, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
-		list->AddBack(Sample->New("Ollama generate text", 6, "{'model':'llama3','created_at':'2026-01-01T00:00:00Z','response':'hello','done':true,'done_reason':'stop','context':[1,2,3],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", "-.context,-.context[0],-.context[1],-.context[2],-.created_at,-.done,-.done_reason,-.eval_count,-.eval_duration,-.load_duration,-.model,-.prompt_eval_count,-.prompt_eval_duration,-.total_duration"));
-		list->AddBack(Sample->New("Ollama chat reply with a tool call", 5, "{'model':'qwen3:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'','tool_calls':[{'id':'call_1','function':{'index':0,'name':'get_weather','arguments':{'city':'Paris','days':3}}},{'id':'call_2','function':{'index':1,'name':'now','arguments':{}}}]},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_cached_count':1,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ".message.tool_calls[0].function.arguments,=.message.tool_calls[0].function.arguments,.message.tool_calls[1].function.arguments,=.message.tool_calls[1].function.arguments"));
-		list->AddBack(Sample->New("Ollama chat reply with logprobs", 5, "{'model':'llama3.1:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'Hi!'},'done':true,'done_reason':'stop','logprobs':[{'token':'!','logprob':-0.25,'bytes':[33],'top_logprobs':[{'token':'!','logprob':-0.25,'bytes':[33]},{'token':' there','logprob':-3.5,'bytes':[32,116]}]},{'token':'Hi','logprob':-0.5,'bytes':[72,105],'top_logprobs':[]}],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
+		list->AddBack(Sample->New("Ollama chat reply with a tool call", 4, "{'model':'qwen3:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'','tool_calls':[{'id':'call_1','function':{'index':0,'name':'get_weather','arguments':{'city':'Paris','days':3}}},{'id':'call_2','function':{'index':1,'name':'now','arguments':{}}}]},'done':true,'done_reason':'stop','total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_cached_count':1,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ".message.tool_calls[0].function.arguments,=.message.tool_calls[0].function.arguments,.message.tool_calls[1].function.arguments,=.message.tool_calls[1].function.arguments"));
+		list->AddBack(Sample->New("Ollama chat reply with logprobs", 4, "{'model':'llama3.1:8b','created_at':'2026-01-01T00:00:00.123456789Z','message':{'role':'assistant','content':'Hi!'},'done':true,'done_reason':'stop','logprobs':[{'token':'!','logprob':-0.25,'bytes':[33],'top_logprobs':[{'token':'!','logprob':-0.25,'bytes':[33]},{'token':' there','logprob':-3.5,'bytes':[32,116]}]},{'token':'Hi','logprob':-0.5,'bytes':[72,105],'top_logprobs':[]}],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
 		list->AddBack(Sample->New("Ollama generate reply with logprobs", 5, "{'model':'llama3.1:8b','created_at':'2026-01-01T00:00:00.123456789Z','response':'Hi!','done':true,'done_reason':'stop','context':[1,2],'logprobs':[{'token':'!','logprob':-0.25,'bytes':[33],'top_logprobs':[{'token':'!','logprob':-0.25,'bytes':[33]},{'token':' there','logprob':-3.5,'bytes':[32,116]}]},{'token':'Hi','logprob':-0.5,'bytes':[72,105],'top_logprobs':[]}],'total_duration':1000,'load_duration':100,'prompt_eval_count':5,'prompt_eval_duration':200,'eval_count':7,'eval_duration':400}", "", ""));
 		return list;
 	}
@@ -958,6 +1042,7 @@ class Oracle {
 		each(i : samples) {
 			if(only->IsEmpty() | samples->Get(i)->GetName()->Find(only) > -1) {
 				Run(samples->Get(i));
+				CheckRaw(samples->Get(i));
 			};
 		};
 		if(@failures = 0) {

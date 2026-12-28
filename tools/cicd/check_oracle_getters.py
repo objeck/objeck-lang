@@ -123,7 +123,7 @@ def self_test():
         victim = os.path.join(tmp, "record_oracle_ollama_test.obs")
         with open(victim, encoding="utf-8", newline="") as f:
             body = f.read()
-        changed = re.sub(r"(# ORACLE-CLASS ollama.obs Reply [^\n]*?)GetText,", r"\1", body, count=1)
+        changed = re.sub(r"(# ORACLE-CLASS ai_api.obs AiReply [^\n]*?)GetText,", r"\1", body, count=1)
         if changed == body:
             print("the self-test cannot find the line to change")
             return 1

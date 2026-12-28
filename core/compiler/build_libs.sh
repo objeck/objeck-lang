@@ -73,12 +73,13 @@ $OBC -src lib_src/odbc.obs -lib gen_collect -tar lib -opt s3 -dest ../lib/odbc.o
 $OBC -src lib_src/query_odbc.obs -tar lib -lib gen_collect,odbc,net,regex,csv,xml,json,misc,query -opt s3 -dest ../lib/query_odbc.obl
 $OBC -src lib_src/openai.obs -lib json,net,net_server,cipher,misc -tar lib -opt s3 -dest ../lib/openai.obl
 $OBC -src lib_src/gemini.obs -lib misc,json,net,net_server,cipher -tar lib -opt s3 -dest ../lib/gemini.obl
-$OBC -src lib_src/ollama.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ollama.obl
 # LLM utilities: prompt templates, token estimation, JSON Schema validation, structured calls with retry. Pure Objeck; needs only gen_collect, json and regex, and links no client
 $OBC -src lib_src/llm_util.obs -lib gen_collect,json,regex -tar lib -opt s3 -dest ../lib/llm_util.obl
 # One provider-neutral way to call a chat model (API.AI): AiModel and its provider models, the request and
 # reply types, AiEndpoint and Redactor. Before agent, which builds its loop on it
 $OBC -src lib_src/ai_api.obs -lib net,json,cipher,misc,llm_util,regex -tar lib -opt s3 -dest ../lib/ai_api.obl
+# An Ollama server's own services (model management, speech, decision models, cloud search and usage). After ai_api, whose endpoint and requests it uses
+$OBC -src lib_src/ollama.obs -lib ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ollama.obl
 $OBC -src lib_src/agent.obs -lib net,json,cipher,misc,ai_api,llm_util,regex -tar lib -opt s3 -dest ../lib/agent.obl
 # API.Agent agents as supervised actors; kept apart from actor so actor itself links nothing heavy
 $OBC -src lib_src/actor_agents.obs -lib gen_collect,concurrent,actor,agent,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/actor_agents.obl

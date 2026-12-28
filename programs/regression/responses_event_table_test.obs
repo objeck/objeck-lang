@@ -308,16 +308,14 @@ class StreamEventsStrictTest {
 	}
 
 	function : Ollama() ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}");
+		model := API.AI.OllamaModel->New("m");
+		model->SetEndpoint(endpoint);
+		stream := model->Stream(API.AI.AiRequest->Completion("greet"));
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		reply := stream->GetReply();
-		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : Run(provider : Int) ~ Bool {

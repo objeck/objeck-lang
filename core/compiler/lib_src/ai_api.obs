@@ -3920,10 +3920,15 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 
 		#~
 		Constructor
-		@param url the API base URL without a trailing slash, http or https
+		@param url the API base URL, http or https; a slash at its end is left off
 		~#
 		New(url : String) {
 			@url := url;
+			if(url <> Nil) {
+				if(url->EndsWith("/") & url->Find('?') = -1) {
+					@url := url->SubString(url->Size() - 1);
+				};
+			};
 			@headers := Vector->New()<String>;
 			@secrets := Vector->New()<String>;
 			# what the address holds that is secret is masked from here on: in a prompt that is recorded
@@ -7285,6 +7290,10 @@ model := ScriptedModel->New(script);
 			return @http_status;
 		}
 
+		method : public : GetKind() ~ AiStatus->Kind {
+			return @kind;
+		}
+
 		#~
 		Gets how many requests were sent
 		@return the count
@@ -7535,6 +7544,31 @@ model := ScriptedModel->New(script);
 		@return the outcome: the open stream of a successful answer (GetStream), else an error as Post gives it
 		~#
 		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool) ~ AiOutcome {
+			return Open(endpoint, url, headers, body, who, key, keep, 0);
+		}
+
+		# 'wait_ms' is how long a read waits when the endpoint names no limit, 0 for the stream's own
+		function : Open(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
+			written := body->ToString();
+			data := written->ToByteArray();
+			outcome := Connect(endpoint, "POST", url, headers, data, Nil, "application/json", "text/event-stream", who, key, wait_ms);
+			# a request that was refused here never went out, and nothing of it is kept
+			if(keep & outcome->GetAttempts() > 0) {
+				sent := Sent(endpoint, key);
+				each(i : sent) {
+					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
+				};
+				outcome->Wire(written, outcome->GetResponseText());
+			};
+			return outcome;
+		}
+
+		# one request over a stream, sent again after a 429 or a 503 that is not about billing as often as the
+		# endpoint says. The outcome holds the open stream of a 2xx answer, else what failed and, as the response
+		# text, the body of the answer. The body sent is 'data', or the bytes of 'file'; 'accept' is sent unless a
+		# header names one
+		function : Connect(endpoint : AiEndpoint, verb : String, url : String, headers : Vector<String>, data : Byte[], file : String,
+				content_type : String, accept : String, who : String, key : String, wait_ms : Int) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -7547,8 +7581,6 @@ model := ScriptedModel->New(script);
 			};
 			sent := Sent(endpoint, key);
 
-			written := body->ToString();
-			data := written->ToByteArray();
 			scheme := plain ? "http" : "https";
 			address := Url->New(scheme + url->SubString(scheme->Size(), url->Size() - scheme->Size()));
 			most := endpoint->GetRetries();
@@ -7559,10 +7591,13 @@ model := ScriptedModel->New(script);
 			outcome : AiOutcome;
 			answer : String;
 			while(outcome = Nil) {
-				stream := Web.HTTP.HttpStream->New("POST", address);
+				stream := Web.HTTP.HttpStream->New(verb, address);
 				if(timeout_ms > 0) {
 					stream->SetConnectTimeout(timeout_ms);
 					stream->SetReadTimeout(timeout_ms);
+				}
+				else if(wait_ms > 0) {
+					stream->SetReadTimeout(wait_ms);
 				};
 				i := 0;
 				while(headers <> Nil & i + 1 < headers->Size()) {
@@ -7571,8 +7606,10 @@ model := ScriptedModel->New(script);
 					};
 					i += 2;
 				};
-				if(<>Named(extra, "accept")) {
-					stream->AddHeader("accept", "text/event-stream");
+				if(accept <> Nil) {
+					if(<>Named(extra, "accept") & <>(headers <> Nil & Named(headers, "accept"))) {
+						stream->AddHeader("accept", accept);
+					};
 				};
 				i := 0;
 				while(i + 1 < extra->Size()) {
@@ -7583,7 +7620,14 @@ model := ScriptedModel->New(script);
 					stream->SetCertificate(endpoint->GetCertificate());
 				};
 
-				if(<>stream->Send(data, "application/json")) {
+				answered := false;
+				if(file <> Nil) {
+					answered := stream->SendFile(file, content_type);
+				}
+				else {
+					answered := stream->Send(data, content_type);
+				};
+				if(<>answered) {
 					error := stream->GetError();
 					error := error ?? "no answer";
 					stream->Close();
@@ -7626,15 +7670,10 @@ model := ScriptedModel->New(script);
 							else {
 								outcome := AiOutcome->New(AiStatus->Kind->HTTP, "HTTP {$status}, {$message}")->Sent(status, retries + 1);
 							};
+							outcome->Wire(Nil, answer);
 						};
 					};
 				};
-			};
-			if(keep) {
-				each(i : sent) {
-					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
-				};
-				outcome->Wire(written, answer);
 			};
 			return outcome;
 		}
@@ -7949,6 +7988,239 @@ model := ScriptedModel->New(script);
 				return AiOutcome->New(AiStatus->Kind->PROTOCOL, message);
 			};
 			return AiOutcome->New(json);
+		}
+	}
+
+	#~
+	The body of an answer that is not a model's reply: bytes, and the type the server says they are
+	~#
+	class AiData {
+		@data : Byte[];
+		@media_type : String;
+
+		#~
+		Constructor
+		@param data the bytes
+		@param media_type what the server calls them, or Nil
+		~#
+		New(data : Byte[], media_type : String) {
+			@data := data;
+			@media_type := media_type;
+		}
+
+		#~
+		Gets the bytes
+		@return the bytes, none for an empty body
+		~#
+		method : public : GetData() ~ Byte[] {
+			return @data;
+		}
+
+		#~
+		Gets the media type
+		@return the Content-Type of the answer, or Nil
+		~#
+		method : public : GetMediaType() ~ String {
+			return @media_type;
+		}
+
+		#~
+		Reads the bytes as text
+		@return the text, "" for an empty body, or Nil for bytes that are no text (a NUL byte, or not UTF-8)
+		~#
+		method : public : GetText() ~ String {
+			if(@data = Nil) {
+				return "";
+			};
+			if(@data->Size() = 0) {
+				return "";
+			};
+			return JsonParser->BytesToReplyText(@data);
+		}
+	}
+
+	#~
+	The requests of a provider's services that are not a model's call: model management, files, speech,
+	search and the like. They go out as a model's call does, with the same address, key rules, headers,
+	certificate, time limit and retries, and what a request went out with is taken out of what comes back.
+	The provider libraries (ollama) are built on it; a program calls those.
+	~#
+	class AiRest {
+		@endpoint : AiEndpoint;
+		@who : String;
+		@key : String;
+		@host : String;
+
+		#~
+		Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the
+		environment variable
+		@param endpoint where the requests go
+		@param name the server's name in errors, such as "the Ollama server"
+		@param variable the environment variable a key is read from
+		@param host the provider's own host, in lower case
+		~#
+		New(endpoint : AiEndpoint, name : String, variable : String, host : String) {
+			@endpoint := endpoint;
+			@host := host;
+			@who := "{$name} at {$AiWire->Shown(endpoint->GetUrl())}";
+			@key := AiKeys->Find(endpoint, Nil, variable, Nil, Nil, host);
+		}
+
+		#~
+		Says whether a request carries a key or the program's own authentication
+		@return true when it does
+		~#
+		method : public : HasKey() ~ Bool {
+			return @key <> Nil | AiKeys->Authenticated(@endpoint, @host);
+		}
+
+		#~
+		Sends a request and reads the whole answer
+		@param verb GET, POST, DELETE or HEAD
+		@param path what follows the endpoint's address, such as "/api/tags"
+		@param data the body, or Nil for none
+		@param content_type the body's type, or Nil without one
+		@return the body of a 2xx answer; a failure for any other, for no answer and for one that was cut off
+		~#
+		method : public : Send(verb : String, path : String, data : Byte[], content_type : String) ~ AiResult<AiData> {
+			return Whole(Start(verb, path, data, Nil, content_type, Nil));
+		}
+
+		#~
+		Sends a file as the body of a request, read a block at a time, so that it may be any size
+		@param path what follows the endpoint's address
+		@param file the file to send
+		@return as Send
+		~#
+		method : public : SendFile(path : String, file : String) ~ AiResult<AiData> {
+			if(<>System.IO.Filesystem.File->Exists(file)) {
+				return AiResult->New(AiStatus->Kind->CONFIG, "unable to read file: {$file}")<AiData>;
+			};
+			return Whole(Start("POST", path, Nil, file, "application/octet-stream", Nil));
+		}
+
+		#~
+		Sends a JSON body and leaves a 2xx answer to be read as it arrives. What follows the end the caller
+		finds may be a ping and nothing else (Web.HTTP.HttpStream->SetTail and FinishBody)
+		@param path what follows the endpoint's address
+		@param body the request body
+		@param accept the type of the answer asked for
+		@return the open stream, which the caller closes; a failure when the answer is not a 2xx. Lines
+		read from it go through Struck
+		~#
+		method : public : Open(path : String, body : JsonElement, accept : String) ~ AiResult<Web.HTTP.HttpStream> {
+			outcome := Start("POST", path, body->ToString()->ToByteArray(), Nil, "application/json", accept);
+			if(<>outcome->IsOk()) {
+				failed := AiResult->New(outcome->GetKind(), outcome->GetError())<Web.HTTP.HttpStream>;
+				failed->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+				return failed;
+			};
+			stream := outcome->GetStream();
+			stream->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+			opened := AiResult->New(stream)<Web.HTTP.HttpStream>;
+			opened->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return opened;
+		}
+
+		#~
+		Takes what a request went out with out of a text the server sent
+		@param text the text, or Nil
+		@return the text with keys and header credentials struck
+		~#
+		method : public : Struck(text : String) ~ String {
+			if(text <> Nil) {
+				sent := AiWire->Sent(@endpoint, @key);
+				each(i : sent) {
+					text := Web.HTTP.WebCommon->StrikeJson(text, sent->Get(i));
+				};
+			};
+			return text;
+		}
+
+		#~
+		Reads a body as a JSON object, as every answer in JSON is read: a member given twice, text that is
+		not JSON and an object that reports an error are failures
+		@param text the body, may be Nil
+		@return the object
+		~#
+		function : Read(text : String) ~ AiResult<JsonElement> {
+			json : JsonElement;
+			if(text <> Nil) {
+				if(text->Size() > 0) {
+					json := System.Utility.StrictJson->Parse(text);
+					if(json = Nil) {
+						if(System.Utility.StrictJson->Repeated(text) <> Nil) {
+							return AiResult->New(AiStatus->Kind->PROTOCOL, "the response has an object with a member twice")<JsonElement>;
+						};
+					};
+				};
+			};
+			if(<>AiJs->IsObject(json)) {
+				return AiResult->New(AiStatus->Kind->PROTOCOL, "the response was not JSON")<JsonElement>;
+			};
+			message := AiWire->ErrorText(json);
+			if(message <> Nil) {
+				return AiResult->New(AiStatus->Kind->PROTOCOL, Web.HTTP.WebCommon->MaskedUrls(message, Nil))<JsonElement>;
+			};
+			return AiResult->New(json)<JsonElement>;
+		}
+
+		method : private : Start(verb : String, path : String, data : Byte[], file : String, content_type : String, accept : String) ~ AiOutcome {
+			headers := Vector->New()<String>;
+			if(@key <> Nil) {
+				# only a key that is about to go out needs the check
+				refusal := AiKeys->Refusal(@endpoint);
+				if(refusal <> Nil) {
+					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("Authorization");
+				headers->AddBack("Bearer {$@key}");
+			};
+			url := @endpoint->GetUrl();
+			return AiWire->Connect(@endpoint, verb, "{$url}{$path}", headers, data, file, content_type, accept, @who, @key, 600000);
+		}
+
+		method : private : Whole(outcome : AiOutcome) ~ AiResult<AiData> {
+			made : AiResult<AiData>;
+			if(<>outcome->IsOk()) {
+				made := AiResult->New(outcome->GetKind(), outcome->GetError())<AiData>;
+			}
+			else {
+				stream := outcome->GetStream();
+				content := stream->ReadBody();
+				if(stream->IsTruncated()) {
+					error := Struck(stream->GetError());
+					made := AiResult->New(AiStatus->Kind->TRANSPORT, "the response from {$@who} was cut off: {$error}")<AiData>;
+				}
+				else {
+					media_type := stream->GetHeader("content-type");
+					made := AiResult->New(AiData->New(Clean(content, media_type), media_type))<AiData>;
+				};
+				stream->Close();
+			};
+			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return made;
+		}
+
+		# a server may quote what it was sent in a good answer too. Audio and other binary is left as it came
+		method : private : Clean(content : Byte[], media_type : String) ~ Byte[] {
+			if(content = Nil) {
+				return Byte->New[0];
+			};
+			if(media_type <> Nil) {
+				if(media_type->ToLower()->StartsWith("audio/")) {
+					return content;
+				};
+			};
+			if(content->Size() = 0) {
+				return content;
+			};
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return content;
+			};
+			clean := Struck(text);
+			return clean->Equals(text) ? content : clean->ToByteArray();
 		}
 	}
 
@@ -9640,6 +9912,205 @@ reply := stream->GetReply();
 		}
 	}
 
+	# the pieces of a reply that is arriving, with what the request went out with struck from them. The text
+	# is held back from where it may be the start of a secret, so that a key sent in two deltas is not handed
+	# out in two halves
+	class : private : AiHandout {
+		@secrets : Vector<String>;
+		@pieces : Vector<AiPart>;    # read and not yet handed out
+		@held : String;              # the end of the text so far that may be the start of a secret
+		@held_thinking : Bool;
+
+		New(secrets : Vector<String>) {
+			@secrets := secrets;
+			@pieces := Vector->New()<AiPart>;
+			@held := "";
+		}
+
+		method : public : Add(piece : AiPart) ~ Nil {
+			kind := piece->GetKind();
+			if(kind = AiPart->Kind->TEXT | kind = AiPart->Kind->THINKING) {
+				thinking := kind = AiPart->Kind->THINKING;
+				if(thinking <> @held_thinking) {
+					Flush();
+					@held_thinking := thinking;
+				};
+				text := Struck(@held + piece->GetText());
+				keep := Partial(text);
+				if(keep = 0) {
+					@held := "";
+					Give(text, thinking);
+				}
+				else if(keep < text->Size()) {
+					@held := text->SubString(text->Size() - keep, keep);
+					Give(text->SubString(text->Size() - keep), thinking);
+				}
+				else {
+					@held := text;
+				};
+				return;
+			};
+			Flush();
+			each(i : @secrets) {
+				piece->Strike(@secrets->Get(i));
+			};
+			@pieces->AddBack(piece);
+		}
+
+		# a piece of the reply that was read: it has been struck with the rest of it
+		method : public : Last(piece : AiPart) ~ Nil {
+			@pieces->AddBack(piece);
+		}
+
+		method : public : Flush() ~ Nil {
+			Give(@held, @held_thinking);
+			@held := "";
+		}
+
+		method : public : IsEmpty() ~ Bool {
+			return @pieces->IsEmpty();
+		}
+
+		# the next piece, or Nil
+		method : public : Take() ~ AiPart {
+			if(@pieces->IsEmpty()) {
+				return Nil;
+			};
+			piece := @pieces->Get(0);
+			@pieces->Remove(0);
+			return piece;
+		}
+
+		method : public : Struck(text : String) ~ String {
+			each(i : @secrets) {
+				text := Web.HTTP.WebCommon->Without(text, @secrets->Get(i));
+			};
+			return text;
+		}
+
+		method : private : Give(text : String, thinking : Bool) ~ Nil {
+			if(text->Size() > 0) {
+				@pieces->AddBack(thinking ? AiPart->Thinking(text, Nil) : AiPart->Text(text));
+			};
+		}
+
+		# how many characters at the end of the text are the start of a secret
+		method : private : Partial(text : String) ~ Int {
+			most := 0;
+			each(i : @secrets) {
+				secret := @secrets->Get(i);
+				length := secret->Size() - 1;
+				if(length > text->Size()) {
+					length := text->Size();
+				};
+				found := false;
+				while(length > most & <>found) {
+					if(text->EndsWith(secret->SubString(length))) {
+						most := length;
+						found := true;
+					};
+					length -= 1;
+				};
+			};
+			return most;
+		}
+	}
+
+	# the lines of a streamed reply's body: from the connection, or from a recorded body, which is held to
+	# the same rule about what may follow the end of the reply (a ping, nothing that carries content)
+	class : private : AiBody {
+		@http : Web.HTTP.HttpStream;
+		@lines : Vector<String>;    # of a recorded body, which has no connection
+		@line : Int;
+
+		New(http : Web.HTTP.HttpStream) {
+			@http := http;
+			@http->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+		}
+
+		# a text's lines, without their endings (LF, CR LF or CR)
+		New(text : String) {
+			@lines := Vector->New()<String>;
+			if(text <> Nil) {
+				line := String->New();
+				size := text->Size();
+				i := 0;
+				while(i < size) {
+					c := text->Get(i);
+					if(c = '\n' | c = '\r') {
+						@lines->AddBack(line);
+						line := String->New();
+						if(c = '\r' & i + 1 < size) {
+							if(text->Get(i + 1) = '\n') {
+								i += 1;
+							};
+						};
+					}
+					else {
+						line->Append(c);
+					};
+					i += 1;
+				};
+				if(line->Size() > 0) {
+					@lines->AddBack(line);
+				};
+			};
+		}
+
+		method : public : ReadLine() ~ String {
+			if(@http <> Nil) {
+				return @http->ReadLine();
+			};
+			if(@line >= @lines->Size()) {
+				return Nil;
+			};
+			line := @lines->Get(@line);
+			@line += 1;
+			return line;
+		}
+
+		# what the connection says went wrong, or Nil
+		method : public : GetError() ~ String {
+			if(@http = Nil) {
+				return Nil;
+			};
+			return @http->GetError();
+		}
+
+		# why what follows the event that ends a reply does not end the body as it should, or Nil
+		method : public : AfterEnd() ~ String {
+			if(@http <> Nil) {
+				if(@http->FinishBody()) {
+					return Nil;
+				};
+				reason := @http->GetError();
+				return reason ?? "the body did not end";
+			};
+
+			tail := Web.HTTP.TailCheck->New(Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int),
+				System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+			line := ReadLine();
+			while(line <> Nil) {
+				tail->Line(line);
+				line := ReadLine();
+			};
+			tail->Finish(true);
+			if(tail->Found()) {
+				return "the server reported an error after the end of the reply";
+			};
+			if(tail->Rejected()) {
+				return "the body held something other than events after the end of the reply";
+			};
+			return Nil;
+		}
+
+		method : public : Close() ~ Nil {
+			if(@http <> Nil) {
+				@http->Close();
+			};
+		}
+	}
+
 	# one server-sent event
 	class : private : AnthropicEvent {
 		@name : String;
@@ -9664,18 +10135,13 @@ reply := stream->GetReply();
 	class : private : AnthropicSource implements AiSource {
 		@reader : AnthropicModel;
 		@opened : AiOutcome;
-		@http : Web.HTTP.HttpStream;
-		@lines : Vector<String>;    # of a recorded body, which has no connection
-		@line : Int;
+		@body : AiBody;
 		@endpoint : AiEndpoint;
 		@model : String;
 		@key : String;
-		@secrets : Vector<String>;
 		@message : AnthropicMessage;
 		@scan : Web.HTTP.BodyScan;
-		@pieces : Vector<AiPart>;    # read and not yet handed out
-		@held : String;              # the end of the text so far that may be the start of a secret
-		@held_thinking : Bool;
+		@out : AiHandout;
 		@reply : AiReply;
 		@error : String;             # what the connection or the framing did wrong
 		@kind : AiStatus->Kind;
@@ -9684,15 +10150,13 @@ reply := stream->GetReply();
 		New(reader : AnthropicModel, opened : AiOutcome, endpoint : AiEndpoint, model : String, key : String) {
 			@reader := reader;
 			@opened := opened;
-			@http := opened->GetStream();
-			# what may follow message_stop: a ping, nothing that carries content
-			@http->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+			@body := AiBody->New(opened->GetStream());
 			Set(endpoint, model, key);
 		}
 
 		New(reader : AnthropicModel, events : String, endpoint : AiEndpoint, model : String) {
 			@reader := reader;
-			@lines := Lines(events);
+			@body := AiBody->New(events);
 			Set(endpoint, model, Nil);
 		}
 
@@ -9700,66 +10164,16 @@ reply := stream->GetReply();
 			@endpoint := endpoint;
 			@model := model;
 			@key := key;
-			@secrets := AiWire->Sent(endpoint, key);
+			@out := AiHandout->New(AiWire->Sent(endpoint, key));
 			@message := AnthropicMessage->New();
 			@scan := Web.HTTP.BodyScan->New(8388608);
-			@pieces := Vector->New()<AiPart>;
-			@held := "";
-		}
-
-		# a text's lines, without their endings (LF, CR LF or CR)
-		method : private : Lines(text : String) ~ Vector<String> {
-			lines := Vector->New()<String>;
-			if(text = Nil) {
-				return lines;
-			};
-			line := String->New();
-			size := text->Size();
-			i := 0;
-			while(i < size) {
-				c := text->Get(i);
-				if(c = '\n' | c = '\r') {
-					lines->AddBack(line);
-					line := String->New();
-					if(c = '\r' & i + 1 < size) {
-						if(text->Get(i + 1) = '\n') {
-							i += 1;
-						};
-					};
-				}
-				else {
-					line->Append(c);
-				};
-				i += 1;
-			};
-			if(line->Size() > 0) {
-				lines->AddBack(line);
-			};
-			return lines;
-		}
-
-		method : private : ReadLine() ~ String {
-			if(@http <> Nil) {
-				return @http->ReadLine();
-			};
-			if(@line >= @lines->Size()) {
-				return Nil;
-			};
-			line := @lines->Get(@line);
-			@line += 1;
-			return line;
 		}
 
 		method : public : Next() ~ AiPart {
-			while(@pieces->IsEmpty() & <>@over) {
+			while(@out->IsEmpty() & <>@over) {
 				Read();
 			};
-			if(@pieces->IsEmpty()) {
-				return Nil;
-			};
-			piece := @pieces->Get(0);
-			@pieces->Remove(0);
-			return piece;
+			return @out->Take();
 		}
 
 		method : public : GetReply() ~ AiReply {
@@ -9770,9 +10184,7 @@ reply := stream->GetReply();
 		}
 
 		method : public : Close() ~ Nil {
-			if(@http <> Nil) {
-				@http->Close();
-			};
+			@body->Close();
 		}
 
 		# one event
@@ -9785,7 +10197,7 @@ reply := stream->GetReply();
 
 			added := @message->Apply(event->GetName(), event->GetData());
 			each(i : added) {
-				Hand(added->Get(i));
+				@out->Add(added->Get(i));
 			};
 			if(@message->GetError() <> Nil | @message->IsDone() | @error <> Nil) {
 				End();
@@ -9797,7 +10209,7 @@ reply := stream->GetReply();
 			data := String->New();
 			has_data := false;
 			size := 0;
-			line := ReadLine();
+			line := @body->ReadLine();
 			while(line <> Nil) {
 				size += line->Size() + 1;
 				if(size > 16777216) {
@@ -9862,7 +10274,7 @@ reply := stream->GetReply();
 						return Nil;
 					};
 				};
-				line := ReadLine();
+				line := @body->ReadLine();
 			};
 
 			# the body ended: an event without its blank line is not one, unless it reports an error
@@ -9886,102 +10298,7 @@ reply := stream->GetReply();
 			return @error <> Nil;
 		}
 
-		# hands a piece out, with any secret struck. The text is held back from where it may be the start of
-		# one, so that a key sent in two deltas is not handed out in two halves
-		method : private : Hand(piece : AiPart) ~ Nil {
-			kind := piece->GetKind();
-			if(kind = AiPart->Kind->TEXT | kind = AiPart->Kind->THINKING) {
-				thinking := kind = AiPart->Kind->THINKING;
-				if(thinking <> @held_thinking) {
-					Flush();
-					@held_thinking := thinking;
-				};
-				text := Struck(@held + piece->GetText());
-				keep := Partial(text);
-				if(keep = 0) {
-					@held := "";
-					Give(text, thinking);
-				}
-				else if(keep < text->Size()) {
-					@held := text->SubString(text->Size() - keep, keep);
-					Give(text->SubString(text->Size() - keep), thinking);
-				}
-				else {
-					@held := text;
-				};
-				return;
-			};
-			Flush();
-			each(i : @secrets) {
-				piece->Strike(@secrets->Get(i));
-			};
-			@pieces->AddBack(piece);
-		}
-
-		method : private : Give(text : String, thinking : Bool) ~ Nil {
-			if(text->Size() > 0) {
-				@pieces->AddBack(thinking ? AiPart->Thinking(text, Nil) : AiPart->Text(text));
-			};
-		}
-
-		method : private : Flush() ~ Nil {
-			Give(@held, @held_thinking);
-			@held := "";
-		}
-
-		method : private : Struck(text : String) ~ String {
-			each(i : @secrets) {
-				text := Web.HTTP.WebCommon->Without(text, @secrets->Get(i));
-			};
-			return text;
-		}
-
-		# how many characters at the end of the text are the start of a secret
-		method : private : Partial(text : String) ~ Int {
-			most := 0;
-			each(i : @secrets) {
-				secret := @secrets->Get(i);
-				length := secret->Size() - 1;
-				if(length > text->Size()) {
-					length := text->Size();
-				};
-				found := false;
-				while(length > most & <>found) {
-					if(text->EndsWith(secret->SubString(length))) {
-						most := length;
-						found := true;
-					};
-					length -= 1;
-				};
-			};
-			return most;
-		}
-
 		# the body is read, or the stream failed: the reply
-		# why what follows message_stop does not end the body as it should, or Nil. A live body is judged by its
-		# stream; one given whole is held to the same rule here
-		method : private : AfterStop() ~ String {
-			if(@http <> Nil) {
-				return @http->FinishBody() ? Nil : @http->GetError();
-			};
-
-			tail := Web.HTTP.TailCheck->New(Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int),
-				System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
-			line := ReadLine();
-			while(line <> Nil) {
-				tail->Line(line);
-				line := ReadLine();
-			};
-			tail->Finish(true);
-			if(tail->Found()) {
-				return "the server reported an error after the end of the reply";
-			};
-			if(tail->Rejected()) {
-				return "the body held something other than events after the end of the reply";
-			};
-			return Nil;
-		}
-
 		method : private : End() ~ Nil {
 			@over := true;
 			error := @message->GetError();
@@ -9994,10 +10311,7 @@ reply := stream->GetReply();
 
 			if(error = Nil) {
 				if(<>@message->IsDone()) {
-					reason : String;
-					if(@http <> Nil) {
-						reason := @http->GetError();
-					};
+					reason := @body->GetError();
 					kind := AiStatus->Kind->TRANSPORT;
 					error := "the stream ended before message_stop";
 					if(reason <> Nil) {
@@ -10010,7 +10324,7 @@ reply := stream->GetReply();
 				# message_stop is not the end of the body: one cut after it, or that goes on to report an error,
 				# is not whole
 				else {
-					reason := AfterStop();
+					reason := @body->AfterEnd();
 					if(reason <> Nil) {
 						kind := AiStatus->Kind->TRANSPORT;
 						error := "the stream ended after message_stop, before its body did: {$reason}";
@@ -10018,11 +10332,11 @@ reply := stream->GetReply();
 				};
 			};
 			Close();
-			Flush();
+			@out->Flush();
 
 			if(error = Nil) {
 				# what the server was sent is struck from the message as it is from a whole reply's text
-				response := Struck(@message->Get()->ToString());
+				response := @out->Struck(@message->Get()->ToString());
 				json := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(json)) {
 					@reply := @reader->Read(json);
@@ -10032,7 +10346,7 @@ reply := stream->GetReply();
 				};
 			}
 			else {
-				@reply := AiReply->Failed(kind, Struck(error));
+				@reply := AiReply->Failed(kind, @out->Struck(error));
 			};
 			if(@opened <> Nil) {
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
@@ -10047,7 +10361,7 @@ reply := stream->GetReply();
 				each(i : calls) {
 					part := calls->Get(i);
 					if(part->GetKind() = AiPart->Kind->TOOL_CALL) {
-						@pieces->AddBack(part);
+						@out->Last(part);
 					};
 				};
 			};
@@ -11914,9 +12228,35 @@ reply := stream->GetReply();
 	}
 
 	#~
-	A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives
-	tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool.
-	The model must support tools.
+	A model on an Ollama server: a local one (http://localhost:11434, the default) or Ollama Cloud
+	(SetEndpoint(AiEndpoint->OllamaCloud()->SetKey(key))). A conversation goes to POST /api/chat and a
+	completion (AiRequest->Completion, with SetSuffix and SetRaw) to POST /api/generate; both can be
+	streamed. No key is needed for a local server. One is sent as a bearer token when the endpoint has
+	one, or from OLLAMA_API_KEY for https://ollama.com alone.
+
+	What it takes of AiOptions: max_tokens (num_predict), temperature, top_p, top_k, seed, stop,
+	frequency_penalty, presence_penalty, logprobs, thinking and effort (both "think"), schema ("format";
+	Ollama Cloud has no structured output) and Set, which is merged into the request body: Set("keep_alive",
+	...), Set("truncate", false), or Set("options", ...) for one call's num_ctx, min_p, repeat_penalty and
+	the like. Ollama has no tool_choice, so neither that nor parallel_tool_calls is taken. Parts may be text
+	and images given as bytes. What Ollama's own settings are for every call of a model is set with
+	SetNumCtx, SetOption and SetKeepAlive.
+
+	GetRaw() of a reply is the server's whole answer, which has the durations (total_duration,
+	load_duration, prompt_eval_duration, eval_duration, in nanoseconds), created_at, and for a completion
+	the deprecated "context". A tool call keeps the server's id; one is made up where it gives none.
+
+```
+model := OllamaModel->New("qwen3:8b");
+model->SetNumCtx(8192)->SetKeepAlive("10m");
+stream := model->Stream("Why is the sky blue?");
+while(stream->HasNext()) {
+  piece := stream->Next();
+  if(piece->GetKind() = AiPart->Kind->TEXT) {
+    piece->GetText()->Print();
+  };
+};
+```
 	~#
 	class OllamaModel from AiModel {
 		@model : String;
@@ -11925,15 +12265,19 @@ reply := stream->GetReply();
 		@temperature : Float;
 		@has_temperature : Bool;
 		@made_ids : Int;
+		@runner : Map<String, JsonElement>;   # members of the request's "options" set on the model
+		@keep_alive : String;
 
 		#~
 		Constructor; it does not contact the server
-		@param model model name, i.e. llama3.2
+		@param model model name, i.e. qwen3:8b
 		~#
 		New(model : String) {
-			Parent(["max_tokens", "temperature"]);
+			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "frequency_penalty", "presence_penalty",
+				"logprobs", "thinking", "effort", "schema", "set", "parts", "items", "completion", "stream"]);
 			@model := model;
 			@standard := AiEndpoint->Ollama();
+			@runner := Map->New()<String, JsonElement>;
 		}
 
 		#~
@@ -11954,6 +12298,69 @@ reply := stream->GetReply();
 		method : public : SetTemperature(temperature : Float) ~ OllamaModel {
 			@temperature := temperature;
 			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Sets the size of the context window (num_ctx). The server's own default is small, and what does
+		not fit is cut from the prompt unless a call sets "truncate" to false
+		@param num_ctx tokens, 0 for the server's default
+		@return self for chaining
+		~#
+		method : public : SetNumCtx(num_ctx : Int) ~ OllamaModel {
+			if(num_ctx > 0) {
+				return SetOption("num_ctx", JsonElement->New(num_ctx));
+			};
+			@runner->Remove("num_ctx");
+			return @self;
+		}
+
+		#~
+		Sets one of Ollama's "options" for every call: num_ctx, num_gpu, num_thread, min_p, typical_p,
+		repeat_penalty, repeat_last_n, num_keep, num_batch and whatever the server takes. A call's
+		AiOptions (temperature, seed and the others that have a setter) is used in place of one set here
+		@param name the option
+		@param value its value, or Nil to leave it out again
+		@return self for chaining
+		~#
+		method : public : SetOption(name : String, value : JsonElement) ~ OllamaModel {
+			if(name <> Nil) {
+				@runner->Remove(name);
+				if(value <> Nil) {
+					@runner->Insert(name, value);
+				};
+			};
+			return @self;
+		}
+
+		#~
+		Sets one of Ollama's "options" that is a whole number
+		@param name the option
+		@param value its value
+		@return self for chaining
+		~#
+		method : public : SetOption(name : String, value : Int) ~ OllamaModel {
+			return SetOption(name, JsonElement->New(value));
+		}
+
+		#~
+		Sets one of Ollama's "options" that is a number with a fraction
+		@param name the option
+		@param value its value
+		@return self for chaining
+		~#
+		method : public : SetOption(name : String, value : Float) ~ OllamaModel {
+			return SetOption(name, JsonElement->New(value));
+		}
+
+		#~
+		Says how long the server keeps the model loaded after a call (keep_alive). It does not change what
+		the model answers, so it is not one of the settings a recording compares
+		@param duration such as "10m" or "-1" for ever, or Nil for the server's default of five minutes
+		@return self for chaining
+		~#
+		method : public : SetKeepAlive(duration : String) ~ OllamaModel {
+			@keep_alive := duration;
 			return @self;
 		}
 
@@ -11981,116 +12388,264 @@ reply := stream->GetReply();
 			if(@has_temperature) {
 				settings->Insert("temperature", JsonElement->New(@temperature));
 			};
+			if(@runner->Size() > 0) {
+				settings->Insert("options", Runner());
+			};
 			return settings->ToString();
 		}
 
+		# the model's own "options", in order of name
+		method : private : Runner() ~ JsonElement {
+			sampling := AiJs->Object();
+			names := @runner->GetKeys()<String>;
+			each(i : names) {
+				sampling->Insert(names->Get(i), @runner->Find(names->Get(i)));
+			};
+			return sampling;
+		}
+
 		#~
-		Builds the request body for a conversation, public so it can be inspected without a server. It holds
-		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
-		that asks for that.
-		@param request the conversation and the tools to offer
+		Builds the request body, public so it can be inspected without a server: /api/chat's for a
+		conversation, /api/generate's for a completion. It holds the options the model takes (Supports);
+		what it does not take is not in it, and Generate fails a call that asks for that.
+		@param request the conversation, the tools to offer and the options
 		@return request JSON
 		~#
 		method : public : BuildBody(request : AiRequest) ~ JsonElement {
 			conversation := request->GetConversation();
-			tools := request->GetTools();
 			body := AiJs->Object();
 			# the options of the model and of the request are used in place of the model's own settings
 			max_tokens := @max_tokens;
 			temperature := @temperature;
 			has_temperature := @has_temperature;
 			options := Effective(request);
-			if(options <> Nil) {
-				if(options->Has("max_tokens")) {
-					max_tokens := options->GetMaxTokens();
-				};
-				if(options->Has("temperature")) {
-					temperature := options->GetTemperature();
-					has_temperature := true;
-				};
+			options := options ?? AiOptions->New();
+			if(options->Has("max_tokens")) {
+				max_tokens := options->GetMaxTokens();
 			};
+			if(options->Has("temperature")) {
+				temperature := options->GetTemperature();
+				has_temperature := true;
+			};
+
 			body->Insert("model", @model);
-			body->Insert("messages", Messages(conversation));
-			body->Insert("stream", false);
-
-			if(tools <> Nil & tools->Size() > 0) {
-				tools_json := AiJs->Array();
-				i := 0;
-				while(i < tools->Size()) {
-					tool := tools->Get(i);
-					function_json := AiJs->Object();
-					function_json->Insert("name", tool->GetName());
-					if(tool->GetDescription() <> Nil) {
-						function_json->Insert("description", tool->GetDescription());
-					};
-					function_json->Insert("parameters", tool->GetSchema());
-
-					tool_json := AiJs->Object();
-					tool_json->Insert("type", "function");
-					tool_json->Insert("function", function_json);
-					tools_json->Add(tool_json);
-					i += 1;
+			if(request->IsCompletion()) {
+				body->Insert("prompt", request->GetPrompt());
+				if(request->GetSuffix() <> Nil) {
+					body->Insert("suffix", request->GetSuffix());
 				};
-				body->Insert("tools", tools_json);
+				if(conversation->GetSystem() <> Nil) {
+					body->Insert("system", conversation->GetSystem());
+				};
+				if(request->IsRaw()) {
+					body->Insert("raw", true);
+				};
+			}
+			else {
+				body->Insert("messages", Messages(conversation));
+			};
+			body->Insert("stream", JsonElement->New(request->IsStreamed() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
+
+			tools := request->GetTools();
+			if(tools <> Nil & tools->Size() > 0) {
+				body->Insert("tools", Tools(tools));
 			};
 
-			if(max_tokens > 0 | has_temperature) {
-				sampling := AiJs->Object();
-				if(max_tokens > 0) {
-					sampling->Insert("num_predict", max_tokens);
-				};
-				if(has_temperature) {
-					sampling->Insert("temperature", temperature);
-				};
+			sampling := Runner();
+			if(max_tokens > 0) {
+				sampling->Insert("num_predict", max_tokens);
+			};
+			if(has_temperature) {
+				sampling->Insert("temperature", temperature);
+			};
+			names := ["top_p", "top_k", "seed", "stop", "frequency_penalty", "presence_penalty"];
+			each(i : names) {
+				Copy(options, names[i], sampling, names[i]);
+			};
+			if(sampling->GetNames()->Size() > 0) {
 				body->Insert("options", sampling);
+			};
+
+			# a level ("low", "high") says more than on or off
+			if(options->Has("effort")) {
+				Copy(options, "effort", body, "think");
+			}
+			else {
+				Copy(options, "thinking", body, "think");
+			};
+			schema := AiJs->Child(options->Get("schema"), "schema");
+			if(schema <> Nil) {
+				body->Insert("format", schema);
+			};
+			logprobs := options->Get("logprobs");
+			if(logprobs <> Nil) {
+				body->Insert("logprobs", true);
+				if(logprobs->GetInt() > 0) {
+					body->Insert("top_logprobs", logprobs);
+				};
+			};
+			if(@keep_alive <> Nil) {
+				body->Insert("keep_alive", @keep_alive);
+			};
+
+			given := options->GetNames();
+			each(i : given) {
+				name := given->Get(i);
+				if(name->StartsWith("set:")) {
+					Merge(body, name->SubString(4, name->Size() - 4), options->Get(name));
+				};
 			};
 			return body;
 		}
 
+		method : private : Copy(options : AiOptions, name : String, into : JsonElement, member : String) ~ Nil {
+			value := options->Get(name);
+			if(value <> Nil) {
+				into->Insert(member, value);
+			};
+		}
+
+		# an object set over an object joins it, member by member; anything else takes its place
+		method : private : Merge(into : JsonElement, name : String, value : JsonElement) ~ Nil {
+			held := into->Get(name);
+			if(AiJs->IsObject(held) & AiJs->IsObject(value)) {
+				joined := AiJs->Object();
+				names := held->GetNames();
+				each(i : names) {
+					joined->Insert(names->Get(i), held->Get(names->Get(i)));
+				};
+				names := value->GetNames();
+				each(i : names) {
+					Merge(joined, names->Get(i), value->Get(names->Get(i)));
+				};
+				into->Insert(name, joined);
+				return;
+			};
+			into->Insert(name, value);
+		}
+
+		method : private : Tools(tools : Vector<AiToolSpec>) ~ JsonElement {
+			list := AiJs->Array();
+			each(i : tools) {
+				tool := tools->Get(i);
+				function_json := AiJs->Object();
+				function_json->Insert("name", tool->GetName());
+				if(tool->GetDescription() <> Nil) {
+					function_json->Insert("description", tool->GetDescription());
+				};
+				function_json->Insert("parameters", tool->GetSchema());
+
+				json := AiJs->Object();
+				json->Insert("type", "function");
+				json->Insert("function", function_json);
+				list->Add(json);
+			};
+			return list;
+		}
+
 		#~
-		Builds the messages array, with the system prompt first and one tool message per result that names its tool
+		Builds the messages array: the system prompt first, and one tool message per result, which names its
+		tool and the id of its call
 		@param conversation the conversation
 		@return array of messages
 		~#
-		method : Messages(conversation : AiConversation) ~ JsonElement {
+		method : private : Messages(conversation : AiConversation) ~ JsonElement {
 			messages := AiJs->Array();
 			if(conversation->GetSystem() <> Nil) {
 				messages->Add(AiJs->RoleText("system", conversation->GetSystem()));
 			};
 
 			entries := conversation->GetEntries();
-			i := 0;
-			while(i < entries->Size()) {
+			each(i : entries) {
 				entry := entries->Get(i);
 				role := entry->GetRole();
 				if(role->Equals("user")) {
-					messages->Add(AiJs->RoleText("user", entry->GetText()));
+					message := AiJs->RoleText("user", entry->GetText());
+					Images(entry, message);
+					messages->Add(message);
 				}
 				else if(role->Equals("assistant")) {
 					messages->Add(Assistant(entry));
 				}
+				else if(role->Equals("item")) {
+					messages->Add(entry->GetRaw());
+				}
 				else {
-					message := AiJs->RoleText("tool", entry->GetText());
+					message := AiJs->RoleText("tool", ResultText(entry));
 					message->Insert("tool_name", entry->GetToolName());
+					if(IsGivenId(entry->GetCallId())) {
+						message->Insert("tool_call_id", entry->GetCallId());
+					};
+					Images(entry, message);
 					messages->Add(message);
 				};
-				i += 1;
 			};
 			return messages;
 		}
 
-		#~
-		Builds an assistant message, with the tool calls as functions whose arguments are objects
-		@param entry the assistant entry
-		@return the message
-		~#
-		method : Assistant(entry : AiMessage) ~ JsonElement {
+		# whether a call's id is one the server or another provider gave, which goes back with it; one this
+		# model made up stays here
+		method : private : IsGivenId(id : String) ~ Bool {
+			if(id = Nil) {
+				return false;
+			};
+			return id->Size() > 0 & <>id->StartsWith("ollama_call_");
+		}
+
+		# the images of a message's parts, in the member Ollama reads them from
+		method : private : Images(entry : AiMessage, message : JsonElement) ~ Nil {
+			images := AiJs->Array();
+			parts := entry->GetParts();
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->GetKind() = AiPart->Kind->IMAGE & part->GetData() <> Nil) {
+					images->Add(JsonElement->New(Cipher.Encrypt->Base64(part->GetData())));
+				};
+			};
+			if(images->Size() > 0) {
+				message->Insert("images", images);
+			};
+		}
+
+		# a tool result's text: a result with media keeps its text parts apart from its text
+		method : private : ResultText(entry : AiMessage) ~ String {
+			text := String->New(entry->GetText());
+			parts := entry->GetParts();
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->GetKind() = AiPart->Kind->TEXT & part->GetText() <> Nil) {
+					if(text->Size() > 0) {
+						text->Append('\n');
+					};
+					text->Append(part->GetText());
+				};
+			};
+			return text;
+		}
+
+		# an assistant message: its text, the thinking this provider gave, and its calls as functions whose
+		# arguments are objects
+		method : private : Assistant(entry : AiMessage) ~ JsonElement {
 			message := AiJs->RoleText("assistant", entry->GetText());
+			if(AiJs->Same(entry->GetProvider(), GetName())) {
+				thinking := String->New();
+				parts := entry->GetParts();
+				each(i : parts) {
+					part := parts->Get(i);
+					if(part->GetKind() = AiPart->Kind->THINKING & part->GetText() <> Nil) {
+						thinking->Append(part->GetText());
+					};
+				};
+				if(thinking->Size() > 0) {
+					message->Insert("thinking", thinking);
+				};
+			};
+			Images(entry, message);
+
 			calls := entry->GetToolCalls();
 			if(calls->Size() > 0) {
 				calls_json := AiJs->Array();
-				i := 0;
-				while(i < calls->Size()) {
+				each(i : calls) {
 					call := calls->Get(i);
 					function_json := AiJs->Object();
 					function_json->Insert("name", call->GetName());
@@ -12102,87 +12657,180 @@ reply := stream->GetReply();
 					};
 
 					call_json := AiJs->Object();
+					if(IsGivenId(call->GetId())) {
+						call_json->Insert("id", call->GetId());
+					};
 					call_json->Insert("function", function_json);
 					calls_json->Add(call_json);
-					i += 1;
 				};
 				message->Insert("tool_calls", calls_json);
 			};
 			return message;
 		}
 
-		#~
-		Reads a response body without a server, for tests and for replaying recorded responses
-		@param body response text
-		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
-		~#
-		method : public : ParseBody(body : String) ~ AiReply {
-			return AiWire->Hidden(Parsed(body));
-		}
-
-		method : private : Parsed(body : String) ~ AiReply {
-			outcome := AiWire->Body(body);
-			if(<>outcome->IsOk()) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
+		# what the request holds that Ollama has no form for, or Nil
+		method : private : Unsendable(request : AiRequest) ~ String {
+			options := Effective(request);
+			if(options <> Nil) {
+				thinking := options->Get("thinking");
+				if(thinking <> Nil & options->Has("effort")) {
+					if(thinking->GetType() = JsonElement->JsonType->FALSE) {
+						return "an effort with thinking turned off";
+					};
+				};
 			};
 
-			json := outcome->GetJson();
+			entries := request->GetConversation()->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				if(entry->GetRole()->Equals("item")) {
+					if(<>AiJs->IsName(AiJs->Child(entry->GetRaw(), "role"))) {
+						return "an item that is not a message (it has no role)";
+					};
+				};
+				parts := entry->GetParts();
+				each(j : parts) {
+					part := parts->Get(j);
+					kind := part->GetKind();
+					if(kind = AiPart->Kind->AUDIO) {
+						return "audio parts";
+					};
+					if(kind = AiPart->Kind->DOCUMENT) {
+						return "documents";
+					};
+					if(kind = AiPart->Kind->FILE) {
+						return "uploaded files";
+					};
+					if(kind = AiPart->Kind->IMAGE & part->GetData() = Nil) {
+						return "an image given as an address: give its bytes";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		Reads the body of an /api/chat answer without a server, for tests and for reading recorded responses
+		@param body response text
+		@return the reply; a PROTOCOL failure when the body is not a reply
+		~#
+		method : public : ParseBody(body : String) ~ AiReply {
+			return Parsed(body, false);
+		}
+
+		#~
+		Reads the body of an /api/generate answer without a server
+		@param body response text
+		@return the reply; a PROTOCOL failure when the body is not a reply
+		~#
+		method : public : ParseCompletion(body : String) ~ AiReply {
+			return Parsed(body, true);
+		}
+
+		method : private : Parsed(body : String, completion : Bool) ~ AiReply {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiWire->Hidden(AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError()));
+			};
+			return AiWire->Hidden(Read(outcome->GetJson(), completion));
+		}
+
+		#~
+		Reads a recorded /api/chat stream without a server: its lines of JSON, as ParseBody reads a whole
+		answer. The stream it gives is the one Stream would have given for those lines
+		@param lines the body text
+		@return the stream; its reply is a failure when the lines are not those of a whole reply
+		~#
+		method : public : ParseStream(lines : String) ~ AiStream {
+			return Recorded(lines, false);
+		}
+
+		#~
+		Reads a recorded /api/generate stream without a server, see ParseStream
+		@param lines the body text
+		@return the stream
+		~#
+		method : public : ParseCompletionStream(lines : String) ~ AiStream {
+			return Recorded(lines, true);
+		}
+
+		method : private : Recorded(lines : String, completion : Bool) ~ AiStream {
+			source := OllamaSource->New(@self, AiBody->New(lines), Nil, Target(), @model, Nil, completion);
+			stream := AiStream->New();
+			stream->Waits(source, Nil, Nil, Nil, Nil, Nil, Vector->New()<String>, AiJs->Now());
+			return stream;
+		}
+
+		#~
+		@hidden
+		~#
+		# one answer of the server, whole or put together from a stream, as a reply
+		method : public : Read(json : JsonElement, completion : Bool) ~ AiReply {
 			# the request asks for the whole reply: one that says more is to come is not it
 			done := AiJs->Child(json, "done");
 			if(done <> Nil & done->GetType() <> JsonElement->JsonType->TRUE) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response was not complete");
+				return Unread("the response was not complete");
 			};
-			message := AiJs->Child(json, "message");
-			if(<>AiJs->IsObject(message)) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a message");
-			};
-			if(<>AiJs->IsFrom(message, "assistant")) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a message that is not the assistant's");
+			piece := json;
+			if(completion) {
+				response := AiJs->Child(json, "response");
+				if(<>AiJs->IsString(response)) {
+					return Unread("the response did not contain a response text");
+				};
+			}
+			else {
+				piece := AiJs->Child(json, "message");
+				if(<>AiJs->IsObject(piece)) {
+					return Unread("the response did not contain a message");
+				};
 			};
 
-			if(<>AiJs->IsTextOrNone(AiJs->Child(message, "content"))) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held text that is not a string");
+			ids := Vector->New()<String>;
+			fault := OllamaChecks->Fault(json, completion, ids);
+			if(fault <> Nil) {
+				return Unread(fault);
 			};
-			text := AiJs->Text(message, "content");
+
+			text := AiJs->Text(piece, completion ? "response" : "content");
 			text := text ?? "";
+			thinking := AiJs->Text(piece, "thinking");
+			thinking := thinking ?? "";
 
 			calls := Vector->New()<AiToolCall>;
-			given_ids := Vector->New()<String>;
-			made := AiJs->Child(message, "tool_calls");
-			if(made <> Nil & <>made->IsNull() & <>AiJs->IsArray(made)) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held tool calls that are not a list");
-			};
+			made := AiJs->Child(piece, "tool_calls");
 			if(AiJs->IsArray(made)) {
-				i := 0;
-				while(i < made->Size()) {
-					function_json := AiJs->Child(made->Get(i), "function");
-					if(<>AiJs->IsObject(function_json)) {
-						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call with no function object");
-					};
-					# the server's id is in either place; two calls under one are one call given twice
-					given_id := AiJs->Text(made->Get(i), "id");
-					given_id := given_id ?? AiJs->Text(function_json, "id");
-					if(<>AiJs->Hold(given_ids, given_id)) {
-						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two tool calls with one id");
-					};
-					if(<>AiJs->IsName(AiJs->Child(function_json, "name"))) {
-						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose name is missing or not text");
-					};
-					# this model numbers the calls itself; an id or a type the server gives is still held to its kind
-					if(<>AiJs->IsTextOrNone(AiJs->Child(made->Get(i), "id")) | <>AiJs->IsTextOrNone(AiJs->Child(function_json, "id"))
-							| <>AiJs->IsFunctionType(AiJs->Child(made->Get(i), "type"))) {
-						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose id or type is not what the protocol says");
+				each(i : made->Size()) {
+					call := made->Get(i);
+					function_json := AiJs->Child(call, "function");
+					id := OllamaChecks->CallId(call);
+					if(id = Nil) {
+						@made_ids += 1;
+						id := "ollama_call_{$@made_ids}";
 					};
 					args := AiJs->ArgumentObject(AiJs->Child(function_json, "arguments"));
-					@made_ids += 1;
-					calls->AddBack(AiToolCall->New("ollama_call_{$@made_ids}", AiJs->Text(function_json, "name"), args));
-					i += 1;
+					calls->AddBack(AiToolCall->New(id, AiJs->Text(function_json, "name"), args));
+				};
+			};
+			if(AiJs->SharesId(calls)) {
+				return Unread("the response held two tool calls with one id");
+			};
+
+			images := Vector->New()<AiPart>;
+			given := AiJs->Child(piece, "images");
+			if(AiJs->IsArray(given)) {
+				each(i : given->Size()) {
+					image := OllamaChecks->Image(given->Get(i)->GetString());
+					if(image = Nil) {
+						return Unread("the response held an image that is not base64");
+					};
+					images->AddBack(image);
 				};
 			};
 
 			raw := AiJs->Text(json, "done_reason");
-			if(text->Size() = 0 & calls->Size() = 0 & <>AiJs->IsName(AiJs->Child(json, "done_reason"))) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held nothing, and no reason for that");
+			if(text->Size() = 0 & thinking->Size() = 0 & calls->Size() = 0 & images->Size() = 0
+					& <>AiJs->IsName(AiJs->Child(json, "done_reason"))) {
+				return Unread("the response held nothing, and no reason for that");
 			};
 			stop := "other";
 			if(AiJs->Same(raw, "length")) {
@@ -12199,10 +12847,40 @@ reply := stream->GetReply();
 			calls := AiJs->Runnable(calls, stop);
 			if(calls = Nil) {
 				# (the reason is not quoted: it is the server's text)
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
+				return Unread("the response stopped for a reason that does not let its tool call run");
 			};
 
-			return AiReply->New(text, calls, stop, AiJs->IntOf(json, "prompt_eval_count"), AiJs->IntOf(json, "eval_count"));
+			input_tokens := AiJs->IntOf(json, "prompt_eval_count");
+			output_tokens := AiJs->IntOf(json, "eval_count");
+			reply : AiReply;
+			if(thinking->Size() = 0 & images->Size() = 0) {
+				reply := AiReply->New(text, calls, stop, input_tokens, output_tokens);
+			}
+			else {
+				reply := AiReply->New("", Vector->New()<AiToolCall>, stop, input_tokens, output_tokens);
+				if(thinking->Size() > 0) {
+					reply->Rebuild(AiPart->Thinking(thinking, Nil));
+				};
+				if(text->Size() > 0) {
+					reply->Rebuild(AiPart->Text(text));
+				};
+				each(i : images) {
+					reply->Rebuild(images->Get(i));
+				};
+				each(i : calls) {
+					reply->Rebuild(AiPart->ToolCall(calls->Get(i)));
+				};
+			};
+			reply->SetTokenDetails(AiJs->IntOf(json, "prompt_eval_cached_count"), 0, 0);
+			reply->SetRawStopReason(raw);
+			reply->SetServed(AiJs->Text(json, "model"), Nil, Nil);
+			reply->SetRaw(json);
+			OllamaChecks->Logprobs(reply, AiJs->Child(json, "logprobs"));
+			return reply;
+		}
+
+		method : private : Unread(why : String) ~ AiReply {
+			return AiReply->Failed(AiStatus->Kind->PROTOCOL, why);
 		}
 
 		#~
@@ -12212,6 +12890,11 @@ reply := stream->GetReply();
 		@return the reply; a failure when the request failed or the answer could not be read
 		~#
 		method : Exchange(request : AiRequest) ~ AiReply {
+			unsendable := Unsendable(request);
+			if(unsendable <> Nil) {
+				return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the ollama model does not support {$unsendable}: nothing was sent");
+			};
+
 			endpoint := Target();
 			url := endpoint->GetUrl();
 			# the environment's key is Ollama Cloud's: it goes to no other server
@@ -12228,20 +12911,681 @@ reply := stream->GetReply();
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, KeepsWire(request), ReadWaitMs());
+			completion := request->IsCompletion();
+			path := completion ? "/api/generate" : "/api/chat";
+			who := "the Ollama server at {$AiWire->Shown(url)}";
+			if(request->IsStreamed()) {
+				headers->AddBack("accept");
+				headers->AddBack("application/x-ndjson");
+				# the server says nothing while it loads a model, so a read waits as it does for a whole reply
+				opened := AiWire->Open(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs());
+				if(<>opened->IsOk()) {
+					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
+				};
+				return AiReply->Streaming(OllamaSource->New(@self, AiBody->New(opened->GetStream()), opened, endpoint, @model, key, completion));
+			};
+
+			outcome := AiWire->Post(endpoint, "{$url}{$path}", headers, BuildBody(request), who, key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(AiWire->Stamp(ParseBody(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", Nil, Nil), endpoint, key);
+			reply := AiWire->Clean(AiWire->Stamp(Read(outcome->GetJson(), completion), outcome, endpoint, @model, "model", Nil, Nil), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return reply;
 		}
 
 		# where requests go: the endpoint the program set, else the provider's own
-		method : Target() ~ AiEndpoint {
+		method : private : Target() ~ AiEndpoint {
 			endpoint := GetEndpoint();
 			return endpoint ?? @standard;
+		}
+
+		#~
+		The lines of a stream that the reader reads, as rows of "kind|member:kinds,member?:kinds" (see
+		System.Utility.RowShape: s text, n number, o object, a array, b boolean, c a count; '?' may be left out
+		or null): a line of a completion's stream, a line of a chat's, its message, a call in it and the call's
+		function. A line that lacks a member that is not marked, or has one of another kind, fails the stream;
+		none is skipped. The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : StreamTable() ~ String[] {
+			return ["generate|response:s,thinking?:s,context?:a,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_cached_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_cached_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat.message|role?:s,content?:s,thinking?:s,tool_calls?:a,images?:a",
+				"chat.tool_call|function:o,id?:s",
+				"chat.tool_call.function|name:s,index?:n",
+				"logprob|token?:s,logprob?:n,bytes?:a,top_logprobs?:a"];
+		}
+	}
+
+	# what an answer of an Ollama server, whole or one line of a stream, must be made of to be read
+	class : private : OllamaChecks {
+		# why the members of an answer can't be read, or Nil. 'ids' gathers the ids of the calls, which a result
+		# goes back to one call by
+		function : Fault(json : JsonElement, completion : Bool, ids : Vector<String>) ~ String {
+			# an answer is of one endpoint: the text of the other's member would be dropped
+			others := completion ? ["message"] : ["response", "thinking", "context"];
+			each(i : others) {
+				if(<>System.Utility.JsonSame->IsAbsent(AiJs->Child(json, others[i]))) {
+					whose := completion ? "completion" : "chat";
+					return "the response held '{$others[i]}', which a {$whose} answer does not have";
+				};
+			};
+
+			texts := ["model", "created_at", "done_reason", "remote_model", "remote_host"];
+			each(i : texts) {
+				if(<>AiJs->IsTextOrNone(AiJs->Child(json, texts[i]))) {
+					return "the response's '{$texts[i]}' is not text";
+				};
+			};
+			# counts, and durations, which are whole numbers of nanoseconds
+			counts := ["total_duration", "load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration",
+				"eval_count", "eval_duration"];
+			each(i : counts) {
+				if(<>IsCount(AiJs->Child(json, counts[i]))) {
+					return "the response's '{$counts[i]}' is not a whole number from 0 up";
+				};
+			};
+			context := AiJs->Child(json, "context");
+			if(context <> Nil) {
+				if(<>context->IsNull()) {
+					if(<>AiJs->IsArray(context)) {
+						return "the response's context is not a list";
+					};
+					each(i : context->Size()) {
+						if(System.Utility.JsonSame->WholeNumber(context->Get(i)) < 0) {
+							return "the response's context holds something that is not a token";
+						};
+					};
+				};
+			};
+			if(<>AreLogprobs(AiJs->Child(json, "logprobs"))) {
+				return "the response's log probabilities are not of their kind";
+			};
+
+			piece := completion ? json : AiJs->Child(json, "message");
+			if(piece = Nil) {
+				return Nil;
+			};
+			if(piece->IsNull()) {
+				return Nil;
+			};
+			if(<>AiJs->IsObject(piece)) {
+				return "the response's message is not an object";
+			};
+			if(<>completion & <>AiJs->IsFrom(piece, "assistant")) {
+				return "the response held a message that is not the assistant's";
+			};
+			if(<>AiJs->IsTextOrNone(AiJs->Child(piece, completion ? "response" : "content"))) {
+				return "the response held text that is not a string";
+			};
+			if(<>AiJs->IsTextOrNone(AiJs->Child(piece, "thinking"))) {
+				return "the response held thinking that is not a string";
+			};
+
+			made := AiJs->Child(piece, "tool_calls");
+			if(made <> Nil) {
+				if(<>made->IsNull()) {
+					if(<>AiJs->IsArray(made)) {
+						return "the response held tool calls that are not a list";
+					};
+					if(completion & made->Size() > 0) {
+						return "the response held a tool call, and a completion offers no tool";
+					};
+					each(i : made->Size()) {
+						fault := CallFault(made->Get(i), ids);
+						if(fault <> Nil) {
+							return fault;
+						};
+					};
+				};
+			};
+
+			images := AiJs->Child(piece, "images");
+			if(images <> Nil) {
+				if(<>images->IsNull()) {
+					if(<>AiJs->IsArray(images)) {
+						return "the response held images that are not a list";
+					};
+					each(i : images->Size()) {
+						if(<>AiJs->IsString(images->Get(i)) | Image(AiJs->Text(images->Get(i))) = Nil) {
+							return "the response held an image that is not base64";
+						};
+					};
+				};
+			};
+			return Nil;
+		}
+
+		function : private : CallFault(call : JsonElement, ids : Vector<String>) ~ String {
+			function_json := AiJs->Child(call, "function");
+			if(<>AiJs->IsObject(function_json)) {
+				return "the response held a tool call with no function object";
+			};
+			# the server's id is in either place; two calls under one are one call given twice
+			if(<>AiJs->Hold(ids, CallId(call))) {
+				return "the response held two tool calls with one id";
+			};
+			if(<>AiJs->IsName(AiJs->Child(function_json, "name"))) {
+				return "the response held a tool call whose name is missing or not text";
+			};
+			if(<>AiJs->IsTextOrNone(AiJs->Child(call, "id")) | <>AiJs->IsTextOrNone(AiJs->Child(function_json, "id"))
+					| <>AiJs->IsFunctionType(AiJs->Child(call, "type"))) {
+				return "the response held a tool call whose id or type is not what the protocol says";
+			};
+			if(<>IsCount(AiJs->Child(function_json, "index"))) {
+				return "the response held a tool call whose index is not a position";
+			};
+			return Nil;
+		}
+
+		# the id a call was given, or Nil
+		function : CallId(call : JsonElement) ~ String {
+			id := AiJs->Child(call, "id");
+			if(<>AiJs->IsName(id)) {
+				id := AiJs->Child(AiJs->Child(call, "function"), "id");
+			};
+			return AiJs->IsName(id) ? id->GetString() : Nil;
+		}
+
+		# a whole number from 0 up, null or left out
+		function : IsCount(elem : JsonElement) ~ Bool {
+			if(elem = Nil) {
+				return true;
+			};
+			if(elem->IsNull()) {
+				return true;
+			};
+			if(elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+			return System.Utility.JsonSame->IsInteger(elem) & System.Utility.JsonSame->WholeNumber(elem) >= 0;
+		}
+
+		# base64 text (either alphabet, padded or not, in lines or one, bare or a data: URL) as an image, or Nil
+		function : Image(text : String) ~ AiPart {
+			if(text = Nil) {
+				return Nil;
+			};
+			start := 0;
+			if(text->StartsWith("data:")) {
+				marker := text->Find(";base64,");
+				if(marker < 0) {
+					return Nil;
+				};
+				start := marker + 8;
+			};
+
+			plain := String->New();
+			padding := 0;
+			for(i := start; i < text->Size(); i += 1;) {
+				c := text->Get(i);
+				if(c = '=') {
+					padding += 1;
+				}
+				else if(c <> '\r' & c <> '\n') {
+					digit := (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') |
+						c = '+' | c = '/' | c = '-' | c = '_';
+					if(<>digit | padding > 0) {
+						return Nil;
+					};
+					if(c = '-') {
+						c := '+';
+					}
+					else if(c = '_') {
+						c := '/';
+					};
+					plain->Append(c);
+				};
+			};
+			if(plain->Size() = 0 | plain->Size() % 4 = 1 | padding > 2) {
+				return Nil;
+			};
+			while(plain->Size() % 4 <> 0) {
+				plain->Append('=');
+			};
+			data := Cipher.Decrypt->Base64(plain);
+			if(data = Nil) {
+				return Nil;
+			};
+			# the answer names no type: the first bytes of the file do
+			media := "image/png";
+			if(data->Size() > 2) {
+				if((data[0]->As(Int) + 256) % 256 = 0xff & (data[1]->As(Int) + 256) % 256 = 0xd8) {
+					media := "image/jpeg";
+				}
+				else if(data[0] = 'R' & data[1] = 'I') {
+					media := "image/webp";
+				};
+			};
+			return AiPart->Image(media, data);
+		}
+
+		# log probabilities: each entry, and each of its alternatives
+		function : private : AreLogprobs(list : JsonElement) ~ Bool {
+			if(list = Nil) {
+				return true;
+			};
+			if(list->IsNull()) {
+				return true;
+			};
+			if(<>AiJs->IsArray(list)) {
+				return false;
+			};
+			each(i : list->Size()) {
+				entry := list->Get(i);
+				if(<>AiJs->IsObject(entry)) {
+					return false;
+				};
+				if(System.Utility.RowShape->Misfit(entry, "token?:s,logprob?:n,bytes?:a,top_logprobs?:a") <> Nil) {
+					return false;
+				};
+				bytes := AiJs->Child(entry, "bytes");
+				if(AiJs->IsArray(bytes)) {
+					each(j : bytes->Size()) {
+						value := System.Utility.JsonSame->WholeNumber(bytes->Get(j));
+						if(<>IsCount(bytes->Get(j)) | value < 0 | value > 255) {
+							return false;
+						};
+					};
+				};
+				if(<>AreLogprobs(AiJs->Child(entry, "top_logprobs"))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# puts the log probabilities of a checked answer on its reply
+		function : Logprobs(reply : AiReply, list : JsonElement) ~ Nil {
+			if(<>AiJs->IsArray(list)) {
+				return;
+			};
+			each(i : list->Size()) {
+				entry := list->Get(i);
+				logprob := Logprob(entry);
+				top := AiJs->Child(entry, "top_logprobs");
+				if(AiJs->IsArray(top)) {
+					each(j : top->Size()) {
+						logprob->AddAlternative(Logprob(top->Get(j)));
+					};
+				};
+				reply->AddLogprob(logprob);
+			};
+		}
+
+		function : private : Logprob(entry : JsonElement) ~ AiLogprob {
+			value := AiJs->Child(entry, "logprob");
+			probability := 0.0;
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+					probability := value->GetFloat();
+				};
+			};
+			return AiLogprob->New(AiJs->Text(entry, "token"), probability);
+		}
+	}
+
+	# the reply of a streamed call, read as it arrives: one JSON object a line, put together into the answer a
+	# whole reply would have been, which OllamaModel then reads
+	class : private : OllamaSource implements AiSource {
+		@reader : OllamaModel;
+		@body : AiBody;
+		@opened : AiOutcome;         # Nil for a recorded body
+		@endpoint : AiEndpoint;
+		@model : String;
+		@key : String;
+		@completion : Bool;
+		@out : AiHandout;
+		@text : String;
+		@thinking : String;
+		@calls : JsonElement;
+		@images : JsonElement;
+		@logprobs : JsonElement;
+		@ids : Vector<String>;       # of the calls so far
+		@metadata : JsonElement;     # the last value each of these had, for a last line without it
+		@last : JsonElement;         # the line that says the reply is done
+		@heard : Bool;               # a line has brought a message or a response
+		@reply : AiReply;
+		@error : String;
+		@kind : AiStatus->Kind;
+		@over : Bool;
+
+		New(reader : OllamaModel, body : AiBody, opened : AiOutcome, endpoint : AiEndpoint, model : String, key : String,
+				completion : Bool) {
+			@reader := reader;
+			@body := body;
+			@opened := opened;
+			@endpoint := endpoint;
+			@model := model;
+			@key := key;
+			@completion := completion;
+			@out := AiHandout->New(AiWire->Sent(endpoint, key));
+			@text := String->New();
+			@thinking := String->New();
+			@calls := AiJs->Array();
+			@images := AiJs->Array();
+			@logprobs := AiJs->Array();
+			@ids := Vector->New()<String>;
+			@metadata := AiJs->Object();
+		}
+
+		method : public : Next() ~ AiPart {
+			while(@out->IsEmpty() & <>@over) {
+				Read();
+			};
+			return @out->Take();
+		}
+
+		method : public : GetReply() ~ AiReply {
+			while(<>@over) {
+				Read();
+			};
+			return @reply;
+		}
+
+		method : public : Close() ~ Nil {
+			@body->Close();
+		}
+
+		# one line
+		method : private : Read() ~ Nil {
+			line := @body->ReadLine();
+			if(line <> Nil) {
+				if(line->Size() > 16777216) {
+					Fail(AiStatus->Kind->PROTOCOL, "a line of the stream is larger than the limit of 16777216 bytes");
+				}
+				else if(line->Trim()->Size() > 0) {
+					# a line that came with a failed connection is not trusted, though it may parse and say the
+					# reply is done
+					reason := @body->GetError();
+					if(reason <> Nil) {
+						Broken(reason);
+					}
+					else {
+						Apply(line);
+					};
+				};
+			};
+			if(line = Nil | @error <> Nil | @last <> Nil) {
+				End();
+			};
+		}
+
+		method : private : Fail(kind : AiStatus->Kind, error : String) ~ Nil {
+			@kind := kind;
+			@error := error;
+		}
+
+		method : private : Broken(reason : String) ~ Nil {
+			kind := reason->ToLower()->Has("timed out") ? AiStatus->Kind->TIMEOUT : AiStatus->Kind->TRANSPORT;
+			Fail(kind, "the stream ended before the reply was done: {$reason}");
+		}
+
+		method : private : Apply(line : String) ~ Nil {
+			json := System.Utility.StrictJson->Parse(line);
+			if(json = Nil) {
+				why := System.Utility.StrictJson->Repeated(line) <> Nil ? "the stream held an object with a member twice"
+					: "the stream held a line that is not JSON";
+				Fail(AiStatus->Kind->PROTOCOL, why);
+				return;
+			};
+			if(<>AiJs->IsObject(json)) {
+				Fail(AiStatus->Kind->PROTOCOL, "the stream held a line that is not a JSON object");
+				return;
+			};
+			error_text := AiWire->ErrorText(json);
+			if(error_text <> Nil) {
+				Fail(AiStatus->Kind->PROTOCOL, error_text);
+				return;
+			};
+
+			flag := AiJs->Child(json, "done");
+			done := false;
+			if(flag <> Nil) {
+				done := flag->GetType() = JsonElement->JsonType->TRUE;
+				if(<>done & <>flag->IsNull() & flag->GetType() <> JsonElement->JsonType->FALSE) {
+					Fail(AiStatus->Kind->PROTOCOL, "the stream's 'done' is not true or false");
+					return;
+				};
+			};
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			fault := OllamaChecks->Fault(json, @completion, @ids);
+			if(fault <> Nil) {
+				Fail(AiStatus->Kind->PROTOCOL, "the stream held a line that can't be read: {$fault}");
+				return;
+			};
+			# a line that says why the reply was done says it is done
+			if(AiJs->Text(json, "done_reason") <> Nil & <>done) {
+				Fail(AiStatus->Kind->PROTOCOL, "the stream gave a reason for being done on a line that is not the last");
+				return;
+			};
+
+			# a line has the members its kind of stream gives; the last may say only that the reply is done, as
+			# the reply itself is what came before it
+			message := AiJs->Child(json, "message");
+			piece := @completion ? json : message;
+			closing := done & AiJs->Child(json, @completion ? "response" : "message") = Nil;
+			if(<>closing & <>Fits(json, @completion ? "generate" : "chat")) {
+				Fail(AiStatus->Kind->PROTOCOL, "the stream held a line that lacks a member, or has one that is not of its kind");
+				return;
+			};
+			if(<>@completion & AiJs->IsObject(message)) {
+				if(<>Fits(message, "chat.message")) {
+					Fail(AiStatus->Kind->PROTOCOL, "the stream held a message that lacks a member, or has one that is not of its kind");
+					return;
+				};
+			};
+
+			made := AiJs->Child(piece, "tool_calls");
+			if(AiJs->IsArray(made)) {
+				each(i : made->Size()) {
+					call := made->Get(i);
+					if(<>Fits(call, "chat.tool_call") | <>Fits(AiJs->Child(call, "function"), "chat.tool_call.function")) {
+						Fail(AiStatus->Kind->PROTOCOL, "the stream held a call that lacks a member, or has one that is not of its kind");
+						return;
+					};
+				};
+			};
+
+			# the model, the other server it ran on and the context are one reply's: another value is another's
+			names := ["model", "remote_model", "remote_host", "context"];
+			each(i : names) {
+				name := names[i];
+				value := AiJs->Child(json, name);
+				if(value <> Nil) {
+					if(<>value->IsNull()) {
+						held := @metadata->Get(name);
+						if(held <> Nil) {
+							if(<>System.Utility.JsonSame->Equal(held, value)) {
+								Fail(AiStatus->Kind->PROTOCOL, "the stream gave two different values for '{$name}'");
+								return;
+							};
+						};
+						@metadata->Insert(name, value);
+					};
+				};
+			};
+			# a line is stamped with its own time: the last one's is the reply's
+			if(AiJs->Text(json, "created_at") <> Nil) {
+				@metadata->Insert("created_at", json->Get("created_at"));
+			};
+			if(<>Counted(json)) {
+				return;
+			};
+
+			part := @completion ? "response" : "content";
+			words := AiJs->Text(piece, "thinking");
+			if(words <> Nil) {
+				@thinking->Append(words);
+				@out->Add(AiPart->Thinking(words, Nil));
+			};
+			words := AiJs->Text(piece, part);
+			if(words <> Nil) {
+				@text->Append(words);
+				@out->Add(AiPart->Text(words));
+			};
+			Collect(made, @calls);
+			Collect(AiJs->Child(piece, "images"), @images);
+			Collect(AiJs->Child(json, "logprobs"), @logprobs);
+			if(@completion ? AiJs->Text(json, "response") <> Nil : AiJs->IsObject(message)) {
+				@heard := true;
+			};
+
+			if(done) {
+				# a done line and nothing else is no reply
+				if(<>@heard & @thinking->Size() = 0 & @calls->Size() = 0) {
+					Fail(AiStatus->Kind->PROTOCOL, "the stream gave no reply, only its end");
+					return;
+				};
+				@last := json;
+			};
+		}
+
+		method : private : Fits(json : JsonElement, row : String) ~ Bool {
+			if(json = Nil) {
+				return false;
+			};
+			return System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(OllamaModel->StreamTable(), row));
+		}
+
+		# the counts of a line are the totals so far: a line may say the same or more, never less. A duration is a
+		# measurement a line may give of its own piece, so the last one stands
+		method : private : Counted(json : JsonElement) ~ Bool {
+			names := ["total_duration", "load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration",
+				"eval_count", "eval_duration"];
+			each(i : names) {
+				name := names[i];
+				value := json->Get(name);
+				if(value <> Nil) {
+					held := @metadata->Get(name);
+					if(held = Nil) {
+						@metadata->Insert(name, value);
+					}
+					else if(<>value->IsNull()) {
+						if(<>name->EndsWith("_duration") & <>held->IsNull()) {
+							now := System.Utility.JsonSame->WholeNumber(value);
+							before := System.Utility.JsonSame->WholeNumber(held);
+							if(now < before) {
+								Fail(AiStatus->Kind->PROTOCOL, "the stream gave a count of '{$name}' that went down");
+								return false;
+							};
+						};
+						@metadata->Insert(name, value);
+					};
+				};
+			};
+			return true;
+		}
+
+		method : private : Collect(source : JsonElement, into : JsonElement) ~ Nil {
+			if(AiJs->IsArray(source)) {
+				each(i : source->Size()) {
+					into->Add(source->Get(i));
+				};
+			};
+		}
+
+		# the last line with the pieces put back together
+		method : private : Assemble() ~ JsonElement {
+			json := AiJs->Object();
+			names := @last->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(<>name->Equals(@completion ? "response" : "message")) {
+					json->Insert(name, @last->Get(name));
+				};
+			};
+			names := @metadata->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(AiJs->Text(json, name) = Nil) {
+					json->Insert(name, @metadata->Get(name));
+				};
+			};
+
+			piece := json;
+			if(@completion) {
+				json->Insert("response", @text);
+			}
+			else {
+				piece := AiJs->RoleText("assistant", @text);
+				json->Insert("message", piece);
+			};
+			if(@thinking->Size() > 0) {
+				piece->Insert("thinking", @thinking);
+			};
+			if(@calls->Size() > 0) {
+				piece->Insert("tool_calls", @calls);
+			};
+			if(@images->Size() > 0) {
+				piece->Insert("images", @images);
+			};
+			if(@logprobs->Size() > 0) {
+				json->Insert("logprobs", @logprobs);
+			};
+			return json;
+		}
+
+		# the body is read, or the stream failed: the reply
+		method : private : End() ~ Nil {
+			@over := true;
+			if(@error = Nil) {
+				if(@last = Nil) {
+					reason := @body->GetError();
+					if(reason <> Nil) {
+						Broken(reason);
+					}
+					else {
+						Fail(AiStatus->Kind->TRANSPORT, "the stream ended before the reply was done");
+					};
+				}
+				# the line that says done is not the end of the body: one cut after it, or that goes on to report
+				# an error, is not whole
+				else {
+					reason := @body->AfterEnd();
+					if(reason <> Nil) {
+						Fail(AiStatus->Kind->TRANSPORT, "the stream ended after the reply was done, before its body did: {$reason}");
+					};
+				};
+			};
+			Close();
+			@out->Flush();
+
+			response : String;
+			if(@error = Nil) {
+				# what the server was sent is struck from the answer as it is from a whole one
+				response := @out->Struck(Assemble()->ToString());
+				json := System.Utility.StrictJson->Parse(response);
+				if(AiJs->IsObject(json)) {
+					@reply := @reader->Read(json, @completion);
+				}
+				else {
+					@reply := AiReply->Failed(AiStatus->Kind->PROTOCOL, "the stream's reply could not be read");
+				};
+			}
+			else {
+				@reply := AiReply->Failed(@kind, @out->Struck(@error));
+			};
+			if(@opened <> Nil) {
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
+			};
+			AiWire->Clean(@reply, @endpoint, @key);
+
+			# a call is handed out once the reply says it stopped to call it, and an image once it is all here
+			if(@reply->IsOk()) {
+				parts := @reply->GetParts();
+				each(i : parts) {
+					part := parts->Get(i);
+					kind := part->GetKind();
+					if(kind = AiPart->Kind->TOOL_CALL | kind = AiPart->Kind->IMAGE) {
+						@out->Last(part);
+					};
+				};
+			};
 		}
 	}
 
@@ -12387,6 +13731,16 @@ reply := stream->GetReply();
 			list := AiJs->Child(json, "embeddings");
 			if(<>AiJs->IsArray(list)) {
 				return Bad("the response did not contain embeddings");
+			};
+			if(<>AiJs->IsTextOrNone(AiJs->Child(json, "model"))) {
+				return Bad("the response's 'model' is not text");
+			};
+			# a count, and durations, which are whole numbers of nanoseconds
+			counts := ["total_duration", "load_duration", "prompt_eval_count"];
+			each(i : counts) {
+				if(<>OllamaChecks->IsCount(AiJs->Child(json, counts[i]))) {
+					return Bad("the response's '{$counts[i]}' is not a whole number from 0 up");
+				};
 			};
 			made := AiEmbeddings->New();
 			for(i := 0; i < list->Size(); i += 1;) {

@@ -15,7 +15,9 @@ has been built since.
 
 **Moved in 2026.12.1:** `TextClassifier` and `BertEmbedder` are in the library `local_models`
 (`API.LocalModels`); where this document says `nlp_onnx` or `System.NLP.Onnx`, read those. See
-[local models](libraries/local_models.md).
+[local models](libraries/local_models.md). A hosted or served model that this document asks through
+`API.Ollama` is now asked through `API.AI` (`OllamaModel`, `OllamaEmbedder`); `API.Ollama` keeps the
+server's model management.
 
 Every number below marked *measured* was measured for this document on 2026-10-29 (method in
 the appendix). Everything else is labelled as an estimate or as something a phase must check.

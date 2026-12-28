@@ -1,33 +1,38 @@
-use API.Ollama, Data.JSON, Collection;
+use API.AI, Data.JSON;
 
 # a streamed chat that may call a tool: ollama pull qwen3
 class Test {
     function : Main(args : String[]) ~ Nil {
         params := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-        tools := Vector->New()<Tool>;
-        tools->AddBack(Tool->New("get_weather", "Get the weather for a city", params));
+        chat := AiChat->New(OllamaModel->New("qwen3"));
+        chat->AddTool(AiToolSpec->New("get_weather", "Get the weather for a city", params));
 
-        chat := Chat->New("qwen3", false);
-        stream := chat->Stream("What is the weather in Paris?", Nil, tools);
-        while(stream <> Nil) {
-            while(stream->HasNext()) {
-                stream->Next()->Print();
+        stream := chat->Stream("What is the weather in Paris?");
+        reply := Print(stream);
+        while(reply->IsOk() & reply->HasToolCalls()) {
+            calls := reply->GetToolCalls();
+            each(i : calls) {
+                call := calls->Get(i);
+                city := call->GetArgument("city");
+                chat->AddToolResult(call->GetId(), call->GetName(), "18C and sunny in {$city}", false);
             };
-
-            reply := stream->GetReply();
-            stream := Nil;
-            if(reply <> Nil & reply->HasToolCalls()) {
-                each(call in reply->GetToolCalls()) {
-                    city := call->GetArgument("city");
-                    chat->AddToolResult(call, "18C and sunny in {$city}");
-                };
-                stream := chat->Stream(Nil, Nil, tools);
-            };
+            reply := Print(chat->Stream());
         };
         ""->PrintLine();
 
-        if(chat->GetLastReply() = Nil) {
-            EndPoint->GetLastError()->PrintLine();
+        if(<>reply->IsOk()) {
+            reply->GetError()->PrintLine();
         };
+    }
+
+    # the text as it arrives, then the whole reply
+    function : Print(stream : AiStream) ~ AiReply {
+        while(stream->HasNext()) {
+            piece := stream->Next();
+            if(piece->GetKind() = AiPart->Kind->TEXT) {
+                piece->GetText()->Print();
+            };
+        };
+        return stream->GetReply();
     }
 }

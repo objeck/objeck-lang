@@ -1,10 +1,10 @@
 #~
-# compile: obc -src ollama.obs -lib ollama,net,json,cipher,misc
+# compile: obc -src ollama.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr ollama.obe ["your question"]
 # needs:   an Ollama server on localhost:11434 and a model (ollama pull llama3.2); no key
 ~#
 
-use API.Ollama;
+use API.AI;
 
 class AskOllama {
   function : Main(args : String[]) ~ Nil {
@@ -14,22 +14,33 @@ class AskOllama {
       question := args[0];
     };
 
-    # a Chat keeps the history; false means "do not contact the server yet"
-    chat := Chat->New("llama3.2", false);
-    # the system message steers every reply, the user message is the question
-    chat->AddMessage("system", "Answer briefly.");
-    chat->AddMessage("user", question);
+    # no key: the default address is the server on this machine
+    model := OllamaModel->New("llama3.2");
+    # Ollama's own settings: the context window, and how long the model stays loaded
+    model->SetNumCtx(4096)->SetKeepAlive("10m");
 
-    # show what will be sent: useful when a reply is not what you expect
-    "request: {$(chat->BuildRequest(Nil, Nil, Nil)->ToString())}"->PrintLine();
+    # the system prompt steers every reply; the token limit bounds its length
+    conversation := AiConversation->New();
+    conversation->SetSystem("Answer briefly.");
+    conversation->AddUser(question);
+    request := AiRequest->New(conversation);
+    request->GetOptions()->SetMaxTokens(200);
 
-    # send the history as it stands (the three Nils: no new message, no options, no tools)
-    reply := chat->SendReply(Nil, Nil, Nil);
-    if(reply = Nil) {
-      # no server, no such model and so on: the library says which
-      "no reply: {$(EndPoint->GetLastError())}"->PrintLine();
-      return;
+    # the reply's text as it arrives
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
     };
-    reply->GetText()->PrintLine();
+    ""->PrintLine();
+
+    # the whole reply, which says whether the call worked
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      # no server, no such model and so on
+      "no reply: {$(reply->GetError())}"->PrintLine();
+    };
   }
 }

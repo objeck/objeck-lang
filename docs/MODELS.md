@@ -43,13 +43,13 @@ ollama run llama3.2 "Say hello in one word"
 ### 5. Use in Objeck
 
 ```objeck
-use API.Ollama;
+use API.AI;
 
-response := Completion->Generate("llama3.2", "Why is the sky blue?");
-response->PrintLine();
+reply := OllamaModel->New("llama3.2")->Generate("Why is the sky blue?");
+reply->GetText()->PrintLine();
 ```
 
-Compile with: `obc -src your.obs -lib net,json,cipher,misc,ollama`
+Compile with: `obc -src your.obs -lib @ai_api`. The [Ollama library page](libraries/ollama.md) covers streaming, tools, Ollama's settings and model management.
 
 See the [Ollama examples](../programs/frameworks/ollama/) and the [AI Developer Guide](https://www.objeck.org/ai_guide.html).
 

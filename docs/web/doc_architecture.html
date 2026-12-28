@@ -177,7 +177,7 @@
         L_CORE["lang · gen_collect&lt;br/&gt;concurrent · regex · misc"]
         L_DATA["json · json_stream · xml&lt;br/&gt;csv · query · odbc"]
         L_NET["net · net_h2 · net_quic&lt;br/&gt;net_server · web_server&lt;br/&gt;json_rpc · rss · cipher"]
-        L_AI["ml_* · ai_* · nlp · local_models&lt;br/&gt;ai_hub (Hugging Face Hub)&lt;br/&gt;openai · gemini · ollama&lt;br/&gt;models · inference"]
+        L_AI["ml_* · ai_* · nlp · local_models&lt;br/&gt;ai_hub (Hugging Face Hub)&lt;br/&gt;ai_api · openai · gemini · ollama&lt;br/&gt;models · inference"]
         L_VISION["onnx · opencv"]
         L_MEDIA["sdl2 · sdl_game · sdl_gl&lt;br/&gt;lame"]
         L_TOOLS["diags"]
@@ -527,7 +527,7 @@
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
-            openai · gemini · ollama · anthropic
+            ai_api · openai · gemini · ollama
             ai: search, games, optimization, reinforcement learning
             opencv: computer vision
         Web and Networking
@@ -552,7 +552,8 @@
         C[onnx.obl] --&gt; D[ONNX Runtime]
         E[opencv.obl] --&gt; F[OpenCV 4.12]
         G[ml_*.obl] --&gt; H[matrix module · Eigen3]
-        I[ollama.obl] --&gt; J[HTTP Client]
+        I[ollama.obl] --&gt; AI[ai_api.obl]
+        AI --&gt; J[HTTP Client]
         K[openai.obl] --&gt; J
         L[gemini.obl] --&gt; J
         HUB[ai_hub.obl] --&gt; J

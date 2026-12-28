@@ -1,13 +1,13 @@
 # Ollama demos
 
-Programs that use models running on your own machine through [Ollama](https://ollama.com). Read [docs/libraries/ollama.md](../../../docs/libraries/ollama.md) first. [`instructions.txt`](instructions.txt) covers installing Ollama, pulling models and using a remote server.
+Programs that use models running on your own machine through [Ollama](https://ollama.com). Read [docs/libraries/ollama.md](../../../docs/libraries/ollama.md) first. Asking a model is `OllamaModel` of `API.AI`; `API.Ollama` manages the server's models and Ollama Cloud. [`instructions.txt`](instructions.txt) covers installing Ollama, pulling models and using a remote server.
 
 ## Run one
 
 Start Ollama, pull the model the program names, then from this folder:
 
 ```text
-obc -src test_2.obs -lib ollama,json,net,cipher,misc
+obc -src test_2.obs -lib ollama,ai_api,llm_util,regex,json,net,cipher,misc
 obr test_2.obe
 ```
 

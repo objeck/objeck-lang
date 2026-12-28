@@ -1,10 +1,12 @@
-use API.Ollama;
+use API.AI;
 
 class Test {
     function : Main(args : String[]) ~ Nil {
         if(args->Size() = 1) {
-            prompt := args[0];
-            Completion->Generate("du_mens_basketball_late_1960s:latest", prompt)->PrintLine();
+            # /api/generate: one prompt, no conversation
+            model := OllamaModel->New("du_mens_basketball_late_1960s:latest");
+            reply := model->Generate(AiRequest->Completion(args[0]));
+            (reply->IsOk() ? reply->GetText() : reply->GetError())->PrintLine();
         };
     }
 }

@@ -8,7 +8,7 @@ Lines refer to `core/compiler/lib_src/` at the commit that last edited this file
 
 ## What is in use
 
-### 1. A process-wide "last error" string: OpenAI, Gemini, Ollama, inference
+### 1. A process-wide "last error" string: OpenAI, Gemini, inference
 
 The failing call returns `Nil` or `false` and leaves the reason in a class variable that the
 next call overwrites.
@@ -17,12 +17,11 @@ next call overwrites.
 |---|---|---|
 | OpenAI | `@last_message : static` (`openai.obs:6331`), `SetLastError` (`:6364`), `GetLastError` (`:6481`) | returns the text `"<none>"` when nothing failed. `ParseBody` (`:6440`) records the reason for every parse failure |
 | Gemini | two copies: `OAuthEndPoint` (`gemini.obs:15`, `GetLastError` `:97`) and `EndPoint` (`:2400`, `GetLastError` `:2523`) | returns `Nil` when nothing failed. A call through the other class does not see the first one's error |
-| Ollama | `@last_error : static` (`ollama.obs:15`), `GetLastError` (`:26`) | returns `Nil` when nothing failed; `Content` (`:101`) turns "no response" into a recorded reason |
 | Inference | `EndPoint->SetLastError` calls in `inference.obs` (21 of them; the first is `:50`) | separate from `API.Models.EndPoint`, as its header says |
 | Models, MCP server | `models.obs:351`, `net_server.obs:4491` (`McpServer->GetLastError`) | the same shape again; ONNX has its own |
 
 Because the string is shared by every thread, two threads that fail at once can read each
-other's message. The three AI libraries also differ on the "no error" value (`"<none>"` versus
+other's message. (`API.AI` and `API.Ollama` do not do this: their calls return a reply, an `AiResult<T>` or an `AiStatus` that carries the error.) The two AI libraries also differ on the "no error" value (`"<none>"` versus
 `Nil`), and until recently several legacy methods printed `### Error: ... ###` with
 `->ErrorLine()` and returned `Nil` without recording anything (`openai.obs:84`, `:170`;
 `grep -c '### Error'` finds 23 such lines in `gemini.obs` and 13 in `openai.obs`). A caller of those cannot ask why.
@@ -103,14 +102,14 @@ For new code, and for existing code the next time it is touched:
 4. **Do not mix the two for one condition.** A function that can fail for a reason in rule 1
    does not also raise for it; a function that raises (rule 2) never returns `Nil` to say the
    same thing.
-5. **A doc comment names the failure value and where the reason is read**, the way Ollama's
-   does (`@return ... or Nil with the last error set`).
+5. **A doc comment names the failure value and where the reason is read**
+   (`@return ... or Nil with the last error set`).
 
 ### What adopting it would touch
 
 Nothing in this change. When the maintainer decides:
 
-- The OpenAI, Gemini and Ollama `GetLastError` become thin readers of a per-thread map (the
+- The OpenAI and Gemini `GetLastError` become thin readers of a per-thread map (the
   `static` name stays, as a function, so callers do not change), and settle on `Nil`.
 - ML's `GetError()` returns `Nil` instead of `""` (a compatibility decision for callers that compare against `""`).
 - The `->ErrorLine()` lines that stand in for a recorded reason are replaced by `SetLastError`.

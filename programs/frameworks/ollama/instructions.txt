@@ -21,9 +21,11 @@ curl -H "Content-Type: application/json" -X POST http://localhost:11434/api/gene
 
 Ollama Cloud and remote servers
 ---
-Set the host (http or https) with EndPoint->SetHost and an API key with
-EndPoint->SetApiKey. The OLLAMA_API_KEY environment variable is used on its own
-for https://ollama.com. Keys: https://ollama.com/settings/keys
+A server is an AiEndpoint: AiEndpoint->New("http://host:11434"), with SetKey
+for a server that wants a key. Give it to a model with SetEndpoint, and to the
+calls of API.Ollama as their first argument. AiEndpoint->OllamaCloud() is
+https://ollama.com, where the OLLAMA_API_KEY environment variable is used on
+its own. Keys: https://ollama.com/settings/keys
 
 Examples
 ---
@@ -33,8 +35,8 @@ test_2  chat              test_5  Ollama Cloud: web search and balance (needs a 
 
 Build examples
 ---
-Windows: build.cmd
-Linux:   bash build.sh
+obc -src test_2.obs -lib ollama,ai_api,llm_util,regex,json,net,cipher,misc
+obr test_2.obe
 
 More info
 ---

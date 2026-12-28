@@ -624,14 +624,14 @@ class AgentBackendTest {
 
     "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
     reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
-    # Anthropic's adapter has its library's stricter reading: such a reply is not one
+    # the Anthropic and Ollama adapters read strictly: such a reply is not one
     Check("Anthropic refuses it", <>reply->IsOk() & reply->GetError()->Find("token count") > -1);
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":-500,\"completion_tokens\":-7}}");
     Check("OpenAI", Counts(reply, 0, 0));
     reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"usageMetadata\":{\"promptTokenCount\":-500,\"candidatesTokenCount\":-7}}");
     Check("Gemini", Counts(reply, 0, 0));
     reply := ollama->ParseBody("{\"message\":{\"content\":\"a\"},\"prompt_eval_count\":-500,\"eval_count\":-7}");
-    Check("Ollama", Counts(reply, 0, 0));
+    Check("Ollama refuses it", <>reply->IsOk() & reply->GetError()->Find("whole number") > -1);
     Check("a backend of one's own", Counts(AiReply->New("a", Nil, "end", -1, -2), 0, 0));
     huge := AiReply->New("a", Nil, "end", 9223372036854775807, 9223372036854775807);
     Check("two counts too big to add do not add to less than 0", huge->GetInputTokens() + huge->GetOutputTokens() > 0);

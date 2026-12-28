@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
+    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_hub": {
@@ -268,9 +268,9 @@
    }
   },
   "ollama": {
-   "deps": ["net", "json", "cipher", "misc"],
+   "deps": ["ai_api", "llm_util", "regex", "net", "json", "cipher", "misc"],
    "bundles": {
-    "API.Ollama": ["AccountBalance", "Audio", "Chat", "Cloud", "Completion", "Decision", "DecisionAnswer", "DecisionResult", "EmbedInput", "EndPoint", "Logprob", "Model", "ModelDetails", "ModelInfo", "ModelPulled", "ModelSpec", "Options", "Progress", "ProgressStream", "Reply", "ReplyStream", "Tool", "ToolCall", "UsageMetrics", "UsageReport", "WebPage", "WebSearchResult"]
+    "API.Ollama": ["AccountBalance", "Audio", "Cloud", "Decision", "DecisionAnswer", "DecisionResult", "Model", "ModelDetails", "ModelInfo", "ModelPulled", "ModelSpec", "Progress", "ProgressStream", "UsageMetrics", "UsageReport", "WebPage", "WebSearchResult"]
    }
   },
   "onnx": {

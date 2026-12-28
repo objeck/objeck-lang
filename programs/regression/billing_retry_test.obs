@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A reply of HTTP 429 or 503 is sent again after a wait, unless its body says the refusal is for want of money
@@ -266,7 +266,8 @@ class BillingRetryTest {
 			};
 		}
 		else if(provider = 4) {
-			API.Ollama.Completion->Generate("m", "hi");
+			endpoint := API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}");
+			API.AI.OllamaModel->New("m")->SetEndpoint(endpoint)->Generate(API.AI.AiRequest->Completion("hi"));
 		}
 		else if(provider = 5) {
 			client := HttpsClient->New();
@@ -319,7 +320,6 @@ class BillingRetryTest {
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;
-		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
 
 		words := ["insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded"];
 		each(provider : 7) {

@@ -1,21 +1,23 @@
-# EXTRA_LIBS: ollama,net,json,cipher,misc
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,json,cipher,misc
 #~
-API.Ollama against recorded payloads, no server needed: chat tool calling (the
+Ollama against recorded payloads, no server needed: chat tool calling (the
 tool_calls reply, the assistant and 'tool' messages sent back), structured
 output (format as a JSON schema), request settings (options, think,
-keep_alive), /api/embed single and batch, /api/tags, /api/show, /api/ps,
-/api/version, and error bodies. The fixtures follow the shapes in Ollama's
-API reference (docs/api.md).
+keep_alive) and error bodies, all through API.AI's OllamaModel; /api/tags,
+/api/show, /api/ps and /api/version through API.Ollama's Model. The fixtures
+follow the shapes in Ollama's API reference (docs/api.md). Embeddings are in
+ai_embedder_test.
 
-Defects this covers in the previous library: the chat history re-sent the
+Defects this covers in an earlier library: the chat history re-sent the
 parsed reply element, so an assistant reply holding a newline or a quote went
 back to the server escaped twice; chat images were sent at the top level of
-the request, where /api/chat ignores them, instead of in the user message; a
-/api/show reply without a 'license' field and every /api/ps entry (which has
-no 'modified_at') dereferenced Nil; tool calls in a reply were unreachable.
+the request, where /api/chat ignores them, instead of in the user message (the
+mock-server test checks where images go); a /api/show reply without a 'license'
+field and every /api/ps entry (which has no 'modified_at') dereferenced Nil;
+tool calls in a reply were unreachable.
 ~#
 
-use API.Ollama, Collection, Data.JSON, Data.JSON.Scheme;
+use API.Ollama, API.AI, Collection, Data.JSON;
 
 class OllamaApiTest {
   @failures : static : Int;
@@ -42,28 +44,41 @@ class OllamaApiTest {
     return text <> Nil & text->Find(part) > -1;
   }
 
+  # a member of the answer as the server sent it, for what no getter of a reply says
+  function : RawInt(reply : AiReply, name : String) ~ Int {
+    raw := reply->GetRaw();
+    if(raw = Nil) {
+      return -1;
+    };
+    elem := raw->Get(name);
+    return elem = Nil ? -1 : elem->GetInt();
+  }
+
+  # an answer that is no reply, for the reason given
+  function : Failed(reply : AiReply, part : String) ~ Bool {
+    return <>reply->IsOk() & Has(reply->GetError(), part);
+  }
+
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
 
     ToolCalling();
     StructuredOutput();
     GenerateMetadata();
-    Embed();
     Listings();
     Errors();
 
     # compile-only: the documented call forms resolve (never run; they need a server)
     if(args->Size() > 99) {
-      reply := Completion->GenerateReply("llama3", "hi", Nil);
-      chat := Chat->New("llama3");
-      reply := chat->SendReply("hi", Nil, Nil);
-      reply := chat->SendReply(Nil, Nil, Nil);
-      vector := Model->Embed("nomic-embed-text", "hi");
-      texts := ["a", "b"];
-      matrix := Model->Embed("nomic-embed-text", texts);
-      running := Model->Running();
-      version := Model->Version();
-      Check("compile-only forms", vector <> Nil & matrix <> Nil & running <> Nil & version <> Nil);
+      endpoint := AiEndpoint->Ollama();
+      model := OllamaModel->New("llama3");
+      reply := model->Generate(AiRequest->Completion("hi"));
+      chat := AiChat->New(model);
+      reply := chat->Send("hi");
+      stream := model->Stream("hi");
+      running := Model->Running(endpoint);
+      version := Model->Version(endpoint);
+      Check("compile-only forms", reply <> Nil & stream <> Nil & running->IsOk() & version->IsOk());
     };
 
     if(@failures > 0) {
@@ -77,14 +92,7 @@ class OllamaApiTest {
     "-- tool calling --"->PrintLine();
 
     params := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-    tools := Vector->New()<Tool>;
-    tools->AddBack(Tool->New("get_weather", "Get the weather for a city", params));
-
-    # a function definition, as the other AI client libraries build them
-    props := Map->New()<String, ParameterType>;
-    props->Insert("query", ParameterType->New(ParameterType->Type->STRING, "search text"));
-    func := FunctionType->New("search", props, ["query"], "Search the web");
-    tools->AddBack(Tool->New(func));
+    tool := AiToolSpec->New("get_weather", "Get the weather for a city", params);
 
     # the model asks for a tool; 'note' carries an escaped quote
     body := "{\"model\":\"qwen3\",\"created_at\":\"2025-07-07T20:22:19.184789Z\",";
@@ -93,9 +101,10 @@ class OllamaApiTest {
     body += "\"done_reason\":\"stop\",\"done\":true,\"total_duration\":3244883583,\"load_duration\":2969184542,";
     body += "\"prompt_eval_count\":169,\"prompt_eval_duration\":141656333,\"eval_count\":18,\"eval_duration\":133293625}";
 
-    reply := Reply->Parse(body);
-    Check("a tool-call reply parses", reply <> Nil);
-    if(reply = Nil) {
+    model := OllamaModel->New("qwen3");
+    reply := model->ParseBody(body);
+    Check("a tool-call reply parses", reply->IsOk());
+    if(<>reply->IsOk()) {
       return;
     };
 
@@ -107,37 +116,40 @@ class OllamaApiTest {
     Check("number argument", call->GetArgument("days")->Equals("3"));
     Check("escaped argument is decoded", call->GetArgument("note")->Equals("say \"hi\""));
     Check("absent argument is Nil", call->GetArgument("country") = Nil);
-    Check("done reason", reply->GetDoneReason()->Equals("stop") & reply->IsDone());
-    Check("prompt eval count", reply->GetPromptEvalCount() = 169);
-    Check("eval duration", reply->GetEvalDuration() = 133293625);
-    Check("total duration beyond 32 bits", reply->GetTotalDuration() = 3244883583);
+    Check("done reason", reply->GetRawStopReason()->Equals("stop") & reply->GetStopReason()->Equals("tool_calls"));
+    Check("prompt eval count", reply->GetInputTokens() = 169);
+    Check("eval count", reply->GetOutputTokens() = 18);
+    Check("eval duration", RawInt(reply, "eval_duration") = 133293625);
+    Check("total duration beyond 32 bits", RawInt(reply, "total_duration") = 3244883583);
 
     # the conversation as it goes back to the server
-    chat := Chat->New("qwen3", false);
-    chat->AddMessage("system", "Be brief.");
-    chat->AddMessage("user", "What is the weather in Paris?");
-    chat->AddReply(reply);
-    chat->AddToolResult("get_weather", "18C and sunny");
-    Check("last reply is kept", chat->GetLastReply() = reply);
+    conversation := AiConversation->New();
+    conversation->SetSystem("Be brief.");
+    conversation->AddUser("What is the weather in Paris?");
+    conversation->AddAssistant(reply, "ollama");
+    conversation->AddToolResult(call->GetId(), "get_weather", "18C and sunny", false);
 
-    request := chat->BuildRequest(Nil, Nil, tools)->ToString();
+    asked := AiRequest->New(conversation);
+    asked->AddTool(tool);
+    sent := model->BuildBody(asked);
+    request := sent->ToString();
     Check("request names the model", Has(request, "\"model\":\"qwen3\""));
     Check("request is not streamed", Has(request, "\"stream\":false"));
     Check("request carries the system message", Has(request, "\"role\":\"system\""));
     Check("request carries the tools", Has(request, "\"tools\":[") & Has(request, "\"type\":\"function\""));
-    Check("tool schema is sent as parameters", Has(request, "\"parameters\":{") & Has(request, "\"required\":[\"city\"]"));
-    Check("function-definition tool is converted", Has(request, "\"name\":\"search\"") & Has(request, "\"required\":[\"query\"]") & Has(request, "\"description\":\"Search the web\""));
-    Check("assistant message carries the tool call", Has(request, "\"tool_calls\":[{\"function\":{"));
+    Check("tool schema is sent as parameters", Has(request, "\"parameters\":{") & Has(request, "\"required\":[\"city\"]") & Has(request, "\"description\":\"Get the weather for a city\""));
+    Check("assistant message carries the tool call", Has(request, "\"tool_calls\":[{") & Has(request, "\"function\":{"));
     Check("tool call argument escaped once", Has(request, "say \\\"hi\\\"") & <>Has(request, "say \\\\"));
     Check("tool result message", Has(request, "\"role\":\"tool\"") & Has(request, "\"tool_name\":\"get_weather\"") & Has(request, "18C and sunny"));
-    Check("history has four messages", chat->GetMessages()->Size() = 4);
+    Check("the server sent no call id, so none is sent back", <>Has(request, "\"tool_call_id\"") & <>Has(request, "\"id\""));
+    Check("four messages are sent", sent->Get("messages")->Size() = 4);
 
     # a text reply with a newline and a quote goes back escaped exactly once
     body := "{\"model\":\"qwen3\",\"message\":{\"role\":\"assistant\",\"content\":\"line one\\nsaid \\\"two\\\"\"},\"done\":true}";
-    reply := Reply->Parse(body);
-    Check("reply text is decoded", reply <> Nil & reply->GetText()->Equals("line one\nsaid \"two\""));
-    chat->AddReply(reply);
-    request := chat->BuildRequest(Nil, Nil, Nil)->ToString();
+    reply := model->ParseBody(body);
+    Check("reply text is decoded", reply->IsOk() & reply->GetText()->Equals("line one\nsaid \"two\""));
+    conversation->AddAssistant(reply, "ollama");
+    request := model->BuildBody(AiRequest->New(conversation))->ToString();
     Check("re-sent reply is escaped once", Has(request, "line one\\nsaid \\\"two\\\"") & <>Has(request, "line one\\\\n"));
     Check("no tools field without tools", <>Has(request, "\"tools\""));
   }
@@ -146,50 +158,58 @@ class OllamaApiTest {
     "-- structured output and settings --"->PrintLine();
 
     schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"integer\"}},\"required\":[\"answer\"]}");
-    options := Options->New();
-    options->SetTemperature(0.5)->SetSeed(42)->SetNumCtx(8192)->SetNumPredict(128)->SetTopK(40);
+    model := OllamaModel->New("llama3");
+    model->SetNumCtx(8192)->SetKeepAlive("10m")->SetOption("repeat_last_n", 64);
+    options := AiOptions->New();
+    options->SetTemperature(0.5)->SetSeed(42)->SetMaxTokens(128)->SetTopK(40);
     options->SetStop(["###", "END"]);
-    options->Set("repeat_last_n", 64);
-    options->SetFormat(schema)->SetKeepAlive("10m")->SetThink(true)->SetSystem("You are terse.");
+    options->SetSchema("answer", schema)->SetThinking(true);
 
-    images : System.IO.Filesystem.File[];
-    format : String;
-    request_json := Completion->BuildGenerateRequest("llama3", "What is 2+2?", format, options, images);
+    asked := AiRequest->Completion("What is 2+2?");
+    asked->GetConversation()->SetSystem("You are terse.");
+    asked->SetOptions(options);
+    request_json := model->BuildBody(asked);
     request := request_json->ToString();
     Check("generate request names model and prompt", Has(request, "\"model\":\"llama3\"") & Has(request, "\"prompt\":\"What is 2+2?\""));
     Check("format is the schema object", Has(request, "\"format\":{") & Has(request, "\"required\":[\"answer\"]"));
     Check("options object", Has(request, "\"options\":{") & Has(request, "\"seed\":42") & Has(request, "\"num_ctx\":8192") & Has(request, "\"num_predict\":128") & Has(request, "\"top_k\":40") & Has(request, "\"repeat_last_n\":64"));
     Check("temperature is a number", request_json->Get("options")->Get("temperature")->GetType() = JsonElement->JsonType->NUMBER & Near(request_json->Get("options")->Get("temperature")->GetFloat(), 0.5));
     Check("stop sequences", Has(request, "\"stop\":[\"###\",\"END\"]"));
-    Check("keep_alive and think are top-level", Has(request, "\"keep_alive\":\"10m\"") & Has(request, "\"think\":true"));
+    Check("keep_alive and think are top-level", request_json->Has("keep_alive") & Has(request, "\"keep_alive\":\"10m\"") & request_json->Has("think") & Has(request, "\"think\":true"));
     Check("system is sent to generate", Has(request, "\"system\":\"You are terse.\""));
     Check("generate is not streamed", Has(request, "\"stream\":false"));
     Check("no images field without images", <>Has(request, "\"images\""));
 
-    chat := Chat->New("llama3", false);
-    chat->AddMessage("user", "What is 2+2?");
-    request := chat->BuildRequest(Nil, options, Nil)->ToString();
+    conversation := AiConversation->New();
+    conversation->SetSystem("You are terse.");
+    conversation->AddUser("What is 2+2?");
+    asked := AiRequest->New(conversation);
+    asked->SetOptions(options);
+    chat_json := model->BuildBody(asked);
+    request := chat_json->ToString();
     Check("chat request has the schema format", Has(request, "\"format\":{"));
     Check("chat request has options and think", Has(request, "\"options\":{") & Has(request, "\"think\":true") & Has(request, "\"keep_alive\":\"10m\""));
-    Check("system field is not sent to chat", <>Has(request, "You are terse."));
+    Check("the system instruction is a chat message, not a member", <>chat_json->Has("system") & Has(request, "\"role\":\"system\""));
 
-    request := chat->BuildRequest("json", Nil, Nil)->ToString();
+    asked := AiRequest->New(conversation);
+    asked->SetOptions(AiOptions->New()->Set("format", JsonElement->New("json")));
+    request := OllamaModel->New("llama3")->BuildBody(asked)->ToString();
     Check("format json string", Has(request, "\"format\":\"json\""));
 
-    level := Options->New()->SetThink("high");
-    request := chat->BuildRequest(Nil, level, Nil)->ToString();
+    asked := AiRequest->New(conversation);
+    asked->SetOptions(AiOptions->New()->SetEffort("high"));
+    request := OllamaModel->New("llama3")->BuildBody(asked)->ToString();
     Check("think level", Has(request, "\"think\":\"high\"") & <>Has(request, "\"options\""));
 
-    Check("empty options give no options object", Options->New()->ToJson() = Nil);
+    bare := OllamaModel->New("llama3")->BuildBody(AiRequest->New(conversation))->ToString();
+    Check("no settings give no options object", <>Has(bare, "\"options\"") & <>Has(bare, "\"format\"") & <>Has(bare, "\"think\""));
 
     # the structured reply: content is JSON text matching the schema
     body := "{\"model\":\"llama3\",\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\": 4}\"},\"done_reason\":\"stop\",\"done\":true}";
-    reply := Reply->Parse(body);
-    Check("structured reply parses", reply <> Nil);
-    if(reply <> Nil) {
-      answer_json := JsonParser->TextToElement(reply->GetText());
-      Check("structured reply text is JSON", answer_json <> Nil & answer_json->Get("answer")->GetInt() = 4);
-    };
+    reply := model->ParseBody(body);
+    Check("structured reply parses", reply->IsOk());
+    answer_json := reply->GetJson();
+    Check("structured reply text is JSON", answer_json <> Nil & answer_json->Get("answer")->GetInt() = 4);
   }
 
   function : GenerateMetadata() ~ Nil {
@@ -199,66 +219,22 @@ class OllamaApiTest {
     body += "\"thinking\":\"Rayleigh scattering.\",\"done\":true,\"done_reason\":\"stop\",\"context\":[1,2,3],";
     body += "\"total_duration\":10706818083,\"load_duration\":6338219291,\"prompt_eval_count\":26,";
     body += "\"prompt_eval_duration\":130079000,\"eval_count\":259,\"eval_duration\":4232710000}";
-    reply := Reply->Parse(body);
-    Check("generate reply parses", reply <> Nil);
-    if(reply = Nil) {
+    model := OllamaModel->New("deepseek-r1");
+    reply := model->ParseCompletion(body);
+    Check("generate reply parses", reply->IsOk());
+    if(<>reply->IsOk()) {
       return;
     };
     Check("generate text", reply->GetText()->Equals("The sky is blue."));
     Check("thinking", reply->GetThinking()->Equals("Rayleigh scattering."));
     Check("model", reply->GetModel()->Equals("deepseek-r1"));
     Check("no tool calls", <>reply->HasToolCalls());
-    Check("load duration", reply->GetLoadDuration() = 6338219291);
-    Check("eval count", reply->GetEvalCount() = 259);
-    Check("tokens per second", Near(reply->GetTokensPerSecond(), 259.0 * 1000000000.0 / 4232710000.0));
-    Check("ParseGenerateResponse agrees", Completion->ParseGenerateResponse(body)->Equals("The sky is blue."));
+    Check("load duration", RawInt(reply, "load_duration") = 6338219291);
+    Check("eval count", reply->GetOutputTokens() = 259);
 
     body := "{\"model\":\"llama3\",\"response\":\"\",\"done\":true,\"done_reason\":\"load\"}";
-    reply := Reply->Parse(body);
-    Check("load reply has no timing", reply <> Nil & reply->GetDoneReason()->Equals("load") & reply->GetTokensPerSecond() = 0.0 & reply->GetThinking() = Nil);
-  }
-
-  function : Embed() ~ Nil {
-    "-- embed --"->PrintLine();
-
-    single := Model->BuildEmbedRequest("all-minilm", ["Why is the sky blue?"], true, 0, Nil)->ToString();
-    Check("single input is a string", Has(single, "\"input\":\"Why is the sky blue?\"") & Has(single, "\"truncate\":true"));
-    Check("no dimensions by default", <>Has(single, "\"dimensions\""));
-
-    options := Options->New()->SetKeepAlive("1m");
-    batch := Model->BuildEmbedRequest("all-minilm", ["Why is the sky blue?", "Why is the grass green?"], false, 256, options)->ToString();
-    Check("batch input is an array", Has(batch, "\"input\":[\"Why is the sky blue?\",\"Why is the grass green?\"]"));
-    Check("truncate false and dimensions", Has(batch, "\"truncate\":false") & Has(batch, "\"dimensions\":256"));
-    Check("embed keep_alive", Has(batch, "\"keep_alive\":\"1m\""));
-
-    body := "{\"model\":\"all-minilm\",\"embeddings\":[[0.010071029,-0.0017594862,0.05007221,0.04692972]],";
-    body += "\"total_duration\":14143917,\"load_duration\":1019500,\"prompt_eval_count\":8}";
-    vectors := Model->ParseEmbedResponse(body);
-    Check("single embed parses", vectors <> Nil);
-    if(vectors <> Nil) {
-      dims := vectors->Size();
-      Check("single embed is 1 x 4", dims[0] = 1 & dims[1] = 4);
-      Check("single embed values", Near(vectors[0, 0], 0.010071029) & Near(vectors[0, 1], -0.0017594862) & Near(vectors[0, 3], 0.04692972));
-    };
-
-    body := "{\"model\":\"all-minilm\",\"embeddings\":[[0.010071029,-0.0017594862,0.05007221],[-0.0098027075,0.06042469,0.025257962]]}";
-    vectors := Model->ParseEmbedResponse(body);
-    Check("batch embed parses", vectors <> Nil);
-    if(vectors <> Nil) {
-      dims := vectors->Size();
-      Check("batch embed is 2 x 3", dims[0] = 2 & dims[1] = 3);
-      Check("batch embed second row", Near(vectors[1, 0], -0.0098027075) & Near(vectors[1, 2], 0.025257962));
-    };
-
-    EndPoint->SetLastError(Nil);
-    vectors := Model->ParseEmbedResponse("{\"embeddings\":[[0.1,0.2],[0.3]]}");
-    Check("ragged embeddings are rejected", vectors = Nil & EndPoint->GetLastError() <> Nil);
-
-    vectors := Model->ParseEmbedResponse("{\"embeddings\":[]}");
-    Check("no embeddings is an error", vectors = Nil & Has(EndPoint->GetLastError(), "no embeddings"));
-
-    vectors := Model->ParseEmbedResponse("{\"error\":\"input length exceeds the context length\"}");
-    Check("embed error body", vectors = Nil & Has(EndPoint->GetLastError(), "exceeds the context length"));
+    reply := model->ParseCompletion(body);
+    Check("load reply has no timing", reply->IsOk() & reply->GetRawStopReason()->Equals("load") & RawInt(reply, "load_duration") = -1 & reply->GetThinking()->IsEmpty());
   }
 
   function : Listings() ~ Nil {
@@ -271,9 +247,10 @@ class OllamaApiTest {
     body += "{\"name\":\"llama3.2:latest\",\"model\":\"llama3.2:latest\",\"modified_at\":\"2025-05-04T17:37:44.706015396-07:00\",";
     body += "\"size\":2019393189,\"digest\":\"a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72\",";
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"llama\",\"families\":[\"llama\"],\"parameter_size\":\"3.2B\",\"quantization_level\":\"Q4_K_M\"}}]}";
-    models := Model->ParseModelList(body);
-    Check("tags parse", models <> Nil & models->Size() = 2);
-    if(models <> Nil & models->Size() = 2) {
+    listed := Model->ParseModelList(body);
+    models := listed->Get();
+    Check("tags parse", listed->IsOk() & models->Size() = 2);
+    if(listed->IsOk() & models->Size() = 2) {
       first := models->Get(0);
       Check("tags name", first->GetPulled()->GetName()->Equals("deepseek-r1:latest"));
       Check("tags size beyond 32 bits", first->GetPulled()->GetSize() = 4683075271);
@@ -287,9 +264,10 @@ class OllamaApiTest {
     body += "\"digest\":\"2ae6f6dd7a3dd734790bbbf58b8909a606e0e7e97e94b7604e0aa7ae4490e6d8\",";
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"llama\",\"families\":[\"llama\"],\"parameter_size\":\"7.2B\",\"quantization_level\":\"Q4_0\"},";
     body += "\"expires_at\":\"2024-06-04T14:38:31.83753-07:00\",\"size_vram\":5137025024}]}";
-    running := Model->ParseModelList(body);
-    Check("ps parses (entries have no modified_at)", running <> Nil & running->Size() = 1);
-    if(running <> Nil & running->Size() = 1) {
+    listed := Model->ParseModelList(body);
+    running := listed->Get();
+    Check("ps parses (entries have no modified_at)", listed->IsOk() & running->Size() = 1);
+    if(listed->IsOk() & running->Size() = 1) {
       pulled := running->Get(0)->GetPulled();
       Check("ps size_vram", pulled->GetSizeVram() = 5137025024);
       Check("ps expires_at", pulled->GetExpiresAt()->Equals("2024-06-04T14:38:31.83753-07:00"));
@@ -303,9 +281,10 @@ class OllamaApiTest {
     body += "\"size\":5225388164,\"digest\":\"500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41\",";
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"qwen3\",\"families\":[\"qwen3\"],\"parameter_size\":\"8.2B\",\"quantization_level\":\"Q4_K_M\",\"context_length\":40960,\"embedding_length\":4096,\"runner\":\"ggml\"},";
     body += "\"capabilities\":[\"completion\",\"tools\",\"thinking\"]}]}";
-    models := Model->ParseModelList(body);
-    Check("new tags entry parses", models <> Nil & models->Size() = 1);
-    if(models <> Nil & models->Size() = 1) {
+    listed := Model->ParseModelList(body);
+    models := listed->Get();
+    Check("new tags entry parses", listed->IsOk() & models->Size() = 1);
+    if(listed->IsOk() & models->Size() = 1) {
       entry := models->Get(0);
       Check("new tags entry is a listing entry", entry->GetPulled() <> Nil & entry->GetInfo() = Nil);
       if(entry->GetPulled() <> Nil) {
@@ -321,11 +300,12 @@ class OllamaApiTest {
     body := "{\"models\":[{\"name\":\"qwen3:8b\",\"model\":\"qwen3:8b\",\"size\":5586592726,\"digest\":\"500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41\",";
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"qwen3\",\"families\":[\"qwen3\"],\"parameter_size\":\"8.2B\",\"quantization_level\":\"Q4_K_M\"},";
     body += "\"expires_at\":\"2026-11-26T18:43:15.575141103Z\",\"size_vram\":5586592726,\"context_length\":4096,\"runner\":\"llamacpp\"}]}";
-    running := Model->ParseModelList(body);
-    Check("new ps entry", running <> Nil & running->Size() = 1 & running->Get(0)->GetPulled() <> Nil & running->Get(0)->GetPulled()->GetSizeVram() = 5586592726);
+    listed := Model->ParseModelList(body);
+    running := listed->Get();
+    Check("new ps entry", listed->IsOk() & running->Size() = 1 & running->Get(0)->GetPulled() <> Nil & running->Get(0)->GetPulled()->GetSizeVram() = 5586592726);
 
-    empty := Model->ParseModelList("{\"models\":[]}");
-    Check("empty listing", empty <> Nil & empty->Size() = 0);
+    listed := Model->ParseModelList("{\"models\":[]}");
+    Check("empty listing", listed->IsOk() & listed->Get()->Size() = 0);
 
     # a show reply as current servers send it: no 'license', no 'system'
     body := "{\"modelfile\":\"# Modelfile generated by ollama show\\nFROM llama3.2\",";
@@ -334,9 +314,10 @@ class OllamaApiTest {
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"llama\",\"families\":[\"llama\"],\"parameter_size\":\"8.0B\",\"quantization_level\":\"Q4_0\"},";
     body += "\"model_info\":{\"general.architecture\":\"llama\",\"general.parameter_count\":8030261248,\"llama.context_length\":8192},";
     body += "\"capabilities\":[\"completion\",\"tools\",\"vision\"]}";
-    model := Model->ParseShowResponse(body);
-    Check("show parses without a license field", model <> Nil);
-    if(model <> Nil) {
+    shown := Model->ParseShowResponse(body);
+    model := shown->Get();
+    Check("show parses without a license field", shown->IsOk());
+    if(shown->IsOk()) {
       info := model->GetInfo();
       Check("show info", info <> Nil);
       if(info <> Nil) {
@@ -354,74 +335,78 @@ class OllamaApiTest {
     body := "{\"license\":\"MIT\",\"modelfile\":\"FROM x\",\"parameters\":\"stop \\\"a\\\"\",\"template\":\"{{ .Prompt }}\",\"template_source\":\"go_template\",";
     body += "\"details\":{\"parent_model\":\"\",\"format\":\"gguf\",\"family\":\"llama\",\"families\":[\"llama\"],\"parameter_size\":\"8.0B\",\"quantization_level\":\"Q4_K_M\"},";
     body += "\"model_info\":{\"general.architecture\":\"llama\"},\"capabilities\":[\"completion\",\"tools\"],\"modified_at\":\"2026-11-26T17:29:08.032333268Z\"}";
-    model := Model->ParseShowResponse(body);
-    Check("new show reply is a show record", model <> Nil & model->GetInfo() <> Nil & model->GetPulled() = Nil);
-    if(model <> Nil & model->GetInfo() <> Nil) {
+    shown := Model->ParseShowResponse(body);
+    model := shown->Get();
+    Check("new show reply is a show record", shown->IsOk() & model->GetInfo() <> Nil & model->GetPulled() = Nil);
+    if(shown->IsOk() & model->GetInfo() <> Nil) {
       Check("new show reply fields", model->GetInfo()->HasCapability("tools") & model->GetInfo()->GetLicense()->Equals("MIT"));
     };
 
     # each endpoint decides which kind of record it parses; a field's presence does not
     body := "{\"modelfile\":\"FROM x\",\"name\":\"llama3.2:latest\",\"digest\":\"abc\",\"capabilities\":[\"completion\"],\"details\":{\"family\":\"llama\"}}";
-    model := Model->ParseShowResponse(body);
-    Check("a show reply that carries a name is still a show record", model <> Nil & model->GetInfo() <> Nil & model->GetPulled() = Nil);
-    if(model <> Nil & model->GetInfo() <> Nil) {
+    shown := Model->ParseShowResponse(body);
+    model := shown->Get();
+    Check("a show reply that carries a name is still a show record", shown->IsOk() & model->GetInfo() <> Nil & model->GetPulled() = Nil);
+    if(shown->IsOk() & model->GetInfo() <> Nil) {
       Check("with its fields read", model->GetInfo()->GetModelFile()->Equals("FROM x") & model->GetInfo()->HasCapability("completion"));
     };
     body := "{\"models\":[{\"model\":\"qwen3:8b\",\"capabilities\":[\"completion\",\"tools\"],\"size\":7,\"details\":{\"family\":\"qwen3\"}}]}";
-    models := Model->ParseModelList(body);
-    Check("a listing row with model and capabilities only parses", models <> Nil & models->Size() = 1);
-    if(models <> Nil & models->Size() = 1) {
+    listed := Model->ParseModelList(body);
+    models := listed->Get();
+    Check("a listing row with model and capabilities only parses", listed->IsOk() & models->Size() = 1);
+    if(listed->IsOk() & models->Size() = 1) {
       Check("it is a listing entry, not show metadata", models->Get(0)->GetPulled() <> Nil & models->Get(0)->GetInfo() = Nil);
       if(models->Get(0)->GetPulled() <> Nil) {
         Check("with its model, size and capabilities", models->Get(0)->GetPulled()->GetModel()->Equals("qwen3:8b") & models->Get(0)->GetPulled()->GetSize() = 7 & models->Get(0)->GetPulled()->GetCapabilities()->Size() = 2);
       };
     };
-    models := Model->ParseModelList("{\"models\":[{\"size\":1},{\"name\":\"a\"},{\"template\":\"x\"}]}");
-    Check("a listing row naming no model fails the listing", models = Nil & API.Ollama.EndPoint->GetLastError()->Find("names no model") > -1);
+    listed := Model->ParseModelList("{\"models\":[{\"size\":1},{\"name\":\"a\"},{\"template\":\"x\"}]}");
+    Check("a listing row naming no model fails the listing", <>listed->IsOk() & listed->Get() = Nil & Has(listed->GetError(), "names no model"));
     Check("the one-argument constructor keeps its guess", Model->New(JsonParser->TextToElement("{\"modelfile\":\"x\"}"))->GetInfo() <> Nil & Model->New(JsonParser->TextToElement("{\"name\":\"x\"}"))->GetPulled() <> Nil);
 
-    Check("version", Model->ParseVersionResponse("{\"version\":\"0.12.6\"}")->Equals("0.12.6"));
-    Check("pull success status", Model->ParseStatusResponse("{\"status\":\"success\"}"));
+    version := Model->ParseVersionResponse("{\"version\":\"0.12.6\"}");
+    Check("version", version->IsOk() & version->Get()->Equals("0.12.6"));
+    Check("pull success status", Model->ParseStatusResponse("{\"status\":\"success\"}")->IsOk());
   }
 
   function : Errors() ~ Nil {
     "-- error bodies --"->PrintLine();
 
     error_body := "{\"error\":\"model 'llama9' not found\"}";
+    model := OllamaModel->New("llama9");
 
-    EndPoint->SetLastError(Nil);
-    Check("chat error body gives Nil", Reply->Parse(error_body) = Nil);
-    Check("chat error is readable", Has(EndPoint->GetLastError(), "model 'llama9' not found"));
+    Check("chat error body is no reply", <>model->ParseBody(error_body)->IsOk());
+    Check("chat error is readable", Has(model->ParseBody(error_body)->GetError(), "model 'llama9' not found"));
+    Check("generate error body is no reply", Failed(model->ParseCompletion(error_body), "not found"));
 
-    EndPoint->SetLastError(Nil);
-    Check("generate error body gives Nil", Completion->ParseGenerateResponse(error_body) = Nil & Has(EndPoint->GetLastError(), "not found"));
-
-    EndPoint->SetLastError(Nil);
-    Check("tags error body gives Nil", Model->ParseModelList(error_body) = Nil & Has(EndPoint->GetLastError(), "not found"));
-
-    EndPoint->SetLastError(Nil);
-    Check("show error body gives Nil", Model->ParseShowResponse(error_body) = Nil & Has(EndPoint->GetLastError(), "not found"));
-
-    EndPoint->SetLastError(Nil);
-    Check("version error body gives Nil", Model->ParseVersionResponse(error_body) = Nil & Has(EndPoint->GetLastError(), "not found"));
-
-    EndPoint->SetLastError(Nil);
-    Check("pull error body gives false", <>Model->ParseStatusResponse("{\"error\":\"pull model manifest: file does not exist\"}") & Has(EndPoint->GetLastError(), "manifest"));
+    listed := Model->ParseModelList(error_body);
+    Check("tags error body gives no list", <>listed->IsOk() & listed->Get() = Nil & Has(listed->GetError(), "not found"));
+    shown := Model->ParseShowResponse(error_body);
+    Check("show error body gives no record", <>shown->IsOk() & shown->Get() = Nil & Has(shown->GetError(), "not found"));
+    version := Model->ParseVersionResponse(error_body);
+    Check("version error body gives no version", <>version->IsOk() & version->Get() = Nil & Has(version->GetError(), "not found"));
+    status := Model->ParseStatusResponse("{\"error\":\"pull model manifest: file does not exist\"}");
+    Check("pull error body is a failure", <>status->IsOk() & Has(status->GetError(), "manifest"));
 
     # an error that carries an escaped quote is decoded for the caller
-    EndPoint->SetLastError(Nil);
-    Check("escaped error parses to Nil", Reply->Parse("{\"error\":\"invalid \\\"format\\\"\"}") = Nil);
-    Check("escaped error is decoded", EndPoint->GetLastError()->Equals("invalid \"format\""));
+    escaped := model->ParseBody("{\"error\":\"invalid \\\"format\\\"\"}");
+    Check("escaped error is no reply", <>escaped->IsOk());
+    Check("escaped error is decoded", escaped->GetError() <> Nil & escaped->GetError()->Equals("invalid \"format\""));
 
-    Check("non-JSON body gives Nil", Reply->Parse("<html>502 Bad Gateway</html>") = Nil & EndPoint->GetLastError() <> Nil);
-    Check("Nil body gives Nil", Reply->Parse(Nil) = Nil & Model->ParseModelList(Nil) = Nil & Model->ParseEmbedResponse(Nil) = Nil);
-    Check("unexpected JSON gives Nil", Reply->Parse("{\"status\":\"ok\"}") = Nil & Has(EndPoint->GetLastError(), "expected field"));
-    EndPoint->SetLastError(Nil);
-    Check("non-object listing entries fail the listing, naming the entry", Model->ParseModelList("{\"models\":[1,\"x\"]}") = Nil & Has(EndPoint->GetLastError(), "entry 0"));
-    Check("an entry with neither name nor model fails the listing, and so does one of two", Model->ParseModelList("{\"models\":[{\"size\":1}]}") = Nil &
-      Model->ParseModelList("{\"models\":[{\"name\":\"valid\"},{\"size\":123}]}") = Nil);
-    Check("an error member fails a listing that has models", Model->ParseModelList("{\"models\":[{\"name\":\"valid\"}],\"error\":\"listing failed\"}") = Nil & Has(EndPoint->GetLastError(), "listing failed"));
-    Check("an error member fails every parser", Model->ParseVersionResponse("{\"version\":\"1\",\"error\":{\"message\":\"bad\"}}") = Nil & Model->ParseStatusResponse("{\"status\":\"success\",\"error\":\"bad\"}") = false);
-    Check("a family that is not text fails the show record", Model->ParseShowResponse("{\"details\":{\"families\":[\"llama\",{}]}}") = Nil);
+    Check("non-JSON body is no reply", <>model->ParseBody("<html>502 Bad Gateway</html>")->IsOk() & <>model->ParseCompletion("<html>502 Bad Gateway</html>")->IsOk());
+    Check("Nil body is no reply", <>model->ParseBody(Nil)->IsOk() & <>model->ParseCompletion(Nil)->IsOk() & <>Model->ParseModelList(Nil)->IsOk());
+    Check("unexpected JSON is no chat reply", Failed(model->ParseBody("{\"status\":\"ok\"}"), "did not contain a message"));
+    Check("nor a generated one", Failed(model->ParseCompletion("{\"status\":\"ok\"}"), "did not contain a response text"));
+
+    listed := Model->ParseModelList("{\"models\":[1,\"x\"]}");
+    Check("non-object listing entries fail the listing, naming the entry", <>listed->IsOk() & Has(listed->GetError(), "entry 0"));
+    Check("an entry with neither name nor model fails the listing, and so does one of two", <>Model->ParseModelList("{\"models\":[{\"size\":1}]}")->IsOk() &
+      <>Model->ParseModelList("{\"models\":[{\"name\":\"valid\"},{\"size\":123}]}")->IsOk());
+    listed := Model->ParseModelList("{\"models\":[{\"name\":\"valid\"}],\"error\":\"listing failed\"}");
+    Check("an error member fails a listing that has models", <>listed->IsOk() & Has(listed->GetError(), "listing failed"));
+    Check("an error member fails every parser", <>Model->ParseVersionResponse("{\"version\":\"1\",\"error\":{\"message\":\"bad\"}}")->IsOk() &
+      <>Model->ParseStatusResponse("{\"status\":\"success\",\"error\":\"bad\"}")->IsOk() &
+      <>model->ParseBody("{\"message\":{\"content\":\"a\"},\"done\":true,\"error\":\"bad\"}")->IsOk());
+    Check("a family that is not text fails the show record", <>Model->ParseShowResponse("{\"details\":{\"families\":[\"llama\",{}]}}")->IsOk());
   }
 }

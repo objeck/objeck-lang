@@ -531,7 +531,7 @@ LIBS = {
     "web_server": (2, "A small embedded web server with typed access to the request."),
     "openai": (3, "OpenAI chat, responses, audio, embeddings, vision and more."),
     "gemini": (3, "Google Gemini client, including streaming, tools, batches and corpora."),
-    "ollama": (3, "Ollama client, for models that run on your own machine."),
+    "ollama": (3, "Ollama server management: models, speech and Ollama Cloud services."),
     "llm_util": (3, "Prompt templates, token estimates, context windows and JSON Schema validation for model calls."),
     "ai_api": (3, "One way to ask any model: the provider-neutral model, request, reply and endpoint, with an adapter for each provider."),
     "agent": (3, "A provider-neutral tool-use loop: an agent that calls the functions you give it, with a tape to record a run and replay it."),

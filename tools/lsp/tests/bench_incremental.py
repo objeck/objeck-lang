@@ -51,7 +51,7 @@ SERVER_FILES = ["frameworks.obs", "proxy.obs", "server.obs", "inline_completion.
                 "format_code/scanner.obs", "format_code/formatter.obs"]
 SERVER_LIBS = ["gen_collect.obl", "diags.obl", "net.obl", "json.obl", "regex.obl", "cipher.obl",
                "misc.obl",
-               "ollama.obl", "ai_api.obl", "llm_util.obl", "openai.obl", "gemini.obl"]
+               "ai_api.obl", "llm_util.obl", "openai.obl", "gemini.obl"]
 
 TINY_MAIN = """class Tiny {
 	function : Main(args : String[]) ~ Nil {

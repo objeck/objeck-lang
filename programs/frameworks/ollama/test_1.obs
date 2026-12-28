@@ -1,9 +1,15 @@
-use API.Ollama;
+use API.AI, Collection, System.IO.Filesystem;
 
 class Test {
     function : Main(args : String[]) ~ Nil {
-        prompt := "What number is this?";
-        file := System.IO.Filesystem.File->New("../gemini/thirteen.png");
-        Completion->Generate("llava", prompt, file)->PrintLine();
+        image := FileReader->ReadBinaryFile("../gemini/thirteen.png");
+        parts := Vector->New()<AiPart>;
+        parts->AddBack(AiPart->Text("What number is this?"));
+        parts->AddBack(AiPart->Image("image/png", image));
+
+        conversation := AiConversation->New();
+        conversation->AddUserParts(parts);
+        reply := OllamaModel->New("llava")->Generate(AiRequest->New(conversation));
+        (reply->IsOk() ? reply->GetText() : reply->GetError())->PrintLine();
     }
 }

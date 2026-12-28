@@ -42,6 +42,46 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   code execution, computer use, remote MCP), streaming that hands out each piece as it arrives, and record and
   replay with `AiLog`. Entries further down that name the `anthropic` library describe checks that moved to
   `AnthropicModel` with it. Guide: docs/libraries/ai_api.md#claude; example `anthropic.obs`.
+- **`API.Ollama` no longer asks models anything; a model on an Ollama server is `OllamaModel` in `ai_api`
+  (`API.AI`), which now sends everything the old classes did.** The library `ollama` keeps what is Ollama's
+  own: model management, speech and transcription, decisions and Ollama Cloud's services, and links `ai_api`.
+  A `-lib` list that names `ollama` is now `ollama,ai_api,llm_util,regex,net,json,cipher,misc` (or
+  `ollama,@ai_api`); a program that only asks models needs `@ai_api` alone. Nothing old is kept beside the new
+  names.
+
+  | Before (`API.Ollama`) | Now |
+  |---|---|
+  | `Completion->Generate(model, prompt)` | `OllamaModel->New(model)->Generate(AiRequest->Completion(prompt))` |
+  | `Completion->Generate` with files, a JSON format | `AiPart->Image("image/png", bytes)` in a chat message (a completion takes text alone); `AiOptions->SetSchema`, or `Set("format", JsonElement->New("json"))` for JSON of any shape |
+  | `Chat->New(model)`, `AddMessage`, `Send`, `SendReply` | `AiChat->New(OllamaModel->New(model))`, `chat->SetSystem`, `chat->Send` (an `AiReply`) |
+  | `chat->Stream`, `ReplyStream` | `chat->Stream` or `model->Stream`, an `AiStream`; each piece is an `AiPart` |
+  | `Tool`, `ToolCall`, `chat->AddToolResult(name, result)` | `AiToolSpec`, `AiToolCall`, `chat->AddToolResult(id, name, result, is_error)`, then `chat->Send()` |
+  | `Options->New()->SetTemperature(t)->SetNumPredict(n)` | `AiOptions`: `SetTemperature(t)`, `SetMaxTokens(n)`, and `SetTopP`, `SetTopK`, `SetSeed`, `SetStop` |
+  | `Options->SetNumCtx`, `SetMinP`, `SetRepeatPenalty`, `Set(name, value)` | `model->SetNumCtx`, `model->SetOption(name, value)` |
+  | a `keep_alive` argument | `model->SetKeepAlive(duration)` |
+  | `Logprob` | `AiLogprob`, with `AiOptions->SetLogprobs` |
+  | `Model->Embed`, `Embeddings`, `EmbedInput` | `OllamaEmbedder->New(model)->Embed(texts)` |
+  | `Model->List()` and the other management calls, returning `Nil` or `Bool` | `Model->List(AiEndpoint->Ollama())`: every call takes the endpoint first and returns an `AiResult<T>` or an `AiStatus` |
+  | `Audio->...(...)`, `Cloud->...(...)`, `decision->Ask()` | the same, with the endpoint first; `AiEndpoint->OllamaCloud()` for `Cloud` |
+  | `EndPoint->SetHost(url)`, `SetApiKey`, `SetCertificate`, `SetTimeout` | `AiEndpoint->New(url)->SetKey(key)->SetCertificate(path)->SetTimeoutMs(ms)`; `SetEndpoint` on a model |
+  | `EndPoint->GetLastError()`, `GetRetryAfter` | `GetError()`, `GetKind()`, `GetHttpStatus()` on what the call returns |
+  | `Reply->GetTokensPerSecond`, the durations | `eval_count`, `eval_duration` and the rest in `reply->GetRaw()` |
+
+  What behaves differently:
+  - The system prompt of a completion or a chat is sent as the API has it; `Chat`'s preload call and the
+    file-path form of an image are gone (read the file and give the bytes).
+  - A key, of any length, is struck from the whole of an answer, a placeholder such as `ollama` included;
+    the old library struck keys of 8 characters or more, from errors.
+  - A tool call whose arguments are not an object has `GetArguments()` `Nil` and an agent refuses to run it,
+    as for the other providers.
+  - A logprob's `bytes` and a tool call's `index` are only in `reply->GetRaw()`.
+  - `OllamaModel` sends an `http` key to another machine only as the rule for every model says, and
+    `OLLAMA_API_KEY` to `https://ollama.com` alone.
+  - `AiEndpoint->New` leaves off a slash at the end of an address, for every provider.
+
+  Guide: docs/libraries/ollama.md; example `ollama.obs`. Entries further down that name the `ollama`
+  library's chat, completion or embedding readers describe checks that moved to `OllamaModel` and
+  `OllamaEmbedder`.
 - **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
   `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
@@ -243,11 +283,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     `OllamaModel` uses `/api/chat`, with the grounded prompt as the user's message.
   - **`RagOllamaGenerator->SetOptions(API.Ollama.Options)` is gone: the options are the model's.** Write
     `model->SetOptions(AiOptions->New()->SetTemperature(0.1)->SetMaxTokens(512))`: `SetTemperature` keeps
-    its name and `SetNumPredict` is `SetMaxTokens`. `SetTopP`, `SetTopK`, `SetSeed`, `SetStop`, `SetMinP`,
-    `SetNumCtx`, `SetRepeatPenalty` and `Set(name, value)` have no replacement yet: `OllamaModel` does not
-    send them, and a call that asks for one fails as `UNSUPPORTED`. Until it does, set them on the server
-    in a Modelfile (`PARAMETER num_ctx 8192`) and name that model. `num_ctx` matters to a pipeline, since
-    a server cuts a prompt longer than the model's context.
+    its name and `SetNumPredict` is `SetMaxTokens`. `SetTopP`, `SetTopK`, `SetSeed` and `SetStop` are
+    on `AiOptions` too; `SetMinP`, `SetRepeatPenalty` and the like are `model->SetOption(name, value)`, and
+    `num_ctx` is `model->SetNumCtx`. `num_ctx` matters to a pipeline, since a server cuts a prompt longer
+    than the model's context.
   - **A failed `AddText` or `AddChunks` changes nothing.** A document is embedded whole before its old
     chunks are replaced, so a server error no longer loses it, and the batches before a failing one are
     not left in the index. `GetCount()` is then 0.

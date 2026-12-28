@@ -77,10 +77,10 @@ The request has more in it than some provider models send today. A call that ask
 | Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, images, documents, function and hosted tools, thinking, JSON schema, streaming ([below](#claude)) |
 | OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
 | Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, function tools, `max_tokens`, `temperature` |
-| Ollama | `OllamaModel->New(model)` | a local server | text, function tools, `max_tokens`, `temperature` |
+| Ollama | `OllamaModel->New(model)` | a local server | text, images, function tools, raw completion, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the penalties, `logprobs`, thinking, `effort`, JSON schema, `Set`, streaming ([Ollama](ollama.md)) |
 | Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
 
-Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI, Gemini and Ollama models yet. For those, use the provider's own library for now: [OpenAI](openai.md), [Gemini](gemini.md), [Ollama](ollama.md).
+Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI and Gemini models yet. For those, use the provider's own library for now: [OpenAI](openai.md), [Gemini](gemini.md).
 
 `model->Supports("seed")` answers for one name before you ask. The names are those of the options (`max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort`, `thinking`, `thinking_budget`, `verbosity`, `frequency_penalty`, `presence_penalty`, `logprobs`, `candidate_count`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, and `set` for anything given with `Set`), and `parts`, `items` (entries added with `AddItem`), `hosted_tools`, `strict_tools`, `grammar_tools`, `previous_reply_id`, `store`, `background`, `conversation_id`, `cached_content`, `completion` and `stream`.
 
@@ -217,7 +217,7 @@ An [agent](agent.md) does this loop for you, with limits and your approval.
 
 ## Streaming
 
-`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. The OpenAI, Gemini and Ollama models refuse a stream as `UNSUPPORTED`.
+`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. `OllamaModel` hands out the text and thinking as each line arrives. The OpenAI and Gemini models refuse a stream as `UNSUPPORTED`.
 
 A recorded stream replays with the same text, in pieces that need not be cut at the same places. A stream that failed replays the text it had handed out and then the failure.
 
@@ -401,6 +401,7 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 | `OpenAIEmbedder`, `GeminiEmbedder`, `OllamaEmbedder`, `AiEmbedder`, `AiEmbedRequest`, `AiEmbeddings` | turn texts and media into vectors |
 | `StructuredCall`, `StructuredOutcome` | ask for JSON of a given shape, and again until it fits |
 | `AiEndpoint`, `AiLog`, `Redactor` | addresses and keys, record and replay, masking |
+| `AiRest`, `AiData` | a provider's other services (model management, files, speech) with the endpoint's keys, retries and masking; the `ollama` library is built on them |
 
 ## More
 

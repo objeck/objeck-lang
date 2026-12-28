@@ -1,7 +1,7 @@
-use System.LLM.Eval, API.Ollama;
+use System.LLM.Eval, API.AI;
 
 #~
-Adapter for a local Ollama server (default http://localhost:11434). No key. Token counts come from the server's own counters.
+Adapter for a local Ollama server (default http://localhost:11434), over API.AI's OllamaModel. No key. Token counts come from the server's own counters.
 Flags: --model NAME (required, for example llama3.2), --temperature T
 ~#
 class OllamaAdapter implements ModelAdapter {
@@ -18,25 +18,24 @@ class OllamaAdapter implements ModelAdapter {
 	}
 
 	method : public : Complete(request : ModelRequest) ~ ModelReply {
-		options := Options->New();
-		options->SetNumPredict(request->GetMaxTokens());
+		asked := AiRequest->Completion(request->GetUser());
 		if(request->GetSystem() <> Nil & request->GetSystem()->Size() > 0) {
-			options->SetSystem(request->GetSystem());
+			asked->GetConversation()->SetSystem(request->GetSystem());
 		};
-
+		options := asked->GetOptions();
+		options->SetMaxTokens(request->GetMaxTokens());
 		if(@temperature >= 0.0) {
 			options->SetTemperature(@temperature);
 		};
 
-		reply := Completion->GenerateReply(@model, request->GetUser(), options);
-		if(reply = Nil) {
-			error := Completion->GetLastError();
-			error := error ?? "the request failed";
+		reply := OllamaModel->New(@model)->Generate(asked);
+		if(<>reply->IsOk()) {
+			error := reply->GetError() ?? "the request failed";
 
 			return ModelReply->Failure(EvalText->Clip(error, 300));
 		};
 
-		return ModelReply->New(reply->GetText(), reply->GetPromptEvalCount(), reply->GetEvalCount());
+		return ModelReply->New(reply->GetText(), reply->GetInputTokens(), reply->GetOutputTokens());
 	}
 }
 

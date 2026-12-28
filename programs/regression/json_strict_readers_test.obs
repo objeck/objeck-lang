@@ -463,29 +463,13 @@ class StrictReadersTest {
 			return "x";
 		};
 
-		API.Ollama.EndPoint->SetLastError(Nil);
-		reply : API.Ollama.Reply := Nil;
-		if(provider = 5) {
-			stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
-			if(stream = Nil) {
-				return Nil;
-			};
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			reply := stream->GetReply();
-		}
-		else {
-			stream := API.Ollama.Chat->New("m", false)->Stream("hi");
-			if(stream = Nil) {
-				return Nil;
-			};
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			reply := stream->GetReply();
+		model := OllamaModelFor();
+		request := provider = 5 ? API.AI.AiRequest->Completion("greet") : API.AI.AiRequest->New("hi");
+		stream := model->Stream(request);
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		if(reply = Nil | API.Ollama.EndPoint->GetLastError() <> Nil | <>reply->IsDone()) {
+		if(<>stream->GetReply()->IsOk()) {
 			return Nil;
 		};
 
@@ -510,9 +494,14 @@ class StrictReadersTest {
 		return candidates <> Nil;
 	}
 
+	function : OllamaModelFor() ~ API.AI.OllamaModel {
+		model := API.AI.OllamaModel->New("m");
+		model->SetEndpoint(API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}"));
+		return model;
+	}
+
 	function : Ollama(body : Byte[]) ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		return API.Ollama.Completion->Generate("m", "hi") <> Nil;
+		return OllamaModelFor()->Generate(API.AI.AiRequest->Completion("hi"))->IsOk();
 	}
 
 	function : OpenAiChat(body : Byte[]) ~ Bool {
@@ -985,8 +974,6 @@ class StrictReadersTest {
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		plain_port := @plain_port;
-		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
 
 		Replies();
 		Streams();

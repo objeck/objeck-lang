@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
 Where each AI library finds its API key (gate 77): the key set with SetApiKey, else the environment variable, else
@@ -29,7 +29,6 @@ class ApiKeyEnvironmentTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
 		API.OpenAI.EndPoint->SetApiKey(Nil);
 		API.Google.Gemini.EndPoint->SetApiKey(Nil);
-		API.Ollama.EndPoint->SetApiKey(Nil);
 	}
 
 	function : Main(args : String[]) ~ Nil {
@@ -74,7 +73,10 @@ class ApiKeyEnvironmentTest {
 		Clear();
 
 		Runtime->SetEnvironmentVariable("OLLAMA_API_KEY", "env-ollama-key-7");
-		Check("Ollama reads OLLAMA_API_KEY", Same(API.Ollama.EndPoint->GetApiKey(), "env-ollama-key-7"));
+		cloud := API.AI.AiRest->New(API.AI.AiEndpoint->OllamaCloud(), "the Ollama server", "OLLAMA_API_KEY", "ollama.com");
+		Check("Ollama reads OLLAMA_API_KEY for its cloud", cloud->HasKey());
+		local := API.AI.AiRest->New(API.AI.AiEndpoint->Ollama(), "the Ollama server", "OLLAMA_API_KEY", "ollama.com");
+		Check("Ollama: and not for a local server", <>local->HasKey());
 		Clear();
 
 		if(@fails > 0) {

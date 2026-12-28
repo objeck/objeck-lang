@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ollama,net,json,cipher,misc
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,json,cipher,misc
 # TIMEOUT: 300
 #~
 A pull, push or create that was told "success" and then an error is a failure (gate 71).
@@ -12,6 +12,7 @@ the reading left, so an error line the wait cut off, with no line ending, was a 
 The operation is a success only when the body holds the success and nothing after it.
 ~#
 use API.Ollama;
+use API.AI;
 use Collection;
 use System.IO.Net;
 
@@ -119,14 +120,14 @@ class ProgressTailTest {
 		return "unframed, held open";
 	}
 
-	function : Run(op : Int, name : String) ~ Bool {
+	function : Run(server : AiEndpoint, op : Int, name : String) ~ AiStatus {
 		if(op = 0) {
-			return Model->Pull(name);
+			return Model->Pull(server, name);
 		};
 		if(op = 1) {
-			return Model->Push(name);
+			return Model->Push(server, name);
 		};
-		return Model->Create(name, ModelSpec->New()->SetFrom("llama3"));
+		return Model->Create(server, name, ModelSpec->New()->SetFrom("llama3"));
 	}
 
 	function : Main(args : String[]) ~ Nil {
@@ -139,8 +140,7 @@ class ProgressTailTest {
 		};
 		port := server->GetPort();
 		Mock->New(server)->Execute(Nil);
-		EndPoint->SetHost("http://127.0.0.1:{$port}");
-		EndPoint->SetRetry(0, 0);
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}")->SetRetries(0);
 
 		ok := "{\"status\":\"success\"}";
 		bad := "{\"error\":\"verification failed\"}";
@@ -174,10 +174,10 @@ class ProgressTailTest {
 						hold := 4000;
 					};
 					Fixture->Set(Reply(framing, bodies[b]), hold);
-					EndPoint->SetLastError(Nil);
-					took := Run(op, "m-{$op}-{$framing}-{$b}");
+					ended := Run(endpoint, op, "m-{$op}-{$framing}-{$b}");
+					took := ended->IsOk();
 					@checks += 1;
-					error := EndPoint->GetLastError();
+					error := ended->GetError();
 					if(took <> wanted[b] | (<>took & error = Nil)) {
 						verb := ops[op];
 						how := FramingName(framing);

@@ -1,54 +1,62 @@
-use API.Ollama;
+use API.AI, API.Ollama;
 
 class Test {
     function : Main(args : String[]) ~ Nil {
         args_size := args->Size();
         if(args_size > 0) {
             oper := args[0];
+            server := AiEndpoint->Ollama();
 
             if(oper->Equals("list")) {
-                models := Model->List();
-                each(model in models) {
-                    model->ToString()->PrintLine();
-                    "---"->PrintLine();
+                models := Model->List(server);
+                if(models->IsOk()) {
+                    each(model in models->Get()) {
+                        model->ToString()->PrintLine();
+                        "---"->PrintLine();
+                    };
+                }
+                else {
+                    models->GetError()->PrintLine();
                 };
             }
             else if(oper->Equals("create")) {
                 spec := ModelSpec->New()->SetFrom("llama3")->SetSystem("You are mario from Super Mario Bros.");
-                Model->Create("mario", spec)->PrintLine();
+                Report(Model->Create(server, "mario", spec));
             }
             else if(args_size = 2 & oper->Equals("show")) {
-                name := args[1];
-                Model->Show(name)->ToString()->PrintLine();
+                shown := Model->Show(server, args[1]);
+                (shown->IsOk() ? shown->Get()->ToString() : shown->GetError())->PrintLine();
             }
             else if(args_size = 2 & oper->Equals("pull")) {
-                progress := Model->PullStream(args[1]);
-                while(progress <> Nil & progress->HasNext()) {
+                progress := Model->PullStream(server, args[1]);
+                while(progress->HasNext()) {
                     step := progress->Next();
                     status := step->GetStatus();
                     percent := step->GetPercent();
                     "{$status} {$percent}%"->PrintLine();
                 };
-                if(progress = Nil | <>progress->IsSuccess()) {
-                    EndPoint->GetLastError()->PrintLine();
-                };
+                Report(progress);
             }
             else if(args_size = 2 & oper->Equals("delete")) {
-                name := args[1];
-                Model->Delete(name)->PrintLine();
+                Report(Model->Delete(server, args[1]));
             }
             else if(oper->Equals("embed")) {
-                vector := Model->Embed("nomic-embed-text", "How fast does moss grow?");
-                if(vector <> Nil) {
-                    "{$vector->Size()} dimensions"->PrintLine();
+                made := OllamaEmbedder->New("nomic-embed-text")->Embed(["How fast does moss grow?"]);
+                if(made->IsOk()) {
+                    size := made->GetDimension();
+                    "{$size} dimensions"->PrintLine();
                 }
                 else {
-                    EndPoint->GetLastError()->PrintLine();
+                    made->GetError()->PrintLine();
                 };
             }
             else if(oper->Equals("copy")) {
-                Model->Copy("llama3", "yallam3")->PrintLine();
+                Report(Model->Copy(server, "llama3", "yallam3"));
             };
         };
+    }
+
+    function : Report(status : AiStatus) ~ Nil {
+        (status->IsOk() ? "ok" : status->GetError())->PrintLine();
     }
 }

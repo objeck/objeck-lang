@@ -1,6 +1,6 @@
-# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ollama,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
-API.Ollama and the HTTP status of a reply, against a scripted server on loopback (no model,
+API.Ollama, OllamaModel and OllamaEmbedder, and the HTTP status of a reply, against a scripted server on loopback (no model,
 no network beyond 127.0.0.1). The server answers every /api path in one of several modes,
 set by the test before each round of calls.
 
@@ -19,10 +19,11 @@ status at all.
   * html-500    500 and an HTML page
   * odd-200     200 {"message":"Bad gateway"}: not the shape of any endpoint's answer
 
-No mode answers 429 or 503: the HTTP client retries those three times with a doubling
-delay (seven seconds a call), which is its documented behavior and not what is tested here.
+No mode answers 429 or 503: those are retried three times with a doubling delay (seven
+seconds a call), which is documented and not what is tested here.
 ~#
 use API.Ollama;
+use API.AI;
 use Data.JSON;
 use Collection;
 use Web.HTTP.Server;
@@ -110,8 +111,7 @@ class OllamaHttpStatusTest {
 	}
 
 	# one call's outcome: it worked, or it failed with a reason holding 'expect'
-	function : Outcome(name : String, worked : Bool, succeeds : Bool, expect : String) ~ Nil {
-		error := EndPoint->GetLastError();
+	function : Outcome(name : String, worked : Bool, error : String, succeeds : Bool, expect : String) ~ Nil {
 		if(succeeds) {
 			Check("{$@mode}: {$name} succeeds", worked);
 			return;
@@ -127,48 +127,52 @@ class OllamaHttpStatusTest {
 	}
 
 	# every endpoint once in the current mode
-	function : Round(mode : String, succeeds : Bool, expect : String) ~ Nil {
+	function : Round(server : AiEndpoint, mode : String, succeeds : Bool, expect : String) ~ Nil {
 		@mode := mode;
 		"-- {$mode}"->PrintLine();
 
-		model := Model->Show("llama3");
-		Outcome("/api/show", model <> Nil, succeeds, expect);
-		if(succeeds & model <> Nil) {
+		shown := Model->Show(server, "llama3");
+		Outcome("/api/show", shown->IsOk(), shown->GetError(), succeeds, expect);
+		if(succeeds & shown->IsOk()) {
+			model := shown->Get();
 			Check("ok: the show record is read", model->GetInfo() <> Nil & model->GetInfo()->HasCapability("tools") & model->GetDetails() <> Nil & model->GetDetails()->GetParameterSize()->Equals("8.0B"));
 		};
 
-		models := Model->List();
-		Outcome("/api/tags", models <> Nil, succeeds, expect);
-		if(succeeds & models <> Nil) {
-			Check("ok: one model is listed", models->Size() = 1);
+		models := Model->List(server);
+		Outcome("/api/tags", models->IsOk(), models->GetError(), succeeds, expect);
+		if(succeeds & models->IsOk()) {
+			Check("ok: one model is listed", models->Get()->Size() = 1);
 		};
 
-		running := Model->Running();
-		Outcome("/api/ps", running <> Nil, succeeds, expect);
+		running := Model->Running(server);
+		Outcome("/api/ps", running->IsOk(), running->GetError(), succeeds, expect);
 
-		version := Model->Version();
-		Outcome("/api/version", version <> Nil, succeeds, expect);
+		version := Model->Version(server);
+		Outcome("/api/version", version->IsOk(), version->GetError(), succeeds, expect);
 
-		pulled := Model->Pull("llama3");
-		Outcome("/api/pull", pulled, succeeds, expect);
+		pulled := Model->Pull(server, "llama3");
+		Outcome("/api/pull", pulled->IsOk(), pulled->GetError(), succeeds, expect);
 
-		text := Completion->Generate("llama3", "hi");
-		Outcome("/api/generate", text <> Nil, succeeds, expect);
-		if(succeeds & text <> Nil) {
-			Check("ok: the generated text is read", text->Equals("hello"));
+		ollama := OllamaModel->New("llama3");
+		ollama->SetEndpoint(server);
+		text := ollama->Generate(AiRequest->Completion("hi"));
+		Outcome("/api/generate", text->IsOk(), text->GetError(), succeeds, expect);
+		if(succeeds & text->IsOk()) {
+			Check("ok: the generated text is read", text->GetText()->Equals("hello"));
 		};
 
-		chat := Chat->New("llama3", false);
-		said := chat->Send("hi");
-		Outcome("/api/chat", said <> Nil, succeeds, expect);
-		if(succeeds & said <> Nil) {
-			Check("ok: the chat text is read", said->Equals("hi there"));
+		said := ollama->Generate("hi");
+		Outcome("/api/chat", said->IsOk(), said->GetError(), succeeds, expect);
+		if(succeeds & said->IsOk()) {
+			Check("ok: the chat text is read", said->GetText()->Equals("hi there"));
 		};
 
-		vector := Model->Embed("llama3", "hi");
-		Outcome("/api/embed", vector <> Nil, succeeds, expect);
-		if(succeeds & vector <> Nil) {
-			Check("ok: the embedding is read", vector->Size() = 3);
+		embedder := OllamaEmbedder->New("llama3");
+		embedder->SetEndpoint(server);
+		vector := embedder->Embed(["hi"]);
+		Outcome("/api/embed", vector->IsOk(), vector->GetError(), succeeds, expect);
+		if(succeeds & vector->IsOk()) {
+			Check("ok: the embedding is read", vector->GetSize() = 1 & vector->GetVector(0)->Size() = 3);
 		};
 	}
 
@@ -194,34 +198,35 @@ class OllamaHttpStatusTest {
 			"  [FAIL] the scripted server never listened"->PrintLine();
 			Runtime->Exit(1);
 		};
-		EndPoint->SetHost("http://127.0.0.1:{$port}");
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}");
 
-		Round("ok", true, "");
-		Round("gateway", false, "HTTP 502");
-		Round("valid-502", false, "HTTP 502");
-		Round("valid-401", false, "HTTP 401");
-		Round("error-404", false, "model 'gone' not found");
-		Round("html-500", false, "HTTP 500");
-		Round("odd-200", false, "expected field");
+		Round(endpoint, "ok", true, "");
+		Round(endpoint, "gateway", false, "HTTP 502");
+		Round(endpoint, "valid-502", false, "HTTP 502");
+		Round(endpoint, "valid-401", false, "HTTP 401");
+		Round(endpoint, "error-404", false, "model 'gone' not found");
+		Round(endpoint, "html-500", false, "HTTP 500");
+		Round(endpoint, "odd-200", false, "did not contain");
 		# and the server is still answered correctly afterwards
-		Round("ok", true, "");
+		Round(endpoint, "ok", true, "");
 
 		# the show parser on its own: an object with none of the documented fields is not a model
 		"-- /api/show bodies"->PrintLine();
-		EndPoint->SetLastError(Nil);
-		Check("a gateway's object is not a show record", Model->ParseShowResponse("{\"message\":\"Bad gateway\"}") = Nil & EndPoint->GetLastError() <> Nil);
-		Check("an empty object is not a show record", Model->ParseShowResponse("{}") = Nil);
-		Check("a listing is not a show record", Model->ParseShowResponse("{\"models\":[]}") = Nil);
-		Check("one documented field is enough", Model->ParseShowResponse("{\"capabilities\":[\"completion\"]}") <> Nil);
-		Check("a template alone is a show record", Model->ParseShowResponse("{\"template\":\"{{ .Prompt }}\"}") <> Nil);
+		gateway := Model->ParseShowResponse("{\"message\":\"Bad gateway\"}");
+		Check("a gateway's object is not a show record", <>gateway->IsOk() & gateway->GetError() <> Nil);
+		Check("an empty object is not a show record", <>Model->ParseShowResponse("{}")->IsOk());
+		Check("a listing is not a show record", <>Model->ParseShowResponse("{\"models\":[]}")->IsOk());
+		Check("one documented field is enough", Model->ParseShowResponse("{\"capabilities\":[\"completion\"]}")->IsOk());
+		Check("a template alone is a show record", Model->ParseShowResponse("{\"template\":\"{{ .Prompt }}\"}")->IsOk());
 
 		"-- /api/chat and /api/generate bodies"->PrintLine();
-		Check("a 'message' that is text is not a reply", Reply->Parse("{\"message\":\"Bad gateway\"}") = Nil);
-		Check("a 'response' that is not text is not a reply", Reply->Parse("{\"response\":{\"detail\":\"x\"}}") = Nil);
-		Check("a chat reply parses", Reply->Parse(ScriptedOllama->Good("/api/chat")) <> Nil);
-		Check("a generate reply parses", Reply->Parse(ScriptedOllama->Good("/api/generate")) <> Nil);
-		Check("an empty generate response with a reason parses", Reply->Parse("{\"model\":\"m\",\"response\":\"\",\"done\":true,\"done_reason\":\"stop\"}") <> Nil);
-		Check("an empty generate response with no reason is not a reply", Reply->Parse("{\"model\":\"m\",\"response\":\"\",\"done\":true}") = Nil);
+		reader := OllamaModel->New("m");
+		Check("a 'message' that is text is not a reply", <>reader->ParseBody("{\"message\":\"Bad gateway\"}")->IsOk());
+		Check("a 'response' that is not text is not a reply", <>reader->ParseCompletion("{\"response\":{\"detail\":\"x\"}}")->IsOk());
+		Check("a chat reply parses", reader->ParseBody(ScriptedOllama->Good("/api/chat"))->IsOk());
+		Check("a generate reply parses", reader->ParseCompletion(ScriptedOllama->Good("/api/generate"))->IsOk());
+		Check("an empty generate response with a reason parses", reader->ParseCompletion("{\"model\":\"m\",\"response\":\"\",\"done\":true,\"done_reason\":\"stop\"}")->IsOk());
+		Check("an empty generate response with no reason is not a reply", <>reader->ParseCompletion("{\"model\":\"m\",\"response\":\"\",\"done\":true}")->IsOk());
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} check(s) failed"->PrintLine();

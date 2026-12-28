@@ -3,7 +3,7 @@
 #~
 The kinds of event, step, part and member that the Anthropic, Gemini, Ollama and OpenAI chat readers recognise
 (gate 76). Each reader publishes the table of them, with the members each has to carry and the kind of each
-member (StreamAssembler, ContentStream, InteractionStream, ReplyStream and ChatStream, each with a hidden
+member (StreamAssembler, ContentStream, InteractionStream, OllamaModel, ProgressStream and ChatStream, each with a hidden
 function that gives its rows); this test has an event of every row of every table, and a row with no test here
 fails it, as does a member of a row that no event here takes out.
 
@@ -319,16 +319,18 @@ class StreamEventsStrictTest {
 	}
 
 	function : Ollama() ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
-		if(stream = Nil) {
-			return false;
-		};
+		return Streamed(API.AI.AiRequest->Completion("greet"));
+	}
+
+	# a reply of an Ollama server, streamed: a completion's or a chat's
+	function : Streamed(request : API.AI.AiRequest) ~ Bool {
+		model := API.AI.OllamaModel->New("m");
+		model->SetEndpoint(API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}"));
+		stream := model->Stream(request);
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		reply := stream->GetReply();
-		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : Run(provider : Int) ~ Bool {
@@ -656,28 +658,15 @@ class StreamEventsStrictTest {
 	# ----- the tables of the readers, against the events they are sent
 
 	function : Pull() ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		progress := API.Ollama.Model->PullStream("m");
-		if(progress = Nil) {
-			return false;
-		};
+		progress := API.Ollama.Model->PullStream(API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}"), "m");
 		while(progress->HasNext()) {
 			progress->Next();
 		};
-		return progress->IsSuccess() & API.Ollama.EndPoint->GetLastError() = Nil;
+		return progress->IsSuccess();
 	}
 
 	function : OllamaChat() ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		stream := API.Ollama.Chat->New("m", false)->Stream("hi");
-		if(stream = Nil) {
-			return false;
-		};
-		while(stream->HasNext()) {
-			stream->Next();
-		};
-		reply := stream->GetReply();
-		return reply <> Nil & reply->IsDone() & API.Ollama.EndPoint->GetLastError() = Nil;
+		return Streamed(API.AI.AiRequest->New("hi"));
 	}
 
 	function : Go(provider : Int, framing : Int, name : String, body : String, want : Bool) ~ Nil {
@@ -761,13 +750,16 @@ class StreamEventsStrictTest {
 			return API.Google.Gemini.InteractionStream->EventTable();
 		};
 		if(name->Equals("ollama")) {
-			return API.Ollama.ReplyStream->StreamTable();
+			return API.AI.OllamaModel->StreamTable();
+		};
+		if(name->Equals("ollama.progress")) {
+			return API.Ollama.ProgressStream->StreamTable();
 		};
 		return API.OpenAI.Chat.ChatStream->ChunkTable();
 	}
 
 	function : TableNames() ~ String[] {
-		return ["anthropic.event", "anthropic.message", "anthropic.block", "anthropic.delta", "gemini.content", "gemini.interaction", "ollama", "chat"];
+		return ["anthropic.event", "anthropic.message", "anthropic.block", "anthropic.delta", "gemini.content", "gemini.interaction", "ollama", "ollama.progress", "chat"];
 	}
 
 	# ----- Anthropic
@@ -927,7 +919,7 @@ class StreamEventsStrictTest {
 
 	function : OllamaRows(rows : Vector<Row>) ~ Nil {
 		meta := "'model':'m','created_at':'2024-01-01T00:00:00Z'";
-		finale := "'done':true,'done_reason':'stop','total_duration':5,'load_duration':1,'prompt_eval_count':2,'prompt_eval_duration':3,'eval_count':3,'eval_duration':4,'remote_model':'big','remote_host':'h'";
+		finale := "'done':true,'done_reason':'stop','total_duration':5,'load_duration':1,'prompt_eval_count':2,'prompt_eval_cached_count':1,'prompt_eval_duration':3,'eval_count':3,'eval_duration':4,'remote_model':'big','remote_host':'h'";
 		line := "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'Hi','done':false}";
 		last := "{'model':'m','created_at':'2024-01-01T00:00:00Z','response':'','done':true,'done_reason':'stop'}";
 		chat_line := "{'model':'m','message':{'role':'assistant','content':'Hi'},'done':false}";
@@ -940,7 +932,7 @@ class StreamEventsStrictTest {
 		Add(rows, 6, "ollama", "chat.tool_call", "", "", Spell(6, "", chat_last), "{'model':'m','message':{'role':'assistant','content':'','tool_calls':[%O%]},'done':false}", "{'id':'c1','function':{'name':'f','arguments':{},'index':0}}", true);
 		Add(rows, 6, "ollama", "chat.tool_call.function", "", "", Spell(6, "", chat_last), "{'model':'m','message':{'role':'assistant','content':'','tool_calls':[{'id':'c1','function':%O%}]},'done':false}", "{'name':'f','arguments':{},'index':0}", true)->Needs("name,arguments");
 		Add(rows, 5, "ollama", "logprob", "", "", Spell(5, "", last), "{'model':'m','response':'Hi','done':false,'logprobs':[%O%]}", "{'token':'Hi','logprob':-0.5,'bytes':[72],'top_logprobs':[]}", true);
-		Add(rows, 7, "ollama", "progress", "", Spell(7, "", "{'status':'pulling manifest'}"), Spell(7, "", "{'status':'success'}"), "%O%", "{'status':'pulling abc','digest':'sha256:abc','total':10,'completed':5}", true);
+		Add(rows, 7, "ollama.progress", "progress", "", Spell(7, "", "{'status':'pulling manifest'}"), Spell(7, "", "{'status':'success'}"), "%O%", "{'status':'pulling abc','digest':'sha256:abc','total':10,'completed':5}", true);
 	}
 
 	# ----- OpenAI chat
@@ -1085,8 +1077,6 @@ class StreamEventsStrictTest {
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		plain_port := @plain_port;
-		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
 
 		rows := Vector->New()<Row>;
 		AnthropicRows(rows);

@@ -25,9 +25,9 @@
 #     reply := API.OpenAI.Chat.Completion->Complete("gpt-4o-mini", msg, key);
 #     reply->GetFirstChoice()->GetMessage()->GetSecond()->PrintLine();
 #
-#   Ollama (-lib ollama,net,net_server,json,misc,cipher), a model running on
-#   your own computer with no key at all (install it from https://ollama.com):
-#     API.Ollama.Completion->Generate("llama3", prompt)->PrintLine();
+#   Ollama (-lib @ai_api), a model running on your own computer with no key
+#   at all (install it from https://ollama.com):
+#     API.AI.OllamaModel->New("llama3")->Generate(prompt)->GetText()->PrintLine();
 #
 # output (without a key):
 #   This example needs a Gemini API key.

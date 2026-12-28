@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
@@ -360,8 +360,6 @@ class AiMutationTest {
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		API.Ollama.EndPoint->SetHost("https://localhost:{$port}");
-		API.Ollama.EndPoint->SetCertificate(@cert);
 
 		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
 			before := @failures;
@@ -1022,7 +1020,6 @@ class AiMutationTest {
 	function : Whole(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		API.Ollama.EndPoint->SetLastError(Nil);
 
 		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
 			Served->Set("application/json", body);
@@ -1056,8 +1053,10 @@ class AiMutationTest {
 			};
 			return OfCandidate(candidates->Get(0));
 		};
+		# the adapter through a conversation; the OllamaModel surface parses the body alone
 		if(surface = Surface->OLLAMA->As(Int)) {
-			return Ollama(body);
+			Served->Set("application/json", body);
+			return OfReply(AiChat->New(Llama())->Send("hi"));
 		};
 		return Backend(surface, body);
 	}
@@ -1174,7 +1173,7 @@ class AiMutationTest {
 		return AnthropicModel->New("claude-test", "k")->SetEndpoint(endpoint);
 	}
 
-	# an AiReply of the Anthropic adapter, with the provider's own word for why it stopped
+	# an AiReply of the Anthropic or Ollama adapter, with the provider's own word for why it stopped
 	function : OfReply(reply : AiReply) ~ Seen {
 		if(<>reply->IsOk()) {
 			return Seen->New(reply->GetError());
@@ -1213,53 +1212,15 @@ class AiMutationTest {
 		return seen;
 	}
 
-	# the Ollama library's whole reply, through the server
-	function : Ollama(body : String) ~ Seen {
-		Served->Set("application/json", body);
-		chat : API.Ollama.Chat := API.Ollama.Chat->New("m", false);
-		text := chat->Send("hi");
-		if(text = Nil) {
-			return Seen->New(API.Ollama.EndPoint->GetLastError());
-		};
-		return OfOllama(chat->GetLastReply(), text, chat);
-	}
-
-	# the calls are read from the chat's history, where they go as the reply gave them ('ToolCall' alone is
-	# another library's name beside these)
-	function : OfOllama(reply : API.Ollama.Reply, text : String, chat : API.Ollama.Chat) ~ Seen {
-		seen := Seen->New(text, reply->GetDoneReason(), reply->GetPromptEvalCount(), reply->GetEvalCount());
-		count := reply->GetToolCalls()->Size();
-		if(count > 0) {
-			messages := chat->GetMessages();
-			made := messages->Get(messages->Size() - 1)->Get("tool_calls");
-			for(i := 0; i < count; i += 1;) {
-				call : JsonElement := Nil;
-				if(made <> Nil) {
-					call := made->Get(i)->Get("function");
-				};
-				id : String := Nil;
-				if(made <> Nil) {
-					id := Word(made->Get(i), "id");
-				};
-				given : JsonElement := Nil;
-				if(call <> Nil) {
-					given := call->Get("arguments");
-				};
-				arguments : String := Nil;
-				if(given <> Nil) {
-					arguments := given->ToString();
-				};
-				seen->Call(id, Word(call, "name"), arguments);
-			};
-		};
-		return seen;
+	function : Llama() ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@port}")->SetCertificate(@cert);
+		return OllamaModel->New("m")->SetEndpoint(endpoint);
 	}
 
 	# a streamed reply, read to its end
 	function : Streamed(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		API.Ollama.EndPoint->SetLastError(Nil);
 		type := surface = Surface->STREAM_OLLAMA->As(Int) ? "application/x-ndjson" : "text/event-stream";
 		Served->Set(type, body);
 
@@ -1308,16 +1269,11 @@ class AiMutationTest {
 			return OfCandidate(candidate);
 		};
 
-		chat : API.Ollama.Chat := API.Ollama.Chat->New("m", false);
-		stream := chat->Stream("hi");
-		if(stream = Nil) {
-			return Seen->New(API.Ollama.EndPoint->GetLastError());
+		stream := Llama()->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		reply : API.Ollama.Reply := stream->GetReply();
-		if(reply = Nil) {
-			return Seen->New(API.Ollama.EndPoint->GetLastError());
-		};
-		return OfOllama(reply, reply->GetText(), chat);
+		return OfReply(stream->GetReply());
 	}
 
 	# ---- the replies that call a tool with the optional ids filled in, and the streams that call one ----

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 One table of hostile server replies (an error after a success, a repeated JSON member, a reply that echoes
@@ -376,8 +376,6 @@ class AiBadServerTest {
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		API.Ollama.EndPoint->SetHost("https://localhost:{$port}");
-		API.Ollama.EndPoint->SetCertificate(@cert);
 
 		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
 			RunSurface(surface);
@@ -510,7 +508,8 @@ class AiBadServerTest {
 	# ---- where providers differ on purpose ----
 
 	function : SendsKey(surface : Int) ~ Bool {
-		# OllamaModel talks plain HTTP with no headers, so it has no key to send or to strike
+		# the OllamaModel surface is asked over plain HTTP with no key on its endpoint (the two Ollama
+		# surfaces before it give theirs over TLS)
 		return surface <> Surface->AGENT_OLLAMA->As(Int);
 	}
 
@@ -519,9 +518,10 @@ class AiBadServerTest {
 			return true;
 		};
 
-		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown. Anthropic's adapter
-		# has its library's stricter reading and refuses the reply
-		if(next->IsCount() & IsAdapter(surface) & DialectOf(surface) <> Dialect->ANTHROPIC->As(Int)) {
+		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown. The Anthropic
+		# and Ollama adapters read strictly and refuse the reply
+		if(next->IsCount() & IsAdapter(surface) & DialectOf(surface) <> Dialect->ANTHROPIC->As(Int)
+				& DialectOf(surface) <> Dialect->OLLAMA->As(Int)) {
 			return true;
 		};
 
@@ -529,10 +529,10 @@ class AiBadServerTest {
 		return next->IsDigits() & surface = Surface->GEMINI->As(Int);
 	}
 
-	# read by an AiModel adapter, asked for one reply: those of the agent backends, and Anthropic's library,
-	# which is its adapter
+	# read by an AiModel adapter, asked for one reply: those of the agent backends, and Anthropic's and Ollama's,
+	# whose libraries are their adapters
 	function : IsAdapter(surface : Int) ~ Bool {
-		return IsAgent(surface) | surface = Surface->ANTHROPIC->As(Int);
+		return IsAgent(surface) | surface = Surface->ANTHROPIC->As(Int) | surface = Surface->OLLAMA->As(Int);
 	}
 
 	function : IsAgent(surface : Int) ~ Bool {
@@ -582,8 +582,6 @@ class AiBadServerTest {
 		# a reason left by an earlier call never counts for this one
 		API.OpenAI.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
-		API.Ollama.EndPoint->SetLastError(Nil);
-		API.Ollama.EndPoint->SetApiKey(key);
 
 		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
 			return OpenAiResponses(key);
@@ -598,7 +596,7 @@ class AiBadServerTest {
 			return Gemini(key);
 		};
 		if(surface = Surface->OLLAMA->As(Int)) {
-			return Ollama();
+			return Ollama(key);
 		};
 		if(surface = Surface->STREAM_OPENAI_RESPONSES->As(Int)) {
 			return OpenAiResponsesStream(key);
@@ -613,7 +611,7 @@ class AiBadServerTest {
 			return GeminiStream(key);
 		};
 		if(surface = Surface->STREAM_OLLAMA->As(Int)) {
-			return OllamaStream();
+			return OllamaStream(key);
 		};
 
 		return Backend(surface, key);
@@ -726,24 +724,17 @@ class AiBadServerTest {
 		return Outcome->New(true, candidates->Get(0)->GetAllText(), Nil)->Calls(calls);
 	}
 
-	function : Ollama() ~ Outcome {
-		chat : API.Ollama.Chat := API.Ollama.Chat->New("m", false);
-		text := chat->Send("hi");
-		if(text = Nil) {
-			return Outcome->New(false, Nil, API.Ollama.EndPoint->GetLastError());
+	function : Llama(key : String) ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@tls_port}")->SetCertificate(@cert);
+		if(key <> Nil) {
+			endpoint->SetKey(key);
 		};
-		# read from the message the chat kept: the reply's ToolCall does not resolve beside OpenAI's
-		calls := "";
-		messages := chat->GetMessages();
-		made := messages->Get(messages->Size() - 1)->Get("tool_calls");
-		if(made <> Nil) {
-			for(i := 0; i < made->Size(); i += 1;) {
-				call := made->Get(i)->Get("function");
-				given := call->Get("arguments");
-				calls += CallText(call->Get("name")->GetString(), given <> Nil ? given->ToString() : "(none)");
-			};
-		};
-		return Outcome->New(true, text, Nil)->Calls(calls);
+		return OllamaModel->New("m")->SetEndpoint(endpoint);
+	}
+
+	# the adapter through a conversation; the OllamaModel surface below asks it for one reply
+	function : Ollama(key : String) ~ Outcome {
+		return FromReply(AiChat->New(Llama(key))->Send("hi"));
 	}
 
 	function : Backend(surface : Int, key : String) ~ Outcome {
@@ -851,17 +842,12 @@ class AiBadServerTest {
 		return Outcome->New(true, candidate->GetAllText(), Nil);
 	}
 
-	function : OllamaStream() ~ Outcome {
-		stream := API.Ollama.Chat->New("m", false)->Stream("hi");
-		if(stream = Nil) {
-			return Outcome->New(false, Nil, API.Ollama.EndPoint->GetLastError());
+	function : OllamaStream(key : String) ~ Outcome {
+		stream := Llama(key)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-
-		reply := stream->GetReply();
-		if(reply = Nil) {
-			return Outcome->New(false, Nil, API.Ollama.EndPoint->GetLastError());
-		};
-		return Outcome->New(true, reply->GetText(), Nil);
+		return FromReply(stream->GetReply());
 	}
 
 	# ---- the table: whole replies ----

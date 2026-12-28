@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,ollama,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: openai,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A member that an object gives twice (gate 79). The shared JSON parser keeps the last of two members of one name, so a
@@ -118,9 +118,10 @@ class JsonDuplicatesTest {
 		Check("Anthropic: the same body with no duplicate stands", claude->ParseBody(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
 		Check("Anthropic: an error body that repeats a member", <>claude->ParseBody(Q("{'type':'error','error':{'type':'x','message':'a','message':'b'}}"))->IsOk());
 
-		Check("Ollama: a member twice", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','response':'B','done':true}")) = Nil);
-		Check("Ollama: a member twice, in a message", API.Ollama.Reply->Parse(Q("{'model':'m','message':{'role':'assistant','content':'A','content':'B'},'done':true}")) = Nil);
-		Check("Ollama: the same body with no duplicate stands", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','done':true}")) <> Nil);
+		ollama := API.AI.OllamaModel->New("m");
+		Check("Ollama: a member twice", <>ollama->ParseCompletion(Q("{'model':'m','response':'A','response':'B','done':true}"))->IsOk());
+		Check("Ollama: a member twice, in a message", <>ollama->ParseBody(Q("{'model':'m','message':{'role':'assistant','content':'A','content':'B'},'done':true}"))->IsOk());
+		Check("Ollama: the same body with no duplicate stands", ollama->ParseCompletion(Q("{'model':'m','response':'A','done':true}"))->IsOk());
 
 		API.OpenAI.EndPoint->SetLastError(Nil);
 		Check("OpenAI: a completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);

@@ -98,16 +98,17 @@ class MaskingProvidersTest {
 		Read("Gemini", API.Google.Gemini.EndPoint->StrikeKey(Document(key), key), key);
 	}
 
+	# what the ollama library's requests go through (API.AI.AiRest), and a failure the library reads
 	function : Ollama() ~ Nil {
 		"-- Ollama"->PrintLine();
 		key := "abcdefghijkl";
-		API.Ollama.EndPoint->SetApiKey(key);
-		API.Ollama.EndPoint->SetLastError(Message());
-		Masked("Ollama", API.Ollama.EndPoint->GetLastError());
-		Read("Ollama", API.Ollama.EndPoint->Struck(Document(key), "Bearer " + key), key);
-		# a reply that is the error object of a refusal
-		struck := API.Ollama.EndPoint->StruckReply(Document(key), "Bearer " + key);
-		Read("Ollama reply", struck, key);
+		endpoint := API.AI.AiEndpoint->Ollama()->SetKey(key);
+		rest := API.AI.AiRest->New(endpoint, "the Ollama server", "OLLAMA_API_KEY", "ollama.com");
+		read := API.AI.AiRest->Read("{\"error\":\"{$Message()}\"}");
+		Masked("Ollama request", read->GetError());
+		Read("Ollama", rest->Struck(Document(key)), key);
+		made := API.Ollama.Model->ParseVersionResponse("{\"error\":\"{$Message()}\"}");
+		Masked("Ollama library", made->GetError());
 	}
 
 	# every API.AI model and embedder strikes the address in the text of a failure the provider worded

@@ -273,7 +273,7 @@ cd clients/vscode && npm run compile
 ```sh
 cd server
 obc -src frameworks.obs,proxy.obs,server.obs,inline_completion.obs,format_code/scanner.obs,format_code/formatter.obs \
-    -lib diags,net,json,regex,cipher,net_server,misc,ollama,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe
+    -lib diags,net,json,regex,cipher,net_server,misc,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe
 ```
 
 **Testing the server:** `python tests/run_lsp_tests.py <objeck>/bin [server_dir]`.

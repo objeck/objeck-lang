@@ -312,7 +312,7 @@ cd clients/vscode &amp;&amp; npm run compile</pre>
     <p><strong>Building the LSP server</strong> (requires <a href="https://github.com/objeck/objeck-lang" target="_blank" rel="noopener">Objeck</a>):</p>
 <pre class="cmd">cd server
 obc -src frameworks.obs,proxy.obs,server.obs,inline_completion.obs,format_code/scanner.obs,format_code/formatter.obs \
-    -lib diags,net,json,regex,cipher,net_server,misc,ollama,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe</pre>
+    -lib diags,net,json,regex,cipher,net_server,misc,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe</pre>
     <p><strong>Testing the server:</strong> <code>python tests/run_lsp_tests.py &lt;objeck&gt;/bin [server_dir]</code>. The server keeps each parsed and analyzed program until a document changes; set <code>OBJECK_LSP_NO_CACHE=1</code> to parse afresh for every request instead, and compare the two when a result looks wrong.</p>
     <h2 id="resources">Resources</h2>
     <ul>

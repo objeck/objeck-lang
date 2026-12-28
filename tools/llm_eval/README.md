@@ -44,13 +44,13 @@ Pick an adapter and compile it in:
 | Claude | `adapter_anthropic.obs`, `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` |
 | OpenAI | `adapter_openai.obs`, `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` |
 | Gemini | `adapter_gemini.obs`, `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` |
-| Ollama | `adapter_ollama.obs`, `net,cipher,misc,ollama` | a local server |
+| Ollama | `adapter_ollama.obs`, `net,cipher,misc,ai_api,llm_util,regex` | a local server |
 | Anything else | `adapter_command.obs`, none | a command that reads the prompt and prints the answer |
 
 For example, a local model:
 
 ```text
-$ obc -src llm_eval.obs,eval.obs,adapter_ollama.obs -lib ml,csv,json,gen_collect,net,cipher,misc,ollama -dest eval_ollama.obe
+$ obc -src llm_eval.obs,eval.obs,adapter_ollama.obs -lib ml,csv,json,gen_collect,net,cipher,misc,ai_api,llm_util,regex -dest eval_ollama.obe
 $ obr eval_ollama.obe --model llama3.2 --n 5 --k 1,5
 ```
 

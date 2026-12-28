@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 2400
 #~
 Conservation of what a stream says (gates 78, 79 and 82; about 15 minutes on Linux, because each of the three scripted
@@ -34,7 +34,6 @@ use System.IO.Filesystem;
 use System.IO.Net;
 use Data.JSON;
 use API.Google.Gemini;
-use API.Ollama;
 
 class Fixture {
 	@response : static : Byte[];
@@ -177,6 +176,7 @@ class ReaderConservationTest {
 	@checks : static : Int;
 	@tls_port : static : Int;
 	@anthropic_error : static : String;
+	@ollama_error : static : String;
 	@plain_port : static : Int;
 	@cert : static : String;
 	@chunk : static : Int;
@@ -633,33 +633,20 @@ class ReaderConservationTest {
 			return told;
 		};
 
-		API.Ollama.EndPoint->SetLastError(Nil);
-		reply : API.Ollama.Reply := Nil;
-		if(provider = 5) {
-			stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
-			if(stream = Nil) {
-				return Nil;
-			};
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			reply := stream->GetReply();
-		}
-		else {
-			stream := API.Ollama.Chat->New("m", false)->Stream("hi");
-			if(stream = Nil) {
-				return Nil;
-			};
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			reply := stream->GetReply();
-		};
-		if(reply = Nil | API.Ollama.EndPoint->GetLastError() <> Nil | <>reply->IsDone()) {
-			return Nil;
+		model := OllamaReader();
+		request := provider = 5 ? API.AI.AiRequest->Completion("greet") : API.AI.AiRequest->New("hi");
+		stream := model->Stream(request);
+		while(stream->HasNext()) {
+			stream->Next();
 		};
 
-		return OllamaText(reply);
+		return OllamaText(stream->GetReply());
+	}
+
+	function : OllamaReader() ~ API.AI.OllamaModel {
+		model := API.AI.OllamaModel->New("m");
+		model->SetEndpoint(API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}"));
+		return model;
 	}
 
 	function : OpenAiText(completion : API.OpenAI.Chat.Completion) ~ String {
@@ -757,66 +744,65 @@ class ReaderConservationTest {
 		return text;
 	}
 
-	function : OllamaText(reply : API.Ollama.Reply) ~ String {
-		total := reply->GetTotalDuration();
-		load := reply->GetLoadDuration();
-		prompt := reply->GetPromptEvalCount();
-		cached := reply->GetPromptEvalCachedCount();
-		prompt_time := reply->GetPromptEvalDuration();
-		eval := reply->GetEvalCount();
-		eval_time := reply->GetEvalDuration();
-		text := Sec("text", reply->GetText()) + Sec("thinking", reply->GetThinking() ?? "") + Sec("model", reply->GetModel() ?? "") + Sec("done_reason", reply->GetDoneReason() ?? "") + Sec("created", reply->GetCreatedAt() ?? "");
-		text += Sec("total", "{$total}") + Sec("load", "{$load}") + Sec("prompt", "{$prompt}") + Sec("cached", "{$cached}") + Sec("prompt_time", "{$prompt_time}") + Sec("eval", "{$eval}") + Sec("eval_time", "{$eval_time}");
-		tools := "";
-		for(i := 0; i < reply->GetToolCalls()->Size(); i += 1;) {
-			tools += "|" + reply->GetToolCalls()->Get(i)->ToJson()->ToString();
+	# what a reply's getters and its own form (GetRaw, for what has no getter) hold, or Nil for a failure
+	function : OllamaText(reply : API.AI.AiReply) ~ String {
+		if(<>reply->IsOk()) {
+			@ollama_error := reply->GetError();
+			return Nil;
 		};
-		text += Sec("tools", tools) + Sec("remote_model", reply->GetRemoteModel() ?? "") + Sec("remote_host", reply->GetRemoteHost() ?? "");
+		raw := reply->GetRaw();
+		prompt := reply->GetInputTokens();
+		cached := reply->GetCacheReadTokens();
+		eval := reply->GetOutputTokens();
+		text := Sec("text", reply->GetText()) + Sec("thinking", reply->GetThinking()) + Sec("model", reply->GetModel() ?? "") + Sec("done_reason", reply->GetRawStopReason() ?? "") + Sec("created", Member(raw, "created_at"));
+		text += Sec("total", Count(raw, "total_duration")) + Sec("load", Count(raw, "load_duration")) + Sec("prompt", "{$prompt}") + Sec("cached", "{$cached}") + Sec("prompt_time", Count(raw, "prompt_eval_duration")) + Sec("eval", "{$eval}") + Sec("eval_time", Count(raw, "eval_duration"));
+		tools := "";
+		calls := reply->GetToolCalls();
+		for(i := 0; i < calls->Size(); i += 1;) {
+			call := calls->Get(i);
+			arguments := call->GetArguments();
+			written := arguments = Nil ? "NONE" : arguments->ToString();
+			tools += "|" + call->GetId() + " " + call->GetName() + " " + written;
+		};
+		text += Sec("tools", tools) + Sec("remote_model", Member(raw, "remote_model")) + Sec("remote_host", Member(raw, "remote_host"));
 		odds := "";
 		entries := reply->GetLogprobs();
-		count := entries = Nil ? 0 : entries->Size();
-		for(i := 0; i < count; i += 1;) {
+		for(i := 0; i < entries->Size(); i += 1;) {
 			entry := entries->Get(i);
 			odd := entry->GetLogprob();
-			odds += "|" + (entry->GetToken() ?? "NILTOKEN") + ":{$odd}:";
-			bytes := entry->GetBytes();
-			if(bytes <> Nil) {
-				for(k := 0; k < bytes->Size(); k += 1;) {
-					byte := bytes[k];
-					odds += "{$byte},";
-				};
-			};
-			tops := entry->GetTopLogprobs();
-			top_count := tops = Nil ? 0 : tops->Size();
-			for(j := 0; j < top_count; j += 1;) {
+			odds += "|" + entry->GetToken() + ":{$odd}:";
+			tops := entry->GetAlternatives();
+			for(j := 0; j < tops->Size(); j += 1;) {
 				alternative := tops->Get(j);
 				alt_odd := alternative->GetLogprob();
-				odds += "[" + (alternative->GetToken() ?? "NILTOP") + ":{$alt_odd}:";
-				alt_bytes := alternative->GetBytes();
-				if(alt_bytes <> Nil) {
-					for(k := 0; k < alt_bytes->Size(); k += 1;) {
-						alt_byte := alt_bytes[k];
-						odds += "{$alt_byte},";
-					};
-				};
-				odds += "]";
+				odds += "[" + alternative->GetToken() + ":{$alt_odd}]";
 			};
 		};
 		text += Sec("logprobs", odds);
 		context := "";
-		ids := reply->GetContext();
+		ids := raw->Get("context");
 		if(ids <> Nil) {
-			each(i : ids) {
-				context += "{$ids[i]},";
+			each(i : ids->Size()) {
+				context += ids->Get(i)->ToString() + ",";
 			};
 		};
 		text += Sec("context", context);
 		images := "";
-		for(i := 0; i < reply->GetImages()->Size(); i += 1;) {
-			images += "|" + reply->GetImages()->Get(i);
+		media := reply->GetMedia();
+		for(i := 0; i < media->Size(); i += 1;) {
+			images += "|" + Cipher.Encrypt->Base64(media->Get(i)->GetData());
 		};
 
 		return text + Sec("images", images);
+	}
+
+	# a number of the reply's own form, or "0" when it has none
+	function : Count(raw : JsonElement, name : String) ~ String {
+		value := System.Utility.JsonSame->WholeNumber(raw->Get(name));
+		if(value < 0) {
+			return "0";
+		};
+		return "{$value}";
 	}
 
 	# ----- the leaves of an event, and the event written again with one of them taken out or changed
@@ -1100,6 +1086,8 @@ class ReaderConservationTest {
 			if(last->Equals("status") & value->Equals("in_progress")) { return "the status of an interaction that is still going; the end's status is kept"; };
 		};
 		if(provider >= 5) {
+			if(path->Find(".bytes[") > -1) { return "the bytes of a token are not in AiLogprob, which holds its text; GetRaw has them"; };
+			if(path->Find(".tool_calls[") > -1 & last->Equals("index")) { return "the place of a call, which the order of the calls holds"; };
 			if(last->Equals("created_at") & event < count - 1) { return "each line is stamped with its own time: the last line's is the reply's"; };
 			if(last->Equals("role") & value->Equals("assistant")) { return "a constant: the stream fails for any role but \"assistant\" (test 7)"; };
 		};
@@ -1367,7 +1355,7 @@ class ReaderConservationTest {
 		got := Dump(provider, Body(provider, events));
 		Check("{$name}: the reply stands", got <> Nil);
 		if(got = Nil) {
-			why := API.OpenAI.EndPoint->GetLastError() ?? (API.Ollama.EndPoint->GetLastError() ?? "<none>");
+			why := API.OpenAI.EndPoint->GetLastError() ?? (@ollama_error ?? "<none>");
 			"     ({$why})"->PrintLine();
 		};
 
@@ -1623,8 +1611,8 @@ class ReaderConservationTest {
 		Fails("18. a line with a response and a message", 5, Evs(both + "\n" + last));
 		bothchat := "{'model':'mdl-c102','response':'Hi','message':{'role':'assistant','content':'Yo'},'done':false}";
 		Fails("18. and in a chat stream", 6, Evs(bothchat + "\n" + "{'model':'mdl-c102','message':{'role':'assistant','content':''},'done':true,'done_reason':'stop'}"));
-		parsed := API.Ollama.Reply->Parse("{\"model\":\"m\",\"response\":\"Hi\",\"message\":{\"role\":\"assistant\",\"content\":\"Yo\"},\"done\":true}");
-		Check("18. a whole reply with both is refused", parsed = Nil);
+		two := "{\"model\":\"m\",\"response\":\"Hi\",\"message\":{\"role\":\"assistant\",\"content\":\"Yo\"},\"done\":true}";
+		Check("18. a whole reply with both is refused", <>OllamaReader()->ParseBody(two)->IsOk() & <>OllamaReader()->ParseCompletion(two)->IsOk());
 	}
 
 	# ----- gate 79: the counterexamples of the review, one by one
@@ -1845,14 +1833,15 @@ class ReaderConservationTest {
 
 	function : TestOllama79() ~ Nil {
 		"-- Ollama: calls with no arguments, counts that grow"->PrintLine();
+		# a call with no arguments is handed on with none, which a program can tell from {}: AiAgent refuses to run it
 		silent := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run'}}]},'done':true}";
-		Fails("13. a call with no arguments", 6, Evs(silent));
+		Shows("13. a call with no arguments has none", 6, Evs(silent), "run NONE");
 		nulled := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run','arguments':null}}]},'done':true}";
-		Fails("13. and one with null arguments", 6, Evs(nulled));
+		Shows("13. and one with null arguments", 6, Evs(nulled), "run NONE");
 		empty := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run','arguments':{}}}]},'done':true}";
-		Shows("13. an explicit empty object stands", 6, Evs(empty), "run");
-		bare := API.Ollama.Reply->Parse(Q("{'model':'m','message':{'role':'assistant','tool_calls':[{'function':{'name':'run'}}]},'done':true}"));
-		Check("13. a whole reply with a call that has no arguments", bare = Nil);
+		Shows("13. an explicit empty object is one", 6, Evs(empty), "run {}");
+		bare := OllamaReader()->ParseBody(Q("{'model':'m','message':{'role':'assistant','tool_calls':[{'function':{'name':'run'}}]},'done':true}"));
+		Check("13. a whole reply with a call that has no arguments has none", bare->IsOk() & bare->GetToolCalls()->Size() = 1 & bare->GetToolCalls()->Get(0)->GetArguments() = Nil);
 
 		first := "{'model':'mdl-c102','response':'Hi','done':false,'prompt_eval_count':4243,'eval_count':100}";
 		last := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4243,'eval_count':5167}";
@@ -1883,7 +1872,7 @@ class ReaderConservationTest {
 		# an error that a duplicate would turn into null
 		Fails("14. an error object followed by a null one", 1, Evs("{'error':{'message':'boom'},'error':null,'choices':[{'index':0,'delta':{'content':'x'},'finish_reason':'stop'}]}"));
 		Check("14. Anthropic: a whole reply with a member twice", <>Parsed(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
-		Check("14. Ollama: a whole reply with a member twice", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','response':'B','done':true}")) = Nil);
+		Check("14. Ollama: a whole reply with a member twice", <>OllamaReader()->ParseCompletion(Q("{'model':'m','response':'A','response':'B','done':true}"))->IsOk());
 		Check("14. Gemini: a whole reply with a member twice", API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A'}]},'finishReason':'STOP'}]}")))->Size() = 1);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		Check("14. OpenAI: a whole completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);
@@ -2364,13 +2353,11 @@ class ReaderConservationTest {
 			return GeminiText(found->Get(0));
 		};
 
-		API.Ollama.EndPoint->SetLastError(Nil);
-		told := API.Ollama.Reply->Parse(text);
-		if(told = Nil) {
-			return Nil;
+		if(provider = 5) {
+			return OllamaText(OllamaReader()->ParseCompletion(text));
 		};
 
-		return OllamaText(told);
+		return OllamaText(OllamaReader()->ParseBody(text));
 	}
 
 	# the values of another kind that a leaf is tried with
@@ -2570,7 +2557,7 @@ class ReaderConservationTest {
 			base := Dump(provider, Body(provider, events));
 			Check("{$name}: the stream is read", base <> Nil);
 			if(base = Nil) {
-				why := API.OpenAI.EndPoint->GetLastError() ?? (@anthropic_error ?? (API.Google.Gemini.EndPoint->GetLastError() ?? ""));
+				why := API.OpenAI.EndPoint->GetLastError() ?? (@anthropic_error ?? (@ollama_error ?? (API.Google.Gemini.EndPoint->GetLastError() ?? "")));
 				"     the stream failed: {$why}"->PrintLine();
 				continue;
 			};
@@ -2645,8 +2632,6 @@ class ReaderConservationTest {
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
-		plain_port := @plain_port;
-		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
 
 		only := Runtime->GetEnvironmentVariable("READER_CONSERVATION_ONLY") ?? "";
 		if(only->IsEmpty() | only->Equals("responses")) { TestResponses(); };

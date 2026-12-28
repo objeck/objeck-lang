@@ -118,6 +118,23 @@
 				}
 			}
 		},
+		"API.AI.AiData": {
+			"description": "The body of an answer that is not a model's reply: bytes, and the type the server says they are",
+			"functions": {
+				"GetData": {
+					"descriptions": ["**Gets the bytes**\n\n```method : public : GetData() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"GetMediaType": {
+					"descriptions": ["**Gets the media type**\n\n```method : public : GetMediaType() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetText": {
+					"descriptions": ["**Reads the bytes as text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(data:Byte[], media_type:String)```\n\n\n\ndata: Byte[]\n\nmedia_type: String"]
+				}
+			}
+		},
 		"API.AI.AiEmbedRequest": {
 			"description": "What one call asks an embedding model: the texts (or images, audio and documents) to turn into vectors, and how",
 			"functions": {
@@ -377,6 +394,15 @@
 		"API.AI.AiLog": {
 			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nA credential in a link is taken out too, registered or not: the user and password before the host and the value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the like, such as api_key). A prompt that held one replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
+				"Add": {
+					"descriptions": ["**Appends text to a buffer**\n\n```function : Add(buffer:String, value:String) ~ Nil```\n\n\n\nbuffer: String\n\nvalue: String\n\nreturn: Nil"]
+				},
+				"BoolOf": {
+					"descriptions": ["**Reads a member of a JSON object as a boolean**\n\n```function : BoolOf(json:JsonElement, name:String) ~ Bool```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Bool"]
+				},
+				"FloatOf": {
+					"descriptions": ["**Reads a member of a JSON object as a float**\n\n```function : FloatOf(json:JsonElement, name:String) ~ Float```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Float"]
+				},
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -385,6 +411,9 @@
 				},
 				"GetVersion": {
 					"descriptions": ["**The version of the format the log was read from**\n\n```method : public : GetVersion() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IntOf": {
+					"descriptions": ["**Reads a member of a JSON object as an integer**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
 				},
 				"IsDone": {
 					"descriptions": ["**Says whether a replay has used every event**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -433,6 +462,12 @@
 				},
 				"Size": {
 					"descriptions": ["**The number of recorded events: model calls, embedding calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Strings": {
+					"descriptions": ["**Reads a JSON array as a list of text values; entries that are Nil or null are skipped**\n\n```function : Strings(elem:JsonElement) ~ Vector&lt;String&gt;```\n\n\n\nelem: JsonElement\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"Text": {
+					"descriptions": ["**Reads a JSON value as text: a string as is, any other value in its JSON form**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Reads a member of a JSON object as text**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
 				},
 				"ToString": {
 					"descriptions": ["**The log as text**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
@@ -969,6 +1004,56 @@
 				}
 			}
 		},
+		"API.AI.AiRest": {
+			"description": "The requests of a provider's services that are not a model's call: model management, files, speech, search and the like. They go out as a model's call does, with the same address, key rules, headers, certificate, time limit and retries, and what a request went out with is taken out of what comes back. The provider libraries (ollama) are built on it; a program calls those.",
+			"functions": {
+				"Authenticated": {
+					"descriptions": ["**Says whether a request with no key is authenticated by the program's own headers. At the provider's own address only a header that carries its authentication counts; at another address, a gateway's, any header that is a credential does (X-Auth-Token and the like).**\n\n```function : Authenticated(endpoint:AiEndpoint, home:String) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nreturn: Bool"]
+				},
+				"Bare": {
+					"descriptions": ["**A key as it is sent: without the blanks and line ends around it, which the HTTP clients would not take in a header**\n\n```function : Bare(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
+				},
+				"Find": {
+					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\nreturn: String"]
+				},
+				"FromEnvironment": {
+					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"HasAuthHeader": {
+					"descriptions": ["**Says whether the program gave the endpoint a header that carries the provider's authentication: Authorization, x-api-key, x-goog-api-key or api-key, in any case. A header that only sounds like a credential (Idempotency-Key, X-Session-Token) is masked and kept from a redirect, and authenticates nothing.**\n\n```function : HasAuthHeader(endpoint:AiEndpoint) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nreturn: Bool"]
+				},
+				"HasKey": {
+					"descriptions": ["**Says whether a request carries a key or the program's own authentication**\n\n```method : public : HasKey() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsHome": {
+					"descriptions": ["**Says whether an address is the provider's own: https, the provider's host exactly (in any case) and the default port, written or not. A host that only starts or ends as the provider's does (api.openai.com.example, xapi.openai.com), one that stands as a user name before another host, and another port are other servers.**\n\n```function : IsHome(url:String, home:String) ~ Bool```\n\n\n\nurl: String\n\nhome: String\n\nreturn: Bool"]
+				},
+				"Missing": {
+					"descriptions": ["**The failure text for a call that has no key**\n\n```function : Missing(endpoint:AiEndpoint, home:String, variable:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nvariable: String\n\nfile: String\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; finds the key: the endpoint's, else, for the provider's own address alone, the environment variable**\n\n```New(endpoint:AiEndpoint, name:String, variable:String, host:String)```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nvariable: String\n\nhost: String"]
+				},
+				"Open": {
+					"descriptions": ["**Sends a JSON body and leaves a 2xx answer to be read as it arrives. What follows the end the caller finds may be a ping and nothing else (Web.HTTP.HttpStream->SetTail and FinishBody)**\n\n```method : public : Open(path:String, body:JsonElement, accept:String) ~ AiResult&lt;Web.HTTP.HttpStream&gt;```\n\n\n\npath: String\n\nbody: JsonElement\n\naccept: String\n\nreturn: AiResult&lt;Web.HTTP.HttpStream&gt;"]
+				},
+				"Read": {
+					"descriptions": ["**Reads a body as a JSON object, as every answer in JSON is read: a member given twice, text that is not JSON and an object that reports an error are failures**\n\n```function : Read(text:String) ~ AiResult&lt;JsonElement&gt;```\n\n\n\ntext: String\n\nreturn: AiResult&lt;JsonElement&gt;"]
+				},
+				"Refusal": {
+					"descriptions": ["**Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Over http: the host is not this machine, and there is no such OK. Ask only once there is a key to send.**\n\n```function : Refusal(endpoint:AiEndpoint) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nreturn: String"]
+				},
+				"Send": {
+					"descriptions": ["**Sends a request and reads the whole answer**\n\n```method : public : Send(verb:String, path:String, data:Byte[], content_type:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nverb: String\n\npath: String\n\ndata: Byte[]\n\ncontent_type: String\n\nreturn: AiResult&lt;AiData&gt;"]
+				},
+				"SendFile": {
+					"descriptions": ["**Sends a file as the body of a request, read a block at a time, so that it may be any size**\n\n```method : public : SendFile(path:String, file:String) ~ AiResult&lt;AiData&gt;```\n\n\n\npath: String\n\nfile: String\n\nreturn: AiResult&lt;AiData&gt;"]
+				},
+				"Struck": {
+					"descriptions": ["**Takes what a request went out with out of a text the server sent**\n\n```method : public : Struck(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				}
+			}
+		},
 		"API.AI.AiResult": {
 			"description": "The value of a call that gives something other than a model's reply, with how the call ended",
 			"functions": {
@@ -1248,13 +1333,10 @@
 			}
 		},
 		"API.AI.OllamaModel": {
-			"description": "A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool. The model must support tools.",
+			"description": "A model on an Ollama server: a local one (http://localhost:11434, the default) or Ollama Cloud (SetEndpoint(AiEndpoint->OllamaCloud()->SetKey(key))). A conversation goes to POST /api/chat and a completion (AiRequest->Completion, with SetSuffix and SetRaw) to POST /api/generate; both can be streamed. No key is needed for a local server. One is sent as a bearer token when the endpoint has one, or from OLLAMA_API_KEY for https://ollama.com alone.\n\nWhat it takes of AiOptions: max_tokens (num_predict), temperature, top_p, top_k, seed, stop, frequency_penalty, presence_penalty, logprobs, thinking and effort (both \"think\"), schema (\"format\"; Ollama Cloud has no structured output) and Set, which is merged into the request body: Set(\"keep_alive\", ...), Set(\"truncate\", false), or Set(\"options\", ...) for one call's num_ctx, min_p, repeat_penalty and the like. Ollama has no tool_choice, so neither that nor parallel_tool_calls is taken. Parts may be text and images given as bytes. What Ollama's own settings are for every call of a model is set with SetNumCtx, SetOption and SetKeepAlive.\n\nGetRaw() of a reply is the server's whole answer, which has the durations (total_duration, load_duration, prompt_eval_duration, eval_duration, in nanoseconds), created_at, and for a completion the deprecated \"context\". A tool call keeps the server's id; one is made up where it gives none.",
 			"functions": {
-				"Assistant": {
-					"descriptions": ["**Builds an assistant message, with the tool calls as functions whose arguments are objects**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
-				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server: /api/chat's for a conversation, /api/generate's for a completion. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Exchange": {
 					"descriptions": ["**Sends the request and reads the answer. A key is sent as a bearer token when there is one: the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -1266,16 +1348,34 @@
 					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Messages": {
-					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result that names its tool**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the messages array: the system prompt first, and one tool message per result, which names its tool and the id of its call**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
 				},
 				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+					"descriptions": ["**Reads the body of an /api/chat answer without a server, for tests and for reading recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"ParseCompletion": {
+					"descriptions": ["**Reads the body of an /api/generate answer without a server**\n\n```method : public : ParseCompletion(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"ParseCompletionStream": {
+					"descriptions": ["**Reads a recorded /api/generate stream without a server, see ParseStream**\n\n```method : public : ParseCompletionStream(lines:String) ~ AiStream```\n\n\n\nlines: String\n\nreturn: AiStream"]
+				},
+				"ParseStream": {
+					"descriptions": ["**Reads a recorded /api/chat stream without a server: its lines of JSON, as ParseBody reads a whole answer. The stream it gives is the one Stream would have given for those lines**\n\n```method : public : ParseStream(lines:String) ~ AiStream```\n\n\n\nlines: String\n\nreturn: AiStream"]
+				},
+				"SetKeepAlive": {
+					"descriptions": ["**Says how long the server keeps the model loaded after a call (keep_alive). It does not change what the model answers, so it is not one of the settings a recording compares**\n\n```method : public : SetKeepAlive(duration:String) ~ OllamaModel```\n\n\n\nduration: String\n\nreturn: OllamaModel"]
 				},
 				"SetMaxTokens": {
 					"descriptions": ["**Sets the most tokens a reply may use (num_predict); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OllamaModel```\n\n\n\nmax_tokens: Int\n\nreturn: OllamaModel"]
+				},
+				"SetNumCtx": {
+					"descriptions": ["**Sets the size of the context window (num_ctx). The server's own default is small, and what does not fit is cut from the prompt unless a call sets \"truncate\" to false**\n\n```method : public : SetNumCtx(num_ctx:Int) ~ OllamaModel```\n\n\n\nnum_ctx: Int\n\nreturn: OllamaModel"]
+				},
+				"SetOption": {
+					"descriptions": ["**Sets one of Ollama's \"options\" for every call: num_ctx, num_gpu, num_thread, min_p, typical_p, repeat_penalty, repeat_last_n, num_keep, num_batch and whatever the server takes. A call's AiOptions (temperature, seed and the others that have a setter) is used in place of one set here**\n\n```method : public : SetOption(name:String, value:JsonElement) ~ OllamaModel```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: OllamaModel", "**Sets one of Ollama's \"options\" that is a whole number**\n\n```method : public : SetOption(name:String, value:Int) ~ OllamaModel```\n\n\n\nname: String\n\nvalue: Int\n\nreturn: OllamaModel", "**Sets one of Ollama's \"options\" that is a number with a fraction**\n\n```method : public : SetOption(name:String, value:Float) ~ OllamaModel```\n\n\n\nname: String\n\nvalue: Float\n\nreturn: OllamaModel"]
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ OllamaModel```\n\n\n\ntemperature: Float\n\nreturn: OllamaModel"]
@@ -1429,12 +1529,6 @@
 				"Add": {
 					"descriptions": ["**Adds a reply to the end of the script**\n\n```method : public : Add(reply:AiReply) ~ ScriptedModel```\n\n\n\nreply: AiReply\n\nreturn: ScriptedModel"]
 				},
-				"Authenticated": {
-					"descriptions": ["**Says whether a request with no key is authenticated by the program's own headers. At the provider's own address only a header that carries its authentication counts; at another address, a gateway's, any header that is a credential does (X-Auth-Token and the like).**\n\n```function : Authenticated(endpoint:AiEndpoint, home:String) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nreturn: Bool"]
-				},
-				"Bare": {
-					"descriptions": ["**A key as it is sent: without the blanks and line ends around it, which the HTTP clients would not take in a header**\n\n```function : Bare(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
-				},
 				"Body": {
 					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AiOutcome```\n\n\n\ntext: String\n\nreturn: AiOutcome"]
 				},
@@ -1449,12 +1543,6 @@
 				},
 				"Failure": {
 					"descriptions": ["**Makes the reply of a request that failed**\n\n```method : public : Failure() ~ AiReply```\n\n\n\nreturn: AiReply"]
-				},
-				"Find": {
-					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\nreturn: String"]
-				},
-				"FromEnvironment": {
-					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
 				},
 				"GetAskedCount": {
 					"descriptions": ["**Gets how many times the model was asked, including calls that ran out of time or script**\n\n```method : public : GetAskedCount() ~ Int```\n\n\n\nreturn: Int"]
@@ -1495,20 +1583,11 @@
 				"GetSettings": {
 					"descriptions": ["**Says what a request is made with: a script has no settings**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
-				"HasAuthHeader": {
-					"descriptions": ["**Says whether the program gave the endpoint a header that carries the provider's authentication: Authorization, x-api-key, x-goog-api-key or api-key, in any case. A header that only sounds like a credential (Idempotency-Key, X-Session-Token) is masked and kept from a redirect, and authenticates nothing.**\n\n```function : HasAuthHeader(endpoint:AiEndpoint) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nreturn: Bool"]
-				},
 				"Headers": {
 					"descriptions": ["**Adds an endpoint's extra headers to a model's settings, since a header may choose a model or a deployment: each name in lower case with its value. A credential's header is left out, name and value. Nothing is added for an endpoint with no other header, so the settings of one are what they were.**\n\n```function : Headers(settings:JsonElement, endpoint:AiEndpoint) ~ Nil```\n\n\n\nsettings: JsonElement\n\nendpoint: AiEndpoint\n\nreturn: Nil"]
 				},
-				"IsHome": {
-					"descriptions": ["**Says whether an address is the provider's own: https, the provider's host exactly (in any case) and the default port, written or not. A host that only starts or ends as the provider's does (api.openai.com.example, xapi.openai.com), one that stands as a user name before another host, and another port are other servers.**\n\n```function : IsHome(url:String, home:String) ~ Bool```\n\n\n\nurl: String\n\nhome: String\n\nreturn: Bool"]
-				},
 				"IsOk": {
 					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Missing": {
-					"descriptions": ["**The failure text for a call that has no key**\n\n```function : Missing(endpoint:AiEndpoint, home:String, variable:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nvariable: String\n\nfile: String\n\nreturn: String"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AiReply&gt;)```\n\n\n\nscript: Vector&lt;AiReply&gt;", "**Constructor for a body that was read**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement", "**Constructor for a failure**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]
@@ -1518,9 +1597,6 @@
 				},
 				"Post": {
 					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool, ) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nwait_ms: Int\n\nreturn: AiOutcome"]
-				},
-				"Refusal": {
-					"descriptions": ["**Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Over http: the host is not this machine, and there is no such OK. Ask only once there is a key to send.**\n\n```function : Refusal(endpoint:AiEndpoint) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nreturn: String"]
 				},
 				"Sent": {
 					"descriptions": ["**Says what the transport saw**\n\n```method : public : Sent(http_status:Int, attempts:Int) ~ AiOutcome```\n\n\n\nhttp_status: Int\n\nattempts: Int\n\nreturn: AiOutcome"]
@@ -5881,88 +5957,27 @@
 			"description": "Speech synthesis and transcription over the server's OpenAI compatible /v1/audio endpoints, with a speech model (e.g. \"phonon\") or an audio capable one (e.g. \"gemma4\")",
 			"functions": {
 				"Speech": {
-					"descriptions": ["**Speaks a text, as a WAV file (16-bit, mono, 24 kHz) in the model's own voice**\n\n```function : Speech(model:String, input:String) ~ Byte[]```\n\n\n\nmodel: String\n\ninput: String\n\nreturn: Byte[]\n\n```\naudio := Audio->Speech(\"phonon\", \"Good morning.\");\n```", "**Speaks a text**\n\n```function : Speech(model:String, input:String, voice:String, response_format:String) ~ Byte[]```\n\n\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nresponse_format: String\n\nreturn: Byte[]\n\n```\naudio := Audio->Speech(\"phonon\", \"Good morning.\", \"default\", \"pcm\");\n```"]
+					"descriptions": ["**Speaks a text, as a WAV file (16-bit, mono, 24 kHz) in the model's own voice**\n\n```function : Speech(endpoint:AiEndpoint, model:String, input:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nreturn: AiResult&lt;AiData&gt;", "**Speaks a text**\n\n```function : Speech(endpoint:AiEndpoint, model:String, input:String, voice:String, response_format:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nresponse_format: String\n\nreturn: AiResult&lt;AiData&gt;\n\n```\nspoken := Audio->Speech(AiEndpoint->Ollama(), \"phonon\", \"Good morning.\", \"default\", \"pcm\");\n```"]
 				},
 				"Transcribe": {
-					"descriptions": ["**Transcribes speech**\n\n```function : Transcribe(model:String, file:File) ~ String```\n\n\n\nmodel: String\n\nfile: File\n\nreturn: String\n\n```\ntext := Audio->Transcribe(\"gemma4:e2b\", System.IO.Filesystem.File->New(\"note.wav\"));\n```", "**Transcribes speech, naming the language or giving a hint**\n\n```function : Transcribe(model:String, file:File, language:String, prompt:String, response_format:String) ~ String```\n\n\n\nmodel: String\n\nfile: File\n\nlanguage: String\n\nprompt: String\n\nresponse_format: String\n\nreturn: String\n\n```\ntext := Audio->Transcribe(\"gemma4:e2b\", file, \"de\", \"Names: Objeck\", Nil);\n```"]
-				}
-			}
-		},
-		"API.Ollama.Chat": {
-			"description": "Ollama chat client. The session keeps the message history, including thinking, tool calls and tool results.",
-			"functions": {
-				"AddMessage": {
-					"descriptions": ["**Adds a message to the history without sending it (e.g. a \"system\" prompt)**\n\n```method : public : AddMessage(role:String, content:String) ~ Chat```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: Chat\n\n```\nchat->AddMessage(\"system\", \"Answer in French.\");\n```"]
-				},
-				"AddReply": {
-					"descriptions": ["**Records a reply in the history: an assistant message with its text, thinking and tool calls.**\n\n```method : public : AddReply(reply:Reply) ~ Nil```\n\n\n\nreply: Reply\n\nreturn: Nil"]
-				},
-				"AddToolResult": {
-					"descriptions": ["**Adds the result of a tool call to the history, as a \"tool\" message. Send it with SendReply(Nil, ...). The message carries the id of the first unanswered call of that name, when the model gave one.**\n\n```method : public : AddToolResult(tool_name:String, content:String) ~ Chat```\n\n\n\ntool_name: String\n\ncontent: String\n\nreturn: Chat\n\n```\nchat->AddToolResult(\"get_weather\", \"18C and sunny\");\n```", "**Adds the result of one tool call, matched to it by the call's id**\n\n```method : public : AddToolResult(call:ToolCall, content:String) ~ Chat```\n\n\n\ncall: ToolCall\n\ncontent: String\n\nreturn: Chat\n\n```\neach(call in reply->GetToolCalls()) {\n  chat->AddToolResult(call, Run(call));\n};\nreply := chat->SendReply(Nil, Nil, tools);\n```"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the /api/chat request body for the current history.**\n\n```method : public : BuildRequest(format:String, options:Options, tools:Vector&lt;Tool&gt;) ~ JsonElement```\n\n\n\nformat: String\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: JsonElement"]
-				},
-				"GetLastReply": {
-					"descriptions": ["**Get the last reply received, with its tool calls, thinking and metadata**\n\n```method : public : GetLastReply() ~ Reply```\n\n\n\nreturn: Reply"]
-				},
-				"GetMessages": {
-					"descriptions": ["**Get the message history**\n\n```method : public : GetMessages() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetModel": {
-					"descriptions": ["**Get the model name**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"Init": {
-					"descriptions": ["**Sets the model and an empty history; if preload is true it sends an empty chat request so the server loads the model, and a model name in the reply replaces the one given**\n\n```method : private : Init(model:String, preload:Bool) ~ Nil```\n\n\n\nmodel: String\n\npreload: Bool\n\nreturn: Nil"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; asks the server to load the model**\n\n```New(model:String)```\n\n\n\nmodel: String", "**Constructor**\n\n```New(model:String, preload:Bool)```\n\n\n\nmodel: String\n\npreload: Bool"]
-				},
-				"Send": {
-					"descriptions": ["**Chat response from the model given an input**\n\n```method : public : Send(message:String) ~ String```\n\n\n\nmessage: String\n\nreturn: String\n\n```\nchat := Chat->New(\"llama3\");\nchat->Send(\"What year did the Berlin Wall fall?\")->PrintLine();\nchat->Send(\"Who was the US president at the time?\")->PrintLine();\n```", "**Chat response with options**\n\n```method : public : Send(message:String, options:Options) ~ String```\n\n\n\nmessage: String\n\noptions: Options\n\nreturn: String\n\n```\nopts := Options->New()->SetTemperature(0.5);\nchat := Chat->New(\"llama3\");\nchat->Send(\"Write a haiku about mountains.\", opts)->PrintLine();\n```", "**Chat response with format, options and tools. When the model calls a tool the text is empty; GetLastReply()->GetToolCalls() has the calls.**\n\n```method : public : Send(message:String, format:String, options:Options, tools:Vector&lt;Tool&gt;) ~ String```\n\n\n\nmessage: String\n\nformat: String\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: String\n\n```\nopts := Options->New()->SetTemperature(0.0);\nchat := Chat->New(\"llama3\");\njson_reply := chat->Send(\"List three colors as JSON.\", \"json\", opts, Nil);\njson_reply->PrintLine();\n```", "**Chat response from the model given an input**\n\n```method : public : Send(message:String, image:File) ~ String```\n\n\n\nmessage: String\n\nimage: File\n\nreturn: String\n\n```\nchat := Chat->New(\"llava\");\nimage := System.IO.Filesystem.File->New(\"diagram.png\");\nchat->Send(\"What does this diagram show?\", image)->PrintLine();\n```", "**Chat response from the model given an input**\n\n```method : public : Send(message:String, images:File[]) ~ String```\n\n\n\nmessage: String\n\nimages: File[]\n\nreturn: String"]
-				},
-				"SendReply": {
-					"descriptions": ["**Sends a message and returns the full reply, including tool calls. When the reply has tool calls, run them, add each result with AddToolResult and call SendReply(Nil, ...) to get the model's answer.**\n\n```method : public : SendReply(message:String, options:Options, tools:Vector&lt;Tool&gt;) ~ Reply```\n\n\n\nmessage: String\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: Reply\n\n```\nparams := JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"city\\\"]}\");\ntools := Vector->New()<Tool>;\ntools->AddBack(Tool->New(\"get_weather\", \"Get the weather for a city\", params));\n\nchat := Chat->New(\"qwen3\");\nreply := chat->SendReply(\"What is the weather in Paris?\", Nil, tools);\nwhile(reply <> Nil & reply->HasToolCalls()) {\n  each(call in reply->GetToolCalls()) {\n    city := call->GetArgument(\"city\");\n    chat->AddToolResult(call, \"18C and sunny in {$city}\");\n  };\n  reply := chat->SendReply(Nil, Nil, tools);\n};\nreply->GetText()->PrintLine();\n```", "**Sends a message with images and returns the full reply**\n\n```method : public : SendReply(message:String, images:File[], options:Options, tools:Vector&lt;Tool&gt;) ~ Reply```\n\n\n\nmessage: String\n\nimages: File[]\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: Reply", "**Sends the history, plus the new user message if there is one, and stores the model's reply in the history. The message is removed from the history again if the request fails.**\n\n```method : private : SendReply(message:String, images:File[], format:String, options:Options, tools:Vector&lt;Tool&gt;) ~ Reply```\n\n\n\nmessage: String\n\nimages: File[]\n\nformat: String\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: Reply"]
-				},
-				"Stream": {
-					"descriptions": ["**Sends a message and streams the reply as it is generated**\n\n```method : public : Stream(message:String) ~ ReplyStream```\n\n\n\nmessage: String\n\nreturn: ReplyStream\n\n```\nstream := chat->Stream(\"Why is the sky blue?\");\nwhile(stream <> Nil & stream->HasNext()) {\n  stream->Next()->Print();\n};\n```", "**Sends a message and streams the reply. The exchange joins the history when the stream is read to its end; a failed or abandoned one leaves no trace.**\n\n```method : public : Stream(message:String, options:Options, tools:Vector&lt;Tool&gt;) ~ ReplyStream```\n\n\n\nmessage: String\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: ReplyStream\n\n```\nstream := chat->Stream(\"What is the weather in Paris?\", Nil, tools);\nreply := stream->GetReply();\nif(reply <> Nil & reply->HasToolCalls()) {\n  chat->AddToolResult(reply->GetToolCalls()->Get(0), \"18C\");\n  answer := chat->Stream(Nil, Nil, tools);\n};\n```", "**Sends a message with images and streams the reply**\n\n```method : public : Stream(message:String, images:File[], options:Options, tools:Vector&lt;Tool&gt;) ~ ReplyStream```\n\n\n\nmessage: String\n\nimages: File[]\n\noptions: Options\n\ntools: Vector&lt;Tool&gt;\n\nreturn: ReplyStream\n\n```\nimages := [System.IO.Filesystem.File->New(\"diagram.png\")];\nstream := chat->Stream(\"What does this show?\", images, Nil, Nil);\n```"]
+					"descriptions": ["**Transcribes speech**\n\n```function : Transcribe(endpoint:AiEndpoint, model:String, file:File) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\nfile: File\n\nreturn: AiResult&lt;String&gt;", "**Transcribes speech, naming the language or giving a hint**\n\n```function : Transcribe(endpoint:AiEndpoint, model:String, file:File, language:String, prompt:String, response_format:String) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\nfile: File\n\nlanguage: String\n\nprompt: String\n\nresponse_format: String\n\nreturn: AiResult&lt;String&gt;\n\n```\nheard := Audio->Transcribe(AiEndpoint->Ollama(), \"gemma4:e2b\", file, \"de\", \"Names: Objeck\", Nil);\n```"]
 				}
 			}
 		},
 		"API.Ollama.Cloud": {
-			"description": "Ollama Cloud services: web search and fetch, usage and balance. They go to EndPoint->GetCloudHost (https://ollama.com) whatever the model host is, and need an API key.",
+			"description": "Ollama Cloud services: web search and fetch, usage and balance. Give them AiEndpoint->OllamaCloud() with a key (SetKey, or OLLAMA_API_KEY, which is read for https://ollama.com alone), or a gateway's endpoint.",
 			"functions": {
 				"Balance": {
-					"descriptions": ["**Gets the account's credit balance**\n\n```function : Balance() ~ AccountBalance```\n\n\n\nreturn: AccountBalance\n\n```\nbalance := Cloud->Balance();\nif(balance <> Nil) {\n  balance->GetPurchasedUsd()->PrintLine();\n};\n```"]
+					"descriptions": ["**Gets the account's credit balance**\n\n```function : Balance(endpoint:AiEndpoint) ~ AiResult&lt;AccountBalance&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;AccountBalance&gt;\n\n```\nbalance := Cloud->Balance(AiEndpoint->OllamaCloud());\nif(balance->IsOk()) {\n  balance->Get()->GetPurchasedUsd()->PrintLine();\n};\n```"]
 				},
 				"Fetch": {
-					"descriptions": ["**Fetches a web page as the cloud reads it**\n\n```function : Fetch(url:String) ~ WebPage```\n\n\n\nurl: String\n\nreturn: WebPage\n\n```\npage := Cloud->Fetch(\"https://www.objeck.org\");\nif(page <> Nil) {\n  page->GetContent()->PrintLine();\n};\n```"]
+					"descriptions": ["**Fetches a web page as the cloud reads it**\n\n```function : Fetch(endpoint:AiEndpoint, url:String) ~ AiResult&lt;WebPage&gt;```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nreturn: AiResult&lt;WebPage&gt;\n\n```\nfetched := Cloud->Fetch(AiEndpoint->OllamaCloud(), \"https://www.objeck.org\");\nif(fetched->IsOk()) {\n  fetched->Get()->GetContent()->PrintLine();\n};\n```"]
 				},
 				"Search": {
-					"descriptions": ["**Searches the web**\n\n```function : Search(query:String) ~ Vector&lt;WebSearchResult&gt;```\n\n\n\nquery: String\n\nreturn: Vector&lt;WebSearchResult&gt;", "**Searches the web**\n\n```function : Search(query:String, max_results:Int) ~ Vector&lt;WebSearchResult&gt;```\n\n\n\nquery: String\n\nmax_results: Int\n\nreturn: Vector&lt;WebSearchResult&gt;\n\n```\nresults := Cloud->Search(\"Objeck language\", 10);\n```"]
+					"descriptions": ["**Searches the web**\n\n```function : Search(endpoint:AiEndpoint, query:String) ~ AiResult&lt;Vector&lt;WebSearchResult&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nquery: String\n\nreturn: AiResult&lt;Vector&lt;WebSearchResult&gt;&gt;", "**Searches the web**\n\n```function : Search(endpoint:AiEndpoint, query:String, max_results:Int) ~ AiResult&lt;Vector&lt;WebSearchResult&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nquery: String\n\nmax_results: Int\n\nreturn: AiResult&lt;Vector&lt;WebSearchResult&gt;&gt;\n\n```\nfound := Cloud->Search(AiEndpoint->OllamaCloud(), \"Objeck language\", 10);\n```"]
 				},
 				"Usage": {
-					"descriptions": ["**Gets your cloud usage of the last seven days**\n\n```function : Usage() ~ UsageReport```\n\n\n\nreturn: UsageReport", "**Gets cloud usage. The service allows 10 such requests a minute.**\n\n```function : Usage(span:String, scope:String, by_model:Bool) ~ UsageReport```\n\n\n\nspan: String\n\nscope: String\n\nby_model: Bool\n\nreturn: UsageReport\n\n```\nusage := Cloud->Usage(\"24h\", \"self\", true);\nif(usage <> Nil) {\n  usage->GetTotals()->GetRequestCount()->PrintLine();\n};\n```"]
-				}
-			}
-		},
-		"API.Ollama.Completion": {
-			"description": "Ollama model interactions",
-			"functions": {
-				"BuildGenerateRequest": {
-					"descriptions": ["**Builds the /api/generate request body every Generate overload sends.**\n\n```function : BuildGenerateRequest(model:String, prompt:String, format:String, options:Options, images:File[]) ~ JsonElement```\n\n\n\nmodel: String\n\nprompt: String\n\nformat: String\n\noptions: Options\n\nimages: File[]\n\nreturn: JsonElement"]
-				},
-				"Generate": {
-					"descriptions": ["**Generates a response from the model given an input**\n\n```function : Generate(model:String, prompt:String) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\nreturn: String\n\n```\nresponse := Completion->Generate(\"llama3\", \"What is the capital of France?\");\nresponse->PrintLine();\n```", "**Generates a response from the model given an input with options**\n\n```function : Generate(model:String, prompt:String, options:Options) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\noptions: Options\n\nreturn: String\n\n```\nopts := Options->New()->SetTemperature(0.3)->SetTopP(0.85);\nresponse := Completion->Generate(\"llama3\", \"Summarize quantum entanglement briefly.\", opts);\nresponse->PrintLine();\n```", "**Generates a response from the model given an input**\n\n```function : Generate(model:String, prompt:String, format:String) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\nformat: String\n\nreturn: String", "**Generates a response from the model given an input**\n\n```function : Generate(model:String, prompt:String, format:String, options:Options) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\nformat: String\n\noptions: Options\n\nreturn: String", "**Generates a response from the model given an input**\n\n```function : Generate(model:String, prompt:String, image:File) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\nimage: File\n\nreturn: String\n\n```\nimage := System.IO.Filesystem.File->New(\"photo.png\");\nresponse := Completion->Generate(\"llava\", \"Describe what you see in this image.\", image);\nresponse->PrintLine();\n```", "**Generates a response from the model given an input**\n\n```function : Generate(model:String, prompt:String, images:File[]) ~ String```\n\n\n\nmodel: String\n\nprompt: String\n\nimages: File[]\n\nreturn: String"]
-				},
-				"GenerateReply": {
-					"descriptions": ["**Generates a reply with its metadata (thinking, done reason, token counts, timings)**\n\n```function : GenerateReply(model:String, prompt:String, options:Options) ~ Reply```\n\n\n\nmodel: String\n\nprompt: String\n\noptions: Options\n\nreturn: Reply\n\n```\nreply := Completion->GenerateReply(\"llama3\", \"Why is the sky blue?\", Nil);\n```", "**Generates a reply about images, with its metadata**\n\n```function : GenerateReply(model:String, prompt:String, images:File[], options:Options) ~ Reply```\n\n\n\nmodel: String\n\nprompt: String\n\nimages: File[]\n\noptions: Options\n\nreturn: Reply"]
-				},
-				"GenerateStream": {
-					"descriptions": ["**Generates a reply that is read while it is produced**\n\n```function : GenerateStream(model:String, prompt:String, options:Options) ~ ReplyStream```\n\n\n\nmodel: String\n\nprompt: String\n\noptions: Options\n\nreturn: ReplyStream\n\n```\nstream := Completion->GenerateStream(\"llama3\", \"Tell me a story.\", Nil);\nwhile(stream <> Nil & stream->HasNext()) {\n  stream->Next()->Print();\n};\n```", "**Generates a streamed reply about images**\n\n```function : GenerateStream(model:String, prompt:String, images:File[], options:Options) ~ ReplyStream```\n\n\n\nmodel: String\n\nprompt: String\n\nimages: File[]\n\noptions: Options\n\nreturn: ReplyStream\n\n```\nimages := [System.IO.Filesystem.File->New(\"photo.png\")];\nstream := Completion->GenerateStream(\"llava\", \"Describe this.\", images, Nil);\n```"]
-				},
-				"ParseGenerateResponse": {
-					"descriptions": ["**The response handling behind every Generate overload, as a function of the body text so it can be tested without a server.**\n\n```function : ParseGenerateResponse(body:String) ~ String```\n\n\n\nbody: String\n\nreturn: String"]
+					"descriptions": ["**Gets your cloud usage of the last seven days**\n\n```function : Usage(endpoint:AiEndpoint) ~ AiResult&lt;UsageReport&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;UsageReport&gt;", "**Gets cloud usage. The service allows 10 such requests a minute.**\n\n```function : Usage(endpoint:AiEndpoint, span:String, scope:String, by_model:Bool) ~ AiResult&lt;UsageReport&gt;```\n\n\n\nendpoint: AiEndpoint\n\nspan: String\n\nscope: String\n\nby_model: Bool\n\nreturn: AiResult&lt;UsageReport&gt;\n\n```\nusage := Cloud->Usage(AiEndpoint->OllamaCloud(), \"24h\", \"self\", true);\nif(usage->IsOk()) {\n  usage->Get()->GetTotals()->GetRequestCount()->PrintLine();\n};\n```"]
 				}
 			}
 		},
@@ -5982,7 +5997,7 @@
 					"descriptions": ["**Adds a yes/no question**\n\n```method : public : AddYesNo(name:String, instructions:String) ~ Decision```\n\n\n\nname: String\n\ninstructions: String\n\nreturn: Decision", "**Adds a yes/no question, saying what each answer means**\n\n```method : public : AddYesNo(name:String, instructions:String, no_means:String, yes_means:String) ~ Decision```\n\n\n\nname: String\n\ninstructions: String\n\nno_means: String\n\nyes_means: String\n\nreturn: Decision\n\n```\ndecision->AddYesNo(\"refund\", \"Is a refund asked for?\", \"No refund is requested\", \"The customer requests a refund\");\n```"]
 				},
 				"Ask": {
-					"descriptions": ["**Asks the model**\n\n```method : public : Ask() ~ DecisionResult```\n\n\n\nreturn: DecisionResult\n\n```\nresult := decision->Ask();\n```"]
+					"descriptions": ["**Asks the model**\n\n```method : public : Ask(endpoint:AiEndpoint) ~ AiResult&lt;DecisionResult&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;DecisionResult&gt;\n\n```\nasked := decision->Ask(AiEndpoint->Ollama());\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(model:String, state:String)```\n\n\n\nmodel: String\n\nstate: String", "**Constructor with a structured state**\n\n```New(model:String, state:JsonElement)```\n\n\n\nmodel: String\n\nstate: JsonElement"]
@@ -6046,153 +6061,27 @@
 					"descriptions": ["**Get the output tokens used**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Parse": {
-					"descriptions": ["**Parses a /v1/systemone response body**\n\n```function : Parse(body:String) ~ DecisionResult```\n\n\n\nbody: String\n\nreturn: DecisionResult"]
-				}
-			}
-		},
-		"API.Ollama.EmbedInput": {
-			"description": "One input of a multimodal embedding: text, an image, audio, or several of these, embedded together. Needs a server and a model that accept multimodal embeddings.",
-			"functions": {
-				"GetError": {
-					"descriptions": ["**Gets why a part of the input could not be read**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor for an input without text**\n\n```New()```\n\n", "**Constructor**\n\n```New(text:String)```\n\n\n\ntext: String"]
-				},
-				"SetAudio": {
-					"descriptions": ["**Sets the input's audio**\n\n```method : public : SetAudio(data:Byte[]) ~ EmbedInput```\n\n\n\ndata: Byte[]\n\nreturn: EmbedInput", "**Sets the input's audio from a file; an unreadable file fails the request**\n\n```method : public : SetAudio(file:File) ~ EmbedInput```\n\n\n\nfile: File\n\nreturn: EmbedInput"]
-				},
-				"SetImage": {
-					"descriptions": ["**Sets the input's image**\n\n```method : public : SetImage(data:Byte[]) ~ EmbedInput```\n\n\n\ndata: Byte[]\n\nreturn: EmbedInput", "**Sets the input's image from a file; an unreadable file fails the request**\n\n```method : public : SetImage(file:File) ~ EmbedInput```\n\n\n\nfile: File\n\nreturn: EmbedInput"]
-				},
-				"ToJson": {
-					"descriptions": ["**Converts the input to the object the request carries**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Ollama.EndPoint": {
-			"description": "Endpoint settings (host, API key, time limits) and the last error, shared by every class that calls the server",
-			"functions": {
-				"Add": {
-					"descriptions": ["**Appends text to a buffer**\n\n```function : Add(buffer:String, value:String) ~ Nil```\n\n\n\nbuffer: String\n\nvalue: String\n\nreturn: Nil"]
-				},
-				"BoolOf": {
-					"descriptions": ["**Reads a member of a JSON object as a boolean**\n\n```function : BoolOf(json:JsonElement, name:String) ~ Bool```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Bool"]
-				},
-				"FloatOf": {
-					"descriptions": ["**Reads a member of a JSON object as a float**\n\n```function : FloatOf(json:JsonElement, name:String) ~ Float```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Float"]
-				},
-				"GetApiKey": {
-					"descriptions": ["**Gets the API key: the one set with SetApiKey, else the OLLAMA_API_KEY environment variable**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetCertificate": {
-					"descriptions": ["**Gets the pinned certificate file**\n\n```function : GetCertificate() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetCloudHost": {
-					"descriptions": ["**Gets the Ollama Cloud host. Defaults to https://ollama.com.**\n\n```function : GetCloudHost() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetHost": {
-					"descriptions": ["**Gets the Ollama server host URL. Defaults to http://localhost:11434.**\n\n```function : GetHost() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetLastStatus": {
-					"descriptions": ["**Get the HTTP status of the last request**\n\n```function : GetLastStatus() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetRetryAfter": {
-					"descriptions": ["**Get the wait the server asked for with the last reply's Retry-After header, which Ollama Cloud sends with HTTP 429 (rate or usage limit)**\n\n```function : GetRetryAfter() ~ Int```\n\n\n\nreturn: Int\n\n```\nif(Completion->Generate(\"gpt-oss:120b\", \"hi\") = Nil & EndPoint->GetLastStatus() = 429) {\n  System.Concurrency.Thread->Sleep(EndPoint->GetRetryAfter() * 1000);\n};\n```"]
-				},
-				"GetTimeout": {
-					"descriptions": ["**Gets the request timeout**\n\n```function : GetTimeout() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"IntOf": {
-					"descriptions": ["**Reads a member of a JSON object as an integer**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
-				},
-				"IsCloudOrigin": {
-					"descriptions": ["**True when a URL is the origin the OLLAMA_API_KEY environment variable's key may go to: https, the host ollama.com, and port 443 (or none). The scheme and host are compared without regard to case, and one dot may follow the host. A URL with user information (a name and an at sign before the host), another host that merely starts or ends with ollama.com, another port, or an IPv6 literal is not that origin. A key set with SetApiKey is not held to this: it goes to the host it was set for.**\n\n```function : IsCloudOrigin(target:String) ~ Bool```\n\n\n\ntarget: String\n\nreturn: Bool"]
-				},
-				"ParseResponse": {
-					"descriptions": ["**Parse a response body. Nil, with the last error set, when the body is not JSON. Every request in this library used to inline this and the error check that follows; one of the ten copies had its else-if bound to the wrong if, so an {\"error\": ...} reply -- the shape Ollama actually sends -- was swallowed and a non-JSON body dereferenced Nil.**\n\n```function : ParseResponse(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
-				},
-				"ReportError": {
-					"descriptions": ["**Record the error a response carries, or that it carried nothing usable. The error may be text, as Ollama's own endpoints send it, or an object with a 'message', as the OpenAI compatible /v1 endpoints do.**\n\n```function : ReportError(json:JsonElement) ~ Nil```\n\n\n\njson: JsonElement\n\nreturn: Nil"]
-				},
-				"SetApiKey": {
-					"descriptions": ["**Sets the API key, sent as 'Authorization: Bearer' with every request, to whichever host it goes to. Without one, the OLLAMA_API_KEY environment variable is used, and only for the origin https://ollama.com (port 443; see IsCloudOrigin). A key set for a plain http host travels unencrypted. No key is sent over https while the VM does not verify TLS certificates (OBJECK_TLS_INSECURE_SKIP_VERIFY), unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1, see Web.HTTP.KeyGuard.**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate an https server presents, a PEM file used as the trust anchor in place of the system store, e.g. for a proxy with a self-signed certificate. Leave it unset for ollama.com.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
-				},
-				"SetCloudHost": {
-					"descriptions": ["**Sets the host of the Ollama Cloud services (web search and fetch, usage and balance; see Cloud). Change it only to go through a gateway.**\n\n```function : SetCloudHost(host:String) ~ Nil```\n\n\n\nhost: String\n\nreturn: Nil"]
-				},
-				"SetHost": {
-					"descriptions": ["**Sets the Ollama server host URL (e.g. \"http://myserver:11434\" or \"https://ollama.com\")**\n\n```function : SetHost(host:String) ~ Nil```\n\n\n\nhost: String\n\nreturn: Nil"]
-				},
-				"SetLastError": {
-					"descriptions": ["**Records the message of the last failed request. The text of an error is often the server's own, and a gateway may echo the credential it rejected: the key in use, from SetApiKey or OLLAMA_API_KEY, is replaced by [redacted] before the message is kept. What comes back from a request has that request's own key struck as it arrives.**\n\n```function : SetLastError(last_error:String) ~ Nil```\n\n\n\nlast_error: String\n\nreturn: Nil"]
-				},
-				"SetRetry": {
-					"descriptions": ["**Sets the retries of a request that is not streamed and is answered with HTTP 429 or 503. By default the HTTP client retries three times, after 1, 2 and 4 seconds.**\n\n```function : SetRetry(max_retries:Int, delay_ms:Int) ~ Nil```\n\n\n\nmax_retries: Int\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter\n```"]
-				},
-				"SetTimeout": {
-					"descriptions": ["**Sets the longest a request waits for the server to send something. A reply that is not streamed sends nothing until it is complete, so this bounds a whole generation; for a stream it bounds the wait for each piece.**\n\n```function : SetTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetTimeout(1800000);  # thirty minutes, for a long generation\n```"]
-				},
-				"Strings": {
-					"descriptions": ["**Reads a JSON array as a list of text values; entries that are Nil or null are skipped**\n\n```function : Strings(elem:JsonElement) ~ Vector&lt;String&gt;```\n\n\n\nelem: JsonElement\n\nreturn: Vector&lt;String&gt;"]
-				},
-				"Text": {
-					"descriptions": ["**Reads a JSON value as text: a string as is, any other value in its JSON form**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Reads a member of a JSON object as text**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Ollama.Logprob": {
-			"description": "The log probability of one generated token, from a request with Options->SetLogprobs",
-			"functions": {
-				"GetBytes": {
-					"descriptions": ["**Get the token's UTF-8 bytes**\n\n```method : public : GetBytes() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
-				},
-				"GetLogprob": {
-					"descriptions": ["**Get the token's log probability**\n\n```method : public : GetLogprob() ~ Float```\n\n\n\nreturn: Float"]
-				},
-				"GetToken": {
-					"descriptions": ["**Get the token text**\n\n```method : public : GetToken() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetTopLogprobs": {
-					"descriptions": ["**Get the likeliest tokens at this position (see Options->SetTopLogprobs)**\n\n```method : public : GetTopLogprobs() ~ Vector&lt;Logprob&gt;```\n\n\n\nreturn: Vector&lt;Logprob&gt;"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; reads a logprobs entry**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
+					"descriptions": ["**Parses a /v1/systemone response body**\n\n```function : Parse(body:String) ~ AiResult&lt;DecisionResult&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;DecisionResult&gt;"]
 				}
 			}
 		},
 		"API.Ollama.Model": {
-			"description": "Ollama model operations: listing, details, pull, push, copy, delete, create, blobs and embeddings",
+			"description": "The models of an Ollama server: listing, details, pull, push, copy, delete, create and blobs. Each call takes the server's address, an AiEndpoint, and says on what it returns whether it worked. To run a model, use API.AI's OllamaModel, and OllamaEmbedder for embeddings.",
 			"functions": {
 				"BlobExists": {
-					"descriptions": ["**Checks whether the server holds a blob**\n\n```function : BlobExists(digest:String) ~ Bool```\n\n\n\ndigest: String\n\nreturn: Bool\n\n```\nModel->BlobExists(\"sha256:29fdb92e57cf0827ded04ae6461b5931d01fa595843f55d36f5b275a52087dd2\")->PrintLine();\n```"]
-				},
-				"BuildEmbedRequest": {
-					"descriptions": ["**Builds the /api/embed request body.**\n\n```function : BuildEmbedRequest(model:String, inputs:String[], truncate:Bool, dimensions:Int, options:Options) ~ JsonElement```\n\n\n\nmodel: String\n\ninputs: String[]\n\ntruncate: Bool\n\ndimensions: Int\n\noptions: Options\n\nreturn: JsonElement", "**Builds the /api/embed request body for multimodal inputs**\n\n```function : BuildEmbedRequest(model:String, inputs:Vector&lt;EmbedInput&gt;, truncate:Bool, dimensions:Int, options:Options) ~ JsonElement```\n\n\n\nmodel: String\n\ninputs: Vector&lt;EmbedInput&gt;\n\ntruncate: Bool\n\ndimensions: Int\n\noptions: Options\n\nreturn: JsonElement\n\n```\ninputs := Vector->New()<EmbedInput>;\ninputs->AddBack(EmbedInput->New(\"a cat\"));\nModel->BuildEmbedRequest(\"embeddinggemma2\", inputs, true, 0, Nil)->ToString()->PrintLine();\n```"]
+					"descriptions": ["**Checks whether the server holds a blob**\n\n```function : BlobExists(endpoint:AiEndpoint, digest:String) ~ AiResult&lt;BoolRef&gt;```\n\n\n\nendpoint: AiEndpoint\n\ndigest: String\n\nreturn: AiResult&lt;BoolRef&gt;"]
 				},
 				"Copy": {
-					"descriptions": ["**Copy a model**\n\n```function : Copy(src:String, dest:String) ~ Bool```\n\n\n\nsrc: String\n\ndest: String\n\nreturn: Bool\n\n```\nif(Model->Copy(\"llama3\", \"llama3-backup\")) {\n  \"Model copied.\"->PrintLine();\n};\n```"]
+					"descriptions": ["**Copy a model**\n\n```function : Copy(endpoint:AiEndpoint, src:String, dest:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nsrc: String\n\ndest: String\n\nreturn: AiStatus"]
 				},
 				"Create": {
-					"descriptions": ["**Create a model from an existing one with a new system prompt**\n\n```function : Create(name:String, base:String, system:String) ~ Bool```\n\n\n\nname: String\n\nbase: String\n\nsystem: String\n\nreturn: Bool\n\n```\nif(Model->Create(\"my-assistant\", \"llama3\", \"You are a helpful assistant.\")) {\n  \"Custom model created.\"->PrintLine();\n};\n```", "**Create a model. Waits for it to finish; use CreateStream to watch.**\n\n```function : Create(name:String, spec:ModelSpec) ~ Bool```\n\n\n\nname: String\n\nspec: ModelSpec\n\nreturn: Bool\n\n```\nspec := ModelSpec->New()->SetFrom(\"llama3\")->SetParameter(\"num_ctx\", 8192);\nModel->Create(\"llama3-long\", spec)->PrintLine();\n```", "**Create a model from a Modelfile description. The server no longer takes a Modelfile, so it is read here (see ParseModelfile) and sent as the request's fields.**\n\n```function : Create(name:String, modelfile:String) ~ Bool```\n\n\n\nname: String\n\nmodelfile: String\n\nreturn: Bool\n\n```\nModel->Create(\"mario\", \"FROM llama3\\nSYSTEM You are Mario.\")->PrintLine();\n```"]
+					"descriptions": ["**Create a model from an existing one with a new system prompt**\n\n```function : Create(endpoint:AiEndpoint, name:String, base:String, system:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nbase: String\n\nsystem: String\n\nreturn: AiStatus\n\n```\nmade := Model->Create(AiEndpoint->Ollama(), \"my-assistant\", \"llama3\", \"You are a helpful assistant.\");\n```", "**Create a model. Waits for it to finish; use CreateStream to watch.**\n\n```function : Create(endpoint:AiEndpoint, name:String, spec:ModelSpec) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nspec: ModelSpec\n\nreturn: AiStatus\n\n```\nspec := ModelSpec->New()->SetFrom(\"llama3\")->SetParameter(\"num_ctx\", 8192);\nModel->Create(AiEndpoint->Ollama(), \"llama3-long\", spec)->IsOk()->PrintLine();\n```", "**Create a model from a Modelfile description. The server no longer takes a Modelfile, so it is read here (see ParseModelfile) and sent as the request's fields.**\n\n```function : Create(endpoint:AiEndpoint, name:String, modelfile:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nmodelfile: String\n\nreturn: AiStatus\n\n```\nModel->Create(AiEndpoint->Ollama(), \"mario\", \"FROM llama3\\nSYSTEM You are Mario.\")->IsOk()->PrintLine();\n```"]
 				},
 				"CreateStream": {
-					"descriptions": ["**Create a model, reporting progress**\n\n```function : CreateStream(name:String, spec:ModelSpec) ~ ProgressStream```\n\n\n\nname: String\n\nspec: ModelSpec\n\nreturn: ProgressStream\n\n```\nprogress := Model->CreateStream(\"mario\", ModelSpec->New()->SetFrom(\"llama3\"));\n```"]
+					"descriptions": ["**Create a model, reporting progress**\n\n```function : CreateStream(endpoint:AiEndpoint, name:String, spec:ModelSpec) ~ ProgressStream```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nspec: ModelSpec\n\nreturn: ProgressStream\n\n```\nprogress := Model->CreateStream(AiEndpoint->Ollama(), \"mario\", ModelSpec->New()->SetFrom(\"llama3\"));\n```"]
 				},
 				"Delete": {
-					"descriptions": ["**Delete a model and its data.**\n\n```function : Delete(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool\n\n```\nif(Model->Delete(\"llama3\")) {\n  \"Model deleted.\"->PrintLine();\n};\n```"]
-				},
-				"Embed": {
-					"descriptions": ["**Embeds one text with /api/embed**\n\n```function : Embed(model:String, input:String) ~ Float[]```\n\n\n\nmodel: String\n\ninput: String\n\nreturn: Float[]\n\n```\nvector := Model->Embed(\"nomic-embed-text\", \"The sky is blue.\");\nif(vector <> Nil) {\n  \"Dimensions: {$vector->Size()}\"->PrintLine();\n};\n```", "**Embeds a batch of texts with /api/embed in one request**\n\n```function : Embed(model:String, inputs:String[]) ~ Float[,]```\n\n\n\nmodel: String\n\ninputs: String[]\n\nreturn: Float[,]", "**Embeds a batch of texts with /api/embed in one request**\n\n```function : Embed(model:String, inputs:String[], truncate:Bool, dimensions:Int, options:Options) ~ Float[,]```\n\n\n\nmodel: String\n\ninputs: String[]\n\ntruncate: Bool\n\ndimensions: Int\n\noptions: Options\n\nreturn: Float[,]\n\n```\ntexts := [\"The sky is blue.\", \"Grass is green.\"];\nembeddings := Model->Embed(\"nomic-embed-text\", texts, true, 0, Nil);\nif(embeddings <> Nil) {\n  dims := embeddings->Size();\n  \"{$dims[0]} vectors of {$dims[1]}\"->PrintLine();\n};\n```", "**Embeds multimodal inputs (text, images, audio) in one request**\n\n```function : Embed(model:String, inputs:Vector&lt;EmbedInput&gt;) ~ Float[,]```\n\n\n\nmodel: String\n\ninputs: Vector&lt;EmbedInput&gt;\n\nreturn: Float[,]\n\n```\ninputs := Vector->New()<EmbedInput>;\ninputs->AddBack(EmbedInput->New()->SetImage(System.IO.Filesystem.File->New(\"cat.png\")));\nembeddings := Model->Embed(\"embeddinggemma2\", inputs);\n```", "**Embeds multimodal inputs in one request**\n\n```function : Embed(model:String, inputs:Vector&lt;EmbedInput&gt;, truncate:Bool, dimensions:Int, options:Options) ~ Float[,]```\n\n\n\nmodel: String\n\ninputs: Vector&lt;EmbedInput&gt;\n\ntruncate: Bool\n\ndimensions: Int\n\noptions: Options\n\nreturn: Float[,]\n\n```\nembeddings := Model->Embed(\"embeddinggemma2\", inputs, false, 256, Nil);\n```"]
-				},
-				"Embeddings": {
-					"descriptions": ["**Generate embeddings from a model with the older /api/embeddings endpoint. It is superseded: use Embed, whose vectors are L2 normalized, so do not mix the two in one index.**\n\n```function : Embeddings(model:String, prompt:String) ~ Float[]```\n\n\n\nmodel: String\n\nprompt: String\n\nreturn: Float[]\n\n```\nembeddings := Model->Embeddings(\"nomic-embed-text\", \"The sky is blue.\");\nif(embeddings <> Nil) {\n  \"Dimensions: {$embeddings->Size()}\"->PrintLine();\n};\n```"]
+					"descriptions": ["**Delete a model and its data.**\n\n```function : Delete(endpoint:AiEndpoint, name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiStatus"]
 				},
 				"GetDetails": {
 					"descriptions": ["**Get the model details**\n\n```method : public : GetDetails() ~ ModelDetails```\n\n\n\nreturn: ModelDetails"]
@@ -6204,55 +6093,52 @@
 					"descriptions": ["**Get the listing entry (Model->List and Model->Running)**\n\n```method : public : GetPulled() ~ ModelPulled```\n\n\n\nreturn: ModelPulled"]
 				},
 				"List": {
-					"descriptions": ["**List the models available locally, or those of Ollama Cloud when the host is https://ollama.com**\n\n```function : List() ~ Vector&lt;Model&gt;```\n\n\n\nreturn: Vector&lt;Model&gt;\n\n```\nmodels := Model->List();\nif(models <> Nil) {\n  each(m in models) {\n    m->GetPulled()->GetName()->PrintLine();\n  };\n};\n```"]
+					"descriptions": ["**List the models a server has: those pulled to it, or those of Ollama Cloud**\n\n```function : List(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;Model&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;Model&gt;&gt;\n\n```\nlisted := Model->List(AiEndpoint->OllamaCloud());\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; reads a model as a show-model result (details and model info) when it has modelfile, capabilities or model_info, otherwise as a listing entry, plus its details if present**\n\n```New(model_json:JsonElement)```\n\n\n\nmodel_json: JsonElement", "**Constructor for a reply whose endpoint is known**\n\n```New(model_json:JsonElement, show:Bool)```\n\n\n\nmodel_json: JsonElement\n\nshow: Bool"]
 				},
-				"ParseEmbedResponse": {
-					"descriptions": ["**Parses a /api/embed response body.**\n\n```function : ParseEmbedResponse(body:String) ~ Float[,]```\n\n\n\nbody: String\n\nreturn: Float[,]"]
-				},
 				"ParseModelList": {
-					"descriptions": ["**Parses a /api/tags or /api/ps response body.**\n\n```function : ParseModelList(body:String) ~ Vector&lt;Model&gt;```\n\n\n\nbody: String\n\nreturn: Vector&lt;Model&gt;"]
+					"descriptions": ["**Parses a /api/tags or /api/ps response body.**\n\n```function : ParseModelList(body:String) ~ AiResult&lt;Vector&lt;Model&gt;&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Vector&lt;Model&gt;&gt;"]
 				},
 				"ParseModelfile": {
-					"descriptions": ["**Reads a Modelfile: FROM a model name, PARAMETER, TEMPLATE, SYSTEM, MESSAGE, LICENSE, RENDERER, PARSER and REQUIRES. FROM a local file and ADAPTER need the file uploaded first (PushBlob and ModelSpec->AddFile), so they are refused.**\n\n```function : ParseModelfile(modelfile:String) ~ ModelSpec```\n\n\n\nmodelfile: String\n\nreturn: ModelSpec\n\n```\nspec := Model->ParseModelfile(\"FROM llama3\\nPARAMETER temperature 1\\nSYSTEM \\\"\\\"\\\"You are Mario.\\\"\\\"\\\"\");\n```"]
+					"descriptions": ["**Reads a Modelfile: FROM a model name, PARAMETER, TEMPLATE, SYSTEM, MESSAGE, LICENSE, RENDERER, PARSER and REQUIRES. FROM a local file and ADAPTER need the file uploaded first (PushBlob and ModelSpec->AddFile), so they are refused.**\n\n```function : ParseModelfile(modelfile:String) ~ AiResult&lt;ModelSpec&gt;```\n\n\n\nmodelfile: String\n\nreturn: AiResult&lt;ModelSpec&gt;\n\n```\nspec := Model->ParseModelfile(\"FROM llama3\\nPARAMETER temperature 1\\nSYSTEM \\\"\\\"\\\"You are Mario.\\\"\\\"\\\"\")->Get();\n```"]
 				},
 				"ParseShowResponse": {
-					"descriptions": ["**Parses a /api/show response body. It is a show record if it is an object with at least one of the fields the endpoint documents: modelfile, parameters, template, details, model_info, capabilities, license, licenses, thinking or system.**\n\n```function : ParseShowResponse(body:String) ~ Model```\n\n\n\nbody: String\n\nreturn: Model"]
+					"descriptions": ["**Parses a /api/show response body. It is a show record if it is an object with at least one of the fields the endpoint documents: modelfile, parameters, template, details, model_info, capabilities, license, licenses, thinking or system.**\n\n```function : ParseShowResponse(body:String) ~ AiResult&lt;Model&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;Model&gt;"]
 				},
 				"ParseStatusResponse": {
-					"descriptions": ["**Parses a {\"status\": ...} response body (pull, create).**\n\n```function : ParseStatusResponse(body:String) ~ Bool```\n\n\n\nbody: String\n\nreturn: Bool"]
+					"descriptions": ["**Parses a {\"status\": ...} response body (pull, create).**\n\n```function : ParseStatusResponse(body:String) ~ AiStatus```\n\n\n\nbody: String\n\nreturn: AiStatus"]
 				},
 				"ParseVersionResponse": {
-					"descriptions": ["**Parses a /api/version response body.**\n\n```function : ParseVersionResponse(body:String) ~ String```\n\n\n\nbody: String\n\nreturn: String"]
+					"descriptions": ["**Parses a /api/version response body.**\n\n```function : ParseVersionResponse(body:String) ~ AiResult&lt;String&gt;```\n\n\n\nbody: String\n\nreturn: AiResult&lt;String&gt;"]
 				},
 				"Pull": {
-					"descriptions": ["**Download a model from the ollama library. Waits for the download to finish; use PullStream to watch it.**\n\n```function : Pull(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool\n\n```\nif(Model->Pull(\"llama3\")) {\n  \"Model downloaded successfully.\"->PrintLine();\n};\n```"]
+					"descriptions": ["**Download a model from the ollama library. Waits for the download to finish; use PullStream to watch it.**\n\n```function : Pull(endpoint:AiEndpoint, name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiStatus\n\n```\npulled := Model->Pull(AiEndpoint->Ollama(), \"llama3\");\nif(<>pulled->IsOk()) {\n  pulled->GetError()->PrintLine();\n};\n```"]
 				},
 				"PullStream": {
-					"descriptions": ["**Downloads a model, reporting progress**\n\n```function : PullStream(name:String) ~ ProgressStream```\n\n\n\nname: String\n\nreturn: ProgressStream", "**Downloads a model from a registry without a trusted TLS connection, reporting progress**\n\n```function : PullStream(name:String, insecure:Bool) ~ ProgressStream```\n\n\n\nname: String\n\ninsecure: Bool\n\nreturn: ProgressStream\n\n```\nprogress := Model->PullStream(\"myregistry:5000/team/model\", true);\n```"]
+					"descriptions": ["**Downloads a model, reporting progress**\n\n```function : PullStream(endpoint:AiEndpoint, name:String) ~ ProgressStream```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: ProgressStream", "**Downloads a model from a registry without a trusted TLS connection, reporting progress**\n\n```function : PullStream(endpoint:AiEndpoint, name:String, insecure:Bool) ~ ProgressStream```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\ninsecure: Bool\n\nreturn: ProgressStream\n\n```\nprogress := Model->PullStream(AiEndpoint->Ollama(), \"myregistry:5000/team/model\", true);\n```"]
 				},
 				"Push": {
-					"descriptions": ["**Publishes a model to its registry. The server must be signed in, and the name carry your namespace.**\n\n```function : Push(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool\n\n```\nModel->Copy(\"mymodel\", \"myuser/mymodel\");\nModel->Push(\"myuser/mymodel\")->PrintLine();\n```"]
+					"descriptions": ["**Publishes a model to its registry. The server must be signed in, and the name carry your namespace.**\n\n```function : Push(endpoint:AiEndpoint, name:String) ~ AiStatus```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiStatus\n\n```\nserver := AiEndpoint->Ollama();\nModel->Copy(server, \"mymodel\", \"myuser/mymodel\");\nModel->Push(server, \"myuser/mymodel\")->IsOk()->PrintLine();\n```"]
 				},
 				"PushBlob": {
-					"descriptions": ["**Uploads a file (e.g. a GGUF model) to the server, unless it already holds it, for ModelSpec->AddFile. The file is read a block at a time, so it may be any size.**\n\n```function : PushBlob(path:String) ~ String```\n\n\n\npath: String\n\nreturn: String\n\n```\ndigest := Model->PushBlob(\"model.gguf\");\n```"]
+					"descriptions": ["**Uploads a file (e.g. a GGUF model) to the server, unless it already holds it, for ModelSpec->AddFile. The file is read a block at a time, so it may be any size.**\n\n```function : PushBlob(endpoint:AiEndpoint, path:String) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\npath: String\n\nreturn: AiResult&lt;String&gt;\n\n```\npushed := Model->PushBlob(AiEndpoint->Ollama(), \"model.gguf\");\n```"]
 				},
 				"PushStream": {
-					"descriptions": ["**Publishes a model, reporting progress**\n\n```function : PushStream(name:String, insecure:Bool) ~ ProgressStream```\n\n\n\nname: String\n\ninsecure: Bool\n\nreturn: ProgressStream\n\n```\nprogress := Model->PushStream(\"myuser/mymodel\", false);\n```"]
+					"descriptions": ["**Publishes a model, reporting progress**\n\n```function : PushStream(endpoint:AiEndpoint, name:String, insecure:Bool) ~ ProgressStream```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\ninsecure: Bool\n\nreturn: ProgressStream\n\n```\nprogress := Model->PushStream(AiEndpoint->Ollama(), \"myuser/mymodel\", false);\n```"]
 				},
 				"Running": {
-					"descriptions": ["**List the models currently loaded in memory**\n\n```function : Running() ~ Vector&lt;Model&gt;```\n\n\n\nreturn: Vector&lt;Model&gt;\n\n```\nrunning := Model->Running();\nif(running <> Nil) {\n  each(m in running) {\n    pulled := m->GetPulled();\n    name := pulled->GetName(); vram := pulled->GetSizeVram();\n    \"{$name}: {$vram} bytes VRAM\"->PrintLine();\n  };\n};\n```"]
+					"descriptions": ["**List the models currently loaded in memory**\n\n```function : Running(endpoint:AiEndpoint) ~ AiResult&lt;Vector&lt;Model&gt;&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;Vector&lt;Model&gt;&gt;"]
 				},
 				"Show": {
-					"descriptions": ["**Show information about a model**\n\n```function : Show(name:String) ~ Model```\n\n\n\nname: String\n\nreturn: Model\n\n```\nmodel := Model->Show(\"llama3\");\nif(model <> Nil) {\n  model->GetDetails()->GetParameterSize()->PrintLine();\n  model->GetInfo()->HasCapability(\"tools\")->PrintLine();\n};\n```", "**Show information about a model, with the large fields (the tokenizer) if asked**\n\n```function : Show(name:String, verbose:Bool) ~ Model```\n\n\n\nname: String\n\nverbose: Bool\n\nreturn: Model\n\n```\nmodel := Model->Show(\"llama3\", true);\n```"]
+					"descriptions": ["**Show information about a model**\n\n```function : Show(endpoint:AiEndpoint, name:String) ~ AiResult&lt;Model&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nreturn: AiResult&lt;Model&gt;\n\n```\nshown := Model->Show(AiEndpoint->Ollama(), \"llama3\");\nif(shown->IsOk()) {\n  shown->Get()->GetDetails()->GetParameterSize()->PrintLine();\n  shown->Get()->GetInfo()->HasCapability(\"tools\")->PrintLine();\n};\n```", "**Show information about a model, with the large fields (the tokenizer) if asked**\n\n```function : Show(endpoint:AiEndpoint, name:String, verbose:Bool) ~ AiResult&lt;Model&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\nverbose: Bool\n\nreturn: AiResult&lt;Model&gt;"]
 				},
 				"ToString": {
 					"descriptions": ["**String representation of the instance**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Version": {
-					"descriptions": ["**Get the Ollama server version**\n\n```function : Version() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Get the Ollama server version**\n\n```function : Version(endpoint:AiEndpoint) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiResult&lt;String&gt;"]
 				}
 			}
 		},
@@ -6331,7 +6217,7 @@
 					"descriptions": ["**Get where the prompt template comes from (e.g. \"renderer_parser\", \"go_template\", \"none\")**\n\n```method : public : GetTemplateSource() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetThinkingLevels": {
-					"descriptions": ["**Get the model's named thinking levels, for Options->SetThink(String)**\n\n```method : public : GetThinkingLevels() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;\n\n```\ninfo := Model->Show(\"gpt-oss\")->GetInfo();\neach(level in info->GetThinkingLevels()) {\n  level->PrintLine();\n};\n```"]
+					"descriptions": ["**Get the model's named thinking levels, for AiOptions->SetEffort**\n\n```method : public : GetThinkingLevels() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;\n\n```\ninfo := Model->Show(AiEndpoint->Ollama(), \"gpt-oss\")->Get()->GetInfo();\neach(level in info->GetThinkingLevels()) {\n  level->PrintLine();\n};\n```"]
 				},
 				"GetThinkingValues": {
 					"descriptions": ["**Get every setting 'think' accepts for this model: \"true\" and \"false\", and the names of its levels. A model that thinks or does not (qwen3) sends flags, as {\"values\":[false,true],\"default\":true}: its settings are \"false\" and \"true\" and it has no levels; a model with levels (gpt-oss) sends flags and names, as {\"values\":[false,\"low\",\"medium\",\"high\"],\"default\":\"medium\"}**\n\n```method : public : GetThinkingValues() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
@@ -6407,7 +6293,7 @@
 					"descriptions": ["**Adds a file of the draft model, already uploaded with Model->PushBlob**\n\n```method : public : AddDraftFile(name:String, digest:String) ~ ModelSpec```\n\n\n\nname: String\n\ndigest: String\n\nreturn: ModelSpec"]
 				},
 				"AddFile": {
-					"descriptions": ["**Adds a model file already uploaded with Model->PushBlob**\n\n```method : public : AddFile(name:String, digest:String) ~ ModelSpec```\n\n\n\nname: String\n\ndigest: String\n\nreturn: ModelSpec\n\n```\ndigest := Model->PushBlob(\"model.gguf\");\nif(digest <> Nil) {\n  Model->Create(\"imported\", ModelSpec->New()->AddFile(\"model.gguf\", digest));\n};\n```"]
+					"descriptions": ["**Adds a model file already uploaded with Model->PushBlob**\n\n```method : public : AddFile(name:String, digest:String) ~ ModelSpec```\n\n\n\nname: String\n\ndigest: String\n\nreturn: ModelSpec\n\n```\nserver := AiEndpoint->Ollama();\npushed := Model->PushBlob(server, \"model.gguf\");\nif(pushed->IsOk()) {\n  Model->Create(server, \"imported\", ModelSpec->New()->AddFile(\"model.gguf\", pushed->Get()));\n};\n```"]
 				},
 				"AddLicense": {
 					"descriptions": ["**Adds a license**\n\n```method : public : AddLicense(license:String) ~ ModelSpec```\n\n\n\nlicense: String\n\nreturn: ModelSpec"]
@@ -6450,77 +6336,6 @@
 				}
 			}
 		},
-		"API.Ollama.Options": {
-			"description": "Generation options and request settings. Model parameters (temperature, top_p, num_ctx, seed, stop, ...) are sent in the request's 'options' object; request settings (format, think, keep_alive, logprobs, and for Completion system, template, suffix and raw) are sent as top-level request fields.",
-			"functions": {
-				"ApplyTo": {
-					"descriptions": ["**Adds the model parameters and request settings to a request body.**\n\n```method : public : ApplyTo(request:JsonElement, generate:Bool) ~ Nil```\n\n\n\nrequest: JsonElement\n\ngenerate: Bool\n\nreturn: Nil"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; starts with no options or request settings**\n\n```New()```\n\n"]
-				},
-				"Set": {
-					"descriptions": ["**Sets any numeric model parameter by name (see the Modelfile parameter list).**\n\n```method : public : Set(name:String, value:Float) ~ Options```\n\n\n\nname: String\n\nvalue: Float\n\nreturn: Options", "**Sets any integer model parameter by name (see the Modelfile parameter list).**\n\n```method : public : Set(name:String, value:Int) ~ Options```\n\n\n\nname: String\n\nvalue: Int\n\nreturn: Options"]
-				},
-				"SetFormat": {
-					"descriptions": ["**Sets the output format to \"json\" (any JSON value).**\n\n```method : public : SetFormat(format:String) ~ Options```\n\n\n\nformat: String\n\nreturn: Options", "**Sets the output format to a JSON schema (structured output); the reply text is JSON matching the schema. Ollama Cloud does not support structured output.**\n\n```method : public : SetFormat(schema:JsonElement) ~ Options```\n\n\n\nschema: JsonElement\n\nreturn: Options"]
-				},
-				"SetKeepAlive": {
-					"descriptions": ["**Sets how long the model stays loaded after the request (e.g. \"5m\", \"1h\", \"0\" to unload).**\n\n```method : public : SetKeepAlive(duration:String) ~ Options```\n\n\n\nduration: String\n\nreturn: Options"]
-				},
-				"SetLogprobs": {
-					"descriptions": ["**Asks for the log probability of each generated token (see Reply->GetLogprobs)**\n\n```method : public : SetLogprobs(logprobs:Bool) ~ Options```\n\n\n\nlogprobs: Bool\n\nreturn: Options\n\n```\noptions := Options->New()->SetLogprobs(true)->SetTopLogprobs(3);\nreply := Completion->GenerateReply(\"llama3\", \"Say hi.\", options);\n```"]
-				},
-				"SetMinP": {
-					"descriptions": ["**Sets the min-p sampling value.**\n\n```method : public : SetMinP(p:Float) ~ Options```\n\n\n\np: Float\n\nreturn: Options"]
-				},
-				"SetNumCtx": {
-					"descriptions": ["**Sets the context window size in tokens.**\n\n```method : public : SetNumCtx(n:Int) ~ Options```\n\n\n\nn: Int\n\nreturn: Options"]
-				},
-				"SetNumPredict": {
-					"descriptions": ["**Sets the maximum number of tokens to generate (-1 for no limit).**\n\n```method : public : SetNumPredict(n:Int) ~ Options```\n\n\n\nn: Int\n\nreturn: Options"]
-				},
-				"SetRaw": {
-					"descriptions": ["**Sends the prompt without applying the prompt template (Completion only).**\n\n```method : public : SetRaw(raw:Bool) ~ Options```\n\n\n\nraw: Bool\n\nreturn: Options"]
-				},
-				"SetRepeatPenalty": {
-					"descriptions": ["**Sets the repeat penalty.**\n\n```method : public : SetRepeatPenalty(penalty:Float) ~ Options```\n\n\n\npenalty: Float\n\nreturn: Options"]
-				},
-				"SetSeed": {
-					"descriptions": ["**Sets the random seed, for reproducible output.**\n\n```method : public : SetSeed(seed:Int) ~ Options```\n\n\n\nseed: Int\n\nreturn: Options"]
-				},
-				"SetStop": {
-					"descriptions": ["**Sets the stop sequences; generation ends when one is produced.**\n\n```method : public : SetStop(stops:String[]) ~ Options```\n\n\n\nstops: String[]\n\nreturn: Options"]
-				},
-				"SetSuffix": {
-					"descriptions": ["**Sets the text that follows the generated text, for fill-in-the-middle (Completion only).**\n\n```method : public : SetSuffix(suffix:String) ~ Options```\n\n\n\nsuffix: String\n\nreturn: Options"]
-				},
-				"SetSystem": {
-					"descriptions": ["**Sets the system prompt, overriding the Modelfile's (Completion only; a Chat takes a \"system\" message instead).**\n\n```method : public : SetSystem(system:String) ~ Options```\n\n\n\nsystem: String\n\nreturn: Options"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the temperature (0.0 to 2.0). Lower is more deterministic.**\n\n```method : public : SetTemperature(t:Float) ~ Options```\n\n\n\nt: Float\n\nreturn: Options"]
-				},
-				"SetTemplate": {
-					"descriptions": ["**Sets the prompt template, overriding the Modelfile's (Completion only).**\n\n```method : public : SetTemplate(template:String) ~ Options```\n\n\n\ntemplate: String\n\nreturn: Options"]
-				},
-				"SetThink": {
-					"descriptions": ["**Enables or disables thinking for thinking models; the reasoning is returned separately (see Reply->GetThinking).**\n\n```method : public : SetThink(think:Bool) ~ Options```\n\n\n\nthink: Bool\n\nreturn: Options", "**Sets the thinking level for models that name levels. The levels are the model's own: read them with Model->Show and ModelInfo->GetThinkingLevels.**\n\n```method : public : SetThink(level:String) ~ Options```\n\n\n\nlevel: String\n\nreturn: Options"]
-				},
-				"SetTopK": {
-					"descriptions": ["**Sets the top-k sampling value.**\n\n```method : public : SetTopK(k:Int) ~ Options```\n\n\n\nk: Int\n\nreturn: Options"]
-				},
-				"SetTopLogprobs": {
-					"descriptions": ["**Sets how many of the likeliest tokens are reported for each position; used with SetLogprobs**\n\n```method : public : SetTopLogprobs(count:Int) ~ Options```\n\n\n\ncount: Int\n\nreturn: Options"]
-				},
-				"SetTopP": {
-					"descriptions": ["**Sets the top-p (nucleus sampling) value.**\n\n```method : public : SetTopP(p:Float) ~ Options```\n\n\n\np: Float\n\nreturn: Options"]
-				},
-				"ToJson": {
-					"descriptions": ["**Converts the model parameters to JSON for the request's 'options' object.**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				}
-			}
-		},
 		"API.Ollama.Progress": {
 			"description": "One progress event of a pull, push or create",
 			"functions": {
@@ -6545,7 +6360,7 @@
 			}
 		},
 		"API.Ollama.ProgressStream": {
-			"description": "The progress of a pull, push or create, read as the server reports it",
+			"description": "The progress of a pull, push or create, read as the server reports it. It says how the operation ended as every call does: IsOk, GetKind and GetError (AiStatus). A request the server refused has no events.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the connection; the server may then abandon the operation. After a success event, what is left of the reply is read first, as it may still report an error (a body with a declared end is read to it, for as long as the stream's read timeout allows; a server that keeps a body that runs to the close open is waited for about two seconds).**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -6558,143 +6373,6 @@
 				},
 				"Next": {
 					"descriptions": ["**Get the event HasNext() found**\n\n```method : public : Next() ~ Progress```\n\n\n\nreturn: Progress"]
-				}
-			}
-		},
-		"API.Ollama.Reply": {
-			"description": "A complete reply from /api/generate or /api/chat: the text, any thinking and tool calls, and the timing and token counts. Durations are in nanoseconds.",
-			"functions": {
-				"GetContext": {
-					"descriptions": ["**Get the context of a /api/generate reply: the token ids of the conversation so far, which a later request may send back (as the \"context\" of /api/generate, which Ollama has deprecated in favour of chat) to carry the conversation on. A streamed reply has the context its last line gave**\n\n```method : public : GetContext() ~ Int[]```\n\n\n\nreturn: Int[]"]
-				},
-				"GetCreatedAt": {
-					"descriptions": ["**Get when the reply was made, as the server's timestamp text**\n\n```method : public : GetCreatedAt() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetDoneReason": {
-					"descriptions": ["**Get why generation stopped (e.g. \"stop\", \"length\", \"load\")**\n\n```method : public : GetDoneReason() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetEvalCount": {
-					"descriptions": ["**Get the number of tokens generated**\n\n```method : public : GetEvalCount() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetEvalDuration": {
-					"descriptions": ["**Get the time spent generating**\n\n```method : public : GetEvalDuration() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetImages": {
-					"descriptions": ["**Get the images of a chat reply**\n\n```method : public : GetImages() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
-				},
-				"GetLoadDuration": {
-					"descriptions": ["**Get the time spent loading the model**\n\n```method : public : GetLoadDuration() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLogprobs": {
-					"descriptions": ["**Get the log probabilities of the generated tokens (see Options->SetLogprobs)**\n\n```method : public : GetLogprobs() ~ Vector&lt;Logprob&gt;```\n\n\n\nreturn: Vector&lt;Logprob&gt;"]
-				},
-				"GetModel": {
-					"descriptions": ["**Get the model that replied**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetPromptEvalCachedCount": {
-					"descriptions": ["**Get the number of prompt tokens read from the cache**\n\n```method : public : GetPromptEvalCachedCount() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetPromptEvalCount": {
-					"descriptions": ["**Get the number of prompt tokens evaluated**\n\n```method : public : GetPromptEvalCount() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetPromptEvalDuration": {
-					"descriptions": ["**Get the time spent evaluating the prompt**\n\n```method : public : GetPromptEvalDuration() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetRemoteHost": {
-					"descriptions": ["**Get the server that ran a remote (cloud) model**\n\n```method : public : GetRemoteHost() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetRemoteModel": {
-					"descriptions": ["**Get the model a remote (cloud) server ran for this reply**\n\n```method : public : GetRemoteModel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetRole": {
-					"descriptions": ["**Get the role of the reply message**\n\n```method : public : GetRole() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetText": {
-					"descriptions": ["**Get the generated text (empty when the model only called tools)**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetThinking": {
-					"descriptions": ["**Get the model's reasoning, for thinking models with think enabled**\n\n```method : public : GetThinking() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetTokensPerSecond": {
-					"descriptions": ["**Get the generation speed**\n\n```method : public : GetTokensPerSecond() ~ Float```\n\n\n\nreturn: Float"]
-				},
-				"GetToolCalls": {
-					"descriptions": ["**Get the tool calls the model made (chat with tools only)**\n\n```method : public : GetToolCalls() ~ Vector&lt;ToolCall&gt;```\n\n\n\nreturn: Vector&lt;ToolCall&gt;"]
-				},
-				"GetTotalDuration": {
-					"descriptions": ["**Get the total request time**\n\n```method : public : GetTotalDuration() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"HasToolCalls": {
-					"descriptions": ["**Checks for tool calls**\n\n```method : public : HasToolCalls() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"IsDone": {
-					"descriptions": ["**Checks whether generation finished**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; reads a /api/chat or /api/generate response: model, done flag and reason, durations and counts, the role, text, thinking, tool calls and log probabilities. The text is empty rather than Nil when absent.**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement"]
-				},
-				"Parse": {
-					"descriptions": ["**Parses a /api/generate or /api/chat response body.**\n\n```function : Parse(body:String) ~ Reply```\n\n\n\nbody: String\n\nreturn: Reply"]
-				}
-			}
-		},
-		"API.Ollama.ReplyStream": {
-			"description": "A reply read while it is generated, from Completion->GenerateStream or Chat->Stream. Each step brings a piece of the text, a piece of the thinking, or both.",
-			"functions": {
-				"Close": {
-					"descriptions": ["**Closes the connection. Called before the reply is done, it drops the exchange from a chat's history, as a failed one is.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"GetReply": {
-					"descriptions": ["**Reads any remaining pieces and returns the whole reply; a chat's exchange has then joined its history**\n\n```method : public : GetReply() ~ Reply```\n\n\n\nreturn: Reply"]
-				},
-				"HasNext": {
-					"descriptions": ["**Waits for the next piece of the reply**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Next": {
-					"descriptions": ["**Get the text HasNext() found**\n\n```method : public : Next() ~ String```\n\n\n\nreturn: String"]
-				},
-				"NextThinking": {
-					"descriptions": ["**Get the thinking HasNext() found**\n\n```method : public : NextThinking() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Ollama.Tool": {
-			"description": "Tool definition for function calling in chat.",
-			"functions": {
-				"GetName": {
-					"descriptions": ["**Get the function name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, parameters:JsonElement)```\n\n\n\nname: String\n\ndescription: String\n\nparameters: JsonElement", "**Constructor from a function definition, the form the other AI client libraries use**\n\n```New(func:FunctionType)```\n\n\n\nfunc: FunctionType"]
-				},
-				"ToJson": {
-					"descriptions": ["**Converts tool to JSON for the request.**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Ollama.ToolCall": {
-			"description": "A function call the model asked for. Run it, then return the result with Chat->AddToolResult.",
-			"functions": {
-				"GetArgument": {
-					"descriptions": ["**Get one argument as text (a number or boolean in its JSON form)**\n\n```method : public : GetArgument(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
-				},
-				"GetArguments": {
-					"descriptions": ["**Get the call's arguments, an object keyed by parameter name**\n\n```method : public : GetArguments() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetId": {
-					"descriptions": ["**Get the call's id, which its result goes back with**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetIndex": {
-					"descriptions": ["**Get the call's position among parallel calls**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetName": {
-					"descriptions": ["**Get the name of the function to call**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object here, for a call that a program builds; a reply or a stream that holds a call with no arguments object is refused before it gets here.**\n\n```New(call_json:JsonElement)```\n\n\n\ncall_json: JsonElement"]
-				},
-				"ToJson": {
-					"descriptions": ["**Converts the call to JSON, as it appears in an assistant message: as the server sent it, so ids and indexes go back unchanged**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				}
 			}
 		},
@@ -31144,6 +30822,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiData": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiEmbedRequest": [
 			{
 				"bundle": "API.AI",
@@ -31217,6 +30901,12 @@
 			}
 		],
 		"AiRequest": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiRest": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -31478,10 +31168,6 @@
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
 			}
 		],
 		"Citation": [
@@ -31532,10 +31218,6 @@
 			{
 				"bundle": "API.Models",
 				"file": "models.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
 			},
 			{
 				"bundle": "API.OpenAI",
@@ -32084,16 +31766,6 @@
 				"file": "ollama.obl"
 			}
 		],
-		"Completion": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.OpenAI.Chat",
-				"file": "openai.obl"
-			}
-		],
 		"Decision": [
 			{
 				"bundle": "API.Ollama",
@@ -32107,18 +31779,6 @@
 			}
 		],
 		"DecisionResult": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"EmbedInput": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"Logprob": [
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
@@ -32152,12 +31812,6 @@
 				"file": "ollama.obl"
 			}
 		],
-		"Options": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
 		"Progress": [
 			{
 				"bundle": "API.Ollama",
@@ -32168,38 +31822,6 @@
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
-			}
-		],
-		"Reply": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"ReplyStream": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"Tool": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.OpenAI.Responses",
-				"file": "openai.obl"
-			}
-		],
-		"ToolCall": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.OpenAI.Chat",
-				"file": "openai.obl"
 			}
 		],
 		"UsageMetrics": [
@@ -32556,6 +32178,18 @@
 				"file": "openai.obl"
 			}
 		],
+		"Completion": [
+			{
+				"bundle": "API.OpenAI.Chat",
+				"file": "openai.obl"
+			}
+		],
+		"ToolCall": [
+			{
+				"bundle": "API.OpenAI.Chat",
+				"file": "openai.obl"
+			}
+		],
 		"Annotation": [
 			{
 				"bundle": "API.OpenAI.Responses",
@@ -32617,6 +32251,12 @@
 			}
 		],
 		"TokenUsage": [
+			{
+				"bundle": "API.OpenAI.Responses",
+				"file": "openai.obl"
+			}
+		],
+		"Tool": [
 			{
 				"bundle": "API.OpenAI.Responses",
 				"file": "openai.obl"
@@ -38681,7 +38321,6 @@
 		}
 	},
 	"hidden-functions": {
-		"AbortStream": ["API.Ollama.Chat"],
 		"AddDeepPath": ["System.AI.ProbOutcome"],
 		"AddField": ["API.OpenAI.EndPoint"],
 		"AddFilePart": ["API.OpenAI.EndPoint"],
@@ -38724,7 +38363,7 @@
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorBody": ["API.OpenAI.EndPoint"],
 		"ErrorText": ["API.Google.Gemini.EndPoint"],
-		"Errs": ["API.Ollama.EndPoint"],
+		"Errs": ["API.AI.AiLog"],
 		"EventTable": ["API.AI.AnthropicModel", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Expect": ["API.AI.AiReply"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
@@ -38732,7 +38371,6 @@
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
 		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
-		"FinishStream": ["API.Ollama.Chat"],
 		"FromJson": ["API.Google.Gemini.Candidate"],
 		"FromTheModel": ["API.Google.Gemini.Candidate"],
 		"GaveUp": ["API.AI.AiLog"],
@@ -38823,7 +38461,7 @@
 		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
+		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38868,7 +38506,7 @@
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
-		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.StructuredOutcome"],
+		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.OllamaModel", "API.AI.StructuredOutcome", "API.Ollama.DecisionResult"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReadWaitMs": ["API.AI.AiModel"],
@@ -38888,7 +38526,7 @@
 		"ReplayEmbed": ["API.AI.AiLog"],
 		"ReplayRefused": ["API.Agent.Agent"],
 		"ReplyOf": ["API.AI.AiLog"],
-		"ReplyTable": ["API.Ollama.EndPoint"],
+		"ReplyTable": ["API.AI.AiLog"],
 		"ReportsError": ["API.OpenAI.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
@@ -38942,7 +38580,7 @@
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stopped": ["API.Google.Gemini.Candidate"],
-		"StreamTable": ["API.Ollama.ReplyStream"],
+		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
 		"Streamed": ["API.AI.AiRequest"],
 		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
@@ -38950,9 +38588,9 @@
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
 		"StrikeShortKey": ["Web.HTTP.KeyGuard"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
-		"Struck": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"Struck": ["API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
-		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"StruckReply": ["API.OpenAI.EndPoint"],
 		"Succeed": ["API.AI.StructuredOutcome"],
 		"SystemJson": ["API.Google.Gemini.ContentRequest"],
 		"Take": ["API.AI.AiOptions"],

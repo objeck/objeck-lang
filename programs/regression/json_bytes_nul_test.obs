@@ -1,4 +1,4 @@
-# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,ollama,query,regex,csv,xml,net,net_server,misc,json,cipher,ai_api,llm_util
+# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,query,regex,csv,xml,net,net_server,misc,json,cipher,ai_api,llm_util
 # TIMEOUT: 240
 #~
 Bytes that are turned into text before they are read as JSON must hold no NUL and be UTF-8 (gate 72).
@@ -492,8 +492,9 @@ class JsonBytesTest {
 	}
 
 	function : Ollama(body : Byte[]) ~ Bool {
-		API.Ollama.EndPoint->SetLastError(Nil);
-		return API.Ollama.Completion->Generate("m", "hi") <> Nil;
+		endpoint := API.AI.AiEndpoint->New("http://127.0.0.1:{$@plain_port}");
+		model := API.AI.OllamaModel->New("m")->SetEndpoint(endpoint);
+		return model->Generate(API.AI.AiRequest->Completion("hi"))->IsOk();
 	}
 
 	function : OpenAiChat(body : Byte[]) ~ Bool {
@@ -617,7 +618,6 @@ class JsonBytesTest {
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;
-		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
 
 		layouts := Layouts();
 		Parsers(layouts);
