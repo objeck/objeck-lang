@@ -979,9 +979,10 @@ class FractionsDecoder implements KeypointDecoder {
 	| finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | "yolo-v8-pose" | Estimate(image, threshold) |
 	| reads the points of one person, in a box it is given (ViTPose; other heatmap models with a KeypointDecoder) | "heatmap" | Estimate(image, box) |
 
-	A Hugging Face export of ViTPose needs nothing more: its preprocessor_config.json says it is
-	one, and config.json names the points (id2label) and the lines between them (edges). Any
-	other model needs a description, objeck_model.json:
+	A Hugging Face export of ViTPose whose graph takes the picture alone needs nothing more: its
+	preprocessor_config.json says it is one, and config.json names the points (id2label) and the
+	lines between them (edges). A ViTPose++ export, which also takes dataset_index, is not read.
+	Any other model needs a description, objeck_model.json:
 
 ```
 {
@@ -1521,6 +1522,16 @@ estimator->Close();
 				};
 			};
 			if(@names = Nil) {
+				# (without names, only now is it known how many points the lines can join)
+				if(@skeleton <> Nil) {
+					each(i : @skeleton) {
+						if(@skeleton[i] >= count) {
+							past := @skeleton[i];
+							@error := "the skeleton joins point {$past}, and the decoder gave {$count} points";
+							return false;
+						};
+					};
+				};
 				@names := String->New[count];
 				each(i : @names) {
 					@names[i] := "KEYPOINT_{$i}";

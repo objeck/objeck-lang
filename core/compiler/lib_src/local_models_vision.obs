@@ -729,6 +729,11 @@ class OneBox implements DetectionDecoder {
 			};
 			inputs := info->GetInputs();
 			if(inputs->Size() <> 1) {
+				each(spec in inputs) {
+					if(spec->GetName()->Equals("dataset_index")) {
+						return Fail("the graph '{$graph}' is a ViTPose++ export: beside the picture it takes dataset_index, which is not given. Export it with dataset_index fixed, so that the picture is its one input");
+					};
+				};
 				names := "";
 				each(spec in inputs) {
 					name := spec->GetName();

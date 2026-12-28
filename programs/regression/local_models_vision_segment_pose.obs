@@ -837,6 +837,25 @@ class LocalModelsVisionSegmentPose {
 		Report("names made up", made <> Nil & made->GetKeypoints()[2]->GetName()->Equals("KEYPOINT_2"));
 		unnamed->Close();
 
+		# a skeleton is checked against the points of the first answer when the folder names none
+		lines := Estimator("heat_unnamed_lines.json");
+		drawn := lines->Estimate(bytes, Nil->As(ObjectBox));
+		skeleton := lines->GetSkeleton();
+		Report("lines between points that are there", drawn <> Nil & skeleton <> Nil & skeleton->Size() = 2);
+		lines->Close();
+		past := Estimator("heat_unnamed_past.json");
+		Report("a line to a point that is not there", past->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+		Says("why", past->GetError(), "skeleton");
+		Report("nor the next time", past->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+		past->Close();
+
+		# ViTPose++ picks an expert with a second input, which nothing gives it
+		plus := PoseEstimator->New("data/vision/segment_pose/vitpose_plus", Cpu(Nil));
+		Report("a ViTPose++ export does not open", <>plus->IsOpen());
+		Says("its second input is named", plus->GetError(), "dataset_index");
+		Says("and what to do", plus->GetError(), "ViTPose++");
+		plus->Close();
+
 		each(description in ["heat_bad_count.json", "heat_bad_flat.json", "heat_bad_nan.json"]) {
 			bad := Estimator(description);
 			Report("{$description} gives nothing", bad->Estimate(bytes, Nil->As(ObjectBox)) = Nil);

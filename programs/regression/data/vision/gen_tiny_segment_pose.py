@@ -190,6 +190,14 @@ def heatmap_graphs():
          [("some", floats(1, 0, 1).reshape(1, 3, 1, 1)), ("less", floats(0, 0, 10).reshape(1, 3, 1, 1))])
 
 
+def two_inputs():
+    """as a ViTPose++ export is: it takes the number of a dataset beside the picture"""
+    dataset = helper.make_tensor_value_info("dataset_index", TensorProto.INT64, ["batch"])
+    save("heat_plus", [pool("pixel_values", "heatmaps")],
+         [value_info("pixel_values", ["batch", 3, 64, 48]), dataset],
+         [value_info("heatmaps", ["batch", 3, 16, 12])])
+
+
 def fallbacks():
     """graphs DirectML cannot build and the CPU can, for the CPU retry"""
     for name, side in (("seg", 16), ("pose", 32)):
@@ -326,7 +334,11 @@ def descriptions():
     write_json("heat_bad_iou.json", dict(heat, iou=0.5))
     write_json("heat_no_padding.json", {k: v for k, v in heat.items() if k != "box_padding"})
     write_json("heat_zero_padding.json", dict(heat, box_padding=0))
-    write_json("heat_unnamed.json", {k: v for k, v in heat.items() if k != "keypoints"})
+    unnamed = {k: v for k, v in heat.items() if k != "keypoints"}
+    write_json("heat_unnamed.json", unnamed)
+    # lines between points that only the first answer can show to be there or not
+    write_json("heat_unnamed_lines.json", dict(unnamed, skeleton=[[0, 2]]))
+    write_json("heat_unnamed_past.json", dict(unnamed, skeleton=[[0, 3]]))
 
     # a folder as a ViTPose export is: no description
     names = {"id2label": {str(i): n for i, n in enumerate(NAMES)}, "edges": [[0, 1], [1, 2]]}
@@ -337,6 +349,9 @@ def descriptions():
     write_json(os.path.join("vitpose", "config.json"), names)
     write_json(os.path.join("vitpose", "preprocessor_config.json"), vitpose)
     model_folder("vitpose", "heat")
+    write_json(os.path.join("vitpose_plus", "config.json"), names)
+    write_json(os.path.join("vitpose_plus", "preprocessor_config.json"), vitpose)
+    model_folder("vitpose_plus", "heat_plus")
     write_json(os.path.join("vitpose_pil", "config.json"), names)
     write_json(os.path.join("vitpose_pil", "preprocessor_config.json"),
                dict(vitpose, image_processor_type="VitPoseImageProcessorPil"))
@@ -426,6 +441,7 @@ def main():
     pose("bad_pose_nan", nan_point=True)
     fixed_poses()
     heatmap_graphs()
+    two_inputs()
     fallbacks()
     descriptions()
     class_maps()

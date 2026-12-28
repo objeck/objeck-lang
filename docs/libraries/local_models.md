@@ -544,7 +544,7 @@ class FractionsDecoder implements KeypointDecoder {
 
 ### Their folders and descriptions
 
-A Hugging Face export of SegFormer, MobileViT or ViTPose needs no description: `preprocessor_config.json` says how the input is made, and `config.json` names the classes or the points (`id2label`) and the skeleton (`edges`). The settings of `objeck_model.json` are those above (`task` is `image-segmentation` or `pose-estimation`, with `model` and `image`), and:
+A Hugging Face export of SegFormer, MobileViT or a ViTPose whose graph takes the picture alone needs no description (a ViTPose++ export, which also takes `dataset_index`, is not read): `preprocessor_config.json` says how the input is made, and `config.json` names the classes or the points (`id2label`) and the skeleton (`edges`). The settings of `objeck_model.json` are those above (`task` is `image-segmentation` or `pose-estimation`, with `model` and `image`), and:
 
 | Setting | For | Meaning |
 |---|---|---|

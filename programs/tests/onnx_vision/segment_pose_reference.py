@@ -19,7 +19,8 @@ Give lossless pictures (PNG): two JPEG decoders need not agree.
   interpolated back to the picture.
 - yolo-pose: Ultralytics' letterbox, non-maximum suppression and scaling. It writes
   <out>/yolo-pose.txt, a line a person: picture, box (x y width height), score, then x y score
-  for each point. Those boxes serve as vitpose's boxes.txt.
+  for each point, and "<picture> none" for a picture with nobody in it. Those boxes serve as
+  vitpose's boxes.txt.
 - vitpose: Hugging Face's VitPoseImageProcessor (Pillow backend) and its
   post_process_pose_estimation, for each box of boxes.txt. It writes <out>/vitpose.txt in the
   same form.
@@ -141,6 +142,8 @@ def yolo_poses(folder, out, pictures, threshold=0.25):
             found = non_max_suppression(raw, threshold, 0.45, nc=1)[0]
             boxes = ops.scale_boxes((640, 640), found[:, :4].clone(), image.shape[:2])
             points = ops.scale_coords((640, 640), found[:, 6:].clone().view(len(found), 17, 3), image.shape[:2])
+            if not len(found):
+                lines.write(stem(picture) + " none\n")
             for row, box, person_points in zip(found, boxes.numpy(), points.numpy()):
                 box = [box[0], box[1], box[2] - box[0], box[3] - box[1]]
                 lines.write(person(picture, box, float(row[4]), person_points))
@@ -156,7 +159,7 @@ def vit_poses(folder, out, boxes_file, pictures):
         for picture in pictures:
             image = upright(picture)
             for row in wanted:
-                if row[0] != stem(picture):
+                if row[0] != stem(picture) or row[1] == "none":
                     continue
                 box = [float(v) for v in row[1:5]]
                 made = processor(images=image, boxes=[[box]], return_tensors="np")["pixel_values"]

@@ -14,7 +14,8 @@
 # Exits 0 only when the answers agree: at most 1 pixel in 100,000 of a picture in another
 # class (a near tie that one execution provider's arithmetic takes the other way), every
 # person the reference has and no other, every point of each, within 1 pixel and 0.01 of
-# its score. Anything that could not be compared fails.
+# its score. Anything that could not be compared fails: a picture the reference does not list
+# (one with nobody is listed as "<picture> none"), and a mask that cannot be painted.
 #
 # The 1 pixel holds against ultralytics 8.4.264, which maps a letterbox back through the same
 # whole pixels as the library. A yolo-pose.txt made with a release that maps points back with
@@ -166,6 +167,11 @@ class SegmentPoseParity {
 					if(painted <> Nil) {
 						FileWriter->WriteFile("{$reference}/{$name}.painted.png",
 							painted->Convert(Image->Format->PNG));
+					}
+					else {
+						error := segmenter->GetError();
+						"{$name}: not painted: {$error}"->PrintLine();
+						failed += 1;
 					};
 				};
 			};
@@ -199,9 +205,14 @@ class SegmentPoseParity {
 		each(picture in pictures) {
 			name := Stem(picture);
 			rows := Vector->New()<String>;
+			listed := false;
 			each(line in lines) {
 				if(line->StartsWith("{$name} ")) {
-					rows->AddBack(line->Trim());
+					listed := true;
+					# "<picture> none" says the reference found nobody
+					if(<>line->Trim()->Equals("{$name} none")) {
+						rows->AddBack(line->Trim());
+					};
 				};
 			};
 			count := rows->Size();
@@ -236,7 +247,11 @@ class SegmentPoseParity {
 			else {
 				found := poses->Size();
 				good := found = count;
-				if(<>good) {
+				if(<>listed) {
+					"{$name}: the reference does not list this picture"->PrintLine();
+					good := false;
+				};
+				if(<>good & listed) {
 					"{$name}: {$found} people, the reference has {$count}"->PrintLine();
 				};
 				# with no box the model is not run at all, and nothing of the picture is compared
