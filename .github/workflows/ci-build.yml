@@ -1711,6 +1711,35 @@ jobs:
           core/lib/onnx/eq/test/test_scrfd_decode.cpp -o /tmp/test_scrfd_decode
         /tmp/test_scrfd_decode
 
+    # Pure-logic unit test for the rules of local speech output (no ONNX
+    # Runtime/model): the noise, the stop, the frame cap, the fade, PCM. The
+    # noise is compared bit for bit with values from a Python implementation,
+    # because a seed has to give the same audio everywhere -- so this one runs
+    # on every platform of this job: ARM64 compilers fuse a multiply into an
+    # add where x64 compilers do not, and only running there can show it.
+    - name: Run voice rules unit test (POSIX)
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -Wextra -O2 \
+          core/lib/onnx/eq/test/test_voice_rules.cpp -o /tmp/test_voice_rules
+        /tmp/test_voice_rules
+
+    # The voice generator's two graphs, run through the vendored ONNX Runtime on
+    # the tiny graphs in programs/regression/data/voice (gen_tiny_voice.py): a
+    # sentence whose audio is known by hand, and graphs and voices that are
+    # wrong the way a download can be. No VM and no real model: the real one is
+    # 166 MB and is not in the repository.
+    - name: Run voice generator unit test (linux-x64)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        ORT_LIB="$PWD/core/lib/onnx/eq/cuda/lib/x64/lib"
+        g++ -std=c++23 -Wall -Wextra -O2 -Icore/lib/onnx/eq/cuda/lib/include \
+          core/lib/onnx/eq/test/test_voice_generator.cpp -o /tmp/test_voice_generator \
+          -L"$ORT_LIB" -lonnxruntime -Wl,-rpath,"$ORT_LIB"
+        /tmp/test_voice_generator programs/regression/data/voice
+
     # Cache the SCRFD detector so the integration check below does not refetch
     # ~17 MB on every run. Keyed by release tag: the asset is immutable.
     - name: Cache InsightFace SCRFD model (linux-x64)
