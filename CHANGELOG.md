@@ -394,6 +394,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     another. Over `https`, at an address that is not the provider's own, such a header stands for the
     key when there is none (a gateway that takes its own credential no longer fails with "no API key"), and a header named as one the model would
     send (`Authorization`, `x-api-key`, `x-goog-api-key`) is sent in its place.
+  - **A redirect does not send a model call, a service call or an MCP message on to another server.** The
+    request holds the prompt and files, and may hold a hosted tool's credential, which a 307 or 308 used to
+    post again to whatever address it named. Such a reply is now a failure with the status (`HTTP 307: ...
+    redirected the request and it was not sent on`): set the endpoint to the new address. A redirect within
+    the same scheme, host and port is followed for a whole call as before; a stream and a service call
+    (files, batches and so on) follow none. `HttpClient` and `HttpsClient` used by themselves follow
+    redirects as before.
   - **A header whose name says it is a credential does not follow a redirect to another origin,** in
     `HttpClient` and `HttpsClient` and so in every library on them: besides `Authorization`,
     `Proxy-Authorization`, `Cookie`, `x-api-key`, `x-goog-api-key` and `api-key`, any name that holds `key`,

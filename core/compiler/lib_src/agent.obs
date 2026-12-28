@@ -4003,6 +4003,8 @@ result->GetText()->PrintLine();
 								said := reply->After(said);
 							}
 							else if(reply->HasToolCalls() & cut = Nil) {
+								# what a paused turn had said is part of this turn, whose text the run keeps if it ends here
+								before := said;
 								said := "";
 								last_step := step_number >= @max_steps;
 								over := OverBudget();
@@ -4020,6 +4022,9 @@ result->GetText()->PrintLine();
 									skip := "the step limit was reached";
 								};
 								AnswerCalls(step, reply, skip);
+								if(before->Size() > 0 & (@halt <> Nil | last_step)) {
+									said := reply->After(before);
+								};
 								if(@halt <> Nil) {
 									Stop(result, @halt);
 									running := false;

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,cipher,misc
+# EXTRA_LIBS: agent,mcp,ai_api,llm_util,regex,net,net_server,cipher,misc
 # TIMEOUT: 120
 #~
 The provider-neutral model layer, API.AI (library ai_api), without a provider: no key is real and nothing
@@ -232,6 +232,14 @@ class Mock from Thread {
         @seen := lines;
       };
       @hits += 1;
+      # a request to /near/... is sent on to another path of this server
+      if(path->Has("/near/")) {
+        onward := path->ReplaceAll("/near/", "/");
+        client->WriteString("HTTP/1.1 307 Temporary Redirect\r\nLocation: {$onward}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        client->Flush();
+        client->CloseGracefully();
+        continue;
+      };
       # a request to /hop/... is sent on to the second server
       if(path->Has("/hop/") & <>@second) {
         onward := path->ReplaceAll("/hop/", "/");
@@ -802,9 +810,42 @@ class AiModelTest {
       ->AddHeader("X-Tenant-Secret", "hop-secret-0003")->AddHeader("X-Extra", "may-cross"));
     reply := model->Generate("hi");
     Check("the first server was sent the key and the credential headers", Mock->Saw("hop-key-0001") & Mock->Saw("hop-secret-0001") & Mock->Saw("hop-secret-0002") & Mock->Saw("hop-secret-0003"));
-    Check("the redirect was followed to the second server", reply->IsOk() & Mock->OtherSaw("may-cross") & Has(reply->GetText(), "path=/v1/chat/completions"));
-    Check("the key did not go with it", <>Mock->OtherSaw("hop-key-0001"));
-    Check("nor did a header the endpoint holds to be a credential", <>Mock->OtherSaw("hop-secret-0001") & <>Mock->OtherSaw("hop-secret-0002") & <>Mock->OtherSaw("hop-secret-0003"));
+    # nothing goes to another server: the body holds the prompt, and may hold a hosted tool's credential
+    Check("a redirect to another server is not followed", <>reply->IsOk() & reply->GetHttpStatus() = 307 & <>Mock->OtherSaw("HTTP/1.1"));
+    Check("and the error says why", Has(reply->GetError(), "another server"));
+
+    models := Vector->New()<AiModel>;
+    models->AddBack(OpenAIModel->New("m", "hop-key-0001"));
+    models->AddBack(AnthropicModel->New("m", "hop-key-0001"));
+    models->AddBack(GeminiModel->New("m", "hop-key-0001"));
+    models->AddBack(OllamaModel->New("m"));
+    each(i : models) {
+      Mock->ForgetOther();
+      hopped := models->Get(i);
+      hopped->SetEndpoint(AiEndpoint->New("{$base}/hop/v1")->SetRetries(0));
+      reply := hopped->Generate("hi");
+      name := hopped->GetName();
+      Check("nor for {$name}", <>reply->IsOk() & reply->GetHttpStatus() = 307 & <>Mock->OtherSaw("HTTP/1.1"));
+    };
+    Mock->ForgetOther();
+    model := OpenAIChatModel->New("m", "hop-key-0001");
+    model->SetEndpoint(AiEndpoint->New("{$base}/hop/v1"));
+    stream := model->Stream("hi");
+    while(stream->HasNext()) {
+      stream->Next();
+    };
+    Check("nor for a stream", <>stream->GetReply()->IsOk() & <>Mock->OtherSaw("HTTP/1.1"));
+
+    Mock->ForgetOther();
+    transport := API.MCP.McpHttpTransport->New("{$base}/hop/mcp");
+    transport->Request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "1");
+    Check("nor for the MCP client", <>Mock->OtherSaw("HTTP/1.1"));
+
+    # the same server is another matter: a path that moved is followed, with the request
+    model := OpenAIChatModel->New("m", "hop-key-0001");
+    model->SetEndpoint(AiEndpoint->New("{$base}/near/v1"));
+    reply := model->Generate("hi");
+    Check("a redirect on the same server is followed", reply->IsOk() & Has(reply->GetText(), "path=/v1/chat/completions") & Mock->Saw("Bearer hop-key-0001"));
   }
 
   function : TestUrlSecrets(base : String) ~ Nil {

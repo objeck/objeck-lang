@@ -19,8 +19,13 @@ use Collection, System.IO.Filesystem, Web.HTTP.Server;
 
 class AnthropicMock from HttpsRequestHandler {
 	@busy : static : Int;
+	@moves : static : Int;
 
 	New() { Parent(); }
+
+	function : CountMove() ~ Nil { @moves += 1; }
+	function : GetMoves() ~ Int { return @moves; }
+	function : ResetMoves() ~ Nil { @moves := 0; }
 
 	function : CountBusy() ~ Nil { @busy += 1; }
 	function : GetBusy() ~ Int { return @busy; }
@@ -292,6 +297,32 @@ class AnthropicMock from HttpsRequestHandler {
 		# a turn the server paused, and its end
 		if(key->Equals("pause-forever")) {
 			response->SetCodeContent(200, "{\"id\":\"msg_f\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Still. \"}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# sent on to another server ("moved-away", this one by another name) or to the same one ("moved-near")
+		if(key->Equals("moved-away") | key->Equals("moved-near")) {
+			AnthropicMock->CountMove();
+			if(AnthropicMock->GetMoves() = 1) {
+				target := "/v1/messages";
+				if(key->Equals("moved-away")) {
+					host := request->GetHeader("host");
+					numbered := host->ReplaceAll("localhost", "127.0.0.1");
+					target := "https://{$numbered}/v1/messages";
+				};
+				response->SetHeader("Location", target);
+				response->SetCodeContent(307, "");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_m\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Here.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# a paused turn that goes on to ask for a tool of the program's
+		if(key->Equals("pause-then-tool")) {
+			if(body->Find("srvtoolu_p") > -1) {
+				response->SetCodeContent(200, "{\"id\":\"msg_t\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Noting. \"},{\"type\":\"tool_use\",\"id\":\"toolu_t\",\"name\":\"note\",\"input\":{}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"I found two records. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 			return false;
 		};
 		# the key echoed in two halves, one before the pause and one after it; "pause-halves" stays paused
@@ -1169,6 +1200,19 @@ class AnthropicHttpTest {
 		Check("a turn that stays paused ends at the step limit", Same(result->GetStopReason(), "budget_steps") & Has(error, "paused"));
 		Check("after that many calls", result->GetSteps()->Size() = 3 & result->GetModelCalls() = 3);
 		Check("with what the turn had said", Same(result->GetText(), "Still. Still. Still. "));
+
+		AnthropicMock->ResetMoves();
+		reply := Model("moved-away")->Generate("hi");
+		Check("over TLS too, a redirect to another server is not followed", <>reply->IsOk() & reply->GetHttpStatus() = 307 & AnthropicMock->GetMoves() = 1);
+		AnthropicMock->ResetMoves();
+		reply := Model("moved-near")->Generate("hi");
+		Check("and one on the same server is", reply->IsOk() & Same(reply->GetText(), "Here.") & AnthropicMock->GetMoves() = 2);
+
+		agent := API.Agent.Agent->New(Model("pause-then-tool"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(2);
+		result := agent->Run("search");
+		Check("a step limit reached by a tool call keeps the paused turn's text", Same(result->GetStopReason(), "budget_steps") &
+			Same(result->GetText(), "I found two records. Noting. "));
 
 		# what the turn had said is kept however the run ends
 		result := API.Agent.Agent->New(Model("pause-then-fail"), API.Agent.ToolRegistry->New())->Run("search");

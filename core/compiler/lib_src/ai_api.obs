@@ -7805,6 +7805,8 @@ model := ScriptedModel->New(script);
 			if(plain) {
 				client := HttpClient->New();
 				client->SetRetry(0, 0);
+				# the body holds the prompt, and may hold a hosted tool's credential: it goes where it was sent
+				client->SetSameOriginRedirects(true);
 				if(timeout_ms > 0) {
 					client->SetConnectTimeout(timeout_ms);
 				};
@@ -7841,6 +7843,7 @@ model := ScriptedModel->New(script);
 			else {
 				client := HttpsClient->New();
 				client->SetRetry(0, 0);
+				client->SetSameOriginRedirects(true);
 				if(timeout_ms > 0) {
 					client->SetConnectTimeout(timeout_ms);
 				};
@@ -7962,10 +7965,9 @@ model := ScriptedModel->New(script);
 				else if(wait_ms > 0) {
 					stream->SetReadTimeout(wait_ms);
 				};
-				usual := timeout_ms > 0 ? timeout_ms : wait_ms;
-				if(limit_ms > 0 & (usual <= 0 | limit_ms < usual)) {
-					stream->SetConnectTimeout(limit_ms);
-					stream->SetReadTimeout(limit_ms);
+				# the connect, the reads and a body that comes a little at a time, together
+				if(limit_ms > 0) {
+					stream->SetDeadline(Int->Max(limit_ms - (AiJs->Now() - started), 1));
 				};
 				i := 0;
 				while(headers <> Nil & i + 1 < headers->Size()) {
@@ -7999,7 +8001,7 @@ model := ScriptedModel->New(script);
 					error := stream->GetError();
 					error := error ?? "no answer";
 					stream->Close();
-					if(error->ToLower()->Has("timed out")) {
+					if(TimedOut(error)) {
 						outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$error}")->Sent(0, retries + 1);
 					}
 					else {
@@ -8039,7 +8041,10 @@ model := ScriptedModel->New(script);
 							if(answer <> Nil & answer->Size() > 0) {
 								message := Refusal(System.Utility.StrictJson->Parse(answer));
 							};
-							if(message = Nil) {
+							if(status >= 300 & status <= 399) {
+								outcome := AiOutcome->New(AiStatus->Kind->HTTP, Redirected(status, who))->Sent(status, retries + 1);
+							}
+							else if(message = Nil) {
 								outcome := AiOutcome->New(AiStatus->Kind->HTTP, "{$who} answered HTTP {$status}")->Sent(status, retries + 1);
 							}
 							else {
@@ -8398,6 +8403,21 @@ model := ScriptedModel->New(script);
 			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
 		}
 
+		# whether a transport's error says a time limit was reached
+		function : TimedOut(error : String) ~ Bool {
+			if(error = Nil) {
+				return false;
+			};
+			said := error->ToLower();
+			return said->Has("timed out") | said->Has("deadline of ");
+		}
+
+		# a redirect that was not followed: a whole call follows one only within the server it was sent to; a
+		# stream and a service call follow none
+		function : private : Redirected(code : Int, who : String) ~ String {
+			return "HTTP {$code}: {$who} redirected the request and it was not sent on. A request never goes to another server: set the endpoint to the new address";
+		}
+
 		# the outcome of the last answer to a request. 'sent' is struck from an error, 'said' from a good answer
 		function : private : Answer(response : Response, who : String, sent : Vector<String>, said : Vector<String>) ~ AiOutcome {
 			if(response = Nil | response->GetCode() = 0) {
@@ -8425,6 +8445,9 @@ model := ScriptedModel->New(script);
 				json := System.Utility.StrictJson->Parse(text);
 			};
 
+			if(code >= 300 & code <= 399) {
+				return AiOutcome->New(AiStatus->Kind->HTTP, Redirected(code, who));
+			};
 			if(code < 200 | code > 299) {
 				message := Refusal(json);
 				if(message = Nil) {
@@ -8595,6 +8618,14 @@ model := ScriptedModel->New(script);
 		~#
 		method : public : Clean(reply : AiReply) ~ AiReply {
 			return AiWire->Clean(reply, @endpoint, @key);
+		}
+
+		#~
+		@hidden
+		~#
+		# a stored response's kept blocks are put right as a live one's are (OpenAIModel->Unsplit)
+		method : public : Unsplit(model : OpenAIModel, reply : AiReply) ~ AiReply {
+			return model->Unsplit(reply, @endpoint, @key);
 		}
 
 		#~
@@ -8800,7 +8831,8 @@ model := ScriptedModel->New(script);
 				content := stream->ReadBody();
 				if(stream->IsTruncated()) {
 					error := Struck(stream->GetError());
-					made := AiResult->New(AiStatus->Kind->TRANSPORT, "the response from {$@who} was cut off: {$error}")<AiData>;
+					kind := @limit_ms > 0 & AiWire->TimedOut(error) ? AiStatus->Kind->TIMEOUT : AiStatus->Kind->TRANSPORT;
+					made := AiResult->New(kind, "the response from {$@who} was cut off: {$error}")<AiData>;
 				}
 				else {
 					media_type := stream->GetHeader("content-type");
@@ -13106,10 +13138,12 @@ reply->GetText()->PrintLine();
 
 			# the custom calls made so far, whose results go back as custom results
 			texts := Vector->New()<String>;
+			called := Vector->New()<String>;
 			each(i : entries) {
 				entry := entries->Get(i);
 				calls := entry->GetToolCalls();
 				each(j : calls) {
+					called->AddBack(calls->Get(j)->GetId() ?? "");
 					if(calls->Get(j)->IsTextInput()) {
 						texts->AddBack(calls->Get(j)->GetId() ?? "");
 					};
@@ -13136,7 +13170,13 @@ reply->GetText()->PrintLine();
 					input->Add(entry->GetRaw());
 				}
 				else {
-					input->Add(Result(entry, texts));
+					# a result for a call this conversation does not hold (the reply went on by its id) is what
+					# the request's tool of that name takes
+					custom := Holds(texts, entry->GetCallId());
+					if(<>custom & <>Holds(called, entry->GetCallId())) {
+						custom := OpenAIRecords->IsTextTool(request->GetTools(), entry->GetToolName());
+					};
+					input->Add(Result(entry, custom));
 				};
 			};
 			return input;
@@ -13217,11 +13257,16 @@ reply->GetText()->PrintLine();
 			return item;
 		}
 
-		method : private : Result(entry : AiMessage, texts : Vector<String>) ~ JsonElement {
-			custom := false;
-			each(i : texts) {
-				custom := custom | AiJs->Same(texts->Get(i), entry->GetCallId());
+		method : private : Holds(ids : Vector<String>, id : String) ~ Bool {
+			each(i : ids) {
+				if(AiJs->Same(ids->Get(i), id)) {
+					return true;
+				};
 			};
+			return false;
+		}
+
+		method : private : Result(entry : AiMessage, custom : Bool) ~ JsonElement {
 			item := AiJs->Object();
 			item->Insert("type", custom ? "custom_tool_call_output" : "function_call_output");
 			item->Insert("call_id", entry->GetCallId());
@@ -13747,6 +13792,7 @@ reply->GetText()->PrintLine();
 		@said : Int;
 		@thought : Int;
 		@refused : Int;
+		@heard : Int;
 
 		New(reader : OpenAIChatModel, opened : AiOutcome, endpoint : AiEndpoint, model : String, key : String) {
 			@reader := reader;
@@ -13800,9 +13846,15 @@ reply->GetText()->PrintLine();
 				@out->Add(AiPart->Text(said->SubString(@said, said->Size() - @said)));
 				@said := said->Size();
 			};
+			# so is what a reply that only spoke said: its transcript, as in a whole reply
+			heard := @events->Heard();
+			if(heard->Size() > @heard & @said = 0) {
+				@out->Add(AiPart->Text(heard->SubString(@heard, heard->Size() - @heard)));
+				@heard := heard->Size();
+			};
 			# a refusal is the reply's text when it says nothing else
 			refused := @events->Refused();
-			if(refused->Size() > @refused & @said = 0) {
+			if(refused->Size() > @refused & @said = 0 & @heard = 0) {
 				@out->Add(AiPart->Text(refused->SubString(@refused, refused->Size() - @refused)));
 				@refused := refused->Size();
 			};
@@ -18468,6 +18520,14 @@ reply->GetText()->PrintLine();
 
 		method : public : GetError() ~ String {
 			return @error;
+		}
+
+		#~
+		@hidden
+		~#
+		# the transcript of what has been spoken so far
+		method : public : Heard() ~ String {
+			return @audio_transcript ?? "";
 		}
 
 		method : public : Said() ~ String {

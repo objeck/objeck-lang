@@ -171,3 +171,4 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | A key a service echoes in two halves across a paused turn is masked in the result but stays in two pieces in each step's reply and in the log; replaying may join them | Only if a service echoes your key in pieces | Treat logs as sensitive |
 | `System.Time.Timer->GetElapsedTime` stops the timer on its first read, and its doc does not say so | A timing loop never ends | Read the runtime property `runtime.uptime_ms`, or use a new timer |
+| The older Gemini corpora calls (`-lib gemini`) and `-lib inference` use `HttpsClient->QuickPost` or `HttpClient->QuickPost`, not the shared AI request path | A redirect to another server would still be followed with the body there; the corpora address is fixed to Google | Use a client of your own with the address of a server you trust |

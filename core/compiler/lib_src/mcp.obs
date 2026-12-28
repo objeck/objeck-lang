@@ -3628,6 +3628,8 @@ bundle API.MCP {
 			Parent();
 			@url := url;
 			@client := Web.HTTP.HttpClient->New();
+			# a message may hold what only this server is to see: it is not sent on to another
+			@client->SetSameOriginRedirects(true);
 			@client->AddHeader("Accept", "application/json, text/event-stream");
 		}
 
@@ -3713,6 +3715,9 @@ bundle API.MCP {
 				};
 
 				@last_error := "HTTP {$code} from {$shown}";
+				if(code >= 300 & code <= 399) {
+					@last_error->Append(": a redirect to another server is not followed; use the address it moved to");
+				};
 				return Nil;
 			};
 			return response;

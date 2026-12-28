@@ -53,6 +53,7 @@ if(html <> Nil) {
 		@cert_issuer : String;
 		@cert_subject : String;
 		@max_redirects : Int;
+		@same_origin : Bool;
 		@max_retries : Int;
 		@retry_delay_ms : Int;
 		@download_path : String;
@@ -114,6 +115,15 @@ if(html <> Nil) {
 		~#
 		method : public : SetMaxRedirects(max : Int) ~ Nil {
 			@max_redirects := max;
+		}
+
+		#~
+		@hidden
+		~#
+		# follow a redirect only to the origin that answered: one to another is handed back as it came, so that no
+		# request body goes to a server the program did not name. The AI and MCP clients ask for this
+		method : public : SetSameOriginRedirects(same : Bool) ~ Nil {
+			@same_origin := same;
 		}
 
 		#~
@@ -1079,14 +1089,16 @@ if(html <> Nil) {
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "https://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								if(status_code = 301 | status_code = 302 | status_code = 303) {
-									return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
-								}
-								else {
-									return PushPullOperationInner(moved_url, data, content_type, task, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									if(status_code = 301 | status_code = 302 | status_code = 303) {
+										return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									}
+									else {
+										return PushPullOperationInner(moved_url, data, content_type, task, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									};
 								};
 							};
 						};
@@ -1662,10 +1674,12 @@ if(response <> Nil & response->GetCode() = 200) {
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "https://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+								};
 							};
 						};
 

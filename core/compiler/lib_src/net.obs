@@ -180,6 +180,7 @@ if(html <> Nil) {
 		@cookies_enabled : Bool;
 		@cookies: Vector<Cookie>;
 		@max_redirects : Int;
+		@same_origin : Bool;
 		@max_retries : Int;
 		@retry_delay_ms : Int;
 		@download_path : String;
@@ -282,6 +283,15 @@ client->SetMaxRedirects(3);
 		~#
 		method : public : SetMaxRedirects(max : Int) ~ Nil {
 			@max_redirects := max;
+		}
+
+		#~
+		@hidden
+		~#
+		# follow a redirect only to the origin that answered: one to another is handed back as it came, so that no
+		# request body goes to a server the program did not name. The AI and MCP clients ask for this
+		method : public : SetSameOriginRedirects(same : Bool) ~ Nil {
+			@same_origin := same;
 		}
 
 		#~
@@ -1248,14 +1258,16 @@ response->GetStatusCode()->PrintLine();
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "http://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								if(status_code = 301 | status_code = 302 | status_code = 303) {
-									return PullOperationInner(moved_url, content_type, HttpClient->Task->GET, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
-								}
-								else {
-									return PushPullOperationInner(moved_url, data, content_type, task, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									if(status_code = 301 | status_code = 302 | status_code = 303) {
+										return PullOperationInner(moved_url, content_type, HttpClient->Task->GET, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									}
+									else {
+										return PushPullOperationInner(moved_url, data, content_type, task, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									};
 								};
 							};
 						};
@@ -1618,10 +1630,12 @@ if(response <> Nil & response->GetCode() = 200) {
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "http://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								return PullOperationInner(moved_url, content_type, HttpClient->Task->GET, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									return PullOperationInner(moved_url, content_type, HttpClient->Task->GET, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+								};
 							};
 						};
 
@@ -1917,6 +1931,15 @@ stream->Close();
 		~#
 		method : public : SetReadTimeout(ms : Int) ~ Nil {
 			@limits->SetReadTimeout(ms);
+		}
+
+		#~
+		@hidden
+		~#
+		# the longest the whole exchange may take, the connect and every read together, as the clients' SetDeadline
+		# is: an AI service call that was given so long asks for it
+		method : public : SetDeadline(ms : Int) ~ Nil {
+			@limits->SetDeadline(ms);
 		}
 
 		#~

@@ -699,7 +699,8 @@ if(queued->IsOk()) {
 			else {
 				# a key the server sent in two blocks is whole only in the reply's text
 				rest := API.OpenAI.OpenAIService->Rest(endpoint);
-				reply := rest->Clean(OpenAIModel->New("stored", Nil)->ParseBody(text));
+				model := OpenAIModel->New("stored", Nil);
+				reply := rest->Unsplit(model, rest->Clean(model->ParseBody(text)));
 			};
 			reply->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
 			return reply;
@@ -759,16 +760,20 @@ if(queued->IsOk()) {
 		@param endpoint where to ask; Nil for AiEndpoint->OpenAI()
 		@param id response ID
 		@param interval_ms time between asks, at least 100
-		@param timeout_ms longest total wait. The requests are cut to fit in it, each given at least a second
-		@return the finished response, or the last one seen when the time ran out (its stop reason is then "other")
+		@param timeout_ms longest total wait: each request has what is left of it. With 0 or less nothing is asked
+		@return the finished response, or the last one seen when the time ran out (its stop reason is then "other"),
+		or a TIMEOUT failure when the time ran out before any was seen
 		~#
 		function : Wait(endpoint : AiEndpoint, id : String, interval_ms : Int, timeout_ms : Int) ~ AiReply {
 			if(interval_ms < 100) {
 				interval_ms := 100;
 			};
+			if(timeout_ms <= 0) {
+				return AiReply->Failed(AiStatus->Kind->TIMEOUT, "no time to wait: nothing was sent");
+			};
 			started := Now();
 			slept := 0;
-			reply := Read(endpoint, id, Int->Max(timeout_ms, 1000));
+			reply := Read(endpoint, id, timeout_ms);
 			while(reply->IsOk() & Spent(started, slept) < timeout_ms) {
 				state := reply->GetRawStopReason();
 				pending := false;
@@ -786,9 +791,10 @@ if(queued->IsOk()) {
 				if(left <= 0) {
 					return reply;
 				};
-				next := Read(endpoint, id, Int->Max(left, 1000));
-				# one the time ran out on says nothing about the response: the last one seen stands
-				if(<>next->IsOk() & Spent(started, slept) >= timeout_ms) {
+				next := Read(endpoint, id, left);
+				# one the time ran out on says nothing about the response: the last one seen stands. A socket's
+				# clock may run a few milliseconds ahead of this one
+				if(<>next->IsOk() & Spent(started, slept) >= timeout_ms - 50) {
 					return reply;
 				};
 				reply := next;

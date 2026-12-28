@@ -168,6 +168,15 @@ class MockServer from System.Concurrency.Thread {
 		};
 
 		request := MockRequest->New(verb, target, headers, body);
+		if(target->EndsWith("/resp_trickle")) {
+			# a byte now and then, so that no single read waits long
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\nConnection: close\r\n\r\n");
+			each(i : 12) {
+				System.Concurrency.Thread->Sleep(300);
+				client->WriteString(" ");
+			};
+			return true;
+		};
 		if(body->Find("m-c-pings") > -1) {
 			# a finish reason, then keep-alives with no [DONE] and no close for 6 s
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n");
@@ -1859,20 +1868,29 @@ class OpenAIFeaturesTest {
 		split := StoredResponse->Retrieve(Endpoint("echo-echo-echo"), "resp_split");
 		Check("a key split over two blocks of a stored response is struck", split->IsOk() &
 			Same(split->GetText(), "Your key is [redacted]."), split->GetText());
+		Check("nor in two pieces in its raw blocks", split->IsOk() & split->GetRaw()->ToString()->Find("ho-echo") < 0);
 
 		# the time given to Wait is the time it takes, a slow answer included
 		@stalls := 0;
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_stall", 100, 1500);
 		elapsed := timer->GetElapsedTime();
-		Check("a late poll does not hold Wait past its time", elapsed < 3.0, "{$elapsed} s");
+		Check("a late poll does not hold Wait past its time", elapsed >= 1.35 & elapsed < 1.9, "{$elapsed} s");
 		Check("and the last reply seen is handed back", waited->IsOk() & Same(waited->GetRawStopReason(), "queued"), waited->GetError());
 		System.Concurrency.Thread->Sleep(3000);
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_hang", 100, 500);
 		elapsed := timer->GetElapsedTime();
-		Check("nor does a late first answer", elapsed < 3.0 & <>waited->IsOk(), "{$elapsed} s");
-		System.Concurrency.Thread->Sleep(3000);
+		Check("nor does a late first answer", elapsed < 0.95 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		System.Concurrency.Thread->Sleep(3500);
+		timer := System.Time.Timer->New(true);
+		waited := StoredResponse->Wait(Endpoint(), "resp_trickle", 100, 600);
+		elapsed := timer->GetElapsedTime();
+		Check("nor one that comes a byte at a time", elapsed < 1.1 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		System.Concurrency.Thread->Sleep(3500);
+		before := @requests->Size();
+		waited := StoredResponse->Wait(Endpoint(), "resp_q", 100, 0);
+		Check("with no time to wait nothing is sent", <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT & @requests->Size() = before);
 
 		fetched := StoredResponse->Retrieve(Endpoint(), "resp_q");
 		Sends("GET", "/v1/responses/resp_q");

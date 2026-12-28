@@ -885,13 +885,37 @@ class OpenAiHttpTest {
 		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_usage\":false}"));
 		PushEvents(events);
 		Check("a stream with no usage asked for is read", Read(model->Stream("hi"))->IsOk());
-		Says("the caller's include_usage stands", At(Mock->Sent(), "stream_options/include_usage"), "false");
+		Check("the caller's include_usage stands, a boolean", Mock->Sent()->ToString()->Find("\"include_usage\":false") > -1);
 		model := Chat();
 		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_obfuscation\":false}"));
 		PushEvents(events);
 		Read(model->Stream("hi"));
-		Says("another stream option keeps the usage", At(Mock->Sent(), "stream_options/include_usage"), "true");
-		Says("and goes with it", At(Mock->Sent(), "stream_options/include_obfuscation"), "false");
+		sent := Mock->Sent()->ToString();
+		Check("another stream option keeps the usage, a boolean", sent->Find("\"include_usage\":true") > -1);
+		Check("and goes with it", sent->Find("\"include_obfuscation\":false") > -1);
+
+		# a reply that only spoke: its transcript is its text, a piece at a time as it is in the whole reply
+		events := Chunk("{'role':'assistant','audio':{'id':'audio_1','transcript':'Hel'}}", "null");
+		events += Chunk("{'audio':{'transcript':'lo','data':'aGk='}}", "null");
+		events += Chunk("{'audio':{'expires_at':5}}", "null");
+		events += Chunk("{}", "'stop'");
+		events += "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Chat()->Stream("hi"));
+		Says("a spoken reply's text", reply->GetText(), "Hello");
+		Says("and its pieces", @pieces, "Hello");
+
+		# a worker that goes on from a reply by its id has no call in its history: the tool says what it is
+		conversation := AiConversation->New();
+		conversation->AddToolResult("call_q", "query", "3 rows", false);
+		conversation->AddToolResult("call_w", "weather", "Rain", false);
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		request->AddTool(AiToolSpec->New("query", "SQL", Nil)->SetGrammar("regex", "SELECT .*"));
+		request->AddTool(AiToolSpec->New("weather", "Weather", Nil));
+		body := OpenAIModel->New("gpt-6-luna", "test-key")->BuildBody(request);
+		Says("a grammar tool's result by reply id", At(body, "input/0/type"), "custom_tool_call_output");
+		Says("a function's stays one", At(body, "input/1/type"), "function_call_output");
 
 		PushEvents(Chunk("{'role':'assistant','content':'Half'}", "null"));
 		reply := Read(Chat()->Stream("hi"));
