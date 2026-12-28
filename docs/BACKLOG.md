@@ -155,3 +155,12 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Voice generator
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The voice adapter leaves the last frame count, capped flag or error in a reused argument array | A wrapper that reuses arrays reads stale values | Read them only for the result just returned |
+| The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
+| The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
+| Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
