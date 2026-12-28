@@ -833,12 +833,37 @@ class LocalModelsVisionSegmentPose {
 		NoEstimator("heat_letterbox.json", "sampled into it");
 		NoEstimator("heat_bad_pad.json", "sampled into it");
 		# how the heatmaps are laid over the box is never assumed of a folder that does not say
-		NoEstimator("heat_no_codec.json", "\"codec\": \"udp\"");
+		NoEstimator("heat_no_codec.json", "\"codec\": \"vitpose\"");
 		NoEstimator("heat_bad_codec.json", "not \"msra\"");
+		NoEstimator("heat_udp.json", "MMPose's UDPHeatmap and MSRAHeatmap exports are not read");
+		# OpenCV's sampling is not what the box is given
+		NoEstimator("heat_opencv.json", "bilinear");
 		NoEstimator("pose_bad_codec.json", "for a \"heatmap\" model");
 		linear := Estimator("heat_linear.json");
 		Report("the filter the box is sampled with may be named", linear->IsOpen());
 		linear->Close();
+		Missing();
+	}
+
+	# A joint whose map has no positive value is missing: as ViTPose's processor does it, it
+	# is put at the cell above and left of the first one, outside the box, with that score
+	function : Missing() ~ Nil {
+		estimator := Estimator("heat_missing.json");
+		pose := estimator->Estimate(Bytes("blobs"), ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0));
+		if(pose <> Nil) {
+			points := pose->GetKeypoints();
+			Point("a joint that is there", points[0], "red", 0.893137, 21.227547, 19.328560);
+			Point("a map of zeros", points[1], "green", 0.0, -6.318182, -8.666667);
+			Point("a map under zero", points[2], "blue", 0.801226 - 10.0, -6.318182, -8.666667);
+			Near("missing joints: the score is the mean", pose->GetScore(), (0.893137 + 0.801226 - 10.0) / 3.0,
+				0.0001);
+		}
+		else {
+			error := estimator->GetError();
+			error->PrintLine();
+			Report("missing joints", false);
+		};
+		estimator->Close();
 	}
 
 	function : OwnSegmenter(description : String, decoder : SegmentationDecoder) ~ ImageSegmenter {

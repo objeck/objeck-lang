@@ -5004,7 +5004,7 @@
 			}
 		},
 		"API.LocalModels.PoseEstimator": {
-			"description": "Finds where the joints of a body are (pose estimation), with a model in a folder. There are two kinds of model, and FindsPeople says which one a folder holds.\n\n| kind | \"decoder\" | call | |---|---|---| | finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | \"yolo-v8-pose\" | Estimate(image, threshold) | | reads the points of one person, in a box it is given (ViTPose, and other heatmap models) | \"heatmap\" | Estimate(image, box) |\n\nA Hugging Face export of ViTPose needs nothing more: its preprocessor_config.json says it is one, and config.json names the points (id2label) and the lines between them (edges). Any other model needs a description, objeck_model.json:",
+			"description": "Finds where the joints of a body are (pose estimation), with a model in a folder. There are two kinds of model, and FindsPeople says which one a folder holds.\n\n| kind | \"decoder\" | call | |---|---|---| | finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | \"yolo-v8-pose\" | Estimate(image, threshold) | | reads the points of one person, in a box it is given (ViTPose; other heatmap models with a KeypointDecoder) | \"heatmap\" | Estimate(image, box) |\n\nA Hugging Face export of ViTPose needs nothing more: its preprocessor_config.json says it is one, and config.json names the points (id2label) and the lines between them (edges). Any other model needs a description, objeck_model.json:",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]

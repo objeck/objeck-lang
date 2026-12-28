@@ -2,7 +2,7 @@
  "task": "pose-estimation",
  "model": "heat.onnx",
  "decoder": "heatmap",
- "codec": "udp",
+ "codec": "vitpose",
  "box_padding": 1.25,
  "image": {
   "size": [

@@ -977,7 +977,7 @@ class FractionsDecoder implements KeypointDecoder {
 	| kind | "decoder" | call |
 	|---|---|---|
 	| finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | "yolo-v8-pose" | Estimate(image, threshold) |
-	| reads the points of one person, in a box it is given (ViTPose, and other heatmap models) | "heatmap" | Estimate(image, box) |
+	| reads the points of one person, in a box it is given (ViTPose; other heatmap models with a KeypointDecoder) | "heatmap" | Estimate(image, box) |
 
 	A Hugging Face export of ViTPose needs nothing more: its preprocessor_config.json says it is
 	one, and config.json names the points (id2label) and the lines between them (edges). Any
@@ -998,14 +998,16 @@ class FractionsDecoder implements KeypointDecoder {
 ```
 
 	A "heatmap" description also needs "box_padding", how much wider and higher than the
-	person's box the model looks (1.25 for ViTPose and MMPose models), and "codec": "udp",
-	which says the model was trained with ViTPose's way of laying heatmaps over that part of the
-	picture (MMPose's UDPHeatmap), the only one read: a model trained another way, such as with
-	MSRAHeatmap, would give points that are off. Its graph gives a map for each point,
-	[1, points, height, width]; the best place of each is refined as ViTPose's processor does
-	(DARK, with an 11 by 11 blur). The person's box is sampled into the input bilinearly, so its
-	"image" takes "resize": "stretch", no "crop" and no other "filter". A KeypointDecoder of the
-	program's own needs no "codec"; its model is shown the same part of the picture.
+	person's box the model looks (1.25 for ViTPose), and "codec": "vitpose", which says the
+	model is to be read as Hugging Face's ViTPose processor reads it, the only way built in:
+	MMPose's UDPHeatmap and MSRAHeatmap exports are not read. Its graph gives a map for each
+	point, [1, points, height, width]; the best place of each is refined as that processor does
+	(DARK, with an 11 by 11 blur). A joint whose map has no positive value is missing: its score
+	is 0 or less and its place, above and left of the person's box, means nothing, so look at
+	the score before using a point. The person's box is sampled into the input bilinearly, so its
+	"image" takes "resize": "stretch", no "crop" and no "filter" but "bilinear". A
+	KeypointDecoder of the program's own needs no "codec"; its model is shown the same part of
+	the picture.
 
 	A graph whose outputs have another layout is read by a decoder of the program's own, a
 	PoseDecoder for one that finds people and a KeypointDecoder for one that reads one person.
@@ -1199,13 +1201,13 @@ estimator->Close();
 				if(ImageSettings->Member(description, "codec") <> Nil) {
 					codec := ImageSettings->Text(description, "codec");
 					codec := codec ?? "?";
-					if(<>codec->Equals("udp")) {
-						@error := "{$file}: \"codec\" says how a \"heatmap\" model's maps lie over the person's box, and the one read is \"udp\" (ViTPose's, MMPose's UDPHeatmap), not \"{$codec}\"";
+					if(<>codec->Equals("vitpose")) {
+						@error := "{$file}: \"codec\" says how a \"heatmap\" model is read, and the one way is \"vitpose\", as Hugging Face's ViTPose processor does it (MMPose's UDPHeatmap and MSRAHeatmap exports are not read), not \"{$codec}\"";
 						return;
 					};
 				}
 				else if(<>own & <>@vitpose) {
-					@error := "{$file}: nothing says how the model's heatmaps lie over a person's box. The built-in decoder reads ViTPose's way, MMPose's UDPHeatmap: for a model trained with it, add \"codec\": \"udp\". Other ways, such as MMPose's MSRAHeatmap, are not read";
+					@error := "{$file}: nothing says how the model's heatmaps are read. The built-in decoder does it as Hugging Face's ViTPose processor does: for a ViTPose model exported from transformers, add \"codec\": \"vitpose\". MMPose's UDPHeatmap and MSRAHeatmap exports are not read";
 					return;
 				};
 				# the person's box is sampled straight into the input, so a setting that would
@@ -1222,10 +1224,11 @@ estimator->Close();
 					return;
 				};
 
-				# the box is sampled bilinearly, as the processors of these models do it
+				# the box is sampled bilinearly, black outside the picture, as ViTPose's processor
+				# does it. The sampler has no other way, so "opencv-linear" would name what is not done
 				word := ImageSettings->Text(image, "filter");
 				if(word <> Nil) {
-					if(<>word->Equals("bilinear") & <>word->Equals("opencv-linear")) {
+					if(<>word->Equals("bilinear")) {
 						@error := "{$file}: a \"heatmap\" model's person box is sampled bilinearly, so \"filter\" of \"image\" is \"bilinear\" or left out, not \"{$word}\"";
 						return;
 					};
@@ -2064,7 +2067,11 @@ estimator->Close();
 			found[0] := x->ToFloat();
 			found[1] := y->ToFloat();
 			found[2] := map[offset + best];
+			# no positive peak: the joint is missing, which ViTPose's processor puts at the cell
+			# above and left of the first one
 			if(<>(found[2] > 0.0)) {
+				found[0] := -1.0;
+				found[1] := -1.0;
 				return true;
 			};
 

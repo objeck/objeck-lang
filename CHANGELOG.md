@@ -731,8 +731,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `ImageSegmenter` gives a `SegmentationMask`, the class of every pixel at the picture's own size, with each
   class's share, outlines and color overlay; a pixel a centre crop never showed the model has the class -1.
   `PoseEstimator` gives each person's `Keypoint`s, from a model that finds people itself (YOLOv8-pose and
-  later) or from a heatmap model such as ViTPose, given each person's box (another model trained its way,
-  MMPose's UDPHeatmap, says `"codec": "udp"`; other heatmap codecs are not read). A graph with another output
+  later) or from a ViTPose export, given each person's box (MMPose's UDPHeatmap and MSRAHeatmap exports are
+  not read). A graph with another output
   layout is read by a decoder of the program's own, as for a detector: `SegmentationDecoder` (which gives a
   `ClassScores`), `PoseDecoder` or `KeypointDecoder`, the interfaces the built-in decoders are behind; a
   place or a score that is not a number is an error, whichever decoder gave it. A Hugging Face export of
