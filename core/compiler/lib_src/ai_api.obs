@@ -10381,6 +10381,18 @@ reply := stream->GetReply();
 			};
 		}
 
+		# the lines of a recorded body that are not read yet, which stay unread; nothing for a connection
+		method : public : GetUnread() ~ String {
+			text := String->New();
+			if(@lines <> Nil) {
+				for(i := @line; i < @lines->Size(); i += 1;) {
+					text->Append(@lines->Get(i));
+					text->Append('\n');
+				};
+			};
+			return text;
+		}
+
 		method : public : ReadLine() ~ String {
 			if(@http <> Nil) {
 				return @http->ReadLine();
@@ -12474,7 +12486,9 @@ reply := stream->GetReply();
 				args := AiJs->Child(call, "args");
 				if(args <> Nil) {
 					if(<>args->IsNull() & <>AiJs->IsObject(args)) {
-						name := AiJs->Child(part, "functionCall") <> Nil ? "functionCall" : "function_call";
+						# the spelling that holds the call: the other may be there too, with a null
+						camel := GeminiChecks->Member(part, "functionCall", JsonElement->JsonType->OBJECT);
+						name := camel <> Nil ? "functionCall" : "function_call";
 						part := With(part, name, With(call, "args", AiJs->Object()));
 					};
 				};
@@ -12910,7 +12924,7 @@ reply := stream->GetReply();
 			# these say the model's answer went wrong, not that it finished, whether or not a rating also blocks it.
 			# (A reason matched here is safe to quote; any other is the server's text)
 			if(GeminiChecks->IsBroken(raw)) {
-				return Unread("the model's answer is broken (finish reason {$raw}), so it is discarded");
+				return Unread(GeminiChecks->Discarded(raw));
 			};
 			# a candidate that was stopped says why; one with nothing in it and no reason is not an answer
 			if(raw = Nil & <>blocked & <>GeminiChecks->Carries(candidate)) {
@@ -14894,6 +14908,11 @@ model->Generate(request)->GetText()->PrintLine();
 			return false;
 		}
 
+		# what a reply says of an answer that is broken; 'reason' is one IsBroken knows
+		function : Discarded(reason : String) ~ String {
+			return "the model's answer is broken (finish reason {$reason}), so it is discarded";
+		}
+
 		function : IsBroken(reason : String) ~ Bool {
 			return AiJs->Same(reason, "MALFORMED_FUNCTION_CALL") | AiJs->Same(reason, "UNEXPECTED_TOOL_CALL")
 				| AiJs->Same(reason, "TOO_MANY_TOOL_CALLS") | AiJs->Same(reason, "MALFORMED_RESPONSE")
@@ -15304,8 +15323,9 @@ model->Generate(request)->GetText()->PrintLine();
 			return @index;
 		}
 
-		method : public : IsBroken() ~ Bool {
-			return GeminiChecks->IsBroken(@finish);
+		# the finish reason when it says the answer is broken, else Nil
+		method : public : GetBroken() ~ String {
+			return GeminiChecks->IsBroken(@finish) ? @finish : Nil;
 		}
 
 		method : public : IsFinished() ~ Bool {
@@ -15587,6 +15607,45 @@ model->Generate(request)->GetText()->PrintLine();
 			return true;
 		}
 
+		# the finish reason of a broken answer, or Nil. It decides the reply, whatever the other answers say
+		method : public : GetBroken() ~ String {
+			each(i : @candidates) {
+				reason := @candidates->Get(i)->GetBroken();
+				if(reason <> Nil) {
+					return reason;
+				};
+			};
+			return Nil;
+		}
+
+		# whether an event holds a candidate the reply does not have yet
+		method : public : Brings(data : String) ~ Bool {
+			json := System.Utility.StrictJson->Parse(data->Trim());
+			if(<>AiJs->IsObject(json)) {
+				return false;
+			};
+			candidates := GeminiChecks->Member(json, "candidates", JsonElement->JsonType->ARRAY);
+			if(candidates = Nil) {
+				return false;
+			};
+			each(i : candidates->Size()) {
+				candidate := candidates->Get(i);
+				if(AiJs->IsObject(candidate)) {
+					own := 0;
+					index_json := candidate->Get("index");
+					if(index_json <> Nil) {
+						if(<>index_json->IsNull() & GeminiChecks->IsIndex(index_json)) {
+							own := System.Utility.JsonSame->WholeNumber(index_json);
+						};
+					};
+					if(<>Has(own)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
 		# whether the response is one a blocked prompt gets: no candidate, and the reason
 		method : public : IsRefused() ~ Bool {
 			return @candidates->IsEmpty() & GeminiChecks->Str(@prompt, "blockReason") <> Nil;
@@ -15682,12 +15741,6 @@ model->Generate(request)->GetText()->PrintLine();
 				};
 				if(@error <> Nil) {
 					return pieces;
-				};
-			};
-			# a broken answer fails the reply, so nothing of the event that says so is handed out, nor anything after
-			each(i : @candidates) {
-				if(@candidates->Get(i)->IsBroken()) {
-					return Vector->New()<AiPart>;
 				};
 			};
 			return pieces;
@@ -15911,7 +15964,8 @@ model->Generate(request)->GetText()->PrintLine();
 
 			name := event->GetName();
 			data := event->GetData();
-			ended := @message->IsEnded(@expected);
+			# a recording does not say how many answers were asked for, so each it holds is one, however late it starts
+			ended := @message->IsEnded(@expected) & <>More(data);
 			# what a trailer is judged against is what the reply said before it
 			@message->Tell(@tail);
 			pieces := @message->Apply(name, data, ended);
@@ -15924,7 +15978,9 @@ model->Generate(request)->GetText()->PrintLine();
 			if(data->Trim()->Equals("[DONE]")) {
 				@done := true;
 			};
-			if(@message->GetError() <> Nil | @error <> Nil) {
+			# a broken answer is known at once: nothing of its event is handed out, and neither the other answers
+			# nor the rest of the body is waited for
+			if(@message->GetError() <> Nil | @error <> Nil | @message->GetBroken() <> Nil) {
 				End();
 				return;
 			};
@@ -15943,12 +15999,48 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 		}
 
+		# whether an event of a recording starts an answer the reply does not have. A live call knows how many it
+		# asked for, and takes no more after they have ended
+		method : private : More(data : String) ~ Bool {
+			if(@opened <> Nil) {
+				return false;
+			};
+			return @message->Brings(data);
+		}
+
+		# whether what a recording still holds starts an answer the reply does not have
+		method : private : Late() ~ Bool {
+			if(@opened <> Nil) {
+				return false;
+			};
+			events := AiSse->New(AiBody->New(@body->GetUnread()));
+			event := events->Next();
+			while(event <> Nil) {
+				if(More(event->GetData())) {
+					return true;
+				};
+				event := events->Next();
+			};
+			rest := events->GetRest();
+			if(rest = Nil) {
+				return false;
+			};
+			return More(rest->GetData());
+		}
+
 		# the body is read, or the stream failed: the reply
 		method : private : End() ~ Nil {
 			@over := true;
 			error := @message->GetError();
 			error := error ?? @error;
 			kind := AiStatus->Kind->PROTOCOL;
+			# a broken answer is the outcome, however far the other answers and the body got
+			if(error = Nil) {
+				broken := @message->GetBroken();
+				if(broken <> Nil) {
+					error := GeminiChecks->Discarded(broken);
+				};
+			};
 			if(error = Nil) {
 				error := @sse->GetError();
 			};
@@ -15957,7 +16049,11 @@ model->Generate(request)->GetText()->PrintLine();
 				rest := @sse->GetRest();
 				if(rest <> Nil & @message->IsEnded(@expected)) {
 					@message->Tell(@tail);
-					if(<>@tail->Accepts(rest->GetName(), rest->GetData())) {
+					if(More(rest->GetData())) {
+						kind := AiStatus->Kind->TRANSPORT;
+						error := "the stream ended before the reply was complete";
+					}
+					else if(<>@tail->Accepts(rest->GetName(), rest->GetData())) {
 						error := "the stream held an event after the end of the reply";
 					};
 				};
@@ -15976,14 +16072,20 @@ model->Generate(request)->GetText()->PrintLine();
 				}
 				else {
 					# after the end mark only what says again what the reply holds may follow (TailEvents->Seal)
+					late := false;
 					if(@done) {
 						@message->Tell(@tail);
 						@tail->Seal();
+						# a sealed tail lets another candidate's trailer by, and in a recording that one may be an answer
+						late := Late();
 						reason := @body->AfterEnd();
 					};
 					if(reason <> Nil) {
 						kind := AiStatus->Kind->TRANSPORT;
 						error := "the stream ended after the finish reason, before its body did: {$reason}";
+					}
+					else if(late) {
+						error := "the stream held an event after the end of the reply";
 					};
 				};
 			};
