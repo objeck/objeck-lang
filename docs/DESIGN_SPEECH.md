@@ -3,7 +3,8 @@
 For 2026.12.1. Approved by the owner on 2026-12-28; not built yet.
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
-Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`.
+Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`, and a local voice model behind the
+second.
 
 ## Decisions
 
@@ -14,7 +15,8 @@ Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`.
 | Old `API.OpenAI.Audio` and `API.Ollama.Audio` | Removed |
 | Local audio input | WAV and raw PCM, then MP3 through the shipped LAME, and FLAC through a vendored public-domain decoder |
 | Generated speech in a log | Stored inline |
-| Not in this release | Streaming transcription or speech, neutral live voice, local speech output, word timestamps (local), diarization, voice activity detection, beam search and temperature fallback, chunking cloud uploads, Ogg, Opus, M4A and AAC decoding |
+| Local speech output | Included (added 2026-12-28). The model is not chosen yet: it must need nothing under the GPL |
+| Not in this release | Streaming transcription or speech, neutral live voice, word timestamps (local), diarization, voice activity detection, beam search and temperature fallback, chunking cloud uploads, Ogg, Opus, M4A and AAC decoding |
 
 ## API
 
@@ -79,7 +81,7 @@ key scan runs over those bytes too: test its speed on several MB, and that rando
 | `openai` and compatible servers | `/audio/transcriptions`: language, prompt, keywords; timestamps for Whisper-type models, `UNSUPPORTED` for `gpt-transcribe` | `/audio/speech`: voice, instructions, speed 0.25 to 4, mp3, opus, aac, flac, wav, pcm |
 | `gemini` | a chat call with an audio part and a fixed instruction; no timestamps | audio response with a voice; raw PCM wrapped as WAV; no speed |
 | `ollama` | `/v1/audio/transcriptions`: language, prompt | `/v1/audio/speech`: voice, wav or pcm |
-| local | Whisper | none |
+| local | Whisper | a voice model, to be chosen |
 
 The adapters live in `ai_api`. It does not link `net_server`, so the multipart body is built by hand, as the
 Ollama library does. Realtime and live sessions stay provider-specific. Audio inside a conversation stays on
@@ -137,6 +139,7 @@ layouts are refused by name.
 | S5 | `SpeechRecognizer`, `LocalTranscriber` | local `AiModel`, S1, S4 |
 | S6 | Parity, documentation, platforms | S5 |
 | S7 | MP3 and FLAC input | S3 |
+| S8 | Local speech output behind `AiSynthesizer` | S1, the choice of model |
 
 ## To check early
 
