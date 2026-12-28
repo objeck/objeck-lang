@@ -452,6 +452,9 @@ class LocalModelsVisionTasks {
 		quoted := ImageEmbedder->New("data/vision", Cpu("bad_normalize.json"));
 		Report("\"normalize\" as a string does not open", <>quoted->IsOpen());
 		Says("normalize is named", quoted->GetError(), "normalize");
+		nulled := ImageEmbedder->New("data/vision", Cpu("null_normalize.json"));
+		Report("\"normalize\" as null does not open", <>nulled->IsOpen());
+		Says("a null normalize is named", nulled->GetError(), "normalize");
 		missing := ImageEmbedder->New("data/vision", Cpu("embed_missing.json"));
 		Report("an output that is not there", <>missing->IsOpen());
 		Says("lists those there are", missing->GetError(), "pooler_output");
@@ -557,6 +560,7 @@ class LocalModelsVisionTasks {
 
 		NoDetector("yolo_iou.json", "iou");
 		NoDetector("bad_agnostic.json", "class_agnostic");
+		NoDetector("null_agnostic.json", "class_agnostic");
 		NoDetector("yolo_no_decoder.json", "decoder");
 		NoDetector("yolo_other_decoder.json", "scrfd");
 		NoDetector("described.json", "image-classification");
@@ -718,6 +722,9 @@ class LocalModelsVisionTasks {
 		quoted := FaceEmbedder->New("data/vision", Cpu("face_bad_normalize.json"));
 		Report("\"normalize\" as a number does not open", <>quoted->IsOpen());
 		Says("a face's normalize is named", quoted->GetError(), "normalize");
+		nulled := FaceEmbedder->New("data/vision", Cpu("face_null_normalize.json"));
+		Report("a face's \"normalize\" as null does not open", <>nulled->IsOpen());
+		Says("a face's null normalize is named", nulled->GetError(), "normalize");
 		refused := ["face_arcface.json", "face_short.json", "face_no_align.json", "face_resize.json"];
 		parts := ["112x112", "ten numbers", "align", "aligned face"];
 		each(i : refused) {

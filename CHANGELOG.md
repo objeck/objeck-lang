@@ -701,7 +701,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `YoloSession`, `ResNetSession`, `FaceSession` and their result classes of `API.Onnx`, which are
   **deprecated**: they work in this release and are removed in the next. `FaceDetector` does not give
   quite the numbers `FaceSession` does, which maps a face back half an input pixel off where the letterbox
-  padding is odd. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  padding is odd, and it can find another number of faces where two overlap by about the threshold:
+  `FaceSession` measures the overlap on boxes cut to whole pixels. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
   Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
 
@@ -715,6 +716,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     pixels, and a box is mapped back by the size the picture was actually resized to, matching Ultralytics.
     `YoloSession` can differ by a pixel of the model's input: a 1280x721 picture is resized to 640x360
     where it was 640x361. Boxes are `Float` pixels held to the picture's edges.
+  - A model that gives logits, not probabilities, needs `ObjectDetector` with a `DetectionDecoder` of your
+    own, or an export with its sigmoid: the built-in decoder refuses numbers outside 0 to 1.
 
 - **A model folder's detector for the image tables** (`Query.Structured.Vision`, new library
   `query_vision_local`). `ModelDetector` is a `Detector` over `ObjectDetector`, so `VisionSource` can use
@@ -802,9 +805,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
   Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
-  score was not the model's. A sigmoid is now applied only to a model that gives logits, which is read from
-  the model's graph when the session opens (a `Sigmoid` before the output or none). A program that
-  chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
+  score was not the model's. The scores are now used as the model gives them. **A model that gives logits
+  is no longer read by `YoloSession`**: use `ObjectDetector` with a `DetectionDecoder` of your own, or
+  export the model with its sigmoid. A program that chose its threshold to fit the old numbers chooses it
+  again. Test: `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.

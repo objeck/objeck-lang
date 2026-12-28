@@ -11,10 +11,30 @@
 ~#
 
 use API.LocalModels;
+use API.Models;
 use Collection;
 use System.IO.Filesystem;
 use Query.Structured;
 use Query.Structured.Vision;
+
+# two boxes narrower than a pixel, in the 32x32 input of the yolo graph
+class Slivers implements DetectionDecoder {
+	New() {}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[] {
+		boxes := ObjectBox->New[2];
+		# 10.1 to 10.3 in scene.png's pixels, from 8 to 12 down
+		boxes[0] := ObjectBox->New(0, 0.9, 5.05, 8.0, 0.1, 2.0);
+		# at the right and the bottom edge, 63.9 to 63.98 across and 47.9 to 47.98 down
+		boxes[1] := ObjectBox->New(1, 0.8, 31.95, 27.95, 0.04, 0.04);
+		return boxes;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
 
 class QueryVisionLocal {
 	@failed : static : Int;
@@ -39,6 +59,7 @@ class QueryVisionLocal {
 		Detects();
 		Source();
 		Turned();
+		Narrow();
 
 		"passed={$@passed} failed={$@failed}"->PrintLine();
 		if(@failed > 0 | @passed = 0) {
@@ -118,6 +139,23 @@ class QueryVisionLocal {
 		Report("and of a second picture too", missing->Detect("scene.png", scene, 64, 48) = Nil &
 			Has(missing->GetError(), "no_such_model_folder"));
 		missing->Close();
+	}
+
+	# a box that is narrower than a pixel is the pixel it lies in: its edges, rounded one by
+	# one, would leave it no width
+	function : Narrow() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("description", "yolo.json");
+		sliver := Slivers->New()->As(DetectionDecoder);
+		detector := ModelDetector->New(ObjectDetector->New("data/vision", config, sliver), 0.5);
+		found := detector->Detect("scene.png", FileReader->ReadBinaryFile("data/vision/pictures/scene.png"), 64, 48);
+		Report("two slivers", found <> Nil & found->Size() = 2);
+		if(found <> Nil & found->Size() = 2) {
+			Report("a sliver is one pixel wide", Is(found[0], "square", 0, 0.9, 10, 8, 1, 4));
+			Report("and at the edge stays inside", Is(found[1], "other", 1, 0.8, 63, 47, 1, 1));
+		};
+		detector->Close();
 	}
 
 	# a JPEG stored a quarter turn round, with the EXIF orientation that shows it as scene.png:

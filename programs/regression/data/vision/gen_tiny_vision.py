@@ -163,44 +163,6 @@ def few_candidates():
     constant("yolo_few", across, "images", 32)
 
 
-def session_yolo(name, first, second, none, sigmoid, turned=False):
-    """A YOLO output [1, 6, 8] of two boxes, for API.Onnx's deprecated YoloSession. With
-    'sigmoid' the graph gives each class's probability, through a Sigmoid as an Ultralytics
-    export does, and 'first', 'second' and 'none' are what comes out of it. Without it they are
-    logits, as the graph gives them. 'turned' splits the classes, puts them back and turns the
-    last two dimensions round."""
-    box = np.zeros((1, 4, 8), dtype=np.float32)
-    box[0, :, 0] = [10, 10, 6, 6]
-    box[0, :, 1] = [22, 22, 6, 6]
-    scores = np.zeros((1, 2, 8), dtype=np.float32)
-    scores[0, :, :] = none
-    scores[0, 0, 0] = first
-    scores[0, 0, 1] = second
-    if sigmoid:
-        scores = np.log(np.clip(scores, 1e-9, 1 - 1e-7) / (1 - np.clip(scores, 1e-9, 1 - 1e-7))).astype(np.float32)
-    nodes = [
-        node("ReduceMean", ["images"], "seen", keepdims=0),
-        node("Mul", ["seen", "nothing"], "none"),
-        node("Add", ["box", "none"], "boxes"),
-        node("Add", ["scores", "none"], "raw"),
-    ]
-    classes = "raw"
-    if sigmoid:
-        nodes.append(node("Sigmoid", ["raw"], "given"))
-        classes = "given"
-    if turned:
-        nodes += [
-            node("Split", [classes], ["first_class", "other_class"], axis=1),
-            node("Concat", ["boxes", "first_class", "other_class"], "across", axis=1),
-            node("Transpose", ["across"], "output0", perm=[0, 2, 1]),
-        ]
-    else:
-        nodes.append(node("Concat", ["boxes", classes], "output0", axis=1))
-    save(name, nodes, [value_info("images", [1, 3, 32, 32])],
-         [value_info("output0", [1, 8, 6] if turned else [1, 6, 8])],
-         [("nothing", floats(0).reshape(())), ("box", box), ("scores", scores)])
-
-
 def either_way():
     """[1, 84, 6] again, its last two candidates all 0: read the other way round, as 84
     candidates of 2 classes, every score is 0, so the numbers do not say which way is right."""
@@ -212,13 +174,12 @@ def either_way():
 
 def old_sessions():
     """For API.Onnx's deprecated ResNetSession and YoloSession: logits whose first one is above
-    every probability, and YOLO heads of probabilities and of logits. The logits of
-    'session_yolo_quiet' are all from 0 to 1, as probabilities are."""
+    every probability, and a YOLO head of two boxes with their classes' probabilities."""
     constant("session_resnet", [[2.0, 5.0, 1.0]], "data", 8)
-    session_yolo("session_yolo", 0.9, 0.1, 0.0, True)
-    session_yolo("session_yolo_turned", 0.9, 0.1, 0.0, True, turned=True)
-    session_yolo("session_yolo_logits", 3.0, -2.0, -9.0, False)
-    session_yolo("session_yolo_quiet", 0.2, 0.1, 0.0, False)
+    head = np.zeros((1, 6, 8), dtype=np.float32)
+    head[0, :, 0] = [10, 10, 6, 6, 0.9, 0.0]
+    head[0, :, 1] = [22, 22, 6, 6, 0.1, 0.0]
+    constant("session_yolo", head, "images", 32)
 
 
 def rectangle(size):
@@ -623,6 +584,9 @@ def descriptions():
     # a switch written as a string is neither true nor false
     write_json("bad_agnostic.json", dict(detect, class_agnostic="true"))
     write_json("bad_normalize.json", {"model": "embed.onnx", "normalize": "false", "image": stretched})
+    # nor is null one
+    write_json("null_agnostic.json", dict(detect, class_agnostic=None))
+    write_json("null_normalize.json", {"model": "embed.onnx", "normalize": None, "image": stretched})
 
     face_image = {"color": "rgb", "scale": 1.0 / 255.0, "size": [64, 64], "resize": "letterbox", "pad": 114}
     faces = {"task": "face-detection", "model": "scrfd.onnx", "decoder": "scrfd", "image": face_image}
@@ -641,10 +605,22 @@ def descriptions():
     write_json("face_resize.json", dict(embedder, image=dict(PLAIN, resize="stretch")))
     write_json("face_flat.json", dict(embedder, model="face_embed_flat.onnx"))
     write_json("face_bad_normalize.json", dict(embedder, normalize=0))
+    write_json("face_null_normalize.json", dict(embedder, normalize=None))
     write_json("scrfd_small.json", dict(faces, model="bad_scrfd_small.onnx", image=dict(face_image, size=[24, 24])))
     write_json("scrfd_anchors.json", dict(faces, model="bad_scrfd_anchors.onnx"))
     write_json("shortest_open.json", {"model": "open_width.onnx", "activation": "none",
                                       "image": dict(PLAIN, resize="shortest-edge", shortest_edge=4)})
+    # processors of ViT's settings: here one number is all three channels'
+    vit = dict(PROCESSORS["vit"][1], image_processor_type="ViTImageProcessor")
+    write_json(os.path.join("processors", "one_number", "preprocessor_config.json"),
+               dict(vit, image_mean=0.5, image_std=0.5))
+    # a null in a processor is the class's default, as transformers reads it
+    write_json(os.path.join("processors", "null_switches", "preprocessor_config.json"),
+               dict(vit, do_pad=None, do_resize=None, do_rescale=None, do_normalize=None))
+    # what is wrong in a processor stays wrong when the description says how to resize
+    write_json(os.path.join("processors", "bad_mean", "preprocessor_config.json"), dict(vit, image_mean="0.5"))
+    write_json(os.path.join("processors", "bad_resample", "preprocessor_config.json"), dict(vit, resample=9))
+    write_json("stands_alone.json", {"activation": "none", "image": dict(PLAIN, size=[4, 4], resize="stretch")})
     write_json(os.path.join("processors", "bad_flag", "preprocessor_config.json"),
                {"image_processor_type": "ViTImageProcessor", "do_resize": "false", "size": 4, "resample": 2,
                 "do_normalize": False})

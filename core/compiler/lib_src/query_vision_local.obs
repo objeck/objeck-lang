@@ -99,6 +99,16 @@ detector->Close();
 				top := box->GetY()->Round()->As(Int);
 				right := (box->GetX() + box->GetWidth())->Round()->As(Int);
 				bottom := (box->GetY() + box->GetHeight())->Round()->As(Int);
+				# a box narrower than a pixel may have both edges round to one place: it is the pixel
+				# its middle is in
+				if(right <= left) {
+					left := (box->GetX() + box->GetWidth() / 2.0)->Floor()->As(Int);
+					right := left + 1;
+				};
+				if(bottom <= top) {
+					top := (box->GetY() + box->GetHeight() / 2.0)->Floor()->As(Int);
+					bottom := top + 1;
+				};
 				found[i] := Detection->New(box->GetLabel(), box->GetClassId(), box->GetScore(),
 					left, top, right - left, bottom - top);
 			};

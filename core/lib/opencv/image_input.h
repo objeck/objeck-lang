@@ -498,6 +498,28 @@ static bool image_border(cv::Mat& pixels, long long left, long long top, long lo
    return true;
 }
 
+// Whether the sizes a plan asks for can be an input's at all. They are the caller's numbers,
+// so this is asked before anything is computed from them: placed.status says which were not,
+// with them in width and height
+static bool image_plan_sizes_ok(const ImagePlan& plan, ImagePlaced& placed) {
+   auto side = [](long long value) { return value > 0 && value <= IMAGE_MOST_SIDE; };
+   const bool sized = plan.mode == IMAGE_STRETCH || plan.mode == IMAGE_LETTERBOX;
+   if((sized && !(side(plan.width) && side(plan.height))) || (plan.mode == IMAGE_SHORTEST && !side(plan.shortest))) {
+      placed.status = IMAGE_RESIZE_TOO_LARGE;
+      placed.width = sized ? plan.width : plan.shortest;
+      placed.height = sized ? plan.height : plan.shortest;
+      return false;
+   }
+   if(plan.crop_width > 0 && (plan.crop_width > IMAGE_MOST_SIDE || plan.crop_height > IMAGE_MOST_SIDE ||
+                              plan.crop_height < 0)) {
+      placed.status = IMAGE_TOO_LARGE;
+      placed.width = plan.crop_width;
+      placed.height = plan.crop_height;
+      return false;
+   }
+   return true;
+}
+
 // Resizes, pads and crops 'pixels' as the plan says, into the input's pixels. placed.status
 // says what could not be done, with the size that was asked for in width and height.
 static void image_place(cv::Mat& pixels, const ImagePlan& plan, ImagePlaced& placed) {
@@ -517,6 +539,9 @@ static void image_place(cv::Mat& pixels, const ImagePlan& plan, ImagePlaced& pla
    }
    if(!image_normalization_ok(plan.scale, plan.mean, plan.deviation)) {
       placed.status = IMAGE_NO_TENSOR;
+      return;
+   }
+   if(!image_plan_sizes_ok(plan, placed)) {
       return;
    }
 

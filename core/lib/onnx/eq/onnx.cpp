@@ -671,14 +671,6 @@ extern "C" {
       yolo_image_inf(context);
    }
 
-   // Whether a YOLO model's graph gives probabilities or logits
-#ifdef _WIN32
-   __declspec(dllexport)
-#endif
-   void onnx_yolo_scores(VMContext& context) {
-      yolo_scores(context);
-   }
-
    // ResNet inference
 #ifdef _WIN32
    __declspec(dllexport)

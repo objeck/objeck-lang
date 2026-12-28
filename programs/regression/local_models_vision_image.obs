@@ -232,6 +232,33 @@ class LocalModelsVisionImage {
 		flag := ImageClassifier->New("data/vision/processors/bad_flag", Options("../../identity.onnx"));
 		Report("a switch that is a string does not open", <>flag->IsOpen());
 		Says("the switch is named", flag->GetError(), "do_resize");
+		# one number is all three channels', and a null is the default it would be if left out
+		same := ["one_number", "null_switches"];
+		each(i : same) {
+			name := same[i];
+			got := Fed("data/vision/processors/{$name}", "../../identity.onnx", "../../none.json", "wide");
+			Near("the processor '{$name}' reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
+		};
+
+		# a value that is wrong is an error, also when the description says how to resize
+		wrong := ["bad_flag", "bad_mean", "bad_resample"];
+		said := ["do_resize", "image_mean", "resample"];
+		each(i : wrong) {
+			name := wrong[i];
+			config := Options("../../identity.onnx");
+			config->Insert("description", "../../stands_alone.json");
+			refused := ImageClassifier->New("data/vision/processors/{$name}", config);
+			Report("'{$name}' with a description that resizes does not open", <>refused->IsOpen());
+			Says("'{$name}' is named", refused->GetError(), said[i]);
+		};
+
+		# a processor that is not one of those read is what such a description stands in for
+		config := Options("../identity.onnx");
+		config->Insert("description", "../stands_alone.json");
+		described := ImageClassifier->New("data/vision/processors/../unknown", config);
+		Report("a description stands in for an unknown processor", described->IsOpen());
+		described->Close();
+
 		unknown := ImageClassifier->New("data/vision/processors/../unknown", Options("../identity.onnx"));
 		Report("an unknown processor does not open", <>unknown->IsOpen());
 		Says("an unknown processor is named", unknown->GetError(), "DonutImageProcessor");
@@ -533,6 +560,41 @@ class LocalModelsVisionImage {
 		return [2, 14, 14, 0, 9, 11, 200, 2, 1, 0];
 	}
 
+	# sizes no input can have, given straight to the native: each is refused before anything is
+	# computed from it
+	function : Absurd() ~ Nil {
+		# mode, width, height, edge, crop width, crop height, and the status; one case after another
+		cases := [
+			1, 9223372036854775807, 9223372036854775807, 0, 0, 0, 2,
+			2, 9223372036854775807, 9223372036854775807, 0, 0, 0, 2,
+			2, 9223372036854775807, 16, 0, 0, 0, 2,
+			2, 40000, 16, 0, 0, 0, 2,
+			3, 0, 0, 9223372036854775807, 0, 0, 2,
+			0, 0, 0, 0, 9223372036854775807, 9223372036854775807, 6,
+			0, 0, 0, 0, 8, 9223372036854775807, 6];
+		bytes := Bytes("wide");
+		factors := [1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+		for(i := 0; i < cases->Size() / 7; i += 1;) {
+			at := i * 7;
+			settings := Int->New[14];
+			for(k := 0; k < 6; k += 1;) {
+				settings[k] := cases[at + k];
+			};
+			# the filter (OpenCV's), the color order and the layout
+			settings[7] := -1;
+			settings[8] := 1;
+			settings[9] := 1;
+			placed := Float->New[9];
+			input := Image->InputFrom(bytes, settings, factors, placed);
+			status := placed[0]->As(Int);
+			want := cases[at + 6];
+			if(status <> want) {
+				"absurd size {$i}: status {$status}, wanted {$want}"->PrintLine();
+			};
+			Report("absurd size {$i} is refused", input = Nil & status = want);
+		};
+	}
+
 	function : OneCall() ~ Nil {
 		config := Map->New()<String, String>;
 		config->Insert("ep", "cpu");
@@ -552,11 +614,14 @@ class LocalModelsVisionImage {
 		pictures->AddBack(ByteArrayRef->New(Canvas(9, 16)));
 		pictures->AddBack(ByteArrayRef->New(Canvas(16, 9)));
 
-		before := Numbers("onecall.txt");
-		Report("the inputs as they were are there", before->Size() = 9 * pictures->Size() * 4);
-		if(before->Size() <> 9 * pictures->Size() * 4) {
+		# for each input as it was before the one call: width, height, two sums, and the SHA-256
+		# of the tensor's bytes
+		before := FileReader->ReadFile("data/vision/onecall.txt")->Trim()->Split("\n");
+		Report("the inputs as they were are there", before->Size() = 9 * pictures->Size());
+		if(before->Size() <> 9 * pictures->Size()) {
 			return;
 		};
+		exact := IsX64();
 
 		for(c := 0; c < 9; c += 1;) {
 			settings := Case(c);
@@ -589,16 +654,21 @@ class LocalModelsVisionImage {
 				if(<>(Same(decoded->GetData(), want) & Same(ran, want))) {
 					differ += 1;
 				};
-				at := (c * pictures->Size() + p) * 4;
-				# OpenCV's own linear filter, where it resizes (cases 1, 3 and 7), may differ by a
-				# level in a few numbers from one build of OpenCV to another
-				loose := 0.000001;
-				if(c = 1 | c = 3 | c = 7) {
+				was := before[c * pictures->Size() + p]->Trim()->Split(" ");
+				# The same bytes, on any machine, where the arithmetic is the library's own. OpenCV's
+				# linear filter (cases 1, 3 and 7) gives the same bytes in its x86-64 builds, checked
+				# with 4.6 and 4.12; other processors' builds bring resizers of their own, which may
+				# differ by a level in a few numbers, so there the two sums are compared, loosely
+				if(exact | <>(c = 1 | c = 3 | c = 7)) {
+					if(<>Hashed(made, was)) {
+						differ += 1;
+					};
+				}
+				else {
 					least := std[0] < std[2] ? std[0] : std[2];
-					loose := scale / least * (want->Size()->ToFloat() * 0.005 + 1.0);
-				};
-				if(<>AsBefore(made, before, at, loose)) {
-					differ += 1;
+					if(<>Summed(made, was, scale / least * (want->Size()->ToFloat() * 0.005 + 1.0))) {
+						differ += 1;
+					};
 				};
 				if(<>(placed[1]->As(Int) = made->GetWidth() & placed[2]->As(Int) = made->GetHeight())) {
 					differ += 1;
@@ -633,7 +703,23 @@ class LocalModelsVisionImage {
 		bytes_in->Close();
 	}
 
-	function : AsBefore(input : ImageInput, before : Float[], at : Int, loose : Float) ~ Bool {
+	function : IsX64() ~ Bool {
+		# Windows says it in the environment, the others in the platform's name
+		machine := System.Runtime->GetEnvironmentVariable("PROCESSOR_ARCHITECTURE");
+		if(<>machine->IsEmpty()) {
+			return machine->Equals("AMD64");
+		};
+		platform := System.Runtime->GetPlatform();
+		return platform->Has("x86_64") | platform->Has("amd64");
+	}
+
+	function : Hashed(input : ImageInput, was : String[]) ~ Bool {
+		hash := Cipher.Hash->SHA256(Float->ToBytes(input->GetData()))->ToHexString();
+		return was->Size() = 5 & input->GetWidth() = was[0]->ToInt() & input->GetHeight() = was[1]->ToInt() &
+			hash->Equals(was[4]);
+	}
+
+	function : Summed(input : ImageInput, was : String[], loose : Float) ~ Bool {
 		data := input->GetData();
 		sum := 0.0;
 		# by place, so that two numbers that change places are seen wherever they are
@@ -642,8 +728,8 @@ class LocalModelsVisionImage {
 			sum += data[i];
 			weighted += data[i] * (i + 1)->ToFloat() / data->Size()->ToFloat();
 		};
-		return input->GetWidth() = before[at]->As(Int) & input->GetHeight() = before[at + 1]->As(Int) &
-			(sum - before[at + 2])->Abs() <= loose & (weighted - before[at + 3])->Abs() <= loose;
+		return was->Size() = 5 & input->GetWidth() = was[0]->ToInt() & input->GetHeight() = was[1]->ToInt() &
+			(sum - was[2]->ToFloat())->Abs() <= loose & (weighted - was[3]->ToFloat())->Abs() <= loose;
 	}
 
 	# ------------------------------------------------------------------------ back to the picture
@@ -847,6 +933,7 @@ class LocalModelsVisionImage {
 		Limits();
 		Unresized();
 		OneCall();
+		Absurd();
 		Mapping();
 		Ultralytics();
 

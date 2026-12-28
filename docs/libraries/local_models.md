@@ -241,7 +241,7 @@ if(rows <> Nil) {
 | the labels | the description's `labels`, else `config.json`'s `id2label`, else `LABEL_0`, `LABEL_1`, ... |
 | how a classifier's numbers become scores | the description's `activation`, else softmax, or a sigmoid where `config.json`'s `problem_type` says multi-label or the model gives one score |
 
-A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input.
+A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input. A description that says how to `resize` stands in for a processor that is not read (another type, `do_pad`, a `longest_edge`), never for one with a value that is wrong. `image_mean` and `image_std` are each three numbers, or one for all three channels.
 
 Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU.
 
@@ -275,9 +275,9 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `align` | face embedder | `arcface`, or the ten numbers of where the model expects the five landmarks |
 | `image` | all | how an image becomes the input, below |
 
-A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default.
+A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default. `null` is an error too in `objeck_model.json`; in `preprocessor_config.json` it means the processor's default, as it does to `transformers`.
 
-The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The `scrfd` decoder needs an input whose width and height are multiples of 32.
+The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The class scores are probabilities, as an Ultralytics export gives them; a graph that gives logits is refused, and is read with a `DetectionDecoder` of your own or exported again with its sigmoid. The `scrfd` decoder needs an input whose width and height are multiples of 32.
 
 | `image` setting | Meaning |
 |---|---|
@@ -363,7 +363,7 @@ catalog->Query("select label, count(*) as n from detections group by label")->To
 detector->Close();
 ```
 
-For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels. The table's `width` and `height` are the picture's as shown, its EXIF orientation applied, which is what the boxes are in. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
+For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels, and one narrower than a pixel is one pixel. The table's `width` and `height` are the picture's as shown, its EXIF orientation applied, which is what the boxes are in. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
 
 ### Moving from the `API.Onnx` classes
 
@@ -379,15 +379,18 @@ For settings or a decoder of your own, open the `ObjectDetector` yourself and pa
 
 Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it.
 
+`YoloSession` takes each class's score for a probability, as a standard Ultralytics export gives it, and applies nothing to it. A model that gives logits needs `ObjectDetector` with a `DetectionDecoder` of your own, or an export with its sigmoid: the built-in `yolo-v8` decoder refuses numbers outside 0 to 1.
+
 `ObjectDetector` can give other boxes than `YoloSession` for the same picture and model:
 
 - It suppresses overlapping boxes of one class at a time, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same).
 - It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first, so two boxes that lie mostly outside the picture can both be kept.
 - Its letterbox rounds a resized side as Python does and pads by whole pixels, and boxes are mapped back by the size actually made, as Ultralytics does. `YoloSession` can differ by a pixel of the model's input.
 
-One difference for faces:
+Two differences for faces:
 
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
+- The number of faces can differ where two overlap by about the threshold: `FaceSession` measures the overlap on boxes cut to whole pixels, `FaceDetector` on the boxes as they are. Of two 10 by 10 faces 4.8 pixels apart, at 10.1 and 14.9, the first sees an overlap of 0.43 and drops the weaker one, the second 0.35 and keeps both.
 
 ## Tokenizers
 

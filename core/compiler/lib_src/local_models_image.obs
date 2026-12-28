@@ -557,6 +557,7 @@ if(input <> Nil) {
 		@layout : Int;
 		# whether a preprocessor_config.json was read: its models take [batch, 3, height, width]
 		@from_processor : Bool;
+		@unread : Bool;
 		@error : String;
 
 		New() {
@@ -589,6 +590,16 @@ if(input <> Nil) {
 			return false;
 		}
 
+		# a processor that asks for what is not read, as against one with a value that is wrong
+		method : private : Unread(reason : String) ~ Bool {
+			@unread := true;
+			return Fail(reason);
+		}
+
+		method : public : IsUnread() ~ Bool {
+			return @unread;
+		}
+
 		# ------------------------------------------------------------------------------------
 		# preprocessor_config.json: each image_processor_type gives the keys its own meaning
 		# ------------------------------------------------------------------------------------
@@ -596,7 +607,7 @@ if(input <> Nil) {
 			type := Text(config, "image_processor_type");
 			type := type ?? Text(config, "feature_extractor_type");
 			if(type = Nil) {
-				return Fail("preprocessor_config.json has no image_processor_type");
+				return Unread("preprocessor_config.json has no image_processor_type");
 			};
 			name := type;
 			if(type->EndsWith("Fast")) {
@@ -615,7 +626,7 @@ if(input <> Nil) {
 			mobilenet := name->Equals("MobileNetV1ImageProcessor") | name->Equals("MobileNetV2ImageProcessor");
 			mobilevit := name->Equals("MobileViTImageProcessor");
 			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit)) {
-				return Fail("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
+				return Unread("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
 			};
 			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize"];
 			unclear := BadFlag(config, switches);
@@ -623,7 +634,7 @@ if(input <> Nil) {
 				return Fail("preprocessor_config.json's {$unclear} is not true or false");
 			};
 			if(Flag(config, "do_pad", false)) {
-				return Fail("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
+				return Unread("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
 			};
 
 			# colors: every one of these gives red, green, blue but MobileViT, which turns them round
@@ -687,7 +698,7 @@ if(input <> Nil) {
 				}
 				else if(Member(size, "shortest_edge") <> Nil) {
 					if(Member(size, "longest_edge") <> Nil) {
-						return Fail("preprocessor_config.json's size has a longest_edge, which is not read");
+						return Unread("preprocessor_config.json's size has a longest_edge, which is not read");
 					};
 					@shortest_edge := Whole(size, "shortest_edge");
 					if(@shortest_edge < 1) {
@@ -741,10 +752,10 @@ if(input <> Nil) {
 				};
 			};
 			if(<>mobilevit & Flag(config, "do_normalize", true)) {
-				@mean := Three(config, "image_mean");
-				@std := Three(config, "image_std");
+				@mean := Channels(config, "image_mean");
+				@std := Channels(config, "image_std");
 				if(@mean = Nil | @std = Nil) {
-					return Fail("preprocessor_config.json normalizes (do_normalize) and has no image_mean and image_std of three numbers");
+					return Fail("preprocessor_config.json normalizes (do_normalize) and has no image_mean and image_std, each a number or three");
 				};
 			};
 			@from_processor := true;
@@ -1044,8 +1055,8 @@ if(input <> Nil) {
 			return value->GetFloat();
 		}
 
-		# the first of those members that is there and is neither true nor false, or Nil. A
-		# switch written as "false" or 0 must not be read as its default
+		# the first of those members of a processor that is there and is neither true nor false,
+		# or Nil. A switch written as "false" or 0 must not be read as its default
 		function : public : BadFlag(element : JsonElement, names : String[]) ~ String {
 			each(i : names) {
 				value := Member(element, names[i]);
@@ -1093,6 +1104,34 @@ if(input <> Nil) {
 				numbers[i] := item->GetFloat();
 			};
 			return numbers;
+		}
+
+		# a processor's mean or deviation: three numbers, or one for all three channels
+		function : Channels(element : JsonElement, name : String) ~ Float[] {
+			value := Member(element, name);
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+					one := value->GetFloat();
+					return [one, one, one];
+				};
+			};
+			return Three(element, name);
+		}
+
+		# whether a description's switch is written as something else than true or false. null
+		# is such a thing there, while in a processor it is the default (Member)
+		function : public : BadSwitch(element : JsonElement, name : String) ~ Bool {
+			if(element = Nil) {
+				return false;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return false;
+			};
+			return value->GetType() <> JsonElement->JsonType->TRUE & value->GetType() <> JsonElement->JsonType->FALSE;
 		}
 
 		function : Three(element : JsonElement, name : String) ~ Float[] {

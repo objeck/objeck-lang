@@ -663,8 +663,9 @@ class OneBox implements DetectionDecoder {
 				};
 				if(processor <> Nil) {
 					if(<>settings->ReadProcessorConfig(processor)) {
-						# a description that says how to resize stands on its own
-						if(ImageSettings->Member(image, "resize") = Nil) {
+						# a description that says how to resize stands in for a processor that is not
+						# one of those read, and never for one with a value that is wrong
+						if(<>settings->IsUnread() | ImageSettings->Member(image, "resize") = Nil) {
 							Fail(settings->GetError());
 							return Nil;
 						};
@@ -1358,7 +1359,7 @@ embedder->Close();
 				@error := @model->GetError();
 				return;
 			};
-			if(ImageSettings->BadFlag(@model->GetDescription(), ["normalize"]) <> Nil) {
+			if(ImageSettings->BadSwitch(@model->GetDescription(), "normalize")) {
 				name := @model->GetDescriptionName();
 				@error := "{$name}: \"normalize\" is not true or false";
 				return;
@@ -1656,7 +1657,7 @@ embedder->Close();
 					return;
 				};
 			};
-			if(ImageSettings->BadFlag(description, ["class_agnostic"]) <> Nil) {
+			if(ImageSettings->BadSwitch(description, "class_agnostic")) {
 				name := @model->GetDescriptionName();
 				@error := "{$name}: \"class_agnostic\" is not true or false";
 				return;
@@ -2175,7 +2176,7 @@ embedder->Close();
 				@error := "{$name}: \"align\"'s ten numbers are one point, which aligns nothing";
 				return;
 			};
-			if(ImageSettings->BadFlag(description, ["normalize"]) <> Nil) {
+			if(ImageSettings->BadSwitch(description, "normalize")) {
 				@error := "{$name}: \"normalize\" is not true or false";
 				return;
 			};
