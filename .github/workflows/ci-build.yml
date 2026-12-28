@@ -2031,7 +2031,7 @@ jobs:
           ../../../compiler/lib_src/local_models_unicode.obs \
           ../../../compiler/lib_src/local_models_template.obs \
           ../../../compiler/lib_src/local_models_template_run.obs \
-          ../../../compiler/lib_src/local_models_text.obs ../../../compiler/lib_src/local_models_image.obs ../../../compiler/lib_src/local_models_vision.obs \
+          ../../../compiler/lib_src/local_models_text.obs ../../../compiler/lib_src/local_models_image.obs ../../../compiler/lib_src/local_models_vision.obs ../../../compiler/lib_src/local_models_vlm.obs \
           ../../../compiler/lib_src/ml_clip.obs \
           ../../../compiler/lib_src/ai_hub.obs \
           ../../../compiler/lib_src/lame.obs \

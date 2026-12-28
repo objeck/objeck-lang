@@ -64,7 +64,7 @@ ONNX models run fully on-device, on the accelerator the platform's build was com
 | Session Class | Task | Model | Source |
 |---------------|------|-------|--------|
 | [`TextGenerator`](libraries/local_models.md#text-generation) | Text generation | Phi-3 Mini, Qwen2.5 and other decoders in ONNX form | [Hugging Face](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) |
-| `Phi3VisionSession` | Multimodal image+text | Phi-3 Vision 128K INT4 | [Hugging Face](https://huggingface.co/microsoft/Phi-3-vision-128k-instruct-onnx-directml) |
+| [`TextGenerator`](libraries/local_models.md#pictures-in-a-conversation) | Pictures and text | Phi-3 Vision 128K INT4, SmolVLM | [Hugging Face](https://huggingface.co/microsoft/Phi-3-vision-128k-instruct-onnx-directml) |
 | [`ObjectDetector`](libraries/local_models.md#pictures-classification-detection-and-faces) | Object detection | YOLOv11n | [Ultralytics](https://docs.ultralytics.com/models/yolo11/) |
 | [`ImageClassifier`](libraries/local_models.md#pictures-classification-detection-and-faces) | Image classification | ResNet-34, or a Hugging Face export (ResNet-50, ViT, DeiT, MobileViT) | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/classification/resnet) |
 | `DeepLabSession` | Semantic segmentation | DeepLabV3 | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/object_detection_segmentation) |

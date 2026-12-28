@@ -714,9 +714,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder, images, and, on DirectML, a graph built for a KV buffer written in place
-  (`past_present_share_buffer`), which is refused with the reason. Guide: docs/libraries/local_models.md;
-  test `local_models_text_generator`.
+  encoder-decoder, and, on DirectML, a graph built for a KV buffer written in place
+  (`past_present_share_buffer`), which is refused with the reason. On DirectML a graph that uses
+  `GroupQueryAttention` is run without its KV cache, because with one the provider gives wrong output and
+  no error. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+
+- **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
+  folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's
+  message; `AcceptsImages` says whether a model takes one. Each picture is prepared as the model's publisher
+  does it. Chatting, streaming and the options are those of a text model. `API.Onnx.FeatureRows`,
+  new `TokenGenerator` constructors and `API.OpenCV.Image->ResizePlanes` are the parts below it. It replaces
+  `Phi3VisionSession`, which is **deprecated**; its replies differ somewhat from the new ones, since it
+  resizes pictures its own way. The `demo_phi3v` programs use the new classes. Guide:
+  docs/libraries/local_models.md; test `local_models_vlm`.
 
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
@@ -782,6 +792,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`Console` and `Pipe` say whether a read failed**: `IsOK()`, `GetLastError()` and `ClearError()`, as `File` has them (for `Console` they are functions, and about standard input). `ReadLine` and `ReadByte` return the same at the end of the input and when the read failed, and still do; a loop that reads lines can now ask which it was when it ends. The end is not an error. They are about reads: a failed write is the result of the write.
 
 ### Fixed
+
+- **`Phi3Session` on DirectML wrote wrong text, without an error**, with a model that uses the
+  `GroupQueryAttention` operator, such as Microsoft's Phi-3 ONNX exports. It now runs such a model there
+  without the KV cache, which makes each token cost more than the one before.
 
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model

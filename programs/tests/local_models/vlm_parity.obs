@@ -1,0 +1,130 @@
+#~
+TextGenerator on a downloaded vision-language model folder against a loop over ONNX Runtime
+in Python. Not part of the regression suite, which needs no download:
+
+  python -I -X utf8 vlm_parity_reference.py <model folder> <picture folder> cases.json
+  obc -src vlm_parity.obs -lib cipher,collect,xml,json,@local_models -dest vlm_parity.obe
+  obr vlm_parity.obe <model folder> <picture folder> cases.json [cpu|cuda|dml]
+
+Each case is a conversation with pictures. The prompt's token count, the reply's ids, its
+text and the text of its stream must be the reference's. It exits with 1 when one differs.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class VlmParity {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: vlm_parity <model folder> <picture folder> <cases.json> [cpu|cuda|dml]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		parser := JsonParser->New(JsonParser->FileToText(args[2]));
+		if(<>parser->Parse()) {
+			"the cases did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		root := parser->GetRoot();
+		limit := root->Get("tokens")->GetInt();
+		cases := root->Get("cases");
+
+		config := Map->New()<String, String>;
+		if(args->Size() > 3) {
+			config->Insert("ep", args[3]);
+		};
+		timer := System.Time.Timer->New(true);
+		generator := TextGenerator->New(args[0], config);
+		timer->End();
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		leaving { generator->Close(); };
+		seconds := timer->GetElapsedTime();
+		context := generator->GetContextLength();
+		"opened in {$seconds} s; context {$context}"->PrintLine();
+
+		options := generator->GetDefaultOptions()->SetTemperature(0.0)->SetRepetitionPenalty(1.0)->SetMaxTokens(limit);
+		bad := 0;
+		count := cases->Size();
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			chat := ChatPrompt->New();
+			messages := one->Get("messages");
+			for(j := 0; j < messages->Size(); j += 1;) {
+				message := messages->Get(j);
+				chat->AddMessage(message->Get("role")->GetString(), message->Get("content")->GetString());
+				pictures := message->Get("pictures");
+				for(k := 0; k < pictures->Size(); k += 1;) {
+					name := pictures->Get(k)->GetString();
+					chat->AddImage(FileReader->ReadBinaryFile("{$args[1]}/{$name}"));
+				};
+			};
+
+			timer := System.Time.Timer->New(true);
+			reply := generator->Chat(chat, options);
+			timer->End();
+			seconds := timer->GetElapsedTime();
+			if(reply = Nil) {
+				error := generator->GetError();
+				"case {$i}: {$error}"->PrintLine();
+				bad += 1;
+				continue;
+			};
+
+			differs := String->New();
+			input := reply->GetInputTokens();
+			wanted := one->Get("input_tokens")->GetInt();
+			if(input <> wanted) {
+				differs->Append(" input-tokens ({$input}, not {$wanted})");
+			};
+			ids := reply->GetTokenIds();
+			expected := one->Get("written");
+			same := ids->Size() = expected->Size();
+			first := -1;
+			each(k : ids) {
+				if(k < expected->Size()) {
+					if(first < 0 & ids[k] <> expected->Get(k)->GetInt()) {
+						first := k;
+					};
+				};
+			};
+			if(<>same | first >= 0) {
+				size := ids->Size();
+				want := expected->Size();
+				differs->Append(" ids (first difference at {$first}; {$size} of {$want})");
+			};
+			if(<>reply->GetText()->Equals(one->Get("text")->GetString())) {
+				differs->Append(" text");
+			};
+
+			# the same as a stream
+			stream := generator->Stream(chat, options);
+			streamed := String->New();
+			if(stream <> Nil) {
+				while(stream->HasNext()) {
+					streamed->Append(stream->Next());
+				};
+				stream->Close();
+			};
+			if(<>streamed->Equals(reply->GetText())) {
+				differs->Append(" stream");
+			};
+
+			text := reply->GetText();
+			output := reply->GetOutputTokens();
+			cached := reply->IsKvCacheUsed();
+			"case {$i}: {$input} in, {$output} out, {$seconds} s, cache {$cached}: {$text}"->PrintLine();
+			if(differs->Size() > 0) {
+				bad += 1;
+				"case {$i} differs:{$differs}"->PrintLine();
+			};
+		};
+		"differences: {$bad}"->PrintLine();
+		if(bad > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

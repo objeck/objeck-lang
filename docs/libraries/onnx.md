@@ -142,7 +142,8 @@ For pictures, faces and text there is no need to build tensors: [`API.LocalModel
 | `FaceSession` | SCRFD and ArcFace | deprecated: use [`FaceDetector` and `FaceEmbedder`](face_recognition.md) |
 | `TokenGenerator` | any text decoder with a KV cache | token ids, one at a time; `TextGenerator` of [`local_models`](local_models.md#text-generation) does the text |
 | `Phi3Session` | Phi-3 Mini | deprecated: use [`TextGenerator`](phi3.md) |
-| `Phi3VisionSession` | Phi-3 Vision | a description of a picture |
+| `Phi3VisionSession` | Phi-3 Vision | deprecated: use [`TextGenerator`](local_models.md#pictures-in-a-conversation) |
+| `FeatureRows` | a vision graph | its output, kept in the native library for a `TokenGenerator` |
 
 The deprecated classes still work in 2026.12.1 and are removed in the release after. [Moving from the `API.Onnx` classes](local_models.md#moving-from-the-apionnx-classes) lists what replaces each call, and why the numbers differ a little.
 

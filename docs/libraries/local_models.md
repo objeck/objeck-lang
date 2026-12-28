@@ -588,13 +588,87 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
 | default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
 
-A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. Images are not read yet.
+A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
 - **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.
+- **DirectML and GroupQueryAttention.** With ONNX Runtime 1.22.1, a graph that uses the `GroupQueryAttention` operator gives wrong output on DirectML, without an error, when its KV cache grows. Such a graph is run there without the cache: the whole sequence for each token, so a long reply slows down as it grows. `IsKvCacheUsed()` is false. Set `ep` to `cpu` to keep the cache.
 - **One thread per generator.** Its tokenizer caches what it has merged.
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
+
+## Pictures in a conversation
+
+The same `TextGenerator` opens a vision-language model, such as Phi-3 Vision or SmolVLM, from its folder. `AddImage` puts a picture (the bytes of a PNG or JPEG file) before the text of the user's last message:
+
+```ruby
+use API.LocalModels, System.IO.Filesystem;
+
+class Look {
+  function : Main(args : String[]) ~ Nil {
+    generator := TextGenerator->New(args[0]);   # the model folder
+    if(<>generator->IsOpen()) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    leaving { generator->Close(); };
+    if(<>generator->AcceptsImages()) {
+      "this model takes text only"->ErrorLine();
+      return;
+    };
+
+    chat := ChatPrompt->New();
+    chat->AddUser("What is in this picture?");
+    chat->AddImage(FileReader->ReadBinaryFile(args[1]));
+
+    reply := generator->Chat(chat, generator->GetDefaultOptions()->SetMaxTokens(128));
+    if(reply = Nil) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    reply->GetText()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src look.obs -lib @local_models
+$ obr look.obe models/phi3v street.jpg
+```
+
+- `AddImage` returns false when the last message is not the user's, or there are no bytes; `Chat` and `Stream` on that conversation then fail with the reason.
+- A message may have several pictures, and earlier messages keep theirs. `GetImageCount()` and `GetImage(message, number)` give them back.
+- Do not write a picture mark such as `<|image_1|>` or `<image>` in a message: the generator writes them, and a message that holds one is refused.
+- Streaming, options and the reply are as for text. `GetInputTokens()` counts the picture's tokens, which are many: about 1,000 to 2,500 for one photograph. A prompt longer than the context is refused before the vision graph runs.
+- A picture given to a text-only model is an error.
+- Each call runs the vision graph again for every picture in the conversation.
+
+### The folders that work
+
+| Processor | Models | What happens to a picture |
+|---|---|---|
+| `phi3v` | Phi-3 Vision | scaled to at most `num_crops` tiles of 336 pixels, padded with white, plus one view of the whole picture |
+| `idefics3` | SmolVLM, Idefics3 | longest edge resized, cut into tiles (512 pixels for SmolVLM), plus one view of the whole picture |
+
+Any other `image_processor_type` is refused by name. Proven on Phi-3 Vision 128K (the ONNX CPU and DirectML INT4 exports) and SmolVLM-256M-Instruct.
+
+| What | From |
+|---|---|
+| vision, embedding and decoder graphs | the model description's `graphs` (`vision`, `embedding`, `decoder`), else `genai_config.json`, else `onnx/vision_encoder.onnx`, `onnx/embed_tokens.onnx` and `onnx/decoder_model_merged.onnx` |
+| the processor | `image_processor_type` in `preprocessor_config.json` or `processor_config.json`, or the `Phi3ImageTransform` of an ONNX Runtime GenAI folder |
+| sizes, mean, deviation, filter | the same files |
+| image token, tokens for each tile | `config.json`, the processor config and the tokenizer |
+
+The publisher's Phi-3 Vision processor fixes the tile at 336 pixels and uses CLIP's mean and deviation; its exports do not say so, and these are the values used unless `preprocessor_config.json` sets `crop_size`, `image_mean` or `image_std`. A model description may name other graph files:
+
+```json
+{"graphs": {"vision": "vision_fp16.onnx", "embedding": "embed_fp16.onnx", "decoder": "decoder_q4.onnx"}}
+```
+
+The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs, and `kv_cache` set to `off` runs the whole sequence for each token, to compare with.
+
+- **Choose the export for the device.** Microsoft's `cpu-int4` Phi-3 Vision export runs on the CPU only: on DirectML its decoder fails with an ONNX Runtime error. Open it with `ep` set to `cpu`, or use the `directml-int4` export.
+- **It replaces `Phi3VisionSession`** of `API.Onnx`, which still works in 2026.12.1 and is deprecated. The replies are not identical: the old class resizes pictures differently from the model's publisher, and this one follows the publisher.
 
 ## Main classes
 
@@ -602,7 +676,7 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 |---|---|
 | `ModelStore` | `Add`, `Fetch`, `Update` a project's models; `GetNames`, `GetCommit`, `GetLicense`, `GetVariant`, `GetDescription`, `GetError` |
 | `ModelCache`, `CachedModel` | `List`, `Verify`, `Remove`; `GetCacheDir`, `GetError` |
-| `TextGenerator`, `TextOptions` | chat with a text model or have it continue a text |
+| `TextGenerator`, `TextOptions` | chat with a text or vision-language model, or have it continue a text |
 | `TextReply`, `TextStream` | what it wrote, at once or a piece at a time |
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
 | `ImageClassifier`, `ImageEmbedder` | name what is in a picture; a picture as numbers |

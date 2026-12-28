@@ -4545,6 +4545,9 @@
 				"AddAssistant": {
 					"descriptions": ["**Adds an earlier answer of the model's.**\n\n```method : public : AddAssistant(content:String) ~ Nil```\n\n\n\ncontent: String\n\nreturn: Nil"]
 				},
+				"AddImage": {
+					"descriptions": ["**Adds a picture to the user message just added, to be read before its text. The bytes are those of an image file (PNG, JPEG and the other formats API.OpenCV reads). A message can have several, in the order added. Only a vision-language model takes a picture; TextGenerator's AcceptsImages says whether one does.\n\nA picture that cannot be added also makes a later Chat or Stream of this conversation fail, so the model never answers without a picture it was meant to see.**\n\n```method : public : AddImage(image:Byte[]) ~ Bool```\n\n\n\nimage: Byte[]\n\nreturn: Bool"]
+				},
 				"AddMessage": {
 					"descriptions": ["**Adds a message with a role of the template's own, such as \"tool\".**\n\n```method : public : AddMessage(role:String, content:String) ~ Nil```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: Nil"]
 				},
@@ -4556,6 +4559,12 @@
 				},
 				"GetContent": {
 					"descriptions": ["**A message's text.**\n\n```method : public : GetContent(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
+				},
+				"GetImage": {
+					"descriptions": ["**A picture of a message.**\n\n```method : public : GetImage(index:Int, number:Int) ~ Byte[]```\n\n\n\nindex: Int\n\nnumber: Int\n\nreturn: Byte[]"]
+				},
+				"GetImageCount": {
+					"descriptions": ["**How many pictures the conversation has.**\n\n```method : public : GetImageCount() ~ Int```\n\n\n\nreturn: Int", "**How many pictures a message has.**\n\n```method : public : GetImageCount(index:Int) ~ Int```\n\n\n\nindex: Int\n\nreturn: Int"]
 				},
 				"GetRole": {
 					"descriptions": ["**A message's role.**\n\n```method : public : GetRole(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
@@ -4584,7 +4593,7 @@
 					"descriptions": ["**Reads a template of the caller's: parses it, and refuses what cannot be run. Test IsOpen before using it.**\n\n```New(source:String)```\n\n\n\nsource: String"]
 				},
 				"Render": {
-					"descriptions": ["**Renders a conversation, as apply_chat_template renders it: the template sees messages, add_generation_prompt, the special tokens, and tools and documents as None.**\n\n```method : public : Render(chat:ChatPrompt, add_generation_prompt:Bool) ~ String```\n\n\n\nchat: ChatPrompt\n\nadd_generation_prompt: Bool\n\nreturn: String"]
+					"descriptions": ["**Renders a conversation, as apply_chat_template renders it: the template sees messages, add_generation_prompt, the special tokens, and tools and documents as None. The content of a message with pictures is a list, {\"type\": \"image\"} for each and then {\"type\": \"text\", \"text\": ...}, as transformers gives it.**\n\n```method : public : Render(chat:ChatPrompt, add_generation_prompt:Bool) ~ String```\n\n\n\nchat: ChatPrompt\n\nadd_generation_prompt: Bool\n\nreturn: String"]
 				},
 				"RenderJson": {
 					"descriptions": ["**Renders with a context of the caller's, a JSON object whose members are the template's variables: messages, and whatever else the template reads (tools, enable_thinking). The special tokens are given too, add_generation_prompt is false, and tools and documents None, unless the context says otherwise. The members of an object keep their order, as Python's dictionaries do.**\n\n```method : public : RenderJson(context_json:String) ~ String```\n\n\n\ncontext_json: String\n\nreturn: String"]
@@ -4966,8 +4975,11 @@
 			}
 		},
 		"API.LocalModels.TextGenerator": {
-			"description": "A text model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nThe KV cache of a reply is freed when the reply is done, or when its stream is closed. A tokenizer caches what it has merged, so one generator is not to be used by two threads at once.",
+			"description": "A text or vision-language model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nA vision-language model has three graphs: a vision graph, an embedding graph and a decoder that takes inputs_embeds. AcceptsImages is then true, and a chat can have pictures (ChatPrompt's AddImage). Also read from the folder:\n\n| what | from | |---|---| | the three graphs | objeck_model.json's \"graphs\" ({\"vision\", \"embedding\", \"decoder\"}), else genai_config.json, else onnx/vision_encoder.onnx, onnx/embed_tokens.onnx and onnx/decoder_model_merged.onnx | | how a picture is prepared | image_processor_type of preprocessor_config.json or processor_config.json: Phi3VImageProcessor (Phi-3 Vision) or Idefics3ImageProcessor (SmolVLM) | | its sizes, tokens, mean and deviation | the same files, genai_config.json, config.json and the tokenizer |\n\nThe pictures' features replace the embeddings of the image tokens. Where DirectML cannot keep the decoder's KV cache (a graph with GroupQueryAttention), the whole sequence is run for every token, which the reply's IsKvCacheUsed reports; that goes for text models too.",
 			"functions": {
+				"AcceptsImages": {
+					"descriptions": ["**Whether the model takes pictures (ChatPrompt's AddImage).**\n\n```method : public : AcceptsImages() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"Chat": {
 					"descriptions": ["**Answers a conversation, written out by the model's chat template.**\n\n```method : public : Chat(chat:ChatPrompt, options:TextOptions) ~ TextReply```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextReply"]
 				},
@@ -4996,7 +5008,7 @@
 					"descriptions": ["**Whether the model opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime).**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, for a model whose template is missing or cannot be run. The folder's special tokens are given to it.**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
@@ -6931,6 +6943,32 @@
 				}
 			}
 		},
+		"API.Onnx.FeatureRows": {
+			"description": "A vision graph's output, held in the native library: the features of a picture, rows of numbers that a TokenGenerator puts into a prompt. They are not copied to the program. This is the low level of API.LocalModels' TextGenerator for a vision-language model, which is what a program should use.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the features. A sequence already started with them goes on.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the features were not made.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHandle": {
+					"descriptions": ["**The native handle, which TokenGenerator takes. 0 once closed.**\n\n```method : public : GetHandle() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetRows": {
+					"descriptions": ["**The number of rows: the image tokens the prompt needs for this picture.**\n\n```method : public : GetRows() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetWidth": {
+					"descriptions": ["**The numbers in each row, the model's hidden size.**\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the features were made.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Runs a vision graph and keeps one of its outputs. Test IsOpen before using it.**\n\n```New(session:Session, inputs:Vector&lt;Tensor&gt;, output:String)```\n\n\n\nsession: Session\n\ninputs: Vector&lt;Tensor&gt;\n\noutput: String"]
+				}
+			}
+		},
 		"API.Onnx.Half": {
 			"description": "IEEE 754 binary16 (FP16), converted exactly as a GPU or an FP16 model would.\n\nA model whose input or output is FP16 needs no help from this class: `Session->Run` and `DeviceTensor->Upload` convert from the model's declared type. It is for a program that wants the 16-bit patterns themselves, or to know what a value becomes in half precision: to pack a whole array once and reuse it, to upload with `UploadBits` and skip the conversion in the loop, to read an FP16 result with `DownloadBits`, or to check a half-precision result.\n\nRounding is to nearest, ties to even, from the Float itself (not through FP32, which would round twice): 65519.99 is 65504, the largest finite half; 65520 and above is infinity; below half of the smallest subnormal (2^-24) is a signed zero; a NaN stays a NaN and an infinity stays an infinity, with their signs.",
 			"functions": {
@@ -7129,7 +7167,7 @@
 			}
 		},
 		"API.Onnx.Phi3VisionSession": {
-			"description": "Phi-3 Vision multimodal session for image understanding and generation. Uses three separate ONNX models: vision encoder, text embedding, and text decoder. Accepts raw image bytes (JPEG/PNG) and pre-tokenized prompt tokens split into prefix (before image placeholder) and suffix (after image placeholder) segments.",
+			"description": "Deprecated: use API.LocalModels.TextGenerator, which reads a vision-language model's folder, formats the chat with its template and takes pictures with ChatPrompt->AddImage.\n\nPhi-3 Vision multimodal session for image understanding and generation. Uses three separate ONNX models: vision encoder, text embedding, and text decoder. Accepts raw image bytes (JPEG/PNG) and pre-tokenized prompt tokens split into prefix (before image placeholder) and suffix (after image placeholder) segments.",
 			"functions": {
 				"Generate": {
 					"descriptions": ["**Generate text tokens from an image and prompt tokens. The prompt is split into prefix tokens (before the image) and suffix tokens (after the image).**\n\n```method : public : Generate(image_bytes:Byte[], prefix_tokens:Int[], suffix_tokens:Int[], max_tokens:Int, temperature:Float, eos_tokens:Int[]) ~ API.Onnx.Phi3Result```\n\n\n\nimage_bytes: Byte[]\n\nprefix_tokens: Int[]\n\nsuffix_tokens: Int[]\n\nmax_tokens: Int\n\ntemperature: Float\n\neos_tokens: Int[]\n\nreturn: API.Onnx.Phi3Result"]
@@ -7237,7 +7275,7 @@
 			}
 		},
 		"API.Onnx.TokenGenerator": {
-			"description": "A text decoder run one token at a time, with the KV cache kept in the native library: the low level of API.LocalModels' TextGenerator, which is what a program should use. It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the context length are the caller's.\n\nThe graph says what it is fed: input_ids, and where it declares them attention_mask, position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a present.* output. A graph with any other input is refused, with the input's name.",
+			"description": "A text decoder run one token at a time, with the KV cache kept in the native library: the low level of API.LocalModels' TextGenerator, which is what a program should use. It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the context length are the caller's.\n\nA vision-language model's decoder takes embeddings in place of ids. Give the generator its embedding graph too, and start it with the FeatureRows of the pictures and the prompt's positions their rows belong to.\n\nThe graph says what it is fed: input_ids, and where it declares them attention_mask, position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a present.* output. A graph with any other input is refused, with the input's name.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Frees the KV cache. The session it was made on stays open.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -7252,16 +7290,16 @@
 					"descriptions": ["**Whether the generator was made.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor, drawing a seed. Test IsOpen before using it.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float", "**Constructor with a seed: the same seed, prompt and model give the same tokens.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float, seed:Int)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float\n\nseed: Int"]
+					"descriptions": ["**Constructor, drawing a seed. Test IsOpen before using it.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float", "**Constructor with a seed: the same seed, prompt and model give the same tokens.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float, seed:Int)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float\n\nseed: Int", "**Constructor for a decoder that takes embeddings (a vision-language model), drawing a seed. The embedding graph makes rows from token ids; one that also takes image_features puts the features in place itself, otherwise the generator writes them over the rows at the positions given to Start. Test IsOpen before using it.**\n\n```New(session:Session, embedder:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float, kv_cache:Bool)```\n\n\n\nsession: Session\n\nembedder: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float\n\nkv_cache: Bool", "**As above, with a seed: the same seed, prompt, pictures and model give the same tokens.**\n\n```New(session:Session, embedder:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float, kv_cache:Bool, seed:Int)```\n\n\n\nsession: Session\n\nembedder: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float\n\nkv_cache: Bool\n\nseed: Int"]
 				},
 				"Next": {
 					"descriptions": ["**Runs the model and chooses the next token.**\n\n```method : public : Next() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Start": {
-					"descriptions": ["**Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nreturn: Bool"]
+					"descriptions": ["**Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nreturn: Bool", "**Starts a sequence with pictures in it, for a generator made with an embedding graph. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[], features:FeatureRows[], positions:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nfeatures: FeatureRows[]\n\npositions: Int[]\n\nreturn: Bool"]
 				},
 				"UsesKvCache": {
-					"descriptions": ["**Whether the graph has a KV cache, so that each token is run by itself. Without one the whole sequence is run again for every token.**\n\n```method : public : UsesKvCache() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Whether a KV cache is used, so that each token is run by itself. Without one the whole sequence is run again for every token: for a graph with no cache, when it was turned off, and for a graph with GroupQueryAttention on DirectML, whose cache would give wrong text.**\n\n```method : public : UsesKvCache() ~ Bool```\n\n\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -8925,6 +8963,9 @@
 				},
 				"Resize": {
 					"descriptions": ["**Resizes an image**\n\n```method : public : Resize(sz:Size, fx:Float, fy:Float, interpolation:InterpolationFlags) ~ API.OpenCV.Image```\n\n\n\nsz: Size\n\nfx: Float\n\nfy: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image\n\n```\nimage := Image->Load(\"photo.jpg\");\nresized := image->Resize(Size->New(320, 240));\nresized->Save(\"thumb.jpg\");\n```", "**Resizes an image**\n\n```method : public : Resize(fx:Float, fy:Float, interpolation:InterpolationFlags) ~ API.OpenCV.Image```\n\n\n\nfx: Float\n\nfy: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image", "**Resizes an image**\n\n```method : public : Resize(f:Float, ) ~ API.OpenCV.Image```\n\n\n\nf: Float\n\ninterpolation: InterpolationFlags\n\nreturn: API.OpenCV.Image"]
+				},
+				"ResizePlanes": {
+					"descriptions": ["**Resizes planes of numbers stored one after another (CHW), bicubically, with torch's kernel and edges (align_corners false, no antialiasing). For a tensor of pixels that has already been normalized; Resample resizes an image.**\n\n```function : ResizePlanes(planes:Float[], channels:Int, rows:Int, cols:Int, new_rows:Int, new_cols:Int) ~ Float[]```\n\n\n\nplanes: Float[]\n\nchannels: Int\n\nrows: Int\n\ncols: Int\n\nnew_rows: Int\n\nnew_cols: Int\n\nreturn: Float[]"]
 				},
 				"Rows": {
 					"descriptions": ["**Gets image rows**\n\n```method : public : Rows() ~ Int```\n\n\n\nreturn: Int"]
@@ -32205,6 +32246,12 @@
 				"file": "onnx.obl"
 			}
 		],
+		"FeatureRows": [
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
+			}
+		],
 		"Half": [
 			{
 				"bundle": "API.Onnx",
@@ -38693,6 +38740,7 @@
 		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
 		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
 		"GetPartial": ["API.AI.AiReply"],
+		"GetProblem": ["API.LocalModels.ChatPrompt"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRecorder": ["API.AI.AiRequest"],

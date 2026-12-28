@@ -1967,7 +1967,10 @@ static void phi3_text_inf(VMContext& context) {
       }
 
       const bool has_kv = model_info.past_kv_consistent();
-      const bool use_kv_cache = has_kv && model_info.present_kv_consistent();
+      // not where a cache that grows gives wrong output without an error (see onnx_new_session)
+      SessionRecord record;
+      const bool cache_wrong = registry_find(session, record) && record.growing_cache_wrong;
+      const bool use_kv_cache = has_kv && model_info.present_kv_consistent() && !cache_wrong;
 
       std::wcerr << L"=> SLM model: " << model_info.num_layers << L" layers, "
                  << model_info.num_kv_heads << L" kv_heads, head_dim=" << model_info.head_dim

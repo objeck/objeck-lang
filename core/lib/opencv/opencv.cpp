@@ -1834,6 +1834,63 @@ extern "C" {
       }
    }
 
+   // Resizes planes of numbers, one after another (CHW), bicubically. This is the resize a
+   // tensor of pixels gets after normalization, where an 8-bit image resize would round
+   // (the Phi-3 Vision global view): OpenCV's INTER_CUBIC on floats uses the same kernel
+   // and edges as torch's bicubic with align_corners=False.
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_resize_planes(VMContext& context) {
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
+      output_holder[0] = 0;
+
+      APITOOLS_ARRAY(data_array, 1, APITOOLS_FLOAT_ARRAY);
+      const long long channels = (long long)APITools_GetIntValue(context, 2);
+      const long long rows = (long long)APITools_GetIntValue(context, 3);
+      const long long cols = (long long)APITools_GetIntValue(context, 4);
+      const long long new_rows = (long long)APITools_GetIntValue(context, 5);
+      const long long new_cols = (long long)APITools_GetIntValue(context, 6);
+      APITOOLS_ARGS_OK;
+
+      if(!data_array || channels < 1 || channels > 16 || !image_size_ok(cols, rows) || !image_size_ok(new_cols, new_rows) ||
+         APITools_GetArraySize(data_array) != (size_t)(channels * rows * cols)) {
+         return;
+      }
+      const double* data = reinterpret_cast<const double*>(data_array + ARRAY_HEADER_OFFSET);
+
+      try {
+         const size_t from_pixels = (size_t)(rows * cols);
+         const size_t to_pixels = (size_t)(new_rows * new_cols);
+         std::vector<cv::Mat> planes;
+         for(long long c = 0; c < channels; ++c) {
+            cv::Mat plane((int)rows, (int)cols, CV_32F);
+            float* into = plane.ptr<float>();
+            for(size_t i = 0; i < from_pixels; ++i) {
+               into[i] = (float)data[(size_t)c * from_pixels + i];
+            }
+            cv::Mat resized;
+            cv::resize(plane, resized, cv::Size((int)new_cols, (int)new_rows), 0, 0, cv::INTER_CUBIC);
+            planes.push_back(resized);
+         }
+
+         size_t* float_array = APITools_MakeFloatArray(context, (size_t)channels * to_pixels);
+         double* out = reinterpret_cast<double*>(float_array + ARRAY_HEADER_OFFSET);
+         for(long long c = 0; c < channels; ++c) {
+            for(int y = 0; y < (int)new_rows; ++y) {
+               const float* from = planes[(size_t)c].ptr<float>(y);
+               for(int x = 0; x < (int)new_cols; ++x) {
+                  out[(size_t)c * to_pixels + (size_t)y * (size_t)new_cols + (size_t)x] = from[x];
+               }
+            }
+         }
+         output_holder[0] = (size_t)float_array;
+      }
+      catch(const std::exception&) {
+         // the caller gets Nil
+      }
+   }
+
    // Warps an image so that the points 'from' land on the points 'to', by the similarity
    // (rotation, scale and shift) that fits them best, as face alignment does it
 #ifdef _WIN32

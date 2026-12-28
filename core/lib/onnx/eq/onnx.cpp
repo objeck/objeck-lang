@@ -20,6 +20,7 @@ namespace fs = std::filesystem;
 
 // The generic generator: a text decoder run one token at a time
 #include "token_generator.h"
+#include "graph_scan.h"
 
 //
 // Execution provider selection. Every provider this library can request, as the
@@ -511,6 +512,11 @@ extern "C" {
          }
          registry_add(session, ep, device_id);
 
+         // DirectML's GroupQueryAttention gives wrong logits for a cache that grows
+         if(ep == "dml" && model_uses_operator(model_path, "GroupQueryAttention")) {
+            registry_set_growing_cache_wrong(session);
+         }
+
          APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }
       catch(const std::exception& ex) {
@@ -713,6 +719,36 @@ extern "C" {
 #endif
    void onnx_generator_close(VMContext& context) {
       generator_close(context);
+   }
+
+   // A vision-language model: the decoder behind an embedding graph, and the features of
+   // its pictures (embedding_input.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_new_embedded(VMContext& context) {
+      generator_new_embedded(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_start_embedded(VMContext& context) {
+      generator_start_embedded(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_features_new(VMContext& context) {
+      features_new(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_features_close(VMContext& context) {
+      features_close(context);
    }
 
    // Phi-3 text inference

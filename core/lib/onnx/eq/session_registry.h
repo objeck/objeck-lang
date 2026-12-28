@@ -26,8 +26,9 @@ struct SessionRecord {
    int device_id;
    int live;                // dependants: device tensors and IO bindings
    bool close_pending;
+   bool growing_cache_wrong;   // a generator must run the whole sequence each time
 
-   SessionRecord() : device_id(0), live(0), close_pending(false) {}
+   SessionRecord() : device_id(0), live(0), close_pending(false), growing_cache_wrong(false) {}
 };
 
 static std::mutex& registry_mutex() {
@@ -57,6 +58,15 @@ static bool registry_find(const Ort::Session* session, SessionRecord& out) {
    }
    out = it->second;
    return true;
+}
+
+// Marks a session whose attention gives wrong results with a KV cache that grows
+static void registry_set_growing_cache_wrong(const Ort::Session* session) {
+   std::lock_guard<std::mutex> guard(registry_mutex());
+   auto it = registry_map().find(session);
+   if(it != registry_map().end()) {
+      it->second.growing_cache_wrong = true;
+   }
 }
 
 // A dependant starts. False when the session is closing or unknown: nothing new may

@@ -1,0 +1,978 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Vision-language models: the part of TextGenerator that a folder with a vision graph adds.
+# It finds the three graphs, turns each picture into the vision graph's inputs as the model's
+# processor does, and writes the prompt's token ids with a place for every row of the
+# picture's features. The features stay in the native library (API.Onnx.FeatureRows), and
+# the generator there puts them into the embeddings the decoder starts from.
+#
+# A processor is one family's rule for both halves: the pixels and the tokens. Two are
+# written, "phi3v" and "idefics3" (SmolVLM); a folder that names another is refused.
+# Nothing here is public API.
+~~#
+
+use Collection;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Data.JSON;
+use System.IO.Filesystem;
+
+# The bundle's description is in local_models_store.obs
+bundle API.LocalModels {
+	# what a processor made of one picture: the vision graph's inputs, and how many image
+	# tokens the prompt gets for it
+	class : private : Picture {
+		@inputs : Vector<Tensor>;
+		@tokens : Int;
+		@rows : Int;
+		@columns : Int;
+
+		New(inputs : Vector<Tensor>, tokens : Int, rows : Int, columns : Int) {
+			@inputs := inputs;
+			@tokens := tokens;
+			@rows := rows;
+			@columns := columns;
+		}
+
+		method : public : GetInputs() ~ Vector<Tensor> {
+			return @inputs;
+		}
+
+		method : public : GetTokens() ~ Int {
+			return @tokens;
+		}
+
+		# the tiles of the picture, for a processor that lays them out in the prompt
+		method : public : GetRows() ~ Int {
+			return @rows;
+		}
+
+		method : public : GetColumns() ~ Int {
+			return @columns;
+		}
+	}
+
+	# a prompt with pictures, ready for the generator
+	class : private : PicturePrompt {
+		@text : String;
+		@ids : Int[];
+		@positions : Int[];
+		@features : Vector<FeatureRows>;
+
+		New(text : String, ids : Int[], positions : Int[], features : Vector<FeatureRows>) {
+			@text := text;
+			@ids := ids;
+			@positions := positions;
+			@features := features;
+		}
+
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		method : public : GetIds() ~ Int[] {
+			return @ids;
+		}
+
+		method : public : GetPositions() ~ Int[] {
+			return @positions;
+		}
+
+		method : public : GetFeatures() ~ FeatureRows[] {
+			features := FeatureRows->New[@features->Size()];
+			each(i : features) {
+				features[i] := @features->Get(i);
+			};
+			return features;
+		}
+
+		method : public : Close() ~ Nil {
+			each(i : @features) {
+				@features->Get(i)->Close();
+			};
+		}
+	}
+
+	# one family's way of giving a model a picture
+	class : private : PictureProcessor {
+		@error : String;
+
+		New() {
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : Refuse(reason : String) ~ Picture {
+			@error := reason;
+			return Nil;
+		}
+
+		# the names of the vision graph's inputs, from genai_config.json where it says
+		method : virtual : public : SetNames(names : JsonElement) ~ Nil;
+
+		# a picture's bytes as the vision graph's inputs; Nil with the reason
+		method : virtual : public : Prepare(image : Byte[]) ~ Picture;
+
+		# the text the model is given for a conversation, and its ids: image_at marks the
+		# ids that a picture's features replace. Nil with the reason
+		method : virtual : public : Write(chat : ChatPrompt, pictures : Vector<Picture>, template : ChatTemplate,
+			tokenizer : TextTokenizer, ids : IntVector, image_at : IntVector) ~ String;
+
+		function : private : Rename(names : JsonElement, name : String) ~ String {
+			given := ImageSettings->Text(names, name);
+			return given = Nil ? name : given;
+		}
+
+		method : Picked(names : JsonElement, name : String) ~ String {
+			return Rename(names, name);
+		}
+
+		# the template's text for a conversation, or Nil
+		method : Rendered(chat : ChatPrompt, template : ChatTemplate) ~ String {
+			text := template->Render(chat, true);
+			if(text = Nil) {
+				@error := template->GetError();
+			};
+			return text;
+		}
+
+		# the ids of a piece of a prompt, added to 'ids'
+		method : Tokens(text : String, tokenizer : TextTokenizer, ids : IntVector) ~ Bool {
+			if(text->Size() = 0) {
+				return true;
+			};
+			encoded := tokenizer->Encode(text, false);
+			if(encoded = Nil) {
+				@error := tokenizer->GetError();
+				return false;
+			};
+			each(i : encoded) {
+				ids->AddBack(encoded[i]);
+			};
+			return true;
+		}
+	}
+
+	# Phi-3 Vision, as microsoft/Phi-3-vision's image_processing_phi3_v.py does it. A picture
+	# is scaled to at most 'crops' tiles keeping its shape, padded with white to whole tiles,
+	# and given to the model as one view of all of it followed by the tiles, row by row. In
+	# the prompt it is one run of tokens where <|image_N|> was written.
+	class : private : Phi3VProcessor from PictureProcessor {
+		@tile : Int;
+		@crops : Int;
+		@side : Int;           # the image tokens of a tile are side * side
+		@mean : Float[];
+		@std : Float[];
+		@pixels_name : String;
+		@sizes_name : String;
+		@pad_id : Int;
+
+		New(tile : Int, crops : Int, side : Int, mean : Float[], std : Float[], pad_id : Int) {
+			Parent();
+			@tile := tile;
+			@crops := crops;
+			@side := side;
+			@mean := mean;
+			@std := std;
+			@pad_id := pad_id;
+			@pixels_name := "pixel_values";
+			@sizes_name := "image_sizes";
+		}
+
+		method : public : SetNames(names : JsonElement) ~ Nil {
+			@pixels_name := Picked(names, "pixel_values");
+			@sizes_name := Picked(names, "image_sizes");
+		}
+
+		method : public : Prepare(image : Byte[]) ~ Picture {
+			decoded := ImagePreprocessor->Decode(image);
+			if(decoded = Nil) {
+				return Refuse("an image could not be decoded");
+			};
+			width := decoded->Columns();
+			height := decoded->Rows();
+			if(width < 1 | height < 1 | width > 32768 | height > 32768) {
+				return Refuse("an image of {$width}x{$height} pixels is not supported");
+			};
+
+			# a tall picture is handled on its side, and turned back afterwards
+			turned := width < height;
+			if(turned) {
+				decoded := Turn(decoded);
+				if(decoded = Nil) {
+					return Refuse("an image could not be resized");
+				};
+				swapped := width;
+				width := height;
+				height := swapped;
+			};
+
+			# the most tiles across with all of the picture's tiles within 'crops'
+			ratio := width->As(Float) / height;
+			scale := 1;
+			while(scale * (scale / ratio)->Ceil()->As(Int) <= @crops) {
+				scale += 1;
+			};
+			scale -= 1;
+			new_width := scale * @tile;
+			new_height := (new_width / ratio)->As(Int);
+			if(scale < 1 | new_height < 1) {
+				return Refuse("an image of {$width}x{$height} pixels is too narrow for the model");
+			};
+
+			resized := decoded->Resample(new_width, new_height, ResampleFilter->BILINEAR);
+			if(resized = Nil) {
+				return Refuse("an image could not be resized");
+			};
+			padded_height := (new_height + @tile - 1) / @tile * @tile;
+			top := (padded_height - new_height) / 2;
+			padded := resized->Pad(0, top, 0, padded_height - new_height - top, 255);
+			if(padded = Nil) {
+				return Refuse("an image could not be padded");
+			};
+			if(turned) {
+				padded := Turn(padded);
+				if(padded = Nil) {
+					return Refuse("an image could not be resized");
+				};
+			};
+
+			width := padded->Columns();
+			height := padded->Rows();
+			planes := padded->ToTensor(true, true, 1.0 / 255.0, @mean, @std);
+			if(planes = Nil) {
+				return Refuse("an image could not be read as pixels");
+			};
+
+			rows := height / @tile;
+			columns := width / @tile;
+			area := @tile * @tile;
+			# [1, crops + 1, 3, tile, tile]: the whole picture, its tiles, then zeros
+			pixels := Float->New[(@crops + 1) * 3 * area];
+			whole := Image->ResizePlanes(planes, 3, height, width, @tile, @tile);
+			if(whole = Nil) {
+				return Refuse("an image could not be resized");
+			};
+			Runtime->Copy(pixels, 0, whole, 0, whole->Size());
+
+			for(row := 0; row < rows; row += 1;) {
+				for(column := 0; column < columns; column += 1;) {
+					for(channel := 0; channel < 3; channel += 1;) {
+						target_at := ((1 + row * columns + column) * 3 + channel) * area;
+						source_at := channel * width * height + row * @tile * width + column * @tile;
+						for(y := 0; y < @tile; y += 1;) {
+							Runtime->Copy(pixels, target_at + y * @tile, planes, source_at + y * width, @tile);
+						};
+					};
+				};
+			};
+
+			inputs := Vector->New()<Tensor>;
+			inputs->AddBack(Tensor->New(@pixels_name, [1, @crops + 1, 3, @tile, @tile], pixels));
+			inputs->AddBack(Tensor->New(@sizes_name, [1, 2], [height, width]));
+
+			# the tiles' tokens, the whole view's, a mark after each of its lines, and one between
+			tokens := (rows * columns + 1) * @side * @side + 1 + (rows + 1) * @side;
+			return Picture->New(inputs, tokens, rows, columns);
+		}
+
+		# rows for columns
+		function : Turn(image : Image) ~ Image {
+			return image->WarpAffine([0.0, 1.0, 0.0, 1.0, 0.0, 0.0], image->Rows(), image->Columns());
+		}
+
+		method : public : Write(chat : ChatPrompt, pictures : Vector<Picture>, template : ChatTemplate,
+				tokenizer : TextTokenizer, ids : IntVector, image_at : IntVector) ~ String {
+			# the chat again, with a placeholder for each picture before its message's text
+			written := ChatPrompt->New();
+			number := 0;
+			for(i := 0; i < chat->Size(); i += 1;) {
+				content := chat->GetContent(i);
+				if(HasPlaceholder(content)) {
+					@error := "a message holds <|image_N|>, which stands for a picture: add the picture with AddImage and leave the mark out";
+					return Nil;
+				};
+				count := chat->GetImageCount(i);
+				if(count > 0) {
+					marked := String->New();
+					for(j := 0; j < count; j += 1;) {
+						number += 1;
+						marked->Append("<|image_{$number}|>\n");
+					};
+					marked->Append(content);
+					content := marked;
+				};
+				written->AddMessage(chat->GetRole(i), content);
+			};
+			text := Rendered(written, template);
+			if(text = Nil) {
+				return Nil;
+			};
+
+			# the text between the placeholders is tokenized by itself
+			pad := tokenizer->GetId("<|image|>");
+			pad := pad < 0 ? @pad_id : pad;
+			rest := text;
+			for(k := 0; k < pictures->Size(); k += 1;) {
+				next := k + 1;
+				mark := "<|image_{$next}|>";
+				at := rest->Find(mark);
+				if(at < 0) {
+					@error := "the chat template left out a picture's message";
+					return Nil;
+				};
+				if(<>Tokens(rest->SubString(0, at), tokenizer, ids)) {
+					return Nil;
+				};
+				tokens := pictures->Get(k)->GetTokens();
+				for(t := 0; t < tokens; t += 1;) {
+					image_at->AddBack(ids->Size());
+					ids->AddBack(pad);
+				};
+				start := at + mark->Size();
+				rest := rest->SubString(start, rest->Size() - start);
+			};
+			if(<>Tokens(rest, tokenizer, ids)) {
+				return Nil;
+			};
+			return text;
+		}
+
+		# whether the text holds <|image_ digits |>
+		function : private : HasPlaceholder(text : String) ~ Bool {
+			rest := text;
+			at := rest->Find("<|image_");
+			while(at >= 0) {
+				i := at + 8;
+				digits := 0;
+				while(i < rest->Size() & rest->Get(i) >= '0' & rest->Get(i) <= '9') {
+					i += 1;
+					digits += 1;
+				};
+				if(digits > 0 & i + 1 < rest->Size()) {
+					if(rest->Get(i) = '|' & rest->Get(i + 1) = '>') {
+						return true;
+					};
+				};
+				rest := rest->SubString(at + 1, rest->Size() - at - 1);
+				at := rest->Find("<|image_");
+			};
+			return false;
+		}
+	}
+
+	# Idefics3 (SmolVLM), as transformers' Idefics3ImageProcessor and Idefics3Processor do it.
+	# A picture's longest edge is resized, then the picture is brought to whole tiles and cut,
+	# with one view of all of it after the tiles. In the prompt each tile is a mark, its row
+	# and column and a fixed run of image tokens, in place of the template's <image>.
+	class : private : Idefics3Processor from PictureProcessor {
+		@longest : Int;
+		@tile : Int;
+		@filter : ResampleFilter;
+		@split : Bool;
+		@resize : Bool;
+		@scale : Float;
+		@mean : Float[];
+		@std : Float[];
+		@features : Int;       # image tokens of a tile
+		@image_id : Int;
+		@image_token : String;
+		@pixels_name : String;
+		@mask_name : String;
+
+		New(longest : Int, tile : Int, filter : ResampleFilter, split : Bool, resize : Bool, scale : Float,
+				mean : Float[], std : Float[], features : Int, image_id : Int, image_token : String) {
+			Parent();
+			@longest := longest;
+			@tile := tile;
+			@filter := filter;
+			@split := split;
+			@resize := resize;
+			@scale := scale;
+			@mean := mean;
+			@std := std;
+			@features := features;
+			@image_id := image_id;
+			@image_token := image_token;
+			@pixels_name := "pixel_values";
+			@mask_name := "pixel_attention_mask";
+		}
+
+		method : public : SetNames(names : JsonElement) ~ Nil {
+			@pixels_name := Picked(names, "pixel_values");
+			@mask_name := Picked(names, "pixel_attention_mask");
+		}
+
+		method : public : Prepare(image : Byte[]) ~ Picture {
+			decoded := ImagePreprocessor->Decode(image);
+			if(decoded = Nil) {
+				return Refuse("an image could not be decoded");
+			};
+			width := decoded->Columns();
+			height := decoded->Rows();
+			if(width < 1 | height < 1 | width > 32768 | height > 32768) {
+				return Refuse("an image of {$width}x{$height} pixels is not supported");
+			};
+
+			if(@resize) {
+				# the longest edge to 'longest', the other one even
+				ratio := width->As(Float) / height;
+				if(width >= height) {
+					width := @longest;
+					height := (width / ratio)->As(Int);
+					height += height % 2;
+				}
+				else {
+					height := @longest;
+					width := (height * ratio)->As(Int);
+					width += width % 2;
+				};
+				# never past 4096
+				ratio := width->As(Float) / height;
+				if(width >= height & width > 4096) {
+					width := 4096;
+					height := (width / ratio)->As(Int);
+				}
+				else if(height > width & height > 4096) {
+					height := 4096;
+					width := (height * ratio)->As(Int);
+				};
+				decoded := Resized(decoded, width, height);
+				if(decoded = Nil) {
+					return Refuse("an image of this shape could not be resized for the model");
+				};
+				width := decoded->Columns();
+				height := decoded->Rows();
+			};
+
+			rows := 0;
+			columns := 0;
+			if(@split) {
+				# to whole tiles
+				ratio := width->As(Float) / height;
+				if(width >= height) {
+					width := (width + @tile - 1) / @tile * @tile;
+					height := (width / ratio)->As(Int);
+					height := (height + @tile - 1) / @tile * @tile;
+				}
+				else {
+					height := (height + @tile - 1) / @tile * @tile;
+					width := (height * ratio)->As(Int);
+					width := (width + @tile - 1) / @tile * @tile;
+				};
+				decoded := Resized(decoded, width, height);
+				if(decoded = Nil) {
+					return Refuse("an image of this shape could not be resized for the model");
+				};
+				if(width > @tile | height > @tile) {
+					rows := height / @tile;
+					columns := width / @tile;
+					if(rows > 6 | columns > 6 | rows < 1 | columns < 1) {
+						return Refuse("an image cut into {$rows} rows and {$columns} columns of tiles is more than the model's 6 by 6");
+					};
+				};
+			};
+
+			whole := Resized(decoded, @tile, @tile);
+			if(whole = Nil) {
+				return Refuse("an image could not be resized");
+			};
+
+			frames := rows * columns + 1;
+			area := @tile * @tile;
+			pixels := Float->New[frames * 3 * area];
+			if(rows > 0) {
+				planes := decoded->ToTensor(true, true, @scale, @mean, @std);
+				if(planes = Nil) {
+					return Refuse("an image could not be read as pixels");
+				};
+				for(row := 0; row < rows; row += 1;) {
+					for(column := 0; column < columns; column += 1;) {
+						for(channel := 0; channel < 3; channel += 1;) {
+							target_at := ((row * columns + column) * 3 + channel) * area;
+							source_at := channel * width * height + row * @tile * width + column * @tile;
+							for(y := 0; y < @tile; y += 1;) {
+								Runtime->Copy(pixels, target_at + y * @tile, planes, source_at + y * width, @tile);
+							};
+						};
+					};
+				};
+			};
+			last := whole->ToTensor(true, true, @scale, @mean, @std);
+			if(last = Nil) {
+				return Refuse("an image could not be read as pixels");
+			};
+			Runtime->Copy(pixels, (frames - 1) * 3 * area, last, 0, last->Size());
+
+			mask := Float->New[frames * area];
+			each(i : mask) {
+				mask[i] := 1.0;
+			};
+			inputs := Vector->New()<Tensor>;
+			inputs->AddBack(Tensor->New(@pixels_name, [1, frames, 3, @tile, @tile], pixels));
+			inputs->AddBack(Tensor->New(@mask_name, "BOOL", [1, frames, @tile, @tile], mask));
+			return Picture->New(inputs, frames * @features, rows, columns);
+		}
+
+		method : Resized(image : Image, width : Int, height : Int) ~ Image {
+			if(width < 1 | height < 1) {
+				return Nil;
+			};
+			if(width = image->Columns() & height = image->Rows()) {
+				return image;
+			};
+			return image->Resample(width, height, @filter);
+		}
+
+		method : public : Write(chat : ChatPrompt, pictures : Vector<Picture>, template : ChatTemplate,
+				tokenizer : TextTokenizer, ids : IntVector, image_at : IntVector) ~ String {
+			for(i := 0; i < chat->Size(); i += 1;) {
+				if(chat->GetContent(i)->Find(@image_token) >= 0) {
+					@error := "a message holds {$@image_token}, which stands for a picture: add the picture with AddImage and leave the mark out";
+					return Nil;
+				};
+			};
+			# the template writes one image_token for each picture
+			text := Rendered(chat, template);
+			if(text = Nil) {
+				return Nil;
+			};
+
+			full := String->New();
+			rest := text;
+			for(k := 0; k < pictures->Size(); k += 1;) {
+				at := rest->Find(@image_token);
+				if(at < 0) {
+					@error := "the chat template wrote no {$@image_token} for a picture";
+					return Nil;
+				};
+				full->Append(rest->SubString(0, at));
+				Layout(pictures->Get(k), full);
+				start := at + @image_token->Size();
+				rest := rest->SubString(start, rest->Size() - start);
+			};
+			if(rest->Find(@image_token) >= 0) {
+				@error := "the chat template wrote more {$@image_token} marks than there are pictures";
+				return Nil;
+			};
+			full->Append(rest);
+
+			start := ids->Size();
+			if(<>Tokens(full, tokenizer, ids)) {
+				return Nil;
+			};
+			for(i := start; i < ids->Size(); i += 1;) {
+				if(ids->Get(i) = @image_id) {
+					image_at->AddBack(i);
+				};
+			};
+			return text;
+		}
+
+		method : Layout(picture : Picture, out : String) ~ Nil {
+			rows := picture->GetRows();
+			columns := picture->GetColumns();
+			for(row := 1; row <= rows; row += 1;) {
+				for(column := 1; column <= columns; column += 1;) {
+					out->Append("<fake_token_around_image><row_{$row}_col_{$column}>");
+					Run(out);
+				};
+				out->Append("\n");
+			};
+			if(rows > 0) {
+				out->Append("\n");
+			};
+			out->Append("<fake_token_around_image><global-img>");
+			Run(out);
+			out->Append("<fake_token_around_image>");
+		}
+
+		method : Run(out : String) ~ Nil {
+			for(i := 0; i < @features; i += 1;) {
+				out->Append(@image_token);
+			};
+		}
+	}
+
+	# The vision and embedding graphs of a folder, and its processor. TextGenerator holds one
+	# for a vision-language model.
+	class : private : VisionLanguage {
+		@vision : Session;
+		@embedder : Session;
+		@processor : PictureProcessor;
+		@output : String;
+		@error : String;
+
+		New() {
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : GetEmbedder() ~ Session {
+			return @embedder;
+		}
+
+		method : public : Close() ~ Nil {
+			if(@vision <> Nil) {
+				@vision->Close();
+			};
+			if(@embedder <> Nil) {
+				@embedder->Close();
+			};
+		}
+
+		method : Fail(reason : String) ~ Bool {
+			@error := reason;
+			return false;
+		}
+
+		# Where the folder's three graphs are: objeck_model.json's "graphs", else
+		# genai_config.json's, else the names Hugging Face exports use. An array of the vision,
+		# embedding and decoder paths; an empty array for a folder with no vision graph; Nil
+		# with the reason
+		method : public : Find(folder : String, description : JsonElement, description_name : String,
+				genai_model : JsonElement) ~ String[] {
+			keys := ["vision", "embedding", "decoder"];
+			names := String->New[3];
+			source : String;
+
+			graphs := ImageSettings->Member(description, "graphs");
+			genai_vision := ImageSettings->Member(genai_model, "vision");
+			if(graphs <> Nil) {
+				source := "{$description_name}: \"graphs\"";
+				each(i : keys) {
+					names[i] := ImageSettings->Text(graphs, keys[i]);
+				};
+			}
+			else if(genai_vision <> Nil) {
+				source := "genai_config.json";
+				each(i : keys) {
+					names[i] := ImageSettings->Text(ImageSettings->Member(genai_model, keys[i]), "filename");
+				};
+			}
+			else if(File->Exists("{$folder}onnx/vision_encoder.onnx")) {
+				source := "the folder";
+				names := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
+			}
+			else {
+				return String->New[0];
+			};
+
+			paths := String->New[3];
+			each(i : names) {
+				name := names[i];
+				if(name = Nil) {
+					Fail("{$source} names no {$keys[i]} graph; a vision-language model has a vision, an embedding and a decoder graph");
+					return Nil;
+				};
+				if(name->Size() = 0 | name->Has("..") | name->StartsWith('/') | name->StartsWith('\\') | name->Has(':')) {
+					Fail("{$source}: the {$keys[i]} graph '{$name}' is not a file of the folder");
+					return Nil;
+				};
+				paths[i] := "{$folder}{$name}";
+				if(<>File->Exists(paths[i])) {
+					Fail("'{$folder}' has no '{$name}', the {$keys[i]} graph {$source} names");
+					return Nil;
+				};
+			};
+			return paths;
+		}
+
+		# reads the processor and opens the two graphs
+		method : public : Open(folder : String, vision : String, embedding : String, options : Map<String, String>,
+				model_config : JsonElement, genai_model : JsonElement, tokenizer : TextTokenizer) ~ Bool {
+			if(<>ReadProcessor(folder, model_config, genai_model, tokenizer)) {
+				return false;
+			};
+
+			genai_vision := ImageSettings->Member(genai_model, "vision");
+			@processor->SetNames(ImageSettings->Member(genai_vision, "inputs"));
+			outputs := ImageSettings->Member(genai_vision, "outputs");
+			if(outputs <> Nil) {
+				@output := ImageSettings->Text(outputs, "visual_features");
+				@output := @output = Nil ? ImageSettings->Text(outputs, "image_features") : @output;
+			};
+
+			@vision := Session->New(vision, options);
+			if(<>@vision->IsOpen()) {
+				return Fail("the graph '{$vision}' did not open; the reason was written to the error stream");
+			};
+			@embedder := Session->New(embedding, options);
+			if(<>@embedder->IsOpen()) {
+				return Fail("the graph '{$embedding}' did not open; the reason was written to the error stream");
+			};
+			return true;
+		}
+
+		# The prompt of a conversation with its pictures' features. 'limit' is the model's
+		# context: a prompt that cannot fit is refused before the vision graph runs.
+		method : public : Prompt(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ PicturePrompt {
+			@error := Nil;
+			pictures := Vector->New()<Picture>;
+			total := 0;
+			for(i := 0; i < chat->Size(); i += 1;) {
+				count := chat->GetImageCount(i);
+				for(j := 0; j < count; j += 1;) {
+					picture := @processor->Prepare(chat->GetImage(i, j));
+					if(picture = Nil) {
+						@error := @processor->GetError();
+						return Nil;
+					};
+					total += picture->GetTokens();
+					if(total >= limit) {
+						@error := "the pictures alone are {$total} tokens or more and the model's context is {$limit}";
+						return Nil;
+					};
+					pictures->AddBack(picture);
+				};
+			};
+
+			ids := IntVector->New();
+			image_at := IntVector->New();
+			text := @processor->Write(chat, pictures, template, tokenizer, ids, image_at);
+			if(text = Nil) {
+				@error := @processor->GetError();
+				return Nil;
+			};
+			if(image_at->Size() <> total) {
+				@error := "the prompt has {$image_at->Size()} image tokens and the pictures are {$total}";
+				return Nil;
+			};
+
+			features := Vector->New()<FeatureRows>;
+			each(i : pictures) {
+				picture := pictures->Get(i);
+				rows := FeatureRows->New(@vision, picture->GetInputs(), @output);
+				if(<>rows->IsOpen()) {
+					@error := rows->GetError();
+					Release(features);
+					return Nil;
+				};
+				features->AddBack(rows);
+				if(rows->GetRows() <> picture->GetTokens()) {
+					@error := "the vision graph gave {$rows->GetRows()} rows of features for a picture the processor writes {$picture->GetTokens()} image tokens for";
+					Release(features);
+					return Nil;
+				};
+			};
+
+			return PicturePrompt->New(text, Array(ids), Array(image_at), features);
+		}
+
+		function : private : Release(features : Vector<FeatureRows>) ~ Nil {
+			each(i : features) {
+				features->Get(i)->Close();
+			};
+		}
+
+		function : private : Array(values : IntVector) ~ Int[] {
+			array := Int->New[values->Size()];
+			each(i : array) {
+				array[i] := values->Get(i);
+			};
+			return array;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# which processor, and its settings
+		# ------------------------------------------------------------------------------------
+		method : ReadProcessor(folder : String, model_config : JsonElement, genai_model : JsonElement,
+				tokenizer : TextTokenizer) ~ Bool {
+			files := ["preprocessor_config.json", "processor_config.json"];
+			read := JsonElement->New[2];
+			each(i : files) {
+				path := "{$folder}{$files[i]}";
+				if(File->Exists(path)) {
+					read[i] := ReadObject(path);
+					if(read[i] = Nil) {
+						return false;
+					};
+				};
+			};
+			preprocessor := read[0];
+			processor := read[1];
+
+			# the processor's name, and the settings onnxruntime-genai's form of the file holds
+			type := ImageSettings->Text(preprocessor, "image_processor_type");
+			if(type = Nil) {
+				type := ImageSettings->Text(processor, "image_processor_type");
+			};
+			if(type = Nil) {
+				type := ImageSettings->Text(ImageSettings->Member(processor, "image_processor"), "image_processor_type");
+			};
+			genai_transform : JsonElement;
+			transforms := ImageSettings->Member(ImageSettings->Member(processor, "processor"), "transforms");
+			if(transforms <> Nil) {
+				if(transforms->GetType() = JsonElement->JsonType->ARRAY) {
+					for(i := 0; i < transforms->Size(); i += 1;) {
+						operation := ImageSettings->Member(transforms->Get(i), "operation");
+						kind := ImageSettings->Text(operation, "type");
+						if(kind <> Nil) {
+							if(kind->Equals("Phi3ImageTransform")) {
+								genai_transform := ImageSettings->Member(operation, "attrs");
+								type := type = Nil ? "Phi3VImageProcessor" : type;
+							};
+						};
+					};
+				};
+			};
+			if(type = Nil) {
+				return Fail("'{$folder}' does not say how a picture is prepared: image_processor_type of preprocessor_config.json or processor_config.json");
+			};
+
+			if(type->StartsWith("Phi3V")) {
+				return ReadPhi3V(folder, preprocessor, genai_transform, model_config, genai_model);
+			};
+			if(type->StartsWith("Idefics3") | type->StartsWith("SmolVLM")) {
+				return ReadIdefics3(folder, preprocessor, processor, model_config, tokenizer);
+			};
+			return Fail("'{$folder}' names the image processor '{$type}'; the ones supported are phi3v (Phi3VImageProcessor) and idefics3 (Idefics3ImageProcessor, SmolVLM)");
+		}
+
+		method : ReadPhi3V(folder : String, preprocessor : JsonElement, genai_transform : JsonElement,
+				model_config : JsonElement, genai_model : JsonElement) ~ Bool {
+			# The publisher's processor cuts 336 pixel tiles and no file of its folders says
+			# so; a "crop_size" in preprocessor_config.json overrides it.
+			tile := 336;
+			if(ImageSettings->Member(preprocessor, "crop_size") <> Nil) {
+				tile := ImageSettings->Whole(preprocessor, "crop_size");
+				if(tile < 1) {
+					tile := ImageSettings->Whole(ImageSettings->Member(preprocessor, "crop_size"), "height");
+				};
+				if(tile < 1 | tile > 4096) {
+					return Fail("preprocessor_config.json: crop_size is not a tile size");
+				};
+			};
+
+			crops := ImageSettings->Whole(preprocessor, "num_crops");
+			crops := crops < 0 ? ImageSettings->Whole(genai_transform, "num_crops") : crops;
+			if(crops < 1 | crops > 64) {
+				return Fail("'{$folder}' does not say how many tiles a picture may be cut into: num_crops of preprocessor_config.json, from 1 to 64");
+			};
+
+			tokens := ImageSettings->Whole(preprocessor, "num_img_tokens");
+			tokens := tokens < 0 ? ImageSettings->Whole(genai_transform, "num_img_tokens") : tokens;
+			tokens := tokens < 0 ? ImageSettings->Whole(ImageSettings->Member(model_config, "img_processor"), "num_img_tokens") : tokens;
+			side := 0;
+			while(side * side < tokens & side < 1024) {
+				side += 1;
+			};
+			if(tokens < 1 | side * side <> tokens) {
+				return Fail("'{$folder}' does not say the image tokens of a tile: num_img_tokens, a square number");
+			};
+
+			# CLIP's mean and deviation, the publisher's defaults
+			mean := [0.48145466, 0.4578275, 0.40821073];
+			std := [0.26862954, 0.26130258, 0.27577711];
+			if(ImageSettings->Member(preprocessor, "image_mean") <> Nil) {
+				mean := ImageSettings->Numbers(preprocessor, "image_mean", 3);
+			};
+			if(ImageSettings->Member(preprocessor, "image_std") <> Nil) {
+				std := ImageSettings->Numbers(preprocessor, "image_std", 3);
+			};
+			if(mean = Nil | <>Divides(std)) {
+				return Fail("preprocessor_config.json: image_mean and image_std are three numbers each, image_std's above 0");
+			};
+
+			pad := ImageSettings->Whole(genai_model, "pad_token_id");
+			@processor := Phi3VProcessor->New(tile, crops, side, mean, std, pad < 0 ? 0 : pad);
+			return true;
+		}
+
+		method : ReadIdefics3(folder : String, preprocessor : JsonElement, processor : JsonElement,
+				model_config : JsonElement, tokenizer : TextTokenizer) ~ Bool {
+			if(preprocessor = Nil) {
+				return Fail("'{$folder}' has no preprocessor_config.json");
+			};
+			longest := ImageSettings->Whole(ImageSettings->Member(preprocessor, "size"), "longest_edge");
+			tile := ImageSettings->Whole(ImageSettings->Member(preprocessor, "max_image_size"), "longest_edge");
+			if(longest < 1 | longest > 16384 | tile < 1 | tile > 4096) {
+				return Fail("preprocessor_config.json: size and max_image_size each need a longest_edge");
+			};
+
+			number := ImageSettings->Whole(preprocessor, "resample");
+			filter : ResampleFilter;
+			select(number) {
+				label 0 { filter := ResampleFilter->NEAREST; }
+				label 1 { filter := ResampleFilter->LANCZOS; }
+				label 2 { filter := ResampleFilter->BILINEAR; }
+				label 3 { filter := ResampleFilter->BICUBIC; }
+				label 4 { filter := ResampleFilter->BOX; }
+				label 5 { filter := ResampleFilter->HAMMING; }
+				other {
+					return Fail("preprocessor_config.json: resample is not one of Pillow's filters, 0 to 5");
+				}
+			};
+
+			scale := 1.0;
+			if(ImageSettings->Flag(preprocessor, "do_rescale", true)) {
+				scale := 1.0 / 255.0;
+				if(ImageSettings->Member(preprocessor, "rescale_factor") <> Nil) {
+					scale := ImageSettings->Number(preprocessor, "rescale_factor");
+				};
+			};
+			mean := [0.0, 0.0, 0.0];
+			std := [1.0, 1.0, 1.0];
+			if(ImageSettings->Flag(preprocessor, "do_normalize", true)) {
+				mean := ImageSettings->Numbers(preprocessor, "image_mean", 3);
+				std := ImageSettings->Numbers(preprocessor, "image_std", 3);
+			};
+			if(scale <= 0.0 | mean = Nil | <>Divides(std)) {
+				return Fail("preprocessor_config.json: rescale_factor is a number above 0, and image_mean and image_std are three numbers each, image_std's above 0");
+			};
+
+			features := ImageSettings->Whole(processor, "image_seq_len");
+			if(features < 1 | features > 65536) {
+				return Fail("'{$folder}' does not say the image tokens of a tile: processor_config.json's image_seq_len");
+			};
+
+			image_id := ImageSettings->Whole(model_config, "image_token_id");
+			image_token := image_id < 0 ? Nil : tokenizer->GetToken(image_id);
+			if(image_token = Nil) {
+				return Fail("'{$folder}' does not say which token stands for a picture: config.json's image_token_id, one of the tokenizer's");
+			};
+			# the layout's other marks have to be tokens, or they would be read as their letters
+			marks := ["<fake_token_around_image>", "<global-img>", "<row_1_col_1>"];
+			each(i : marks) {
+				if(tokenizer->GetId(marks[i]) < 0) {
+					return Fail("'{$folder}' has no token {$marks[i]}, which the idefics3 processor writes");
+				};
+			};
+
+			@processor := Idefics3Processor->New(longest, tile, filter, ImageSettings->Flag(preprocessor, "do_image_splitting", true),
+				ImageSettings->Flag(preprocessor, "do_resize", true), scale, mean, std, features, image_id, image_token);
+			return true;
+		}
+
+		function : private : Divides(std : Float[]) ~ Bool {
+			if(std = Nil) {
+				return false;
+			};
+			each(i : std) {
+				if(<>(std[i] > 0.0)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		method : ReadObject(path : String) ~ JsonElement {
+			text := File->Size(path) <= 16 * 1024 * 1024 ? JsonParser->FileToText(path) : Nil;
+			if(text <> Nil) {
+				parser := JsonParser->New(text);
+				if(parser->Parse() & parser->GetRoot() <> Nil) {
+					if(parser->GetRoot()->GetType() = JsonElement->JsonType->OBJECT) {
+						return parser->GetRoot();
+					};
+				};
+			};
+			Fail("'{$path}' is not a JSON object, or is larger than 16 MiB");
+			return Nil;
+		}
+	}
+}

@@ -1,0 +1,6 @@
+{
+ "graphs": {
+  "vision": "vision.onnx",
+  "decoder": "decoder.onnx"
+ }
+}

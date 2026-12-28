@@ -21,6 +21,17 @@
 //
 // Any other input is refused by name. A graph with no past_key_values inputs has the
 // whole sequence run again for each token.
+// So does a session whose attention gives wrong results with a growing cache (DirectML's
+// GroupQueryAttention, graph_scan.h).
+//
+// With an embedding graph (a vision-language model) the decoder takes, in place of
+// input_ids,
+//
+//   inputs_embeds                      FP32 or FP16 [1, n, width]
+//
+// which the embedding graph makes from the ids, with a picture's features in place
+// (embedding_input.h). The rows are kept here, so a token is embedded once. A KV cache
+// can be turned off, and then every row is run again for each token.
 //
 // The model comes from a download, so what it declares and what it returns are checked
 // before they are used.
@@ -29,6 +40,7 @@
 //
 
 #include "phi3_sampling.h"
+#include "embedding_input.h"
 
 #include <memory>
 
@@ -57,6 +69,15 @@ struct TokenGeneratorState {
    int64_t cached = 0;                // how many of them the KV cache holds
    std::vector<Ort::Value> cache;     // the present tensors, in the order of past_names
    bool started = false;
+   bool keep_cache = true;            // false: run the whole sequence for every token
+
+   // with an embedding graph: the decoder's inputs_embeds, and the rows made so far
+   EmbedderGraph embedder;
+   ONNXTensorElementDataType embeds_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+   int64_t embeds_width = 0;          // 0: the graph does not say
+   int64_t width = 0;                 // of the rows kept
+   std::vector<uint8_t> embeds;       // in the decoder's type, a row for each of 'embedded' tokens
+   int64_t embedded = 0;
 };
 
 static constexpr HandleTable::Kind GENERATOR_KIND = HandleKind("onnx.generator");
@@ -64,8 +85,12 @@ static constexpr HandleTable::Kind GENERATOR_KIND = HandleKind("onnx.generator")
 static void release_token_generator(size_t native) {
    TokenGeneratorState* generator = (TokenGeneratorState*)native;
    Ort::Session* session = generator->session;
+   Ort::Session* embedder = generator->embedder.session;
    delete generator;   // the cache goes first: its memory is the session's
    registry_release(session);
+   if(embedder) {
+      registry_release(embedder);
+   }
 }
 
 // a tensor's type and shape; false when the value is not a tensor
@@ -93,6 +118,7 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    Ort::Session* session = generator.session;
    Ort::AllocatorWithDefaultOptions allocator;
    bool has_ids = false;
+   const bool embedded = generator.embedder.session != nullptr;
 
    const size_t input_count = session->GetInputCount();
    for(size_t i = 0; i < input_count; ++i) {
@@ -104,7 +130,18 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
          return "the graph's input '" + name + "' is not a tensor";
       }
 
-      if(name == "input_ids" || name == "attention_mask" || name == "position_ids") {
+      if(embedded && name == "inputs_embeds") {
+         if(!is_cache_type(type) || shape.size() != 3) {
+            return "the graph's 'inputs_embeds' is not FP32 or FP16 [batch, sequence, width]";
+         }
+         if(shape[0] > 0 && shape[0] != 1) {
+            return "the graph's 'inputs_embeds' has a fixed batch of " + std::to_string(shape[0]) + "; one sequence is run at a time";
+         }
+         generator.embeds_type = type;
+         generator.embeds_width = shape[2] > 0 ? shape[2] : 0;
+         has_ids = true;
+      }
+      else if((name == "input_ids" && !embedded) || name == "attention_mask" || name == "position_ids") {
          if(type != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) {
             return "the graph's input '" + name + "' is not INT64";
          }
@@ -164,12 +201,16 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
          generator.past_heads.push_back(heads);
          generator.past_sizes.push_back(size);
       }
+      else if(embedded && name == "input_ids") {
+         return "the graph takes 'input_ids'; a decoder that an embedding graph feeds takes 'inputs_embeds'";
+      }
       else {
          return "the graph wants the input '" + name + "', which the generator does not supply";
       }
    }
    if(!has_ids) {
-      return "the graph has no 'input_ids' input, so it is not a text decoder this generator runs";
+      return embedded ? "the graph has no 'inputs_embeds' input, so it is not a decoder an embedding graph feeds" :
+         "the graph has no 'input_ids' input, so it is not a text decoder this generator runs";
    }
 
    bool has_logits = false;
@@ -221,14 +262,48 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
 // One forward pass over what the cache does not hold yet, and the token chosen from
 // its last logits. An empty result, or why it failed. Touches nothing of the VM's, so
 // the calling thread can be parked.
+// The rows of the tokens not yet embedded, appended to those kept. An empty result, or why it failed.
+static std::string embed_new_tokens(TokenGeneratorState& generator) {
+   const int64_t total = (int64_t)generator.tokens.size();
+   if(generator.embedded >= total) {
+      return std::string();
+   }
+   std::vector<int64_t> ids(generator.tokens.begin() + (size_t)generator.embedded, generator.tokens.end());
+   std::vector<float> rows;
+   int64_t width = 0;
+   const std::string error = run_embedder(generator.embedder, ids, std::vector<float>(), 0, generator.width, rows, width);
+   if(!error.empty()) {
+      return error;
+   }
+   if(width != generator.width) {
+      return "the embedding graph's rows changed width, from " + std::to_string(generator.width) + " to " + std::to_string(width);
+   }
+   const size_t element = embedding_element_size(generator.embeds_type);
+   if((size_t)(total * width) > MOST_EMBEDDING_NUMBERS) {
+      return "the sequence's embeddings are too many to hold";
+   }
+   const size_t before = generator.embeds.size();
+   generator.embeds.resize(before + rows.size() * element);
+   floats_to(rows.data(), generator.embeds_type, rows.size(), generator.embeds.data() + before);
+   generator.embedded = total;
+   return std::string();
+}
+
 static std::string step_token_generator(TokenGeneratorState& generator, int64_t& token) {
    const size_t cache_count = generator.past_names.size();
-   const bool use_cache = cache_count > 0;
+   const bool use_cache = cache_count > 0 && generator.keep_cache;
+   const bool from_rows = generator.embedder.session != nullptr;
    const int64_t total = (int64_t)generator.tokens.size();
    const int64_t past = use_cache ? generator.cached : 0;
    const int64_t fed = total - past;
    if(fed < 1) {
       return "there is no token to run";
+   }
+   if(from_rows) {
+      const std::string error = embed_new_tokens(generator);
+      if(!error.empty()) {
+         return error;
+      }
    }
 
    Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
@@ -243,8 +318,18 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
 
    std::vector<const char*> in_names;
    std::vector<Ort::Value> inputs;
-   in_names.push_back("input_ids");
-   inputs.push_back(Ort::Value::CreateTensor<int64_t>(memory, ids.data(), ids.size(), ids_shape, 2));
+   const int64_t embeds_shape[] = { 1, fed, generator.width };
+   if(from_rows) {
+      const size_t element = embedding_element_size(generator.embeds_type);
+      const size_t row = (size_t)generator.width * element;
+      in_names.push_back("inputs_embeds");
+      inputs.push_back(Ort::Value::CreateTensor(memory, generator.embeds.data() + (size_t)past * row, (size_t)fed * row,
+                                                embeds_shape, 3, generator.embeds_type));
+   }
+   else {
+      in_names.push_back("input_ids");
+      inputs.push_back(Ort::Value::CreateTensor<int64_t>(memory, ids.data(), ids.size(), ids_shape, 2));
+   }
    if(generator.has_mask) {
       mask.assign((size_t)total, 1);
       in_names.push_back("attention_mask");
@@ -274,9 +359,10 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       }
    }
 
+   const size_t kept = use_cache ? cache_count : 0;
    std::vector<const char*> out_names;
    out_names.push_back("logits");
-   for(size_t k = 0; k < cache_count; ++k) {
+   for(size_t k = 0; k < kept; ++k) {
       out_names.push_back(generator.present_names[k].c_str());
    }
 
@@ -312,7 +398,7 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    }
 
    // the cache for the next pass
-   for(size_t k = 0; k < cache_count; ++k) {
+   for(size_t k = 0; k < kept; ++k) {
       Ort::Value& value = outputs[k + 1];
       if(!value.IsTensor()) {
          return "the graph's output '" + generator.present_names[k] + "' is not a tensor";
@@ -327,7 +413,7 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       }
    }
    generator.cache.clear();
-   for(size_t k = 0; k < cache_count; ++k) {
+   for(size_t k = 0; k < kept; ++k) {
       generator.cache.push_back(std::move(outputs[k + 1]));
    }
    generator.cached = use_cache ? total : 0;
@@ -344,13 +430,8 @@ static void generator_error(VMContext& context, const std::string& message) {
    APITools_SetStringValue(context, 1, BytesToUnicode(message));
 }
 
-// context: [0]=out handle (0 on failure), [1]=out error, [2]=session, [3]=kv_heads,
-// [4]=head_size, [5]=temperature, [6]=top_k, [7]=top_p, [8]=repetition_penalty,
-// [9]=seed, [10]=whether [9] is set, [11]=out the seed used, [12]=out 1 with a KV cache
-static void generator_new(VMContext& context) {
-   APITools_SetIntValue(context, 0, 0);
-
-   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 2);
+// The generator of both forms. 'embedder' is nullptr for a decoder that takes input_ids.
+static void make_generator(VMContext& context, Ort::Session* session, Ort::Session* embedder, bool keep_cache) {
    const int64_t kv_heads = (int64_t)APITools_GetIntValue(context, 3);
    const int64_t head_size = (int64_t)APITools_GetIntValue(context, 4);
    SamplingSettings sampling;
@@ -377,6 +458,11 @@ static void generator_new(VMContext& context) {
       std::unique_ptr<TokenGeneratorState> generator(new TokenGeneratorState);
       generator->session = session;
       generator->sampling = sampling;
+      generator->embedder.session = embedder;
+      // not the caller's choice where the cache would come out wrong
+      SessionRecord record;
+      keep_cache = keep_cache && !(registry_find(session, record) && record.growing_cache_wrong);
+      generator->keep_cache = keep_cache;
       if(!has_seed) {
          std::random_device device;
          seed = (uint64_t)device() & 0xFFFFFFFFULL;
@@ -385,12 +471,25 @@ static void generator_new(VMContext& context) {
       generator->random.seed(seed);
 
       error = read_generator_graph(*generator, kv_heads, head_size);
+      if(error.empty() && embedder) {
+         error = read_embedder_graph(generator->embedder);
+      }
+      // widths the two graphs declare that could never fit, found before anything is run
+      if(error.empty() && embedder && generator->embeds_width > 0 && generator->embedder.output_width > 0 &&
+         generator->embeds_width != generator->embedder.output_width) {
+         error = "the embedding graph gives rows " + std::to_string(generator->embedder.output_width) +
+            " wide and the decoder takes " + std::to_string(generator->embeds_width);
+      }
       if(error.empty()) {
          if(!registry_retain(session)) {
             error = "the session is closing";
          }
+         else if(embedder && !registry_retain(embedder)) {
+            registry_release(session);
+            error = "the embedding session is closing";
+         }
          else {
-            const bool use_cache = !generator->past_names.empty();
+            const bool use_cache = !generator->past_names.empty() && keep_cache;
             const size_t handle = APITools_OpenHandle(GENERATOR_KIND, generator.release(), release_token_generator);
             APITools_SetIntValue(context, 0, handle);
             APITools_SetIntValue(context, 11, (size_t)seed);
@@ -410,6 +509,29 @@ static void generator_new(VMContext& context) {
    }
 }
 
+// context: as above, and [2]=the decoder
+static void generator_new(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 2);
+   make_generator(context, session, nullptr, true);
+}
+
+// context: as above, and [13]=the embedding graph, [14]=whether to keep a KV cache
+static void generator_new_embedded(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 2);
+   APITOOLS_ARG(Ort::Session, embedder, SESSION_KIND, 13);
+   const bool keep_cache = APITools_GetIntValue(context, 14) != 0;
+   APITOOLS_ARGS_OK;
+   if(!embedder) {
+      generator_error(context, "the embedding session is not open");
+      return;
+   }
+   make_generator(context, session, embedder, keep_cache);
+}
+
 // context: [0]=out 1 when started, [1]=out error, [2]=generator, [3]=the prompt's ids
 static void generator_start(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
@@ -427,6 +549,10 @@ static void generator_start(VMContext& context) {
    }
 
    generator->started = false;
+   if(generator->embedder.session) {
+      generator_error(context, "the generator takes embeddings: start it with its image features and their positions");
+      return;
+   }
    const size_t count = id_array ? APITools_GetArraySize(id_array) : 0;
    if(!count) {
       generator_error(context, "the prompt has no tokens");
@@ -458,6 +584,208 @@ static void generator_start(VMContext& context) {
    if(!error.empty()) {
       generator_error(context, error);
    }
+}
+
+// The prompt's ids, embedded, with the features in the rows at 'positions'. An empty
+// result, or why it failed. Touches nothing of the VM's.
+static std::string embed_prompt(TokenGeneratorState& generator, const std::vector<int64_t>& prompt,
+                                const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
+                                const std::vector<int64_t>& positions) {
+   EmbedderGraph& embedder = generator.embedder;
+   std::vector<int64_t> ids(prompt);
+   std::vector<float> rows;
+   int64_t width = 0;
+   const std::string error = run_embedder(embedder, ids, embedder.takes_features ? features : std::vector<float>(),
+                                          embedder.takes_features ? feature_rows : 0, feature_width, rows, width);
+   if(!error.empty()) {
+      return error;
+   }
+   if(generator.embeds_width > 0 && width != generator.embeds_width) {
+      return "the embedding graph gives rows " + std::to_string(width) + " wide and the decoder takes " +
+         std::to_string(generator.embeds_width);
+   }
+   if(!embedder.takes_features && feature_rows > 0) {
+      if(feature_width != width) {
+         return "the image features are " + std::to_string(feature_width) + " wide and the embeddings " + std::to_string(width);
+      }
+      for(int64_t i = 0; i < feature_rows; ++i) {
+         std::memcpy(rows.data() + (size_t)(positions[(size_t)i] * width), features.data() + (size_t)(i * width),
+                     (size_t)width * sizeof(float));
+      }
+   }
+   generator.width = width;
+   generator.embeds.resize(rows.size() * embedding_element_size(generator.embeds_type));
+   floats_to(rows.data(), generator.embeds_type, rows.size(), generator.embeds.data());
+   generator.embedded = (int64_t)prompt.size();
+   return std::string();
+}
+
+// context: [0]=out 1 when started, [1]=out error, [2]=generator, [3]=the prompt's ids,
+// [4]=the feature handles in the order of the pictures, [5]=the prompt's positions the
+// features' rows belong to, increasing
+static void generator_start_embedded(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(TokenGeneratorState, generator, GENERATOR_KIND, 2);
+   APITOOLS_ARRAY(id_array, 3, APITOOLS_INT_ARRAY);
+   APITOOLS_ARRAY(feature_array, 4, APITOOLS_INT_ARRAY);
+   APITOOLS_ARRAY(position_array, 5, APITOOLS_INT_ARRAY);
+   if(!generator) {
+      generator_error(context, "the generator is not open");
+      return;
+   }
+   std::unique_lock<std::mutex> guard(generator->lock, std::try_to_lock);
+   if(!guard.owns_lock()) {
+      generator_error(context, "the generator is in use by another thread");
+      return;
+   }
+
+   generator->started = false;
+   if(!generator->embedder.session) {
+      generator_error(context, "the generator has no embedding graph");
+      return;
+   }
+   const size_t count = id_array ? APITools_GetArraySize(id_array) : 0;
+   if(!count) {
+      generator_error(context, "the prompt has no tokens");
+      return;
+   }
+
+   std::string error;
+   try {
+      const int64_t* ids = reinterpret_cast<const int64_t*>(id_array + ARRAY_HEADER_OFFSET);
+      std::vector<int64_t> prompt(ids, ids + count);
+      for(size_t i = 0; i < count && error.empty(); ++i) {
+         if(prompt[i] < 0 || (generator->vocabulary > 0 && prompt[i] >= generator->vocabulary)) {
+            error = "the prompt has the token id " + std::to_string(prompt[i]) + ", which the model does not have";
+         }
+      }
+
+      // the features, gathered
+      std::vector<float> features;
+      int64_t feature_rows = 0;
+      int64_t feature_width = 0;
+      const size_t pictures = feature_array ? APITools_GetArraySize(feature_array) : 0;
+      for(size_t i = 0; i < pictures && error.empty(); ++i) {
+         APITools_Handle<FeatureRowsState> handle(context, FEATURE_KIND, feature_array[ARRAY_HEADER_OFFSET + i]);
+         if(handle.Invalid() || !handle.Get()) {
+            error = "the image features are not open";
+            break;
+         }
+         const FeatureRowsState* rows = handle.Get();
+         if(feature_width && rows->width != feature_width) {
+            error = "the images' features differ in width, " + std::to_string(feature_width) + " and " + std::to_string(rows->width);
+            break;
+         }
+         feature_width = rows->width;
+         feature_rows += rows->rows;
+         if((size_t)(feature_rows * feature_width) > MOST_EMBEDDING_NUMBERS) {
+            error = "the images' features are too many to hold";
+            break;
+         }
+         features.insert(features.end(), rows->values.begin(), rows->values.end());
+      }
+
+      std::vector<int64_t> positions;
+      const size_t position_count = position_array ? APITools_GetArraySize(position_array) : 0;
+      if(error.empty() && (int64_t)position_count != feature_rows) {
+         error = "the prompt has " + std::to_string(position_count) + " image positions and the features are " +
+            std::to_string(feature_rows) + " rows";
+      }
+      for(size_t i = 0; i < position_count && error.empty(); ++i) {
+         const int64_t at = (int64_t)position_array[ARRAY_HEADER_OFFSET + i];
+         if(at < 0 || at >= (int64_t)count || (!positions.empty() && at <= positions.back())) {
+            error = "the image positions are not increasing positions of the prompt";
+         }
+         positions.push_back(at);
+      }
+
+      if(error.empty()) {
+         generator->tokens = prompt;
+         generator->cache.clear();
+         generator->cached = 0;
+         generator->embeds.clear();
+         generator->embedded = 0;
+         generator->random.seed(generator->seed);
+         {
+            APITools_Parked parked(context);
+            error = embed_prompt(*generator, prompt, features, feature_rows, feature_width, positions);
+         }
+         if(error.empty()) {
+            generator->started = true;
+            APITools_SetIntValue(context, 0, 1);
+         }
+      }
+   }
+   catch(const std::exception& e) {
+      error = e.what();
+   }
+
+   if(!error.empty()) {
+      generator_error(context, error);
+   }
+}
+
+// context: [0]=out handle (0 on failure), [1]=out error, [2]=vision session, [3]=input names,
+// [4]=ranks, [5]=dimensions, [6]=data, [7]=the output to keep (empty: the only one),
+// [8]=out rows, [9]=out width
+static void features_new(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 2);
+   const std::vector<std::wstring> names = APITools_GetStringsValues(context, 3);
+   size_t* ranks_array = arg_array(context, 4, APITOOLS_INT_ARRAY);
+   size_t* dims_array = arg_array(context, 5, APITOOLS_INT_ARRAY);
+   size_t* data_array = arg_array(context, 6, APITOOLS_FLOAT_ARRAY);
+   const wchar_t* output_arg = APITools_GetStringValue(context, 7);
+   APITOOLS_ARGS_OK;
+
+   if(!session) {
+      generator_error(context, "the vision session is not open");
+      return;
+   }
+   if(!ranks_array || !dims_array || !data_array) {
+      generator_error(context, "the vision graph's inputs need ranks, dimensions and data");
+      return;
+   }
+
+   std::string error;
+   try {
+      std::unique_ptr<FeatureRowsState> features(new FeatureRowsState);
+      error = run_feature_graph(context, session, names,
+                                reinterpret_cast<const int64_t*>(ranks_array + ARRAY_HEADER_OFFSET),
+                                APITools_GetArraySize(ranks_array),
+                                reinterpret_cast<const int64_t*>(dims_array + ARRAY_HEADER_OFFSET),
+                                APITools_GetArraySize(dims_array),
+                                reinterpret_cast<const double*>(data_array + ARRAY_HEADER_OFFSET),
+                                APITools_GetArraySize(data_array), output_arg ? std::wstring(output_arg) : std::wstring(),
+                                *features);
+      if(error.empty()) {
+         const int64_t rows = features->rows;
+         const int64_t width = features->width;
+         const size_t handle = APITools_OpenHandle(FEATURE_KIND, features.release(), release_feature_rows);
+         APITools_SetIntValue(context, 0, handle);
+         APITools_SetIntValue(context, 8, (size_t)rows);
+         APITools_SetIntValue(context, 9, (size_t)width);
+         if(!handle) {
+            error = "too many image features are open";
+         }
+      }
+   }
+   catch(const std::exception& e) {
+      error = e.what();
+   }
+
+   if(!error.empty()) {
+      generator_error(context, error);
+   }
+}
+
+// context: [0]=features
+static void features_close(VMContext& context) {
+   const size_t word = APITools_GetIntValue(context, 0);
+   APITOOLS_ARGS_OK;
+   APITools_CloseHandle(context, FEATURE_KIND, word);
 }
 
 // context: [0]=out the token id (-1 on failure), [1]=out error, [2]=generator
@@ -494,6 +822,8 @@ static void generator_next(VMContext& context) {
    if(!error.empty()) {
       generator->started = false;   // the cache may be gone
       generator->cache.clear();
+      generator->embeds.clear();
+      generator->embedded = 0;
       generator_error(context, error);
       return;
    }

@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""Writes the tiny vision-language folders that local_models_vlm.obs runs.
+
+A real vision-language model is gigabytes and the regression tree ships none. These have
+a real one's three graphs and signatures -- a vision graph, an embedding graph and a
+decoder that takes inputs_embeds with a KV cache -- and pictures of a few pixels.
+
+The model ECHOES what it was given: the token it writes after k tokens is row k of the
+prompt, as the decoder received it, up to the <|go|> that ends a prompt. A text row is its
+token's id. A picture's row is a number the vision graph made of a region of the pixels:
+'0' to '7', the region's mean colour as 4*red + 2*green + blue, after the normalization is
+undone. So the reply says which pixels went in, in what order, and where in the prompt
+their features were put. The model writes '!' when the positions, the mask or the KV
+cache's length are wrong, or when a pixel_attention_mask is not all ones.
+
+Folders:
+
+  idefics3/        SmolVLM's shape: onnx/{vision_encoder,embed_tokens,decoder_model_merged},
+                   tiles of 4 pixels, longest edge 8, 4 image tokens a tile
+  idefics3_whole/  the same, longest edge 4, so a picture is one view and no tiles
+  phi3v/           Phi-3 Vision's shape: genai_config.json, 4 tiles of 4 pixels, 4 image
+                   tokens a tile and a separator run
+
+The expected replies are worked out here, from the two processors' published steps, with
+Pillow for the resizes, and written to expected.json.
+
+    python gen_tiny_vlm.py      # needs the onnx, numpy and Pillow packages
+"""
+
+import json
+import math
+import os
+
+import numpy as np
+import onnx
+from onnx import TensorProto, helper, numpy_helper
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+ROWS_COLUMNS = [f"<row_{r}_col_{c}>" for r in range(1, 7) for c in range(1, 7)]
+SPECIALS = ["<|end_reply|>", "<|im_start|>", "<|im_end|>", "<|go|>", "<|image|>", "<image>",
+            "<fake_token_around_image>", "<global-img>"] + ROWS_COLUMNS
+ID = {name: 256 + index for index, name in enumerate(SPECIALS)}
+END, GO, PAD, IMAGE = ID["<|end_reply|>"], ID["<|go|>"], ID["<|image|>"], ID["<image>"]
+VOCABULARY = 256 + len(SPECIALS)
+WIDTH = 4                       # of an embedding
+CONTEXT = 256
+WRONG = ord("!")
+SEPARATOR = ord("|")
+
+CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073]
+CLIP_STD = [0.26862954, 0.26130258, 0.27577711]
+
+
+def constant(name, value, kind=np.int64):
+    return numpy_helper.from_array(np.array(value, kind), name)
+
+
+class Graph:
+    def __init__(self):
+        self.nodes, self.values = [], []
+
+    def node(self, op, args, output, **attributes):
+        self.nodes.append(helper.make_node(op, args, [output], **attributes))
+        return output
+
+    def constant(self, name, value, kind=np.int64):
+        if not any(item.name == name for item in self.values):
+            self.values.append(constant(name, value, kind))
+        return name
+
+    def save(self, path, name, inputs, outputs):
+        model = helper.make_model(helper.make_graph(self.nodes, name, inputs, outputs, self.values),
+                                  producer_name="gen_tiny_vlm", opset_imports=[helper.make_opsetid("", 14)])
+        model.ir_version = 7
+        onnx.checker.check_model(model)
+        onnx.save(model, path)
+
+
+def info(name, kind, shape):
+    return helper.make_tensor_value_info(name, kind, shape)
+
+
+def embedding(path, half=False, width=WIDTH, features=False, extra_input=None):
+    """input_ids -> inputs_embeds: a token's row is [id, 0, 0, 0]. With 'features' the graph
+    takes image_features too and puts them over the rows of the <|image|> tokens itself."""
+    g = Graph()
+    element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
+    table = np.zeros((VOCABULARY, width), np.float32)
+    table[:, 0] = np.arange(VOCABULARY)
+    g.constant("table", table, np.float32)
+    g.node("Gather", ["table", "input_ids"], "rows", axis=0)
+    inputs = [info("input_ids", TensorProto.INT64, [1, "n"])]
+    if extra_input:
+        inputs.append(info(extra_input, TensorProto.INT64, [1]))
+    if features:
+        inputs.append(info("image_features", TensorProto.FLOAT, ["m", width]))
+        g.constant("pad", PAD)
+        g.node("Equal", ["input_ids", "pad"], "is_pad")
+        g.node("NonZero", ["is_pad"], "where")
+        g.node("Transpose", ["where"], "indices", perm=[1, 0])
+        g.node("ScatterND", ["rows", "indices", "image_features"], "placed")
+        g.node("Cast", ["placed"], "inputs_embeds", to=element)
+    else:
+        g.node("Cast", ["rows"], "inputs_embeds", to=element)
+    g.save(path, "tiny_embedding", inputs, [info("inputs_embeds", element, [1, "n", width])])
+
+
+def decoder(path, half=False, cache=True, width=WIDTH):
+    """inputs_embeds -> logits: the echo of the prompt, up to <|go|>."""
+    g = Graph()
+    element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
+    inputs = [info("inputs_embeds", element, [1, "n", width]), info("attention_mask", TensorProto.INT64, [1, "total"]),
+              info("position_ids", TensorProto.INT64, [1, "n"])]
+    names = ["0.key", "0.value"] if cache else []
+    for name in names:
+        inputs.append(info(f"past_key_values.{name}", element, [1, 1, "past", width]))
+
+    for name, value in [("zero", 0), ("one", 1), ("two", 2), ("axis0", [0]), ("axis1", [1]), ("shape_rows", [-1, width]),
+                        ("go", GO), ("end", END), ("wrong", WRONG), ("vocabulary", VOCABULARY),
+                        ("c0", 0), ("c2", 2), ("c3", 3)]:
+        g.constant(name, value)
+    g.constant("half", 0.5, np.float32)
+    g.constant("ten", 10, np.float32)
+
+    g.node("Unsqueeze", ["inputs_embeds", "axis1"], "new_rows")
+    if cache:
+        for name in names:
+            g.node("Concat", [f"past_key_values.{name}", "new_rows"], f"all.{name}", axis=2)
+        held = "all.0.key"
+    else:
+        held = "new_rows"
+    g.node("Cast", [held], "held", to=TensorProto.FLOAT)
+    g.node("Reshape", ["held", "shape_rows"], "rows")
+    g.node("Shape", ["rows"], "rows_shape")
+    g.node("Gather", ["rows_shape", "zero"], "count", axis=0)
+
+    for column, name in [("c0", "ids_float"), ("c2", "value_float"), ("c3", "flag")]:
+        g.node("Gather", ["rows", column], name, axis=1)
+    g.node("Cast", ["ids_float"], "ids", to=TensorProto.INT64)
+    g.node("Cast", ["value_float"], "value", to=TensorProto.INT64)
+    g.node("Greater", ["flag", "half"], "is_picture")
+    g.node("Equal", ["ids", "go"], "go_each")
+    g.node("Cast", ["go_each"], "go_int", to=TensorProto.INT64)
+    g.node("ArgMax", ["go_int"], "go_at", axis=0, keepdims=0)
+
+    g.node("Sub", ["count", "one"], "last")
+    g.node("Sub", ["last", "go_at"], "k")
+    g.node("Min", ["k", "last"], "k_in")
+    g.node("Where", ["is_picture", "value", "ids"], "echo")
+    g.node("Gather", ["echo", "k_in"], "echoed", axis=0)
+    g.node("Less", ["k", "go_at"], "before_go")
+    g.node("Where", ["before_go", "echoed", "end"], "chosen")
+
+    # what has to agree: the position, the mask, the cache's length
+    g.node("ReduceMax", ["position_ids"], "position", keepdims=0)
+    g.node("Equal", ["position", "last"], "position_right")
+    g.node("Shape", ["attention_mask"], "mask_shape")
+    g.node("Gather", ["mask_shape", "one"], "mask_tokens", axis=0)
+    g.node("Equal", ["mask_tokens", "count"], "mask_long")
+    g.node("And", ["position_right", "mask_long"], "right")
+    g.node("Where", ["right", "chosen", "wrong"], "token")
+
+    g.node("Range", ["zero", "vocabulary", "one"], "all_ids")
+    g.node("Equal", ["all_ids", "token"], "is_token")
+    g.node("Cast", ["is_token"], "hot", to=TensorProto.FLOAT)
+    g.node("Mul", ["hot", "ten"], "row_logits")
+    g.node("Equal", ["all_ids", "wrong"], "is_wrong")
+    g.node("Cast", ["is_wrong"], "wrong_hot", to=TensorProto.FLOAT)
+    g.node("Mul", ["wrong_hot", "ten"], "wrong_logits")
+    # the last position says the token; every one before it says '!'
+    g.node("Shape", ["inputs_embeds"], "fed_shape")
+    g.node("Gather", ["fed_shape", "one"], "fed", axis=0)
+    g.node("Sub", ["fed", "one"], "last_fed")
+    g.node("Range", ["zero", "fed", "one"], "fed_positions")
+    g.node("Equal", ["fed_positions", "last_fed"], "is_last")
+    g.node("Unsqueeze", ["is_last", "axis1"], "is_last2")
+    g.node("Where", ["is_last2", "row_logits", "wrong_logits"], "by_position")
+    g.node("Unsqueeze", ["by_position", "axis0"], "logits_float")
+    g.node("Cast", ["logits_float"], "logits", to=element)
+
+    outputs = [info("logits", element, [1, "n", VOCABULARY])]
+    for name in names:
+        g.node("Identity", [f"all.{name}"], f"present.{name}")
+        outputs.append(info(f"present.{name}", element, [1, 1, "total", width]))
+    g.save(path, "tiny_decoder", inputs, outputs)
+
+
+def region_colours(g, pixels, mean, std):
+    """[views, 3, 4, 4] normalized -> [views * 4, 4] rows [0, 0, '0' + colour, 1], 2x2 regions
+    of 2x2 pixels, row by row."""
+    g.constant("shape_regions", [-1, 3, 2, 2, 2, 2])
+    g.constant("flat3", [-1, 3])
+    g.constant("flat1", [-1, 1])
+    g.constant("mean", np.array(mean, np.float32).reshape(1, 3), np.float32)
+    g.constant("std", np.array(std, np.float32).reshape(1, 3), np.float32)
+    g.constant("weights", np.array([4, 2, 1], np.float32), np.float32)
+    g.constant("digit0", ord("0"), np.float32)
+    g.constant("axis1", [1])
+    g.constant("zero_float", 0.0, np.float32)
+    g.constant("one_float", 1.0, np.float32)
+    g.node("Reshape", [pixels, "shape_regions"], "regions")
+    g.node("ReduceMean", ["regions"], "means", axes=[3, 5], keepdims=0)
+    g.node("Transpose", ["means"], "moved", perm=[0, 2, 3, 1])
+    g.node("Reshape", ["moved", "flat3"], "rgb")
+    g.node("Mul", ["rgb", "std"], "scaled")
+    g.node("Add", ["scaled", "mean"], "plain")
+    g.node("Mul", ["plain", "weights"], "weighed")
+    g.node("ReduceSum", ["weighed", "axis1"], "colour", keepdims=1)
+    g.node("Round", ["colour"], "rounded")
+    g.node("Add", ["rounded", "digit0"], "digit")
+    g.node("Mul", ["digit", "zero_float"], "nothing")
+    g.node("Add", ["nothing", "one_float"], "ones")
+    g.node("Concat", ["nothing", "nothing", "digit", "ones"], "view_rows", axis=1)
+    return "view_rows"
+
+
+def phi_vision(path, half=False, short=False, width=WIDTH):
+    """pixel_values [1, 5, 3, 4, 4], image_sizes [1, 2] -> visual_features [1, rows, width]:
+    the whole view's rows, the tiles', then a '|' row and two more for each row of tiles."""
+    g = Graph()
+    element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
+    for name, value in [("zero", 0), ("one", 1), ("two", 2), ("four", 4), ("axis0", [0]), ("shape_views", [-1, 3, 4, 4]),
+                        ("width_shape", [width])]:
+        g.constant(name, value)
+    g.node("Cast", ["pixel_values"], "pixels", to=TensorProto.FLOAT)
+    g.node("Reshape", ["pixels", "shape_views"], "every_view")
+    g.node("Gather", ["image_sizes", "zero"], "size", axis=0)
+    g.node("Gather", ["size", "zero"], "height", axis=0)
+    g.node("Gather", ["size", "one"], "picture_width", axis=0)
+    g.node("Div", ["height", "four"], "tile_rows")
+    g.node("Div", ["picture_width", "four"], "tile_columns")
+    g.node("Mul", ["tile_rows", "tile_columns"], "tiles")
+    g.node("Add", ["tiles", "one"], "views")
+    g.node("Unsqueeze", ["views", "axis0"], "views1")
+    g.node("Slice", ["every_view", "axis0", "views1", "axis0"], "used")
+    rows = region_colours(g, "used", CLIP_MEAN, CLIP_STD)
+
+    g.node("Add", ["tile_rows", "one"], "lines")
+    g.node("Mul", ["lines", "two"], "line_marks")
+    g.node("Add", ["line_marks", "one"], "marks")
+    g.node("Unsqueeze", ["marks", "axis0"], "marks1")
+    g.constant("four1", [4])
+    g.node("Concat", ["marks1", "four1"], "mark_shape", axis=0)
+    g.constant("mark", np.array([0, 0, SEPARATOR, 1], np.float32), np.float32)
+    g.node("Expand", ["mark", "mark_shape"], "mark_rows")
+    g.node("Concat", [rows, "mark_rows"], "all_rows", axis=0)
+    last = "all_rows"
+    if short:
+        g.constant("minus1", [-1])
+        g.node("Slice", ["all_rows", "axis0", "minus1", "axis0"], "short_rows")
+        last = "short_rows"
+    if width != WIDTH:
+        g.constant("starts0", [0])
+        g.constant("axis1s", [1])
+        g.node("Slice", [last, "starts0", "width_shape", "axis1s"], "narrow")
+        last = "narrow"
+    g.node("Unsqueeze", [last, "axis0"], "batched")
+    g.node("Cast", ["batched"], "visual_features", to=element)
+    g.save(path, "tiny_phi_vision",
+           [info("pixel_values", element, ["images", "crops", 3, "h", "w"]),
+            info("image_sizes", TensorProto.INT64, ["images", 2])],
+           [info("visual_features", element, [1, "rows", width])])
+
+
+def idefics_vision(path, half=False):
+    """pixel_values [1, frames, 3, 4, 4], pixel_attention_mask [1, frames, 4, 4] ->
+    image_features [frames, 4, width]; a mask that is not all ones gives '!' rows."""
+    g = Graph()
+    element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
+    for name, value in [("shape_views", [-1, 3, 4, 4]), ("shape_out", [-1, 4, WIDTH])]:
+        g.constant(name, value)
+    g.node("Cast", ["pixel_values"], "pixels", to=TensorProto.FLOAT)
+    g.node("Reshape", ["pixels", "shape_views"], "every_view")
+    rows = region_colours(g, "every_view", [0.5, 0.5, 0.5], [0.5, 0.5, 0.5])
+    g.node("Cast", ["pixel_attention_mask"], "mask", to=TensorProto.INT64)
+    g.node("ReduceMin", ["mask"], "mask_least", keepdims=0)
+    g.constant("one", 1)
+    g.node("Equal", ["mask_least", "one"], "masked_right")
+    g.constant("bad", np.array([0, 0, WRONG, 1], np.float32), np.float32)
+    g.node("Where", ["masked_right", rows, "bad"], "checked")
+    g.node("Reshape", ["checked", "shape_out"], "shaped")
+    g.node("Cast", ["shaped"], "image_features", to=element)
+    g.save(path, "tiny_idefics_vision",
+           [info("pixel_values", element, ["batch", "frames", 3, 4, 4]),
+            info("pixel_attention_mask", TensorProto.BOOL, ["batch", "frames", 4, 4])],
+           [info("image_features", element, ["frames", 4, WIDTH])])
+
+
+# ---------------------------------------------------------------------------------------
+# the processors' published steps, for the expected replies
+# ---------------------------------------------------------------------------------------
+
+def cubic_weights(new, old, a=-0.75):
+    """torch's bicubic with align_corners false, no antialiasing."""
+    weights = np.zeros((new, old))
+    for i in range(new):
+        x = (i + 0.5) * old / new - 0.5
+        base = math.floor(x)
+        for k in range(-1, 3):
+            t = abs(x - (base + k))
+            if t <= 1:
+                v = (a + 2) * t ** 3 - (a + 3) * t ** 2 + 1
+            elif t < 2:
+                v = a * t ** 3 - 5 * a * t ** 2 + 8 * a * t - 4 * a
+            else:
+                v = 0
+            weights[i, min(max(base + k, 0), old - 1)] += v
+    return weights
+
+
+def colours(view):
+    """the region digits of one [3, 4, 4] view of pixels in 0..1"""
+    out = []
+    for r in range(2):
+        for c in range(2):
+            mean = view[:, 2 * r:2 * r + 2, 2 * c:2 * c + 2].mean(axis=(1, 2))
+            value = float(np.dot(mean, [4, 2, 1]))
+            # a value near a half would round one way in one runtime and the other in another; a
+            # resize that differs by a level of one pixel moves a region's value by up to 0.016
+            assert abs(value - math.floor(value) - 0.5) > 0.03, value
+            out.append(ord("0") + int(np.rint(value)))
+    return out
+
+
+def phi_rows(image, tile=4, crops=4):
+    width, height = image.size
+    turned = width < height
+    if turned:
+        image = image.transpose(Image.TRANSPOSE)
+        width, height = image.size
+    ratio = width / height
+    scale = 1
+    while scale * math.ceil(scale / ratio) <= crops:
+        scale += 1
+    scale -= 1
+    new_width = scale * tile
+    new_height = int(new_width / ratio)
+    image = image.resize((new_width, new_height), Image.BILINEAR)
+    target = math.ceil(new_height / tile) * tile
+    padded = Image.new("RGB", (new_width, target), (255, 255, 255))
+    padded.paste(image, (0, (target - new_height) // 2))
+    if turned:
+        padded = padded.transpose(Image.TRANSPOSE)
+    pixels = np.asarray(padded, np.float64).transpose(2, 0, 1) / 255.0
+    _, height, width = pixels.shape
+    rows, columns = height // tile, width // tile
+    whole = np.stack([cubic_weights(tile, height) @ pixels[c] @ cubic_weights(tile, width).T for c in range(3)])
+    out = colours(whole)
+    for r in range(rows):
+        for c in range(columns):
+            out += colours(pixels[:, r * tile:(r + 1) * tile, c * tile:(c + 1) * tile])
+    out += [SEPARATOR] * (1 + (rows + 1) * 2)
+    return out
+
+
+def idefics_layout(image, longest=8, tile=4, features=4):
+    """(the tokens in place of <image>, the digits of the image tokens in order)"""
+    width, height = image.size
+    ratio = width / height
+    if width >= height:
+        width, height = longest, int(longest / ratio)
+        height += height % 2
+    else:
+        width, height = int(longest * ratio), longest
+        width += width % 2
+    image = image.resize((width, height), Image.LANCZOS)
+    ratio = width / height
+    if width >= height:
+        width = math.ceil(width / tile) * tile
+        height = math.ceil(int(width / ratio) / tile) * tile
+    else:
+        height = math.ceil(height / tile) * tile
+        width = math.ceil(int(height * ratio) / tile) * tile
+    image = image.resize((width, height), Image.LANCZOS)
+    rows = columns = 0
+    frames = []
+    if width > tile or height > tile:
+        rows, columns = height // tile, width // tile
+        for r in range(rows):
+            for c in range(columns):
+                frames.append(image.crop((c * tile, r * tile, (c + 1) * tile, (r + 1) * tile)))
+    frames.append(image.resize((tile, tile), Image.LANCZOS))
+    digits = []
+    for frame in frames:
+        digits += colours(np.asarray(frame, np.float64).transpose(2, 0, 1) / 255.0)
+
+    run = [IMAGE] * features
+    fake = ID["<fake_token_around_image>"]
+    layout = []
+    for r in range(rows):
+        for c in range(columns):
+            layout += [fake, ID[f"<row_{r + 1}_col_{c + 1}>"]] + run
+        layout += [10]
+    if rows:
+        layout += [10]
+    layout += [fake, ID["<global-img>"]] + run + [fake]
+    return layout, digits
+
+
+# ---------------------------------------------------------------------------------------
+# prompts: what the templates write, as ids
+# ---------------------------------------------------------------------------------------
+
+def text_ids(text):
+    ids, rest = [], text
+    while rest:
+        for name, identifier in ID.items():
+            if rest.startswith(name):
+                ids.append(identifier)
+                rest = rest[len(name):]
+                break
+        else:
+            ids += list(rest[0].encode("utf-8"))
+            rest = rest[1:]
+    return ids
+
+
+def phi_reply(messages, pictures):
+    """messages: (role, text, number of pictures); pictures in order."""
+    out, number = [], 0
+    for role, text, count in messages:
+        out.append(ID["<|im_start|>"])
+        for _ in range(count):
+            out += phi_rows(pictures[number]) + [10]
+            number += 1
+        out += text_ids(text) + [ID["<|im_end|>"]]
+    return out + [END]
+
+
+def idefics_reply(messages, pictures, longest=8):
+    out, number = [], 0
+    for role, text, count in messages:
+        out.append(ID["<|im_start|>"])
+        for _ in range(count):
+            layout, digits = idefics_layout(pictures[number], longest=longest)
+            number += 1
+            values = iter(digits)
+            out += [next(values) if token == IMAGE else token for token in layout]
+        out += text_ids(text) + [ID["<|im_end|>"]]
+    return out + [END]
+
+
+# ---------------------------------------------------------------------------------------
+# pictures and folders
+# ---------------------------------------------------------------------------------------
+
+RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
+BLACK, YELLOW, CYAN, MAGENTA = (0, 0, 0), (255, 255, 0), (0, 255, 255), (255, 0, 255)
+
+
+def blocks(columns, rows, colours_list, size=2):
+    image = Image.new("RGB", (columns * size, rows * size))
+    for index, colour in enumerate(colours_list):
+        x, y = (index % columns) * size, (index // columns) * size
+        image.paste(colour, (x, y, x + size, y + size))
+    return image
+
+
+def pictures():
+    return {
+        # two tiles side by side, not resized by the phi3v processor
+        "wide": blocks(4, 2, [RED, GREEN, BLACK, YELLOW, BLUE, WHITE, CYAN, MAGENTA]),
+        # taller than wide: handled on its side
+        "tall": blocks(2, 4, [WHITE, BLACK, MAGENTA, GREEN, YELLOW, CYAN, RED, BLUE]),
+        # three rows of pixels where four are wanted: padded with white
+        "flat": blocks(4, 2, [RED, GREEN, BLUE, BLACK, BLUE, CYAN, MAGENTA, WHITE]).crop((0, 0, 8, 3)),
+        "square": blocks(4, 4, [RED, RED, GREEN, GREEN, RED, RED, GREEN, GREEN,
+                                BLUE, BLUE, WHITE, WHITE, BLUE, BLUE, WHITE, WHITE]),
+        "red": Image.new("RGB", (4, 4), RED),
+    }
+
+
+def write(path, value):
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(value)
+
+
+def write_json(path, value):
+    write(path, json.dumps(value, indent=1) + "\n")
+
+
+def byte_characters():
+    printable = list(range(0x21, 0x7F)) + list(range(0xA1, 0xAD)) + list(range(0xAE, 0x100))
+    characters, extra = [], 0
+    for byte in range(256):
+        if byte in printable:
+            characters.append(chr(byte))
+        else:
+            characters.append(chr(256 + extra))
+            extra += 1
+    return characters
+
+
+def tokenizer_files(folder, template):
+    vocabulary = {character: byte for byte, character in enumerate(byte_characters())}
+    added = []
+    for name, identifier in ID.items():
+        vocabulary[name] = identifier
+        added.append({"id": identifier, "content": name, "single_word": False, "lstrip": False, "rstrip": False,
+                      "normalized": False, "special": True})
+    byte_level = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": False, "use_regex": False}
+    tokenizer = {"version": "1.0", "truncation": None, "padding": None, "added_tokens": added, "normalizer": None,
+                 "pre_tokenizer": byte_level, "post_processor": None, "decoder": byte_level,
+                 "model": {"type": "BPE", "dropout": None, "unk_token": None, "continuing_subword_prefix": None,
+                           "end_of_word_suffix": None, "fuse_unk": False, "byte_fallback": False, "vocab": vocabulary,
+                           "merges": []}}
+    write(os.path.join(folder, "tokenizer.json"), json.dumps(tokenizer, separators=(",", ":")) + "\n")
+    write_json(os.path.join(folder, "tokenizer_config.json"), {"eos_token": "<|end_reply|>"})
+    write(os.path.join(folder, "chat_template.jinja"), template)
+    write_json(os.path.join(folder, "generation_config.json"), {"do_sample": False, "eos_token_id": [END]})
+
+
+IDEFICS_TEMPLATE = ("{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content }}"
+                    "{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% else %}"
+                    "{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}"
+                    "{% if add_generation_prompt %}<|go|>{% endif %}")
+PHI_TEMPLATE = ("{% for message in messages %}<|im_start|>{{ message.content }}<|im_end|>{% endfor %}"
+                "{% if add_generation_prompt %}<|go|>{% endif %}")
+
+
+def idefics_folder(name, longest):
+    folder = os.path.join(HERE, name)
+    os.makedirs(os.path.join(folder, "onnx"), exist_ok=True)
+    tokenizer_files(folder, IDEFICS_TEMPLATE)
+    write_json(os.path.join(folder, "config.json"), {
+        "model_type": "idefics3", "image_token_id": IMAGE,
+        "text_config": {"max_position_embeddings": CONTEXT, "num_attention_heads": 1, "hidden_size": WIDTH}})
+    write_json(os.path.join(folder, "preprocessor_config.json"), {
+        "image_processor_type": "Idefics3ImageProcessor", "do_resize": True, "size": {"longest_edge": longest},
+        "resample": 1, "do_image_splitting": True, "max_image_size": {"longest_edge": 4}, "do_rescale": True,
+        "rescale_factor": 1 / 255, "do_normalize": True, "image_mean": [0.5, 0.5, 0.5], "image_std": [0.5, 0.5, 0.5]})
+    write_json(os.path.join(folder, "processor_config.json"), {"image_seq_len": 4, "processor_class": "Idefics3Processor"})
+    onnx_folder = os.path.join(folder, "onnx")
+    idefics_vision(os.path.join(onnx_folder, "vision_encoder.onnx"))
+    embedding(os.path.join(onnx_folder, "embed_tokens.onnx"))
+    decoder(os.path.join(onnx_folder, "decoder_model_merged.onnx"))
+    return folder
+
+
+def phi_folder():
+    folder = os.path.join(HERE, "phi3v")
+    os.makedirs(folder, exist_ok=True)
+    tokenizer_files(folder, PHI_TEMPLATE)
+    write_json(os.path.join(folder, "config.json"), {
+        "model_type": "phi3_v", "max_position_embeddings": CONTEXT, "num_attention_heads": 1, "hidden_size": WIDTH,
+        "img_processor": {"num_img_tokens": 4}})
+    # the form onnxruntime-genai's exports have
+    write_json(os.path.join(folder, "processor_config.json"), {"processor": {"name": "image_processing", "transforms": [
+        {"operation": {"name": "phi3_image_transform", "type": "Phi3ImageTransform",
+                       "attrs": {"num_crops": 4, "num_img_tokens": 4}}}]}})
+    # the publisher cuts 336 pixel tiles; these pictures are a few pixels
+    write_json(os.path.join(folder, "preprocessor_config.json"), {"crop_size": 4})
+    write_json(os.path.join(folder, "genai_config.json"), {
+        "model": {"context_length": CONTEXT, "eos_token_id": END, "pad_token_id": PAD, "type": "phi3v",
+                  "decoder": {"filename": "decoder.onnx", "head_size": WIDTH, "num_key_value_heads": 1},
+                  "embedding": {"filename": "embed.onnx"},
+                  "vision": {"filename": "vision.onnx",
+                             "inputs": {"pixel_values": "pixel_values", "image_sizes": "image_sizes"},
+                             "outputs": {"visual_features": "visual_features"}}},
+        "search": {"do_sample": False, "past_present_share_buffer": False}})
+    phi_vision(os.path.join(folder, "vision.onnx"))
+    embedding(os.path.join(folder, "embed.onnx"))
+    decoder(os.path.join(folder, "decoder.onnx"))
+
+    # variants, chosen with a model description
+    variants = {"vision_half": lambda p: phi_vision(p, half=True), "vision_short": lambda p: phi_vision(p, short=True),
+                "vision_narrow": lambda p: phi_vision(p, width=3), "embed_half": lambda p: embedding(p, half=True),
+                "embed_takes": lambda p: embedding(p, features=True), "embed_wide": lambda p: embedding(p, width=5),
+                "embed_extra": lambda p: embedding(p, extra_input="other"),
+                "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False)}
+    for name, make in variants.items():
+        make(os.path.join(folder, name + ".onnx"))
+
+    def description(name, vision="vision", embed="embed", decode="decoder"):
+        write_json(os.path.join(folder, name + ".json"), {"graphs": {
+            "vision": vision + ".onnx", "embedding": embed + ".onnx", "decoder": decode + ".onnx"}})
+
+    description("half_vision", vision="vision_half")
+    description("half_embed", embed="embed_half")
+    description("half_decoder", decode="decoder_half")
+    description("half_all", vision="vision_half", embed="embed_half", decode="decoder_half")
+    description("takes", embed="embed_takes")
+    description("no_cache", decode="decoder_nocache")
+    description("short", vision="vision_short")
+    description("narrow", vision="vision_narrow")
+    description("wide_embed", embed="embed_wide")
+    description("extra_embed", embed="embed_extra")
+    description("missing", vision="not_there")
+    write_json(os.path.join(folder, "outside.json"), {"graphs": {
+        "vision": "../phi3v/vision.onnx", "embedding": "embed.onnx", "decoder": "decoder.onnx"}})
+    write_json(os.path.join(folder, "two_graphs.json"), {"graphs": {"vision": "vision.onnx", "decoder": "decoder.onnx"}})
+    return folder
+
+
+def main():
+    shots = pictures()
+    pictures_folder = os.path.join(HERE, "pictures")
+    os.makedirs(pictures_folder, exist_ok=True)
+    for name, image in shots.items():
+        image.save(os.path.join(pictures_folder, name + ".png"))
+
+    idefics_folder("idefics3", 8)
+    idefics_folder("idefics3_whole", 4)
+    phi_folder()
+
+    def one(name):
+        return [("user", "go?", 1)], [shots[name]]
+
+    history = [("user", "a", 1), ("assistant", "b", 0), ("user", "c", 2)]
+    expected = {"phi3v": {name: phi_reply(*one(name)) for name in shots},
+                "phi3v_history": phi_reply(history, [shots["wide"], shots["red"], shots["tall"]]),
+                "phi3v_text": phi_reply([("user", "hi", 0)], []),
+                "idefics3": {name: idefics_reply(*one(name)) for name in ["wide", "tall", "square", "red"]},
+                "idefics3_history": idefics_reply(history, [shots["wide"], shots["red"], shots["tall"]]),
+                "idefics3_text": idefics_reply([("user", "hi", 0)], []),
+                "idefics3_whole": {name: idefics_reply(*one(name), longest=4) for name in ["square", "red"]}}
+    write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
+    for key, value in expected.items():
+        for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):
+            print(key, name, len(ids))
+
+
+if __name__ == "__main__":
+    main()

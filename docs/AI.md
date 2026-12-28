@@ -919,31 +919,37 @@ generator->Close();
 `Phi3Session`, `Phi3Result` and `Phi3Tokenizer` are deprecated: they work in 2026.12.1 and are removed in
 the release after.
 
+A picture goes to the same `TextGenerator`, on the folder of a vision-language model such as Phi-3 Vision
+or SmolVLM:
+
 ```ruby
-# Phi-3 Vision (image + text): the image goes between the prefix and suffix tokens
-tokenizer := Phi3Tokenizer->New("tokenizer.json");
-eos_tokens := [32000, 32007];
-vision := Phi3VisionSession->New(
-    "phi3v-vision.onnx",
-    "phi3v-embed.onnx",
-    "phi3v-decoder.onnx");
+use API.LocalModels, System.IO.Filesystem;
 
-img    := FileReader->ReadBinaryFile("diagram.png");
-prefix := tokenizer->Encode("<|user|>\n");
-suffix := tokenizer->Encode("Describe this diagram.<|end|>\n<|assistant|>\n");
+generator := TextGenerator->New("phi3v");   # the model folder
+if(<>generator->IsOpen()) {
+  generator->GetError()->ErrorLine();
+  return;
+};
 
-result := vision->Generate(img, prefix, suffix, 300, 0.7, eos_tokens);
-tokenizer->Decode(result->GetTokens())->PrintLine();
-
-vision->Close();
+chat := ChatPrompt->New();
+chat->AddUser("Describe this diagram.");
+chat->AddImage(FileReader->ReadBinaryFile("diagram.png"));
+reply := generator->Chat(chat, generator->GetDefaultOptions()->SetMaxTokens(300));
+if(reply <> Nil) {
+  reply->GetText()->PrintLine();
+};
+generator->Close();
 ```
+
+`Phi3VisionSession` is deprecated with the classes above. Details:
+[pictures in a conversation](libraries/local_models.md#pictures-in-a-conversation).
 
 ---
 
 ### Any Model (generic run)
 
-`DeepLabSession`, `OpenPoseSession` and `Phi3VisionSession` each handle one model family, and
-`API.LocalModels` handles pictures, faces and text by the model folder. For anything they do not
+`DeepLabSession` and `OpenPoseSession` each handle one model family, and
+`API.LocalModels` handles pictures, faces, text and vision-language models by the model folder. For anything they do not
 cover -- a model with several inputs, a text or audio model, or a model whose
 output you want to decode yourself -- `Session` runs any ONNX graph. Ask it what
 the model wants, build the tensors, run it:

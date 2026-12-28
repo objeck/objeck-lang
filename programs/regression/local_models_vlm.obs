@@ -1,0 +1,532 @@
+# SKIP_ALLOWED: libobjk_onnx or libobjk_opencv is not deployed
+#~
+# TextGenerator on vision-language models, on tiny ones whose reply can be worked out from
+# the pictures (data/vlm, made by gen_tiny_vlm.py there). The model writes back the prompt as
+# its decoder received it: a text token's id, and for each picture's place a digit '0' to '7'
+# for the colour of a region of the pixels. So one reply checks which pixels a processor
+# made, how many image tokens it wrote, where the features went and in what order; the model
+# writes '!' for a wrong position, mask or KV cache. The expected ids (expected.json) come
+# from the two processors' published steps, run with Pillow in the generator script.
+#
+# Covered: the phi3v and idefics3 processors (tiles, the view of the whole picture, a tall
+# picture, padding), several pictures over a conversation, a text chat and Complete on a
+# vision-language model, FP16 in each graph, an embedding graph that takes image_features,
+# a decoder with no KV cache and "kv_cache" off, streaming, and the refusals: a picture that
+# cannot be attached or decoded, a text-only model, graphs that do not fit and folders that
+# are wrong. The low level API.Onnx classes are called with positions that are wrong.
+#
+# Every session is on the CPU provider: the numbers are the graphs', and a CI machine has no
+# display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Models;
+use API.Onnx;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class LocalModelsVlm {
+	@failed : static : Int;
+	@passed : static : Int;
+	@expected : static : JsonElement;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil & want <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Cpu() ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		return config;
+	}
+
+	function : Cpu(key : String, value : String) ~ Map<String, String> {
+		config := Cpu();
+		config->Insert(key, value);
+		return config;
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		names := ["libobjk_onnx", "libobjk_opencv"];
+		each(i : names) {
+			base := "{$dir}native/{$names[i]}";
+			if(<>(File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib"))) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# the expected ids of a case, as "a b c"
+	function : Expected(group : String, name : String) ~ String {
+		element := @expected->Get(group);
+		if(name <> Nil) {
+			element := element->Get(name);
+		};
+		text := String->New();
+		for(i := 0; i < element->Size(); i += 1;) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			text->Append(element->Get(i)->GetString());
+		};
+		return text;
+	}
+
+	function : Ids(reply : TextReply) ~ String {
+		ids := reply->GetTokenIds();
+		text := String->New();
+		each(i : ids) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			id := ids[i];
+			text->Append("{$id}");
+		};
+		return text;
+	}
+
+	function : Picture(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vlm/pictures/{$name}.png");
+	}
+
+	function : OnePicture(name : String) ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddImage(Picture(name));
+		return chat;
+	}
+
+	function : History() ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("a");
+		chat->AddImage(Picture("wide"));
+		chat->AddAssistant("b");
+		chat->AddUser("c");
+		chat->AddImage(Picture("red"));
+		chat->AddImage(Picture("tall"));
+		return chat;
+	}
+
+	function : Open(folder : String, config : Map<String, String>) ~ TextGenerator {
+		generator := TextGenerator->New(folder, config);
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$folder} opens: {$error}", false);
+			return Nil;
+		};
+		return generator;
+	}
+
+	# a chat's reply is the expected ids
+	function : Replies(name : String, generator : TextGenerator, chat : ChatPrompt, group : String, shot : String) ~ TextReply {
+		reply := generator->Chat(chat, Nil);
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return Nil;
+		};
+		Same(name, Ids(reply), Expected(group, shot));
+		return reply;
+	}
+
+	function : Refused(name : String, generator : TextGenerator, chat : ChatPrompt, part : String) ~ Nil {
+		reply := generator->Chat(chat, Nil);
+		Report("{$name} is refused", reply = Nil);
+		Says(name, generator->GetError(), part);
+	}
+
+	function : NotOpened(name : String, folder : String, config : Map<String, String>, part : String) ~ Nil {
+		generator := TextGenerator->New(folder, config);
+		Report("{$name} does not open", <>generator->IsOpen() & <>generator->AcceptsImages());
+		Says(name, generator->GetError(), part);
+		generator->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_onnx or libobjk_opencv is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/vlm/expected.json")) {
+			"FAIL: data/vlm/expected.json not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		@expected := JsonParser->TextToElement(JsonParser->FileToText("data/vlm/expected.json"));
+
+		Phi3v();
+		Idefics3();
+		Variants();
+		Refusals();
+		Folders();
+		LowLevel();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Phi3v() ~ Nil {
+		generator := Open("data/vlm/phi3v", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+		Report("phi3v takes pictures", generator->AcceptsImages());
+		Report("phi3v's context is config.json's", generator->GetContextLength() = 256);
+
+		shots := ["wide", "tall", "flat", "square", "red"];
+		each(i : shots) {
+			reply := Replies("phi3v {$shots[i]}", generator, OnePicture(shots[i]), "phi3v", shots[i]);
+			if(reply <> Nil) {
+				Report("phi3v {$shots[i]} counts the image tokens",
+					reply->GetInputTokens() = reply->GetOutputTokens());
+				Report("phi3v {$shots[i]} uses the KV cache", reply->IsKvCacheUsed());
+				Report("phi3v {$shots[i]} ends", reply->GetStopReason()->Equals("end"));
+			};
+		};
+		reply := Replies("phi3v: pictures over a conversation", generator, History(), "phi3v_history", Nil);
+		if(reply <> Nil) {
+			prompt := reply->GetPrompt();
+			Report("the prompt numbers the pictures in order", prompt->Has("<|image_1|>") & prompt->Has("<|image_3|>"));
+		};
+
+		# the same generator again, then text alone
+		Replies("phi3v again", generator, OnePicture("wide"), "phi3v", "wide");
+		text := ChatPrompt->New();
+		text->AddUser("hi");
+		Replies("phi3v: a chat with no picture", generator, text, "phi3v_text", Nil);
+		completed := generator->Complete("ab<|go|>", Nil);
+		if(completed <> Nil) {
+			Same("Complete on a vision-language model", completed->GetText(), "ab");
+		}
+		else {
+			Report("Complete on a vision-language model", false);
+		};
+
+		# a stream gives the same text a piece at a time
+		whole := generator->Chat(OnePicture("square"), Nil);
+		stream := generator->Stream(OnePicture("square"), Nil);
+		if(stream = Nil | whole = Nil) {
+			Report("a chat with a picture streams", false);
+		}
+		else {
+			pieces := String->New();
+			count := 0;
+			while(stream->HasNext()) {
+				pieces->Append(stream->Next());
+				count += 1;
+			};
+			Same("the pieces are the reply", pieces, whole->GetText());
+			Report("in more than one piece", count > 1);
+			stream->Close();
+		};
+
+		# a limit on the reply
+		options := generator->GetDefaultOptions();
+		options->SetMaxTokens(3);
+		short := generator->Chat(OnePicture("wide"), options);
+		Report("max_tokens stops a picture's reply",
+			short <> Nil & short->GetOutputTokens() = 3 & short->GetStopReason()->Equals("length"));
+
+		options := generator->GetDefaultOptions();
+		options->SetTemperature(-1.0);
+		Report("a bad option is refused with a picture", generator->Chat(OnePicture("wide"), options) = Nil);
+		Says("and named", generator->GetError(), "temperature");
+
+		generator->Close();
+		Report("a closed generator takes no pictures", <>generator->AcceptsImages());
+		Report("and answers nothing", generator->Chat(OnePicture("wide"), Nil) = Nil);
+	}
+
+	function : Idefics3() ~ Nil {
+		generator := Open("data/vlm/idefics3", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+		Report("idefics3 takes pictures", generator->AcceptsImages());
+		Report("idefics3's context is config.json's text_config's", generator->GetContextLength() = 256);
+		shots := ["wide", "tall", "square", "red"];
+		each(i : shots) {
+			Replies("idefics3 {$shots[i]}", generator, OnePicture(shots[i]), "idefics3", shots[i]);
+		};
+		Replies("idefics3: pictures over a conversation", generator, History(), "idefics3_history", Nil);
+		text := ChatPrompt->New();
+		text->AddUser("hi");
+		Replies("idefics3: a chat with no picture", generator, text, "idefics3_text", Nil);
+
+		mark := ChatPrompt->New();
+		mark->AddUser("what is <image> this?");
+		Refused("a message with the template's picture mark", generator, mark, "AddImage");
+		generator->Close();
+
+		# a picture no larger than a tile is one view, with no tiles
+		whole := Open("data/vlm/idefics3_whole", Cpu());
+		if(whole <> Nil) {
+			Replies("idefics3 square, not cut", whole, OnePicture("square"), "idefics3_whole", "square");
+			Replies("idefics3 red, not cut", whole, OnePicture("red"), "idefics3_whole", "red");
+			whole->Close();
+		};
+
+		# the template is given an image part for each picture
+		template := ChatTemplate->Load("data/vlm/idefics3");
+		chat := History();
+		Same("Render writes a mark for each picture", template->Render(chat, true),
+			"<|im_start|><image>a<|im_end|><|im_start|>b<|im_end|><|im_start|><image><image>c<|im_end|><|go|>");
+		Report("the pictures are counted", chat->GetImageCount() = 3 & chat->GetImageCount(0) = 1 &
+			chat->GetImageCount(1) = 0 & chat->GetImageCount(2) = 2);
+		Report("and returned", chat->GetImage(2, 1)->Size() = Picture("tall")->Size() & chat->GetImage(2, 2) = Nil &
+			chat->GetImage(1, 0) = Nil);
+	}
+
+	# the same model with other graphs, chosen by a model description
+	function : Variants() ~ Nil {
+		names := ["half_vision", "half_embed", "half_decoder", "half_all", "takes"];
+		each(i : names) {
+			generator := Open("data/vlm/phi3v", Cpu("description", "{$names[i]}.json"));
+			if(generator <> Nil) {
+				Replies("phi3v {$names[i]}", generator, OnePicture("wide"), "phi3v", "wide");
+				Replies("phi3v {$names[i]}, a conversation", generator, History(), "phi3v_history", Nil);
+				generator->Close();
+			};
+		};
+
+		# the whole sequence for every token gives what the cache gives
+		cases := [Cpu("description", "no_cache.json"), Cpu("kv_cache", "off")];
+		each(i : cases) {
+			generator := Open("data/vlm/phi3v", cases[i]);
+			if(generator <> Nil) {
+				reply := Replies("recomputed", generator, History(), "phi3v_history", Nil);
+				Report("and says no cache was used", reply <> Nil & <>reply->IsKvCacheUsed());
+				generator->Close();
+			};
+		};
+		recomputed := Open("data/vlm/idefics3", Cpu("kv_cache", "off"));
+		if(recomputed <> Nil) {
+			Replies("idefics3 recomputed", recomputed, OnePicture("wide"), "idefics3", "wide");
+			recomputed->Close();
+		};
+	}
+
+	function : Refusals() ~ Nil {
+		generator := Open("data/vlm/phi3v", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+
+		chat := ChatPrompt->New();
+		Report("a picture before any message is not attached", <>chat->AddImage(Picture("wide")));
+		chat->AddUser("go?");
+		Refused("a chat with that conversation", generator, chat, "AddUser");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddAssistant("yes");
+		Report("a picture after an answer is not attached", <>chat->AddImage(Picture("wide")));
+		Refused("a chat whose picture was not attached", generator, chat, "AddUser");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		none : Byte[];
+		Report("no bytes are not attached", <>chat->AddImage(none));
+		Refused("a chat with a picture of no bytes", generator, chat, "no bytes");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		Report("any bytes attach", chat->AddImage("not an image"->ToByteArray()));
+		Refused("bytes that are no image", generator, chat, "could not be decoded");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("see <|image_1|>");
+		Refused("a message with a picture mark", generator, chat, "AddImage");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		for(i := 0; i < 20; i += 1;) {
+			chat->AddImage(Picture("square"));
+		};
+		Refused("more pictures than the context holds", generator, chat, "context");
+
+		# a failure leaves the generator usable
+		Replies("the generator goes on after refusals", generator, OnePicture("wide"), "phi3v", "wide");
+		generator->Close();
+
+		text := Open("data/decoder", Cpu());
+		if(text <> Nil) {
+			Report("a text model takes no pictures", <>text->AcceptsImages());
+			chat := ChatPrompt->New();
+			chat->AddUser("H");
+			chat->AddImage(Picture("wide"));
+			Refused("a picture for a text model", text, chat, "takes text only");
+			text->Close();
+		};
+	}
+
+	function : Folders() ~ Nil {
+		phi := "data/vlm/phi3v";
+		short := Open(phi, Cpu("description", "short.json"));
+		if(short <> Nil) {
+			Refused("fewer feature rows than image tokens", short, OnePicture("wide"), "rows of features");
+			short->Close();
+		};
+		narrow := Open(phi, Cpu("description", "narrow.json"));
+		if(narrow <> Nil) {
+			Refused("features of another width", narrow, OnePicture("wide"), "wide");
+			narrow->Close();
+		};
+		NotOpened("a decoder that takes ids", phi, Cpu("model", "../../decoder/model.onnx"), "takes 'input_ids'");
+		NotOpened("an embedding graph of another width", phi, Cpu("description", "wide_embed.json"), "rows 5 wide");
+		NotOpened("an embedding graph with an input of its own", phi, Cpu("description", "extra_embed.json"), "'other'");
+		NotOpened("a graph that is not there", phi, Cpu("description", "missing.json"), "not_there.onnx");
+		NotOpened("a graph outside the folder", phi, Cpu("description", "outside.json"), "not a file of the folder");
+		NotOpened("two graphs of three", phi, Cpu("description", "two_graphs.json"), "no embedding graph");
+		NotOpened("a description that is not there", phi, Cpu("description", "none.json"), "none.json");
+		NotOpened("a kv_cache setting that is neither", phi, Cpu("kv_cache", "on"), "kv_cache");
+
+		# folders wrong in one file each, made from the good one
+		Broken("no processor", "processor_config.json", "{}", "image_processor_type");
+		Broken("an unknown processor", "preprocessor_config.json",
+			"{\"image_processor_type\": \"Qwen2VLImageProcessor\"}", "Qwen2VLImageProcessor");
+		Broken("no tile count", "processor_config.json", "{\"image_processor_type\": \"Phi3VImageProcessor\"}", "num_crops");
+		Broken("a tile size of nothing", "preprocessor_config.json", "{\"crop_size\": 0}", "crop_size");
+		Broken("a deviation of zero", "preprocessor_config.json",
+			"{\"crop_size\": 4, \"image_std\": [0, 1, 1]}", "image_std");
+		Broken("a processor file that is not JSON", "processor_config.json", "[1", "not a JSON object");
+	}
+
+	# a copy of the phi3v folder with one file changed
+	function : Broken(name : String, file : String, content : String, part : String) ~ Nil {
+		folder := "vlm_broken_{$name->Size()}_{$part->Size()}";
+		System.IO.Filesystem.Directory->Create(folder);
+		names := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : names) {
+			bytes := FileReader->ReadBinaryFile("data/vlm/phi3v/{$names[i]}");
+			if(names[i]->Equals(file)) {
+				bytes := content->ToByteArray();
+			};
+			writer := FileWriter->New("{$folder}/{$names[i]}");
+			writer->WriteBuffer(bytes);
+			writer->Close();
+		};
+		NotOpened(name, folder, Cpu(), part);
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	# API.Onnx's FeatureRows and the generator that takes them
+	function : LowLevel() ~ Nil {
+		vision := Session->New("data/vlm/phi3v/vision.onnx", Cpu());
+		embedder := Session->New("data/vlm/phi3v/embed.onnx", Cpu());
+		decoder := Session->New("data/vlm/phi3v/decoder.onnx", Cpu());
+
+		# a gray 4x4 picture's worth (normalized zeros) as one tile: two views and three marks
+		pixels := Float->New[5 * 3 * 16];
+		inputs := Vector->New()<Tensor>;
+		inputs->AddBack(Tensor->New("pixel_values", [1, 5, 3, 4, 4], pixels));
+		inputs->AddBack(Tensor->New("image_sizes", [1, 2], [4, 4]));
+		features := FeatureRows->New(vision, inputs, "visual_features");
+		error := features->GetError();
+		Report("features are made: {$error}", features->IsOpen());
+		Report("with their rows and width", features->GetRows() = 13 & features->GetWidth() = 4);
+
+		wrong := FeatureRows->New(vision, inputs, "no_such_output");
+		Report("an output the graph does not have is refused", <>wrong->IsOpen());
+		Says("and named", wrong->GetError(), "no_such_output");
+
+		one := Vector->New()<Tensor>;
+		one->AddBack(Tensor->New("pixel_values", [1, 5, 3, 4, 4], pixels));
+		wrong := FeatureRows->New(vision, one, Nil);
+		Report("an input left out is refused", <>wrong->IsOpen());
+		Says("naming the graph's inputs", wrong->GetError(), "image_sizes");
+
+		alien := Vector->New()<Tensor>;
+		alien->AddBack(Tensor->New("pixels", [1, 1], [1.0]));
+		wrong := FeatureRows->New(vision, alien, Nil);
+		Says("an input the graph does not have is refused", wrong->GetError(), "no input 'pixels'");
+
+		generator := TokenGenerator->New(decoder, embedder, 1, 4, 0.0, 0, 1.0, 1.0, true);
+		error := generator->GetError();
+		Report("a generator on embeddings is made: {$error}", generator->IsOpen());
+		Report("which keeps a KV cache", generator->UsesKvCache());
+
+		ids := Int->New[15];
+		each(i : ids) {
+			ids[i] := 'a';
+		};
+		ids[14] := 259;   # <|go|>
+		positions := Int->New[13];
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		Report("it starts with features and their positions", generator->Start(ids, [features], positions));
+		first := generator->Next();
+		second := generator->Next();
+		Report("the text, then the features at their positions", first = 'a' & second = '3');
+
+		Report("too few positions are refused", <>generator->Start(ids, [features], [1, 2]));
+		Says("with both counts", generator->GetError(), "2 image positions");
+		Report("after which Next gives nothing", generator->Next() < 0);
+		positions[0] := 3;
+		Report("positions that do not increase are refused", <>generator->Start(ids, [features], positions));
+		Says("so", generator->GetError(), "increasing");
+		positions[0] := 1;
+		positions[12] := 15;
+		Report("a position past the prompt is refused", <>generator->Start(ids, [features], positions));
+		positions[12] := 13;
+		Report("ids alone do not start it", <>generator->Start(ids));
+		Says("asking for features", generator->GetError(), "features");
+
+		plain := TokenGenerator->New(decoder, 1, 4, 0.0, 0, 1.0, 1.0);
+		Report("a decoder of embeddings needs an embedding graph", <>plain->IsOpen());
+
+		features->Close();
+		Report("closed features have no rows", <>features->IsOpen() & features->GetRows() = 0);
+		Report("and do not start a sequence", <>generator->Start(ids, [features], positions));
+		Says("being closed", generator->GetError(), "not open");
+
+		generator->Close();
+		vision->Close();
+		embedder->Close();
+		decoder->Close();
+		Report("a closed session makes no features", <>FeatureRows->New(vision, inputs, Nil)->IsOpen());
+	}
+}
