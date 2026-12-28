@@ -112,9 +112,9 @@ python gen_manifest.py
 | 49 | `anthropic_http_test.obs` | Other | AnthropicModel over the wire, against a local HTTPS server that speaks the Messages API shape: th... | ✅ |
 | 50 | `anthropic_parse_test.obs` | Other | AnthropicModel's request body and its reading of replies, run against recorded payloads so no ser... | ✅ |
 | 51 | `api_gemini_test.obs` | API (network) | SKIP_ALLOWED: No Gemini API key | ✅ |
-| 52 | `api_key_environment_test.obs` | API (network) | TIMEOUT: 120 Where each AI library finds its API key (gate 77): the key set with SetApiKey, else... | ✅ |
+| 52 | `api_key_environment_test.obs` | API (network) | TIMEOUT: 120 Where each AI library finds its API key (gate 77): the key the program set, else the... | ✅ |
 | 53 | `api_key_insecure_tls_anthropic.obs` | API (network) | AnthropicModel does not send its API key while TLS certificate checking is off. OBJECK_TLS_INSECU... | ✅ |
-| 54 | `api_key_insecure_tls_gemini.obs` | API (network) | Gemini client's API key is not handed out while TLS certificate checking is off. OBJECK_TLS_INSEC... | ✅ |
+| 54 | `api_key_insecure_tls_gemini.obs` | API (network) | A Gemini API key is not sent while TLS certificate checking is off. OBJECK_TLS_INSECURE_SKIP_VERI... | ✅ |
 | 55 | `api_key_insecure_tls_openai.obs` | API (network) | OpenAI client's API key is not handed out while TLS certificate checking is off. OBJECK_TLS_INSEC... | ✅ |
 | 56 | `api_ollama_test.obs` | API (network) | SKIP_ALLOWED: Ollama not running | ✅ |
 | 57 | `api_openai_test.obs` | API (network) | SKIP_ALLOWED: No OpenAI API key | ✅ |
@@ -740,10 +740,10 @@ python gen_manifest.py
 | 677 | `gc_scoped_local_slot_types.obs` | Other | Frame slot types must match what the frame's slots actually hold. The collector (and OBJECK_GC_VE... | ✅ |
 | 678 | `gc_verify_reflection.obs` | Other | Reflection objects the VM builds while the nursery is full. The VM allocates the Class, Method an... | ✅ |
 | 679 | `gc_zero_field_nursery_end.obs` | Other | A zero-field object allocated just before a collection must survive it. An object's address is th... | ✅ |
-| 680 | `gemini_delete_test.obs` | Other | The Gemini client's DELETE requests (caches, files, batches, File Search stores and documents, we... | ✅ |
+| 680 | `gemini_delete_test.obs` | Other | The gemini library's DELETE requests (caches, files, batches, File Search stores and documents, w... | ✅ |
 | 681 | `gemini_error_message.obs` | Other | gemini error message | ✅ |
-| 682 | `gemini_http_test.obs` | Other | TIMEOUT: 180 The Gemini client over the wire, against a local HTTPS server that records what the... | ✅ |
-| 683 | `gemini_parse_test.obs` | Other | API.Google.Gemini response parsing, tested offline from recorded bodies that follow the public AP... | ✅ |
+| 682 | `gemini_http_test.obs` | Other | TIMEOUT: 180 Gemini over the wire, against a local HTTPS server that records what is sent and ans... | ✅ |
+| 683 | `gemini_parse_test.obs` | Other | Gemini response parsing, tested offline from recorded bodies that follow the public API reference... | ✅ |
 | 684 | `gemini_query_results.obs` | Other | gemini query results | ✅ |
 | 685 | `generic_array_argument_overloads.obs` | Other | Methods and constructors that differ only in the type arguments of an array of a generic are told... | ✅ |
 | 686 | `generic_cast_check.obs` | Other | A cast and a type test hold a generic instance to its type arguments. A 'Cell<Dog>' and a 'Cell<C... | ✅ |
@@ -921,7 +921,7 @@ python gen_manifest.py
 | 858 | `lib_alias_rag.obs` | Other | The -lib alias @rag links: it is closed under its members' dependencies. EXTRA_LIBS: @rag rag_ada... | ✅ |
 | 859 | `lib_alias_vision.obs` | Other | The -lib alias @vision links: it is closed under its members' dependencies. EXTRA_LIBS: @vision A... | ✅ |
 | 860 | `lib_interface_unqualified.obs` | Other | A library class's interface does not depend on the program's `use` list Inside bundle System.ML,... | ✅ |
-| 861 | `lib_uninit_gemini.obs` | Other | A reply part of a kind the Gemini library does not model (here a function call with no callback r... | ✅ |
+| 861 | `lib_uninit_gemini.obs` | Other | A reply part of a kind that is not text is not handed out as a copy of the part before it. The ol... | ✅ |
 | 862 | `lib_uninit_nlp_json.obs` | Other | Two library bugs that depended on a local declared without a value inside a loop keeping the prev... | ✅ |
 | 863 | `lib_uninit_query.obs` | Other | Query.Structured bugs that depended on a local declared without a value inside a loop keeping the... | ✅ |
 | 864 | `library_function_reference_test.obs` | Other | A function of a library as a value: held in a variable, passed to a function and wrapped in a Fun... | ✅ |
