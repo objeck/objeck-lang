@@ -77,7 +77,14 @@ class Test {
 			round := 0;
 			while(reply->IsOk() & reply->HasToolCalls() & round < 4) {
 				each(call in reply->GetToolCalls()) {
-					chat->AddToolResult(call->GetId(), call->GetName(), Callback(call->GetArguments())->ToString(), false);
+					# Nil when the model's arguments were not a JSON object: say so, for it to try again
+					arguments := call->GetArguments();
+					if(arguments = Nil) {
+						chat->AddToolResult(call->GetId(), call->GetName(), "the arguments must be a JSON object", true);
+					}
+					else {
+						chat->AddToolResult(call->GetId(), call->GetName(), Callback(arguments)->ToString(), false);
+					};
 				};
 				reply := chat->Send();
 				round += 1;

@@ -141,6 +141,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li>An <code>AiStream</code> closed before the body ended is a failed reply, and a chat does not keep the turn.</li>
      <li>A tool call whose arguments are not an object has <code>GetArguments()</code> <code>Nil</code>.</li>
      <li><code>GeminiInteractionModel</code> has no way to turn thinking off, so <code>SetThinking(false)</code> fails the call.</li>
+     <li><code>AiOptions-&gt;SetThinkingBudget</code> refuses -1, the API's dynamic budget. <code>GeminiModel</code> still sends it when set raw: <code>request-&gt;GetOptions()-&gt;Set("generationConfig", json {"thinkingConfig": {"thinkingBudget": -1}})</code>.</li>
      <li>A tool call recorded from another provider carries no thought signature, which Gemini 3 and later models require of the calls in the history.</li>
     </ul>
     <p>Guide: docs/libraries/gemini.md and docs/libraries/ai_api.md#gemini; example <code>gemini.obs</code>. Entries further down that name the <code>gemini</code> library's content, chat or interaction readers describe checks that moved to <code>GeminiModel</code> and <code>GeminiInteractionModel</code>.</p>

@@ -12887,6 +12887,11 @@ reply := stream->GetReply();
 				};
 			};
 			blocked := GeminiChecks->Blocked(candidate, prompt);
+			# these say the model's answer went wrong, not that it finished. (A reason matched here is safe to
+			# quote; any other is the server's text)
+			if(<>blocked & GeminiChecks->IsBroken(raw)) {
+				return Unread("the model's answer is broken (finish reason {$raw}), so it is discarded");
+			};
 			# a candidate that was stopped says why; one with nothing in it and no reason is not an answer
 			if(raw = Nil & <>blocked & <>GeminiChecks->Carries(candidate)) {
 				return Unread("the response held nothing, and no reason for that");
@@ -13324,10 +13329,6 @@ model->Generate(request)->GetText()->PrintLine();
 			if(request->HasBackground()) {
 				body->Insert("background", JsonElement->New(request->IsBackground() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
 			};
-			if(request->IsStreamed()) {
-				body->Insert("stream", true);
-			};
-
 			# whether the answer is streamed is the call's to say, never the model's
 			said := Vector->New()<String>;
 			said->AddBack("input");
@@ -13351,6 +13352,13 @@ model->Generate(request)->GetText()->PrintLine();
 				"stop=generation_config.stop_sequences", "effort=generation_config.thinking_level",
 				"thinking=generation_config.thinking_summaries", "tool_choice=generation_config.tool_choice",
 				"schema=response_format", "service_tier=service_tier"], said);
+			# the call also says how the answer is read, so a raw member of the request does not change it either
+			if(request->IsStreamed()) {
+				body->Insert("stream", true);
+			}
+			else if(body->Get("stream") <> Nil) {
+				body->Insert("stream", JsonElement->New(JsonElement->JsonType->FALSE));
+			};
 			return body;
 		}
 
@@ -14864,6 +14872,12 @@ model->Generate(request)->GetText()->PrintLine();
 				};
 			};
 			return false;
+		}
+
+		function : IsBroken(reason : String) ~ Bool {
+			return AiJs->Same(reason, "MALFORMED_FUNCTION_CALL") | AiJs->Same(reason, "UNEXPECTED_TOOL_CALL")
+				| AiJs->Same(reason, "TOO_MANY_TOOL_CALLS") | AiJs->Same(reason, "MALFORMED_RESPONSE")
+				| AiJs->Same(reason, "MISSING_THOUGHT_SIGNATURE");
 		}
 
 		function : IsFiltered(reason : String) ~ Bool {

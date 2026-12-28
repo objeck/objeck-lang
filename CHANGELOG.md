@@ -164,6 +164,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
   - A tool call whose arguments are not an object has `GetArguments()` `Nil`.
   - `GeminiInteractionModel` has no way to turn thinking off, so `SetThinking(false)` fails the call.
+  - `AiOptions->SetThinkingBudget` refuses -1, the API's dynamic budget. `GeminiModel` still sends it when
+    set raw: `request->GetOptions()->Set("generationConfig", json {"thinkingConfig": {"thinkingBudget": -1}})`.
   - A tool call recorded from another provider carries no thought signature, which Gemini 3 and later
     models require of the calls in the history.
 

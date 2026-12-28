@@ -831,6 +831,8 @@ class GeminiHttpTest {
 		TestKeylessModel();
 		TestCacheSettings();
 		TestPartOrder();
+		TestBrokenAnswers();
+		TestRawStream();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -3899,6 +3901,60 @@ class GeminiHttpTest {
 		Same("a model that takes no parts is not refused", error ?? "", "");
 		Same("it is sent the text", At(0, "messages/[1]/content"), "before after");
 		Same("and the call", At(0, "messages/[1]/tool_calls/[0]/function/name"), "f");
+	}
+
+	# whether a reply is the failure a broken answer makes, naming the reason
+	function : Broken(name : String, reply : AiReply, reason : String) ~ Nil {
+		Check(name, <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL);
+		error := reply->GetError();
+		Has("{$name}, says why", error ?? "", reason);
+	}
+
+	function : TestBrokenAnswers() ~ Nil {
+		"-- an answer the model broke is a failure, not an empty success"->PrintLine();
+		reasons := ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE", "MISSING_THOUGHT_SIGNATURE"];
+		each(i : reasons) {
+			reason := reasons[i];
+			bodies := ["{'candidates':[{'finishReason':'" + reason + "'}]}",
+				"{'candidates':[{'content':{'role':'model','parts':[{'text':'partly'}]},'finishReason':'" + reason + "'}]}"];
+			each(j : bodies) {
+				Reset();
+				Push(200, bodies[j]);
+				Broken("{$reason} {$j}", Gem("test-key")->Generate(AiRequest->New("hi")), reason);
+				Reset();
+				PushEvents(Data(bodies[j]));
+				Broken("{$reason} {$j} streamed", Got(Gem("test-key")->Stream(AiRequest->New("hi"))), reason);
+			};
+		};
+
+		stops := ["STOP", "MAX_TOKENS", "OTHER", "SAFETY"];
+		said := ["end", "length", "other", "filtered"];
+		each(i : stops) {
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'a'}]},'finishReason':'" + stops[i] + "'}]}");
+			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+			Same("{$i}: an ordinary stop reads as before", reply->GetStopReason(), said[i]);
+		};
+	}
+
+	function : TestRawStream() ~ Nil {
+		"-- Generate or Stream says how the answer comes, not a raw member"->PrintLine();
+		events := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'text','text':'Hi'}") + Data("{'event_type':'step.stop','index':0}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
+		Reset();
+		PushEvents(events);
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("stream", Given("false"));
+		Same("a stream is read", Handed(Inter("test-key")->Stream(request)), "text:Hi;");
+		Same("and asked for", At(0, "stream"), "true");
+
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("stream", Given("true"));
+		reply := Create(request, "test-key");
+		Check("a whole call is read", reply->IsOk());
+		Check("and no stream is asked for", <>At(0, "stream")->Equals("true"));
 	}
 
 	function : TestStreamEdges() ~ Nil {
