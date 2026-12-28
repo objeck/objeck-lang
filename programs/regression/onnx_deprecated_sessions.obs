@@ -298,6 +298,19 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
+	# the image reaches the decoder whatever the two are of: token 3 where it does, 2 where not
+	function : Looked(tower : String, embed : String, decoder : String, picture : Byte[]) ~ Nil {
+		session := Phi3VisionSession->New("data/vision/{$tower}.onnx",
+			"data/vision/{$embed}.onnx", "data/vision/{$decoder}.onnx", Cpu());
+		result := session->Generate(picture, [1], [3], 2, 0.0, [99]);
+		Report("{$tower} with {$embed} answers", result <> Nil);
+		if(result <> Nil) {
+			tokens := result->GetTokens();
+			Report("{$tower} with {$embed} sees the image", tokens->Size() = 2 & tokens[0] = 3 & tokens[1] = 3);
+		};
+		session->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -327,6 +340,9 @@ class OnnxDeprecatedSessions {
 		NotDetected("session_yolo_flat", picture);
 		NotDetected("session_yolo_batch", picture);
 
+		# fewer candidates than a candidate's numbers: the model's classes say which side is which
+		Found("session_yolo_wide", picture, ["square"], 0.9, "LABEL_17");
+		Found("session_yolo_wide_turned", picture, ["square"], 0.9, "LABEL_17");
 		Found("session_yolo_classes", picture, ["square"], 0.9, "LABEL_2");
 		Found("session_yolo_named", picture, ["square"], 0.9, "LABEL_1");
 		Found("session_yolo_v5_named", picture, ["square", "other"], 0.4, "square");
@@ -373,6 +389,12 @@ class OnnxDeprecatedSessions {
 		Saw("session_phi3v_narrow", embed, decoder, picture, false);
 		Saw("session_phi3v_wide", embed, decoder, picture, false);
 		Saw("session_phi3v", "session_phi3v_embed_short", decoder, picture, false);
+		Looked("session_phi3v_seen", embed, "session_phi3v_looks", picture);
+		Looked("session_phi3v_seen", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
+		Looked("session_phi3v_seen_fp16", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
+		Looked("session_phi3v_seen_fp16", embed, "session_phi3v_looks", picture);
+		# features of a type that is not written into the embedding are refused
+		Saw("session_phi3v_seen_fp64", embed, "session_phi3v_looks", picture, false);
 		Saw("session_phi3v", embed, "session_phi3v_decoder_int", picture, false);
 		Saw("session_phi3v", embed, "session_phi3v_decoder_gone", picture, false);
 

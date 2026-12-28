@@ -807,24 +807,28 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
   Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
-  score was not the model's. The scores are now used as the model gives them. **A model that gives logits
-  is no longer read by `YoloSession`**: use `ObjectDetector` with a `DetectionDecoder` of your own, or
-  export the model with its sigmoid. A program that chose its threshold to fit the old numbers chooses it
-  again. Test: `onnx_deprecated_sessions`.
+  score was not the model's. The scores are now used as the model gives them. **`YoloSession` no longer
+  suits a model that gives logits**: it refuses nothing, and returns the logits as scores. Use
+  `ObjectDetector` with a `DetectionDecoder` of your own, or export the model with its sigmoid. A program
+  that chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
 - **`API.Onnx` sessions read a model's output as FP32 whatever it was**: the deprecated `YoloSession`,
   `ResNetSession` and `FaceSession`, and `DeepLabSession` and `OpenPoseSession`, gave garbage for an FP16
   export, or ended the program reading past the output. FP16 outputs are now read; another type, an empty output, or for `YoloSession` an output that is
   not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
   the reason and a `Nil` result; so is a `Phi3VisionSession` image tower that does not answer
   `[1, tokens, hidden]`, which was read past, and a text embedding whose hidden size or token count does not
-  fit the image's features, which was written past. A decoder whose logits it cannot read is refused, where
+  fit the image's features, which was written past. An FP32 image tower with an FP16 text embedding, whose
+  image was left out of the prompt without a word, now reaches it, and features of any other type are
+  refused. A decoder whose logits it cannot read is refused, where
   token 0 was generated. `Phi3Session` likewise refuses logits it
   cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
   `onnx_deprecated_sessions`.
 - **`API.Onnx.YoloSession` read only as many classes as the labels named**: with three labels and a model of
   80 classes, an object of any other class was never reported, and a two-class model with one label was read
   as a class and an objectness score. Every class the model has is read; one past the labels is named
-  `LABEL_` and its number. Test: `onnx_deprecated_sessions`.
+  `LABEL_` and its number. An output with fewer candidates than a candidate has numbers, as a small input
+  gives, was read turned round; the classes the model names now say which side is which. Test:
+  `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.

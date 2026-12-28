@@ -638,6 +638,12 @@ class OneBox implements DetectionDecoder {
 				};
 			};
 			@session := Session->New(graph, options);
+			# The build's own provider -- DirectML on Windows, CoreML on macOS -- can fail where
+			# the CPU would not. With no setting of the session asked for, try the CPU.
+			if(<>@session->IsOpen() & options->Size() = 0) {
+				options->Insert("ep", "cpu");
+				@session := Session->New(graph, options);
+			};
 			if(<>@session->IsOpen()) {
 				return Fail("the graph '{$graph}' did not open; the reason was written to the error stream");
 			};

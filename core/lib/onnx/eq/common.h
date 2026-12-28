@@ -1003,9 +1003,13 @@ static void yolo_image_inf(VMContext& context) {
       const int64_t A = output_shape[1];
       const int64_t B = output_shape[2];
 
-      const int64_t num_channels = std::min<int64_t>(A, B); // channels per candidate  (~84 or 85)
-      const int64_t num_candidates = std::max<int64_t>(A, B); // number of candidates    (~8400)
-      const bool need_transpose = (A == num_channels); // original was [1,num_channel,N] if A is smaller
+      // channels per candidate (~84 or 85): the side that fits the classes the model names, else
+      // the smaller. A small input has fewer candidates than a candidate has channels
+      const int named = yolo_named_classes(*session);
+      const auto fits_names = [named](int64_t size) { return named > 0 && (size == 4 + named || size == 5 + named); };
+      const int64_t num_channels = fits_names(A) != fits_names(B) ? (fits_names(A) ? A : B) : std::min<int64_t>(A, B);
+      const int64_t num_candidates = num_channels == A ? B : A; // number of candidates (~8400)
+      const bool need_transpose = (A == num_channels); // original was [1,num_channel,N]
 
       std::vector<float> preds; 
       preds.reserve((size_t)num_candidates * num_channels);
@@ -1025,7 +1029,6 @@ static void yolo_image_inf(VMContext& context) {
       // many labels there are. YOLOv5 puts an objectness score before them, which a head of
       // 5 + classes has; the model says how many classes it has, else the labels do
       const int c_total = (int)num_channels;
-      const int named = yolo_named_classes(*session);
       const bool has_obj = c_total == 5 + (named > 0 ? named : (int)labels_size);
       const int idx_obj = 4;
       const int idx_cls0 = has_obj ? 5 : 4;
@@ -2533,40 +2536,46 @@ static void phi3_vision_inf(VMContext& context) {
          }
       };
       check_embeds(embed_outputs[0], seq_len);
-      auto embed_type = embed_outputs[0].GetTensorTypeAndShapeInfo().GetElementType();
+      // the features are written into the embeddings, in the embeddings' own type
+      const auto fuse = [&](Ort::Value& embeds) {
+         const auto embed_type = embeds.GetTensorTypeAndShapeInfo().GetElementType();
+         const auto known = [](ONNXTensorElementDataType type) {
+            return type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
+         };
+         if(!known(embed_type) || !known(vf_type)) {
+            throw output_refused("the image features and the text embeddings are not both FP32 or FP16");
+         }
 
-      // Step 5: Fuse visual features into embeddings at placeholder positions
-      if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 && vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-         uint16_t* embed_data = embed_outputs[0].GetTensorMutableData<uint16_t>();
-         const uint16_t* vf_data = vision_outputs[0].GetTensorData<uint16_t>();
-         for(int64_t i = 0; i < vf_tokens; ++i) {
-            std::memcpy(
-               embed_data + (img_start_pos + i) * hidden_size,
-               vf_data + i * hidden_size,
-               hidden_size * sizeof(uint16_t));
-         }
-      }
-      else if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-         float* embed_data = embed_outputs[0].GetTensorMutableData<float>();
-         if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-            const float* vf_data = vision_outputs[0].GetTensorData<float>();
-            for(int64_t i = 0; i < vf_tokens; ++i) {
-               std::memcpy(
-                  embed_data + (img_start_pos + i) * hidden_size,
-                  vf_data + i * hidden_size,
-                  hidden_size * sizeof(float));
+         const size_t first = (size_t)(img_start_pos * hidden_size);
+         const size_t count = (size_t)(vf_tokens * hidden_size);
+         if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            float* to = embeds.GetTensorMutableData<float>() + first;
+            if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+               std::memcpy(to, vision_outputs[0].GetTensorData<float>(), count * sizeof(float));
             }
-         }
-         else if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-            const uint16_t* vf_data = vision_outputs[0].GetTensorData<uint16_t>();
-            for(int64_t i = 0; i < vf_tokens; ++i) {
-               for(int64_t j = 0; j < hidden_size; ++j) {
-                  embed_data[(img_start_pos + i) * hidden_size + j] =
-                     half_to_float_u16(vf_data[i * hidden_size + j]);
+            else {
+               const uint16_t* from = vision_outputs[0].GetTensorData<uint16_t>();
+               for(size_t i = 0; i < count; ++i) {
+                  to[i] = half_to_float_u16(from[i]);
                }
             }
          }
-      }
+         else {
+            uint16_t* to = embeds.GetTensorMutableData<uint16_t>() + first;
+            if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
+               std::memcpy(to, vision_outputs[0].GetTensorData<uint16_t>(), count * sizeof(uint16_t));
+            }
+            else {
+               const float* from = vision_outputs[0].GetTensorData<float>();
+               for(size_t i = 0; i < count; ++i) {
+                  to[i] = float_to_half_u16(from[i]);
+               }
+            }
+         }
+      };
+
+      // Step 5: Fuse visual features into embeddings at placeholder positions
+      fuse(embed_outputs[0]);
 
       // Step 6: Discover decoder model I/O
       SLMModelInfo decoder_info = discover_slm_model(decoder_session);
@@ -2804,30 +2813,7 @@ static void phi3_vision_inf(VMContext& context) {
 
             // Re-fuse visual features
             check_embeds(step_embed_out[0], step_seq);
-            auto se_type = step_embed_out[0].GetTensorTypeAndShapeInfo().GetElementType();
-            if(se_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 && vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-               uint16_t* ed = step_embed_out[0].GetTensorMutableData<uint16_t>();
-               const uint16_t* vd = vision_outputs[0].GetTensorData<uint16_t>();
-               for(int64_t i = 0; i < vf_tokens; ++i) {
-                  std::memcpy(ed + (img_start_pos + i) * hidden_size, vd + i * hidden_size, hidden_size * sizeof(uint16_t));
-               }
-            }
-            else if(se_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-               float* ed = step_embed_out[0].GetTensorMutableData<float>();
-               if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-                  const float* vd = vision_outputs[0].GetTensorData<float>();
-                  for(int64_t i = 0; i < vf_tokens; ++i) {
-                     std::memcpy(ed + (img_start_pos + i) * hidden_size, vd + i * hidden_size, hidden_size * sizeof(float));
-                  }
-               } else {
-                  const uint16_t* vd = vision_outputs[0].GetTensorData<uint16_t>();
-                  for(int64_t i = 0; i < vf_tokens; ++i) {
-                     for(int64_t j = 0; j < hidden_size; ++j) {
-                        ed[(img_start_pos + i) * hidden_size + j] = half_to_float_u16(vd[i * hidden_size + j]);
-                     }
-                  }
-               }
-            }
+            fuse(step_embed_out[0]);
 
             dec_inputs.push_back(std::move(step_embed_out[0]));
 

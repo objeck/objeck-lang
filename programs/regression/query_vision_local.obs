@@ -60,6 +60,7 @@ class QueryVisionLocal {
 		Source();
 		Turned();
 		Narrow();
+		Fallback();
 
 		"passed={$@passed} failed={$@failed}"->PrintLine();
 		if(@failed > 0 | @passed = 0) {
@@ -139,6 +140,20 @@ class QueryVisionLocal {
 		Report("and of a second picture too", missing->Detect("scene.png", scene, 64, 48) = Nil &
 			Has(missing->GetError(), "no_such_model_folder"));
 		missing->Close();
+	}
+
+	# a folder opened with no setting at all, whose graph DirectML cannot build
+	function : Fallback() ~ Nil {
+		detector := ModelDetector->New("data/vision/rank9", 0.3);
+		Report("the adapter opens on the CPU", detector->IsOpen());
+		if(<>detector->IsOpen()) {
+			detector->GetError()->PrintLine();
+			return;
+		};
+		scene := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		found := detector->Detect("scene.png", scene, 64, 48);
+		Report("and detects", found <> Nil & found->Size() = 3);
+		detector->Close();
 	}
 
 	# a box that is narrower than a pixel is the pixel it lies in: its edges, rounded one by

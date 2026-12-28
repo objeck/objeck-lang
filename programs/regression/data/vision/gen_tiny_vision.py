@@ -219,6 +219,50 @@ def old_heads():
     names_classes("session_yolo_v5_named", "{0: 'square'}")
 
 
+def old_wide_heads():
+    """A head with fewer candidates than a candidate has numbers: 20 classes and 8 candidates,
+    as an 80 class export of 32 x 32 has 84 numbers and 21 candidates."""
+    names = "{%s}" % ", ".join("%d: 'c%d'" % (i, i) for i in range(20))
+    head = np.zeros((1, 24, 8), dtype=np.float32)
+    head[0, :4, 0] = [10, 10, 6, 6]
+    head[0, 4 + 17, 0] = 0.9
+    for name, values in (("session_yolo_wide", head), ("session_yolo_wide_turned", head.transpose(0, 2, 1))):
+        constant(name, values, "images", 32)
+        names_classes(name, names)
+
+
+def old_vision_types():
+    """Phi3VisionSession with each pairing of FP32 and FP16 in its image tower and text
+    embedding. The decoder's next token is 3 where it is given the image, else 2."""
+    features = np.zeros((1, 2, 3), dtype=np.float32)
+    features[0, 0, 2] = 5
+    size = [1, 17, 3, 336, 336]
+    for name, kind in (("session_phi3v_seen", TensorProto.FLOAT), ("session_phi3v_seen_fp16", TensorProto.FLOAT16),
+                       ("session_phi3v_seen_fp64", TensorProto.DOUBLE)):
+        save(name, [node("Cast", ["features"], "visual_features", to=kind)],
+             [value_info("pixel_values", size), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+             [value_info("visual_features", [1, 2, 3], kind)], [("features", features)])
+    save("session_phi3v_embed_fp16", [node("Cast", ["input_ids"], "ids", to=TensorProto.FLOAT),
+                                      node("Unsqueeze", ["ids", "two"], "column"),
+                                      node("Mul", ["column", "none"], "zeros"),
+                                      node("Cast", ["zeros"], "inputs_embeds", to=TensorProto.FLOAT16)],
+         [value_info("input_ids", [1, "sequence"], TensorProto.INT64)],
+         [value_info("inputs_embeds", [1, "sequence", 3], TensorProto.FLOAT16)],
+         [("two", ints(2)), ("none", floats(0, 0, 0))])
+    weights = np.zeros((3, 4), dtype=np.float32)
+    weights[2, 3] = 1
+    for name, kind in (("session_phi3v_looks", TensorProto.FLOAT), ("session_phi3v_looks_fp16", TensorProto.FLOAT16)):
+        # every token's logits are of the largest of all the embeddings
+        save(name, [node("Cast", ["inputs_embeds"], "wide", to=TensorProto.FLOAT),
+                    node("ReduceMax", ["wide"], "most", axes=[1], keepdims=1),
+                    node("Mul", ["wide", "nothing"], "none"),
+                    node("Add", ["none", "most"], "every"),
+                    node("MatMul", ["every", "weights"], "weighed"),
+                    node("Add", ["weighed", "bias"], "logits")],
+             [value_info("inputs_embeds", [1, "sequence", 3], kind)], [value_info("logits", [1, "sequence", 4])],
+             [("nothing", floats(0).reshape(())), ("weights", weights), ("bias", floats(0, 0, 1, 0))])
+
+
 def typed(name, values, kind, input_name, side):
     """A graph that answers 'values', one output each and as 'kind', whatever it is fed."""
     nodes = [
@@ -584,6 +628,37 @@ def deep_pictures():
         out.write(b"P5 4 2 1023\n" + (values >> 6).astype(">u2").tobytes())
 
 
+def unloadable(name, side, to):
+    """name.onnx, of one image of 'side' by 'side', with its input taken through a tensor of nine
+    dimensions: a graph that DirectML cannot build and the CPU can, for the CPU retry."""
+    model = onnx.load(path(name + ".onnx"))
+    graph = model.graph
+    given = graph.input[0].name
+    # DirectML builds what has fixed sizes as the session opens, and the rest when it first runs
+    for dimension, size in zip(graph.input[0].type.tensor_type.shape.dim, (1, 3, side, side)):
+        dimension.dim_value = size
+    for old in graph.node:
+        old.input[:] = ["narrowed" if i == given else i for i in old.input]
+    nodes = [node("Reshape", [given, "widen"], "widened"), node("Relu", ["widened"], "lit_wide"),
+             node("Reshape", ["lit_wide", "narrow"], "narrowed")] + list(graph.node)
+    del graph.node[:]
+    graph.node.extend(nodes)
+    graph.initializer.extend([numpy_helper.from_array(ints(0, 0, 0, 0, 1, 1, 1, 1, 1), "widen"),
+                              numpy_helper.from_array(ints(0, 0, 0, 0), "narrow")])
+    onnx.checker.check_model(model)
+    onnx.save(model, path(to + ".onnx"))
+
+
+def fallbacks():
+    for name, side in (("means", 4), ("embed", 4), ("yolo", 32), ("scrfd", 64), ("face_embed", 8)):
+        unloadable(name, side, "rank9_" + name)
+    # a folder that says everything itself, for a class opened with no setting at all
+    unloadable("yolo", 32, os.path.join("rank9", "model"))
+    with open(path("yolo.json")) as source:
+        description = json.load(source)
+    write_json(os.path.join("rank9", "objeck_model.json"), dict(description, model="model.onnx"))
+
+
 def pictures():
     draw = np.random.RandomState(20261201)
     wide = draw.randint(0, 256, (23, 37, 3)).astype(np.uint8)
@@ -915,6 +990,8 @@ def main():
     old_pose()
     old_vision()
     old_heads()
+    old_wide_heads()
+    old_vision_types()
     old_generator()
     review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])
@@ -939,6 +1016,7 @@ def main():
     bad_graphs()
     images = pictures()
     descriptions()
+    fallbacks()
     processors(images)
     resampled(images)
     letterboxed(images)

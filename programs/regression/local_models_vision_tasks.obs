@@ -865,6 +865,54 @@ class LocalModelsVisionTasks {
 		few->Close();
 	}
 
+	# a model and a description, and no setting of the session
+	function : Unset(model : String, description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("model", "{$model}.onnx");
+		config->Insert("description", description);
+		return config;
+	}
+
+	function : With(config : Map<String, String>, name : String, value : String) ~ Map<String, String> {
+		config->Insert(name, value);
+		return config;
+	}
+
+	# With no provider asked for, a model the build's own cannot open is opened on the CPU.
+	# DirectML cannot build the rank9_* graphs (on a build whose own provider is the CPU they
+	# simply open)
+	function : Fallback() ~ Nil {
+		own := OnnxRuntime->GetDefaultProvider()->ToLower();
+		directml := own->Has("dml") | own->Has("directml");
+
+		classifier := ImageClassifier->New("data/vision", Unset("rank9_means", "softmax.json"));
+		Report("a classifier opens on the CPU", classifier->IsOpen() & classifier->Classify(Bytes("red"), 1) <> Nil);
+		classifier->Close();
+		embedder := ImageEmbedder->New("data/vision", Unset("rank9_embed", "embed.json"));
+		Report("an embedder opens on the CPU", embedder->IsOpen() & embedder->Embed(Bytes("red")) <> Nil);
+		embedder->Close();
+		detector := ObjectDetector->New("data/vision", Unset("rank9_yolo", "yolo.json"));
+		Report("a detector opens on the CPU", detector->IsOpen() & detector->Detect(Bytes("scene"), 0.5) <> Nil);
+		detector->Close();
+		faces := FaceDetector->New("data/vision", Unset("rank9_scrfd", "scrfd.json"));
+		Report("a face detector opens on the CPU", faces->IsOpen() & faces->Detect(Bytes("scene"), 0.5) <> Nil);
+		faces->Close();
+		face := FaceEmbedder->New("data/vision", Unset("rank9_face_embed", "face.json"));
+		Report("a face embedder opens on the CPU", face->IsOpen());
+		face->Close();
+
+		# never where a provider was named, or a setting of the session
+		asked := ImageClassifier->New("data/vision", With(Unset("rank9_means", "softmax.json"), "ep", "dml"));
+		Report("a provider that was asked for is not replaced", <>asked->IsOpen());
+		asked->Close();
+		if(directml) {
+			set := ImageClassifier->New("data/vision",
+				With(Unset("rank9_means", "softmax.json"), "intra_op_threads", "1"));
+			Report("nor is the provider of a session with settings", <>set->IsOpen());
+			set->Close();
+		};
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -880,6 +928,7 @@ class LocalModelsVisionTasks {
 		Embedding();
 		Detection();
 		Faces();
+		Fallback();
 		Edges();
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
