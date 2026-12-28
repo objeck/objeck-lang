@@ -36668,6 +36668,7 @@
 		"HandTool": ["API.AI.AiModel"],
 		"HandleReserved": ["API.MCP.McpService"],
 		"HasDimensions": ["API.AI.AiEmbedRequest"],
+		"HasRawTools": ["API.AI.AiModel"],
 		"HasSession": ["API.MCP.McpService"],
 		"Hidden": ["API.AI.ScriptedModel"],
 		"HighestLock": ["System.AI.Hub.HubClient"],

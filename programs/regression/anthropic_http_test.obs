@@ -1200,6 +1200,28 @@ class AnthropicHttpTest {
 		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
 		body := model->BuildBody(request)->ToString();
 		Check("a request's own raw list takes its typed tools' place", Has(body, "own_raw") & <>Has(body, "typed_one"));
+
+		# the tool choice goes out with whatever tools do, the model's raw list included
+		model := AnthropicModel->New("m", "k");
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"raw_one\",\"input_schema\":{\"type\":\"object\"}}]"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := model->BuildBody(request)->ToString();
+		Check("no tool may be called, with only the model's raw list", model->Refusal(request) = Nil & Has(body, "raw_one") &
+			Has(body, "\"tool_choice\":{\"type\":\"none\"}"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetParallelToolCalls(false);
+		body := model->BuildBody(request)->ToString();
+		Check("one call at a time is asked for too", Has(body, "\"disable_parallel_tool_use\":true") & Has(body, "\"type\":\"auto\""));
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := AnthropicModel->New("m", "k")->BuildBody(request)->ToString();
+		Check("and with only the request's", Has(body, "own_raw") & Has(body, "\"tool_choice\":{\"type\":\"none\"}"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := AnthropicModel->New("m", "k")->BuildBody(request)->ToString();
+		Check("with no tools at all there is none to choose", <>Has(body, "tool_choice"));
 	}
 
 	function : TestThinking() ~ Nil {

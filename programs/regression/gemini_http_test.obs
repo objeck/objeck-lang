@@ -3779,6 +3779,22 @@ class GeminiHttpTest {
 		Same("the model's other settings are kept", Value(body, "generationConfig/topP"), "0.5");
 		Same("and its other members", Value(body, "labels/team"), "a");
 		Same("with nothing said the model's cache stands", Value(content->BuildBody(AiRequest->New("hi")), "cachedContent"), "cachedContents/model");
+
+		# the tool choice goes out with whatever tools do, raw ones alone included
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := content->BuildBody(request);
+		Check("generate-content takes it", content->Refusal(request) = Nil);
+		Same("no tool may be called, with only the model's raw list", Value(body, "toolConfig/functionCallingConfig/mode"), "NONE");
+		body := model->BuildBody(request);
+		Check("an interaction takes it", model->Refusal(request) = Nil);
+		Same("and so of an interaction", Value(body, "generation_config/tool_choice"), "none");
+		request->GetOptions()->Set("tools", Given("[{'googleSearch':{}}]"));
+		Same("with only the request's raw list", Value(Gem("test-key")->BuildBody(request), "toolConfig/functionCallingConfig/mode"), "NONE");
+		Same("of an interaction too", Value(Inter("test-key")->BuildBody(request), "generation_config/tool_choice"), "none");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		Same("with no tools at all there is none to choose", Value(Gem("test-key")->BuildBody(request), "toolConfig"), "<none>");
 	}
 
 	# every piece a stream hands out, as kind and text

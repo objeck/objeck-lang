@@ -4726,6 +4726,21 @@ class Echo from AiModel {
 		#~
 		@hidden
 		~#
+		# whether the raw "tools" option holds a tool: what tool_choice says is about it too
+		method : public : HasRawTools(options : AiOptions) ~ Bool {
+			if(options = Nil) {
+				return false;
+			};
+			raw := options->Get("set:tools");
+			if(<>AiJs->IsArray(raw)) {
+				return false;
+			};
+			return raw->Size() > 0;
+		}
+
+		#~
+		@hidden
+		~#
 		# the tool of this name among those written by hand, in the flat or the nested form, or Nil
 		method : public : HandTool(by_hand : JsonElement, name : String) ~ JsonElement {
 			if(by_hand <> Nil) {
@@ -9731,6 +9746,8 @@ reply := stream->GetReply();
 			tools := Tools(request, body);
 			if(tools->Size() > 0) {
 				body->Insert("tools", tools);
+			};
+			if(tools->Size() > 0 | HasRawTools(options)) {
 				ToolChoice(options, body);
 			};
 
@@ -19168,6 +19185,8 @@ reply := stream->GetReply();
 			tools := Tools(request);
 			if(tools->Size() > 0) {
 				body->Insert("tools", tools);
+			};
+			if(tools->Size() > 0 | HasRawTools(options)) {
 				ToolChoice(options, body);
 			};
 
@@ -20387,7 +20406,7 @@ model->Generate(request)->GetText()->PrintLine();
 					config->Insert("thinking_summaries", "auto");
 				};
 			};
-			if(tools->Size() > 0) {
+			if(tools->Size() > 0 | HasRawTools(options)) {
 				ToolChoice(options, config);
 			};
 			if(config->Size() > 0) {
