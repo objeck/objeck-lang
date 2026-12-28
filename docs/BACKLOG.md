@@ -150,3 +150,11 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Vision-language
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The picture placement check can be fooled by a custom template that moves pictures only when a turn has two or more | A wrong reply with no error; not the published templates | Use the folder's own template |
+| The private-use character U+E002 in an earlier reply can make a multi-picture SmolVLM chat be refused | A refused call | Remove the character |
+| Two vision-language tests are loose: the DirectML comparison passes when both opens fail, and the pixel check ignores NaN and the second input | Nothing today |  |
