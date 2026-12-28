@@ -155,6 +155,8 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A 32-bit BMP with an alpha mask is read without its transparency by the vision-language processors | A transparent area reaches the model as black, not white | Convert the picture to PNG |
+| A failed ONNX session open can leave the native session allocated when registering it runs out of memory | Memory stays held until the program ends; older than this release | None |
 | `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
 | YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
 | The deprecated `FaceSession->Recognize` returns no faces if the program never names `FaceResult` | Empty result with no error; older than 2026.12.1 | Name `FaceResult` in the program, or use `FaceEmbedder` |
