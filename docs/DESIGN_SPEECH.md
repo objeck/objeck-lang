@@ -1,7 +1,8 @@
 # Speech support: design
 
 For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: the native part of S3, with no library
-wiring yet ([what is built](#built-the-native-part-of-s3)).
+wiring yet ([what is built](#built-the-native-part-of-s3)), and stages V1, V2 and V4 of
+[local speech output](#local-speech-output).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
 Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`, and a local voice model behind the
@@ -158,6 +159,22 @@ Unigram model, the Metaspace pre-tokenizer and the pattern subset the model's cl
 and other languages are refused. Precision is fp32; quantized graphs are listed only after a test on each
 platform.
 
+**Known limit:** the graphs come from a download. The native code checks what they declare and what they
+return (sizes, values that are not numbers in the frames, the state or the cache, an end of speech that never
+comes), caps a sentence at 4096 frames and at 64 MB of PCM, and refuses a KV cache that could pass 512 MB
+(counting the cache that is fed and the one that comes back) or has more than 64 heads of 1024 values. It cannot
+bound what a graph does inside one run: a graph with the right signature can still use a great deal of memory or
+time inside ONNX Runtime, and a run has no deadline. That is the trust any local model is loaded with;
+`docs/BACKLOG.md` lists it.
+
+**Memory between sentences:** every run asks ONNX Runtime to shrink its CPU arena. Measured on Phonon 31M
+(Windows x64, runtime 1.22.1): without that request a 40-second sentence left 2.4 GB committed, a second one
+4.5 GB, and short sentences after them gave nothing back; with it the process returns to about 195 MB (180 MB is
+the two loaded graphs). The request costs no measurable time. Two things follow for the wiring: the two sessions
+must keep the CPU arena, which is the default (a session made with `DisableCpuMemArena` refuses every run), and
+the decoder's working memory of the last long sentence can stay until the next sentence or the close (1.6 GB
+resident after a 40-second sentence).
+
 | Stage | Work |
 |---|---|
 | V0 | Download the export; confirm file names, tensors, voices and both graphs on each platform's runtime |
@@ -168,7 +185,8 @@ platform.
 | V5 | `AiSynthesizer` adapter and log |
 | V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
-V1 and V4 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
+V1 and V4 are built, and tested on Windows x64. V2 is built (`voice_generator.h`, `voice_rules.h`, tiny graphs),
+with nothing calling it yet. `TextTokenizer` gives the same ids and decoded text as
 Hugging Face `tokenizers` 0.22.2 and 0.23.3 for Phonon 31M's `tokenizer.json` over about 235,000 generated
 texts; 1.0.1 agrees on the texts of 3,000 characters or less and gives up on some longer ones. The pattern
 subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in

@@ -248,6 +248,17 @@ goes on. Remove an entry in the change that fixes it.
 | Two audio feature tests are loose: short resampling cases ignore NaN, and errors that cancel in row and frame sums pass | Nothing today |  |
 | `log_mel_window` trusts a hand-built `MelFilters` | Unreachable from audio files; only native callers | Use `make_mel_filters` |
 
+## Local speech output (`API.Onnx` voice generator)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| What a graph does inside one run is not bounded. `voice_generator.h` checks what the two graphs declare and what they return, and holds its own memory to the frame cap and the cache limits (`voice_rules.h`), but a graph with the right signature can still allocate a huge tensor or loop for a long time inside ONNX Runtime before anything comes back. A run has no deadline: nothing in this library sets ONNX Runtime's terminate flag yet. The other local-model classes have the same limit | A graph from an untrusted source can exhaust memory or hang on its first sentence | Load speech models from a source you trust, as with any model |
+| A seed gives the same noise bit for bit only under the default floating-point mode. A thread set to flush subnormal values to zero gets zeros where another gets tiny values, at a temperature near `1e-80` | Nothing at a temperature a speech model uses | Leave the floating-point mode alone, or use a usual temperature |
+| A seed gives the same audio only on the same ONNX Runtime version and thread count: the noise is the same everywhere, the runtime's arithmetic is not (1 step of 16-bit PCM between thread counts, up to 32 between 1.22.1 and 1.32.0) | Audio that is equal to the ear and not to the byte | Compare with a tolerance |
+| The Linux runtime shipped (ONNX Runtime 1.19.0) does not run Phonon's graphs; 1.22 or later does | The flow graph is refused when it is loaded | None until the runtime is updated |
+| The decoder's working memory grows with the sentence (the process peaks near 1.5 GB for 40 seconds of speech on Phonon 31M), and after a long sentence the runtime's arena can keep it until the next sentence or the close. It does not add up from sentence to sentence | A process that spoke one very long sentence stays large until it speaks again | Speak sentence by sentence; pass a frame limit for text that is not split |
+| The native entry points that the VM calls (`voice_new`, `voice_set`, `voice_speak`, `voice_close`) are compiled and not run by any test: the unit tests build the core of `voice_generator.h` without the VM | A wrong argument slot or result path would not be caught | Add a regression program on the tiny graphs in `programs/regression/data/voice` when the library is wired in |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |
@@ -330,3 +341,12 @@ goes on. Remove an entry in the change that fixes it.
 | The Lame WAV example accepts a file whose RIFF header claims more bytes than it has | A damaged file with all its samples is encoded | Check the file first |
 | The Lame examples exit with status 0 when a conversion fails | A script may use an older output file | Check for the printed error |
 | Two Lame tests are loose: a one-sample clip with no audio frames passes, and an empty array passes as `Nil` | Nothing today |  |
+
+## Voice generator
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The voice adapter leaves the last frame count, capped flag or error in a reused argument array | A wrapper that reuses arrays reads stale values | Read them only for the result just returned |
+| The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
+| The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
+| Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
