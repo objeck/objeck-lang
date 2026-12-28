@@ -2012,6 +2012,7 @@ if(value = Nil) {
 		@tool_name : String;
 		@is_error : Bool;
 		@text_input : Bool;   # a result of a call that gave its tool text
+		@by_call : Bool;      # a result given with its call, which says what it gave its tool
 		@parts : Vector<AiPart>;
 		@problem : String;
 
@@ -2103,9 +2104,17 @@ if(value = Nil) {
 		#~
 		@hidden
 		~#
-		# set for a result given with a call that gave its tool text
+		# set for a result given with its call: whether that call gave its tool text
 		method : public : SetTextInput(text_input : Bool) ~ Nil {
 			@text_input := text_input;
+			@by_call := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsByCall() ~ Bool {
+			return @by_call;
 		}
 
 		#~
@@ -13498,10 +13507,10 @@ reply->GetText()->PrintLine();
 				}
 				else {
 					# a result for a call this conversation does not hold (the reply went on by its id) is what
-					# the call it was given with says, or else what the request's tool of that name takes
+					# the call it was given with says, or, given without one, what the request's tool of that name takes
 					custom := Holds(texts, entry->GetCallId());
 					if(<>custom & <>Holds(called, entry->GetCallId())) {
-						custom := entry->IsTextInput() | IsCustom(request, entry->GetToolName());
+						custom := entry->IsByCall() ? entry->IsTextInput() : IsCustom(request, entry->GetToolName());
 					};
 					input->Add(Result(entry, custom));
 				};

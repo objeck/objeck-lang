@@ -1687,6 +1687,17 @@ class OpenAIFeaturesTest {
 		Is(sent, "input/0/output", "4 rows");
 		Is(sent, "input/1/type", "function_call_output");
 		Is(sent, "input/1/call_id", "call_j");
+
+		# the call given with its result says what it was, also when a tool of its name now takes text
+		conversation := AiConversation->New();
+		conversation->AddToolResult(AiToolCall->New("call_k", "run_sql", Json("{'query':'SELECT 3'}")), "5 rows", false);
+		conversation->AddToolResult("call_n", "run_sql", "6 rows", false);
+		request := AiRequest->New(conversation)->SetPreviousReplyId("resp_0");
+		request->AddTool(AiToolSpec->New("run_sql", "Runs SQL", Json("{'type':'object'}"))->SetGrammar("regex", "SELECT .*"));
+		Model("m")->Generate(request);
+		sent := Sent();
+		Is(sent, "input/0/type", "function_call_output");
+		Is(sent, "input/1/type", "custom_tool_call_output");
 		unnamed := AiConversation->New();
 		nothing : AiToolCall;
 		unnamed->AddToolResult(nothing, "x", false);

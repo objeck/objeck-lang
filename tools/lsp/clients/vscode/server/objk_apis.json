@@ -36676,6 +36676,7 @@
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
 		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
+		"IsByCall": ["API.AI.AiMessage"],
 		"IsContent": ["API.AI.AiPart"],
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
