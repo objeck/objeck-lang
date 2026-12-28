@@ -18,6 +18,7 @@
 #define __IMAGE_INPUT_H__
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -275,20 +276,24 @@ static bool pillow_resize(const cv::Mat& source, cv::Mat& result, int width, int
    return true;
 }
 
-// The pixels of an 8-bit BGR image as a tensor: (pixel * scale - mean) / std, computed in
-// float as numpy computes a float32 array. 'rgb' reverses the channel order; 'planar' writes
-// one channel after another (NCHW), else the channels of each pixel together (NHWC). mean and
-// std are in the order of the output's channels. 'out' holds rows * cols * 3 values.
 // Whether the numbers of a normalization give a tensor: finite as the FP32 they are used in,
 // and no deviation 0, which one too small for FP32 becomes
 static bool image_normalization_ok(double scale, const float mean[3], const float deviation[3]) {
-   bool ok = std::isfinite(scale);
+   bool ok = std::isfinite(scale) && std::fabs(scale * 255.0) <= (double)FLT_MAX;
+   // pixels run from 0 to 255 and what is made of one rises or falls with it, so the two ends
+   // say whether every pixel comes out finite
+   const float largest = ok ? (float)(255 * scale) : 0.f;
    for(int c = 0; c < 3; ++c) {
-      ok = ok && std::isfinite(mean[c]) && std::isfinite(deviation[c]) && deviation[c] != 0.f;
+      ok = ok && std::isfinite(mean[c]) && std::isfinite(deviation[c]) && deviation[c] != 0.f &&
+         std::isfinite((0.f - mean[c]) / deviation[c]) && std::isfinite((largest - mean[c]) / deviation[c]);
    }
    return ok;
 }
 
+// The pixels of an 8-bit BGR image as a tensor: (pixel * scale - mean) / std, computed in
+// float as numpy computes a float32 array. 'rgb' reverses the channel order; 'planar' writes
+// one channel after another (NCHW), else the channels of each pixel together (NHWC). mean and
+// std are in the order of the output's channels. 'out' holds rows * cols * 3 values.
 template <typename T>
 static void image_tensor(const cv::Mat& image, bool rgb, bool planar, double scale, const float mean[3],
                          const float deviation[3], T* out) {

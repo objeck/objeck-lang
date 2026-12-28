@@ -176,10 +176,134 @@ def old_sessions():
     """For API.Onnx's deprecated ResNetSession and YoloSession: logits whose first one is above
     every probability, and a YOLO head of two boxes with their classes' probabilities."""
     constant("session_resnet", [[2.0, 5.0, 1.0]], "data", 8)
+    typed("session_resnet_fp16", [[[2.0, 5.0, 1.0]]], TensorProto.FLOAT16, "data", 8)
+    typed("session_resnet_fp64", [[[2.0, 5.0, 1.0]]], TensorProto.DOUBLE, "data", 8)
+    typed("session_resnet_empty", [np.zeros((1, 0))], TensorProto.FLOAT, "data", 8)
     head = np.zeros((1, 6, 8), dtype=np.float32)
     head[0, :, 0] = [10, 10, 6, 6, 0.9, 0.0]
     head[0, :, 1] = [22, 22, 6, 6, 0.1, 0.0]
     constant("session_yolo", head, "images", 32)
+    typed("session_yolo_fp16", [head], TensorProto.FLOAT16, "images", 32)
+    # what YoloSession refuses: numbers it does not read, and shapes without a box's four
+    # numbers and a class's score
+    typed("session_yolo_fp64", [head], TensorProto.DOUBLE, "images", 32)
+    typed("session_yolo_two", [head[:, :, :2]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_four", [head[:, :4, :]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_flat", [head[0]], TensorProto.FLOAT, "images", 32)
+    typed("session_yolo_batch", [np.concatenate([head, head])], TensorProto.FLOAT, "images", 32)
+
+
+def typed(name, values, kind, input_name, side):
+    """A graph that answers 'values', one output each and as 'kind', whatever it is fed."""
+    nodes = [
+        node("ReduceMean", [input_name], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = []
+    for i, value in enumerate(values):
+        value = np.asarray(value, dtype=np.float32)
+        constants.append(("value%d" % i, value))
+        nodes.append(node("Add", ["value%d" % i, "none"], "sum%d" % i))
+        nodes.append(node("Cast", ["sum%d" % i], "out%d" % i, to=kind))
+        outputs.append(value_info("out%d" % i, list(value.shape), kind))
+    save(name, nodes, [value_info(input_name, [1, 3, side, side])], outputs, constants)
+
+
+def old_faces():
+    """For API.Onnx's deprecated FaceSession, whose detector is fed 640 x 640: SCRFD's nine
+    outputs with one face at the first anchor of stride 8, in scene.png (64 x 48, a tenth of the
+    input, 80 rows down) at 8,8 24x16, and a recognizer whose embedding is 3, 4, 0, 0."""
+    nodes = [
+        node("ReduceMean", ["input.1"], "seen", keepdims=0),
+        node("Mul", ["seen", "nothing"], "none"),
+    ]
+    # distances from the anchor in strides of 8: a negative one reaches to the other side
+    first = {"score": [0.9], "box": [-10, -20, 40, 40],
+             "mark": [20, 25, 30, 25, 25, 30, 21, 35, 29, 35]}
+    constants = [("nothing", floats(0).reshape(()))]
+    outputs = {}
+    for stride, count in zip((8, 16, 32), (12800, 3200, 800)):
+        for kind, row in first.items():
+            out = "%s%d" % (kind, stride)
+            head = np.array([row], dtype=np.float32) * (1.0 if stride == 8 else 0.0)
+            constants += [(out + "_first", head), (out + "_rest", ints(count - 1, len(row)))]
+            nodes += [
+                node("ConstantOfShape", [out + "_rest"], out + "_zero"),
+                node("Concat", [out + "_first", out + "_zero"], out + "_all", axis=0),
+                node("Add", [out + "_all", "none"], out),
+            ]
+            outputs[out] = [count, len(row)]
+    for name, kind in (("session_face", TensorProto.FLOAT), ("session_face_fp16", TensorProto.FLOAT16),
+                       ("session_face_fp64", TensorProto.DOUBLE)):
+        cast = [node("Cast", [out], out + "_as", to=kind) for out in outputs]
+        save(name, nodes + cast, [value_info("input.1", [1, 3, 640, 640])],
+             [value_info(out + "_as", shape, kind) for out, shape in outputs.items()], constants)
+    for name, kind in (("session_arc", TensorProto.FLOAT), ("session_arc_fp16", TensorProto.FLOAT16),
+                       ("session_arc_fp64", TensorProto.DOUBLE)):
+        typed(name, [[[3.0, 4.0, 0.0, 0.0]]], kind, "input.1", 112)
+
+
+def old_segmenter():
+    """For API.Onnx's deprecated DeepLabSession: three classes over 4 x 4, class 1 everywhere
+    but the top left pixel, which is class 2."""
+    logits = np.zeros((1, 3, 4, 4), dtype=np.float32)
+    logits[0, 1] = 1.0
+    logits[0, 2, 0, 0] = 5.0
+    for name, values, kind in (("session_deeplab", logits, TensorProto.FLOAT),
+                               ("session_deeplab_fp16", logits, TensorProto.FLOAT16),
+                               ("session_deeplab_fp64", logits, TensorProto.DOUBLE),
+                               ("session_deeplab_empty", logits[:, :0], TensorProto.FLOAT),
+                               ("session_deeplab_flat", logits[0], TensorProto.FLOAT),
+                               ("session_deeplab_batch", np.concatenate([logits, logits]), TensorProto.FLOAT)):
+        typed(name, [values], kind, "pixel_values", 4)
+
+
+def old_pose():
+    """For API.Onnx's deprecated OpenPoseSession, fed 32 x 32: 19 heatmaps of 8 x 8, the first
+    point at 2,3 and the second at 5,3."""
+    maps = np.zeros((1, 19, 8, 8), dtype=np.float32)
+    maps[0, 0, 3, 2] = 0.9
+    maps[0, 1, 3, 5] = 0.8
+    for name, values, kind in (("session_openpose", maps, TensorProto.FLOAT),
+                               ("session_openpose_fp16", maps, TensorProto.FLOAT16),
+                               ("session_openpose_fp64", maps, TensorProto.DOUBLE),
+                               ("session_openpose_small", maps[:, :, :4, :4], TensorProto.FLOAT)):
+        typed(name, [values], kind, "pixel_values", 32)
+
+
+def old_generator():
+    """For API.Onnx's deprecated Phi3Session: one layer of past and present key and value, and
+    logits whose largest is token 2 of 4."""
+    def graph(name, logits_kind, present_kind, heads=1):
+        zero = numpy_helper.from_array(np.zeros(1, dtype=helper.tensor_dtype_to_np_dtype(present_kind)))
+        nodes = [
+            node("Shape", ["input_ids"], "ids_shape"),
+            node("Concat", ["ids_shape", "vocabulary"], "logits_shape", axis=0),
+            node("ConstantOfShape", ["logits_shape"], "zeros"),
+            node("Add", ["zeros", "third"], "scores"),
+            node("Cast", ["scores"], "logits", to=logits_kind),
+            node("Gather", ["ids_shape", "one"], "new", axis=0),
+            node("Shape", ["past_key_values.0.key"], "past_shape"),
+            node("Gather", ["past_shape", "two"], "old", axis=0),
+            node("Add", ["new", "old"], "total"),
+            node("Concat", ["batch_heads", "total", "width"], "present_shape", axis=0),
+            node("ConstantOfShape", ["present_shape"], "present.0.key", value=zero),
+            node("ConstantOfShape", ["present_shape"], "present.0.value", value=zero),
+        ]
+        constants = [("vocabulary", ints(4)), ("third", floats(0, 0, 1, 0)), ("one", ints(1)),
+                     ("two", ints(2)), ("batch_heads", ints(1, heads)), ("width", ints(2))]
+        past = [value_info("past_key_values.0." + part, [1, 1, "past", 2]) for part in ("key", "value")]
+        present = [value_info("present.0." + part, [1, heads, "total", 2], present_kind)
+                   for part in ("key", "value")]
+        save(name, nodes, [value_info("input_ids", [1, "sequence"], TensorProto.INT64)] + past,
+             [value_info("logits", [1, "sequence", 4], logits_kind)] + present, constants)
+
+    graph("session_slm", TensorProto.FLOAT, TensorProto.FLOAT)
+    graph("session_slm_int", TensorProto.INT32, TensorProto.FLOAT)
+    # a present key that is not of the past's type, or not of its shape
+    graph("session_slm_present", TensorProto.FLOAT, TensorProto.FLOAT16)
+    graph("session_slm_heads", TensorProto.FLOAT, TensorProto.FLOAT, heads=2)
 
 
 def rectangle(size):
@@ -562,6 +686,12 @@ def descriptions():
         write_json("embed_%s.json" % pooling,
                    {"model": "embed.onnx", "output": "last_hidden_state", "pooling": pooling,
                     "normalize": False, "image": stretched})
+    # a row for each of three patches, one number each: pooled as a wider one is
+    constant("embed_narrow", [[[2.0], [4.0], [6.0]]])
+    narrow = {"model": "embed_narrow.onnx", "normalize": False, "image": stretched}
+    write_json("embed_narrow.json", narrow)
+    for pooling in ("cls", "mean"):
+        write_json("embed_narrow_%s.json" % pooling, dict(narrow, pooling=pooling))
     write_json("embed_missing.json", {"model": "embed.onnx", "output": "nothing", "image": stretched})
 
     scene = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="letterbox", pad=114)
@@ -665,6 +795,10 @@ def main():
     typed_identity("open_fp16", TensorProto.FLOAT16)
     typed_identity("open_uint8", TensorProto.UINT8)
     old_sessions()
+    old_faces()
+    old_segmenter()
+    old_pose()
+    old_generator()
     review_descriptions()
     identity("identity", ["batch", 3, "height", "width"])
     # as Hugging Face exports them: nothing fixed

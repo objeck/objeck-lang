@@ -446,6 +446,25 @@ class LocalModelsVisionTasks {
 		};
 		Report("pooling mean opens", mean->IsOpen());
 		mean->Close();
+		# [1, 3, 1]: patches of one number
+		narrows := ["embed_narrow_mean", "embed_narrow_cls"];
+		pooled := [4.0, 2.0];
+		each(i : narrows) {
+			name := narrows[i];
+			narrow := ImageEmbedder->New("data/vision", Cpu("{$name}.json"));
+			Report("{$name} opens", narrow->IsOpen());
+			if(narrow->IsOpen()) {
+				AllNear("{$name} pools rows of one number", narrow->Embed(red), [pooled[i]]);
+			};
+			narrow->Close();
+		};
+		# and without "pooling" it is read as the row it has always been
+		unpooled := ImageEmbedder->New("data/vision", Cpu("embed_narrow.json"));
+		if(unpooled->IsOpen()) {
+			AllNear("a column without \"pooling\" is a row", unpooled->Embed(red), [2.0, 4.0, 6.0]);
+		};
+		Report("embed_narrow opens", unpooled->IsOpen());
+		unpooled->Close();
 		max := ImageEmbedder->New("data/vision", Cpu("embed_max.json"));
 		Report("another pooling does not open", <>max->IsOpen());
 		Says("is said", max->GetError(), "cls");

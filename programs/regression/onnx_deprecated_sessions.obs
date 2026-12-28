@@ -1,9 +1,10 @@
 # SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
 #~
-# The scores of API.Onnx's deprecated ResNetSession and YoloSession, on tiny graphs that answer
-# the same whatever they are fed (data/vision, made by gen_tiny_vision.py there). ResNetSession
-# names the class of the highest probability, and YoloSession gives each class's probability as
-# the model gives it, as a standard Ultralytics export does: nothing is applied to it.
+# API.Onnx's deprecated sessions, and DeepLabSession and OpenPoseSession, on tiny graphs that answer the same whatever they are fed
+# (data/vision, made by gen_tiny_vision.py there). ResNetSession names the class of the highest
+# probability, and YoloSession gives each class's probability as the model gives it, as a standard
+# Ultralytics export does: nothing is applied to it. Each session, FaceSession and Phi3Session
+# too, reads an output of FP32 or FP16, and refuses another type, or a shape it cannot read.
 #
 # Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
 #
@@ -53,19 +54,176 @@ class OnnxDeprecatedSessions {
 		return config;
 	}
 
-	function : Classified(picture : Byte[]) ~ Nil {
-		session := ResNetSession->New("data/vision/session_resnet.onnx", Cpu());
-		Report("a ResNet session opens", session->IsOpen());
+	function : Classified(model : String, picture : Byte[]) ~ Nil {
+		session := ResNetSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
 		if(<>session->IsOpen()) {
 			return;
 		};
 		# logits of 2, 5 and 1: the first is above every probability
 		result := session->Inference(picture, 8, 8, ["first", "second", "third"]);
-		Report("it answers", result <> Nil);
+		Report("{$model} answers", result <> Nil);
 		if(result <> Nil) {
-			Report("the highest probability's class", result->GetId() = 1);
-			Report("and its name", result->GetName()->Equals("second"));
-			Near("and its probability", result->GetConfidence(), 5.0->Exp() / (2.0->Exp() + 5.0->Exp() + 1.0->Exp()));
+			Report("{$model}: the highest probability's class", result->GetId() = 1);
+			Report("{$model}: and its name", result->GetName()->Equals("second"));
+			Near("{$model}: and its probability", result->GetConfidence(),
+				5.0->Exp() / (2.0->Exp() + 5.0->Exp() + 1.0->Exp()));
+		};
+		session->Close();
+	}
+
+	function : NotClassified(model : String, picture : Byte[]) ~ Nil {
+		session := ResNetSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, 8, 8, ["first", "second", "third"]);
+		Report("{$model} is refused", result = Nil);
+		session->Close();
+	}
+
+	function : NotDetected(model : String, picture : Byte[]) ~ Nil {
+		session := YoloSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, 32, 32, 0.25, ["square", "other"]);
+		Report("{$model} is refused", result = Nil);
+		session->Close();
+	}
+
+	# FP16 holds 0.9 as 0.89990, so the face's score is near and not equal
+	function : Faces(det : String, rec : String, picture : Byte[]) ~ Nil {
+		session := FaceSession->New("data/vision/{$det}.onnx", "data/vision/{$rec}.onnx", Cpu());
+		Report("{$det} and {$rec} open", session->IsOpen());
+		if(<>session->IsOpen()) {
+			return;
+		};
+		found := session->Detect(picture, 0.5);
+		Report("{$det} answers", found <> Nil);
+		if(found <> Nil) {
+			Report("{$det}: one face", found->GetSize() = 1);
+			if(found->GetSize() = 1) {
+				face := found->GetDetections()[0];
+				Report("{$det}: its score", (face->GetScore() - 0.9)->Abs() < 0.001);
+				box := face->GetBounds();
+				Report("{$det}: its box", box->GetX() = 8 & box->GetY() = 8 & box->GetWidth() = 24 &
+					box->GetHeight() = 16);
+			};
+		};
+		recognized := session->Recognize(picture, 0.5);
+		Report("{$rec} answers", recognized <> Nil);
+		if(recognized <> Nil) {
+			Report("{$rec}: one face", recognized->GetSize() = 1);
+			if(recognized->GetSize() = 1) {
+				face : FaceResult := recognized->GetResults()[0];
+				embedding := face->GetEmbedding();
+				Report("{$rec}: its embedding, of length 1", embedding->Size() = 4 &
+					(embedding[0] - 0.6)->Abs() < 0.001 & (embedding[1] - 0.8)->Abs() < 0.001);
+			};
+		};
+		session->Close();
+	}
+
+	function : NoFaces(det : String, picture : Byte[]) ~ Nil {
+		session := FaceSession->New("data/vision/{$det}.onnx", "data/vision/session_arc.onnx", Cpu());
+		Report("{$det} opens", session->IsOpen());
+		Report("{$det} is refused", session->Detect(picture, 0.5) = Nil);
+		Report("{$det} is refused when recognizing", session->Recognize(picture, 0.5) = Nil);
+		session->Close();
+	}
+
+	function : NoEmbedding(rec : String, picture : Byte[]) ~ Nil {
+		session := FaceSession->New("data/vision/session_face.onnx", "data/vision/{$rec}.onnx", Cpu());
+		Report("{$rec} opens", session->IsOpen());
+		Report("{$rec} is refused", session->Recognize(picture, 0.5) = Nil);
+		session->Close();
+	}
+
+	function : Segmented(model : String, picture : Byte[]) ~ Nil {
+		session := DeepLabSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, ["background", "one", "two"]);
+		Report("{$model} answers", result <> Nil);
+		if(result <> Nil) {
+			found := result->GetClassifications();
+			Report("{$model}: two classes", found->Size() = 2);
+			if(found->Size() = 2) {
+				Report("{$model}: their names", found[0]->GetName()->Equals("one") & found[1]->GetName()->Equals("two"));
+				Near("{$model}: the share of the first", found[0]->GetConfidence(), 0.9375);
+				Near("{$model}: of the second", found[1]->GetConfidence(), 0.0625);
+				polygons := found[1]->GetPolygons();
+				Report("{$model}: an outline", polygons->Size() > 0);
+			};
+			Report("{$model}: a mask", result->GetMaskedImage() <> Nil);
+		};
+		session->Close();
+	}
+
+	# the mask is made from the output on its own, apart from the classes
+	function : Mask(model : String, picture : Byte[]) ~ Byte[] {
+		session := DeepLabSession->New("data/vision/{$model}.onnx", Cpu());
+		bytes : Byte[];
+		result := session->Inference(picture, ["background", "one", "two"]);
+		if(result <> Nil) {
+			mask := result->GetMaskedImage();
+			if(mask <> Nil) {
+				bytes := mask->Convert(API.OpenCV.Image->Format->PNG);
+			};
+		};
+		session->Close();
+		return bytes;
+	}
+
+	function : NotSegmented(model : String, picture : Byte[]) ~ Nil {
+		session := DeepLabSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, ["background", "one", "two"]);
+		Report("{$model} is refused", result = Nil);
+		session->Close();
+	}
+
+	# in scene.png (64 x 48, half of the input, 4 rows down) the first point is at 16,16 and the
+	# second at 40,16
+	function : Posed(model : String, picture : Byte[]) ~ Nil {
+		session := OpenPoseSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, ["nose", "neck"]);
+		Report("{$model} answers", result <> Nil);
+		if(result <> Nil) {
+			found := result->GetClassifications();
+			Report("{$model}: eighteen points", found->Size() = 18);
+			if(found->Size() = 18) {
+				# FP16 holds 0.9 as 0.89990
+				Report("{$model}: how sure", (found[0]->GetConfidence() - 0.9)->Abs() < 0.001 &
+					(found[1]->GetConfidence() - 0.8)->Abs() < 0.001);
+				Near("{$model}: the first across", found[0]->GetNormalizedX(), 0.25);
+				Near("{$model}: and down", found[0]->GetNormalizedY(), 1.0 / 3.0);
+				Near("{$model}: the second across", found[1]->GetNormalizedX(), 0.625);
+				Near("{$model}: a point that is not there", found[2]->GetNormalizedX(), -1.0);
+			};
+			Report("{$model}: a picture", result->GetMaskedImage() <> Nil);
+		};
+		session->Close();
+	}
+
+	function : NotPosed(model : String, picture : Byte[]) ~ Nil {
+		session := OpenPoseSession->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Inference(picture, ["nose", "neck"]);
+		Report("{$model} is refused", result = Nil);
+		session->Close();
+	}
+
+	function : Generated(model : String, answers : Bool) ~ Nil {
+		session := Phi3Session->New("data/vision/{$model}.onnx", Cpu());
+		Report("{$model} opens", session->IsOpen());
+		result := session->Generate([1, 2, 3], 3, 0.0, [99]);
+		if(<>answers) {
+			Report("{$model} is refused", result = Nil);
+		}
+		else {
+			Report("{$model} answers", result <> Nil);
+			if(result <> Nil) {
+				tokens := result->GetTokens();
+				Report("{$model}: its tokens", tokens->Size() = 3 & tokens[0] = 2 & tokens[2] = 2);
+			};
 		};
 		session->Close();
 	}
@@ -104,11 +262,60 @@ class OnnxDeprecatedSessions {
 			Runtime->Exit(1);
 		};
 
-		Classified(picture);
+		Classified("session_resnet", picture);
+		Classified("session_resnet_fp16", picture);
+		NotClassified("session_resnet_fp64", picture);
+		NotClassified("session_resnet_empty", picture);
 		# probabilities as the model gives them: 0.9 is kept and 0.1 is not
 		Detected("session_yolo", picture, 0.25, 0.9);
 		# a sigmoid on 0.1 would make it 0.52, a second box, and on 0.9 would make it 0.71
 		Detected("session_yolo", picture, 0.5, 0.9);
+		# FP16 holds 0.9 as 0.89990
+		Detected("session_yolo_fp16", picture, 0.5, 0.89990234375);
+		NotDetected("session_yolo_fp64", picture);
+		# two candidates of six numbers: the two would be taken for the numbers
+		NotDetected("session_yolo_two", picture);
+		# a box's four numbers and no class
+		NotDetected("session_yolo_four", picture);
+		NotDetected("session_yolo_flat", picture);
+		NotDetected("session_yolo_batch", picture);
+
+		Faces("session_face", "session_arc", picture);
+		Faces("session_face_fp16", "session_arc_fp16", picture);
+		NoFaces("session_face_fp64", picture);
+		NoEmbedding("session_arc_fp64", picture);
+
+		Segmented("session_deeplab", picture);
+		Segmented("session_deeplab_fp16", picture);
+		full := Mask("session_deeplab", picture);
+		half := Mask("session_deeplab_fp16", picture);
+		same := false;
+		if(full <> Nil & half <> Nil) {
+			if(full->Size() = half->Size()) {
+				same := true;
+				each(i : full) {
+					if(full[i] <> half[i]) {
+						same := false;
+					};
+				};
+			};
+		};
+		Report("the mask of an FP16 output is the mask of an FP32 one", same);
+		NotSegmented("session_deeplab_fp64", picture);
+		NotSegmented("session_deeplab_empty", picture);
+		NotSegmented("session_deeplab_flat", picture);
+		NotSegmented("session_deeplab_batch", picture);
+
+		Posed("session_openpose", picture);
+		Posed("session_openpose_fp16", picture);
+		NotPosed("session_openpose_fp64", picture);
+		# heatmaps under 8 x 8 are not taken for heatmaps
+		NotPosed("session_openpose_small", picture);
+
+		Generated("session_slm", true);
+		Generated("session_slm_int", false);
+		Generated("session_slm_present", false);
+		Generated("session_slm_heads", false);
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {

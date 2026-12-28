@@ -482,6 +482,17 @@ if(input <> Nil) {
 					return "std must not be 0, nor a number too small or too large for FP32";
 				};
 			};
+			# and each number may fit while a pixel made with them does not: pixels run from 0 to
+			# 255, so the two ends say
+			largest := @scale * 255.0;
+			each(i : @mean) {
+				low := 0.0 - @mean[i];
+				high := largest - @mean[i];
+				if(<>(largest->Abs() <= 3.4e38 & high->Abs() <= 3.4e38 & (low / @std[i])->Abs() <= 3.4e38 &
+						(high / @std[i])->Abs() <= 3.4e38)) {
+					return "scale, mean and std make pixels that FP32 does not hold";
+				};
+			};
 			return Nil;
 		}
 

@@ -1447,13 +1447,14 @@ embedder->Close();
 			return row;
 		}
 
-		# one row of the output, or the row "pooling" makes of its rows
+		# one row of the output, or the row "pooling" makes of its rows. Without "pooling" a side
+		# of 1 makes [1, a, b] one row; with it the middle dimension is the rows, however narrow
 		method : private : Pooled(output : Tensor) ~ Float[] {
 			shape := output->GetShape();
 			rows := 0;
 			size := 0;
 			if(shape->Size() = 3) {
-				if(shape[0] = 1 & shape[1] > 1 & shape[2] > 1) {
+				if(shape[0] = 1 & ((@pooling <> 0 & shape[1] > 0) | (shape[1] > 1 & shape[2] > 1))) {
 					rows := shape[1];
 					size := shape[2];
 				};

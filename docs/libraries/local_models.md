@@ -387,10 +387,11 @@ Boxes are now `Float` pixels held to the picture, not whole pixels that can reac
 - It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first, so two boxes that lie mostly outside the picture can both be kept.
 - Its letterbox rounds a resized side as Python does and pads by whole pixels, and boxes are mapped back by the size actually made, as Ultralytics does. `YoloSession` can differ by a pixel of the model's input.
 
-Two differences for faces:
+Three differences for faces:
 
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
 - The number of faces can differ where two overlap by about the threshold: `FaceSession` measures the overlap on boxes cut to whole pixels, `FaceDetector` on the boxes as they are. Of two 10 by 10 faces 4.8 pixels apart, at 10.1 and 14.9, the first sees an overlap of 0.43 and drops the weaker one, the second 0.35 and keeps both.
+- `FaceDetector` rounds a resized side as Python does, a half to the even number: a 1280x721 picture is resized to 640x360, where `FaceSession` makes 640x361. The model sees slightly other pixels, so scores and landmarks can differ a little.
 
 ## Tokenizers
 

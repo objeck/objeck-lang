@@ -330,6 +330,10 @@ class LocalModelsVisionImage {
 		huge := ImagePreprocessor->New()->SetNormalization(1.0, [1.0e300, 0.0, 0.0], [1.0, 1.0, 1.0]);
 		Report("a mean too large for FP32 makes nothing", huge->Prepare(Bytes("small")) = Nil);
 		Says("a mean is said", huge->GetError(), "mean");
+		# each number fits FP32 and a pixel made with them does not
+		over := ImagePreprocessor->New()->SetNormalization(1.0e38, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		Report("a scale that overflows a pixel makes nothing", over->Prepare(Bytes("small")) = Nil);
+		Says("an overflow is said", over->GetError(), "FP32");
 		sizeless := ImagePreprocessor->New()->SetStretch(0, 4);
 		Report("a width of 0 makes nothing", sizeless->Prepare(Bytes("small")) = Nil);
 		Says("a width of 0 is said", sizeless->GetError(), "out of range");
@@ -383,6 +387,14 @@ class LocalModelsVisionImage {
 			Report("a tensor refuses a std of 0", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [0.0, 1.0, 1.0]) = Nil);
 			Report("and one that is 0 as FP32", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0e-50]) = Nil);
 			Report("and a mean FP32 does not hold", red->ToTensor(true, true, 1.0, [0.0, 1.0e300, 0.0], [1.0, 1.0, 1.0]) = Nil);
+			Report("and a scale that makes an infinite pixel",
+				red->ToTensor(true, true, 1.0e38, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]) = Nil);
+			Report("or a std that does",
+				red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 2.0e-38, 1.0]) = Nil);
+			Report("or a mean and a scale that do together",
+				red->ToTensor(true, true, 1.0e36, [0.0, 0.0, -3.0e38], [1.0, 1.0, 1.0]) = Nil);
+			Report("and large ones that make finite pixels are used",
+				red->ToTensor(true, true, 1.0e36, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]) <> Nil);
 			Report("a std below 0 is one", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [-1.0, -1.0, -1.0]) <> Nil);
 		};
 

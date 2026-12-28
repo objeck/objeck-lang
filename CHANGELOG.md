@@ -702,7 +702,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   **deprecated**: they work in this release and are removed in the next. `FaceDetector` does not give
   quite the numbers `FaceSession` does, which maps a face back half an input pixel off where the letterbox
   padding is odd, and it can find another number of faces where two overlap by about the threshold:
-  `FaceSession` measures the overlap on boxes cut to whole pixels. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  `FaceSession` measures the overlap on boxes cut to whole pixels. It also rounds a resized side as Python
+  does (1280x721 becomes 640x360, where `FaceSession` makes 640x361), so scores and landmarks can differ a
+  little. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
   Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
 
@@ -809,6 +811,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   is no longer read by `YoloSession`**: use `ObjectDetector` with a `DetectionDecoder` of your own, or
   export the model with its sigmoid. A program that chose its threshold to fit the old numbers chooses it
   again. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx` sessions read a model's output as FP32 whatever it was**: the deprecated `YoloSession`,
+  `ResNetSession` and `FaceSession`, and `DeepLabSession` and `OpenPoseSession`, gave garbage for an FP16
+  export, or ended the program reading past the output. FP16 outputs are now read; another type, an empty output, or for `YoloSession` an output that is
+  not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
+  the reason and a `Nil` result. `Phi3Session` likewise refuses logits it
+  cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
+  `onnx_deprecated_sessions`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.
