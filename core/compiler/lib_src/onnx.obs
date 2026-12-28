@@ -2554,6 +2554,24 @@ text->PrintLine();
 			if(@detections = Nil) { return 0; };
 			return @detections->Size();
 		}
+
+		#~
+		String representation, one face a line
+		@return string representation
+		~#
+		# The native library makes each FaceDetection by the name of its class, and a class that
+		# nothing uses is left out of a program. The call below is that use: without it, a program
+		# that only counted the faces got entries that were Nil. Keep it.
+		method : public : ToString() ~ String {
+			text := "";
+			if(@detections <> Nil) {
+				each(detection in @detections) {
+					text += detection->ToString();
+					text += '\n';
+				};
+			};
+			return text;
+		}
 	}
 
 	#~
@@ -2583,6 +2601,24 @@ text->PrintLine();
 		method : public : GetSize() ~ Int {
 			if(@results = Nil) { return 0; };
 			return @results->Size();
+		}
+
+		#~
+		String representation, one face a line
+		@return string representation
+		~#
+		# The native library makes each FaceResult, and its FaceDetection, by the name of the
+		# class, and a class that nothing uses is left out of a program. The call below is that
+		# use: without it, a program that only counted the faces was told there were none. Keep it.
+		method : public : ToString() ~ String {
+			text := "";
+			if(@results <> Nil) {
+				each(result in @results) {
+					text += result->ToString();
+					text += '\n';
+				};
+			};
+			return text;
 		}
 	}
 

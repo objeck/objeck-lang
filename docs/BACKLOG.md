@@ -297,7 +297,6 @@ goes on. Remove an entry in the change that fixes it.
 | A failed ONNX session open can leave the native session allocated when registering it runs out of memory | Memory stays held until the program ends; older than this release | None |
 | `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
 | YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
-| The deprecated `FaceSession->Recognize` returns no faces if the program never names `FaceResult` | Empty result with no error; older than 2026.12.1 | Name `FaceResult` in the program, or use `FaceEmbedder` |
 | `ObjectDetector` has no setting for a model whose scores are logits | A logits export is refused | A `DetectionDecoder` of your own, or export with its sigmoid |
 | A model folder's file name with `..` inside it, as `model..fp16.onnx`, is refused as a path out of the folder (labels too) | The model does not open | Rename the file |
 | `DeepLabSession` builds its mask and overlay as if the output were `[1, classes, height, width]`; an `[1, height, width, classes]` one gives the right classes | A wrong mask image | Export the classes first |

@@ -1061,6 +1061,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`API.Onnx.YoloSession` read an end-to-end or NMS export as a raw head**: its boxes, `[1, boxes, 6]`,
   came back with other classes, scores and places, and no error. Such an output is now refused, as
   `ObjectDetector` refuses it. Test: `onnx_deprecated_sessions`.
+- **The deprecated `FaceSession->Recognize` found no faces in a program that never named `FaceResult`**, one
+  that only asked for `GetSize()`, say: the native library makes each result by the name of its class, and the
+  compiler leaves out a library class nothing uses, so every face was dropped with no error. In the same way
+  `Detect` gave the right count with `Nil` entries. Both classes are now always linked, and
+  `FaceDetectionResult` and `FaceRecognitionResult` have `ToString()`. Compile the program again to get the
+  fix. Test: `onnx_face_count`.
 - **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
   from the first class's raw output, so when that was above every probability the first class won.
   Test: `onnx_deprecated_sessions`.
