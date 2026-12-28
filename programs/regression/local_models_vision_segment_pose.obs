@@ -832,6 +832,10 @@ class LocalModelsVisionSegmentPose {
 		NoEstimator("heat_bad_crop.json", "sampled into it");
 		NoEstimator("heat_letterbox.json", "sampled into it");
 		NoEstimator("heat_bad_pad.json", "sampled into it");
+		# how the heatmaps are laid over the box is never assumed of a folder that does not say
+		NoEstimator("heat_no_codec.json", "\"codec\": \"udp\"");
+		NoEstimator("heat_bad_codec.json", "not \"msra\"");
+		NoEstimator("pose_bad_codec.json", "for a \"heatmap\" model");
 		linear := Estimator("heat_linear.json");
 		Report("the filter the box is sampled with may be named", linear->IsOpen());
 		linear->Close();
@@ -936,6 +940,9 @@ class LocalModelsVisionSegmentPose {
 		# widened to the input's shape, 60x80, and by 1.25: from (0.5, -2) to (75.5, 98)
 		bytes := Bytes("blobs");
 		inside := ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0);
+		own := PoseEstimator->New("data/vision/segment_pose", Cpu("heat_no_codec.json"), CornersDecoder->New(""));
+		Report("a decoder of the program's own needs no codec", own->IsOpen());
+		own->Close();
 		reader := PoseEstimator->New("data/vision/segment_pose", Cpu("heat.json"), CornersDecoder->New(""));
 		Report("a keypoint decoder of the program's own", reader->IsOpen() & <>reader->FindsPeople());
 		pose := reader->Estimate(bytes, inside);
@@ -1003,6 +1010,29 @@ class LocalModelsVisionSegmentPose {
 		found := ClassMap->Outlines(ring, 11, 11, 0, 0.0);
 		Report("the hole between them is one area", found <> Nil & found[0] = 1);
 
+		# every area has an outline, however thin: a line a pixel wide, one along the picture's
+		# edge, a lone pixel, and a block so small that simplifying it would leave two points
+		thin := Int->New[100];
+		for(y := 1; y <= 5; y += 1;) {
+			thin[y * 10 + 2] := 1;
+		};
+		for(x := 0; x <= 3; x += 1;) {
+			thin[90 + x] := 1;
+		};
+		thin[7 * 10 + 7] := 1;
+		for(y := 0; y <= 1; y += 1;) {
+			for(x := 6; x <= 7; x += 1;) {
+				thin[y * 10 + x] := 1;
+			};
+		};
+		found := ClassMap->Outlines(thin, 10, 10, 1, 2.0);
+		Report("thin areas have outlines", found <> Nil & found[0] = 4);
+		Report("a lone pixel is its one point", OutlineAt(found, 7, 7) = 1);
+		Report("a line is its two ends", OutlineAt(found, 2, 1) = 2 & OutlineAt(found, 0, 9) = 2);
+		Report("a small block keeps its corners", OutlineAt(found, 6, 0) = 4);
+		outlines := SegmentationMask->New(10, 10, thin, ["ground", "wire"])->GetOutlines(1);
+		Report("the mask gives each of them", outlines <> Nil & outlines->Size() = 4);
+
 		# a grid wider than a float counts exactly: the picture's right edge reads the last
 		# cell. Cell 0 of the second class sits just past the first class's last one
 		wide := 16777220;
@@ -1027,15 +1057,29 @@ class LocalModelsVisionSegmentPose {
 		Report("a centre on its edge", on <> Nil & on[0] = 0);
 
 		image := Image->LoadColor(Bytes("quadrants"));
-		region := image->SampleRegion(0.0, 0.0, 1.0, 1.0, 32, 24);
-		Report("the region that is the picture", region <> Nil & region->Columns() = 32 & region->Rows() = 24 &
-			Pixel(region->Bytes(), 32, 31, 23, 220, 20, 20));
-		outside := image->SampleRegion(-10.0, -10.0, 1.0, 1.0, 8, 8);
-		Report("outside is black", outside <> Nil & Pixel(outside->Bytes(), 8, 3, 3, 0, 0, 0));
-		Report("a region of no size", image->SampleRegion(0.0, 0.0, 1.0, 1.0, 0, 8) = Nil);
-		Report("a region past the limit", image->SampleRegion(0.0, 0.0, 1.0, 1.0, 100000, 100000) = Nil);
 		Report("classes that are not one a pixel", image->PaintClasses([1, 2, 3], 0.5) = Nil);
 		Report("no classes to paint", image->PaintClasses(Nil, 0.5) = Nil);
+	}
+
+	# the number of points of the outline that has the point (x, y), or 0 when none has
+	function : OutlineAt(numbers : Int[], x : Int, y : Int) ~ Int {
+		if(numbers = Nil) {
+			return 0;
+		};
+		at := 1;
+		for(i := 0; i < numbers[0]; i += 1;) {
+			count := numbers[at];
+			at += 1;
+			has := false;
+			for(j := 0; j < count; j += 1;) {
+				has := has | (numbers[at] = x & numbers[at + 1] = y);
+				at += 2;
+			};
+			if(has) {
+				return count;
+			};
+		};
+		return 0;
 	}
 
 	# With no provider asked for, a model the build's own cannot open is opened on the CPU.

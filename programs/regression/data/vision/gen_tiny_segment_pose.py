@@ -293,10 +293,13 @@ def descriptions():
     write_json("pose_bad_iou.json", dict(found, iou=2))
     write_json("pose_bad_padding.json", dict(found, box_padding=1.25))
 
-    heat = {"task": "pose-estimation", "model": "heat.onnx", "decoder": "heatmap", "box_padding": 1.25,
-            "keypoints": NAMES,
+    heat = {"task": "pose-estimation", "model": "heat.onnx", "decoder": "heatmap", "codec": "udp",
+            "box_padding": 1.25, "keypoints": NAMES,
             "image": {"size": [48, 64], "resize": "stretch", "color": "rgb", "scale": 0.00392156862745098}}
     write_json("heat.json", heat)
+    write_json("heat_no_codec.json", {k: v for k, v in heat.items() if k != "codec"})
+    write_json("heat_bad_codec.json", dict(heat, codec="msra"))
+    write_json("pose_bad_codec.json", dict(found, codec="udp"))
     write_json("heat_bad_count.json", dict(heat, keypoints=["a", "b"]))
     write_json("heat_linear.json", dict(heat, image=dict(heat["image"], filter="bilinear")))
     write_json("heat_bad_filter.json", dict(heat, image=dict(heat["image"], filter="nearest")))

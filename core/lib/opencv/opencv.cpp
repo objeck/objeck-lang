@@ -1933,7 +1933,7 @@ extern "C" {
    }
 
    //
-   // --- Segmentation and pose: class maps and a region of a picture ---
+   // --- Segmentation: class maps ---
    //
    // The arithmetic is in class_map.h.
    //
@@ -2061,38 +2061,6 @@ extern "C" {
          if(opencv_read_ids(id_array, ids) &&
             class_map_outlines(ids, (int)width, (int)height, (int)id, epsilon, outlines)) {
             opencv_write_ints(context, output_holder, outlines);
-         }
-      }
-      catch(const std::exception&) {
-         // the caller gets Nil
-      }
-   }
-
-   // A region of a picture sampled into a picture of another size (sample_region)
-#ifdef _WIN32
-   __declspec(dllexport)
-#endif
-   void opencv_sample_region(VMContext& context) {
-      APITools_SetObjectValue(context, 0, nullptr);
-
-      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
-      const double left = APITools_GetFloatValue(context, 2);
-      const double top = APITools_GetFloatValue(context, 3);
-      const double step_x = APITools_GetFloatValue(context, 4);
-      const double step_y = APITools_GetFloatValue(context, 5);
-      const long long width = (long long)APITools_GetIntValue(context, 6);
-      const long long height = (long long)APITools_GetIntValue(context, 7);
-      APITOOLS_ARGS_OK;
-
-      if(!image_obj || !image_size_ok(width, height)) {
-         return;
-      }
-
-      try {
-         cv::Mat image = opencv_raw_read(image_obj, context);
-         cv::Mat result;
-         if(sample_region(image, result, left, top, step_x, step_y, (int)width, (int)height)) {
-            APITools_SetObjectValue(context, 0, opencv_raw_write(result, context));
          }
       }
       catch(const std::exception&) {

@@ -5108,7 +5108,7 @@
 					"descriptions": ["****\n\n```method : public : GetLabels() ~ String[]```\n\n\n\nreturn: String[]"]
 				},
 				"GetOutlines": {
-					"descriptions": ["**The outlines of the areas of one class, in the picture's pixels, each simplified to within 2 pixels: one for each area, an area that lies inside a hole of another too. The holes have no outline of their own.**\n\n```method : public : GetOutlines(class_id:Int) ~ Vector&lt;IntArrayRef&gt;```\n\n\n\nclass_id: Int\n\nreturn: Vector&lt;IntArrayRef&gt;"]
+					"descriptions": ["**The outlines of the areas of one class, in the picture's pixels, each simplified to within 2 pixels: one for each area, an area that lies inside a hole of another too. The holes have no outline of their own. An area too thin or small to be simplified keeps its edge as it is, so an outline can have one or two points: a line a pixel wide gives its two ends, and a lone pixel itself.**\n\n```method : public : GetOutlines(class_id:Int) ~ Vector&lt;IntArrayRef&gt;```\n\n\n\nclass_id: Int\n\nreturn: Vector&lt;IntArrayRef&gt;"]
 				},
 				"GetRegions": {
 					"descriptions": ["****\n\n```method : public : GetRegions() ~ SegmentRegion[]```\n\n\n\nreturn: SegmentRegion[]"]
@@ -9052,7 +9052,7 @@
 					"descriptions": ["**The class of each pixel of a picture, from a grid of scores the picture falls on: where a pixel's centre lies on the grid the scores are interpolated (bilinear, as torch's interpolate does it with align_corners=False), and the highest class wins.**\n\n```function : ArgMax(scores:Float[], classes:Int, rows:Int, columns:Int, planar:Bool, width:Int, height:Int, step_x:Float, start_x:Float, step_y:Float, start_y:Float) ~ Int[]```\n\n\n\nscores: Float[]\n\nclasses: Int\n\nrows: Int\n\ncolumns: Int\n\nplanar: Bool\n\nwidth: Int\n\nheight: Int\n\nstep_x: Float\n\nstart_x: Float\n\nstep_y: Float\n\nstart_y: Float\n\nreturn: Int[]"]
 				},
 				"Outlines": {
-					"descriptions": ["**The outlines of one class of a class map: the outer edge of each of its areas, one that lies inside a hole of another too (the holes have no outline of their own), each simplified to within 'epsilon' pixels. Outlines of fewer than three points are left out.**\n\n```function : Outlines(classes:Int[], width:Int, height:Int, class_id:Int, epsilon:Float) ~ Int[]```\n\n\n\nclasses: Int[]\n\nwidth: Int\n\nheight: Int\n\nclass_id: Int\n\nepsilon: Float\n\nreturn: Int[]"]
+					"descriptions": ["**The outlines of one class of a class map: the outer edge of each of its areas, one that lies inside a hole of another too (the holes have no outline of their own), each simplified to within 'epsilon' pixels. An area too thin or too small to be simplified keeps its edge as it is: a line a pixel wide gives its two ends, and a lone pixel its one point, so an outline can have fewer than three points.**\n\n```function : Outlines(classes:Int[], width:Int, height:Int, class_id:Int, epsilon:Float) ~ Int[]```\n\n\n\nclasses: Int[]\n\nwidth: Int\n\nheight: Int\n\nclass_id: Int\n\nepsilon: Float\n\nreturn: Int[]"]
 				}
 			}
 		},
@@ -9157,9 +9157,6 @@
 				},
 				"Rows": {
 					"descriptions": ["**Gets image rows**\n\n```method : public : Rows() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"SampleRegion": {
-					"descriptions": ["**Samples a region of an 8-bit BGR image into an image of another size. Pixel (u, v) of the result is this image at (left + u * step_x, top + v * step_y), bilinear, and black where that lies outside. A model that reads one person at a time is fed this way.**\n\n```method : public : SampleRegion(left:Float, top:Float, step_x:Float, step_y:Float, width:Int, height:Int) ~ API.OpenCV.Image```\n\n\n\nleft: Float\n\ntop: Float\n\nstep_x: Float\n\nstep_y: Float\n\nwidth: Int\n\nheight: Int\n\nreturn: API.OpenCV.Image"]
 				},
 				"Save": {
 					"descriptions": ["**Saves an image to file**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool\n\n```\nimage := Image->Load(\"input.jpg\");\nblurred := image->GaussianBlur(5, 5, 1.5);\nif(blurred->Save(\"output.jpg\")) {\n  \"Saved.\"->PrintLine();\n};\n```"]

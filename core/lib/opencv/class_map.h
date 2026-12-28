@@ -236,13 +236,16 @@ static bool class_map_outlines(const std::vector<int>& ids, int width, int heigh
       if(contour.size() >= 3) {
          cv::approxPolyDP(contour, outline, epsilon, true);
       }
-      if(outline.size() >= 3) {
-         ++result[0];
-         result.push_back((int)outline.size());
-         for(const auto& point : outline) {
-            result.push_back(point.x);
-            result.push_back(point.y);
-         }
+      // an area too thin or too small to be simplified keeps its edge as it was found, which
+      // for a line a pixel wide is its two ends and for a lone pixel its one point
+      if(outline.size() < 3) {
+         outline = contour;
+      }
+      ++result[0];
+      result.push_back((int)outline.size());
+      for(const auto& point : outline) {
+         result.push_back(point.x);
+         result.push_back(point.y);
       }
    }
    return true;

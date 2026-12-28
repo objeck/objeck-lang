@@ -362,7 +362,6 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_image_tensor : static : String;
 		@fn_opencv_input_from_bytes : static : String;
 		@fn_opencv_align_points : static : String;
-		@fn_opencv_sample_region : static : String;
 		@fn_opencv_paint_class_map : static : String;
 		@fn_opencv_median_blur : static : String;
 		@fn_opencv_morphology_ex : static : String;
@@ -626,36 +625,6 @@ image := Image->LoadColor(bytes);
 
 			if(@fn_opencv_align_points = Nil) { @fn_opencv_align_points := "opencv_align_points"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_align_points, array_args);
-
-			return array_args[0]->As(API.OpenCV.Image);
-		}
-
-		#~
-		Samples a region of an 8-bit BGR image into an image of another size. Pixel (u, v) of the
-		result is this image at (left + u * step_x, top + v * step_y), bilinear, and black where
-		that lies outside. A model that reads one person at a time is fed this way.
-		@param left where the result's first column lies in this image
-		@param top where its first row lies
-		@param step_x how far apart its columns lie
-		@param step_y how far apart its rows lie
-		@param width the result's width
-		@param height the result's height
-		@return the region; Nil for another kind of image or a size out of range
-		~#
-		method : public : SampleRegion(left : Float, top : Float, step_x : Float, step_y : Float, width : Int,
-				height : Int) ~ API.OpenCV.Image {
-			array_args := Base->New[8];
-			array_args[0] := Nil;
-			array_args[1] := @self;
-			array_args[2] := FloatRef->New(left);
-			array_args[3] := FloatRef->New(top);
-			array_args[4] := FloatRef->New(step_x);
-			array_args[5] := FloatRef->New(step_y);
-			array_args[6] := IntRef->New(width);
-			array_args[7] := IntRef->New(height);
-
-			if(@fn_opencv_sample_region = Nil) { @fn_opencv_sample_region := "opencv_sample_region"; };
-			Proxy->GetDllProxy()->CallFunction(@fn_opencv_sample_region, array_args);
 
 			return array_args[0]->As(API.OpenCV.Image);
 		}
@@ -2048,7 +2017,9 @@ batch->Close();
 		#~
 		The outlines of one class of a class map: the outer edge of each of its areas, one that
 		lies inside a hole of another too (the holes have no outline of their own), each
-		simplified to within 'epsilon' pixels. Outlines of fewer than three points are left out.
+		simplified to within 'epsilon' pixels. An area too thin or too small to be simplified
+		keeps its edge as it is: a line a pixel wide gives its two ends, and a lone pixel its one
+		point, so an outline can have fewer than three points.
 		@param classes the class of each pixel, row after row
 		@param width the map's width
 		@param height the map's height

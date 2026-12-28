@@ -186,7 +186,9 @@ bundle API.LocalModels {
 		#~
 		The outlines of the areas of one class, in the picture's pixels, each simplified to
 		within 2 pixels: one for each area, an area that lies inside a hole of another too. The
-		holes have no outline of their own.
+		holes have no outline of their own. An area too thin or small to be simplified keeps its
+		edge as it is, so an outline can have one or two points: a line a pixel wide gives its two
+		ends, and a lone pixel itself.
 		@param class_id the class
 		@return each outline as x then y for each of its points; an empty list for a class the
 		picture does not have; Nil on failure
@@ -996,10 +998,14 @@ class FractionsDecoder implements KeypointDecoder {
 ```
 
 	A "heatmap" description also needs "box_padding", how much wider and higher than the
-	person's box the model looks (1.25 for ViTPose and MMPose models). Its graph gives a map
-	for each point, [1, points, height, width]; the best place of each is refined as ViTPose's
-	processor does (DARK, with an 11 by 11 blur). The person's box is sampled into the input
-	bilinearly, so its "image" takes "resize": "stretch", no "crop" and no other "filter".
+	person's box the model looks (1.25 for ViTPose and MMPose models), and "codec": "udp",
+	which says the model was trained with ViTPose's way of laying heatmaps over that part of the
+	picture (MMPose's UDPHeatmap), the only one read: a model trained another way, such as with
+	MSRAHeatmap, would give points that are off. Its graph gives a map for each point,
+	[1, points, height, width]; the best place of each is refined as ViTPose's processor does
+	(DARK, with an 11 by 11 blur). The person's box is sampled into the input bilinearly, so its
+	"image" takes "resize": "stretch", no "crop" and no other "filter". A KeypointDecoder of the
+	program's own needs no "codec"; its model is shown the same part of the picture.
 
 	A graph whose outputs have another layout is read by a decoder of the program's own, a
 	PoseDecoder for one that finds people and a KeypointDecoder for one that reads one person.
@@ -1052,6 +1058,8 @@ estimator->Close();
 		@labels : String[];
 		@iou : Float;
 		@padding : Float;
+		# whether the folder's image processor is ViTPose's, which says how its heatmaps lie
+		@vitpose : Bool;
 		@open : Bool;
 		@error : String;
 
@@ -1118,7 +1126,7 @@ estimator->Close();
 			own := finder <> Nil | reader <> Nil;
 			@model := VisionModel->New();
 			if(<>@model->Read(folder, config, "pose-estimation",
-					["decoder", "labels", "keypoints", "skeleton", "iou", "box_padding", "output"])) {
+					["decoder", "labels", "keypoints", "skeleton", "iou", "box_padding", "codec", "output"])) {
 				@error := @model->GetError();
 				return;
 			};
@@ -1138,6 +1146,10 @@ estimator->Close();
 			if(@kind = 1) {
 				if(ImageSettings->Member(description, "box_padding") <> Nil) {
 					@error := "{$file}: \"box_padding\" is for a \"heatmap\" model";
+					return;
+				};
+				if(ImageSettings->Member(description, "codec") <> Nil) {
+					@error := "{$file}: \"codec\" is for a \"heatmap\" model";
 					return;
 				};
 				# (the usual decoder needs their number to read a candidate)
@@ -1179,6 +1191,21 @@ estimator->Close();
 				};
 				if(@padding <= 0.0) {
 					@error := "nothing says how far around a person's box the model looks: \"box_padding\" of objeck_model.json (1.25 for ViTPose and MMPose models)";
+					return;
+				};
+				# Models are trained with different ways of laying their heatmaps over a person's
+				# box, and one read the other way gives points that are off with nothing to show it.
+				# So the built-in reading is used only where the folder says it is the model's
+				if(ImageSettings->Member(description, "codec") <> Nil) {
+					codec := ImageSettings->Text(description, "codec");
+					codec := codec ?? "?";
+					if(<>codec->Equals("udp")) {
+						@error := "{$file}: \"codec\" says how a \"heatmap\" model's maps lie over the person's box, and the one read is \"udp\" (ViTPose's, MMPose's UDPHeatmap), not \"{$codec}\"";
+						return;
+					};
+				}
+				else if(<>own & <>@vitpose) {
+					@error := "{$file}: nothing says how the model's heatmaps lie over a person's box. The built-in decoder reads ViTPose's way, MMPose's UDPHeatmap: for a model trained with it, add \"codec\": \"udp\". Other ways, such as MMPose's MSRAHeatmap, are not read";
 					return;
 				};
 				# the person's box is sampled straight into the input, so a setting that would
@@ -1253,6 +1280,7 @@ estimator->Close();
 			if(type <> Nil) {
 				vitpose := type->StartsWith("VitPoseImageProcessor");
 			};
+			@vitpose := vitpose;
 			if(vitpose) {
 				# the factor its processor widens a person's box by
 				@padding := 1.25;

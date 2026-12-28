@@ -19,8 +19,13 @@ class Demo {
 		};
 
 		bytes := FileReader->ReadBinaryFile(image_path);
-		image := Image->Load(image_path);
-		if(bytes = Nil | image = Nil) {
+		image : Image;
+		if(bytes <> Nil) {
+			# decoded as the model's picture is, so that turned as its EXIF orientation says,
+			# which is where the boxes and points are
+			image := Image->LoadColor(bytes);
+		};
+		if(image = Nil) {
 			">>> Unable to load image: {$image_path} <<<"->PrintLine();
 			return;
 		};

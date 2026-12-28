@@ -2,6 +2,7 @@
  "task": "pose-estimation",
  "model": "heat.onnx",
  "decoder": "heatmap",
+ "codec": "udp",
  "box_padding": 1.25,
  "keypoints": [
   "a",

@@ -9,7 +9,7 @@
 # "segment" compares the class of every pixel with <reference folder>/<picture>.map, and
 # leaves the picture painted with its classes in <reference folder>/<picture>.painted.png.
 # "people" runs a model that finds people; "boxes" runs one that reads a person, in the boxes
-# the reference used.
+# the reference used, so every picture given needs one there.
 #
 # Exits 0 only when the answers agree: at most 1 pixel in 100,000 of a picture in another
 # class (a near tie that one execution provider's arithmetic takes the other way), every
@@ -233,6 +233,11 @@ class SegmentPoseParity {
 				good := found = count;
 				if(<>good) {
 					"{$name}: {$found} people, the reference has {$count}"->PrintLine();
+				};
+				# with no box the model is not run at all, and nothing of the picture is compared
+				if(<>finds & count = 0) {
+					"{$name}: the reference has no box for this picture"->PrintLine();
+					good := false;
 				};
 				place := 0.0;
 				score := 0.0;

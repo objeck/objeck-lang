@@ -424,7 +424,7 @@ if(mask <> Nil) {
 segmenter->Close();
 ```
 
-`SegmentationMask` has the class of each pixel at the picture's own size (`GetClasses`, row after row), the labels, the classes found with their pixel counts, the outlines of each class's areas (`GetOutlines`; holes have none) and the picture painted with them (`Paint`). The model's scores are interpolated to where each pixel falls (bilinear, as `torch` does it), then the highest wins.
+`SegmentationMask` has the class of each pixel at the picture's own size (`GetClasses`, row after row), the labels, the classes found with their pixel counts, the outlines of each class's areas (`GetOutlines`; holes have none, and an area a pixel wide gives just its ends) and the picture painted with them (`Paint`). The model's scores are interpolated to where each pixel falls (bilinear, as `torch` does it), then the highest wins.
 
 **A pixel the model did not see has the class -1.** A processor that cuts the middle out of the picture, as MobileViT's does, leaves a border the model was never shown: about a third of a 16:9 picture. `transformers` stretches the scores of the middle over the whole picture instead, which puts them in the wrong places. To show the model the whole picture, say how in `objeck_model.json`; it then sees it squeezed:
 
@@ -439,7 +439,7 @@ A pose model is one of two kinds. `FindsPeople` says which a folder holds.
 | Kind | `decoder` | Call |
 |---|---|---|
 | finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | `yolo-v8-pose` | `Estimate(image, threshold)` |
-| reads the points of one person, in a box it is given (ViTPose and other heatmap models) | `heatmap` | `Estimate(image, box)` |
+| reads the points of one person, in a box it is given (ViTPose and other `UDPHeatmap` models) | `heatmap` | `Estimate(image, box)` |
 
 ```ruby
 # people and their points at once
@@ -555,6 +555,7 @@ A Hugging Face export of SegFormer, MobileViT or ViTPose needs no description: `
 | `skeleton` | pose | pairs of point numbers, `[[0, 1], ...]`; else `config.json`'s `edges` |
 | `iou` | `yolo-v8-pose` | the overlap above which the weaker of two people is dropped (0.45) |
 | `box_padding` | `heatmap` | how much wider and higher than the person's box the model looks; 1.25 for ViTPose and MMPose models, and required unless the folder is a ViTPose export |
+| `codec` | `heatmap` | `udp`: the model was trained with ViTPose's way of laying heatmaps over the box (MMPose's `UDPHeatmap`), the only one the built-in decoder reads. Required unless the folder is a ViTPose export or the decoder is your own. An `MSRAHeatmap` model (many HRNet and SimpleBaseline exports) is not read |
 
 An Ultralytics pose model (`yolo export model=yolo11n-pose.pt format=onnx`) is described as [`pose.json`](../../programs/frameworks/opencv_onnx/data/pose.json) does, and torchvision's FCN from the ONNX Model Zoo as [`segmentation.json`](../../programs/frameworks/opencv_onnx/data/segmentation.json). A description's resize is OpenCV's unless it names a `filter`: a model trained with Pillow's (torchvision's transforms) needs `"filter": "bilinear"` to be given the same pixels. A `heatmap` model's person box is always sampled bilinearly, as these models' processors do it: `filter` can only be `bilinear` there, `resize` only `stretch`, and `crop`, `pad` and `shortest_edge` are refused.
 
