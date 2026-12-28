@@ -1366,13 +1366,18 @@ if(cache->IsOk()) {
 		Caches the conversation, system instruction, tools and tool choice of a request
 		@param endpoint where to keep it
 		@param model the model the cache is for
-		@param request what to cache; of its options only the tool choice may be set
+		@param request what to cache; of its options only the tool choice may be set, and it names no cached content
 		@param ttl_secs how long to keep it, in seconds
 		@param display_name a name for people, or Nil
 		@return the entry, or a failure
 		~#
 		function : Create(endpoint : AiEndpoint, model : GeminiModel, request : AiRequest, ttl_secs : Int, display_name : String) ~ AiResult<CachedContentItem> {
 			problem := model->Refusal(request);
+			if(problem = Nil) {
+				if(request->GetCachedContent() <> Nil) {
+					problem := "a cache can't be built on cached content: take SetCachedContent off the request";
+				};
+			};
 			if(problem = Nil) {
 				options := request->GetOptions();
 				names := options->GetNames();

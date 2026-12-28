@@ -2030,6 +2030,35 @@ if(value = Nil) {
 		}
 
 		#~
+		@hidden
+		~#
+		# whether the parts of an assistant turn say no more than its text and calls but where the text stood: a
+		# model that takes no parts is sent the two, and is not refused for the order
+		method : public : OnlyOrders() ~ Bool {
+			if(@parts = Nil | <>AiJs->Same(@role, "assistant")) {
+				return false;
+			};
+			called := false;
+			after := false;
+			each(i : @parts) {
+				part := @parts->Get(i);
+				if(part->GetSignature() <> Nil | part->GetTitle() <> Nil) {
+					return false;
+				};
+				if(part->GetKind() = AiPart->Kind->TOOL_CALL) {
+					called := true;
+				}
+				else if(part->GetKind() = AiPart->Kind->TEXT) {
+					after := after | called;
+				}
+				else {
+					return false;
+				};
+			};
+			return after;
+		}
+
+		#~
 		Gets the parts
 		@return them, empty for a message of plain text
 		~#
@@ -3807,7 +3836,7 @@ reply := model->Generate(request);
 			entries := @conversation->GetEntries();
 			each(i : entries) {
 				entry := entries->Get(i);
-				parts := parts | entry->HasParts();
+				parts := parts | (entry->HasParts() & <>entry->OnlyOrders());
 				role := entry->GetRole();
 				if(role <> Nil) {
 					items := items | role->Equals("item");
@@ -7047,6 +7076,12 @@ class Lengths from AiEmbedder {
 		# written, as "option=member" or "option=member.inner": what a request sets by name wins over what the
 		# model's options set raw there
 		function : MergeRaw(body : JsonElement, options : AiOptions, places : String[]) ~ Nil {
+			MergeRaw(body, options, places, Nil);
+		}
+
+		# as above; 'said' are the members the request filled with something other than an option (its history,
+		# tools and server state), which the model's raw options leave as they are
+		function : MergeRaw(body : JsonElement, options : AiOptions, places : String[], said : Vector<String>) ~ Nil {
 			names := options->GetNames();
 			each(i : names) {
 				name := names->Get(i);
@@ -7059,6 +7094,13 @@ class Lengths from AiEmbedder {
 							option := places[j]->SubString(split);
 							if(value <> Nil & options->Has(option) & options->IsOwn(option)) {
 								value := Without(member, value, places[j]->SubString(split + 1, places[j]->Size() - split - 1));
+							};
+						};
+						if(said <> Nil) {
+							each(j : said) {
+								if(value <> Nil) {
+									value := Without(member, value, said->Get(j));
+								};
 							};
 						};
 					};
@@ -12093,11 +12135,28 @@ reply := stream->GetReply();
 			};
 
 			thinking_place := "thinking=generationConfig.thinkingConfig.includeThoughts";
+			level_place := thinking_place;
+			off_place : String := Nil;
 			asked := options->Get("thinking");
 			if(asked <> Nil) {
 				if(asked->GetType() = JsonElement->JsonType->FALSE) {
+					# off is a budget of none, which a level or thoughts set raw on the model would contradict
+					level_place := "thinking=generationConfig.thinkingConfig.thinkingLevel";
 					thinking_place := "thinking=generationConfig.thinkingConfig.thinkingBudget";
+					off_place := "thinking=generationConfig.thinkingConfig.includeThoughts";
 				};
+			};
+			off_place := off_place ?? thinking_place;
+			said := Vector->New()<String>;
+			said->AddBack("contents");
+			if(conversation->GetSystem() <> Nil) {
+				said->AddBack("systemInstruction");
+			};
+			if(tools->Size() > 0) {
+				said->AddBack("tools");
+			};
+			if(cached <> Nil) {
+				said->AddBack("cachedContent");
 			};
 			AiJs->MergeRaw(body, options, ["max_tokens=generationConfig.maxOutputTokens",
 				"temperature=generationConfig.temperature", "top_p=generationConfig.topP", "top_k=generationConfig.topK",
@@ -12107,7 +12166,7 @@ reply := stream->GetReply();
 				"logprobs=generationConfig.logprobs", "effort=generationConfig.thinkingConfig.thinkingLevel", thinking_place,
 				"thinking_budget=generationConfig.thinkingConfig.thinkingBudget", "schema=generationConfig.responseMimeType",
 				"schema=generationConfig.responseJsonSchema", "service_tier=serviceTier",
-				"tool_choice=toolConfig.functionCallingConfig"]);
+				"tool_choice=toolConfig.functionCallingConfig", level_place, off_place], said);
 			return body;
 		}
 
@@ -12776,6 +12835,8 @@ reply := stream->GetReply();
 					else if(words <> Nil) {
 						text->Append(words);
 						if(words->Size() > 0) {
+							# a reply of text and calls alone says the text first
+							itemized := itemized | calls->Size() > 0;
 							read->AddBack(AiPart->Text(words));
 						};
 					}
@@ -13155,7 +13216,7 @@ model->Generate(request)->GetText()->PrintLine();
 		~#
 		New(model : String) {
 			Parent(["max_tokens", "seed", "stop", "effort", "thinking", "service_tier", "tool_choice", "schema", "set",
-				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"]);
+				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"], true);
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -13267,10 +13328,29 @@ model->Generate(request)->GetText()->PrintLine();
 				body->Insert("stream", true);
 			};
 
+			# whether the answer is streamed is the call's to say, never the model's
+			said := Vector->New()<String>;
+			said->AddBack("input");
+			said->AddBack("stream");
+			if(conversation->GetSystem() <> Nil) {
+				said->AddBack("system_instruction");
+			};
+			if(request->GetPreviousReplyId() <> Nil) {
+				said->AddBack("previous_interaction_id");
+			};
+			if(tools->Size() > 0) {
+				said->AddBack("tools");
+			};
+			if(request->HasStore()) {
+				said->AddBack("store");
+			};
+			if(request->HasBackground()) {
+				said->AddBack("background");
+			};
 			AiJs->MergeRaw(body, options, ["max_tokens=generation_config.max_output_tokens", "seed=generation_config.seed",
 				"stop=generation_config.stop_sequences", "effort=generation_config.thinking_level",
 				"thinking=generation_config.thinking_summaries", "tool_choice=generation_config.tool_choice",
-				"schema=response_format", "service_tier=service_tier"]);
+				"schema=response_format", "service_tier=service_tier"], said);
 			return body;
 		}
 
@@ -13634,6 +13714,7 @@ model->Generate(request)->GetText()->PrintLine();
 								if(words <> Nil) {
 									text->Append(words);
 									if(words->Size() > 0) {
+										itemized := itemized | calls->Size() > 0;
 										read->AddBack(AiPart->Text(words));
 									};
 									Cite(GeminiChecks->ArrayOf(item, "annotations"), citations);
@@ -16597,6 +16678,11 @@ model->Generate(request)->GetText()->PrintLine();
 			return @completed <> Nil;
 		}
 
+		# whether any step arrived on its own, ahead of the completed interaction
+		method : public : HasSteps() ~ Bool {
+			return <>@steps->IsEmpty();
+		}
+
 		method : private : Unread() ~ Nil {
 			@error := "the stream held an event that could not be read";
 		}
@@ -17209,13 +17295,15 @@ model->Generate(request)->GetText()->PrintLine();
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
 
-			# the calls, media and hosted tools are handed out once the reply is read
+			# the calls, media and hosted tools are handed out once the reply is read, and so are the text and the
+			# thinking of an interaction that streamed no step: they came with its completion alone
 			if(@reply->IsOk()) {
+				streamed := @message->HasSteps();
 				parts := @reply->GetParts();
 				each(i : parts) {
 					part := parts->Get(i);
 					kind_of := part->GetKind();
-					if(kind_of <> AiPart->Kind->TEXT & kind_of <> AiPart->Kind->THINKING) {
+					if(<>streamed | (kind_of <> AiPart->Kind->TEXT & kind_of <> AiPart->Kind->THINKING)) {
 						@out->Last(part);
 					};
 				};

@@ -109,6 +109,43 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `EndPoint->SetBaseUrl`, `SetApiKey`, `SetCertificate`, `GetApiKey`, `GetLastError` | `AiEndpoint->Gemini()` or `AiEndpoint->New(url)`, with `SetKey` and `SetCertificate`; `GetError()` on what the call returns |
   | `Model->GEMINI_3_8_FLASH()` and the other model names | the id as text, `"gemini-3.8-flash"` |
 
+  A callback returned a JSON object, which went to the model as the function's response.
+  `AddToolResult` takes text and sends `{"result": "<text>"}`, so an object written as text arrives as a
+  string. To send an object, keep the history in an `AiConversation` (`AiChat` has no `AddItem`) and add
+  the response with `AddItem`, in place of `AddToolResult`, for all of one reply's calls in one turn:
+
+  ```ruby
+  # 'reply' asked for the calls; 'conversation' is the AiConversation of the request that got it
+  conversation->AddAssistant(reply, model->GetName());
+  parts := JsonElement->New(JsonElement->JsonType->ARRAY);
+  each(call in reply->GetToolCalls()) {
+    # what the old callback returned
+    weather := json {"celsius": 21, "sky": "clear"};
+
+    answer := JsonElement->New(JsonElement->JsonType->OBJECT);
+    answer->Insert("name", call->GetName());
+    # an id that begins "gemini_call_" was made up here, and Gemini is not told it
+    id := call->GetId();
+    if(<>id->StartsWith("gemini_call_")) {
+      answer->Insert("id", id);
+    };
+    answer->Insert("response", weather);
+
+    part := JsonElement->New(JsonElement->JsonType->OBJECT);
+    part->Insert("functionResponse", answer);
+    parts->Add(part);
+  };
+  turn := JsonElement->New(JsonElement->JsonType->OBJECT);
+  turn->Insert("role", "user");
+  turn->Insert("parts", parts);
+  conversation->AddItem(turn);
+
+  next := model->Generate(AiRequest->New(conversation)->AddTool(tool));
+  ```
+
+  With `GeminiInteractionModel`, add one item per call instead: an object with `"type": "function_result"`,
+  `call_id`, `name` and the object as `result`.
+
   Lost with `Model->EmbedContent`, with no replacement in `API.AI`:
   - One vector for several parts together, i.e. an image with its caption. `GeminiEmbedder` gives each
     text or medium its own vector.

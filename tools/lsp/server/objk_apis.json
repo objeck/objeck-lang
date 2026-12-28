@@ -37564,6 +37564,7 @@
 		"NextModel": ["API.AI.AiLog"],
 		"NextRefused": ["API.AI.AiLog"],
 		"NextTool": ["API.AI.AiLog"],
+		"OnlyOrders": ["API.AI.AiMessage"],
 		"Open": ["API.AI.AiLog", "API.OpenAI.Responses.ResponseStream"],
 		"Own": ["API.AI.AiLog", "API.AI.AiOptions"],
 		"Owns": ["API.AI.AiOptions"],

@@ -826,6 +826,11 @@ class GeminiHttpTest {
 		TestContinued();
 		TestAnsweredCalls();
 		TestKeptMembers();
+		TestRawUnderRequest();
+		TestListedText();
+		TestKeylessModel();
+		TestCacheSettings();
+		TestPartOrder();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -3704,6 +3709,196 @@ class GeminiHttpTest {
 			};
 		};
 		return "";
+	}
+
+	# a JSON value written with single quotes
+	function : Given(text : String) ~ JsonElement {
+		return JsonParser->TextToElement(J(text));
+	}
+
+	function : RawOptions(members : String[], values : String[]) ~ AiOptions {
+		options := AiOptions->New();
+		each(i : members) {
+			options->Set(members[i], Given(values[i]));
+		};
+		return options;
+	}
+
+	function : TestRawUnderRequest() ~ Nil {
+		"-- what a request says stands over a model's raw members"->PrintLine();
+		schema := Given("{'type':'object'}");
+
+		model := Inter("test-key");
+		model->SetOptions(RawOptions(["store", "background", "previous_interaction_id", "stream", "input", "system_instruction", "tools", "labels"],
+			["true", "true", "'model-raw'", "true", "'model input'", "'model system'", "[{'type':'google_search'}]", "{'team':'a'}"]));
+		conversation := AiConversation->New();
+		conversation->SetSystem("mine");
+		conversation->AddUser("hi");
+		request := AiRequest->New(conversation)->SetStore(false)->SetBackground(false)->SetPreviousReplyId("v1_mine")->AddTool(AiToolSpec->New("f", "does", schema));
+		body := model->BuildBody(request);
+		Same("store is the request's", Value(body, "store"), "false");
+		Same("background too", Value(body, "background"), "false");
+		Same("the previous interaction", Value(body, "previous_interaction_id"), "v1_mine");
+		Same("the input", Value(body, "input/[0]/type"), "user_input");
+		Same("the system instruction", Value(body, "system_instruction"), "mine");
+		Same("the tools", Value(body, "tools/[0]/name"), "f");
+		Same("a call that is not streamed stays so", Value(body, "stream"), "<none>");
+		Same("a member the request says nothing of is kept", Value(body, "labels/team"), "a");
+
+		body := model->BuildBody(AiRequest->New("hi"));
+		Same("with nothing said the model's store stands", Value(body, "store"), "true");
+		Same("and its previous interaction", Value(body, "previous_interaction_id"), "model-raw");
+		Same("and its system instruction", Value(body, "system_instruction"), "model system");
+		Same("and its tools", Value(body, "tools/[0]/type"), "google_search");
+
+		request := AiRequest->New("hi")->SetStore(false);
+		request->GetOptions()->Set("store", Given("true"));
+		Same("within one request the raw member wins", Value(model->BuildBody(request), "store"), "true");
+
+		content := Gem("test-key");
+		content->SetOptions(RawOptions(["contents", "systemInstruction", "cachedContent", "tools", "labels", "generationConfig"],
+			["'model contents'", "'model system'", "'cachedContents/model'", "[{'googleSearch':{}}]", "{'team':'a'}",
+			"{'thinkingConfig':{'thinkingLevel':'HIGH','includeThoughts':true,'thinkingBudget':100},'topP':0.5}"]));
+		request := AiRequest->New(conversation)->SetCachedContent("cachedContents/mine")->AddTool(AiToolSpec->New("f", "does", schema));
+		request->GetOptions()->SetThinking(false);
+		body := content->BuildBody(request);
+		Same("generate-content: the contents are the request's", Value(body, "contents/[0]/parts/[0]/text"), "hi");
+		Same("the system instruction", Value(body, "systemInstruction/parts/[0]/text"), "mine");
+		Same("the cached content", Value(body, "cachedContent"), "cachedContents/mine");
+		Same("the tools", Value(body, "tools/[0]/functionDeclarations/[0]/name"), "f");
+		Same("thinking off: no budget of the model's", Value(body, "generationConfig/thinkingConfig/thinkingBudget"), "0");
+		Same("no level of the model's", Value(body, "generationConfig/thinkingConfig/thinkingLevel"), "<none>");
+		Same("and no thoughts asked for", Value(body, "generationConfig/thinkingConfig/includeThoughts"), "<none>");
+		Same("the model's other settings are kept", Value(body, "generationConfig/topP"), "0.5");
+		Same("and its other members", Value(body, "labels/team"), "a");
+		Same("with nothing said the model's cache stands", Value(content->BuildBody(AiRequest->New("hi")), "cachedContent"), "cachedContents/model");
+	}
+
+	# every piece a stream hands out, as kind and text
+	function : Handed(stream : AiStream) ~ String {
+		handed := "";
+		while(stream->HasNext()) {
+			part := stream->Next();
+			kind := part->GetKindName();
+			text := part->GetText();
+			text := text ?? "";
+			handed += "{$kind}:{$text};";
+		};
+		reply := stream->GetReply();
+		@last := reply->GetError();
+		return handed;
+	}
+
+	function : TestListedText() ~ Nil {
+		"-- text that comes only with the completed interaction is handed out"->PrintLine();
+		events := Data("{'event_type':'interaction.created','interaction':{'id':'i1','status':'in_progress'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action','steps':[" +
+			"{'type':'thought','signature':'g','summary':[{'type':'text','text':'hmm'}]}," +
+			"{'type':'model_output','content':[{'type':'text','text':'final answer'}]}," +
+			"{'type':'function_call','id':'s1','name':'f','arguments':{}}]}}");
+		Reset();
+		PushEvents(events);
+		Same("live: each piece once", Handed(Inter("test-key")->Stream(AiRequest->New("hi"))), "thinking:hmm;text:final answer;tool_call:;");
+		Same("from recorded events", Handed(Inter("test-key")->ParseStream(J(events))), "thinking:hmm;text:final answer;tool_call:;");
+
+		events := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'text','text':'Hi'}") + Data("{'event_type':'step.stop','index':0}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}}");
+		Reset();
+		PushEvents(events);
+		Same("streamed and listed: once", Handed(Inter("test-key")->Stream(AiRequest->New("hi"))), "text:Hi;");
+	}
+
+	function : TestKeylessModel() ~ Nil {
+		"-- a model made with no key holds to the same rules"->PrintLine();
+		Reset();
+		Push(200, "{'id':'i1','status':'completed'}");
+		off := AiRequest->New("hi");
+		off->GetOptions()->SetThinking(false);
+		model := GeminiInteractionModel->New("gemini-3.8-flash");
+		model->SetEndpoint(Keyed("test-key"));
+		reply := model->Generate(off);
+		Check("thinking off fails", reply->GetKind() = AiStatus->Kind->UNSUPPORTED);
+		Check("and nothing is sent", Count() = 0);
+
+		Reset();
+		Push(200, "{'candidates':[{'content':{'parts':[{'text':'ok'}]},'finishReason':'STOP'}]}");
+		plain := GeminiModel->New("gemini-3.8-flash");
+		plain->SetEndpoint(Keyed("test-key"));
+		Check("generate-content takes it", plain->Generate(off)->IsOk());
+		Same("as a budget of none", At(0, "generationConfig/thinkingConfig/thinkingBudget"), "0");
+	}
+
+	function : TestCacheSettings() ~ Nil {
+		"-- a cache takes no setting it would drop"->PrintLine();
+		Reset();
+		Push(200, "{'name':'cachedContents/c1'}");
+		conversation := AiConversation->New();
+		conversation->AddUser("a long text");
+		request := AiRequest->New(conversation)->SetCachedContent("cachedContents/old");
+		made := CachedContent->Create(Keyed("test-key"), Gem("test-key"), request, 60, Nil);
+		Check("a request that uses a cache is refused", made->GetKind() = AiStatus->Kind->CONFIG);
+		Check("and nothing is sent", Count() = 0);
+		error := made->GetError();
+		Has("says why", error ?? "", "cached content");
+	}
+
+	function : Shape(reply : AiReply) ~ String {
+		if(reply = Nil) {
+			return "<no reply>";
+		};
+		shape := "";
+		parts := reply->GetParts();
+		each(i : parts) {
+			part := parts->Get(i);
+			kind := part->GetKindName();
+			text := part->GetText();
+			text := text ?? "";
+			shape += "{$kind}:{$text};";
+		};
+		return shape;
+	}
+
+	function : TestPartOrder() ~ Nil {
+		"-- text after a call stays after it"->PrintLine();
+		ordered := "text:before ;tool_call:;text:after;";
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'before '},{'functionCall':{'id':'c1','name':'f','args':{}}},{'text':'after'}]},'finishReason':'STOP'}]}");
+		reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+		Same("generate-content", Shape(reply), ordered);
+		Same("its text is all of it", reply->GetText(), "before after");
+		Check("and its one call", Calls(reply) = 1);
+
+		streamed := Reply(Data("{'candidates':[{'content':{'parts':[{'text':'before '}]}}]}") +
+			Data("{'candidates':[{'content':{'parts':[{'functionCall':{'id':'c1','name':'f','args':{}}}]}}]}") +
+			Data("{'candidates':[{'content':{'parts':[{'text':'after'}]},'finishReason':'STOP'}]}"));
+		Same("streamed", Shape(streamed), ordered);
+
+		body := "{'id':'i1','status':'requires_action','steps':[{'type':'model_output','content':[{'type':'text','text':'before '}]}," +
+			"{'type':'function_call','id':'s1','name':'f','arguments':{}},{'type':'model_output','content':[{'type':'text','text':'after'}]}]}";
+		Reset();
+		Push(200, body);
+		Same("an interaction", Shape(Create(AiRequest->New("hi"), "test-key")), ordered);
+		Same("streamed", Shape(Interacted("", body)), ordered);
+
+		# the order goes on to a model that takes parts, and one that takes none is still sent the turn
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		conversation->AddAssistant(reply, "gemini");
+		conversation->AddToolResult("c1", "f", "done", false);
+		sent := AnthropicModel->New("claude-sonnet-5-5", "test-key")->BuildBody(AiRequest->New(conversation));
+		Same("to Claude: the text before", Value(sent, "messages/[1]/content/[0]/text"), "before ");
+		Same("the call", Value(sent, "messages/[1]/content/[1]/type"), "tool_use");
+		Same("the text after", Value(sent, "messages/[1]/content/[2]/text"), "after");
+
+		Reset();
+		Push(200, "{'choices':[{'message':{'role':'assistant','content':'ok'},'finish_reason':'stop'}]}");
+		chat := OpenAIChatModel->New("gpt-5.6", "test-key");
+		chat->SetEndpoint(Keyed("test-key"));
+		answered := chat->Generate(AiRequest->New(conversation));
+		error := answered->GetError();
+		Same("a model that takes no parts is not refused", error ?? "", "");
+		Same("it is sent the text", At(0, "messages/[1]/content"), "before after");
+		Same("and the call", At(0, "messages/[1]/tool_calls/[0]/function/name"), "f");
 	}
 
 	function : TestStreamEdges() ~ Nil {
