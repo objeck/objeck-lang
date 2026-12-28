@@ -15103,13 +15103,20 @@ bool TrapProcessor::FileOutCharAry(StackProgram* program, size_t* inst, size_t* 
 
 bool TrapProcessor::FileSeek(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  long pos = (long)PopInt(op_stack, stack_pos);
+  // the offset is 64 bits wide all the way down: a C long is 32 on Windows, where
+  // fseek moved by the low half of a large offset and reported success
+  const int64_t pos = (int64_t)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   const FileUse use(instance);
   if(instance && use.Get()) {
     FILE* file = use.Get();
-    if(fseek(file, pos, SEEK_CUR) != 0) {
+#ifdef _WIN32
+    const int failed = _fseeki64(file, pos, SEEK_CUR);
+#else
+    const int failed = fseeko(file, (off_t)pos, SEEK_CUR);
+#endif
+    if(failed != 0) {
       PushInt(0, op_stack, stack_pos);
     }
     else {

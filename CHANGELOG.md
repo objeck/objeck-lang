@@ -1003,6 +1003,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   with `try`**, test the result for `Nil` instead. The query library's URL cache clean-up (a file another process
   deleted between the listing and the read) and `HubClient` no longer depend on the error. This needs both
   the new VM and the new `lang.obl`.
+- **Windows: `File->Seek` takes offsets of 2 GiB and more.** The VM cut the offset to 32 bits before
+  seeking, so an offset of 4 GiB + 5 moved the pointer by 5 and returned true (the program then read or
+  wrote the wrong place), and one between 2 and 4 GiB became negative and failed. Linux and macOS were not
+  affected. `File->Size` was already 64 bits wide.
 - **`File->Seek` is documented as what it does: the offset is counted from the current position.** The page
   said only "seeks to a point in the file", which reads as a position from the start; the VM has always moved
   the pointer by the offset (`fseek` with `SEEK_CUR`). Behaviour is unchanged, because a program that reads

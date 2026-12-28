@@ -1,0 +1,76 @@
+#~
+File->Seek takes offsets of 2 GiB and more. On Windows the VM cut the offset to 32 bits
+(a C long there) before seeking: an offset of 4 GiB + 5 moved the pointer by 5 and
+reported success, so the program read or wrote the wrong place, and one between 2 and
+4 GiB became negative and failed. Linux and macOS were not affected.
+
+The file is 5 GiB with nothing stored between its first ten bytes and its last four: a
+sparse file, so the test takes no room and no time. The offset stays relative to the
+current position.
+~#
+use System.IO.Filesystem;
+
+class FileSeekLarge {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@failures += 1;
+			"  FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		path := "file_seek_large_tmp.bin";
+		File->Delete(path);
+
+		gib := 1073741824;
+		end := 5 * gib;
+
+		# on NTFS a file is sparse only when it is marked so; without the mark the gap would
+		# be written out as zeros
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			made := FileWriter->New(path);
+			made->Close();
+			Runtime->Command("fsutil sparse setflag \"{$path}\" >NUL 2>&1");
+		};
+
+		writer := FileWriter->New(path);
+		Check("the writer is open", writer->IsOpen());
+		writer->WriteString("0123456789");
+		Check("a writer skips to 5 GiB", writer->Seek(end - 10));
+		writer->WriteString("END!");
+		writer->Close();
+		Check("the file is 5 GiB and four bytes", File->Size(path) = end + 4);
+
+		reader := FileReader->New(path);
+		Check("the reader is open", reader->IsOpen());
+		# cut to 32 bits, 4 GiB + 5 is 5, where the byte is '5'
+		Check("4 GiB + 5 from the start", reader->Seek(4 * gib + 5));
+		Check("is in the gap", reader->ReadByte() = 0);
+		# the read left the position at 4 GiB + 6
+		Check("the rest of the way, from where it is", reader->Seek(gib - 6));
+		Check("is the end mark", reader->ReadByte() = 'E' & reader->ReadByte() = 'N');
+		Check("back 5 GiB + 2", reader->Seek(0 - end - 2));
+		Check("is the first byte", reader->ReadByte() = '0');
+		# cut to 32 bits, 3 GiB is negative
+		reader->Rewind();
+		Check("3 GiB from the start", reader->Seek(3 * gib));
+		Check("is in the gap too", reader->ReadByte() = 0);
+		Check("2 GiB - 1 more", reader->Seek(2 * gib - 1));
+		Check("is the end mark again", reader->ReadByte() = 'E');
+		reader->Close();
+
+		File->Delete(path);
+
+		if(@failures = 0) {
+			"PASS: Seek with offsets past 4 GiB"->PrintLine();
+		}
+		else {
+			"FAIL: Seek with large offsets ({$@failures} checks)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
