@@ -96,7 +96,7 @@ reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>Prin
     <p>See the <a href="https://github.com/objeck/objeck-lang/tree/master/programs/frameworks/ollama" target="_blank" rel="noopener">Ollama examples</a> and the <a href="https://www.objeck.org/ai_guide.html">AI Developer Guide</a>.</p>
     <hr class="section-end">
     <h2 id="onnx-models">ONNX Models</h2>
-    <p>ONNX models run fully on-device, on the accelerator the platform's build was compiled for (DirectML on Windows x64, QNN on Windows ARM64, CoreML on macOS) or on the CPU. The Linux x64 and ARM64 builds are CPU-only (each links a vendored ONNX Runtime 1.19.0 CPU build). Models must be downloaded separately — they are too large for the repository.</p>
+    <p>ONNX models run fully on-device, on the accelerator the platform's build was compiled for (DirectML on Windows x64, QNN on Windows ARM64, CoreML on macOS) or on the CPU. The Linux x64 and ARM64 builds are CPU-only (each links a vendored ONNX Runtime 1.22.1 CPU build). Models must be downloaded separately — they are too large for the repository.</p>
     <h3 id="supported-models">Supported Models</h3>
     <table class="ref-table">
      <thead>
@@ -178,7 +178,7 @@ yolo export model=yolo11n.pt format=onnx
       <tr><td data-label="Platform">macOS</td><td data-label="Default accelerator">Apple Neural Engine / GPU via CoreML (<code>coreml</code>)</td><td data-label="Shipped runtime carries">CoreML, CPU</td></tr>
      </tbody>
     </table>
-    <p>No release ships CUDA. <code>ep=cuda</code> works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's <code>onnxruntime</code> library beside <code>libobjk_onnx</code> (Windows: replace <code>bin\onnxruntime.dll</code> and add <code>onnxruntime_providers_cuda.dll</code> and its dependencies). On Linux <code>libobjk_onnx</code> is linked to one runtime version, so rebuild it against yours with <code>ORT_ROOT=&lt;dir&gt; ./build.sh cpu</code> (see <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/README.md" target="_blank" rel="noopener">core/lib/onnx/README.md</a>). Which providers a runtime carries:</p>
+    <p>No release ships CUDA. <code>ep=cuda</code> works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's <code>onnxruntime</code> library beside <code>libobjk_onnx</code> (Windows: replace <code>bin\onnxruntime.dll</code> and add <code>onnxruntime_providers_cuda.dll</code> and its dependencies). On Linux <code>libobjk_onnx</code> is linked to one runtime version, so rebuild it against yours (1.22 or later) with <code>ORT_ROOT=&lt;dir&gt; ./build.sh cpu</code> (see <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/README.md" target="_blank" rel="noopener">core/lib/onnx/README.md</a>). Which providers a runtime carries:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx;
 
 <span class="t-cls">OnnxRuntime</span><span class="t-op">-&gt;</span>GetProviders();            <span class="t-com"># e.g. ["CUDAExecutionProvider", "CPUExecutionProvider"]</span>

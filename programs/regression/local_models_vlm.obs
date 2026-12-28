@@ -766,14 +766,8 @@ class LocalModelsVlm {
 	# GroupQueryAttention with a KV cache that grows: right on the CPU, wrong on DirectML, so
 	# the cache is left out there however the graph holds the operator
 	function : Attention() ~ Nil {
-		# The ORT-format copy is for what DirectML does with one. ONNX Runtime 1.22, which the
-		# DirectML build ships, writes it, and 1.19, on Linux, does not know an attribute in it
 		graphs := ["gqa", "gqa_function", "gqa_ort"];
-		directml := DirectML();
 		each(i : graphs) {
-			if(graphs[i]->Equals("gqa_ort") & <>directml) {
-				continue;
-			};
 			generator := Open("data/vlm/phi3v", Cpu("description", "{$graphs[i]}.json"));
 			if(generator <> Nil) {
 				reply := Replies("{$graphs[i]} on the CPU", generator, History(), "phi3v_history", Nil);

@@ -955,6 +955,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **Linux ships ONNX Runtime 1.22.1, up from 1.19.0** (x64 and ARM64, Microsoft's CPU-only build). 1.19.0
+  did not open the published SmolVLM-256M decoder: `Unrecognized attribute: softcap for operator
+  GroupQueryAttention`. It needs no newer glibc or libstdc++ than before. **If you build `libobjk_onnx`
+  against your own runtime** (`ORT_ROOT`, for CUDA), it must now be 1.22 or later.
 - **Compiler: a call with arguments on an indexed call result is made on the element.**
   `Names()[0]->Has("ph")` passed the element as the argument and the argument as the receiver. With an
   argument of the element's class the program ran and gave the wrong answer (`Has`, `Find` and `StartsWith`
