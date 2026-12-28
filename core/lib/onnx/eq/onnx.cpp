@@ -21,6 +21,7 @@ namespace fs = std::filesystem;
 // The generic generator: a text decoder run one token at a time
 #include "token_generator.h"
 #include "graph_scan.h"
+#include "vision_run.h"
 
 //
 // Execution provider selection. Every provider this library can request, as the
@@ -557,6 +558,14 @@ extern "C" {
 #endif
    void onnx_run(VMContext& context) {
       generic_run(context);
+   }
+
+   // A vision model run on an image file's bytes, in one call (vision_run.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_image_run(VMContext& context) {
+      image_run(context);
    }
 
    // Device tensors and IO binding (device_tensor.h): tensors that stay in the

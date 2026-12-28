@@ -18,14 +18,19 @@
 #define __IMAGE_INPUT_H__
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 // the largest side and pixel count the entry points make
 static const long long IMAGE_MOST_SIDE = 32768;
 static const long long IMAGE_MOST_PIXELS = 1LL << 27;
+// the most pixels made a tensor: three numbers of 8 bytes each, 384 MB. An allocation the VM
+// cannot make ends the program, so what would ask for more is refused
+static const long long IMAGE_MOST_TENSOR_PIXELS = 1LL << 24;
 
 static bool image_size_ok(long long width, long long height) {
    return width > 0 && height > 0 && width <= IMAGE_MOST_SIDE && height <= IMAGE_MOST_SIDE &&
@@ -272,12 +277,27 @@ static bool pillow_resize(const cv::Mat& source, cv::Mat& result, int width, int
    return true;
 }
 
+// Whether the numbers of a normalization give a tensor: finite as the FP32 they are used in,
+// and no deviation 0, which one too small for FP32 becomes
+static bool image_normalization_ok(double scale, const float mean[3], const float deviation[3]) {
+   bool ok = std::isfinite(scale) && std::fabs(scale * 255.0) <= (double)FLT_MAX;
+   // pixels run from 0 to 255 and what is made of one rises or falls with it, so the two ends
+   // say whether every pixel comes out finite
+   const float largest = ok ? (float)(255 * scale) : 0.f;
+   for(int c = 0; c < 3; ++c) {
+      ok = ok && std::isfinite(mean[c]) && std::isfinite(deviation[c]) && deviation[c] != 0.f &&
+         std::isfinite((0.f - mean[c]) / deviation[c]) && std::isfinite((largest - mean[c]) / deviation[c]);
+   }
+   return ok;
+}
+
 // The pixels of an 8-bit BGR image as a tensor: (pixel * scale - mean) / std, computed in
 // float as numpy computes a float32 array. 'rgb' reverses the channel order; 'planar' writes
 // one channel after another (NCHW), else the channels of each pixel together (NHWC). mean and
 // std are in the order of the output's channels. 'out' holds rows * cols * 3 values.
+template <typename T>
 static void image_tensor(const cv::Mat& image, bool rgb, bool planar, double scale, const float mean[3],
-                         const float deviation[3], double* out) {
+                         const float deviation[3], T* out) {
    const size_t pixels = (size_t)image.rows * (size_t)image.cols;
 
    // the 256 values each channel can give
@@ -295,7 +315,7 @@ static void image_tensor(const cv::Mat& image, bool rgb, bool planar, double sca
       for(int x = 0; x < image.cols; ++x, ++at) {
          for(int c = 0; c < 3; ++c) {
             const float value = table[c][row[x * 3 + (rgb ? 2 - c : c)]];
-            out[planar ? c * pixels + at : at * 3 + c] = value;
+            out[planar ? c * pixels + at : at * 3 + c] = (T)value;
          }
       }
    }
@@ -321,12 +341,15 @@ static bool align_points(const cv::Mat& image, const double* from, const double*
       target.push_back(cv::Point2f((float)to[i * 2], (float)to[i * 2 + 1]));
    }
 
-   // one point repeated fits any scale and rotation: OpenCV may return a matrix for it
+   // one point repeated fits any scale and rotation: OpenCV may return a matrix for it. So do
+   // targets that are one point, which the similarity reaches by shrinking the picture to nothing
    bool apart = false;
+   bool spread = false;
    for(size_t i = 1; i < count; ++i) {
       apart = apart || std::fabs(source[i].x - source[0].x) > 1e-3f || std::fabs(source[i].y - source[0].y) > 1e-3f;
+      spread = spread || std::fabs(target[i].x - target[0].x) > 1e-3f || std::fabs(target[i].y - target[0].y) > 1e-3f;
    }
-   if(!apart) {
+   if(!apart || !spread) {
       return false;
    }
 
@@ -334,8 +357,404 @@ static bool align_points(const cv::Mat& image, const double* from, const double*
    if(matrix.empty() || !cv::checkRange(matrix)) {
       return false;
    }
+   // a matrix that cannot be turned back has no picture to show
+   const double turned = matrix.at<double>(0, 0) * matrix.at<double>(1, 1) -
+      matrix.at<double>(0, 1) * matrix.at<double>(1, 0);
+   if(!(std::fabs(turned) > 1e-10)) {
+      return false;
+   }
    cv::warpAffine(image, result, matrix, cv::Size(width, height), cv::INTER_LINEAR, cv::BORDER_REFLECT);
    return !result.empty();
+}
+
+// ---------------------------------------------------------------------------------------------
+// From an image to a model's input, in one call: API.LocalModels' ImagePreprocessor, and the
+// vision models' runs, which keep the pixels and the tensor out of the VM's memory. Both
+// native libraries use this, so the two make the same numbers.
+
+// how an image becomes an input, as ImagePreprocessor holds it
+struct ImagePlan {
+   long long mode;                        // IMAGE_KEEP, ...
+   long long width, height;               // the size stretched or letterboxed to
+   long long shortest;                    // the shortest edge's length
+   long long crop_width, crop_height;     // 0 for no crop
+   long long pad;                         // a letterbox's gray
+   long long filter;                      // Pillow's number; -1 for OpenCV's bilinear
+   bool rgb, planar;
+   long long only_width, only_height;     // the only input size the model takes; 0 for any
+   long long align_width, align_height;   // an aligned face's size
+   double scale;
+   float mean[3], deviation[3];
+};
+
+enum ImageMode { IMAGE_KEEP = 0, IMAGE_STRETCH = 1, IMAGE_LETTERBOX = 2, IMAGE_SHORTEST = 3 };
+
+// why an input was not made; ImagePreprocessor says each in words
+enum ImageStatus {
+   IMAGE_OK = 0,
+   IMAGE_NOT_READ = 1,
+   IMAGE_RESIZE_TOO_LARGE = 2,
+   IMAGE_NOT_RESIZED = 3,
+   IMAGE_NOT_PADDED = 4,
+   IMAGE_NOT_CROPPED = 5,
+   IMAGE_TOO_LARGE = 6,
+   IMAGE_NO_TENSOR = 7,
+   IMAGE_OTHER_SIZE = 8,
+   IMAGE_NOT_ALIGNED = 9,
+   IMAGE_NOT_RUN = 10
+};
+
+// the input's size, the image's, and what was actually done to the image: the size it was
+// resized to, and where that starts in the input (what padding added before it, less what a
+// crop cut off). A point of the input lies in the image at
+// (point - offset) * image side / resized side.
+struct ImagePlaced {
+   long long status;
+   long long width, height, image_width, image_height;
+   long long resized_width, resized_height, offset_x, offset_y;
+};
+
+static const size_t IMAGE_SETTINGS = 14;
+static const size_t IMAGE_FACTORS = 7;
+static const size_t IMAGE_PLACED = 9;
+
+static void image_read_plan(const long long* settings, const double* factors, ImagePlan& plan) {
+   plan.mode = settings[0];
+   plan.width = settings[1];
+   plan.height = settings[2];
+   plan.shortest = settings[3];
+   plan.crop_width = settings[4];
+   plan.crop_height = settings[5];
+   plan.pad = settings[6];
+   plan.filter = settings[7];
+   plan.rgb = settings[8] != 0;
+   plan.planar = settings[9] != 0;
+   plan.only_width = settings[10];
+   plan.only_height = settings[11];
+   plan.align_width = settings[12];
+   plan.align_height = settings[13];
+   plan.scale = factors[0];
+   for(int c = 0; c < 3; ++c) {
+      plan.mean[c] = (float)factors[1 + c];
+      plan.deviation[c] = (float)factors[4 + c];
+   }
+}
+
+static void image_write_placed(const ImagePlaced& placed, double* out) {
+   out[0] = (double)placed.status;
+   out[1] = (double)placed.width;
+   out[2] = (double)placed.height;
+   out[3] = (double)placed.image_width;
+   out[4] = (double)placed.image_height;
+   out[5] = (double)placed.resized_width;
+   out[6] = (double)placed.resized_height;
+   out[7] = (double)placed.offset_x;
+   out[8] = (double)placed.offset_y;
+}
+
+// A PNG of 16 bits a sample as 8 bits, as Pillow's convert("RGB") makes it: a gray one is
+// clipped at 255, and one with alpha or color keeps the high byte of each sample
+static cv::Mat image_narrow_png(const cv::Mat& deep, bool gray) {
+   cv::Mat image(deep.rows, deep.cols, CV_8UC3);
+   for(int y = 0; y < deep.rows; ++y) {
+      const uint16_t* from = deep.ptr<uint16_t>(y);
+      uint8_t* to = image.ptr<uint8_t>(y);
+      for(int x = 0; x < deep.cols * 3; ++x) {
+         to[x] = (uint8_t)(gray ? std::min<uint16_t>(from[x], 255) : from[x] >> 8);
+      }
+   }
+   return image;
+}
+
+// EXIF's orientation, 1 to 8, of a WebP file; 1 when the bytes are not a WebP or say none
+static int image_webp_orientation(const unsigned char* bytes, size_t size) {
+   if(size < 12 || std::memcmp(bytes, "RIFF", 4) || std::memcmp(bytes + 8, "WEBP", 4)) {
+      return 1;
+   }
+   const auto little32 = [](const unsigned char* at) {
+      return (size_t)at[0] | ((size_t)at[1] << 8) | ((size_t)at[2] << 16) | ((size_t)at[3] << 24);
+   };
+
+   // chunks of a name, a length and the data, padded to an even length
+   for(size_t at = 12; at + 8 <= size;) {
+      size_t length = little32(bytes + at + 4);
+      if(std::memcmp(bytes + at, "EXIF", 4)) {
+         at += 8 + length + (length & 1);
+         continue;
+      }
+      const unsigned char* tiff = bytes + at + 8;
+      length = std::min(length, size - at - 8);
+      // (begun by some writers as a JPEG's segment is)
+      if(length >= 6 && !std::memcmp(tiff, "Exif\0\0", 6)) {
+         tiff += 6;
+         length -= 6;
+      }
+      if(length < 8 || (tiff[0] != tiff[1]) || (tiff[0] != 'M' && tiff[0] != 'I')) {
+         return 1;
+      }
+      const bool big = tiff[0] == 'M';
+      const auto number16 = [big](const unsigned char* at) {
+         return big ? (at[0] << 8) | at[1] : at[0] | (at[1] << 8);
+      };
+      const size_t directory = big ? ((size_t)number16(tiff + 4) << 16) | (size_t)number16(tiff + 6) : little32(tiff + 4);
+      if(directory < 8 || directory > length - 2) {
+         return 1;
+      }
+      const int count = number16(tiff + directory);
+      for(int i = 0; i < count; ++i) {
+         const size_t entry = directory + 2 + (size_t)i * 12;
+         if(entry + 12 > length) {
+            return 1;
+         }
+         if(number16(tiff + entry) == 0x0112) {
+            const int value = number16(tiff + entry + 8);
+            return value >= 1 && value <= 8 ? value : 1;
+         }
+      }
+      return 1;
+   }
+   return 1;
+}
+
+// cv::imdecode with the EXIF orientation applied to a WebP too, which OpenCV does not do for
+// every build. 'flags' are those of a decode that applies the orientation of other files
+static cv::Mat image_imdecode(const cv::Mat& encoded, int flags) {
+   const int orientation = image_webp_orientation(encoded.ptr<unsigned char>(), encoded.total());
+   if(orientation == 1) {
+      return cv::imdecode(encoded, flags);
+   }
+
+   // (told to leave it, so that a build that reads a WebP's EXIF does not turn it twice)
+   cv::Mat image = cv::imdecode(encoded, flags | cv::IMREAD_IGNORE_ORIENTATION);
+   if(!image.empty()) {
+      // 5 to 8 swap the sides; then 2 and 6 mirror across, 4 and 8 down, 3 and 7 both
+      if(orientation >= 5) {
+         cv::transpose(image, image);
+      }
+      if(orientation == 2 || orientation == 6) {
+         cv::flip(image, image, 1);
+      }
+      else if(orientation == 4 || orientation == 8) {
+         cv::flip(image, image, 0);
+      }
+      else if(orientation == 3 || orientation == 7) {
+         cv::flip(image, image, -1);
+      }
+   }
+   return image;
+}
+
+// An image file's pixels as 8-bit BGR, the EXIF orientation applied; empty when the bytes
+// are not an image. Deeper than 8 bits, only a PNG of 16 is read: what Pillow makes of
+// other deep files differs from OpenCV's by format, so they are refused
+static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
+   if(!bytes || size < 1 || size > (size_t)INT_MAX) {
+      return cv::Mat();
+   }
+   try {
+      // a header over the caller's bytes, which imdecode only reads
+      const cv::Mat encoded(1, (int)size, CV_8U, (void*)bytes);
+      // ANYDEPTH: an 8-bit file decodes as without it, a deeper one keeps its depth
+      cv::Mat image = image_imdecode(encoded, cv::IMREAD_COLOR | cv::IMREAD_ANYDEPTH);
+      if(!image.empty() && image.type() == CV_8UC3) {
+         return image;
+      }
+      // the signature, then IHDR, whose color type is the file's 26th byte, 0 for gray
+      if(!image.empty() && image.type() == CV_16UC3 && size > 25 &&
+         !std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8)) {
+         return image_narrow_png(image, bytes[25] == 0);
+      }
+   }
+   catch(const std::exception&) {
+      // not an image
+   }
+   return cv::Mat();
+}
+
+// a size an input or an image on the way to one can have
+static bool image_input_fits(long long width, long long height) {
+   return width > 0 && height > 0 && width <= IMAGE_MOST_SIDE && height <= IMAGE_MOST_SIDE &&
+      width * height <= IMAGE_MOST_TENSOR_PIXELS;
+}
+
+// to the nearest whole number, a half to the even one, as Python's round does it
+static long long image_round(double value) {
+   const long long whole = (long long)value;
+   const double rest = value - (double)whole;
+   if(rest > 0.5) {
+      return whole + 1;
+   }
+   if(rest < 0.5) {
+      return whole;
+   }
+   return whole % 2 == 0 ? whole : whole + 1;
+}
+
+static bool image_border(cv::Mat& pixels, long long left, long long top, long long right, long long bottom,
+                         long long value) {
+   if(left < 0 || top < 0 || right < 0 || bottom < 0 || value < 0 || value > 255 || pixels.empty() ||
+      pixels.depth() != CV_8U || !image_size_ok((long long)pixels.cols + left + right,
+                                                (long long)pixels.rows + top + bottom)) {
+      return false;
+   }
+   cv::Mat result;
+   cv::copyMakeBorder(pixels, result, (int)top, (int)bottom, (int)left, (int)right, cv::BORDER_CONSTANT,
+                      cv::Scalar::all((double)value));
+   pixels = result;
+   return true;
+}
+
+// Whether the sizes a plan asks for can be an input's at all. They are the caller's numbers,
+// so this is asked before anything is computed from them: placed.status says which were not,
+// with them in width and height
+static bool image_plan_sizes_ok(const ImagePlan& plan, ImagePlaced& placed) {
+   auto side = [](long long value) { return value > 0 && value <= IMAGE_MOST_SIDE; };
+   const bool sized = plan.mode == IMAGE_STRETCH || plan.mode == IMAGE_LETTERBOX;
+   if((sized && !(side(plan.width) && side(plan.height))) || (plan.mode == IMAGE_SHORTEST && !side(plan.shortest))) {
+      placed.status = IMAGE_RESIZE_TOO_LARGE;
+      placed.width = sized ? plan.width : plan.shortest;
+      placed.height = sized ? plan.height : plan.shortest;
+      return false;
+   }
+   if(plan.crop_width > 0 && (plan.crop_width > IMAGE_MOST_SIDE || plan.crop_height > IMAGE_MOST_SIDE ||
+                              plan.crop_height < 0)) {
+      placed.status = IMAGE_TOO_LARGE;
+      placed.width = plan.crop_width;
+      placed.height = plan.crop_height;
+      return false;
+   }
+   return true;
+}
+
+// Resizes, pads and crops 'pixels' as the plan says, into the input's pixels. placed.status
+// says what could not be done, with the size that was asked for in width and height.
+static void image_place(cv::Mat& pixels, const ImagePlan& plan, ImagePlaced& placed) {
+   const long long image_width = pixels.cols;
+   const long long image_height = pixels.rows;
+   long long width = image_width;
+   long long height = image_height;
+   placed.status = IMAGE_OK;
+   placed.image_width = image_width;
+   placed.image_height = image_height;
+   placed.resized_width = image_width;
+   placed.resized_height = image_height;
+   placed.offset_x = placed.offset_y = 0;
+   if(pixels.empty()) {
+      placed.status = IMAGE_NOT_READ;
+      return;
+   }
+   if(!image_normalization_ok(plan.scale, plan.mean, plan.deviation)) {
+      placed.status = IMAGE_NO_TENSOR;
+      return;
+   }
+   if(!image_plan_sizes_ok(plan, placed)) {
+      return;
+   }
+
+   if(plan.mode == IMAGE_STRETCH) {
+      width = plan.width;
+      height = plan.height;
+   }
+   else if(plan.mode == IMAGE_LETTERBOX) {
+      const double across = (double)plan.width / (double)image_width;
+      const double down = (double)plan.height / (double)image_height;
+      const double ratio = across < down ? across : down;
+      width = std::max(image_round((double)image_width * ratio), 1LL);
+      height = std::max(image_round((double)image_height * ratio), 1LL);
+   }
+   else if(plan.mode == IMAGE_SHORTEST) {
+      if(image_width <= image_height) {
+         width = plan.shortest;
+         height = (long long)((double)plan.shortest * (double)image_height / (double)image_width);
+      }
+      else {
+         height = plan.shortest;
+         width = (long long)((double)plan.shortest * (double)image_width / (double)image_height);
+      }
+   }
+   placed.width = width;
+   placed.height = height;
+
+   if(width != image_width || height != image_height) {
+      if(!image_input_fits(width, height)) {
+         placed.status = IMAGE_RESIZE_TOO_LARGE;
+         return;
+      }
+      cv::Mat resized;
+      try {
+         if(plan.filter < 0) {
+            cv::resize(pixels, resized, cv::Size((int)width, (int)height), 0.0, 0.0, cv::INTER_LINEAR);
+         }
+         else if(!pillow_resize(pixels, resized, (int)width, (int)height, (int)plan.filter)) {
+            placed.status = IMAGE_NOT_RESIZED;
+            return;
+         }
+      }
+      catch(const std::exception&) {
+         placed.status = IMAGE_NOT_RESIZED;
+         return;
+      }
+      pixels = resized;
+   }
+   // whole pixels: a side rounded to one has a ratio of its own
+   placed.resized_width = width;
+   placed.resized_height = height;
+
+   if(plan.mode == IMAGE_LETTERBOX) {
+      const long long left = (plan.width - width) / 2;
+      const long long top = (plan.height - height) / 2;
+      if(!image_border(pixels, left, top, plan.width - width - left, plan.height - height - top, plan.pad)) {
+         placed.status = IMAGE_NOT_PADDED;
+         return;
+      }
+      placed.offset_x = left;
+      placed.offset_y = top;
+      width = plan.width;
+      height = plan.height;
+   }
+
+   if(plan.crop_width > 0) {
+      // a side shorter than the crop is filled first, the odd pixel before the image
+      const long long more_x = plan.crop_width > width ? plan.crop_width - width : 0;
+      const long long more_y = plan.crop_height > height ? plan.crop_height - height : 0;
+      if(more_x > 0 || more_y > 0) {
+         if(!image_border(pixels, (more_x + 1) / 2, (more_y + 1) / 2, more_x / 2, more_y / 2, 0)) {
+            placed.status = IMAGE_NOT_PADDED;
+            return;
+         }
+         placed.offset_x += (more_x + 1) / 2;
+         placed.offset_y += (more_y + 1) / 2;
+         width += more_x;
+         height += more_y;
+      }
+      const long long left = (width - plan.crop_width) / 2;
+      const long long top = (height - plan.crop_height) / 2;
+      if(left > 0 || top > 0 || width > plan.crop_width || height > plan.crop_height) {
+         if(plan.crop_height < 1 || left < 0 || top < 0 || left + plan.crop_width > pixels.cols ||
+            top + plan.crop_height > pixels.rows) {
+            placed.status = IMAGE_NOT_CROPPED;
+            return;
+         }
+         // a view of the pixels, not a copy of them
+         pixels = pixels(cv::Rect((int)left, (int)top, (int)plan.crop_width, (int)plan.crop_height));
+      }
+      placed.offset_x -= left;
+      placed.offset_y -= top;
+      width = plan.crop_width;
+      height = plan.crop_height;
+   }
+
+   placed.width = width;
+   placed.height = height;
+   if(!image_input_fits(width, height)) {
+      placed.status = IMAGE_TOO_LARGE;
+   }
+   else if(pixels.type() != CV_8UC3 || pixels.cols != width || pixels.rows != height) {
+      placed.status = IMAGE_NO_TENSOR;
+   }
+   else if((plan.only_width > 0 && width != plan.only_width) || (plan.only_height > 0 && height != plan.only_height)) {
+      placed.status = IMAGE_OTHER_SIZE;
+   }
 }
 
 #endif

@@ -60,6 +60,7 @@ if %ERRORLEVEL% NEQ 0 (
 	%LIB_SRC%\query_ml.obs ^
 	%LIB_SRC%\query_odbc.obs ^
 	%LIB_SRC%\query_vision.obs ^
+	%LIB_SRC%\query_vision_local.obs ^
 	%LIB_SRC%\sdl2.obs ^
 	%LIB_SRC%\sdl_game.obs ^
 	%LIB_SRC%\sdl_gl.obs ^

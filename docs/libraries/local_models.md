@@ -220,6 +220,18 @@ embedder->Close();
 
 `det` is a `Map<String, String>` with `det->Insert("description", "det.json")`, and `rec` likewise: one folder that holds two models names its two descriptions that way.
 
+For several faces of one picture, `EmbedAll` takes the faces `Detect` gave and reads the image once. It returns a `Vector<FloatArrayRef>`, a row for each face in the faces' order:
+
+```ruby
+found := faces->Detect(a, 0.5);
+rows := embedder->EmbedAll(a, found);
+if(rows <> Nil) {
+  each(i : rows) {
+    numbers := rows->Get(i)->Get();    # the face found[i]
+  };
+};
+```
+
 ### What is read from the folder
 
 | What | From |
@@ -227,9 +239,9 @@ embedder->Close();
 | the graph | the `model` setting, else the description's `model`, else `model.onnx`, else `onnx/model.onnx` |
 | how an image becomes the input | `preprocessor_config.json`; the description's `image` overrides it, field by field |
 | the labels | the description's `labels`, else `config.json`'s `id2label`, else `LABEL_0`, `LABEL_1`, ... |
-| how a classifier's numbers become scores | the description's `activation`, else `config.json`'s `problem_type` (softmax, or sigmoid for multi-label and one label) |
+| how a classifier's numbers become scores | the description's `activation`, else softmax, or a sigmoid where `config.json`'s `problem_type` says multi-label or the model gives one score |
 
-A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input.
+A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input. A description that says how to `resize` stands in for a processor that is not read (another type, `do_pad`, a `longest_edge`), never for one with a value that is wrong. `image_mean` and `image_std` are each three numbers, or one for all three channels.
 
 Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU.
 
@@ -255,7 +267,7 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `labels` | classifier, object detector | a list of names, or a file with one on each line |
 | `activation` | classifier | `softmax`, `sigmoid` or `none` |
 | `output` | classifier, embedders | the graph's output to read |
-| `pooling` | image embedder | for an output with a row per patch: `cls` or `mean` |
+| `pooling` | image embedder | for an output with a row per patch: `cls` or `mean`; a graph with several outputs then needs `output` |
 | `normalize` | embedders | `false` keeps the numbers as the model gives them |
 | `decoder` | detectors | `yolo-v8` or `scrfd` |
 | `iou` | detectors | the overlap above which the weaker of two boxes is dropped (0.45; faces 0.4) |
@@ -263,16 +275,22 @@ A model that ships no configuration needs one: `objeck_model.json` in the folder
 | `align` | face embedder | `arcface`, or the ten numbers of where the model expects the five landmarks |
 | `image` | all | how an image becomes the input, below |
 
+A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default. `null` is an error too in `objeck_model.json`; in `preprocessor_config.json` it means the processor's default, as it does to `transformers`.
+
+The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The labels may name only the first of the model's classes, the rest being `LABEL_` and their numbers. The boxes of an end-to-end or NMS export, `[1, boxes, 6]`, are refused: export the model without NMS. The class scores are probabilities, as an Ultralytics export gives them; a graph that gives logits is refused, and is read with a `DetectionDecoder` of your own or exported again with its sigmoid. The `scrfd` decoder needs an input whose width and height are multiples of 32.
+
 | `image` setting | Meaning |
 |---|---|
-| `size` | `[width, height]`; without it, the graph's own |
-| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none` |
+| `size` | `[width, height]`; without it, the graph's own. With `shortest-edge` or `none` the input is the `crop`, and a `size` that is not the `crop` is refused |
+| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes a side, a picture whose side comes out another size is refused; a graph that fixes both opens only when `shortest_edge` is the lesser of the two |
 | `crop` | `[width, height]` cut from the middle |
 | `pad` | the gray a letterbox is filled with, required for one |
 | `filter` | `opencv-linear` (the default), or Pillow's `nearest`, `bilinear`, `bicubic`, `box`, `hamming`, `lanczos` |
 | `color` | `rgb` or `bgr`, required |
 | `scale`, `mean`, `std` | the input is (pixel * `scale` - `mean`) / `std`; `scale` is required |
 | `layout` | `nchw` or `nhwc`, where the graph's shape does not say |
+
+A picture is read as 8 bits a channel. A PNG of 16 bits is converted as Pillow's `convert("RGB")` converts it, which is what a `transformers` pipeline feeds a model: a gray one is clipped at 255, one with color or alpha keeps the high byte. Any other file deeper than 8 bits (a 16-bit TIFF or PGM, say) is refused; save it as 8 bits, scaled the way your data means.
 
 The descriptions for the InsightFace models:
 
@@ -330,44 +348,24 @@ A graph of your own that is not a detector can be fed with `ImagePreprocessor`, 
 
 ### With `Query.Structured`
 
-`VisionSource` takes any `Detector`. This one runs an `ObjectDetector` (compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision`):
+`ModelDetector`, of the library `query_vision_local`, is a `Query.Structured.Vision.Detector` over an `ObjectDetector`, so the [image tables](../guides/query.md) can be filled by any detector in a model folder. Compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision,query_vision_local`:
 
 ```ruby
-use API.LocalModels, Query.Structured.Vision;
+use Query.Structured, Query.Structured.Vision;
 
-class ModelDetector implements Detector {
-  @detector : ObjectDetector;
-  @threshold : Float;
-
-  New(folder : String, threshold : Float) {
-    @detector := ObjectDetector->New(folder);
-    @threshold := threshold;
-  }
-
-  method : public : Detect(path : String, image : Byte[], width : Int, height : Int) ~ Detection[] {
-    boxes := @detector->Detect(image, @threshold);
-    if(boxes = Nil) {
-      return Nil;
-    };
-
-    found := Detection->New[boxes->Size()];
-    each(i : boxes) {
-      box := boxes[i];
-      found[i] := Detection->New(box->GetLabel(), box->GetClassId(), box->GetScore(),
-        box->GetX()->As(Int), box->GetY()->As(Int), box->GetWidth()->As(Int), box->GetHeight()->As(Int));
-    };
-    return found;
-  }
-
-  method : public : GetError() ~ String {
-    return @detector->GetError();
-  }
-
-  method : public : Close() ~ Nil {
-    @detector->Close();
-  }
-}
+detector := ModelDetector->New("models/yolo11n", 0.5);
+if(<>detector->IsOpen()) {
+  detector->GetError()->ErrorLine();
+  return;
+};
+source := VisionSource->New("camera_dumps", detector);
+catalog := Catalog->New();
+catalog->Load(source);
+catalog->Query("select label, count(*) as n from detections group by label")->ToCsv()->PrintLine();
+detector->Close();
 ```
+
+For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels, and one narrower than a pixel is one pixel. The table's `width` and `height` are the picture's as shown, its EXIF orientation applied, which is what the boxes are in. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
 
 ### Moving from the `API.Onnx` classes
 
@@ -378,13 +376,25 @@ class ModelDetector implements Detector {
 | `ResNetSession->Inference(bytes, 224, 224, labels)` | `ImageClassifier->Classify(bytes)` |
 | `YoloSession->Inference(bytes, 640, 640, 0.5, labels)` | `ObjectDetector->Detect(bytes, 0.5)` |
 | `FaceSession->Detect(bytes, 0.5)` | `FaceDetector->Detect(bytes, 0.5)` |
-| `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->Embed(bytes, face)` for each face |
+| `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->EmbedAll(bytes, faces)` |
 | `FaceSession->Compare(a, b)` | `FaceEmbedder->Similarity(a, b)` |
 
-Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it. Two differences in the numbers:
+Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it.
 
-- `YoloSession` applies a sigmoid to class scores that an Ultralytics export has already turned into probabilities, so every score it gives is 0.5 or more and a threshold below that drops nothing. `ObjectDetector` uses the model's probabilities, as Ultralytics does.
+`YoloSession` takes each class's score for a probability, as a standard Ultralytics export gives it, and applies nothing to it. A model that gives logits needs `ObjectDetector` with a `DetectionDecoder` of your own, or an export with its sigmoid: the built-in `yolo-v8` decoder refuses numbers outside 0 to 1. Neither reads the boxes of an end-to-end or NMS export, `[1, boxes, 6]`: both refuse them.
+
+`ObjectDetector` can give other boxes than `YoloSession` for the same picture and model:
+
+- It suppresses overlapping boxes of one class at a time, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same).
+- It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first, so two boxes that lie mostly outside the picture can both be kept.
+- Its letterbox rounds a resized side as Python does and pads by whole pixels, and boxes are mapped back by the size actually made, as Ultralytics does. `YoloSession` can differ by a pixel of the model's input.
+
+Four differences for faces:
+
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
+- The number of faces can differ where two overlap by about the threshold: `FaceSession` measures the overlap on boxes cut to whole pixels, `FaceDetector` on the boxes as they are. Of two 10 by 10 faces 4.8 pixels apart, at 10.1 and 14.9, the first sees an overlap of 0.43 and drops the weaker one, the second 0.35 and keeps both.
+- `FaceDetector` rounds a resized side as Python does, a half to the even number: a 1280x721 picture is resized to 640x360, where `FaceSession` makes 640x361. The model sees slightly other pixels, so scores and landmarks can differ a little.
+- `FaceDetector` cuts a box to the picture, as `ObjectDetector` does. `FaceSession` moves a box's left or top edge to 0 and keeps its size, so at the frame's edge its box reaches further: a face from 90 to 120 across a picture of 100 is 10 wide here and 30 there. Landmarks are not moved by either.
 
 ## Tokenizers
 
@@ -670,9 +680,11 @@ The publisher's Phi-3 Vision processor fixes the tile at 336 pixels and uses CLI
 {"graphs": {"vision": "vision_fp16.onnx", "embedding": "embed_fp16.onnx", "decoder": "decoder_q4.onnx"}}
 ```
 
-The `model` setting names the decoder alone, and the folder's own is then not looked for. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx` or the one `genai_config.json` names), is opened as a text model.
+Such a description has `graphs` and nothing else: another setting, or another graph, is refused, so an `image` block does not pass for a change of the picture's size.
 
-The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs, and `kv_cache` set to `off` runs the whole sequence for each token, to compare with.
+The `model` setting names the decoder alone, and the folder's own is then not looked for. Where the decoder it names takes `input_ids` and not `inputs_embeds`, it is a text model's: the folder opens as that text model, without its vision graphs. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx` or the one `genai_config.json` names), is opened as a text model.
+
+The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs. With none, a graph that does not open on the default provider is opened on the CPU, for a text model too, and `kv_cache` set to `off` runs the whole sequence for each token, to compare with.
 
 - **Choose the export for the device.** Microsoft's `cpu-int4` Phi-3 Vision export runs on the CPU only: on DirectML its decoder fails with an ONNX Runtime error. Open it with `ep` set to `cpu`, or use the `directml-int4` export.
 - **It replaces `Phi3VisionSession`** of `API.Onnx`, which still works in 2026.12.1 and is deprecated. The replies are not identical: the old class resizes pictures differently from the model's publisher, and this one follows the publisher.
@@ -699,4 +711,4 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs)

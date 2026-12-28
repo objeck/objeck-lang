@@ -201,6 +201,7 @@ class LocalModelsVlm {
 		Upright();
 		Conversations();
 		Discovery();
+		Fallback();
 		Attention();
 		LowLevel();
 
@@ -419,13 +420,27 @@ class LocalModelsVlm {
 			Refused("features of another width", narrow, OnePicture("wide"), "wide");
 			narrow->Close();
 		};
-		NotOpened("a decoder that takes ids", phi, Cpu("model", "../../decoder/model.onnx"), "takes 'input_ids'");
+		# a named decoder that takes ids is a text model's, whatever else the folder holds
+		text := Open(phi, Cpu("model", "../../decoder/model.onnx"));
+		if(text <> Nil) {
+			Report("a named decoder that takes ids takes no pictures", <>text->AcceptsImages());
+			Refused("a picture for it", text, OnePicture("wide"), "takes text only");
+			text->Close();
+		};
+		# the folder's own decoder is not one to be asked about
+		copy := Idefics3Copy("vlm_ids", "onnx/decoder_model_merged.onnx");
+		Copy("data/decoder/model.onnx", "{$copy}/onnx/decoder_model_merged.onnx");
+		NotOpened("a folder's decoder that takes ids", copy, Cpu(), "takes 'input_ids'");
+		Remove(copy);
 		NotOpened("an embedding graph of another width", phi, Cpu("description", "wide_embed.json"), "rows 5 wide");
 		NotOpened("an embedding graph with an input of its own", phi, Cpu("description", "extra_embed.json"), "'other'");
 		NotOpened("a graph that is not there", phi, Cpu("description", "missing.json"), "not_there.onnx");
 		NotOpened("a graph outside the folder", phi, Cpu("description", "outside.json"), "not a file of the folder");
 		NotOpened("two graphs of three", phi, Cpu("description", "two_graphs.json"), "no embedding graph");
 		NotOpened("a description that is not there", phi, Cpu("description", "none.json"), "none.json");
+		NotOpened("a description with a setting it does not take", phi, Cpu("description", "extra_setting.json"), "\"image\"");
+		NotOpened("a graph it does not have", phi, Cpu("description", "extra_graph.json"), "\"decodr\"");
+		NotOpened("a named description with graphs misspelt", phi, Cpu("description", "no_graphs.json"), "\"grahps\"");
 		NotOpened("a kv_cache setting that is neither", phi, Cpu("kv_cache", "on"), "kv_cache");
 
 		# folders wrong in one file each, made from the good one
@@ -476,7 +491,8 @@ class LocalModelsVlm {
 	# pictures as a person sees them, and the processors' exact numbers
 	function : Upright() ~ Nil {
 		folders := ["phi3v", "idefics3"];
-		shots := [["wide", "tall", "flat"], ["wide", "tall", "tall"]];
+		# "deep" is a gray PNG of 16 bits a sample, which Pillow clips at 255
+		shots := [["wide", "tall", "flat", "deep"], ["wide", "tall", "tall", "deep"]];
 		each(i : folders) {
 			generator := Open("data/vlm/{$folders[i]}", Cpu());
 			if(generator = Nil) {
@@ -486,7 +502,7 @@ class LocalModelsVlm {
 			chat->AddUser("go?");
 			chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/exif.jpg"));
 			Replies("{$folders[i]}: a picture its EXIF tag turns", generator, chat, "{$folders[i]}_exif", Nil);
-			for(j := 0; j < 3; j += 1;) {
+			for(j := 0; j < 4; j += 1;) {
 				Pixels(generator, folders[i], shots[i, j]);
 			};
 			Report("{$folders[i]}: no inputs for a conversation that is refused",
@@ -683,6 +699,34 @@ class LocalModelsVlm {
 			Report("text graphs left beside a text decoder: {$error}", generator->IsOpen() & <>generator->AcceptsImages());
 			generator->Close();
 		};
+		# with all three graphs of the other export beside it, the named decoder still opens
+		# as a text model's: the graph says what it takes
+		Copy("data/vlm/idefics3/onnx/decoder_model_merged.onnx", "{$folder}/onnx/decoder_model_merged.onnx");
+		Copy("data/decoder/model.onnx", "{$folder}/model_text.onnx");
+		configs := [Cpu("model", "model.onnx"), Cpu("model", "model_text.onnx")];
+		each(i : configs) {
+			generator := TextGenerator->New(folder, configs[i]);
+			error := generator->GetError();
+			Report("a named text decoder beside a whole vision export: {$error}",
+				generator->IsOpen() & <>generator->AcceptsImages());
+			if(generator->IsOpen()) {
+				reply := generator->Complete("H", Nil);
+				Report("and it replies", reply <> Nil);
+			};
+			generator->Close();
+		};
+		File->Delete("{$folder}/model_text.onnx");
+		Remove(folder);
+
+		# the decoder that takes embeddings is a vision-language model's whatever its name
+		folder := Idefics3Copy("vlm_plain_name", "onnx/model.onnx");
+		generator := Open(folder, Cpu("model", "onnx/model.onnx"));
+		if(generator <> Nil) {
+			Report("a named decoder of embeddings takes pictures", generator->AcceptsImages());
+			Replies("the decoder named model.onnx", generator, OnePicture("wide"), "idefics3", "wide");
+			generator->Close();
+		};
+		File->Delete("{$folder}/onnx/model.onnx");
 		Remove(folder);
 	}
 
@@ -804,6 +848,53 @@ class LocalModelsVlm {
 		};
 		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
 		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	# With no setting of the session asked for, a graph the build's own provider cannot open
+	# is opened on the CPU. DirectML cannot build the rank9_* graphs (on a build whose own
+	# provider is the CPU they simply open)
+	function : Fallback() ~ Nil {
+		own := OnnxRuntime->GetDefaultProvider()->ToLower();
+		directml := own->Has("dml") | own->Has("directml");
+
+		names := ["rank9_vision", "rank9_embed", "rank9_decoder"];
+		graphs := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
+		each(i : names) {
+			folder := Idefics3Copy("vlm_{$names[i]}", graphs[2]);
+			Copy("data/vlm/{$names[i]}.onnx", "{$folder}/{$graphs[i]}");
+			generator := TextGenerator->New(folder);
+			error := generator->GetError();
+			Report("{$names[i]}: opens on the CPU: {$error}", generator->IsOpen());
+			if(generator->IsOpen()) {
+				Replies(names[i], generator, OnePicture("wide"), "idefics3", "wide");
+			};
+			generator->Close();
+			# never where a provider was named
+			if(directml) {
+				config := Map->New()<String, String>;
+				config->Insert("ep", "dml");
+				asked := TextGenerator->New(folder, config);
+				Report("{$names[i]}: a provider that was asked for is not replaced", <>asked->IsOpen());
+				asked->Close();
+			};
+			Remove(folder);
+		};
+
+		folder := "vlm_rank9_text";
+		MakeFolders(folder);
+		files := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja"];
+		each(i : files) {
+			Copy("data/decoder/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		Copy("data/vlm/rank9_text.onnx", "{$folder}/model.onnx");
+		generator := TextGenerator->New(folder);
+		error := generator->GetError();
+		Report("a text model opens on the CPU: {$error}", generator->IsOpen());
+		if(generator->IsOpen()) {
+			Report("and replies", generator->Complete("H", Nil) <> Nil);
+		};
+		generator->Close();
+		Remove(folder);
 	}
 
 	# API.Onnx's FeatureRows and the generator that takes them

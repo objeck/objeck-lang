@@ -152,8 +152,17 @@ bundle API.Onnx {
 	Supports YOLO11/YOLO12 with fused head, letterbox preprocessing,
 	and automatic FP16/FP32 input handling.
 
+	Each class's score is taken for its probability, as a standard Ultralytics export gives it. A
+	model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the
+	program's own, or an export with its sigmoid.
+
+	Every class the model has is read. The labels name the classes in the model's order, and one
+	past them is "LABEL_" and its number. A head of 5 + classes is read as YOLOv5's, with its
+	objectness: the classes are counted by the model's "names" metadata, else by the labels.
+
 	```
-	labels := ["person", "bicycle", "car"];
+	# the model's classes in order, one a line
+	labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 	session := YoloSession->New("yolo11n.onnx");
 	result := session->Inference(image_bytes, 640, 640, 0.5, labels);
 	if(result <> Nil) {   # Nil when the image or the session is bad
@@ -266,10 +275,11 @@ bundle API.Onnx {
 		@param height image height
 		@param image width width
 		@param conf_threshold confidence threshold
-		@param labels classification labels
+		@param labels the model's class names, in its order
 
 ```
-labels := ["person", "car", "dog"];
+# the model's classes in order, one a line
+labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 session := YoloSession->New("yolo11n.onnx");
 image := FileReader->ReadBinaryFile("photo.jpg");
 result := session->Inference(image, 640, 640, 0.5, labels);
@@ -3163,6 +3173,7 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		@fn_onnx_close_session : static : String;
 		@fn_onnx_model_info : static : String;
 		@fn_onnx_run : static : String;
+		@fn_onnx_image_run : static : String;
 		@session : Int;
 		@info : ModelInfo;
 
@@ -3300,6 +3311,43 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 				return Nil;
 			};
 
+			return result->GetTensors();
+		}
+
+		#~
+		@hidden
+		~#
+		# A vision model run on an image file's bytes in one call, for API.LocalModels: the
+		# native side makes the input, so neither the pixels nor the tensor pass through the VM's
+		# memory. 'placed' receives why not, or how the image was placed. With 'alignment' the
+		# model is run once for each face and the outputs are stacked, face by row
+		method : public : RunImage(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
+				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+			if(@session = 0) {
+				">>> ONNX: run on a session that is not open. <<<"->ErrorLine();
+				return Nil;
+			};
+
+			array_args := Base->New[9];
+			array_args[0] := Nil;
+			array_args[1] := IntRef->New(@session);
+			array_args[2] := ByteArrayRef->New(image);
+			array_args[3] := IntArrayRef->New(settings);
+			array_args[4] := FloatArrayRef->New(factors);
+			array_args[5] := FloatArrayRef->New(alignment);
+			array_args[6] := input_name;
+			array_args[7] := StringArrayRef->New(output_names);
+			array_args[8] := FloatArrayRef->New(placed);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_image_run = Nil) { @fn_onnx_image_run := "onnx_image_run"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_image_run, array_args);
+
+			result := array_args[0]->As(API.Onnx.RunResult);
+			if(result = Nil) {
+				return Nil;
+			};
 			return result->GetTensors();
 		}
 

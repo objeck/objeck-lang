@@ -695,7 +695,10 @@ reply->GetText()->PrintLine();
 		folder (a vision-language model's decoder); every other entry is a session option, such
 		as "ep" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model
 		also takes "description", a model description in place of objeck_model.json, and
-		"kv_cache" set to "off", which runs the whole sequence for every token.
+		"kv_cache" set to "off", which runs the whole sequence for every token. A "model" that
+		names a decoder taking input_ids, in a folder with vision graphs, opens that text model.
+		With no session option, a graph that does not open on the default provider is opened on
+		the CPU.
 		@param folder the model folder
 		@param config the settings
 		~#
@@ -761,16 +764,10 @@ reply->GetText()->PrintLine();
 			# a vision graph makes this a vision-language model, and names its decoder
 			pictures := VisionLanguage->New();
 			decoder_given := false;
-			text_named := false;
 			if(config <> Nil) {
-				given := config->Find("model");
-				decoder_given := given <> Nil;
-				if(decoder_given) {
-					given := given->ReplaceAll("\\", "/")->ReplaceAll("./", "");
-					text_named := given->Equals("model.onnx") | given->Equals("onnx/model.onnx");
-				};
+				decoder_given := config->Find("model") <> Nil;
 			};
-			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given, text_named);
+			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
 			if(graphs = Nil) {
 				@error := pictures->GetError();
 				return;
@@ -787,6 +784,19 @@ reply->GetText()->PrintLine();
 			};
 			if(graph = Nil) {
 				return;
+			};
+
+			# The "model" option can name the text decoder of a folder that has vision graphs
+			# too. Which of the two it names, the graph says: the one of a vision-language model
+			# takes embeddings. The session opened to ask is the one the generator keeps
+			if(has_vision & decoder_given) {
+				@session := VisionLanguage->Start(graph, SessionOptions(config, true));
+				if(<>@session->IsOpen()) {
+					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					CloseSessions();
+					return;
+				};
+				has_vision := <>TakesIds(@session);
 			};
 
 			# A GroupQueryAttention graph, as onnxruntime-genai runs it, writes its KV cache in
@@ -889,17 +899,7 @@ reply->GetText()->PrintLine();
 			@head_size := @head_size < 0 ? 0 : @head_size;
 
 			# the session
-			options := Map->New()<String, String>;
-			if(config <> Nil) {
-				pairs := config->GetKeyValues()<Pair<String, String>>;
-				each(pair in pairs) {
-					key := pair->GetFirst();
-					ours := key->Equals("model") | (has_vision & (key->Equals("description") | key->Equals("kv_cache")));
-					if(<>ours) {
-						options->Insert(key, pair->GetSecond());
-					};
-				};
-			};
+			options := SessionOptions(config, has_vision);
 			if(has_vision) {
 				if(<>pictures->Open(@folder, graphs[0], graphs[1], options, files[0], genai_model, @tokenizer)) {
 					@error := pictures->GetError();
@@ -908,7 +908,9 @@ reply->GetText()->PrintLine();
 				};
 				@pictures := pictures;
 			};
-			@session := Session->New(graph, options);
+			if(@session = Nil) {
+				@session := VisionLanguage->Start(graph, options);
+			};
 			if(<>@session->IsOpen()) {
 				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
 				CloseSessions();
@@ -1298,6 +1300,38 @@ reply->GetText()->PrintLine();
 
 			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx; name the graph with the \"model\" option";
 			return Nil;
+		}
+
+		# the settings that are a session's, without the generator's own
+		function : private : SessionOptions(config : Map<String, String>, vision : Bool) ~ Map<String, String> {
+			options := Map->New()<String, String>;
+			if(config <> Nil) {
+				pairs := config->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					key := pair->GetFirst();
+					ours := key->Equals("model") | (vision & (key->Equals("description") | key->Equals("kv_cache")));
+					if(<>ours) {
+						options->Insert(key, pair->GetSecond());
+					};
+				};
+			};
+			return options;
+		}
+
+		# a text model's decoder: it is fed token ids, and no embeddings
+		function : private : TakesIds(session : Session) ~ Bool {
+			info := session->GetModelInfo();
+			if(info = Nil) {
+				return false;
+			};
+			ids := false;
+			embeddings := false;
+			names := info->GetInputNames();
+			each(i : names) {
+				ids := ids | names[i]->Equals("input_ids");
+				embeddings := embeddings | names[i]->Equals("inputs_embeds");
+			};
+			return ids & <>embeddings;
 		}
 
 		function : private : IsRooted(path : String) ~ Bool {

@@ -699,11 +699,33 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   your own is a `DetectionDecoder`; `ImagePreprocessor` makes a graph's input from an image's bytes.
   `API.OpenCV.Image` gains `LoadColor`, `Resample`, `Pad`, `ToTensor` and `AlignPoints`. They replace
   `YoloSession`, `ResNetSession`, `FaceSession` and their result classes of `API.Onnx`, which are
-  **deprecated**: they work in this release and are removed in the next. The new classes do not give
-  quite the old numbers: `YoloSession` applies a sigmoid to scores that are already probabilities, so none
-  is below 0.5, and `FaceSession` maps a face back half an input pixel off where the letterbox padding is
-  odd. Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
+  **deprecated**: they work in this release and are removed in the next. `FaceDetector` does not give
+  quite the numbers `FaceSession` does, which maps a face back half an input pixel off where the letterbox
+  padding is odd, and it can find another number of faces where two overlap by about the threshold:
+  `FaceSession` measures the overlap on boxes cut to whole pixels. It also rounds a resized side as Python
+  does (1280x721 becomes 640x360, where `FaceSession` makes 640x361), so scores and landmarks can differ a
+  little. Its boxes are cut to the picture, where `FaceSession`'s can reach past it. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
+
+  Migration notes, from `YoloSession` to `ObjectDetector`; the same picture and model can give other boxes:
+  - `ObjectDetector` suppresses overlapping boxes of one class at a time, as Ultralytics does, so two boxes
+    of different classes at one place are both kept. `YoloSession` suppresses across classes;
+    `"class_agnostic": true` in the description restores that.
+  - It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first. Two boxes
+    that lie mostly outside the picture can both be kept where one was, even with `class_agnostic`.
+  - The letterbox rounds a resized side as Python does (a half to the even number) and pads by whole
+    pixels, and a box is mapped back by the size the picture was actually resized to, matching Ultralytics.
+    `YoloSession` can differ by a pixel of the model's input: a 1280x721 picture is resized to 640x360
+    where it was 640x361. Boxes are `Float` pixels held to the picture's edges.
+  - A model that gives logits, not probabilities, needs `ObjectDetector` with a `DetectionDecoder` of your
+    own, or an export with its sigmoid: the built-in decoder refuses numbers outside 0 to 1.
+
+- **A model folder's detector for the image tables** (`Query.Structured.Vision`, new library
+  `query_vision_local`). `ModelDetector` is a `Detector` over `ObjectDetector`, so `VisionSource` can use
+  any detector `API.LocalModels` reads. It is a library of its own: a program compiled with
+  `query_vision` needs no change. Guide: docs/libraries/local_models.md#with-querystructured; test
+  `query_vision_local`.
 
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
@@ -716,7 +738,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
   encoder-decoder. On DirectML a graph that uses
   `GroupQueryAttention` is run without its KV cache, because with one the provider gives wrong output and
-  no error. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+  no error. With no session setting, a graph that does not open on the default provider is opened on the
+  CPU. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
 
 - **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
   folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's
@@ -795,7 +818,44 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`Phi3Session` on DirectML wrote wrong text, without an error**, with a model that uses the
   `GroupQueryAttention` operator, such as Microsoft's Phi-3 ONNX exports. It now runs such a model there
   without the KV cache, which makes each token cost more than the one before.
-
+- **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
+  Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
+  score was not the model's. The scores are now used as the model gives them. **`YoloSession` no longer
+  suits a model that gives logits**: it refuses nothing, and returns the logits as scores. Use
+  `ObjectDetector` with a `DetectionDecoder` of your own, or export the model with its sigmoid. A program
+  that chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx` sessions read a model's output as FP32 whatever it was**: the deprecated `YoloSession`,
+  `ResNetSession` and `FaceSession`, and `DeepLabSession` and `OpenPoseSession`, gave garbage for an FP16
+  export, or ended the program reading past the output. FP16 outputs are now read; another type, an empty output, or for `YoloSession` an output that is
+  not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
+  the reason and a `Nil` result; so is a `Phi3VisionSession` image tower that does not answer
+  `[1, tokens, hidden]`, which was read past, and a text embedding whose hidden size or token count does not
+  fit the image's features, which was written past. An FP32 image tower with an FP16 text embedding, whose
+  image was left out of the prompt without a word, now reaches it, and features of any other type are
+  refused. A decoder whose logits it cannot read is refused, where
+  token 0 was generated. `Phi3Session` likewise refuses logits it
+  cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
+  `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read only as many classes as the labels named**: with three labels and a model of
+  80 classes, an object of any other class was never reported, and a two-class model with one label was read
+  as a class and an objectness score. Every class the model has is read; one past the labels is named
+  `LABEL_` and its number. An output with fewer candidates than a candidate has numbers, as a small input
+  gives, was read turned round; the classes the model names now say which side is which. Test:
+  `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read an end-to-end or NMS export as a raw head**: its boxes, `[1, boxes, 6]`,
+  came back with other classes, scores and places, and no error. Such an output is now refused, as
+  `ObjectDetector` refuses it. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
+  from the first class's raw output, so when that was above every probability the first class won.
+  Test: `onnx_deprecated_sessions`.
+- **A folder of images gave a turned photo's size as stored**: `VisionSource` and `ImageHeader` read the
+  width and height from the header and not the EXIF orientation, while a detector's boxes are in the pixels
+  as shown, so a box could lie outside the size in its own row. Width and height of a JPEG, PNG or WebP are
+  now those of the picture as shown. Tests: `query_source_vision`, `query_vision_local`.
+- **A turned WebP reached a model sideways**: OpenCV passes over a WebP's EXIF orientation. It is now
+  applied by the vision classes of `API.LocalModels`, the `API.Onnx` sessions that take an image file and
+  `API.OpenCV`'s `Image->LoadColor`, so boxes are of the picture as shown. Tests:
+  `local_models_vision_image`, `onnx_deprecated_sessions`, `query_vision_local`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

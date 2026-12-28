@@ -1,0 +1,13 @@
+{
+ "graphs": {
+  "vision": "vision.onnx",
+  "embedding": "embed.onnx",
+  "decoder": "decoder.onnx"
+ },
+ "image": {
+  "size": [
+   8,
+   8
+  ]
+ }
+}

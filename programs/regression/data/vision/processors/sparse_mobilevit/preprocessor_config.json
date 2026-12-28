@@ -1,0 +1,12 @@
+{
+ "size": {
+  "shortest_edge": 12
+ },
+ "do_center_crop": true,
+ "crop_size": {
+  "height": 8,
+  "width": 8
+ },
+ "do_flip_channel_order": true,
+ "image_processor_type": "MobileViTFeatureExtractor"
+}

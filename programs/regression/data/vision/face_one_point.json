@@ -1,0 +1,19 @@
+{
+ "model": "face_embed.onnx",
+ "align": [
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4,
+  4
+ ],
+ "image": {
+  "color": "rgb",
+  "scale": 1
+ }
+}

@@ -755,7 +755,44 @@ def phi_folder():
     write_json(os.path.join(folder, "outside.json"), {"graphs": {
         "vision": "../phi3v/vision.onnx", "embedding": "embed.onnx", "decoder": "decoder.onnx"}})
     write_json(os.path.join(folder, "two_graphs.json"), {"graphs": {"vision": "vision.onnx", "decoder": "decoder.onnx"}})
+    # a setting that would do nothing: beside the graphs, among them, and in place of them
+    whole = {"vision": "vision.onnx", "embedding": "embed.onnx", "decoder": "decoder.onnx"}
+    write_json(os.path.join(folder, "extra_setting.json"), {"graphs": whole, "image": {"size": [8, 8]}})
+    write_json(os.path.join(folder, "extra_graph.json"), {"graphs": dict(whole, decodr="decoder.onnx")})
+    write_json(os.path.join(folder, "no_graphs.json"), {"grahps": whole})
     return folder
+
+
+def unloadable(source, target):
+    """source with a tensor of nine dimensions, always zero, added to its first output: a graph
+    that DirectML cannot build and the CPU can, for the CPU retry."""
+    model = onnx.load(os.path.join(HERE, source))
+    graph = model.graph
+    output = graph.output[0].name
+    for old in graph.node:
+        old.output[:] = ["rank9_plain" if o == output else o for o in old.output]
+        old.input[:] = ["rank9_plain" if i == output else i for i in old.input]
+    graph.node.extend([
+        helper.make_node("Cast", [graph.input[0].name], ["rank9_numbers"], to=TensorProto.FLOAT),
+        helper.make_node("ReduceSum", ["rank9_numbers"], ["rank9_total"], keepdims=0),
+        helper.make_node("Reshape", ["rank9_total", "rank9_widen"], ["rank9_widened"]),
+        helper.make_node("Relu", ["rank9_widened"], ["rank9_lit"]),
+        helper.make_node("Reshape", ["rank9_lit", "rank9_narrow"], ["rank9_one"]),
+        helper.make_node("Mul", ["rank9_one", "rank9_nothing"], ["rank9_zero"]),
+        helper.make_node("Add", ["rank9_plain", "rank9_zero"], [output])])
+    graph.initializer.extend([
+        numpy_helper.from_array(np.ones(9, np.int64), "rank9_widen"),
+        numpy_helper.from_array(np.zeros(0, np.int64), "rank9_narrow"),
+        numpy_helper.from_array(np.zeros((), np.float32), "rank9_nothing")])
+    onnx.checker.check_model(model)
+    onnx.save(model, os.path.join(HERE, target))
+
+
+def fallbacks():
+    unloadable(os.path.join("idefics3", "onnx", "vision_encoder.onnx"), "rank9_vision.onnx")
+    unloadable(os.path.join("idefics3", "onnx", "embed_tokens.onnx"), "rank9_embed.onnx")
+    unloadable(os.path.join("idefics3", "onnx", "decoder_model_merged.onnx"), "rank9_decoder.onnx")
+    unloadable(os.path.join("..", "decoder", "model.onnx"), "rank9_text.onnx")
 
 
 def main():
@@ -778,6 +815,15 @@ def main():
     idefics_folder("idefics3", 8)
     idefics_folder("idefics3_whole", 4)
     phi_folder()
+    fallbacks()
+
+    # a gray PNG of 16 bits a sample: Pillow's convert("RGB") clips it at 255, where the
+    # high byte of each sample would give other pixels
+    levels = np.array([[0, 100, 200, 255], [256, 1000, 40000, 65535]], np.uint16)
+    deep_path = os.path.join(pictures_folder, "deep.png")
+    Image.fromarray(np.kron(levels, np.ones((2, 2), np.uint16))).save(deep_path)
+    # for the pixels only: its levels are no digits for the tiny decoder to read
+    deep = {"deep": Image.open(deep_path).convert("RGB")}
 
     def one(name):
         return [("user", "go?", 1)], [shots[name]]
@@ -792,8 +838,8 @@ def main():
                 "idefics3_whole": {name: idefics_reply(*one(name), longest=4) for name in ["square", "red"]},
                 "phi3v_exif": phi_reply([("user", "go?", 1)], [seen]),
                 "idefics3_exif": idefics_reply([("user", "go?", 1)], [seen]),
-                "phi3v_pixels": {name: phi_pixels(shots[name]) for name in ["wide", "tall", "flat"]},
-                "idefics3_pixels": {name: idefics_pixels(shots[name]) for name in ["wide", "tall"]}}
+                "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name]) for name in ["wide", "tall", "flat", "deep"]},
+                "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name]) for name in ["wide", "tall", "deep"]}}
     write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
     for key, value in expected.items():
         for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):

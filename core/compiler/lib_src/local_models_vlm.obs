@@ -758,15 +758,22 @@ bundle API.LocalModels {
 		# genai_config.json's, else the names Hugging Face exports use. An array of the vision,
 		# embedding and decoder paths; an empty array for a folder with no vision graph; Nil
 		# with the reason. With 'decoder_given' the caller has a decoder of its own, so the
-		# folder's is not looked for and its place in the array is Nil; 'text_named' says it has
-		# the name of a text model's decoder
+		# folder's is not looked for and its place in the array is Nil
 		method : public : Find(folder : String, description : JsonElement, description_name : String,
-				genai_model : JsonElement, decoder_given : Bool, text_named : Bool) ~ String[] {
+				genai_model : JsonElement, decoder_given : Bool) ~ String[] {
 			keys := ["vision", "embedding", "decoder"];
 			names := String->New[3];
 			source : String;
 
 			graphs := ImageSettings->Member(description, "graphs");
+			# A description read for the graphs takes nothing else. One with none, found by its
+			# name alone, is another task's
+			if(description <> Nil & (graphs <> Nil | <>description_name->Equals("objeck_model.json"))) {
+				if(<>Takes(description, ["graphs"], description_name) |
+						<>Takes(graphs, keys, "{$description_name}: \"graphs\"")) {
+					return Nil;
+				};
+			};
 			genai_vision := ImageSettings->Member(genai_model, "vision");
 			if(graphs <> Nil) {
 				source := "{$description_name}: \"graphs\"";
@@ -785,10 +792,7 @@ bundle API.LocalModels {
 				names := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
 				# A vision-language export has all three. A folder without them that has a
 				# text decoder is a text model's, with a vision graph left in it
-				# A decoder of the caller's own stands in for the third, unless it is named as a
-				# text model's is: that one opens as it would with no setting
-				decoder := File->Exists("{$folder}{$names[2]}") | (decoder_given & <>text_named);
-				complete := File->Exists("{$folder}{$names[1]}") & decoder;
+				complete := File->Exists("{$folder}{$names[1]}") & (decoder_given | File->Exists("{$folder}{$names[2]}"));
 				if(<>complete & (decoder_given | HasTextDecoder(folder, genai_model))) {
 					return String->New[0];
 				};
@@ -829,6 +833,38 @@ bundle API.LocalModels {
 			return name <> Nil & File->Exists("{$folder}{$name}");
 		}
 
+		# every member of 'element' is one that is read, so a misspelt one is not passed over
+		method : private : Takes(element : JsonElement, keys : String[], source : String) ~ Bool {
+			if(element = Nil) {
+				return true;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Fail("{$source} is not an object");
+			};
+			each(name in element->GetNames()) {
+				if(<>ImageSettings->Contains(keys, name)) {
+					return Fail("{$source} has no setting \"{$name}\": a vision-language model's description has \"graphs\", of \"vision\", \"embedding\" and \"decoder\"");
+				};
+			};
+			return true;
+		}
+
+		#~
+		@hidden
+		~#
+		# A graph's session. The build's own provider -- DirectML on Windows, CoreML on macOS --
+		# can fail where the CPU would not, so with no setting of the session asked for, the CPU
+		# is tried next, as the vision classes do
+		function : Start(graph : String, options : Map<String, String>) ~ Session {
+			session := Session->New(graph, options);
+			if(<>session->IsOpen() & options->Size() = 0) {
+				cpu := Map->New()<String, String>;
+				cpu->Insert("ep", "cpu");
+				session := Session->New(graph, cpu);
+			};
+			return session;
+		}
+
 		# reads the processor and opens the two graphs
 		method : public : Open(folder : String, vision : String, embedding : String, options : Map<String, String>,
 				model_config : JsonElement, genai_model : JsonElement, tokenizer : TextTokenizer) ~ Bool {
@@ -844,11 +880,11 @@ bundle API.LocalModels {
 				@output := @output = Nil ? ImageSettings->Text(outputs, "image_features") : @output;
 			};
 
-			@vision := Session->New(vision, options);
+			@vision := Start(vision, options);
 			if(<>@vision->IsOpen()) {
 				return Fail("the graph '{$vision}' did not open; the reason was written to the error stream");
 			};
-			@embedder := Session->New(embedding, options);
+			@embedder := Start(embedding, options);
 			if(<>@embedder->IsOpen()) {
 				return Fail("the graph '{$embedding}' did not open; the reason was written to the error stream");
 			};

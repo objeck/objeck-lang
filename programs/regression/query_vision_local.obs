@@ -1,0 +1,299 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# Query.Structured.Vision's ModelDetector (library query_vision_local): an ObjectDetector as
+# the detector of a VisionSource, on the tiny yolo graph of data/vision, which finds the white
+# rectangle of scene.png in its own input. So a row whose box is where the rectangle is says
+# the picture went to the model and the box came back in the picture's pixels.
+#
+# Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models,misc,regex,csv,xml,query,query_vision,query_vision_local
+~#
+
+use API.LocalModels;
+use API.Models;
+use Collection;
+use System.IO.Filesystem;
+use Query.Structured;
+use Query.Structured.Vision;
+
+# two boxes narrower than a pixel, in the 32x32 input of the yolo graph
+class Slivers implements DetectionDecoder {
+	New() {}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[] {
+		boxes := ObjectBox->New[2];
+		# 10.1 to 10.3 in scene.png's pixels, from 8 to 12 down
+		boxes[0] := ObjectBox->New(0, 0.9, 5.05, 8.0, 0.1, 2.0);
+		# at the right and the bottom edge, 63.9 to 63.98 across and 47.9 to 47.98 down
+		boxes[1] := ObjectBox->New(1, 0.8, 31.95, 27.95, 0.04, 0.04);
+		return boxes;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
+class QueryVisionLocal {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_opencv or libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+
+		Detects();
+		Source();
+		Turned();
+		TurnedWebP();
+		Narrow();
+		Fallback();
+
+		"passed={$@passed} failed={$@failed}"->PrintLine();
+		if(@failed > 0 | @passed = 0) {
+			"FAIL"->PrintLine();
+			System.Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := System.Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Model(description : String, threshold : Float) ~ ModelDetector {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("description", description);
+		return ModelDetector->New(ObjectDetector->New("data/vision", config), threshold);
+	}
+
+	function : Is(found : Detection, name : String, class_id : Int, score : Float, x : Int, y : Int,
+			width : Int, height : Int) ~ Bool {
+		if(found = Nil) {
+			return false;
+		};
+		same := found->GetLabel()->Equals(name) & found->GetClassId() = class_id &
+			(found->GetScore() - score)->Abs() < 0.0001 & found->GetX() = x & found->GetY() = y &
+			found->GetWidth() = width & found->GetHeight() = height;
+		if(<>same) {
+			got := "{$(found->GetLabel())} {$(found->GetClassId())} {$(found->GetScore())} at {$(found->GetX())},{$(found->GetY())} {$(found->GetWidth())}x{$(found->GetHeight())}";
+			"got {$got}"->PrintLine();
+		};
+		return same;
+	}
+
+	function : Detects() ~ Nil {
+		scene := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		detector := Model("yolo.json", 0.3);
+		Report("the model opens", detector->IsOpen());
+		if(<>detector->IsOpen()) {
+			detector->GetError()->PrintLine();
+			return;
+		};
+
+		# scene.png is 64x48, white from (12, 8) to (40, 32)
+		found := detector->Detect("scene.png", scene, 64, 48);
+		Report("three boxes", found <> Nil & found->Size() = 3);
+		if(found <> Nil & found->Size() = 3) {
+			Report("the rectangle", Is(found[0], "square", 0, 0.9, 12, 8, 28, 24));
+			Report("of the other class", Is(found[1], "other", 1, 0.7, 12, 8, 28, 24));
+			Report("held to the picture", Is(found[2], "square", 0, 0.6, 0, 42, 8, 6));
+		};
+		Report("no reason", detector->GetError() = Nil);
+		Report("a broken picture", detector->Detect("broken", FileReader->ReadBinaryFile("data/vision/pictures/broken.png"), 1, 1) = Nil);
+		Report("is said", Has(detector->GetError(), "not an image"));
+		detector->Close();
+		Report("closed", <>detector->IsOpen() & detector->Detect("scene.png", scene, 64, 48) = Nil);
+		Report("is said closed", detector->GetError() <> Nil);
+
+		# the threshold is the one given
+		high := Model("yolo.json", 0.75);
+		one := high->Detect("scene.png", scene, 64, 48);
+		Report("a higher threshold", one <> Nil & one->Size() = 1);
+		high->Close();
+
+		missing := ModelDetector->New("no_such_model_folder", 0.5);
+		Report("a folder that is not there does not open", <>missing->IsOpen());
+		Report("and detects nothing", missing->Detect("scene.png", scene, 64, 48) = Nil);
+		Report("with the reason", Has(missing->GetError(), "no_such_model_folder"));
+		Report("and of a second picture too", missing->Detect("scene.png", scene, 64, 48) = Nil &
+			Has(missing->GetError(), "no_such_model_folder"));
+		missing->Close();
+	}
+
+	# a folder opened with no setting at all, whose graph DirectML cannot build
+	function : Fallback() ~ Nil {
+		detector := ModelDetector->New("data/vision/rank9", 0.3);
+		Report("the adapter opens on the CPU", detector->IsOpen());
+		if(<>detector->IsOpen()) {
+			detector->GetError()->PrintLine();
+			return;
+		};
+		scene := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		found := detector->Detect("scene.png", scene, 64, 48);
+		Report("and detects", found <> Nil & found->Size() = 3);
+		detector->Close();
+	}
+
+	# a box that is narrower than a pixel is the pixel it lies in: its edges, rounded one by
+	# one, would leave it no width
+	function : Narrow() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("description", "yolo.json");
+		sliver := Slivers->New()->As(DetectionDecoder);
+		detector := ModelDetector->New(ObjectDetector->New("data/vision", config, sliver), 0.5);
+		found := detector->Detect("scene.png", FileReader->ReadBinaryFile("data/vision/pictures/scene.png"), 64, 48);
+		Report("two slivers", found <> Nil & found->Size() = 2);
+		if(found <> Nil & found->Size() = 2) {
+			Report("a sliver is one pixel wide", Is(found[0], "square", 0, 0.9, 10, 8, 1, 4));
+			Report("and at the edge stays inside", Is(found[1], "other", 1, 0.8, 63, 47, 1, 1));
+		};
+		detector->Close();
+	}
+
+	# a JPEG stored a quarter turn round, with the EXIF orientation that shows it as scene.png:
+	# the table's size and the boxes are both of the picture as shown
+	function : Turned() ~ Nil {
+		root := "query_vision_local_turned_tmp";
+		Directory->Create(root);
+		Write("{$root}/turned.jpg", FileReader->ReadBinaryFile("data/vision/pictures/turned.jpg"));
+		detector := Model("yolo.json", 0.75);
+		tables := VisionSource->New(root, detector)->Read();
+		detector->Close();
+		File->Delete("{$root}/turned.jpg");
+		Directory->Delete(root);
+		Report("the turned picture is read", tables <> Nil);
+		if(tables = Nil) {
+			return;
+		};
+
+		images := tables[0];
+		found := tables[1];
+		Report("one row, one box", images->Size() = 1 & found->Size() = 1);
+		if(images->Size() <> 1 | found->Size() <> 1) {
+			return;
+		};
+		width := Cell(images, "width");
+		height := Cell(images, "height");
+		Report("its size is the shown picture's", width = 64 & height = 48);
+		x := Cell(found, "x");
+		y := Cell(found, "y");
+		wide := Cell(found, "width");
+		high := Cell(found, "height");
+		# a JPEG's edges may be a pixel or two off
+		near := (x - 12)->Abs() <= 2 & (y - 8)->Abs() <= 2 & (wide - 28)->Abs() <= 3 & (high - 24)->Abs() <= 3;
+		if(<>near) {
+			"box at {$x},{$y} {$wide}x{$high}"->PrintLine();
+		};
+		Report("the box is where the rectangle shows", near);
+		Report("and inside the size the row gives", x + wide <= width & y + high <= height);
+	}
+
+	# the same as a WebP, lossless, whose EXIF OpenCV does not read itself
+	function : TurnedWebP() ~ Nil {
+		root := "query_vision_local_webp_tmp";
+		Directory->Create(root);
+		Write("{$root}/turned.webp", FileReader->ReadBinaryFile("data/vision/pictures/turned.webp"));
+		detector := Model("yolo.json", 0.75);
+		tables := VisionSource->New(root, detector)->Read();
+		detector->Close();
+		File->Delete("{$root}/turned.webp");
+		Directory->Delete(root);
+		Report("the turned WebP is read", tables <> Nil);
+		if(tables = Nil) {
+			return;
+		};
+
+		images := tables[0];
+		found := tables[1];
+		Report("one row and one box of it", images->Size() = 1 & found->Size() = 1);
+		if(images->Size() <> 1 | found->Size() <> 1) {
+			return;
+		};
+		Report("its size as shown", Cell(images, "width") = 64 & Cell(images, "height") = 48);
+		Report("its box where the rectangle shows", Cell(found, "x") = 12 & Cell(found, "y") = 8 &
+			Cell(found, "width") = 28 & Cell(found, "height") = 24);
+	}
+
+	# the first row's number
+	function : Cell(table : Table, column : String) ~ Int {
+		return table->GetColumn(column)->GetInt(0);
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		if(text = Nil) {
+			return false;
+		};
+		found := text->Has(part);
+		if(<>found) {
+			"got '{$text}', wanted '{$part}'"->PrintLine();
+		};
+		return found;
+	}
+
+	function : Source() ~ Nil {
+		root := "query_vision_local_tmp";
+		Directory->Create(root);
+		scene := FileReader->ReadBinaryFile("data/vision/pictures/scene.png");
+		Write("{$root}/one.png", scene);
+		Write("{$root}/two.png", scene);
+		# a PNG's header and no picture: the source reads its size, the detector cannot decode it
+		cut := Byte->New[40];
+		each(i : cut) {
+			cut[i] := scene[i];
+		};
+		Write("{$root}/cut.png", cut);
+
+		detector := Model("yolo.json", 0.3);
+		catalog := Catalog->New();
+		Report("the folder loads", catalog->Load(VisionSource->New(root, detector)));
+		rows := catalog->Query("select name, detections from images where error is null order by name");
+		Report("two pictures detected", rows <> Nil & rows->Size() = 2);
+		if(rows <> Nil & rows->Size() = 2) {
+			Report("three in each", Number(rows, "detections", 0) = 3 & Number(rows, "detections", 1) = 3);
+		};
+		squares := catalog->Query("select count(*) as n from detections where label = 'square' and score > 0.8 and x = 12 and y = 8 and width = 28 and height = 24 and area = 672");
+		Report("the rectangle, once a picture", squares <> Nil & Number(squares, "n", 0) = 2);
+		failed := catalog->Query("select count(*) as n from images where error like 'detector:%'");
+		Report("the cut picture is a row with the detector's reason", failed <> Nil & Number(failed, "n", 0) = 1);
+		detector->Close();
+
+		File->Delete("{$root}/one.png");
+		File->Delete("{$root}/two.png");
+		File->Delete("{$root}/cut.png");
+		Directory->Delete(root);
+	}
+
+	function : Number(table : Table, column : String, row : Int) ~ Int {
+		return table->GetColumn(column)->GetInt(row);
+	}
+
+	function : Write(path : String, bytes : Byte[]) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(bytes);
+		writer->Close();
+	}
+}

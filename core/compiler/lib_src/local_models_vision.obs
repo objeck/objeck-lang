@@ -234,45 +234,77 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
-			# which of the two dimensions holds a candidate's numbers
 			first := shape[1];
 			second := shape[2];
-			across := false;
-			if(@classes > 0) {
-				if(first <> @classes + 4 & second <> @classes + 4) {
-					@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(second = 6 & values <> Nil) {
+				if(values->Size() = first * second & Suppressed(values)) {
+					@error := "the graph's output {$got} is an end-to-end or NMS export's boxes, which the yolo-v8 decoder does not read: export the model without NMS";
 					return Nil;
 				};
-				across := first <> @classes + 4;
-			}
-			else {
-				across := second < first;
 			};
-			numbers := across ? second : first;
-			candidates := across ? first : second;
-			classes := numbers - 4;
-			if(classes < 1) {
+
+			# Which of the two dimensions holds a candidate's numbers: the one the labels name,
+			# then one that can hold a box and a score, then the one whose scores are
+			# probabilities. A head both can be read from is refused, never guessed at.
+			# Labels may name only the first of the model's classes: both dimensions then have
+			# room for more
+			named := @classes > 0 & (first = @classes + 4 | second = @classes + 4);
+			if(@classes > 0 & <>named & (first < @classes + 4 | second < @classes + 4)) {
+				@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
+				return Nil;
+			};
+			least := @classes > 0 ? @classes + 4 : 5;
+			# [false]: a candidate's numbers are the first dimension; [true]: the second
+			can_hold := Bool->New[2];
+			can_hold[0] := named ? first = @classes + 4 : first >= least;
+			can_hold[1] := named ? second = @classes + 4 : second >= least;
+			if(<>(can_hold[0] | can_hold[1])) {
 				@error := "the yolo-v8 decoder reads a box and a score for each class, and the graph gives {$got}";
 				return Nil;
 			};
 
-			values := output->GetFloats();
-			values := values ?? output->AsFloats();
 			if(values = Nil) {
 				@error := "the graph's output {$got} holds no numbers";
 				return Nil;
 			};
-			if(values->Size() <> numbers * candidates) {
+			if(values->Size() <> first * second) {
 				@error := "the graph's output {$got} does not hold what its shape says";
 				return Nil;
 			};
 
-			best_scores := Float->New[candidates];
-			best_classes := Int->New[candidates];
-			if(<>Best(values, candidates, classes, across, best_scores, best_classes)) {
+			# read each way that can be: 'across' when a candidate's numbers are side by side,
+			# which they are as the second dimension
+			readings := 0;
+			across := false;
+			best_scores : Float[];
+			best_classes : Int[];
+			for(way := 0; way < 2; way += 1;) {
+				if(can_hold[way]) {
+					turned := way = 1;
+					count := turned ? first : second;
+					scores := Float->New[count];
+					ids := Int->New[count];
+					if(Best(values, count, (turned ? second : first) - 4, turned, scores, ids)) {
+						readings += 1;
+						across := turned;
+						best_scores := scores;
+						best_classes := ids;
+					};
+				};
+			};
+			if(readings = 0) {
 				@error := "the yolo-v8 decoder expects each class's probability, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
 				return Nil;
 			};
+			if(readings > 1) {
+				remedy := named ? "" : ": name all its classes, as \"labels\" in the description";
+				@error := "the yolo-v8 decoder cannot tell which dimension of {$got} holds a candidate's numbers, both read as scores{$remedy}";
+				return Nil;
+			};
+			numbers := across ? second : first;
+			candidates := across ? first : second;
 
 			kept := Vector->New()<ObjectBox>;
 			for(i := 0; i < candidates; i += 1;) {
@@ -292,6 +324,22 @@ class OneBox implements DetectionDecoder {
 				boxes[j] := kept->Get(j);
 			};
 			return boxes;
+		}
+
+		# whether rows of six are an end-to-end or NMS export's boxes (two corners, a score and a
+		# class number) and not a raw head turned round: in every row the second corner is not
+		# before the first, and the last number is whole. A raw head has sizes where these have the
+		# second corner, smaller than the middle for candidates far from the origin, and
+		# probabilities last
+		function : Suppressed(values : Float[]) ~ Bool {
+			for(i := 0; i + 6 <= values->Size(); i += 6;) {
+				last := values[i + 5];
+				if(<>((values[i + 2] >= values[i]) & (values[i + 3] >= values[i + 1]) & (last >= 0.0) &
+						(last = last->Floor()))) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# each candidate's likeliest class; false when a score is not a probability
@@ -341,7 +389,15 @@ class OneBox implements DetectionDecoder {
 				return Nil;
 			};
 
+			# A grid is the input over its stride only when the division is exact: 24 pixels make
+			# 2 cells at stride 16 in a convolution and 1 by dividing
+			if(input_width < 32 | input_height < 32 | input_width % 32 <> 0 | input_height % 32 <> 0) {
+				@error := "the scrfd decoder needs an input whose width and height are multiples of 32, not {$input_width}x{$input_height}: set \"size\" of the description's \"image\", as [640, 640]";
+				return Nil;
+			};
+
 			strides := [8, 16, 32];
+			anchors := 0;
 			kept := Vector->New()<ObjectBox>;
 			each(s : strides) {
 				stride := strides[s];
@@ -357,8 +413,11 @@ class OneBox implements DetectionDecoder {
 					return Nil;
 				};
 				per_cell := scores->Size() / cells;
-				if(per_cell < 1 | scores->Size() <> cells * per_cell | distances->Size() <> scores->Size() * 4 |
-						points->Size() <> scores->Size() * 10) {
+				if(anchors = 0) {
+					anchors := per_cell;
+				};
+				if(per_cell < 1 | per_cell <> anchors | scores->Size() <> cells * per_cell |
+						distances->Size() <> scores->Size() * 4 | points->Size() <> scores->Size() * 10) {
 					@error := "the scrfd outputs of stride {$stride} do not agree with a {$input_width}x{$input_height} input";
 					return Nil;
 				};
@@ -449,6 +508,9 @@ class OneBox implements DetectionDecoder {
 		@preprocessor : ImagePreprocessor;
 		@input_width : Int;
 		@input_height : Int;
+		# the sides the graph fixes, where nothing resizes: an image must have them; else 0
+		@only_width : Int;
+		@only_height : Int;
 		@error : String;
 
 		New() {
@@ -603,6 +665,12 @@ class OneBox implements DetectionDecoder {
 				};
 			};
 			@session := Session->New(graph, options);
+			# The build's own provider -- DirectML on Windows, CoreML on macOS -- can fail where
+			# the CPU would not. With no setting of the session asked for, try the CPU.
+			if(<>@session->IsOpen() & options->Size() = 0) {
+				options->Insert("ep", "cpu");
+				@session := Session->New(graph, options);
+			};
 			if(<>@session->IsOpen()) {
 				return Fail("the graph '{$graph}' did not open; the reason was written to the error stream");
 			};
@@ -628,8 +696,9 @@ class OneBox implements DetectionDecoder {
 				};
 				if(processor <> Nil) {
 					if(<>settings->ReadProcessorConfig(processor)) {
-						# a description that says how to resize stands on its own
-						if(ImageSettings->Member(image, "resize") = Nil) {
+						# a description that says how to resize stands in for a processor that is not
+						# one of those read, and never for one with a value that is wrong
+						if(<>settings->IsUnread() | ImageSettings->Member(image, "resize") = Nil) {
 							Fail(settings->GetError());
 							return Nil;
 						};
@@ -714,7 +783,19 @@ class OneBox implements DetectionDecoder {
 				@input_height := made_height;
 			}
 			else if(graph_width > 0 | graph_height > 0) {
-				return Fail("the graph takes images of one size ({$got}) and the folder's settings keep the image's shape: add a \"crop\" or another \"resize\"");
+				# A shortest edge makes an image's lesser side that long, so two fixed sides are
+				# reached by some images when the lesser is it, and by none otherwise. With one
+				# side open it can give the other, image by image
+				if(graph_width > 0 & graph_height > 0 & <>@preprocessor->KeepsSize()) {
+					edge := @preprocessor->GetShortestEdge();
+					lesser := graph_width < graph_height ? graph_width : graph_height;
+					if(edge <> lesser) {
+						return Fail("the graph takes images of one size ({$got}), which a shortest edge of {$edge} never gives: add a \"crop\" or another \"resize\"");
+					};
+				};
+				# each image has to come to the size the graph fixes
+				@only_width := graph_width;
+				@only_height := graph_height;
 			};
 
 			datatype := spec->GetDatatype();
@@ -726,17 +807,83 @@ class OneBox implements DetectionDecoder {
 			else if(<>datatype->Equals("FP32") & <>datatype->Equals("FP16") & <>datatype->Equals("BF16")) {
 				return Fail("the graph's input is {$datatype}, which is not FP32, FP16 or UINT8");
 			};
+			if(datatype->Equals("FP16") & @preprocessor->Largest() > 65504.0) {
+				return Fail("scale, mean and std make pixels past 65504, the largest the graph's FP16 input holds");
+			};
 			return true;
 		}
 
-		# runs one image; 'input' receives how it was resized
+		# runs one image; 'input' receives how it was resized, without its numbers, which never
+		# leave the native code
 		method : public : Run(image : Byte[], outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
-			decoded := ImagePreprocessor->Decode(image);
-			if(decoded = Nil) {
-				Fail("the bytes are not an image that can be read");
+			placed := ImagePreprocessor->Placed();
+			results := RunNative(image, outputs, Float->New[0], placed);
+			if(results <> Nil & input <> Nil) {
+				input[0] := @preprocessor->Input(Nil, placed);
+			};
+			return results;
+		}
+
+		# runs the model once for each face of one image, aligned: 'alignment' is ten numbers of
+		# where the model sees the five landmarks, then ten a face of where they are. The outputs
+		# are face by row
+		method : public : RunFaces(image : Byte[], alignment : Float[], outputs : String[]) ~ Vector<Tensor> {
+			return RunNative(image, outputs, alignment, ImagePreprocessor->Placed());
+		}
+
+		# the image to the model's outputs, the pixels and the tensor never in the VM's memory
+		method : private : RunNative(image : Byte[], outputs : String[], alignment : Float[], placed : Float[]) ~ Vector<Tensor> {
+			@error := Nil;
+			problem := @preprocessor->Problem();
+			if(problem <> Nil) {
+				Fail(problem);
 				return Nil;
 			};
-			return RunPixels(decoded, outputs, input);
+			readable := image <> Nil;
+			if(readable) {
+				readable := image->Size() > 0;
+			};
+			if(<>readable) {
+				Fail(@preprocessor->Reason(placed));
+				return Nil;
+			};
+			if(outputs = Nil) {
+				outputs := String->New[0];
+			};
+			# what a run is refused for without saying is the model's, not the picture's
+			placed[0] := 10.0;
+			align_width := alignment->Size() > 0 ? @input_width : 0;
+			align_height := alignment->Size() > 0 ? @input_height : 0;
+			settings := @preprocessor->Settings(@only_width, @only_height, align_width, align_height);
+			results := @session->RunImage(image, settings, @preprocessor->Factors(), alignment, @input_name, outputs, placed);
+			if(results = Nil) {
+				status := placed[0]->As(Int);
+				if(status = 8) {
+					Fail(OtherSize(placed[1]->As(Int), placed[2]->As(Int)));
+				}
+				else {
+					# placed, and yet no outputs
+					if(status = 0) {
+						placed[0] := 10.0;
+					};
+					Fail(@preprocessor->Reason(placed));
+				};
+				return Nil;
+			};
+			if(results->IsEmpty()) {
+				Fail("the model run gave no outputs");
+				return Nil;
+			};
+			return results;
+		}
+
+		method : private : OtherSize(width : Int, height : Int) ~ String {
+			takes_width := @only_width > 0 ? "{$@only_width}" : "any";
+			takes_height := @only_height > 0 ? "{$@only_height}" : "any";
+			if(@preprocessor->KeepsSize()) {
+				return "the model takes images of {$takes_width}x{$takes_height} and this one is {$width}x{$height}, which nothing resizes: give a \"resize\" in objeck_model.json's \"image\"";
+			};
+			return "the model takes images of {$takes_width}x{$takes_height} (width x height) and the folder's settings make this one {$width}x{$height}: add a \"crop\" or use another \"resize\" in objeck_model.json's \"image\"";
 		}
 
 		method : public : RunPixels(decoded : Image, outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
@@ -744,6 +891,12 @@ class OneBox implements DetectionDecoder {
 			made := @preprocessor->Prepare(decoded);
 			if(made = Nil) {
 				Fail(@preprocessor->GetError());
+				return Nil;
+			};
+			width := made->GetWidth();
+			height := made->GetHeight();
+			if((@only_width > 0 & width <> @only_width) | (@only_height > 0 & height <> @only_height)) {
+				Fail(OtherSize(width, height));
 				return Nil;
 			};
 			if(input <> Nil) {
@@ -872,6 +1025,22 @@ class OneBox implements DetectionDecoder {
 			return list;
 		}
 
+		#~
+		@hidden
+		~#
+		# Why a setting that is about one output's numbers cannot be used when the graph has
+		# several and "output" names none; else Nil
+		method : public : Unsaid(setting : String) ~ String {
+			names := @session->GetModelInfo()->GetOutputNames();
+			if(ImageSettings->Member(@description, "output") <> Nil | names->Size() < 2) {
+				return Nil;
+			};
+			return "{$@description_name}: \"{$setting}\" is set and the graph has the outputs {$Listed(names)}: name the one to pool with \"output\"";
+		}
+
+		#~
+		@hidden
+		~#
 		# the row of numbers of a [1, n] output, or [n], or [1, n, 1, 1]
 		method : public : Row(output : Tensor) ~ Float[] {
 			shape := output->GetShape();
@@ -907,7 +1076,7 @@ class OneBox implements DetectionDecoder {
 	| how an image becomes the input | preprocessor_config.json; the description's "image" overrides it |
 	| where the colors are | the description's "layout", else the graph's shape, else (with a preprocessor_config.json) before the height |
 	| the labels | the description's "labels", else config.json's id2label, else LABEL_0, LABEL_1, ... |
-	| how logits become scores | the description's "activation", else config.json's problem_type |
+	| how logits become scores | the description's "activation", else softmax; a sigmoid where config.json's problem_type says multi-label or there is one score |
 
 	A folder a Hugging Face export wrote needs nothing more. A model with no such files, as the
 	ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the
@@ -1018,16 +1187,13 @@ if(hits <> Nil) {
 				};
 			};
 			if(@activation < 0) {
-				# as transformers' pipeline does
-				@activation := 0;
+				# as transformers' pipeline does; -1 is left for the output to say, one score
+				# being a sigmoid's
 				problem := ImageSettings->Text(@model->GetModelConfig(), "problem_type");
 				if(problem <> Nil) {
 					if(problem->Equals("multi_label_classification")) {
 						@activation := 1;
 					};
-				};
-				if(names->Size() = 1) {
-					@activation := 1;
 				};
 			};
 			@open := true;
@@ -1120,7 +1286,11 @@ if(hits <> Nil) {
 				return Nil;
 			};
 
-			scores := Activate(row, @activation);
+			activation := @activation;
+			if(activation < 0) {
+				activation := count = 1 ? 1 : 0;
+			};
+			scores := Activate(row, activation);
 			if(scores = Nil) {
 				@error := "the model gave scores that are not numbers";
 				return Nil;
@@ -1136,7 +1306,7 @@ if(hits <> Nil) {
 						if(best < 0) {
 							best := i;
 						}
-						else if(scores[i] > scores[best]) {
+						else if(row[i] > row[best]) {
 							best := i;
 						};
 					};
@@ -1247,6 +1417,11 @@ embedder->Close();
 				@error := @model->GetError();
 				return;
 			};
+			if(ImageSettings->BadSwitch(@model->GetDescription(), "normalize")) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"normalize\" is not true or false";
+				return;
+			};
 			@normalize := ImageSettings->Flag(@model->GetDescription(), "normalize", true);
 			if(ImageSettings->Member(@model->GetDescription(), "pooling") <> Nil) {
 				word := ImageSettings->Text(@model->GetDescription(), "pooling");
@@ -1266,6 +1441,13 @@ embedder->Close();
 			if(<>@model->Open(config, true)) {
 				@error := @model->GetError();
 				return;
+			};
+			if(@pooling <> 0) {
+				@error := @model->Unsaid("pooling");
+				if(@error <> Nil) {
+					@model->Close();
+					return;
+				};
 			};
 			@output := @model->PickOutput(["image_embeds", "pooler_output", "embeddings"]);
 			if(@output = Nil) {
@@ -1320,19 +1502,24 @@ embedder->Close();
 			if(row = Nil) {
 				return Nil;
 			};
+			if(<>Vectors->Finite(row)) {
+				@error := "the model gave numbers that are not finite";
+				return Nil;
+			};
 			if(@normalize) {
 				Vectors->Normalize(row);
 			};
 			return row;
 		}
 
-		# one row of the output, or the row "pooling" makes of its rows
+		# one row of the output, or the row "pooling" makes of its rows. Without "pooling" a side
+		# of 1 makes [1, a, b] one row; with it the middle dimension is the rows, however narrow
 		method : private : Pooled(output : Tensor) ~ Float[] {
 			shape := output->GetShape();
 			rows := 0;
 			size := 0;
 			if(shape->Size() = 3) {
-				if(shape[0] = 1 & shape[1] > 1 & shape[2] > 1) {
+				if(shape[0] = 1 & ((@pooling <> 0 & shape[1] > 0) | (shape[1] > 1 & shape[2] > 1))) {
 					rows := shape[1];
 					size := shape[2];
 				};
@@ -1386,6 +1573,15 @@ embedder->Close();
 
 	# arithmetic on embeddings; not API
 	class : private : Vectors {
+		function : public : Finite(values : Float[]) ~ Bool {
+			each(i : values) {
+				if(<>(values[i] >= -1.0e308 & values[i] <= 1.0e308)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
 		# scales to length 1; all zeros stay
 		function : public : Normalize(values : Float[]) ~ Nil {
 			sum := 0.0;
@@ -1418,7 +1614,12 @@ embedder->Close();
 			if(left <= 0.0 | right <= 0.0) {
 				return 0.0;
 			};
-			return dot / (left->Sqrt() * right->Sqrt());
+			cosine := dot / (left->Sqrt() * right->Sqrt());
+			# an infinity or what is no number among them
+			if(<>(cosine >= -2.0 & cosine <= 2.0)) {
+				return 0.0;
+			};
+			return cosine;
 		}
 	}
 
@@ -1486,6 +1687,11 @@ embedder->Close();
 			# the decoder: the caller's, else the one the description names
 			@decoder := decoder;
 			kind := ImageSettings->Text(description, "decoder");
+			if(kind = Nil & ImageSettings->Member(description, "decoder") <> Nil) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"decoder\" is not a name";
+				return;
+			};
 			if(@decoder = Nil) {
 				if(kind = Nil) {
 					known := face = Nil ? "yolo-v8" : "scrfd";
@@ -1516,6 +1722,11 @@ embedder->Close();
 					@error := "{$name}: \"iou\" is not a number from 0 to 1";
 					return;
 				};
+			};
+			if(ImageSettings->BadSwitch(description, "class_agnostic")) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"class_agnostic\" is not true or false";
+				return;
 			};
 			@agnostic := ImageSettings->Flag(description, "class_agnostic", false);
 
@@ -1550,17 +1761,17 @@ embedder->Close();
 				return Nil;
 			};
 
-			# onto the image, and held to it
-			wide := input[0]->GetImageWidth()->ToFloat();
-			high := input[0]->GetImageHeight()->ToFloat();
+			# onto the image. Which boxes overlap is settled as the model gave them, as the
+			# reference decoders do, and only then are they held to the picture: cut first, two
+			# that reach past one edge can look like one
 			mapped := Vector->New()<ObjectBox>;
 			each(i : found) {
 				box := found[i];
 				if(box <> Nil) {
-					left := Clip(input[0]->ToImageX(box->GetX()), wide);
-					top := Clip(input[0]->ToImageY(box->GetY()), high);
-					right := Clip(input[0]->ToImageX(box->GetX() + box->GetWidth()), wide);
-					bottom := Clip(input[0]->ToImageY(box->GetY() + box->GetHeight()), high);
+					left := input[0]->ToImageX(box->GetX());
+					top := input[0]->ToImageY(box->GetY());
+					right := input[0]->ToImageX(box->GetX() + box->GetWidth());
+					bottom := input[0]->ToImageY(box->GetY() + box->GetHeight());
 					if(right > left & bottom > top) {
 						marks := box->GetLandmarks();
 						if(marks <> Nil) {
@@ -1571,14 +1782,35 @@ embedder->Close();
 							};
 							marks := moved;
 						};
-						class_id := box->GetClassId();
-						kept := ObjectBox->New(class_id, box->GetScore(), left, top, right - left, bottom - top, marks);
-						mapped->AddBack(kept->Name(Label(class_id)));
+						mapped->AddBack(ObjectBox->New(box->GetClassId(), box->GetScore(), left, top, right - left,
+							bottom - top, marks));
 					};
 				};
 			};
 
-			return Suppress(mapped);
+			wide := input[0]->GetImageWidth()->ToFloat();
+			high := input[0]->GetImageHeight()->ToFloat();
+			kept := Vector->New()<ObjectBox>;
+			suppressed := Suppress(mapped);
+			each(i : suppressed) {
+				box := suppressed[i];
+				left := Clip(box->GetX(), wide);
+				top := Clip(box->GetY(), high);
+				right := Clip(box->GetX() + box->GetWidth(), wide);
+				bottom := Clip(box->GetY() + box->GetHeight(), high);
+				if(right > left & bottom > top) {
+					class_id := box->GetClassId();
+					held := ObjectBox->New(class_id, box->GetScore(), left, top, right - left, bottom - top,
+						box->GetLandmarks());
+					kept->AddBack(held->Name(Label(class_id)));
+				};
+			};
+
+			result := ObjectBox->New[kept->Size()];
+			each(k : result) {
+				result[k] := kept->Get(k);
+			};
+			return result;
 		}
 
 		function : private : Clip(value : Float, most : Float) ~ Float {
@@ -1923,7 +2155,8 @@ if(boxes <> Nil) {
 
 	"align" is "arcface", InsightFace's five points for a 112x112 input, or those of another
 	model as ten numbers. "normalize": false keeps the numbers as the model gives them rather
-	than scaled to length 1.
+	than scaled to length 1. Embed takes one face; EmbedAll takes all of a picture's, and
+	reads the image once for them.
 
 ```
 faces := FaceDetector->New(detector_folder);
@@ -2001,6 +2234,18 @@ embedder->Close();
 					return;
 				};
 			};
+			spread := false;
+			for(i := 2; i + 1 < @points->Size(); i += 2;) {
+				spread := spread | (@points[i] - @points[0])->Abs() > 0.001 | (@points[i + 1] - @points[1])->Abs() > 0.001;
+			};
+			if(<>spread) {
+				@error := "{$name}: \"align\"'s ten numbers are one point, which aligns nothing";
+				return;
+			};
+			if(ImageSettings->BadSwitch(description, "normalize")) {
+				@error := "{$name}: \"normalize\" is not true or false";
+				return;
+			};
 			@normalize := ImageSettings->Flag(description, "normalize", true);
 
 			if(<>@model->Open(config, false)) {
@@ -2055,47 +2300,105 @@ embedder->Close();
 		~#
 		method : public : Embed(image : Byte[], face : ObjectBox) ~ Float[] {
 			@error := Nil;
+			rows := Rows(image, [face]);
+			if(rows = Nil) {
+				return Nil;
+			};
+			return rows->Get(0)->Get();
+		}
+
+		#~
+		The embeddings of several faces of one image. The image is read once for all of them,
+		so this is faster than a call of Embed for each.
+		@param image the bytes of the image file the faces were found in
+		@param faces the faces, with their five landmarks, as FaceDetector gives them
+		@return the numbers of each face, in the faces' order; empty for no faces; Nil on
+		failure (see GetError)
+		~#
+		method : public : EmbedAll(image : Byte[], faces : ObjectBox[]) ~ Vector<FloatArrayRef> {
+			@error := Nil;
+			if(faces = Nil) {
+				@error := "no faces";
+				return Nil;
+			};
+			return Rows(image, faces);
+		}
+
+		method : private : Rows(image : Byte[], faces : ObjectBox[]) ~ Vector<FloatArrayRef> {
 			if(<>@open) {
 				@error := "the model is not open";
 				return Nil;
 			};
-			if(face = Nil) {
-				@error := "no face";
-				return Nil;
+			rows := Vector->New()<FloatArrayRef>;
+			if(faces->Size() = 0) {
+				return rows;
 			};
-			marks := face->GetLandmarks();
-			if(marks = Nil) {
-				@error := "the face has no landmarks";
-				return Nil;
+			# where the model sees the landmarks, then where each face has them
+			alignment := Float->New[10 * (faces->Size() + 1)];
+			for(i := 0; i < 10; i += 1;) {
+				alignment[i] := @points[i];
 			};
-			if(marks->Size() <> 10) {
-				@error := "the face has no five landmarks";
-				return Nil;
+			each(f : faces) {
+				face := faces[f];
+				if(face = Nil) {
+					@error := "no face";
+					return Nil;
+				};
+				marks := face->GetLandmarks();
+				if(marks = Nil) {
+					@error := "the face has no landmarks";
+					return Nil;
+				};
+				if(marks->Size() <> 10) {
+					@error := "the face has no five landmarks";
+					return Nil;
+				};
+				for(i := 0; i < 10; i += 1;) {
+					alignment[10 * (f + 1) + i] := marks[i];
+				};
 			};
-			pixels := ImagePreprocessor->Decode(image);
-			if(pixels = Nil) {
-				@error := "the bytes are not an image that can be read";
-				return Nil;
-			};
-			aligned := pixels->AlignPoints(marks, @points, @width, @height);
-			if(aligned = Nil) {
-				@error := "the face's landmarks do not define an alignment";
-				return Nil;
-			};
-			outputs := @model->RunPixels(aligned, [@output], Nil);
+
+			outputs := @model->RunFaces(image, alignment, [@output]);
 			if(outputs = Nil) {
 				@error := @model->GetError();
 				return Nil;
 			};
-			row := @model->Row(outputs->Get(0));
-			if(row = Nil) {
-				@error := @model->GetError();
+			output := outputs->Get(0);
+			shape := output->GetShape();
+			numbers := output->GetFloats();
+			numbers := numbers ?? output->AsFloats();
+			held := numbers <> Nil & shape->Size() > 0;
+			if(held) {
+				# one row for each face, as Row asks of one image
+				wide := 0;
+				for(i := 1; i < shape->Size(); i += 1;) {
+					if(shape[i] > 1) {
+						wide += 1;
+					};
+				};
+				held := shape[0] = faces->Size() & wide <= 1 & numbers->Size() > 0 & numbers->Size() % faces->Size() = 0;
+			};
+			if(<>held) {
+				got := output->ToString();
+				@error := "the graph gives {$got}, not one row of numbers for each face";
 				return Nil;
 			};
-			if(@normalize) {
-				Vectors->Normalize(row);
+			length := numbers->Size() / faces->Size();
+			each(f : faces) {
+				row := Float->New[length];
+				for(i := 0; i < length; i += 1;) {
+					row[i] := numbers[f * length + i];
+				};
+				if(<>Vectors->Finite(row)) {
+					@error := "the model gave numbers that are not finite";
+					return Nil;
+				};
+				if(@normalize) {
+					Vectors->Normalize(row);
+				};
+				rows->AddBack(FloatArrayRef->New(row));
 			};
-			return row;
+			return rows;
 		}
 
 		#~

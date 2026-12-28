@@ -1,0 +1,17 @@
+{
+ "size": {
+  "height": 8,
+  "width": 12
+ },
+ "image_mean": [
+  0.5,
+  0.5,
+  0.5
+ ],
+ "image_std": [
+  0.5,
+  0.5,
+  0.5
+ ],
+ "image_processor_type": "SiglipImageProcessor"
+}

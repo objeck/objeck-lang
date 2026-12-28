@@ -37,6 +37,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include "scrfd_decode.h"
+#include "../../opencv/image_input.h"
 #include "session_registry.h"
 
 // ONNX Runtime's global state -- its thread pools, its logging manager, and on
@@ -222,6 +223,35 @@ static inline float half_to_float_u16(uint16_t h) {
    return out;
 }
 
+// The deprecated sessions refuse an output by throwing this, which each of them reports
+static Ort::Exception output_refused(const char* reason) {
+   return Ort::Exception(std::string(reason), ORT_INVALID_ARGUMENT);
+}
+
+// An output's numbers, for the deprecated sessions: FP32 where they are, FP16 widened into
+// 'widened'. Any other type is refused, as a tensor read as another type than its own gives
+// garbage or runs past its end, and so is an empty tensor, which has no first number
+static const float* output_floats(const Ort::Value& value, std::vector<float>& widened) {
+   const auto info = value.GetTensorTypeAndShapeInfo();
+   const ONNXTensorElementDataType type = info.GetElementType();
+   const size_t count = info.GetElementCount();
+   if(count < 1) {
+      throw output_refused("the model's output is empty");
+   }
+   if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      return value.GetTensorData<float>();
+   }
+   if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
+      const uint16_t* half = value.GetTensorData<uint16_t>();
+      widened.resize(count);
+      for(size_t i = 0; i < count; ++i) {
+         widened[i] = half_to_float_u16(half[i]);
+      }
+      return widened.data();
+   }
+   throw output_refused("the model's output is neither FP32 nor FP16");
+}
+
 // IEEE 754 float32 -> half-precision float16 converter
 static inline uint16_t float_to_half_u16(float value) {
    uint32_t f;
@@ -387,47 +417,12 @@ static DeepLabSummary summarize_segmentation(const cv::Mat& class_map_src, int C
    return out;
 }
 
-static DeepLabSummary process_deeplab_output(const Ort::Value& out, const cv::Size& src_size) {
-   if(!out.IsTensor()) {
-      throw std::runtime_error("DeepLab output is not a tensor.");
-   }
-
-   const auto info = out.GetTensorTypeAndShapeInfo();
-   const auto shape = info.GetShape();
-   const auto et = info.GetElementType();
-
-   // Expected logits tensor, typically:
-   //   - NCHW: [1, C, H, W]
-   //   - NHWC: [1, H, W, C]
-   if(shape.size() != 4) {
-      throw std::runtime_error("Unexpected DeepLab output rank (expected 4D).");
-   }
-
-   // Read logits as float, regardless of FP16/FP32 export.
-   std::vector<float> logits_f;
-   const float* logits_ptr = nullptr;
-
-   if(et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-      logits_ptr = out.GetTensorData<float>();
-   }
-   else if(et == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-      // Convert to FP32 for argmax (cheap vs overall inference)
-      const uint16_t* h = out.GetTensorData<uint16_t>();
-      const size_t n = (size_t)info.GetElementCount();
-      logits_f.resize(n);
-      for(size_t i = 0; i < n; ++i) {
-         logits_f[i] = half_to_float_u16(h[i]);
-      }
-      logits_ptr = logits_f.data();
-   }
-   else {
-      throw std::runtime_error("DeepLab output dtype must be float or float16.");
-   }
-
+// 'logits' are the numbers of the output of 'shape', which is [1, C, H, W] or [1, H, W, C]
+static DeepLabSummary process_deeplab_output(const float* logits_ptr, const std::vector<int64_t>& shape, const cv::Size& src_size) {
    // Build class-id map at model resolution, then upsample to source resolution.
    cv::Mat class_map_model = build_logits_tensor(logits_ptr, shape);
    if(class_map_model.empty()) {
-      throw std::runtime_error("Failed to build DeepLab class map (empty).");
+      throw output_refused("no class map could be made of the model's output");
    }
 
    // C is needed for sanitization + summary histogram.
@@ -858,6 +853,47 @@ static size_t* opencv_raw_write(cv::Mat& image, VMContext& context) {
 //
 
 // Process Yolo image using ONNX model
+// How many classes a model's "names" metadata lists, "{0: 'person', 1: 'bicycle'}" as
+// Ultralytics and YOLOv5 exports write it: a colon outside the quotes for each. 0 without it
+static int yolo_named_classes(Ort::Session& session) {
+   Ort::AllocatorWithDefaultOptions allocator;
+   const Ort::ModelMetadata metadata = session.GetModelMetadata();
+   const Ort::AllocatedStringPtr names = metadata.LookupCustomMetadataMapAllocated("names", allocator);
+   int count = 0;
+   char quote = 0;
+   for(const char* next = names ? names.get() : ""; *next; ++next) {
+      if(quote) {
+         if(*next == '\\' && next[1]) {
+            ++next;
+         }
+         else if(*next == quote) {
+            quote = 0;
+         }
+      }
+      else if(*next == '\'' || *next == '"') {
+         quote = *next;
+      }
+      else if(*next == ':') {
+         ++count;
+      }
+   }
+   return count;
+}
+
+// Whether a [1, rows, 6] output is the boxes of an end-to-end or NMS export (two corners, a score
+// and a class number) and not a raw head turned round: in every row the second corner is not before
+// the first, and the last number is whole. A raw head has sizes where these have the second corner,
+// smaller than the middle for candidates far from the origin, and probabilities last
+static bool yolo_suppressed(const float* values, int64_t rows) {
+   for(int64_t i = 0; i < rows; ++i) {
+      const float* row = values + i * 6;
+      if(!(row[2] >= row[0] && row[3] >= row[1] && row[5] >= 0.f && row[5] == std::floor(row[5]))) {
+         return false;
+      }
+   }
+   return true;
+}
+
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
@@ -885,7 +921,7 @@ static void yolo_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -936,9 +972,24 @@ static void yolo_image_inf(VMContext& context) {
 
       // Process output and shape information
       Ort::Value& output_tensor = output_tensors.front();
-      const float* output_data = output_tensor.GetTensorMutableData<float>();
       const Ort::TensorTypeAndShapeInfo shape_info = output_tensor.GetTensorTypeAndShapeInfo();
       const size_t output_len = shape_info.GetElementCount();
+
+      // [1, numbers, candidates] or [1, candidates, numbers], the smaller of the two being a
+      // candidate's numbers: its box's four, and at least one class's score
+      const std::vector<int64_t> head = shape_info.GetShape();
+      const auto not_a_head = "the model's output is not a YOLO head: [1, 4 + classes, candidates] or the two last turned round";
+      if(head.size() != 3 || head[0] != 1) {
+         throw output_refused(not_a_head);
+      }
+      std::vector<float> widened;
+      const float* output_data = output_floats(output_tensor, widened);
+      if(head[2] == 6 && yolo_suppressed(output_data, head[1])) {
+         throw output_refused("the model's output is an end-to-end or NMS export's boxes, [1, boxes, 6]: export the model without NMS");
+      }
+      if(std::min(head[1], head[2]) < 5) {
+         throw output_refused(not_a_head);
+      }
 
       // Build results
       size_t* yolo_result_obj = APITools_CreateObject(context, L"API.Onnx.YoloResult");
@@ -971,15 +1022,16 @@ static void yolo_image_inf(VMContext& context) {
       yolo_result_obj[2] = (size_t)output_image_array;
 
       // Decode YOLO11/YOLO12 fused head: supports [1,num_channel,N] or [1,N,num_channel] and (4+nc) or (4+1+nc)
-      const int64_t A = (output_shape.size() >= 2) ? output_shape[1] : 0;
-      const int64_t B = (output_shape.size() >= 3) ? output_shape[2] : 0;
-      if(output_shape.size() != 3 || output_shape[0] != 1) {
-         std::wcerr << L"Unexpected YOLO output shape" << std::endl;
-      }
+      const int64_t A = output_shape[1];
+      const int64_t B = output_shape[2];
 
-      const int64_t num_channels = std::min<int64_t>(A, B); // channels per candidate  (~84 or 85)
-      const int64_t num_candidates = std::max<int64_t>(A, B); // number of candidates    (~8400)
-      const bool need_transpose = (A == num_channels); // original was [1,num_channel,N] if A is smaller
+      // channels per candidate (~84 or 85): the side that fits the classes the model names, else
+      // the smaller. A small input has fewer candidates than a candidate has channels
+      const int named = yolo_named_classes(*session);
+      const auto fits_names = [named](int64_t size) { return named > 0 && (size == 4 + named || size == 5 + named); };
+      const int64_t num_channels = fits_names(A) != fits_names(B) ? (fits_names(A) ? A : B) : std::min<int64_t>(A, B);
+      const int64_t num_candidates = num_channels == A ? B : A; // number of candidates (~8400)
+      const bool need_transpose = (A == num_channels); // original was [1,num_channel,N]
 
       std::vector<float> preds; 
       preds.reserve((size_t)num_candidates * num_channels);
@@ -995,26 +1047,14 @@ static void yolo_image_inf(VMContext& context) {
          data_ptr = preds.data();
       }
 
-      // head layout
-      int c_total = (int)num_channels;
-      int nc_hint = (int)labels_size;
-      bool has_obj = false;
-      int idx_obj = -1;
-      int idx_cls0 = 4;
-
-      // determine layout
-      if(c_total == 4 + nc_hint) {
-         has_obj = false; idx_cls0 = 4;
-      }
-      else if(c_total == 5 + nc_hint) {
-         has_obj = true; idx_obj = 4; idx_cls0 = 5;
-      }
-      else if(c_total > 5) {
-         has_obj = false; idx_cls0 = 4; nc_hint = c_total - 4;
-      }
-      else {
-         std::wcerr << L"Unexpected channels per candidate: " << c_total << std::endl;
-      }
+      // head layout: a box's four numbers and a score for every class the model has, however
+      // many labels there are. YOLOv5 puts an objectness score before them, which a head of
+      // 5 + classes has; the model says how many classes it has, else the labels do
+      const int c_total = (int)num_channels;
+      const bool has_obj = c_total == 5 + (named > 0 ? named : (int)labels_size);
+      const int idx_obj = 4;
+      const int idx_cls0 = has_obj ? 5 : 4;
+      const int nc = c_total - idx_cls0;
 
       // collect candidates
       std::vector<cv::Rect> boxes;
@@ -1028,26 +1068,17 @@ static void yolo_image_inf(VMContext& context) {
          const float* p = data_ptr + i * num_channels;
          float cx = p[0], cy = p[1], w = p[2], h = p[3];
 
-         // best class prob, head layout has set: num_channel, idx_cls0, has_obj, idx_obj, labels_size
-         int max_classes_in_tensor = (int)(num_channels - idx_cls0);
-         int nc = (int)labels_size;
-         if(nc <= 0 || nc > max_classes_in_tensor) {
-            nc = max_classes_in_tensor;
-         }
-
-         auto sigmoid = [](float x) {
-            return 1.f / (1.f + std::exp(-x));
-         };
-
+         // each class (and objectness) is a probability, as a standard Ultralytics export gives
+         // it, and is used as it is
          int best = 0; float bestp = 0.f;
          for(int j = 0; j < nc; ++j) {
-            float pj = sigmoid(p[idx_cls0 + j]);   // ensure [0,1]
+            const float pj = p[idx_cls0 + j];
             if(pj > bestp) { 
                bestp = pj; 
                best = j; 
             }
          }
-         float obj = has_obj ? sigmoid(p[idx_obj]) : 1.f;
+         float obj = has_obj ? p[idx_obj] : 1.f;
          float score = obj * bestp;
          // if/else instead of continue on confidence
          if(score >= (float)conf_threshold) {
@@ -1102,10 +1133,15 @@ static void yolo_image_inf(VMContext& context) {
          size_t* class_result_obj = APITools_CreateObject(context, L"API.Onnx.YoloClassification");
          if(class_result_obj) {
             class_result_obj[0] = class_id;
+            // the label came in as an argument, so it may be young, as a made name is, while
+            // the result object is natively allocated and therefore old (#864). A class past
+            // the labels is named by its number
             if(class_id < labels_size) {
-               // the label came in as an argument, so it may be young, while the
-               // result object is natively allocated and therefore old (#864)
                class_result_obj[1] = labels_objs[class_id];
+               APITools_WriteBarrier(context, class_result_obj);
+            }
+            else {
+               class_result_obj[1] = (size_t)APITools_CreateStringObject(context, L"LABEL_" + std::to_wstring(class_id));
                APITools_WriteBarrier(context, class_result_obj);
             }
             *((double*)(&class_result_obj[2])) = confidence;
@@ -1166,7 +1202,7 @@ static void resnet_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1211,9 +1247,9 @@ static void resnet_image_inf(VMContext& context) {
 
       // Process output and shape information
       Ort::Value& output_tensor = output_tensors.front();
-      const float* output_data = output_tensor.GetTensorMutableData<float>();
-      const Ort::TensorTypeAndShapeInfo shape_info = output_tensor.GetTensorTypeAndShapeInfo();
-      const size_t output_len = shape_info.GetElementCount();
+      std::vector<float> widened;
+      const float* output_data = output_floats(output_tensor, widened);
+      const size_t output_len = output_tensor.GetTensorTypeAndShapeInfo().GetElementCount();
 
       // Copy output
       size_t* output_array = APITools_MakeFloatArray(context, output_len);
@@ -1241,7 +1277,7 @@ static void resnet_image_inf(VMContext& context) {
 
       // find the top confidence
       size_t image_index = 0;
-      double top_confidence = output_data[0];
+      double top_confidence = output_array_buffer[0];
       for(size_t j = 1; j < output_len; j++) {
          if(output_array_buffer[j] > top_confidence) {
             top_confidence = output_array_buffer[j];
@@ -1293,7 +1329,7 @@ static void deeplab_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1355,10 +1391,12 @@ static void deeplab_image_inf(VMContext& context) {
       auto info = output_tensor.GetTensorTypeAndShapeInfo();
       auto shape = info.GetShape(); // {1,num_channel,H,W}
 
-      if(shape.size() != 4) {
-         std::wcerr << L"Unexpected output shape!" << std::endl;
-         return;
+      // (an output with a side of 0 is empty, which output_floats refuses)
+      if(shape.size() != 4 || shape[0] != 1) {
+         throw output_refused("the model's output is not [1, classes, height, width]");
       }
+      std::vector<float> widened;
+      const float* logits = output_floats(output_tensor, widened);
 
       // set results
       size_t* deeplab_result_obj = APITools_CreateObject(context, L"API.Onnx.DeepLabResult");
@@ -1367,7 +1405,6 @@ static void deeplab_image_inf(VMContext& context) {
       const int num_channel = (int)shape[1];
       const int H = (int)shape[2];
       const int W = (int)shape[3];
-      const float* logits = output_tensor.GetTensorData<float>();
 
       cv::Mat mask = argmax_colorize(logits, num_channel, H, W);
 
@@ -1399,7 +1436,7 @@ static void deeplab_image_inf(VMContext& context) {
 
       // set DeepLab metadata
       const cv::Size source_size(img.cols, img.rows);  // from your input image
-      const DeepLabSummary summary = process_deeplab_output(output_tensor, source_size);
+      const DeepLabSummary summary = process_deeplab_output(logits, shape, source_size);
 
       std::vector<size_t> class_results;
       class_results.reserve(summary.class_ids.size());
@@ -1495,7 +1532,7 @@ static void openpose_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1608,7 +1645,8 @@ static void openpose_image_inf(VMContext& context) {
          num_channel = std::min(total_channels, 26); 
       }
 
-      const float* base = outs[heat_i].GetTensorData<float>();
+      std::vector<float> widened;
+      const float* base = output_floats(outs[heat_i], widened);
       auto atHM = [&](size_t k, size_t y, size_t x) -> float {
          const size_t kk = k + channel_offset; // skips PAFs if needed
          // NCHW: [1, C_total, H, W]
@@ -1872,6 +1910,38 @@ static SLMModelInfo discover_slm_model(Ort::Session* session) {
    return info;
 }
 
+// Keeps the present keys and values (outputs 1 + 2i and 2 + 2i) for the next step. What is copied,
+// and fed back, is sized by the inputs' type and sizes: an output of others would be read past,
+// or cut short
+static void save_present_kv(std::vector<Ort::Value>& outputs, const SLMModelInfo& info,
+   std::vector<std::vector<std::vector<uint8_t>>>& cache, int64_t& seq_len)
+{
+   const size_t elem_size = info.kv_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4;
+   for(int i = 0; i < info.num_layers; ++i) {
+      const size_t key_idx = 1 + (size_t)i * 2;
+      const size_t val_idx = 2 + (size_t)i * 2;
+
+      const auto key_shape = outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
+      const size_t expected = key_shape.size() == 4 && key_shape[2] > 0 ?
+         (size_t)info.num_kv_heads * (size_t)key_shape[2] * (size_t)info.head_dim : 0;
+      for(const size_t at : { key_idx, val_idx }) {
+         const auto present = outputs[at].GetTensorTypeAndShapeInfo();
+         if(!expected || present.GetElementType() != info.kv_type || present.GetElementCount() != expected ||
+            (info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+             info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)) {
+            throw output_refused("the model's present keys and values are not of the past ones' type and sizes");
+         }
+      }
+      seq_len = key_shape[2];
+
+      const size_t n_bytes = expected * elem_size;
+      cache[i][0].resize(n_bytes);
+      cache[i][1].resize(n_bytes);
+      std::memcpy(cache[i][0].data(), outputs[key_idx].GetTensorRawData(), n_bytes);
+      std::memcpy(cache[i][1].data(), outputs[val_idx].GetTensorRawData(), n_bytes);
+   }
+}
+
 // sample_token lives in phi3_sampling.h -- a dependency-free header so its
 // numeric logic can be unit tested without ONNX Runtime or a model.
 #include "phi3_sampling.h"
@@ -1886,12 +1956,16 @@ static std::vector<float> extract_last_logits(Ort::Value& logits_tensor, int& vo
    // last-row offset so an unexpected shape yields an empty result rather than
    // an out-of-bounds vector read or a negative pointer offset.
    vocab_size = 0;
-   if(shape.size() < 3) {
+   if(shape.size() != 3 || shape[0] != 1) {
       return {};
    }
    const int seq_len = (int)shape[1];
    const int vocab = (int)shape[2];
    if(seq_len < 1 || vocab < 1) {
+      return {};
+   }
+   // (a batch of 0 has the shape and none of the numbers)
+   if(shape_info.GetElementCount() < (size_t)seq_len * (size_t)vocab) {
       return {};
    }
    vocab_size = vocab;
@@ -2133,6 +2207,9 @@ static void phi3_text_inf(VMContext& context) {
          // Extract logits and sample
          int vocab_size = 0;
          std::vector<float> last_logits = extract_last_logits(outputs[0], vocab_size);
+         if(vocab_size < 1) {
+            throw output_refused("the model's logits are not [1, sequence, vocabulary] of FP32 or FP16");
+         }
          int64_t next_token = sample_token(last_logits.data(), vocab_size, temperature);
 
          // Check EOS
@@ -2147,19 +2224,7 @@ static void phi3_text_inf(VMContext& context) {
 
          // Save present KV cache for next step
          if(use_kv_cache) {
-            for(int i = 0; i < model_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_shape = outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
-               kv_seq_len = key_shape[2];
-
-               size_t n_bytes = (size_t)model_info.num_kv_heads * kv_seq_len * model_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(outputs, model_info, kv_cache, kv_seq_len);
          }
       }
 
@@ -2241,7 +2306,7 @@ static bool phi3v_preprocess_image(
    int& num_img_tokens)
 {
    // Decode image
-   cv::Mat img = cv::imdecode(cv::Mat(jpeg_bytes), cv::IMREAD_COLOR);
+   cv::Mat img = image_imdecode(cv::Mat(jpeg_bytes), cv::IMREAD_COLOR);
    if(img.empty()) return false;
    cv::cvtColor(img, img, cv::COLOR_BGR2RGB);
 
@@ -2449,6 +2514,9 @@ static void phi3_vision_inf(VMContext& context) {
       auto vf_info = vision_outputs[0].GetTensorTypeAndShapeInfo();
       auto vf_shape = vf_info.GetShape();
       auto vf_type = vf_info.GetElementType();
+      if(vf_shape.size() != 3 || vf_shape[0] != 1 || vf_shape[1] < 1 || vf_shape[2] < 1) {
+         throw output_refused("the image tower's output is not [1, tokens, hidden]");
+      }
       int64_t vf_tokens = vf_shape[1];
       int64_t hidden_size = vf_shape[2];
       std::wcerr << L"=> Visual features: [" << vf_shape[0] << L"," << vf_tokens
@@ -2489,41 +2557,58 @@ static void phi3_vision_inf(VMContext& context) {
          embed_in_names, embed_inputs.data(), embed_inputs.size(),
          embed_out_names, 1);
 
-      // inputs_embeds: [1, seq_len, hidden_size]
-      auto embed_type = embed_outputs[0].GetTensorTypeAndShapeInfo().GetElementType();
+      // inputs_embeds: [1, seq_len, hidden_size]. The visual features are written into it, so
+      // it has to be of the image tower's hidden size and hold a row for each token
+      const auto check_embeds = [hidden_size](const Ort::Value& embeds, int64_t tokens) {
+         const auto shape = embeds.GetTensorTypeAndShapeInfo().GetShape();
+         if(shape.size() != 3 || shape[0] != 1 || shape[1] != tokens) {
+            throw output_refused("the text embedding's output is not [1, tokens, hidden]");
+         }
+         if(shape[2] != hidden_size) {
+            throw output_refused("the image tower's hidden size is not the text embedding's");
+         }
+      };
+      check_embeds(embed_outputs[0], seq_len);
+      // the features are written into the embeddings, in the embeddings' own type
+      const auto fuse = [&](Ort::Value& embeds) {
+         const auto embed_type = embeds.GetTensorTypeAndShapeInfo().GetElementType();
+         const auto known = [](ONNXTensorElementDataType type) {
+            return type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
+         };
+         if(!known(embed_type) || !known(vf_type)) {
+            throw output_refused("the image features and the text embeddings are not both FP32 or FP16");
+         }
 
-      // Step 5: Fuse visual features into embeddings at placeholder positions
-      if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 && vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-         uint16_t* embed_data = embed_outputs[0].GetTensorMutableData<uint16_t>();
-         const uint16_t* vf_data = vision_outputs[0].GetTensorData<uint16_t>();
-         for(int64_t i = 0; i < vf_tokens; ++i) {
-            std::memcpy(
-               embed_data + (img_start_pos + i) * hidden_size,
-               vf_data + i * hidden_size,
-               hidden_size * sizeof(uint16_t));
-         }
-      }
-      else if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-         float* embed_data = embed_outputs[0].GetTensorMutableData<float>();
-         if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-            const float* vf_data = vision_outputs[0].GetTensorData<float>();
-            for(int64_t i = 0; i < vf_tokens; ++i) {
-               std::memcpy(
-                  embed_data + (img_start_pos + i) * hidden_size,
-                  vf_data + i * hidden_size,
-                  hidden_size * sizeof(float));
+         const size_t first = (size_t)(img_start_pos * hidden_size);
+         const size_t count = (size_t)(vf_tokens * hidden_size);
+         if(embed_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            float* to = embeds.GetTensorMutableData<float>() + first;
+            if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+               std::memcpy(to, vision_outputs[0].GetTensorData<float>(), count * sizeof(float));
             }
-         }
-         else if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-            const uint16_t* vf_data = vision_outputs[0].GetTensorData<uint16_t>();
-            for(int64_t i = 0; i < vf_tokens; ++i) {
-               for(int64_t j = 0; j < hidden_size; ++j) {
-                  embed_data[(img_start_pos + i) * hidden_size + j] =
-                     half_to_float_u16(vf_data[i * hidden_size + j]);
+            else {
+               const uint16_t* from = vision_outputs[0].GetTensorData<uint16_t>();
+               for(size_t i = 0; i < count; ++i) {
+                  to[i] = half_to_float_u16(from[i]);
                }
             }
          }
-      }
+         else {
+            uint16_t* to = embeds.GetTensorMutableData<uint16_t>() + first;
+            if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
+               std::memcpy(to, vision_outputs[0].GetTensorData<uint16_t>(), count * sizeof(uint16_t));
+            }
+            else {
+               const float* from = vision_outputs[0].GetTensorData<float>();
+               for(size_t i = 0; i < count; ++i) {
+                  to[i] = f64_to_f16(from[i]);
+               }
+            }
+         }
+      };
+
+      // Step 5: Fuse visual features into embeddings at placeholder positions
+      fuse(embed_outputs[0]);
 
       // Step 6: Discover decoder model I/O
       SLMModelInfo decoder_info = discover_slm_model(decoder_session);
@@ -2642,23 +2727,14 @@ static void phi3_vision_inf(VMContext& context) {
 
          int vocab_size = 0;
          std::vector<float> last_logits = extract_last_logits(dec_outputs[0], vocab_size);
+         if(vocab_size < 1) {
+            throw output_refused("the model's logits are not [1, sequence, vocabulary] of FP32 or FP16");
+         }
          int64_t next_token = sample_token(last_logits.data(), vocab_size, temperature);
 
          // Save KV cache from prefill
          if(use_kv_cache) {
-            for(int i = 0; i < decoder_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_shape = dec_outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
-               kv_seq_len = key_shape[2];
-
-               size_t n_bytes = (size_t)decoder_info.num_kv_heads * kv_seq_len * decoder_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), dec_outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), dec_outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(dec_outputs, decoder_info, kv_cache, kv_seq_len);
          }
 
          bool is_eos = false;
@@ -2757,30 +2833,8 @@ static void phi3_vision_inf(VMContext& context) {
                embed_out_names, 1);
 
             // Re-fuse visual features
-            auto se_type = step_embed_out[0].GetTensorTypeAndShapeInfo().GetElementType();
-            if(se_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 && vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
-               uint16_t* ed = step_embed_out[0].GetTensorMutableData<uint16_t>();
-               const uint16_t* vd = vision_outputs[0].GetTensorData<uint16_t>();
-               for(int64_t i = 0; i < vf_tokens; ++i) {
-                  std::memcpy(ed + (img_start_pos + i) * hidden_size, vd + i * hidden_size, hidden_size * sizeof(uint16_t));
-               }
-            }
-            else if(se_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-               float* ed = step_embed_out[0].GetTensorMutableData<float>();
-               if(vf_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-                  const float* vd = vision_outputs[0].GetTensorData<float>();
-                  for(int64_t i = 0; i < vf_tokens; ++i) {
-                     std::memcpy(ed + (img_start_pos + i) * hidden_size, vd + i * hidden_size, hidden_size * sizeof(float));
-                  }
-               } else {
-                  const uint16_t* vd = vision_outputs[0].GetTensorData<uint16_t>();
-                  for(int64_t i = 0; i < vf_tokens; ++i) {
-                     for(int64_t j = 0; j < hidden_size; ++j) {
-                        ed[(img_start_pos + i) * hidden_size + j] = half_to_float_u16(vd[i * hidden_size + j]);
-                     }
-                  }
-               }
-            }
+            check_embeds(step_embed_out[0], step_seq);
+            fuse(step_embed_out[0]);
 
             dec_inputs.push_back(std::move(step_embed_out[0]));
 
@@ -2823,26 +2877,14 @@ static void phi3_vision_inf(VMContext& context) {
 
          int vocab_size = 0;
          std::vector<float> last_logits = extract_last_logits(dec_outputs[0], vocab_size);
+         if(vocab_size < 1) {
+            throw output_refused("the model's logits are not [1, sequence, vocabulary] of FP32 or FP16");
+         }
          int64_t next_token = sample_token(last_logits.data(), vocab_size, temperature);
 
          // Save KV cache
          if(use_kv_cache) {
-            for(int i = 0; i < decoder_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_info = dec_outputs[key_idx].GetTensorTypeAndShapeInfo();
-               auto key_shape = key_info.GetShape();
-               if(key_shape.size() >= 4) {
-                  kv_seq_len = key_shape[2];
-               }
-
-               size_t n_bytes = (size_t)decoder_info.num_kv_heads * kv_seq_len * decoder_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), dec_outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), dec_outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(dec_outputs, decoder_info, kv_cache, kv_seq_len);
          }
 
          bool is_eos = false;
@@ -2970,11 +3012,14 @@ static std::vector<FaceDet> scrfd_decode(
    // decode itself lives in scrfd_decode.h so it can be unit tested.
    std::vector<ScrfdTensor> tensors;
    tensors.reserve(outs.size());
+   // the numbers of the FP16 outputs, which outlive the decoding below
+   std::vector<std::vector<float>> widened(outs.size());
    for(size_t i = 0; i < outs.size(); ++i) {
       auto shape = outs[i].GetTensorTypeAndShapeInfo().GetShape();
       if(shape.size() < 2) continue;
       ScrfdTensor t;
-      t.data = outs[i].GetTensorData<float>();
+      // every dimension of a tensor that is not empty is 1 or more, so it holds rows x cols
+      t.data = output_floats(outs[i], widened[i]);
       t.rows = (long)shape[shape.size() - 2];
       t.cols = (long)shape[shape.size() - 1];
       tensors.push_back(t);
@@ -3055,7 +3100,8 @@ static std::vector<float> arcface_run(Ort::Session* rec, const cv::Mat& aligned)
 
    auto out_tensors = rec->Run(Ort::RunOptions{nullptr}, &in_name, &in_tensor, 1, &out_name, 1);
 
-   const float* data = out_tensors[0].GetTensorData<float>();
+   std::vector<float> widened;
+   const float* data = output_floats(out_tensors[0], widened);
    const size_t n    = out_tensors[0].GetTensorTypeAndShapeInfo().GetElementCount();
 
    std::vector<float> emb(data, data + n);
@@ -3112,7 +3158,7 @@ static void face_detect_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)img_sz, CV_8U, (void*)img_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) { std::wcerr << L"face_detect: failed to decode image" << std::endl; return; }
 
       PreprocInfo pp;
@@ -3157,7 +3203,7 @@ static void face_recognize_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)img_sz, CV_8U, (void*)img_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) { std::wcerr << L"face_recognize: failed to decode image" << std::endl; return; }
 
       PreprocInfo pp;

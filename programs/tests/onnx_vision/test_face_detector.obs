@@ -7,13 +7,21 @@
 #   obc -src test_face_detector.obs -lib @local_models
 #   obr test_face_detector.obe <folder with det_10g.onnx> <description.json> <image> [min_faces]
 #
-# The description is programs/frameworks/opencv_onnx/data/face_detect.json.
-# Exit: 0 = at least min_faces found, each with landmarks inside the image; 1 = failure.
+# The description is programs/frameworks/opencv_onnx/data/face_detect.json. The picture's faces
+# are upright.
+# Exit: 0 = at least min_faces found, each with its five landmarks where a face has them: in
+# the box (a tenth of it to spare), one eye left of the other and one mouth corner left of the
+# other, the eyes above the nose and the nose above the mouth. 1 = failure.
 ~~#
 
 use API.LocalModels, API.OpenCV, Collection, System.IO.Filesystem;
 
 class TestFaceDetector {
+	function : Fail(why : String) ~ Nil {
+		"FAIL: {$why}"->PrintLine();
+		Runtime->Exit(1);
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() < 3) {
 			"usage: test_face_detector <model folder> <description.json> <image> [min_faces]"->PrintLine();
@@ -53,23 +61,34 @@ class TestFaceDetector {
 			Runtime->Exit(1);
 		};
 
-		picture := Image->LoadColor(bytes);
-		width := picture->Columns()->ToFloat();
-		height := picture->Rows()->ToFloat();
 		each(i : faces) {
 			info := faces[i]->ToString();
 			"  [{$i}] {$info}"->PrintLine();
 			marks := faces[i]->GetLandmarks();
 			if(marks = Nil) {
-				"FAIL: a face with no landmarks"->PrintLine();
-				Runtime->Exit(1);
+				Fail("a face with no landmarks");
 			};
-			each(k : marks) {
-				limit := k % 2 = 0 ? width : height;
-				if(marks[k] < 0.0 | marks[k] > limit) {
-					"FAIL: a landmark outside the image"->PrintLine();
-					Runtime->Exit(1);
+			if(marks->Size() <> 10) {
+				Fail("a face without five landmarks");
+			};
+
+			box := faces[i];
+			spare_x := box->GetWidth() * 0.1;
+			spare_y := box->GetHeight() * 0.1;
+			for(k := 0; k < 10; k += 2;) {
+				x := marks[k];
+				y := marks[k + 1];
+				if(<>(x >= box->GetX() - spare_x & x <= box->GetX() + box->GetWidth() + spare_x &
+						y >= box->GetY() - spare_y & y <= box->GetY() + box->GetHeight() + spare_y)) {
+					Fail("a landmark outside its face");
 				};
+			};
+			# the eyes, the nose, the mouth's corners, as x, y
+			if(<>(marks[0] < marks[2] & marks[6] < marks[8])) {
+				Fail("left is not left of right");
+			};
+			if(<>(marks[1] < marks[5] & marks[3] < marks[5] & marks[5] < marks[7] & marks[5] < marks[9])) {
+				Fail("the eyes are not above the nose, or the nose not above the mouth");
 			};
 		};
 
