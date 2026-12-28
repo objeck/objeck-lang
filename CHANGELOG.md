@@ -780,6 +780,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **CoreML falls back to the CPU less readily** (ONNX). A session that fails is tried again on the CPU only when the
+  program named no `ep` and gave CoreML no options, and the second try keeps the session's own settings.
+
 - **A local model as an `AiModel`** (`API.AI`, new library `ai_api_local`). `LocalTextModel->New(folder)` runs a
   text model folder behind the same calls as a provider's model: `Generate`, `Stream`, `AiChat`,
   `StructuredCall`, `AiLog` record and replay, and `API.Agent`; nothing is sent anywhere. It takes

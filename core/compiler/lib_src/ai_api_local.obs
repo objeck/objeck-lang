@@ -80,6 +80,8 @@ reply->GetText()->PrintLine();
 		# which files the model was made from, settled when it opened: the folder its graph is in (in
 		# full), the graph's name, the folder's name for that place, the files that describe the model,
 		# and the size and time of every file the graph could name
+		@home : String;              # the folder itself, in full
+		@tokens : Map<String, String>;    # what the files of the special tokens held at the open
 		@graph_folder : String;
 		@graph_file : String;
 		@prefix : String;
@@ -168,11 +170,12 @@ reply->GetText()->PrintLine();
 			# A CoreML build that is not asked for CoreML runs on the cpu when CoreML cannot open a
 			# graph, without the session's settings and without saying which ran. So each is asked for
 			# by name, and the second keeps the settings
-			named := false;
+			# an "ep" with nothing under it is the generator's to refuse
+			unset := false;
 			if(config <> Nil) {
-				named := config->Has("ep");
+				unset := config->Has("ep") & config->Find("ep") = Nil;
 			};
-			if(@provider = Nil & fallback->Equals("coreml") & <>named) {
+			if(@provider = Nil & fallback->Equals("coreml") & <>unset) {
 				@provider := "coreml";
 				@generator := Opened(folder, config, @provider);
 				if(<>@generator->IsOpen() & option = Nil) {
@@ -201,7 +204,10 @@ reply->GetText()->PrintLine();
 			if(config <> Nil) {
 				keys := config->GetKeys()<String>;
 				each(key in keys) {
-					settings->Insert(key, config->Find(key));
+					# an "ep" that names none, under whatever letters, must not stand beside this one
+					if(<>key->ToLower()->Equals("ep")) {
+						settings->Insert(key, config->Find(key));
+					};
 				};
 			};
 			settings->Insert("ep", ep);
@@ -300,6 +306,7 @@ reply->GetText()->PrintLine();
 				set := @generator->SetChatTemplate(source);
 				if(set) {
 					@template_hash := HashText(source);
+					Reread();
 				};
 			};
 			return set;
@@ -368,7 +375,11 @@ reply->GetText()->PrintLine();
 		generation failed
 		~#
 		method : Exchange(request : AiRequest) ~ AiReply {
-			started := Now();
+			# with a log, the call began before this: the log was read to its end and the model identified
+			started := request->GetSince();
+			if(started <= 0) {
+				started := Now();
+			};
 			if(GetEndpoint() <> Nil) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "a local model has no endpoint to send to: take SetEndpoint off");
 			};
@@ -804,7 +815,13 @@ reply->GetText()->PrintLine();
 				return false;
 			};
 			c := text->Get(at);
-			return c = ' ' | c = '\n' | c = '\r' | c = '\t';
+			if(c = ' ' | c = '\n' | c = '\r' | c = '\t') {
+				return true;
+			};
+			# of any script: a template may strip one side only, and leaves the other side's where it was
+			one := String->New();
+			one->Append(c);
+			return one->Trim()->Size() = 0;
 		}
 
 		function : private : Add(set : IntVector, value : Int) ~ Nil {
@@ -876,10 +893,40 @@ reply->GetText()->PrintLine();
 			return path->Clone()->ReplaceAll('\\', '/');
 		}
 
+		# SetChatTemplate reads the folder's special tokens again: a file of them that is not the one of
+		# the open leaves no log able to say which model answers from here on
+		method : private : Reread() ~ Nil {
+			if(@graph_folder = Nil) {
+				return;
+			};
+			names := ["tokenizer_config.json", "special_tokens_map.json"];
+			each(i : names) {
+				if(<>@tokens->Find(names[i])->Equals(Held("{$@home}{$(names[i])}"))) {
+					@stale := "'{$(names[i])}' cannot be read as the model opened it: it has changed since it was opened";
+					if(@identity <> Nil) {
+						if(<>@identity->Has("changed")) {
+							@identity->Insert("changed", JsonElement->New(JsonElement->JsonType->TRUE));
+						};
+					};
+				};
+			};
+		}
+
+		# what a file holds, "none" when it is not there. By its words, not its size and time, which a
+		# change within a second keeps
+		function : private : Held(path : String) ~ String {
+			if(<>File->Exists(path)) {
+				return "none";
+			};
+			digest := Cipher.Hash->SHA256File(path);
+			return digest = Nil ? "unreadable" : digest->ToHexString();
+		}
+
 		# Notes, as the model opens, which files it was made from: the program may change its current
 		# folder afterwards, or the files themselves. Nothing is read here but a cache's manifest
 		method : private : Settle() ~ Nil {
 			folder := Full(@folder);
+			@home := folder;
 			graph := Slashed(@generator->GetGraphPath());
 			slash := graph->FindLast('/');
 			@graph_folder := Full(slash < 0 ? "./" : graph->SubString(slash + 1));
@@ -908,6 +955,12 @@ reply->GetText()->PrintLine();
 					@described->Insert(described[i], path);
 					See(path);
 				};
+			};
+			# the two a later template reads again, small ones
+			@tokens := Map->New()<String, String>;
+			names := ["tokenizer_config.json", "special_tokens_map.json"];
+			each(i : names) {
+				@tokens->Insert(names[i], Held("{$folder}{$(names[i])}"));
 			};
 			@snapshot := Snapshot(folder, "{$@graph_folder}{$@graph_file}");
 		}
@@ -1094,7 +1147,12 @@ reply->GetText()->PrintLine();
 				};
 				if(piece <> Nil) {
 					if(piece->Size() > 0) {
-						return AiPart->Text(piece);
+						part := AiPart->Text(piece);
+						if(@over) {
+							# the reply is here with its last piece: a stream closed now keeps it
+							part->Ends();
+						};
+						return part;
 					};
 				};
 			};

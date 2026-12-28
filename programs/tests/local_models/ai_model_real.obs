@@ -212,7 +212,9 @@ class AiModelReal {
 		Show("chat", first);
 		second := chat->Send("What is my name?");
 		Show("chat", second);
-		Check("a chat keeps its history", first->IsOk() & second->IsOk() & second->GetInputTokens() > first->GetInputTokens());
+		# the second prompt holds the first, the answer to it and the new turn
+		Check("a chat keeps its history", first->IsOk() & second->IsOk() &
+			second->GetInputTokens() > first->GetInputTokens() + first->GetOutputTokens());
 
 		model->SetOptions(Greedy(60));
 		result := Agent->New(model, ToolRegistry->New())->Run("What is 17 plus 25? Answer with the number only.");
@@ -227,6 +229,13 @@ class AiModelReal {
 
 		schema := JsonParser->TextToElement("{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"], \"additionalProperties\": false}");
 		asked := StructuredCall->New(model, schema)->Ask("What is the capital of France?");
+		# whether the answer fits is the model's doing; that it was asked and wrote one is ours
+		replies := asked->GetModelReplies();
+		ran := false;
+		if(replies->Size() > 0) {
+			ran := replies->Get(0)->GetOutputTokens() > 0;
+		};
+		Check("a structured call runs the model", ran);
 		if(asked->IsOk()) {
 			value := asked->GetValue()->ToString();
 			"structured: {$value}"->PrintLine();

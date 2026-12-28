@@ -462,6 +462,7 @@ extern "C" {
          // Users can override with their own path or pass an empty string to
          // disable. Note (per the ORT header): the cache key hashes the model
          // path — replacing a model file in place requires clearing the cache.
+         const bool caller_options = !provider_options.empty();
          auto cache_opt = provider_options.find("ModelCacheDirectory");
          if(cache_opt == provider_options.end()) {
             const char* home = getenv("HOME");
@@ -480,15 +481,16 @@ extern "C" {
 
          // Try CoreML first, fall back to CPU if it fails
          // (CoreML EP has issues with models using external data files).
-         // The fallback is the macOS default and is announced; a caller that NAMED
-         // ep=coreml asked for CoreML specifically and gets the error instead.
+         // The fallback is the macOS default and is announced; a caller that NAMED a
+         // provider, or gave CoreML options, asked for that and gets the error instead.
+         // The session's own settings hold for the second try as for the first.
          const Ort::Session* session = nullptr;
          try {
             if(ep == "coreml") session_options.AppendExecutionProvider("CoreML", provider_options);
             session = new Ort::Session(*ort_env, model_path.c_str(), session_options);
          }
          catch(const std::exception& e) {
-            if(explicit_ep && ep == "coreml") {
+            if(explicit_ep || caller_options) {
                throw;
             }
             std::wcerr << L"=> CoreML session failed (" << BytesToUnicode(e.what())
@@ -496,6 +498,7 @@ extern "C" {
             Ort::SessionOptions cpu_options;
             cpu_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             cpu_options.SetExecutionMode(ExecutionMode::ORT_PARALLEL);
+            apply_session_options(cpu_options, tuning_options);
             session = new Ort::Session(*ort_env, model_path.c_str(), cpu_options);
          }
 #else

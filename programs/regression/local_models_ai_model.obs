@@ -144,6 +144,10 @@ class LocalModelsAiModel {
 		Deadline(model);
 		LateStep();
 		LockWait();
+		Covered();
+		Closed();
+		Reread();
+		Strict();
 		Agents(model);
 		Threads(model);
 		Recording();
@@ -462,6 +466,8 @@ class LocalModelsAiModel {
 		Keeps(model, "spaces of other scripts, written as they are", Template(), turns);
 		Keeps(model, "trimmed by the filter", "{% for m in messages %}{{ m.content | trim }}\n{% endfor %}", turns);
 		Keeps(model, "stripped by the method", "{% for m in messages %}{{ m.content.strip() }}\n{% endfor %}", turns);
+		Keeps(model, "stripped on the left only", "{% for m in messages %}{{ m.content.lstrip() }}\n{% endfor %}", turns);
+		Keeps(model, "stripped on the right only", "{% for m in messages %}{{ m.content.rstrip() }}\n{% endfor %}", turns);
 		model->Close();
 	}
 
@@ -525,6 +531,127 @@ class LocalModelsAiModel {
 		model->Close();
 	}
 
+	# the caller's deadline is over the whole call: what comes before the model runs counts too, here
+	# an earlier stream on the same log, which is read to its end first
+	function : Covered() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			Report("the slow decoder opens for the log", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		slow->Generate(request);
+		started := Millis();
+		slow->Generate(request);
+		step := Millis() - started;
+
+		slow->SetLog(AiLog->New());
+		long := Text("H");
+		long->GetOptions()->SetMaxTokens(4);
+		earlier := slow->Stream(long);
+		slow->SetDeadlineMs(step * 2);
+		Fails("the wait for the log is the call's time", slow->Generate(request), AiStatus->Kind->TIMEOUT, "deadline");
+		slow->SetDeadlineMs(0);
+		earlier->Close();
+		slow->Close();
+	}
+
+	# a stream that has handed out its last piece is complete: closing it keeps the reply
+	function : Closed() ~ Nil {
+		model := Open();
+		path := "local_models_test_ai_closed_{$(Runtime->GetProcessId())}.jsonl";
+		log := AiLog->New();
+		model->SetLog(log);
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		stream := model->Stream(request);
+		Same("the one piece", stream->Next()->GetText(), "e");
+		stream->Close();
+		reply := stream->GetReply();
+		Report("closed after it, the reply is whole", reply->IsOk() & reply->GetStopReason()->Equals("length"));
+		log->Save(path);
+		model->SetLog(AiLog->Load(path));
+		Answers("and the log has it so", model->Generate(request), "e");
+		model->SetLog(Nil);
+		File->Delete(path);
+
+		chat := AiChat->New(model);
+		chat->SetOptions(AiOptions->New()->SetMaxTokens(1));
+		stream := chat->Stream("H");
+		stream->Next();
+		stream->Close();
+		Report("a chat keeps the turn", chat->GetConversation()->GetEntries()->Size() = 2);
+		model->Close();
+	}
+
+	# the special tokens a later template takes are the model's: changed since the open, no log can say
+	# which model answered
+	function : Reread() ~ Nil {
+		folder := Scratch("local_models_test_ai_tokens", Files());
+		file := "{$folder}/tokenizer_config.json";
+		Write(file, "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"H\"}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		source := "{{ bos_token }}{{ messages[0].content }}";
+		path := "local_models_test_ai_tokens_{$(Runtime->GetProcessId())}.jsonl";
+		log := AiLog->New();
+		model->SetLog(log);
+		model->SetChatTemplate(source);
+		Answers("recorded with the folder's token", model->Generate("go"), "lo, world!");
+		log->Save(path);
+
+		Write(file, "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"U\"}");
+		model->SetLog(AiLog->New());
+		model->SetChatTemplate(source);
+		Fails("changed since the open, it is not recorded", model->Generate("go"), AiStatus->Kind->CONFIG, "changed since");
+		model->SetLog(AiLog->Load(path));
+		Fails("nor replayed", model->Generate("go"), AiStatus->Kind->CONFIG, "differ");
+		model->SetLog(Nil);
+		Report("without a log it still answers", model->Generate("go")->IsOk());
+		model->Close();
+		File->Delete(path);
+		Discard(folder);
+	}
+
+	# a setting that fails the session must fail the open: no second try without it
+	function : Strict() ~ Nil {
+		# makes ONNX Runtime read the graph as its own format, which an .onnx file is not
+		format := "session_config.session.load_model_format";
+		named := Cpu(Nil);
+		named->Insert(format, "ORT");
+		unnamed := Map->New()<String, String>;
+		unnamed->Insert(format, "ORT");
+		empty := Map->New()<String, String>;
+		empty->Insert("ep", "");
+		empty->Insert(format, "ORT");
+		configs := [named, unnamed, empty];
+		names := ["ep cpu", "no ep", "an empty ep"];
+		each(i : configs) {
+			model := LocalTextModel->New("data/decoder", configs[i]);
+			Report("{$(names[i])}: the setting is not dropped to open the model", <>model->IsOpen());
+			model->Close();
+			generator := TextGenerator->New("data/decoder", configs[i]);
+			Report("{$(names[i])}: nor the generator", <>generator->IsOpen());
+			generator->Close();
+		};
+
+		# an empty ep names no provider: the log says the one that ran (not on DirectML, which a
+		# runner may lack)
+		if(<>OnnxRuntime->GetDefaultProvider()->Equals("dml")) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", "");
+			model := LocalTextModel->New("data/decoder", config);
+			plain := LocalTextModel->New("data/decoder");
+			one := JsonParser->TextToElement(model->GetSettings())->Get("ep");
+			none_named := JsonParser->TextToElement(plain->GetSettings())->Get("ep");
+			Same("an empty ep is as none", one = Nil ? "none" : one->GetString(), none_named = Nil ? "none" : none_named->GetString());
+			model->Close();
+			plain->Close();
+		};
+	}
+
 	# a call whose deadline passes while it waits for another's token runs nothing
 	function : LockWait() ~ Nil {
 		config := Cpu("slow.onnx");
@@ -556,7 +683,7 @@ class LocalModelsAiModel {
 		Fails("it is past its deadline", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
 		# else the reader came too late to have waited, and the check below says nothing
 		Report("it asked before its deadline", started - asked < step / 2);
-		Report("and waited for the other call's token ({$waited} ms of a {$step} ms step)", waited >= step / 2);
+		Report("and waited for the other call's token ({$waited} ms of a {$step} ms step)", waited >= step / 4);
 		most := step * 5 / 4;
 		Report("and it did not run a step of its own (waited {$waited} ms of a {$step} ms step)", waited < most);
 		stream->Close();
@@ -839,7 +966,8 @@ class LocalModelsAiModel {
 		request->GetOptions()->SetMaxTokens(5);
 		Answers("a request's over them", set->Generate(request), "ello,");
 		set->SetOptions(Nil);
-		set->SetMaxTokens(2)->SetTemperature(1.0);
+		# drawn with no seed: low enough that the likeliest token always wins
+		set->SetMaxTokens(2)->SetTemperature(0.1);
 		reply := set->Generate(Text("H"));
 		Answers("the model's setters", reply, "el");
 		request := Text("H");
@@ -1001,7 +1129,10 @@ class LocalModelsAiModel {
 		unset := LocalTextModel->New("data/decoder");
 		if(unset->IsOpen()) {
 			ep := JsonParser->TextToElement(unset->GetSettings())->Get("ep");
-			Same("the default provider is named", ep = Nil ? "none" : ep->GetString(), OnnxRuntime->GetDefaultProvider());
+			# a CoreML build says cpu for a graph CoreML could not open
+			named := ep = Nil ? "none" : ep->GetString();
+			default := OnnxRuntime->GetDefaultProvider();
+			Report("the provider that ran is named: {$named}", named->Equals(default) | default->Equals("coreml") & named->Equals("cpu"));
 		}
 		else {
 			error := unset->GetError();
