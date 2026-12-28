@@ -379,6 +379,19 @@ class Test {
 		Reads("we march 5 miles", "we march five miles");
 		Reads("I saw 5 March banners.", "I saw five March banners.");
 		Reads("April 31", "April thirty-one");
+
+		# "October 12" is a date only when the number cannot be counting what follows
+		Reads("In October 12 people joined the team.", "In October twelve people joined the team.");
+		Reads("In July 20 km of road were repaved.", "In July twenty kilometers of road were repaved.");
+		Reads("On May 5 people left, on October 12 we met",
+			"On May five people left, on October twelve we met");
+		Reads("Jan. 5 people; October 12 (Monday)", "Jan. five people; October twelve (Monday)");
+		Reads("Due October 12\npeople said", "Due October twelve\npeople said");
+		Reads("October 12, we met. (October 12) On May 5.",
+			"October twelfth, we met. (October twelfth) On May fifth.");
+		Reads("October 12th people, October 12, 2026 people, July 20 2026 km",
+			"October twelfth people, October twelfth, twenty twenty-six people, July twentieth twenty twenty-six km");
+		Reads("Due October 12", "Due October twelfth");
 	}
 
 	function : Units() ~ Nil {

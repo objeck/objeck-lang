@@ -47,9 +47,11 @@ bundle API.LocalModels {
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
-	  date, but for "March", "April", "May", "June", "August", "Jan" and "Mar", which need "5th",
-	  a year or "on" before them. A month and its day, and a title and its name, are
-	  read together only on one line. A numeric date that does not exist is left as written.
+	  date only if the number is written "5th", or a year, punctuation or the end of the text
+	  follows it: in "October 12 people" it counts the people. "March", "April", "May",
+	  "June", "August", "Jan" and "Mar" also need "5th", a year or "on" before them. A month
+	  and its day, and a title and its name, are read together only on one line. A numeric
+	  date that does not exist is left as written.
 	- Units after a number, attached or after a space on the same line (as "million" after
 	  a price must be): km, cm, mm, kg, mg, lb, lbs, oz, ft,
 	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
@@ -2365,6 +2367,11 @@ bundle API.LocalModels {
 						};
 					};
 					if(day > Days(MonthNumber(month), year)) {
+						return 0;
+					};
+					# "In October 12 people joined": a bare number that a word follows may be
+					# counting it
+					if(year < 0 & tail->Size() = 0 & i + 2 < count & IsDigit(word->Get(word->Size() - 1))) {
 						return 0;
 					};
 					# "May 5 people": without "Jan.", "5th", a year or "on", not surely a date

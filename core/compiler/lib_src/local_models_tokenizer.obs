@@ -1042,9 +1042,19 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					bytes := IntVector->New();
 					each(token in tokens) {
 						points := token->GetPoints();
+						# as Hugging Face does, a Unigram piece with a character outside the byte
+						# alphabet stands for itself
+						whole := false;
+						if(@unigram) {
+							each(i : points) {
+								if(points[i] >= 324 | @char_bytes[points[i]] < 0) {
+									whole := true;
+								};
+							};
+						};
 						each(i : points) {
 							cp := points[i];
-							if(cp < 324 & @char_bytes[cp] >= 0) {
+							if(<>whole & cp < 324 & @char_bytes[cp] >= 0) {
 								bytes->AddBack(@char_bytes[cp]);
 							}
 							else {

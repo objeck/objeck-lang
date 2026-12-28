@@ -236,7 +236,7 @@ Some readings are still choices, and can be wrong for your text:
 
 - A date written with slashes is month first (US) unless that is impossible.
 - A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
-- Another capitalized month followed by a number from 1 to 31 is read as a date, so `October 3 miles` becomes `October third miles`. The two must be on one line.
+- A month and a number (`October 12`) are a date only where the number cannot be counting what follows: it is written `12th`, or a year, punctuation or the end of the text follows. So in `October 12 people` and `July 20 km` the number stays a count, and so it does in `on October 12 we met`, `October 12 (Monday)` and at the end of a line. `March`, `April`, `May`, `June`, `August`, `Jan` and `Mar` also need `12th`, a year or `on` before them. A four-digit number after the day is taken for a year, so `October 12 2000 people` is still read as a date.
 - A number is read together with the next word (a unit, `million`, `am`, `UTC`, a month) only on one line, as are a title and its name. A year on the next line belongs to a date only after a comma. A scale or a currency on the next line is not read with an amount; it makes the amount stay as written.
 
 What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
