@@ -1404,9 +1404,6 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				if(piece = Nil) {
 					return Fail("tokenizer.json's vocabulary entry {$i} is not a token and a score");
 				};
-				if(@ids->Find(piece) <> Nil) {
-					return Fail("tokenizer.json's vocabulary has the token '{$piece}' twice");
-				};
 				number := score->GetString();
 				if(point <> '.') {
 					number := number->ReplaceAll('.', point);
@@ -1416,15 +1413,21 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					least := @scores[i];
 				};
 				@tokens[i] := piece;
+				# of a piece written twice the later entry counts, as in tokenizers
 				@ids->Insert(piece, IntRef->New(i));
 				@token_count += 1;
-				points := TextUnicode->Points(piece);
 				# the encoder's work at each character grows with the longest piece
-				if(points->Size() > 256) {
+				if(TextUnicode->Points(piece)->Size() > 256) {
 					return Fail("tokenizer.json's vocabulary has a token longer than 256 characters");
 				};
-				if(points->Size() > 0) {
-					@pieces->Add(TokenizerAdded->New(points, i, false, false));
+			};
+			# the trie keeps the first of two, so only the entry that counts goes in
+			for(i := 0; i < count; i += 1;) {
+				if(@ids->Find(@tokens[i])->Get() = i) {
+					points := TextUnicode->Points(@tokens[i]);
+					if(points->Size() > 0) {
+						@pieces->Add(TokenizerAdded->New(points, i, false, false));
+					};
 				};
 			};
 			@unk_id := unk;

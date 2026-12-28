@@ -154,6 +154,7 @@ goes on. Remove an entry in the change that fixes it.
 | A very wide `Sequence` of regular-expression `Replace` steps is accepted and slow | 10,000 steps that map `a` to `a` read a 100,000 character input about a billion positions in all; each step is within the pattern and growth limits | Do not load such a file |
 | Streaming loses a character a contrived decoder chain keeps | With `ByteLevel` then `Metaspace` whose replacement is U+FFFD and `prepend_scheme: always`, `Decode` of the tokens `Ã` and `©` gives `é`; a `TokenizerStream` gives nothing: the window closes on the provisional U+FFFD that Metaspace removes | Use `Decode` |
 | `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
+| `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
 | The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Generic cast check tests

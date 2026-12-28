@@ -238,7 +238,6 @@ class Test {
 		Refused("an unk_id past the end", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":1,\"vocab\":[[\"a\",0]]}}"), "unk_id");
 		Refused("an entry that is not a pair", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\"]]}}"), "score");
 		Refused("a score that is text", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",\"0\"]]}}"), "score");
-		Refused("a token twice", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",0],[\"a\",1]]}}"), "twice");
 		Refused("a pre-tokenizer not run",
 			Open("{\"pre_tokenizer\":{\"type\":\"WhitespaceSplit\"},\"model\":{$model}}"), "WhitespaceSplit");
 		Refused("Metaspace with prepend_scheme first",
@@ -284,6 +283,15 @@ class Test {
 		Gives(tokenizer, "unknown characters are one unknown piece", "axyzb", "1 0 2");
 		Gives(tokenizer, "only unknown characters", "xyz", "0");
 		Gives(tokenizer, "nothing", "", "");
+
+		# of a piece written twice the later entry counts, its id and its score
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-5],[\"a\",-1]]}}");
+		Gives(tokenizer, "a piece twice", "a", "2");
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"a\",-10],[\"aa\",-5]]}}");
+		Gives(tokenizer, "a piece twice, the later score lower", "aa", "3");
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-10],[\"a\",-1],[\"aa\",-5]]}}");
+		Gives(tokenizer, "a piece twice, the later score higher", "aa", "2 2");
+		Check("the earlier id keeps its piece", tokenizer->GetToken(1)->Equals("a") & tokenizer->GetId("a") = 2);
 
 		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":true,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"<0x78>\",0],[\"<0x79>\",0]]}}");
 		Gives(tokenizer, "a run of unknown characters as its bytes", "axyxa", "1 2 3 2 1");

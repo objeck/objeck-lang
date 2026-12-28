@@ -286,7 +286,26 @@ class Test {
 	function : Money() ~ Nil {
 		Reads("$5 $1 $0 $5.00", "five dollars one dollar zero dollars five dollars");
 		Reads("$1.01 $0.99 $0.01 $2.50", "one dollar and one cent ninety-nine cents one cent two dollars and fifty cents");
-		Reads("$5.5 $5.555", "five point five dollars five point five five five dollars");
+		Reads("$5.5 $5.55555", "five point five dollars five point five five five five five dollars");
+		# three digits after one point are thousands in much of Europe
+		Kept("The German invoice total is \u20AC1.250 (German number format).");
+		Kept("$5.555, \u20AC1.250, \u20AC1.250,50, $2.500, \u00A312.345 and \u20AC999.999.");
+		Kept("-\u20AC1.250");
+		Kept("\u20AC1.250 million");
+		Kept("$1.250bn and \u20AC1.250k");
+		Kept("\u20AC1.250 to \u20AC2.500, \u20AC1.250.000, \u20AC12,50.");
+		Kept("The total was 1.250 \u20AC in all.");
+		Kept("EUR 1.250 is due, as is (USD): 1.250 and \u00A3 1.250.");
+		Kept("They owe 1.250 euros.");
+		Kept("It is -2.500 dollars.");
+		Kept("A 3.500 million pounds deal.");
+		Kept("Cost: 4.125 Mio. \u20AC.");
+		# these can only be English
+		Reads("$0.125 or $.125", "zero point one two five dollars or point one two five dollars");
+		Reads("$1,234.567, $1234.567", "one thousand two hundred thirty-four point five six seven dollars, one thousand two hundred thirty-four point five six seven dollars");
+		Reads("$1,250 and $1.25", "one thousand two hundred fifty dollars and one dollar and twenty-five cents");
+		# a number that is no sum of money is read as before
+		Reads("It ran 1.250 seconds.", "It ran one point two five zero seconds.");
 		Reads("$1,234.56", "one thousand two hundred thirty-four dollars and fifty-six cents");
 		Reads("-$5", "minus five dollars");
 		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros ¥500");
