@@ -974,6 +974,8 @@ class OllamaHttpTest {
 		TestCloud();
 		TestModels();
 		TestReplyShapes();
+		TestCallIds();
+		TestPrecedence();
 		TestReplyAllowances();
 		TestProgressShapes();
 		TestEchoedKey();
@@ -1783,6 +1785,80 @@ class OllamaHttpTest {
 		return Asks("scripted", Server())->Stream(AiRequest->Completion("hi"))->GetReply();
 	}
 
+	# the history sent back for a reply and the results of its calls, one for each call
+	function : History(model : OllamaModel, reply : AiReply) ~ JsonElement {
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		conversation->AddAssistant(reply, "ollama");
+		calls := Calls(reply);
+		each(i : calls) {
+			conversation->AddToolResult(calls->Get(i)->GetId(), calls->Get(i)->GetName(), "done", false);
+		};
+		return model->BuildBody(AiRequest->New(conversation))->Get("messages");
+	}
+
+	# the id a sent call carries, or "" for none
+	function : SentId(messages : JsonElement, at : Int) ~ String {
+		call := messages->Get(1)->Get("tool_calls")->Get(at);
+		return call->Has("id") ? call->Get("id")->GetString() : "";
+	}
+
+	# the id a sent result carries, or "" for none
+	function : ResultId(messages : JsonElement, at : Int) ~ String {
+		result := messages->Get(2 + at);
+		return result->Has("tool_call_id") ? result->Get("tool_call_id")->GetString() : "";
+	}
+
+	# a server may spell its ids as this model spells the ones it makes up
+	function : TestCallIds() ~ Nil {
+		"-- call ids"->PrintLine();
+		given := "{\"id\":\"ollama_call_1\",\"function\":{\"name\":\"a\",\"arguments\":{}}}";
+		bare := "{\"function\":{\"name\":\"b\",\"arguments\":{}}}";
+		head := "{\"message\":{\"role\":\"assistant\",\"tool_calls\":[";
+		tail := "]},\"done\":true}";
+
+		model := Asks("m", Server());
+		reply := model->ParseBody(head + given + tail);
+		sent := History(model, reply);
+		Check("a server's id goes back with its call and its result, however it is spelled",
+			reply->IsOk() & Same(SentId(sent, 0), "ollama_call_1") & Same(ResultId(sent, 0), "ollama_call_1"));
+		reply := model->ParseBody(head + bare + tail);
+		sent := History(model, reply);
+		Check("an id made up here does not", reply->IsOk() & Same(SentId(sent, 0), "") & Same(ResultId(sent, 0), ""));
+		calls := Calls(reply);
+		Check("and is not one the server has given", calls->Size() = 1 & <>Same(calls->Get(0)->GetId(), "ollama_call_1"));
+
+		# the id is to be made up for the call before the one the server gave it to
+		model := Asks("m", Server());
+		reply := model->ParseBody(head + bare + "," + given + tail);
+		calls := Calls(reply);
+		Check("a made-up id is not one the same answer gives", reply->IsOk() & calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Check("the two differ", <>Same(calls->Get(0)->GetId(), calls->Get(1)->GetId()));
+			sent := History(model, reply);
+			Check("only the server's goes back",
+				Same(SentId(sent, 0), "") & Same(ResultId(sent, 0), "")
+				& Same(SentId(sent, 1), "ollama_call_1") & Same(ResultId(sent, 1), "ollama_call_1"));
+		};
+		reply := StreamedChat([head + bare + "]},\"done\":false}", head + given + tail]);
+		calls := Calls(reply);
+		Check("nor one a later line of a stream gives",
+			reply->IsOk() & calls->Size() = 2 & <>Same(calls->Get(0)->GetId(), calls->Get(1)->GetId()));
+	}
+
+	# the model's raw options do not win over what one request sets
+	function : TestPrecedence() ~ Nil {
+		"-- a request's settings over the model's"->PrintLine();
+		model := Asks("m", Server());
+		model->SetOptions(AiOptions->New()->Set("options", JsonParser->TextToElement("{\"temperature\":0.8,\"num_ctx\":4096}")));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetTemperature(0.1);
+		reply := model->Generate(request);
+		options := Mock->Last()->GetJson()->Get("options");
+		Check("what is sent has the request's temperature and the model's num_ctx", reply->IsOk()
+			& Near(options->Get("temperature")->GetFloat(), 0.1) & options->Get("num_ctx")->GetInt() = 4096);
+	}
+
 	function : TestReplyShapes() ~ Nil {
 		"-- replies that hold a value of the wrong kind"->PrintLine();
 		# a key of an earlier case was "true", and a short key is struck from every later error as a word, so
@@ -1892,7 +1968,18 @@ class OllamaHttpTest {
 			Check("each is the image's bytes", same);
 		};
 		reply := StreamedChat([Entry("\"token\":null,\"logprob\":null,\"bytes\":null,\"top_logprobs\":null")]);
-		Check("logprob members may be null", reply->IsOk() & reply->GetLogprobs()->Size() = 1);
+		Check("logprob members may be null, and no probability is made up", reply->IsOk() & reply->GetLogprobs()->Size() = 0);
+
+		# 0.0 is certainty: an entry the server sent no number for is left out, as is such an alternative
+		reply := StreamedChat([AtTop("\"done\":true,\"logprobs\":[{\"token\":\"a\",\"logprob\":-0.5,\"top_logprobs\":[{\"token\":\"b\",\"logprob\":null},{\"token\":\"c\"},{\"token\":\"d\",\"logprob\":-2}]},{\"token\":\"e\",\"logprob\":null},{\"token\":\"f\"},{\"token\":\"g\",\"logprob\":0}]")]);
+		odds := reply->GetLogprobs();
+		Check("only the entries that have a number", reply->IsOk() & odds->Size() = 2);
+		if(odds->Size() = 2) {
+			alternatives := odds->Get(0)->GetAlternatives();
+			Check("and only the alternatives that have one",
+				alternatives->Size() = 1 & Same(alternatives->Get(0)->GetToken(), "d"));
+			Check("a sent 0 stands", Same(odds->Get(1)->GetToken(), "g") & Near(odds->Get(1)->GetLogprob(), 0.0));
+		};
 
 		reply := StreamedCompletion(["{\"response\":\"ok\",\"done\":false,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]}",
 			"{\"response\":\"\",\"done\":true}"]);

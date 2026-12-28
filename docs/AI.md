@@ -1272,7 +1272,9 @@ addresses, masking, errors and logs, and take only what their API has: `SetDimen
 [library page](libraries/ai_api.md#embeddings) has the table).
 
 **Options.** A request's own options win over the model's (`model->SetOptions`), which win over the older
-setters of a provider model (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`). A value out of range is
+setters of a provider model (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`). That holds for a raw
+member too (`Set`): what a request sets by name wins over one the model's options set in the same place, so
+`SetTemperature(0.1)` on a request beats a `temperature` inside the model's `Set("options", ...)`. A value out of range is
 a `CONFIG` failure. `SetLenient(true)` leaves out options a model can't send and names them in
 `reply->GetDropped()`; it never leaves out a part, a tool or server-side state. A request's `SetLenient(false)`
 wins over a model's `true`, and a tool's `SetStrict(false)` is sent as that, not left to the provider.

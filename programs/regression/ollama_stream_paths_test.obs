@@ -5,7 +5,7 @@ A recorded Ollama stream (OllamaModel->ParseStream and ParseCompletionStream) an
 from a server (OllamaModel->Stream) take and refuse the same bodies. Each body is served over
 loopback and also given to the offline reader: a good one gives the same text, thinking and
 pieces both ways, and a wrong one (cut off, out of order, going on after its end, not of its
-shape, larger than a line may be) fails both ways with the same kind. No model, no key, no
+shape, larger than a line may be) fails both ways with the same kind, after the same pieces. No model, no key, no
 network beyond 127.0.0.1.
 ~#
 use API.AI;
@@ -138,17 +138,9 @@ class OllamaStreamPathsTest {
 		};
 	}
 
-	# both fail, with one kind, and hand out no more than the other does
-	function : Refused(name : String, body : String, completion : Bool, kind : String) ~ Nil {
-		live := Told(Live(body, completion));
-		recorded := Told(Recorded(body, completion));
-		fails := "|false|{$kind}|";
-		Check("{$name}: refused from a server", live->Has(fails));
-		Check("{$name}: refused recorded", recorded->Has(fails));
-		if(<>live->Has(fails) | <>recorded->Has(fails)) {
-			"    live: {$live}"->PrintLine();
-			"    recorded: {$recorded}"->PrintLine();
-		};
+	# both fail, with one kind, after handing out the same pieces, and with a reply that says nothing
+	function : Refused(name : String, body : String, completion : Bool, kind : String, pieces : String) ~ Nil {
+		Same(name, body, completion, "{$pieces}|false|{$kind}||0|0");
 	}
 
 	function : Line(members : String) ~ String {
@@ -176,31 +168,31 @@ class OllamaStreamPathsTest {
 		Same("lines ended with CR LF", (thought + a + b + done)->ReplaceAll("\n", "\r\n"), false, good);
 		Same("no newline after the last line", thought + a + b + done->SubString(done->Size() - 1), false, good);
 
-		Refused("an empty body", "", false, "TRANSPORT");
-		Refused("no line that says done", a + b, false, "TRANSPORT");
-		Refused("a last line cut short", a + done->SubString(done->Size() - 12), false, "PROTOCOL");
-		Refused("a line that is not JSON", a + "nonsense\n" + done, false, "PROTOCOL");
-		Refused("a line that is a list", a + "[1]\n" + done, false, "PROTOCOL");
-		Refused("a member twice", a + "{\"done\":false,\"done\":true}\n", false, "PROTOCOL");
-		Refused("an error line", a + "{\"error\":\"it broke\"}\n", false, "PROTOCOL");
-		Refused("an error after the end", a + done + "{\"error\":\"it broke\"}\n", false, "TRANSPORT");
-		Refused("text after the end", a + done + b, false, "TRANSPORT");
-		Refused("a second end", a + done + done, false, "TRANSPORT");
-		Refused("an end and no reply", Line("\"done\":true,\"done_reason\":\"stop\""), false, "PROTOCOL");
+		Refused("an empty body", "", false, "TRANSPORT", "");
+		Refused("no line that says done", a + b, false, "TRANSPORT", "text[Hel]text[lo]");
+		Refused("a last line cut short", a + done->SubString(done->Size() - 12), false, "PROTOCOL", "text[Hel]");
+		Refused("a line that is not JSON", a + "nonsense\n" + done, false, "PROTOCOL", "text[Hel]");
+		Refused("a line that is a list", a + "[1]\n" + done, false, "PROTOCOL", "text[Hel]");
+		Refused("a member twice", a + "{\"done\":false,\"done\":true}\n", false, "PROTOCOL", "text[Hel]");
+		Refused("an error line", a + "{\"error\":\"it broke\"}\n", false, "PROTOCOL", "text[Hel]");
+		Refused("an error after the end", a + done + "{\"error\":\"it broke\"}\n", false, "TRANSPORT", "text[Hel]");
+		Refused("text after the end", a + done + b, false, "TRANSPORT", "text[Hel]");
+		Refused("a second end", a + done + done, false, "TRANSPORT", "text[Hel]");
+		Refused("an end and no reply", Line("\"done\":true,\"done_reason\":\"stop\""), false, "PROTOCOL", "");
 		Refused("a reason for being done before the end",
-			Line("\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false,\"done_reason\":\"stop\"") + done, false, "PROTOCOL");
+			Line("\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false,\"done_reason\":\"stop\"") + done, false, "PROTOCOL", "");
 		Refused("a count that goes down",
-			Line("\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false,\"eval_count\":9") + done, false, "PROTOCOL");
+			Line("\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false,\"eval_count\":9") + done, false, "PROTOCOL", "text[x]");
 		Refused("another model part way",
-			a + "{\"model\":\"other\",\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false}\n" + done, false, "PROTOCOL");
-		Refused("a completion's line in a chat", a + Line("\"response\":\"x\",\"done\":false") + done, false, "PROTOCOL");
-		Refused("content that is a number", Line("\"message\":{\"role\":\"assistant\",\"content\":7},\"done\":false") + done, false, "PROTOCOL");
+			a + "{\"model\":\"other\",\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false}\n" + done, false, "PROTOCOL", "text[Hel]");
+		Refused("a completion's line in a chat", a + Line("\"response\":\"x\",\"done\":false") + done, false, "PROTOCOL", "text[Hel]");
+		Refused("content that is a number", Line("\"message\":{\"role\":\"assistant\",\"content\":7},\"done\":false") + done, false, "PROTOCOL", "");
 		Refused("a speaker that is not the assistant",
-			Line("\"message\":{\"role\":\"user\",\"content\":\"x\"},\"done\":false") + done, false, "PROTOCOL");
+			Line("\"message\":{\"role\":\"user\",\"content\":\"x\"},\"done\":false") + done, false, "PROTOCOL", "");
 		call := Line("\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":false");
 		Same("a tool call", call + done, false, "tool_call[f]|true|NONE||5|2");
-		Refused("one call id twice", call + call + done, false, "PROTOCOL");
-		Refused("a call and then a cut", call, false, "TRANSPORT");
+		Refused("one call id twice", call + call + done, false, "PROTOCOL", "");
+		Refused("a call and then a cut", call, false, "TRANSPORT", "");
 		long := String->New();
 		piece := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 		while(piece->Size() < 1048576) {
@@ -212,8 +204,8 @@ class OllamaStreamPathsTest {
 		live := Told(Live(Said(long) + done, false));
 		recorded := Told(Recorded(Said(long) + done, false));
 		# a server's line over the limit ends the connection's reading; a recorded one is refused as read
-		Check("a line over 16 MiB is refused from a server", live->Has("|false|TRANSPORT|"));
-		Check("a line over 16 MiB is refused recorded", recorded->Has("|false|PROTOCOL|"));
+		Check("a line over 16 MiB is refused from a server", live->Equals("|false|TRANSPORT||0|0"));
+		Check("a line over 16 MiB is refused recorded", recorded->Equals("|false|PROTOCOL||0|0"));
 	}
 
 	function : Completion() ~ Nil {
@@ -223,13 +215,13 @@ class OllamaStreamPathsTest {
 		done := Line("\"response\":\"\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":5,\"eval_count\":2,\"context\":[1,2]");
 
 		Same("a whole completion", a + b + done, true, "text[Hel]text[lo]|true|NONE|Hello|5|2");
-		Refused("a completion with no end", a + b, true, "TRANSPORT");
-		Refused("a completion that goes on after its end", a + done + b, true, "TRANSPORT");
-		Refused("an error after a completion's end", a + done + "{\"error\":\"it broke\"}\n", true, "TRANSPORT");
-		Refused("a chat's line in a completion", a + Said("x") + done, true, "PROTOCOL");
+		Refused("a completion with no end", a + b, true, "TRANSPORT", "text[Hel]text[lo]");
+		Refused("a completion that goes on after its end", a + done + b, true, "TRANSPORT", "text[Hel]");
+		Refused("an error after a completion's end", a + done + "{\"error\":\"it broke\"}\n", true, "TRANSPORT", "text[Hel]");
+		Refused("a chat's line in a completion", a + Said("x") + done, true, "PROTOCOL", "text[Hel]");
 		Refused("a tool call on a completion",
-			Line("\"response\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}],\"done\":false") + done, true, "PROTOCOL");
-		Refused("two contexts", Line("\"response\":\"x\",\"done\":false,\"context\":[3]") + done, true, "PROTOCOL");
-		Refused("a context that is not tokens", a + Line("\"response\":\"\",\"done\":true,\"context\":[1.5]"), true, "PROTOCOL");
+			Line("\"response\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}],\"done\":false") + done, true, "PROTOCOL", "");
+		Refused("two contexts", Line("\"response\":\"x\",\"done\":false,\"context\":[3]") + done, true, "PROTOCOL", "text[x]");
+		Refused("a context that is not tokens", a + Line("\"response\":\"\",\"done\":true,\"context\":[1.5]"), true, "PROTOCOL", "text[Hel]");
 	}
 }

@@ -184,6 +184,7 @@ class AiRequestTest {
     TestUnsupported();
     TestProviders();
     TestProviderOptions();
+    TestSetPrecedence();
     TestParts();
     TestToolsAndState();
     TestReply();
@@ -463,6 +464,73 @@ class AiRequestTest {
     body := OllamaModel->New("m")->BuildBody(request);
     config := body->Get("options");
     Check("Ollama sends num_predict and temperature", config->Get("num_predict")->GetInt() = 33 & config->Get("temperature")->GetFloat() = 0.25);
+  }
+
+  # the model's options set members raw (AiOptions->Set); what the request sets by name wins over them
+  function : TestSetPrecedence() ~ Nil {
+    "A request's settings over a model's raw ones"->PrintLine();
+    anthropic := AnthropicModel->New("m", "test-key-not-real");
+    anthropic->SetOptions(AiOptions->New()->Set("temperature", Json("0.8"))->Set("max_tokens", Json("100"))
+      ->Set("thinking", Json("{\"type\":\"enabled\",\"budget_tokens\":2000}"))
+      ->Set("output_config", Json("{\"effort\":\"max\",\"x\":1}"))->Set("stop_sequences", Json("[\"M\"]")));
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetTemperature(0.1)->SetMaxTokens(7)->SetThinking(false)->SetEffort("low")->SetStop(["R"]);
+    bodies := [anthropic->BuildBody(request), anthropic->BuildBody(request->With(anthropic->Effective(request)))];
+    hows := ["inspected", "as sent"];
+    each(i : bodies) {
+      body := bodies[i];
+      how := hows[i];
+      Check("Anthropic {$how}: the request's temperature and max_tokens",
+        Same(At(body, "temperature"), "0.1") & Same(At(body, "max_tokens"), "7"));
+      Check("Anthropic {$how}: the request's thinking takes the model's whole",
+        At(body, "thinking.type")->Has("disabled") & Same(At(body, "thinking.budget_tokens"), "<none>"));
+      Check("Anthropic {$how}: the request's effort, the model's other member kept",
+        At(body, "output_config.effort")->Has("low") & Same(At(body, "output_config.x"), "1"));
+      Check("Anthropic {$how}: the request's stop", At(body, "stop_sequences")->Has("R") & <>At(body, "stop_sequences")->Has("M"));
+    };
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetTopP(0.5);
+    body := anthropic->BuildBody(request->With(anthropic->Effective(request)));
+    Check("Anthropic: what the request does not set stays as the model set it",
+      Same(At(body, "temperature"), "0.8") & Same(At(body, "max_tokens"), "100") & Same(At(body, "top_p"), "0.5"));
+
+    ollama := OllamaModel->New("m");
+    ollama->SetOptions(AiOptions->New()
+      ->Set("options", Json("{\"temperature\":0.8,\"num_ctx\":4096,\"num_predict\":100,\"top_p\":0.9}"))
+      ->Set("think", Json("false"))->Set("format", Json("\"json\"")));
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetTemperature(0.1)->SetMaxTokens(7)->SetEffort("high")->SetSchema("s", Json("{\"type\":\"object\"}"));
+    bodies := [ollama->BuildBody(request), ollama->BuildBody(request->With(ollama->Effective(request)))];
+    each(i : bodies) {
+      body := bodies[i];
+      how := hows[i];
+      Check("Ollama {$how}: the request's temperature and max_tokens",
+        Same(At(body, "options.temperature"), "0.1") & Same(At(body, "options.num_predict"), "7"));
+      Check("Ollama {$how}: the model's other options are kept",
+        Same(At(body, "options.num_ctx"), "4096") & Same(At(body, "options.top_p"), "0.9"));
+      Check("Ollama {$how}: the request's effort and schema",
+        At(body, "think")->Has("high") & At(body, "format")->Has("object"));
+    };
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetTemperature(0.1)->Set("options", Json("{\"temperature\":0.3}"));
+    body := ollama->BuildBody(request->With(ollama->Effective(request)));
+    Check("a request's own raw member still wins over its named one", Same(At(body, "options.temperature"), "0.3"));
+  }
+
+  # the JSON text of the member at a dotted path, or "<none>"
+  function : At(body : JsonElement, path : String) ~ String {
+    node := body;
+    names := path->Split(".");
+    each(i : names) {
+      if(node = Nil) {
+        return "<none>";
+      };
+      if(node->GetType() <> JsonElement->JsonType->OBJECT) {
+        return "<none>";
+      };
+      node := node->Get(names[i]);
+    };
+    return node = Nil ? "<none>" : node->ToString();
   }
 
   function : BadPart(name : String, part : AiPart, want : String) ~ Nil {

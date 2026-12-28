@@ -1497,7 +1497,8 @@ request->GetConversation()->AddUserParts(parts);
 
 		#~
 		Gets the log probabilities of the text's tokens
-		@return them, empty when they were not asked for (AiOptions->SetLogprobs)
+		@return them, empty when they were not asked for (AiOptions->SetLogprobs). A token or an alternative
+		the server sent no number for is not in them; GetRaw holds the answer as it came
 		~#
 		method : public : GetLogprobs() ~ Vector<AiLogprob> {
 			if(@logprobs = Nil) {
@@ -2841,6 +2842,7 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 		@problems : Map<String, String>;      # name of an option that was set to what no model takes
 		@lenient : Bool;
 		@has_lenient : Bool;
+		@own : Vector<String>;   # in a copy made by Under: the names the request's own options set
 
 		#~
 		How the model is to choose among the tools: AUTO as it sees fit, NONE none of them, REQUIRED at least
@@ -3259,7 +3261,45 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 			both := AiOptions->New();
 			both->Take(@self);
 			both->Take(over);
+			both->Owns(over);
 			return both;
+		}
+
+		#~
+		@hidden
+		~#
+		# notes the names the request's own options set. A merged copy given to a model as a request's options
+		# keeps what it noted, so merging it with the model's once more changes nothing
+		method : public : Owns(over : AiOptions) ~ Nil {
+			if(over = Nil) {
+				@own := Vector->New()<String>;
+				return;
+			};
+			@own := over->Own();
+			@own := @own ?? over->GetNames();
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Own() ~ Vector<String> {
+			return @own;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether the request's own options set this one, not only the model's
+		method : public : IsOwn(name : String) ~ Bool {
+			if(@own = Nil) {
+				return false;
+			};
+			each(i : @own) {
+				if(@own->Get(i)->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		#~
@@ -6950,6 +6990,76 @@ class Lengths from AiEmbedder {
 			return json->Get(name);
 		}
 
+		# merges the raw members (AiOptions->Set) into a request body. 'places' says where each named option is
+		# written, as "option=member" or "option=member.inner": what a request sets by name wins over what the
+		# model's options set raw there
+		function : MergeRaw(body : JsonElement, options : AiOptions, places : String[]) ~ Nil {
+			names := options->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(name->StartsWith("set:")) {
+					member := name->SubString(4, name->Size() - 4);
+					value := options->Get(name);
+					if(<>options->IsOwn(name)) {
+						each(j : places) {
+							split := places[j]->Find('=');
+							option := places[j]->SubString(split);
+							if(value <> Nil & options->Has(option) & options->IsOwn(option)) {
+								value := Without(member, value, places[j]->SubString(split + 1, places[j]->Size() - split - 1));
+							};
+						};
+					};
+					if(value <> Nil) {
+						Merge(body, member, value);
+					};
+				};
+			};
+		}
+
+		# what is left of a raw member once the place is taken out of it, or Nil when nothing is
+		function : private : Without(member : String, value : JsonElement, place : String) ~ JsonElement {
+			dot := place->Find('.');
+			head := dot < 0 ? place : place->SubString(dot);
+			if(<>head->Equals(member)) {
+				return value;
+			};
+			# the place is the member itself, or the value is not an object and would take the whole member's
+			if(dot < 0 | <>IsObject(value)) {
+				return Nil;
+			};
+			inner := place->SubString(dot + 1, place->Size() - dot - 1);
+			if(value->Get(inner) = Nil) {
+				return value;
+			};
+			rest := Object();
+			names := value->GetNames();
+			each(i : names) {
+				if(<>names->Get(i)->Equals(inner)) {
+					rest->Insert(names->Get(i), value->Get(names->Get(i)));
+				};
+			};
+			return rest->GetNames()->Size() = 0 ? Nil : rest;
+		}
+
+		# an object set over an object joins it, member by member; anything else takes its place
+		function : private : Merge(into : JsonElement, name : String, value : JsonElement) ~ Nil {
+			held := into->Get(name);
+			if(IsObject(held) & IsObject(value)) {
+				joined := Object();
+				names := held->GetNames();
+				each(i : names) {
+					joined->Insert(names->Get(i), held->Get(names->Get(i)));
+				};
+				names := value->GetNames();
+				each(i : names) {
+					Merge(joined, names->Get(i), value->Get(names->Get(i)));
+				};
+				into->Insert(name, joined);
+				return;
+			};
+			into->Insert(name, value);
+		}
+
 		#~
 		Gets a whole-number member of an object
 		@param json the object
@@ -8728,13 +8838,10 @@ reply := stream->GetReply();
 				body->Insert("stream", true);
 			};
 
-			names := options->GetNames();
-			each(i : names) {
-				name := names->Get(i);
-				if(name->StartsWith("set:")) {
-					Merge(body, name->SubString(4, name->Size() - 4), options->Get(name));
-				};
-			};
+			AiJs->MergeRaw(body, options, ["max_tokens=max_tokens", "temperature=temperature", "top_p=top_p", "top_k=top_k",
+				"stop=stop_sequences", "service_tier=service_tier", "thinking=thinking", "thinking_budget=thinking",
+				"effort=output_config.effort", "schema=output_config.format", "tool_choice=tool_choice",
+				"parallel_tool_calls=tool_choice.disable_parallel_tool_use"]);
 			return body;
 		}
 
@@ -8743,25 +8850,6 @@ reply := stream->GetReply();
 			if(value <> Nil) {
 				into->Insert(member, value);
 			};
-		}
-
-		# an object set over an object joins it, member by member; anything else takes its place
-		method : private : Merge(into : JsonElement, name : String, value : JsonElement) ~ Nil {
-			held := into->Get(name);
-			if(AiJs->IsObject(held) & AiJs->IsObject(value)) {
-				joined := AiJs->Object();
-				names := held->GetNames();
-				each(i : names) {
-					joined->Insert(names->Get(i), held->Get(names->Get(i)));
-				};
-				names := value->GetNames();
-				each(i : names) {
-					Merge(joined, names->Get(i), value->Get(names->Get(i)));
-				};
-				into->Insert(name, joined);
-				return;
-			};
-			into->Insert(name, value);
 		}
 
 		method : private : Thinking(options : AiOptions, body : JsonElement) ~ Nil {
@@ -12265,6 +12353,7 @@ while(stream->HasNext()) {
 		@temperature : Float;
 		@has_temperature : Bool;
 		@made_ids : Int;
+		@taken_ids : Map<String, String>;   # ids a server gave that are spelled as the ones made up here
 		@runner : Map<String, JsonElement>;   # members of the request's "options" set on the model
 		@keep_alive : String;
 
@@ -12278,6 +12367,7 @@ while(stream->HasNext()) {
 			@model := model;
 			@standard := AiEndpoint->Ollama();
 			@runner := Map->New()<String, JsonElement>;
+			@taken_ids := Map->New()<String, String>;
 		}
 
 		#~
@@ -12488,13 +12578,10 @@ while(stream->HasNext()) {
 				body->Insert("keep_alive", @keep_alive);
 			};
 
-			given := options->GetNames();
-			each(i : given) {
-				name := given->Get(i);
-				if(name->StartsWith("set:")) {
-					Merge(body, name->SubString(4, name->Size() - 4), options->Get(name));
-				};
-			};
+			AiJs->MergeRaw(body, options, ["max_tokens=options.num_predict", "temperature=options.temperature",
+				"top_p=options.top_p", "top_k=options.top_k", "seed=options.seed", "stop=options.stop",
+				"frequency_penalty=options.frequency_penalty", "presence_penalty=options.presence_penalty", "effort=think",
+				"thinking=think", "schema=format", "logprobs=logprobs", "logprobs=top_logprobs"]);
 			return body;
 		}
 
@@ -12503,25 +12590,6 @@ while(stream->HasNext()) {
 			if(value <> Nil) {
 				into->Insert(member, value);
 			};
-		}
-
-		# an object set over an object joins it, member by member; anything else takes its place
-		method : private : Merge(into : JsonElement, name : String, value : JsonElement) ~ Nil {
-			held := into->Get(name);
-			if(AiJs->IsObject(held) & AiJs->IsObject(value)) {
-				joined := AiJs->Object();
-				names := held->GetNames();
-				each(i : names) {
-					joined->Insert(names->Get(i), held->Get(names->Get(i)));
-				};
-				names := value->GetNames();
-				each(i : names) {
-					Merge(joined, names->Get(i), value->Get(names->Get(i)));
-				};
-				into->Insert(name, joined);
-				return;
-			};
-			into->Insert(name, value);
 		}
 
 		method : private : Tools(tools : Vector<AiToolSpec>) ~ JsonElement {
@@ -12556,6 +12624,7 @@ while(stream->HasNext()) {
 			};
 
 			entries := conversation->GetEntries();
+			asked : AiMessage := Nil;
 			each(i : entries) {
 				entry := entries->Get(i);
 				role := entry->GetRole();
@@ -12565,6 +12634,7 @@ while(stream->HasNext()) {
 					messages->Add(message);
 				}
 				else if(role->Equals("assistant")) {
+					asked := entry;
 					messages->Add(Assistant(entry));
 				}
 				else if(role->Equals("item")) {
@@ -12573,7 +12643,7 @@ while(stream->HasNext()) {
 				else {
 					message := AiJs->RoleText("tool", ResultText(entry));
 					message->Insert("tool_name", entry->GetToolName());
-					if(IsGivenId(entry->GetCallId())) {
+					if(IsGivenId(entry->GetCallId(), asked)) {
 						message->Insert("tool_call_id", entry->GetCallId());
 					};
 					Images(entry, message);
@@ -12584,12 +12654,27 @@ while(stream->HasNext()) {
 		}
 
 		# whether a call's id is one the server or another provider gave, which goes back with it; one this
-		# model made up stays here
-		method : private : IsGivenId(id : String) ~ Bool {
+		# model made up stays here. A server may spell its own as the made-up ones are spelled: the answer the
+		# assistant's message kept says which it gave
+		method : private : IsGivenId(id : String, asked : AiMessage) ~ Bool {
 			if(id = Nil) {
 				return false;
 			};
-			return id->Size() > 0 & <>id->StartsWith("ollama_call_");
+			if(<>id->StartsWith("ollama_call_")) {
+				return id->Size() > 0;
+			};
+			if(asked = Nil) {
+				return false;
+			};
+			made := AiJs->Child(AiJs->Child(asked->GetRaw(), "message"), "tool_calls");
+			if(AiJs->IsArray(made)) {
+				each(i : made->Size()) {
+					if(AiJs->Same(OllamaChecks->CallId(made->Get(i)), id)) {
+						return true;
+					};
+				};
+			};
+			return false;
 		}
 
 		# the images of a message's parts, in the member Ollama reads them from
@@ -12657,7 +12742,7 @@ while(stream->HasNext()) {
 					};
 
 					call_json := AiJs->Object();
-					if(IsGivenId(call->GetId())) {
+					if(IsGivenId(call->GetId(), entry)) {
 						call_json->Insert("id", call->GetId());
 					};
 					call_json->Insert("function", function_json);
@@ -12796,6 +12881,13 @@ while(stream->HasNext()) {
 			thinking := AiJs->Text(piece, "thinking");
 			thinking := thinking ?? "";
 
+			# no id is made up that the server has given, in this answer or an earlier one
+			each(i : ids) {
+				held := ids->Get(i);
+				if(held->StartsWith("ollama_call_") & <>@taken_ids->Has(held)) {
+					@taken_ids->Insert(held, held);
+				};
+			};
 			calls := Vector->New()<AiToolCall>;
 			made := AiJs->Child(piece, "tool_calls");
 			if(AiJs->IsArray(made)) {
@@ -12804,8 +12896,11 @@ while(stream->HasNext()) {
 					function_json := AiJs->Child(call, "function");
 					id := OllamaChecks->CallId(call);
 					if(id = Nil) {
-						@made_ids += 1;
-						id := "ollama_call_{$@made_ids}";
+						do {
+							@made_ids += 1;
+							id := "ollama_call_{$@made_ids}";
+						}
+						while(@taken_ids->Has(id));
 					};
 					args := AiJs->ArgumentObject(AiJs->Child(function_json, "arguments"));
 					calls->AddBack(AiToolCall->New(id, AiJs->Text(function_json, "name"), args));
@@ -13207,7 +13302,7 @@ while(stream->HasNext()) {
 				entry := list->Get(i);
 				logprob := Logprob(entry);
 				top := AiJs->Child(entry, "top_logprobs");
-				if(AiJs->IsArray(top)) {
+				if(logprob <> Nil & AiJs->IsArray(top)) {
 					each(j : top->Size()) {
 						logprob->AddAlternative(Logprob(top->Get(j)));
 					};
@@ -13216,15 +13311,16 @@ while(stream->HasNext()) {
 			};
 		}
 
+		# Nil for an entry with no number: a log probability of 0 would say the token was certain
 		function : private : Logprob(entry : JsonElement) ~ AiLogprob {
 			value := AiJs->Child(entry, "logprob");
-			probability := 0.0;
-			if(value <> Nil) {
-				if(value->GetType() = JsonElement->JsonType->NUMBER) {
-					probability := value->GetFloat();
-				};
+			if(value = Nil) {
+				return Nil;
 			};
-			return AiLogprob->New(AiJs->Text(entry, "token"), probability);
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return Nil;
+			};
+			return AiLogprob->New(AiJs->Text(entry, "token"), value->GetFloat());
 		}
 	}
 
