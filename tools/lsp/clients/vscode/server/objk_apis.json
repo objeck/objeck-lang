@@ -38866,6 +38866,7 @@
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
 		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
+		"PromptInputs": ["API.LocalModels.TextGenerator"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
 		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.OllamaModel", "API.AI.StructuredOutcome", "API.Ollama.DecisionResult"],

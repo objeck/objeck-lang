@@ -35,6 +35,7 @@ chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
 		@images : Vector<ByteArrayRef>;
 		@image_messages : IntVector;   # the message each picture belongs to
 		@problem : String;
+		@unadded : Bool;               # the last message asked for was not added
 
 		New() {
 			@roles := Vector->New()<String>;
@@ -76,6 +77,10 @@ chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
 			if(role <> Nil & content <> Nil) {
 				@roles->AddBack(role);
 				@contents->AddBack(content);
+				@unadded := false;
+			}
+			else {
+				@unadded := true;
 			};
 		}
 
@@ -88,7 +93,7 @@ chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
 		A picture that cannot be added also makes a later Chat or Stream of this conversation
 		fail, so the model never answers without a picture it was meant to see.
 		@param image the bytes of the image file
-		@return false when the last message is not the user's, or there are no bytes
+		@return false when the last message is not the user's or was not added, or there are no bytes
 		~#
 		method : public : AddImage(image : Byte[]) ~ Bool {
 			if(image = Nil) {
@@ -97,6 +102,11 @@ chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
 			};
 			if(image->Size() = 0) {
 				@problem := "a picture added with AddImage has no bytes";
+				return false;
+			};
+			if(@unadded) {
+				# the picture would go to the turn before the one it was meant for
+				@problem := "AddImage needs a user message to attach the picture to: the last one had no text or no role, and was not added";
 				return false;
 			};
 			last := @roles->Size() - 1;

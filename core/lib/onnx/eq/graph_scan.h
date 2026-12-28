@@ -15,16 +15,23 @@
 //   ModelProto.graph (7)  ->  GraphProto.node (1)  ->  NodeProto.op_type (4)
 //                                                      NodeProto.attribute (5)
 //                                                        -> AttributeProto.g (6), graphs (11)
+//   ModelProto.functions (25)  ->  FunctionProto.node (7)
+//
+// A file in ONNX Runtime's own format (.ort, a flatbuffer marked "ORTM") is not walked: the
+// operator's name anywhere in it counts. A mistake that way costs speed, not a wrong answer.
 //
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace graph_scan {
 
-enum Message { MODEL, GRAPH, NODE, ATTRIBUTE };
+enum Message { MODEL, GRAPH, NODE, ATTRIBUTE, FUNCTION };
 
 static bool read_varint(std::ifstream& file, uint64_t end, uint64_t& value) {
    value = 0;
@@ -89,6 +96,12 @@ static bool uses(std::ifstream& file, uint64_t end, Message message, const std::
       else if(message == ATTRIBUTE && (field == 6 || field == 11)) {
          inner = GRAPH;
       }
+      else if(message == MODEL && field == 25) {
+         inner = FUNCTION;
+      }
+      else if(message == FUNCTION && field == 7) {
+         inner = NODE;
+      }
       else if(message == NODE && field == 4 && length == op.size()) {
          std::string name((size_t)length, '\0');
          file.read(&name[0], (std::streamsize)length);
@@ -101,6 +114,23 @@ static bool uses(std::ifstream& file, uint64_t end, Message message, const std::
          return true;
       }
       file.seekg((std::streamoff)next, std::ios::beg);
+   }
+   return false;
+}
+
+// Whether the bytes of 'text' are anywhere in the file
+static bool holds(std::ifstream& file, const std::string& text) {
+   const size_t block = 1 << 20;
+   std::vector<char> data(block + text.size());
+   size_t kept = 0;   // the end of the block before, so a match across the two is seen
+   while(file && !text.empty()) {
+      file.read(data.data() + kept, (std::streamsize)block);
+      const size_t filled = kept + (size_t)file.gcount();
+      if(std::search(data.begin(), data.begin() + filled, text.begin(), text.end()) != data.begin() + filled) {
+         return true;
+      }
+      kept = std::min(filled, text.size() - 1);
+      std::memmove(data.data(), data.data() + filled - kept, kept);
    }
    return false;
 }
@@ -120,5 +150,11 @@ static bool model_uses_operator(const Path& path, const std::string& op) {
       return false;
    }
    file.seekg(0, std::ios::beg);
-   return graph_scan::uses(file, (uint64_t)size, graph_scan::MODEL, op, 0);
+
+   char start[8] = {};
+   file.read(start, sizeof(start));
+   const bool ort_format = file.gcount() == sizeof(start) && std::string(start + 4, 4) == "ORTM";
+   file.clear();
+   file.seekg(0, std::ios::beg);
+   return ort_format ? graph_scan::holds(file, op) : graph_scan::uses(file, (uint64_t)size, graph_scan::MODEL, op, 0);
 }

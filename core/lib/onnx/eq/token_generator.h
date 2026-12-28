@@ -490,7 +490,8 @@ static void make_generator(VMContext& context, Ort::Session* session, Ort::Sessi
          }
          else {
             const bool use_cache = !generator->past_names.empty() && keep_cache;
-            const size_t handle = APITools_OpenHandle(GENERATOR_KIND, generator.release(), release_token_generator);
+            const size_t handle = APITools_OpenHandle(GENERATOR_KIND, generator.get(), release_token_generator);
+            generator.release();   // after it, so a throw leaves it owned here
             APITools_SetIntValue(context, 0, handle);
             APITools_SetIntValue(context, 11, (size_t)seed);
             APITools_SetIntValue(context, 12, use_cache ? 1 : 0);
@@ -586,6 +587,39 @@ static void generator_start(VMContext& context) {
    }
 }
 
+// A graph that takes the features chooses their places itself, by the ids it is given. It is
+// run again with other features: the rows that change are the places it chose, and they have
+// to be the positions asked for. An empty result, or why not.
+static std::string check_feature_places(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
+                                        const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
+                                        const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width) {
+   std::vector<float> other(features);
+   for(float& value : other) {
+      value = value > 0.0f ? -value - 1.0f : 1.0f - value;
+   }
+   std::vector<float> second;
+   int64_t second_width = 0;
+   const std::string error = run_embedder(embedder, ids, other, feature_rows, feature_width, second, second_width);
+   if(!error.empty()) {
+      return error;
+   }
+
+   size_t next = 0;
+   for(size_t at = 0; at < ids.size(); ++at) {
+      const bool changed = second_width != width ||
+         std::memcmp(rows.data() + at * (size_t)width, second.data() + at * (size_t)width, (size_t)width * sizeof(float)) != 0;
+      const bool wanted = next < positions.size() && positions[next] == (int64_t)at;
+      if(wanted) {
+         ++next;
+      }
+      if(changed != wanted) {
+         return "the embedding graph puts the image features at places of its own, its image token's, and they are not the "
+            "image positions given: they differ at position " + std::to_string(at);
+      }
+   }
+   return std::string();
+}
+
 // The prompt's ids, embedded, with the features in the rows at 'positions'. An empty
 // result, or why it failed. Touches nothing of the VM's.
 static std::string embed_prompt(TokenGeneratorState& generator, const std::vector<int64_t>& prompt,
@@ -604,7 +638,14 @@ static std::string embed_prompt(TokenGeneratorState& generator, const std::vecto
       return "the embedding graph gives rows " + std::to_string(width) + " wide and the decoder takes " +
          std::to_string(generator.embeds_width);
    }
-   if(!embedder.takes_features && feature_rows > 0) {
+   if(embedder.takes_features && feature_rows > 0) {
+      const std::string places = check_feature_places(embedder, ids, features, feature_rows, feature_width, positions,
+                                                      rows, width);
+      if(!places.empty()) {
+         return places;
+      }
+   }
+   else if(feature_rows > 0) {
       if(feature_width != width) {
          return "the image features are " + std::to_string(feature_width) + " wide and the embeddings " + std::to_string(width);
       }
@@ -763,7 +804,10 @@ static void features_new(VMContext& context) {
       if(error.empty()) {
          const int64_t rows = features->rows;
          const int64_t width = features->width;
-         const size_t handle = APITools_OpenHandle(FEATURE_KIND, features.release(), release_feature_rows);
+         // still owned here should the table's own allocation throw; once it returns, the
+         // table has the features, or has freed them
+         const size_t handle = APITools_OpenHandle(FEATURE_KIND, features.get(), release_feature_rows);
+         features.release();
          APITools_SetIntValue(context, 0, handle);
          APITools_SetIntValue(context, 8, (size_t)rows);
          APITools_SetIntValue(context, 9, (size_t)width);

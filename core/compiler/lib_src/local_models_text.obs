@@ -760,7 +760,11 @@ reply->GetText()->PrintLine();
 
 			# a vision graph makes this a vision-language model, and names its decoder
 			pictures := VisionLanguage->New();
-			graphs := pictures->Find(@folder, description, description_name, genai_model);
+			decoder_given := false;
+			if(config <> Nil) {
+				decoder_given := config->Find("model") <> Nil;
+			};
+			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
 			if(graphs = Nil) {
 				@error := pictures->GetError();
 				return;
@@ -770,12 +774,7 @@ reply->GetText()->PrintLine();
 			# the graph
 			graph : String;
 			if(has_vision) {
-				graph := graphs[2];
-				if(config <> Nil) {
-					if(config->Find("model") <> Nil) {
-						graph := GraphPath(config, Nil);
-					};
-				};
+				graph := decoder_given ? GraphPath(config, Nil) : graphs[2];
 			}
 			else {
 				graph := GraphPath(config, genai_decoder);
@@ -1055,6 +1054,57 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
+		@hidden
+		~#
+		# What a chat with pictures would give the graphs, for tests and parity checks:
+		# "input_ids", "image_positions", then each picture's vision inputs. No graph is run.
+		# Nil with the reason
+		method : public : PromptInputs(chat : ChatPrompt) ~ Vector<Tensor> {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(chat = Nil) {
+				@error := "no conversation";
+				return Nil;
+			};
+			if(<>CanWrite(chat)) {
+				return Nil;
+			};
+			if(@pictures = Nil) {
+				@error := "this model takes text only";
+				return Nil;
+			};
+			inputs := @pictures->Inputs(chat, @template, @tokenizer, @context);
+			if(inputs = Nil) {
+				@error := @pictures->GetError();
+			};
+			return inputs;
+		}
+
+		# whether a conversation can be written for this model; the reason is left when not
+		method : CanWrite(chat : ChatPrompt) ~ Bool {
+			if(chat->Size() = 0) {
+				@error := "the conversation has no messages";
+				return false;
+			};
+			if(chat->GetProblem() <> Nil) {
+				@error := chat->GetProblem();
+				return false;
+			};
+			if(chat->GetImageCount() > 0 & @pictures = Nil) {
+				@error := "this model takes text only, and the conversation has a picture";
+				return false;
+			};
+			if(<>@template->IsOpen()) {
+				@error := @template->GetError();
+				return false;
+			};
+			return true;
+		}
+
+		#~
 		Answers a conversation a piece at a time. Chat gives the same text.
 		@param chat the messages
 		@param options how to write the reply; Nil for the model's defaults
@@ -1070,20 +1120,7 @@ reply->GetText()->PrintLine();
 				@error := "no conversation";
 				return Nil;
 			};
-			if(chat->Size() = 0) {
-				@error := "the conversation has no messages";
-				return Nil;
-			};
-			if(chat->GetProblem() <> Nil) {
-				@error := chat->GetProblem();
-				return Nil;
-			};
-			if(chat->GetImageCount() > 0 & @pictures = Nil) {
-				@error := "this model takes text only, and the conversation has a picture";
-				return Nil;
-			};
-			if(<>@template->IsOpen()) {
-				@error := @template->GetError();
+			if(<>CanWrite(chat)) {
 				return Nil;
 			};
 			if(@pictures <> Nil) {

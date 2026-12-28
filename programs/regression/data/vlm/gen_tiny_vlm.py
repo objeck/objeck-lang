@@ -22,9 +22,13 @@ Folders:
                    tokens a tile and a separator run
 
 The expected replies are worked out here, from the two processors' published steps, with
-Pillow for the resizes, and written to expected.json.
+Pillow for the resizes, and written to expected.json. So are the exact pixel values of a few
+pictures: a region's digit alone would hide an error smaller than a colour. The pictures are
+upright as a person sees them, as the library reads them: exif.jpg is stored on its side and
+says so.
 
     python gen_tiny_vlm.py      # needs the onnx, numpy and Pillow packages
+                                # and onnxruntime 1.22 to write decoder_gqa.ort again
 """
 
 import json
@@ -34,7 +38,7 @@ import os
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
-from PIL import Image
+from PIL import Image, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -70,10 +74,11 @@ class Graph:
             self.values.append(constant(name, value, kind))
         return name
 
-    def save(self, path, name, inputs, outputs):
+    def save(self, path, name, inputs, outputs, functions=(), domains=()):
+        imports = [helper.make_opsetid("", 14)] + [helper.make_opsetid(domain, 1) for domain in domains]
         model = helper.make_model(helper.make_graph(self.nodes, name, inputs, outputs, self.values),
-                                  producer_name="gen_tiny_vlm", opset_imports=[helper.make_opsetid("", 14)])
-        model.ir_version = 7
+                                  producer_name="gen_tiny_vlm", opset_imports=imports, functions=list(functions))
+        model.ir_version = 8 if functions else 7
         onnx.checker.check_model(model)
         onnx.save(model, path)
 
@@ -107,17 +112,27 @@ def embedding(path, half=False, width=WIDTH, features=False, extra_input=None):
     g.save(path, "tiny_embedding", inputs, [info("inputs_embeds", element, [1, "n", width])])
 
 
-def decoder(path, half=False, cache=True, width=WIDTH):
-    """inputs_embeds -> logits: the echo of the prompt, up to <|go|>."""
+def attention(name_in, mask, total, past, present):
+    """A GroupQueryAttention of one head, whose present key is the rows so far."""
+    return helper.make_node("GroupQueryAttention", [name_in, name_in, name_in, past[0], past[1], mask, total],
+                            ["attended", present[0], present[1]], domain="com.microsoft", num_heads=1,
+                            kv_num_heads=1)
+
+
+def decoder(path, half=False, cache=True, width=WIDTH, gqa=None):
+    """inputs_embeds -> logits: the echo of the prompt, up to <|go|>. With 'gqa' the cache is a
+    GroupQueryAttention node's ("graph"), or one inside a function of the model ("function");
+    the operator wants heads of 8 or more, so its rows are the embeddings twice over."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     inputs = [info("inputs_embeds", element, [1, "n", width]), info("attention_mask", TensorProto.INT64, [1, "total"]),
               info("position_ids", TensorProto.INT64, [1, "n"])]
     names = ["0.key", "0.value"] if cache else []
+    held_width = 2 * width if gqa else width
     for name in names:
-        inputs.append(info(f"past_key_values.{name}", element, [1, 1, "past", width]))
+        inputs.append(info(f"past_key_values.{name}", element, [1, 1, "past", held_width]))
 
-    for name, value in [("zero", 0), ("one", 1), ("two", 2), ("axis0", [0]), ("axis1", [1]), ("shape_rows", [-1, width]),
+    for name, value in [("zero", 0), ("one", 1), ("two", 2), ("axis0", [0]), ("axis1", [1]), ("shape_rows", [-1, held_width]),
                         ("go", GO), ("end", END), ("wrong", WRONG), ("vocabulary", VOCABULARY),
                         ("c0", 0), ("c2", 2), ("c3", 3)]:
         g.constant(name, value)
@@ -125,7 +140,33 @@ def decoder(path, half=False, cache=True, width=WIDTH):
     g.constant("ten", 10, np.float32)
 
     g.node("Unsqueeze", ["inputs_embeds", "axis1"], "new_rows")
-    if cache:
+    functions, domains = [], []
+    if gqa:
+        g.node("Concat", ["inputs_embeds", "inputs_embeds"], "doubled", axis=2)
+        past = [f"past_key_values.{name}" for name in names]
+        present = [f"present.{name}" for name in names]
+        # the operator's two lengths, from the mask: the sequence's last place, and its length
+        g.constant("one_index", 1)
+        g.node("Shape", ["attention_mask"], "held_shape")
+        g.node("Gather", ["held_shape", "one_index"], "total64", axis=0)
+        g.node("Cast", ["total64"], "total", to=TensorProto.INT32)
+        g.node("Unsqueeze", ["total64", "axis0"], "total1")
+        g.constant("one_long", [1])
+        g.node("Sub", ["total1", "one_long"], "last64")
+        g.node("Cast", ["last64"], "last_place", to=TensorProto.INT32)
+        if gqa == "graph":
+            g.nodes.append(attention("doubled", "last_place", "total", past, present))
+            domains = ["com.microsoft"]
+        else:
+            functions = [helper.make_function(
+                "tiny", "Attend", ["x", "mask", "total", "past_key", "past_value"], ["attended", "key", "value"],
+                [attention("x", "mask", "total", ["past_key", "past_value"], ["key", "value"])],
+                [helper.make_opsetid("com.microsoft", 1)])]
+            g.nodes.append(helper.make_node("Attend", ["doubled", "last_place", "total"] + past, ["attended"] + present,
+                                            domain="tiny"))
+            domains = ["com.microsoft", "tiny"]
+        held = present[0]
+    elif cache:
         for name in names:
             g.node("Concat", [f"past_key_values.{name}", "new_rows"], f"all.{name}", axis=2)
         held = "all.0.key"
@@ -182,9 +223,27 @@ def decoder(path, half=False, cache=True, width=WIDTH):
 
     outputs = [info("logits", element, [1, "n", VOCABULARY])]
     for name in names:
-        g.node("Identity", [f"all.{name}"], f"present.{name}")
-        outputs.append(info(f"present.{name}", element, [1, 1, "total", width]))
-    g.save(path, "tiny_decoder", inputs, outputs)
+        if not gqa:
+            g.node("Identity", [f"all.{name}"], f"present.{name}")
+        outputs.append(info(f"present.{name}", element, [1, 1, "total", held_width]))
+    g.save(path, "tiny_decoder", inputs, outputs, functions, domains)
+
+
+def ort_format(source, target):
+    """'source' again in ONNX Runtime's own file format. The format is written by the version
+    that reads it: the one the library ships, 1.22."""
+    try:
+        import onnxruntime
+    except ImportError:
+        onnxruntime = None
+    if onnxruntime is None or not onnxruntime.__version__.startswith("1.22"):
+        print(f"{os.path.basename(target)} is left as it is: it takes onnxruntime 1.22 to write")
+        return
+    options = onnxruntime.SessionOptions()
+    options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    options.optimized_model_filepath = target
+    options.add_session_config_entry("session.save_model_format", "ORT")
+    onnxruntime.InferenceSession(source, options, providers=["CPUExecutionProvider"])
 
 
 def region_colours(g, pixels, mean, std):
@@ -216,7 +275,7 @@ def region_colours(g, pixels, mean, std):
     return "view_rows"
 
 
-def phi_vision(path, half=False, short=False, width=WIDTH):
+def phi_vision(path, half=False, short=False, width=WIDTH, nudge=0.0):
     """pixel_values [1, 5, 3, 4, 4], image_sizes [1, 2] -> visual_features [1, rows, width]:
     the whole view's rows, the tiles', then a '|' row and two more for each row of tiles."""
     g = Graph()
@@ -247,6 +306,12 @@ def phi_vision(path, half=False, short=False, width=WIDTH):
     g.node("Expand", ["mark", "mark_shape"], "mark_rows")
     g.node("Concat", [rows, "mark_rows"], "all_rows", axis=0)
     last = "all_rows"
+    if nudge:
+        # below the digit by less than half a float16 step: rounded to the nearest float16 it
+        # is the digit again, cut off it is the number before
+        g.constant("nudge", np.array([0, 0, nudge, 0], np.float32), np.float32)
+        g.node("Sub", ["all_rows", "nudge"], "nudged_rows")
+        last = "nudged_rows"
     if short:
         g.constant("minus1", [-1])
         g.node("Slice", ["all_rows", "axis0", "minus1", "axis0"], "short_rows")
@@ -324,7 +389,8 @@ def colours(view):
     return out
 
 
-def phi_rows(image, tile=4, crops=4):
+def phi_views(image, tile=4, crops=4):
+    """(the views in 0..1: the whole picture, then the tiles), rows of tiles"""
     width, height = image.size
     turned = width < height
     if turned:
@@ -347,16 +413,39 @@ def phi_rows(image, tile=4, crops=4):
     _, height, width = pixels.shape
     rows, columns = height // tile, width // tile
     whole = np.stack([cubic_weights(tile, height) @ pixels[c] @ cubic_weights(tile, width).T for c in range(3)])
-    out = colours(whole)
+    views = [whole]
     for r in range(rows):
         for c in range(columns):
-            out += colours(pixels[:, r * tile:(r + 1) * tile, c * tile:(c + 1) * tile])
+            views.append(pixels[:, r * tile:(r + 1) * tile, c * tile:(c + 1) * tile])
+    return views, rows
+
+
+def phi_rows(image):
+    views, rows = phi_views(image)
+    out = []
+    for view in views:
+        out += colours(view)
     out += [SEPARATOR] * (1 + (rows + 1) * 2)
     return out
 
 
-def idefics_layout(image, longest=8, tile=4, features=4):
-    """(the tokens in place of <image>, the digits of the image tokens in order)"""
+def rounded(values):
+    return [round(float(value), 7) for value in np.ravel(values)]
+
+
+def phi_pixels(image, crops=4):
+    """pixel_values as the graph takes them, the crops a picture does not fill zeros"""
+    views, _ = phi_views(image)
+    mean = np.array(CLIP_MEAN).reshape(3, 1, 1)
+    std = np.array(CLIP_STD).reshape(3, 1, 1)
+    out = np.zeros((crops + 1, 3, 4, 4))
+    for index, view in enumerate(views):
+        out[index] = (view - mean) / std
+    return rounded(out)
+
+
+def idefics_frames(image, longest=8, tile=4):
+    """(the tiles and then the view of the whole picture, rows, columns)"""
     width, height = image.size
     ratio = width / height
     if width >= height:
@@ -382,9 +471,20 @@ def idefics_layout(image, longest=8, tile=4, features=4):
             for c in range(columns):
                 frames.append(image.crop((c * tile, r * tile, (c + 1) * tile, (r + 1) * tile)))
     frames.append(image.resize((tile, tile), Image.LANCZOS))
+    return [np.asarray(frame, np.float64).transpose(2, 0, 1) / 255.0 for frame in frames], rows, columns
+
+
+def idefics_pixels(image):
+    frames, _, _ = idefics_frames(image)
+    return rounded((np.stack(frames) - 0.5) / 0.5)
+
+
+def idefics_layout(image, longest=8, features=4):
+    """(the tokens in place of <image>, the digits of the image tokens in order)"""
+    frames, rows, columns = idefics_frames(image, longest=longest)
     digits = []
     for frame in frames:
-        digits += colours(np.asarray(frame, np.float64).transpose(2, 0, 1) / 255.0)
+        digits += colours(frame)
 
     run = [IMAGE] * features
     fake = ID["<fake_token_around_image>"]
@@ -566,12 +666,16 @@ def phi_folder():
 
     # variants, chosen with a model description
     variants = {"vision_half": lambda p: phi_vision(p, half=True), "vision_short": lambda p: phi_vision(p, short=True),
-                "vision_narrow": lambda p: phi_vision(p, width=3), "embed_half": lambda p: embedding(p, half=True),
+                "vision_narrow": lambda p: phi_vision(p, width=3),
+                "vision_nudged": lambda p: phi_vision(p, nudge=0.001), "embed_half": lambda p: embedding(p, half=True),
                 "embed_takes": lambda p: embedding(p, features=True), "embed_wide": lambda p: embedding(p, width=5),
                 "embed_extra": lambda p: embedding(p, extra_input="other"),
-                "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False)}
+                "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False),
+                "decoder_gqa": lambda p: decoder(p, gqa="graph"),
+                "decoder_gqa_function": lambda p: decoder(p, gqa="function")}
     for name, make in variants.items():
         make(os.path.join(folder, name + ".onnx"))
+    ort_format(os.path.join(folder, "decoder_gqa.onnx"), os.path.join(folder, "decoder_gqa.ort"))
 
     def description(name, vision="vision", embed="embed", decode="decoder"):
         write_json(os.path.join(folder, name + ".json"), {"graphs": {
@@ -583,6 +687,11 @@ def phi_folder():
     description("half_all", vision="vision_half", embed="embed_half", decode="decoder_half")
     description("takes", embed="embed_takes")
     description("no_cache", decode="decoder_nocache")
+    description("nudged", vision="vision_nudged", embed="embed_half", decode="decoder_half")
+    description("gqa", decode="decoder_gqa")
+    description("gqa_function", decode="decoder_gqa_function")
+    write_json(os.path.join(folder, "gqa_ort.json"), {"graphs": {
+        "vision": "vision.onnx", "embedding": "embed.onnx", "decoder": "decoder_gqa.ort"}})
     description("short", vision="vision_short")
     description("narrow", vision="vision_narrow")
     description("wide_embed", embed="embed_wide")
@@ -601,6 +710,16 @@ def main():
     for name, image in shots.items():
         image.save(os.path.join(pictures_folder, name + ".png"))
 
+    # a JPEG stored on its side, with the EXIF tag that says which way up it goes; blocks of
+    # 8 pixels, JPEG's own, so it decodes to flat colours
+    upright = blocks(4, 2, [CYAN, RED, BLACK, MAGENTA, BLUE, GREEN, WHITE, YELLOW], size=8)
+    exif = Image.Exif()
+    exif[274] = 6       # orientation: turn a quarter clockwise to see it
+    exif_path = os.path.join(pictures_folder, "exif.jpg")
+    upright.transpose(Image.ROTATE_90).save(exif_path, quality=100, subsampling=0, exif=exif)
+    seen = ImageOps.exif_transpose(Image.open(exif_path)).convert("RGB")
+    assert seen.size == upright.size
+
     idefics_folder("idefics3", 8)
     idefics_folder("idefics3_whole", 4)
     phi_folder()
@@ -615,7 +734,11 @@ def main():
                 "idefics3": {name: idefics_reply(*one(name)) for name in ["wide", "tall", "square", "red"]},
                 "idefics3_history": idefics_reply(history, [shots["wide"], shots["red"], shots["tall"]]),
                 "idefics3_text": idefics_reply([("user", "hi", 0)], []),
-                "idefics3_whole": {name: idefics_reply(*one(name), longest=4) for name in ["square", "red"]}}
+                "idefics3_whole": {name: idefics_reply(*one(name), longest=4) for name in ["square", "red"]},
+                "phi3v_exif": phi_reply([("user", "go?", 1)], [seen]),
+                "idefics3_exif": idefics_reply([("user", "go?", 1)], [seen]),
+                "phi3v_pixels": {name: phi_pixels(shots[name]) for name in ["wide", "tall", "flat"]},
+                "idefics3_pixels": {name: idefics_pixels(shots[name]) for name in ["wide", "tall"]}}
     write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
     for key, value in expected.items():
         for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):

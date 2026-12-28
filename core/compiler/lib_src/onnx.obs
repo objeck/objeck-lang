@@ -3867,8 +3867,10 @@ session->Close();
 		#~
 		Starts a sequence with pictures in it, for a generator made with an embedding graph.
 		The KV cache is emptied and the draws start again from the seed.
-		@param ids the prompt, at least one id; the ids at the image positions are only
-		placeholders, so any id the model has will do
+		@param ids the prompt, at least one id. Where the embedding graph gives rows of ids alone,
+		the features are written over the positions given and the ids there are placeholders,
+		any the model has. A graph that takes the features (image_features) places them itself,
+		at its image token: those ids have to be at exactly the positions given, or Start fails
 		@param features the pictures' features in the order they appear in the prompt; an
 		empty array for a prompt of text only
 		@param positions the positions of the prompt the features' rows go to, increasing,

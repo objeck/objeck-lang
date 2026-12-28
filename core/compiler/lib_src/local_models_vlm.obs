@@ -20,8 +20,8 @@ use System.IO.Filesystem;
 
 # The bundle's description is in local_models_store.obs
 bundle API.LocalModels {
-	# what a processor made of one picture: the vision graph's inputs, and how many image
-	# tokens the prompt gets for it
+	# what a processor made of one picture: the vision graph's inputs, Nil when the picture was
+	# only measured, and how many image tokens the prompt gets for it
 	class : private : Picture {
 		@inputs : Vector<Tensor>;
 		@tokens : Int;
@@ -79,6 +79,10 @@ bundle API.LocalModels {
 			return @positions;
 		}
 
+		method : public : Add(rows : FeatureRows) ~ Nil {
+			@features->AddBack(rows);
+		}
+
 		method : public : GetFeatures() ~ FeatureRows[] {
 			features := FeatureRows->New[@features->Size()];
 			each(i : features) {
@@ -113,8 +117,9 @@ bundle API.LocalModels {
 		# the names of the vision graph's inputs, from genai_config.json where it says
 		method : virtual : public : SetNames(names : JsonElement) ~ Nil;
 
-		# a picture's bytes as the vision graph's inputs; Nil with the reason
-		method : virtual : public : Prepare(image : Byte[]) ~ Picture;
+		# a picture's bytes as the vision graph's inputs; Nil with the reason. Without
+		# 'pixels' the picture is only measured: its tokens and tiles, and no inputs
+		method : virtual : public : Prepare(image : Byte[], pixels : Bool) ~ Picture;
 
 		# the text the model is given for a conversation, and its ids: image_at marks the
 		# ids that a picture's features replace. Nil with the reason
@@ -187,7 +192,7 @@ bundle API.LocalModels {
 			@sizes_name := Picked(names, "image_sizes");
 		}
 
-		method : public : Prepare(image : Byte[]) ~ Picture {
+		method : public : Prepare(image : Byte[], pixels : Bool) ~ Picture {
 			decoded := ImagePreprocessor->Decode(image);
 			if(decoded = Nil) {
 				return Refuse("an image could not be decoded");
@@ -201,10 +206,6 @@ bundle API.LocalModels {
 			# a tall picture is handled on its side, and turned back afterwards
 			turned := width < height;
 			if(turned) {
-				decoded := Turn(decoded);
-				if(decoded = Nil) {
-					return Refuse("an image could not be resized");
-				};
 				swapped := width;
 				width := height;
 				height := swapped;
@@ -223,11 +224,25 @@ bundle API.LocalModels {
 				return Refuse("an image of {$width}x{$height} pixels is too narrow for the model");
 			};
 
+			padded_height := (new_height + @tile - 1) / @tile * @tile;
+			rows := (turned ? new_width : padded_height) / @tile;
+			columns := (turned ? padded_height : new_width) / @tile;
+			# the tiles' tokens, the whole view's, a mark after each of its lines, and one between
+			tokens := (rows * columns + 1) * @side * @side + 1 + (rows + 1) * @side;
+			if(<>pixels) {
+				return Picture->New(Nil, tokens, rows, columns);
+			};
+
+			if(turned) {
+				decoded := Turn(decoded);
+				if(decoded = Nil) {
+					return Refuse("an image could not be resized");
+				};
+			};
 			resized := decoded->Resample(new_width, new_height, ResampleFilter->BILINEAR);
 			if(resized = Nil) {
 				return Refuse("an image could not be resized");
 			};
-			padded_height := (new_height + @tile - 1) / @tile * @tile;
 			top := (padded_height - new_height) / 2;
 			padded := resized->Pad(0, top, 0, padded_height - new_height - top, 255);
 			if(padded = Nil) {
@@ -247,16 +262,14 @@ bundle API.LocalModels {
 				return Refuse("an image could not be read as pixels");
 			};
 
-			rows := height / @tile;
-			columns := width / @tile;
 			area := @tile * @tile;
 			# [1, crops + 1, 3, tile, tile]: the whole picture, its tiles, then zeros
-			pixels := Float->New[(@crops + 1) * 3 * area];
+			values := Float->New[(@crops + 1) * 3 * area];
 			whole := Image->ResizePlanes(planes, 3, height, width, @tile, @tile);
 			if(whole = Nil) {
 				return Refuse("an image could not be resized");
 			};
-			Runtime->Copy(pixels, 0, whole, 0, whole->Size());
+			Runtime->Copy(values, 0, whole, 0, whole->Size());
 
 			for(row := 0; row < rows; row += 1;) {
 				for(column := 0; column < columns; column += 1;) {
@@ -264,18 +277,15 @@ bundle API.LocalModels {
 						target_at := ((1 + row * columns + column) * 3 + channel) * area;
 						source_at := channel * width * height + row * @tile * width + column * @tile;
 						for(y := 0; y < @tile; y += 1;) {
-							Runtime->Copy(pixels, target_at + y * @tile, planes, source_at + y * width, @tile);
+							Runtime->Copy(values, target_at + y * @tile, planes, source_at + y * width, @tile);
 						};
 					};
 				};
 			};
 
 			inputs := Vector->New()<Tensor>;
-			inputs->AddBack(Tensor->New(@pixels_name, [1, @crops + 1, 3, @tile, @tile], pixels));
+			inputs->AddBack(Tensor->New(@pixels_name, [1, @crops + 1, 3, @tile, @tile], values));
 			inputs->AddBack(Tensor->New(@sizes_name, [1, 2], [height, width]));
-
-			# the tiles' tokens, the whole view's, a mark after each of its lines, and one between
-			tokens := (rows * columns + 1) * @side * @side + 1 + (rows + 1) * @side;
 			return Picture->New(inputs, tokens, rows, columns);
 		}
 
@@ -321,7 +331,7 @@ bundle API.LocalModels {
 				mark := "<|image_{$next}|>";
 				at := rest->Find(mark);
 				if(at < 0) {
-					@error := "the chat template left out a picture's message";
+					@error := "the chat template left out a picture's message, or wrote the turns in another order";
 					return Nil;
 				};
 				if(<>Tokens(rest->SubString(0, at), tokenizer, ids)) {
@@ -406,7 +416,7 @@ bundle API.LocalModels {
 			@mask_name := Picked(names, "pixel_attention_mask");
 		}
 
-		method : public : Prepare(image : Byte[]) ~ Picture {
+		method : public : Prepare(image : Byte[], pixels : Bool) ~ Picture {
 			decoded := ImagePreprocessor->Decode(image);
 			if(decoded = Nil) {
 				return Refuse("an image could not be decoded");
@@ -440,12 +450,15 @@ bundle API.LocalModels {
 					height := 4096;
 					width := (height * ratio)->As(Int);
 				};
-				decoded := Resized(decoded, width, height);
-				if(decoded = Nil) {
+				if(width < 1 | height < 1) {
 					return Refuse("an image of this shape could not be resized for the model");
 				};
-				width := decoded->Columns();
-				height := decoded->Rows();
+				if(pixels) {
+					decoded := Resized(decoded, width, height);
+					if(decoded = Nil) {
+						return Refuse("an image of this shape could not be resized for the model");
+					};
+				};
 			};
 
 			rows := 0;
@@ -463,8 +476,7 @@ bundle API.LocalModels {
 					width := (height * ratio)->As(Int);
 					width := (width + @tile - 1) / @tile * @tile;
 				};
-				decoded := Resized(decoded, width, height);
-				if(decoded = Nil) {
+				if(width < 1 | height < 1) {
 					return Refuse("an image of this shape could not be resized for the model");
 				};
 				if(width > @tile | height > @tile) {
@@ -476,14 +488,24 @@ bundle API.LocalModels {
 				};
 			};
 
+			frames := rows * columns + 1;
+			if(<>pixels) {
+				return Picture->New(Nil, frames * @features, rows, columns);
+			};
+			if(@split) {
+				decoded := Resized(decoded, width, height);
+				if(decoded = Nil) {
+					return Refuse("an image of this shape could not be resized for the model");
+				};
+			};
+
 			whole := Resized(decoded, @tile, @tile);
 			if(whole = Nil) {
 				return Refuse("an image could not be resized");
 			};
 
-			frames := rows * columns + 1;
 			area := @tile * @tile;
-			pixels := Float->New[frames * 3 * area];
+			values := Float->New[frames * 3 * area];
 			if(rows > 0) {
 				planes := decoded->ToTensor(true, true, @scale, @mean, @std);
 				if(planes = Nil) {
@@ -495,7 +517,7 @@ bundle API.LocalModels {
 							target_at := ((row * columns + column) * 3 + channel) * area;
 							source_at := channel * width * height + row * @tile * width + column * @tile;
 							for(y := 0; y < @tile; y += 1;) {
-								Runtime->Copy(pixels, target_at + y * @tile, planes, source_at + y * width, @tile);
+								Runtime->Copy(values, target_at + y * @tile, planes, source_at + y * width, @tile);
 							};
 						};
 					};
@@ -505,14 +527,14 @@ bundle API.LocalModels {
 			if(last = Nil) {
 				return Refuse("an image could not be read as pixels");
 			};
-			Runtime->Copy(pixels, (frames - 1) * 3 * area, last, 0, last->Size());
+			Runtime->Copy(values, (frames - 1) * 3 * area, last, 0, last->Size());
 
 			mask := Float->New[frames * area];
 			each(i : mask) {
 				mask[i] := 1.0;
 			};
 			inputs := Vector->New()<Tensor>;
-			inputs->AddBack(Tensor->New(@pixels_name, [1, frames, 3, @tile, @tile], pixels));
+			inputs->AddBack(Tensor->New(@pixels_name, [1, frames, 3, @tile, @tile], values));
 			inputs->AddBack(Tensor->New(@mask_name, "BOOL", [1, frames, @tile, @tile], mask));
 			return Picture->New(inputs, frames * @features, rows, columns);
 		}
@@ -535,7 +557,12 @@ bundle API.LocalModels {
 					return Nil;
 				};
 			};
-			# the template writes one image_token for each picture
+			# The template writes one image_token for each picture, and they do not say whose
+			# they are: the pictures are put in them in the conversation's order
+			if(<>KeepsOrder(chat, template)) {
+				@error := "the chat template writes the messages in another order than the conversation's, so a picture could reach the wrong turn";
+				return Nil;
+			};
 			text := Rendered(chat, template);
 			if(text = Nil) {
 				return Nil;
@@ -570,6 +597,46 @@ bundle API.LocalModels {
 				};
 			};
 			return text;
+		}
+
+		# Whether the messages with pictures are written in the conversation's order: renders
+		# the chat with a character of its own before each one's text and looks for them
+		method : KeepsOrder(chat : ChatPrompt, template : ChatTemplate) ~ Bool {
+			marked := ChatPrompt->New();
+			marks := Vector->New()<String>;
+			for(i := 0; i < chat->Size(); i += 1;) {
+				content := chat->GetContent(i);
+				count := chat->GetImageCount(i);
+				if(count > 0 & marks->Size() < 6000) {
+					mark := String->New();
+					# a private use character: no filter changes it
+					mark->Append((0xE000 + marks->Size())->As(Char));
+					marks->AddBack(mark);
+					content := "{$mark}{$content}";
+				};
+				marked->AddMessage(chat->GetRole(i), content);
+				for(j := 0; j < count; j += 1;) {
+					marked->AddImage(chat->GetImage(i, j));
+				};
+			};
+			if(marks->Size() < 2) {
+				return true;
+			};
+			text := template->Render(marked, true);
+			if(text = Nil) {
+				return true;    # the render of the chat itself says why
+			};
+			last := -1;
+			each(k : marks) {
+				at := text->Find(marks->Get(k));
+				if(at >= 0) {
+					if(at < last) {
+						return false;
+					};
+					last := at;
+				};
+			};
+			return true;
 		}
 
 		method : Layout(picture : Picture, out : String) ~ Nil {
@@ -634,9 +701,10 @@ bundle API.LocalModels {
 		# Where the folder's three graphs are: objeck_model.json's "graphs", else
 		# genai_config.json's, else the names Hugging Face exports use. An array of the vision,
 		# embedding and decoder paths; an empty array for a folder with no vision graph; Nil
-		# with the reason
+		# with the reason. With 'decoder_given' the caller has a decoder of its own, so the
+		# folder's is not looked for and its place in the array is Nil
 		method : public : Find(folder : String, description : JsonElement, description_name : String,
-				genai_model : JsonElement) ~ String[] {
+				genai_model : JsonElement, decoder_given : Bool) ~ String[] {
 			keys := ["vision", "embedding", "decoder"];
 			names := String->New[3];
 			source : String;
@@ -658,6 +726,12 @@ bundle API.LocalModels {
 			else if(File->Exists("{$folder}onnx/vision_encoder.onnx")) {
 				source := "the folder";
 				names := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
+				# A vision-language export has all three. A folder without them that has a
+				# text decoder is a text model's, with a vision graph left in it
+				complete := File->Exists("{$folder}{$names[1]}") & (decoder_given | File->Exists("{$folder}{$names[2]}"));
+				if(<>complete & (decoder_given | HasTextDecoder(folder, genai_model))) {
+					return String->New[0];
+				};
 			}
 			else {
 				return String->New[0];
@@ -665,6 +739,9 @@ bundle API.LocalModels {
 
 			paths := String->New[3];
 			each(i : names) {
+				if(i = 2 & decoder_given) {
+					continue;
+				};
 				name := names[i];
 				if(name = Nil) {
 					Fail("{$source} names no {$keys[i]} graph; a vision-language model has a vision, an embedding and a decoder graph");
@@ -681,6 +758,15 @@ bundle API.LocalModels {
 				};
 			};
 			return paths;
+		}
+
+		# whether the folder has a decoder that a text model's opening would take
+		function : private : HasTextDecoder(folder : String, genai_model : JsonElement) ~ Bool {
+			if(File->Exists("{$folder}model.onnx") | File->Exists("{$folder}onnx/model.onnx")) {
+				return true;
+			};
+			name := ImageSettings->Text(ImageSettings->Member(genai_model, "decoder"), "filename");
+			return name <> Nil & File->Exists("{$folder}{$name}");
 		}
 
 		# reads the processor and opens the two graphs
@@ -710,26 +796,96 @@ bundle API.LocalModels {
 		}
 
 		# The prompt of a conversation with its pictures' features. 'limit' is the model's
-		# context: a prompt that cannot fit is refused before the vision graph runs.
+		# context: a prompt that cannot fit is refused before the vision graph runs. Each
+		# picture's pixels are made, run and dropped before the next one's, so a conversation
+		# holds one picture's at a time.
 		method : public : Prompt(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ PicturePrompt {
-			@error := Nil;
-			pictures := Vector->New()<Picture>;
-			total := 0;
+			written := Place(chat, template, tokenizer, limit);
+			if(written = Nil) {
+				return Nil;
+			};
+			images := Images(chat);
+			each(i : images) {
+				picture := @processor->Prepare(images->Get(i)->Get(), true);
+				if(picture = Nil) {
+					@error := @processor->GetError();
+					written->Close();
+					return Nil;
+				};
+				rows := FeatureRows->New(@vision, picture->GetInputs(), @output);
+				if(<>rows->IsOpen()) {
+					@error := rows->GetError();
+					written->Close();
+					return Nil;
+				};
+				written->Add(rows);
+				if(rows->GetRows() <> picture->GetTokens()) {
+					@error := "the vision graph gave {$rows->GetRows()} rows of features for a picture the processor writes {$picture->GetTokens()} image tokens for";
+					written->Close();
+					return Nil;
+				};
+			};
+			return written;
+		}
+
+		# what the graphs would be given: "input_ids", "image_positions", then the vision
+		# inputs of each picture. No graph is run
+		method : public : Inputs(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ Vector<Tensor> {
+			written := Place(chat, template, tokenizer, limit);
+			if(written = Nil) {
+				return Nil;
+			};
+			inputs := Vector->New()<Tensor>;
+			ids := written->GetIds();
+			inputs->AddBack(Tensor->New("input_ids", [1, ids->Size()], ids));
+			positions := written->GetPositions();
+			inputs->AddBack(Tensor->New("image_positions", [positions->Size()], positions));
+			images := Images(chat);
+			each(i : images) {
+				picture := @processor->Prepare(images->Get(i)->Get(), true);
+				if(picture = Nil) {
+					@error := @processor->GetError();
+					return Nil;
+				};
+				made := picture->GetInputs();
+				each(j : made) {
+					inputs->AddBack(made->Get(j));
+				};
+			};
+			return inputs;
+		}
+
+		# the conversation's pictures, in its order
+		function : private : Images(chat : ChatPrompt) ~ Vector<ByteArrayRef> {
+			images := Vector->New()<ByteArrayRef>;
 			for(i := 0; i < chat->Size(); i += 1;) {
 				count := chat->GetImageCount(i);
 				for(j := 0; j < count; j += 1;) {
-					picture := @processor->Prepare(chat->GetImage(i, j));
-					if(picture = Nil) {
-						@error := @processor->GetError();
-						return Nil;
-					};
-					total += picture->GetTokens();
-					if(total >= limit) {
-						@error := "the pictures alone are {$total} tokens or more and the model's context is {$limit}";
-						return Nil;
-					};
-					pictures->AddBack(picture);
+					images->AddBack(ByteArrayRef->New(chat->GetImage(i, j)));
 				};
+			};
+			return images;
+		}
+
+		# the prompt's text and ids and where the features go, from the pictures' sizes; no
+		# features yet
+		method : Place(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ PicturePrompt {
+			@error := Nil;
+			pictures := Vector->New()<Picture>;
+			total := 0;
+			images := Images(chat);
+			each(i : images) {
+				picture := @processor->Prepare(images->Get(i)->Get(), false);
+				if(picture = Nil) {
+					@error := @processor->GetError();
+					return Nil;
+				};
+				total += picture->GetTokens();
+				if(total >= limit) {
+					@error := "the pictures alone are {$total} tokens or more and the model's context is {$limit}";
+					return Nil;
+				};
+				pictures->AddBack(picture);
 			};
 
 			ids := IntVector->New();
@@ -743,31 +899,12 @@ bundle API.LocalModels {
 				@error := "the prompt has {$image_at->Size()} image tokens and the pictures are {$total}";
 				return Nil;
 			};
-
-			features := Vector->New()<FeatureRows>;
-			each(i : pictures) {
-				picture := pictures->Get(i);
-				rows := FeatureRows->New(@vision, picture->GetInputs(), @output);
-				if(<>rows->IsOpen()) {
-					@error := rows->GetError();
-					Release(features);
-					return Nil;
-				};
-				features->AddBack(rows);
-				if(rows->GetRows() <> picture->GetTokens()) {
-					@error := "the vision graph gave {$rows->GetRows()} rows of features for a picture the processor writes {$picture->GetTokens()} image tokens for";
-					Release(features);
-					return Nil;
-				};
+			if(ids->Size() >= limit) {
+				@error := "the prompt is {$ids->Size()} tokens and the model's context is {$limit}";
+				return Nil;
 			};
 
-			return PicturePrompt->New(text, Array(ids), Array(image_at), features);
-		}
-
-		function : private : Release(features : Vector<FeatureRows>) ~ Nil {
-			each(i : features) {
-				features->Get(i)->Close();
-			};
+			return PicturePrompt->New(text, Array(ids), Array(image_at), Vector->New()<FeatureRows>);
 		}
 
 		function : private : Array(values : IntVector) ~ Int[] {

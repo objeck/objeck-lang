@@ -4,13 +4,17 @@ in Python. Not part of the regression suite, which needs no download:
 
   python -I -X utf8 vlm_parity_reference.py <model folder> <picture folder> cases.json
   obc -src vlm_parity.obs -lib cipher,collect,xml,json,@local_models -dest vlm_parity.obe
-  obr vlm_parity.obe <model folder> <picture folder> cases.json [cpu|cuda|dml]
+  obr vlm_parity.obe <model folder> <picture folder> cases.json [cpu|cuda|dml [cache|nocache]]
 
-Each case is a conversation with pictures. The prompt's token count, the reply's ids, its
-text and the text of its stream must be the reference's. It exits with 1 when one differs.
+Each case is a conversation with pictures. What the graphs are given (the prompt's ids, the
+image positions and each picture's vision inputs, to within 0.0001), the prompt's token
+count, the reply's ids, its text and the text of its stream must be the reference's. The
+last argument says whether the reply must use the KV cache, or must not: "nocache" for a
+decoder with GroupQueryAttention on DirectML. It exits with 1 when something differs.
 ~#
 
 use API.LocalModels;
+use API.Models;
 use Collection;
 use Data.JSON;
 use System.IO.Filesystem;
@@ -18,7 +22,7 @@ use System.IO.Filesystem;
 class VlmParity {
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() < 3) {
-			"usage: vlm_parity <model folder> <picture folder> <cases.json> [cpu|cuda|dml]"->ErrorLine();
+			"usage: vlm_parity <model folder> <picture folder> <cases.json> [cpu|cuda|dml [cache|nocache]]"->ErrorLine();
 			Runtime->Exit(1);
 		};
 		parser := JsonParser->New(JsonParser->FileToText(args[2]));
@@ -75,6 +79,13 @@ class VlmParity {
 			};
 
 			differs := String->New();
+			Inputs(generator, chat, one, args[2], differs);
+			if(args->Size() > 4) {
+				wanted_cache := args[4]->Equals("cache");
+				if(reply->IsKvCacheUsed() <> wanted_cache) {
+					differs->Append(" kv-cache");
+				};
+			};
 			input := reply->GetInputTokens();
 			wanted := one->Get("input_tokens")->GetInt();
 			if(input <> wanted) {
@@ -125,6 +136,86 @@ class VlmParity {
 		"differences: {$bad}"->PrintLine();
 		if(bad > 0) {
 			Runtime->Exit(1);
+		};
+	}
+
+	# what the graphs are given: ids, positions, and the vision inputs picture by picture
+	function : Inputs(generator : TextGenerator, chat : ChatPrompt, one : JsonElement, cases_path : String,
+			differs : String) ~ Nil {
+		tensors := generator->PromptInputs(chat);
+		if(tensors = Nil) {
+			differs->Append(" inputs ({$generator->GetError()})");
+			return;
+		};
+
+		# at an image's positions the ids are placeholders, so those are left out
+		ids := tensors->Get(0)->GetInts();
+		positions := tensors->Get(1)->GetInts();
+		want_ids := one->Get("ids");
+		want_positions := one->Get("positions");
+		same := positions->Size() = want_positions->Size();
+		if(same) {
+			each(i : positions) {
+				same := same & positions[i] = want_positions->Get(i)->GetInt();
+			};
+		};
+		if(<>same) {
+			differs->Append(" image-positions");
+		};
+		same := ids->Size() = want_ids->Size();
+		if(same) {
+			next := 0;
+			each(i : ids) {
+				image := false;
+				if(next < positions->Size()) {
+					image := positions[next] = i;
+				};
+				if(image) {
+					next += 1;
+				}
+				else {
+					same := same & ids[i] = want_ids->Get(i)->GetInt();
+				};
+			};
+		};
+		if(<>same) {
+			differs->Append(" prompt-ids");
+		};
+
+		separator := cases_path->FindLast('/');
+		backslash := cases_path->FindLast('\\');
+		separator := separator > backslash ? separator : backslash;
+		folder := separator < 0 ? "" : cases_path->SubString(0, separator + 1);
+		files := one->Get("inputs");
+		at := 2;
+		worst := 0.0;
+		for(picture := 0; picture < files->Size(); picture += 1;) {
+			names := files->Get(picture);
+			for(k := 0; k < names->Size(); k += 1;) {
+				name := names->Get(k)->GetString();
+				bytes := FileReader->ReadBinaryFile("{$folder}{$name}");
+				if(bytes = Nil | at >= tensors->Size()) {
+					differs->Append(" vision-inputs ({$name} is missing)");
+					return;
+				};
+				want := Byte->ToFloats(bytes);
+				got := tensors->Get(at)->AsFloats();
+				at += 1;
+				if(got->Size() <> want->Size()) {
+					size := got->Size();
+					wanted := want->Size();
+					differs->Append(" vision-inputs ({$name}: {$size} numbers, not {$wanted})");
+					return;
+				};
+				each(i : got) {
+					difference := (got[i] - want[i])->Abs();
+					worst := difference > worst ? difference : worst;
+				};
+			};
+		};
+		"vision inputs differ by at most {$worst}"->PrintLine();
+		if(at <> tensors->Size() | worst > 0.0001) {
+			differs->Append(" vision-inputs");
 		};
 	}
 }

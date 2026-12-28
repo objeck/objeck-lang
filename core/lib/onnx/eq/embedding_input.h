@@ -71,7 +71,7 @@ static void floats_to(const float* source, ONNXTensorElementDataType type, size_
    if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
       uint16_t* to = reinterpret_cast<uint16_t*>(target);
       for(size_t i = 0; i < count; ++i) {
-         to[i] = float_to_half_u16(source[i]);
+         to[i] = f32_to_f16(source[i]);   // to the nearest, as numpy and the references round
       }
    }
    else {

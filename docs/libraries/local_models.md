@@ -158,7 +158,7 @@ Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 202
 
 ## Pictures: classification, detection and faces
 
-Each class opens a model folder, reads from it what the model takes and takes the bytes of an image file (JPEG, PNG and the others OpenCV reads).
+Each class opens a model folder, reads from it what the model takes and takes the bytes of an image file (JPEG, PNG and the others OpenCV reads). A photograph's EXIF orientation is applied first, so the model sees it upright, and boxes and landmarks are in that upright picture's pixels.
 
 | Class | Gives | Models it was checked with |
 |---|---|---|
@@ -636,12 +636,15 @@ $ obc -src look.obs -lib @local_models
 $ obr look.obe models/phi3v street.jpg
 ```
 
-- `AddImage` returns false when the last message is not the user's, or there are no bytes; `Chat` and `Stream` on that conversation then fail with the reason.
+- `AddImage` returns false when the last message is not the user's or was not added (`AddUser` adds nothing when given `Nil`), or there are no bytes; `Chat` and `Stream` on that conversation then fail with the reason.
+- **A picture is read upright.** A photograph's EXIF orientation is applied, so the model sees it as a person does. The publishers' Python processors do not apply it; to compare with one, pass it `ImageOps.exif_transpose(image)`.
 - A message may have several pictures, and earlier messages keep theirs. `GetImageCount()` and `GetImage(message, number)` give them back.
 - Do not write a picture mark such as `<|image_1|>` or `<image>` in a message: the generator writes them, and a message that holds one is refused.
 - Streaming, options and the reply are as for text. `GetInputTokens()` counts the picture's tokens, which are many: about 1,000 to 2,500 for one photograph. A prompt longer than the context is refused before the vision graph runs.
+- The pictures are prepared and run one at a time, so memory does not grow with the pixels of every picture at once.
 - A picture given to a text-only model is an error.
 - Each call runs the vision graph again for every picture in the conversation.
+- With pictures in two or more messages, an `idefics3` chat template that writes the messages in another order than the conversation's is refused: its picture marks do not say whose they are.
 
 ### The folders that work
 
@@ -664,6 +667,8 @@ The publisher's Phi-3 Vision processor fixes the tile at 336 pixels and uses CLI
 ```json
 {"graphs": {"vision": "vision_fp16.onnx", "embedding": "embed_fp16.onnx", "decoder": "decoder_q4.onnx"}}
 ```
+
+The `model` setting names the decoder alone, and the folder's own is then not looked for. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx` or the one `genai_config.json` names), is opened as a text model.
 
 The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs, and `kv_cache` set to `off` runs the whole sequence for each token, to compare with.
 

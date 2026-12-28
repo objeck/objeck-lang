@@ -16,6 +16,12 @@ two the check was written on:
 Prompts are written out by the two models' chat templates as formulas here, and tokens
 come from the tokenizers package. Only the ONNX files are the same as TextGenerator's. The
 graphs run on the CPU provider.
+
+A picture is turned as its EXIF orientation says before anything else, as TextGenerator
+reads it (and as a person sees it). The publishers' processors leave that to the caller.
+
+Besides the replies, <out.json> holds each prompt's ids and image positions, and the vision
+graph's inputs go to <out.json>.<case>.<picture>.<input>.bin beside it, 8 bytes a number.
 """
 
 import argparse
@@ -27,7 +33,7 @@ import time
 
 import numpy as np
 import onnxruntime
-from PIL import Image
+from PIL import Image, ImageOps
 from tokenizers import Tokenizer
 
 CASES = [
@@ -39,6 +45,11 @@ CASES = [
     [("user", "What is the capital of France?", [])],
     [("user", "What is this?", ["dog.jpg"]), ("assistant", "A dog.", []), ("user", "And this one?", ["yoga_pose.jpg"])],
 ]
+
+
+def open_picture(path):
+    """upright, in RGB"""
+    return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
 
 
 def session(folder, name):
@@ -101,7 +112,8 @@ class Idefics3:
         pixels = np.asarray(out["pixel_values"], dtype=np.float32)
         mask = np.asarray(out["pixel_attention_mask"]).astype(bool)
         rows, columns = out["rows"][0][0], out["cols"][0][0]
-        features = self.vision.run(None, {"pixel_values": pixels, "pixel_attention_mask": mask})[0]
+        self.inputs.append({"pixel_values": pixels, "pixel_attention_mask": mask})
+        features = self.vision.run(None, self.inputs[-1])[0]
         whole = "<fake_token_around_image><global-img>" + self.run + "<fake_token_around_image>"
         layout = ""
         for r in range(rows):
@@ -113,17 +125,19 @@ class Idefics3:
 
     def prompt(self, messages, pictures):
         text, features = "<|im_start|>", []
+        self.inputs = []
         for role, content, names in messages:
             text += role.capitalize() + (":" if names else ": ")
             for name in names:
-                layout, rows = self.picture(Image.open(os.path.join(pictures, name)).convert("RGB"))
+                layout, rows = self.picture(open_picture(os.path.join(pictures, name)))
                 text += layout
                 features.append(rows)
             text += content + "<end_of_utterance>\n"
         ids = self.tokenizer.encode(text + "Assistant:", add_special_tokens=False).ids
         embeds = self.embed.run(None, {"input_ids": np.array([ids], np.int64)})[0].copy()
+        self.at = [i for i, token in enumerate(ids) if token == self.image_id]
         if features:
-            at = [i for i, token in enumerate(ids) if token == self.image_id]
+            at = self.at
             rows = np.concatenate(features)
             assert len(at) == len(rows), (len(at), len(rows))
             embeds[0, at] = rows.astype(embeds.dtype)
@@ -194,18 +208,21 @@ class Phi3V:
         views = np.concatenate([whole[None], tiles])
         views = np.concatenate([views, np.zeros((self.CROPS + 1 - len(views), channels, n, n), np.float32)])
         kind = np.float16 if "float16" in self.vision.get_inputs()[0].type else np.float32
-        features = self.vision.run(None, {"pixel_values": views[None].astype(kind),
-                                          "image_sizes": np.array([[height, width]], np.int64)})[0]
+        sizes = np.array([[height, width]], np.int64)
+        # saved as the processor made them, before a float16 graph's rounding
+        self.inputs.append({"pixel_values": views[None], "image_sizes": sizes})
+        features = self.vision.run(None, {"pixel_values": views[None].astype(kind), "image_sizes": sizes})[0]
         features = features.reshape(-1, features.shape[-1])
         assert len(features) == (rows * columns + 1) * 144 + 1 + (rows + 1) * 12
         return features
 
     def prompt(self, messages, pictures):
         text, features = "", []
+        self.inputs = []
         for role, content, names in messages:
             marks = ""
             for name in names:
-                features.append(self.picture(Image.open(os.path.join(pictures, name)).convert("RGB")))
+                features.append(self.picture(open_picture(os.path.join(pictures, name))))
                 marks += f"<|image_{len(features)}|>\n"
             text += f"<|{role}|>\n{marks}{content}<|end|>\n"
         text += "<|assistant|>\n"
@@ -217,6 +234,7 @@ class Phi3V:
                 ids += [0] * len(rows)
             ids += self.tokenizer.encode(chunk, add_special_tokens=False).ids
         embeds = self.embed.run(None, {"input_ids": np.array([ids], np.int64)})[0].copy()
+        self.at = at
         if features:
             embeds[0, at] = np.concatenate(features).astype(embeds.dtype)
         return ids, embeds
@@ -243,9 +261,17 @@ def main():
         written = decode(model.embed, model.decoder, embeds, past, model.stops, args.tokens)
         kept = written[:-1] if written[-1] in model.stops else written
         text = model.tokenizer.decode(kept, skip_special_tokens=True)
+        files = []
+        for index, inputs in enumerate(model.inputs):
+            names = []
+            for name, value in inputs.items():
+                names.append(f"{os.path.basename(args.out)}.{number}.{index}.{name}.bin")
+                np.asarray(value, np.float64).tofile(os.path.join(os.path.dirname(args.out) or ".", names[-1]))
+            files.append(names)
         cases.append({"messages": [{"role": role, "content": content, "pictures": names}
                                    for role, content, names in messages],
-                      "input_tokens": len(ids), "written": written, "text": text})
+                      "input_tokens": len(ids), "written": written, "text": text,
+                      "ids": [int(token) for token in ids], "positions": [int(at) for at in model.at], "inputs": files})
         print(number, len(ids), "in,", len(written), "out,", round(time.time() - started, 1), "s:", text, flush=True)
 
     with open(args.out, "w", encoding="utf-8") as handle:
