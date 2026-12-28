@@ -725,7 +725,10 @@ reply->GetText()->PrintLine();
 			share_required := share_buffer;
 			named := Text(genai_decoder, "filename");
 			if(named <> Nil) {
-				share_buffer := share_buffer & graph->Equals("{$@folder}{$named}");
+				# the same file, however the "model" option spells its path
+				full := File->GetFullName(graph);
+				share_buffer := share_buffer & (graph->Equals("{$@folder}{$named}") |
+					(full <> Nil & full->Equals(File->GetFullName("{$@folder}{$named}"))));
 			}
 			else if(config <> Nil & config->Has("model")) {
 				share_buffer := false;
@@ -810,10 +813,16 @@ reply->GetText()->PrintLine();
 
 			# the session
 			options := Map->New()<String, String>;
+			given_buffer := false;
 			if(config <> Nil) {
 				pairs := config->GetKeyValues()<Pair<String, String>>;
 				each(pair in pairs) {
-					if(<>pair->GetFirst()->Equals("model")) {
+					# a setting's name is read without regard to case, as the session reads it
+					folded := pair->GetFirst()->ToLower();
+					if(folded->Equals("kv_share_buffer")) {
+						given_buffer := true;
+					};
+					if(<>pair->GetFirst()->Equals("model") & <>(share_required & folded->Equals("kv_share_required"))) {
 						options->Insert(pair->GetFirst(), pair->GetSecond());
 					};
 				};
@@ -822,10 +831,9 @@ reply->GetText()->PrintLine();
 			# (DirectML). kv_share_required has DirectML refuse a session with no such buffer,
 			# which is the cache that grows: right on the CPU, wrong tokens there.
 			if(share_required) {
-				options->Remove("kv_share_required");
 				options->Insert("kv_share_required", "1");
 			};
-			if(share_buffer & <>options->Has("kv_share_buffer")) {
+			if(share_buffer & <>given_buffer) {
 				options->Insert("kv_share_buffer", @context->ToString());
 			};
 			@session := Session->New(graph, options);

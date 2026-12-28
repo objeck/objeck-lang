@@ -203,7 +203,10 @@ def check():
     second = [ord("T"), ord("w"), ord("o"), ord(" ")]
     second_grown = tokens_of("model.onnx", second, CONTEXT - len(second))
     assert second_grown[:8] != grown[:8], "the two prompts write the same"
-    lines = {"see": prompt, "see_grown": grown, "see_probe": probed, "two": second, "two_grown": second_grown,
+    # the token after a context that is full: what a buffer of CONTEXT tokens gives last
+    last = tokens_of("model.onnx", prompt, CONTEXT - len(prompt) + 1)
+    assert last[:-1] == grown
+    lines = {"see": prompt, "see_grown": grown, "see_last": last[-1:], "see_probe": probed, "two": second, "two_grown": second_grown,
              "two_probe": tokens_of("model.onnx", second, FIXED - len(second) + 1, probe=FIXED)}
     write("expected_ids.txt", "".join(f"{name} {' '.join(str(token) for token in ids)}\n"
                                       for name, ids in lines.items()))

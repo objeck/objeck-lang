@@ -878,6 +878,16 @@ class LocalModelsTextGenerator {
 		Report("with its tokens", SameIds(Tokens(generator, prompt, 61), written, 61));
 		generator->Close();
 		session->Close();
+		config := Shared(Nil, 0);
+		config->Insert("KV_Share_Buffer", "8");
+		Report("one setting under two spellings is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		config := Cpu(Nil);
+		config->Insert("KV_SHARE_BUFFER", "8");
+		session := Session->New("data/decoder_gqa/model.onnx", config);
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("under one, whatever its case, it is read", generator->IsOpen() & generator->SharesKvBuffer());
+		generator->Close();
+		session->Close();
 		config := Cpu(Nil);
 		config->Insert("kv_share_required", "2");
 		Report("kv_share_required is 0 or 1", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
@@ -1007,6 +1017,26 @@ class LocalModelsTextGenerator {
 		reply := generator->Complete("H", Nil);
 		Report("nor is model.onnx, found before the decoder that is named", reply <> Nil);
 		generator->Close();
+		# the named decoder in another spelling of its path is still the named decoder
+		forms := ["./fixed.onnx", File->GetFullName("{$folder}/fixed.onnx")];
+		each(i : forms) {
+			generator := TextGenerator->New(folder, Cpu(forms[i]));
+			error := generator->GetError();
+			Report("the named decoder as '{$forms[i]}' writes in place: {$error}", generator->IsOpen());
+			generator->Close();
+		};
+		# a setting is found whatever its letters' case, as the session reads it: this 0 is the
+		# caller's, and the folder's own number is not put beside it
+		spellings := ["KV_SHARE_BUFFER", "Kv_Share_Buffer", "kv_share_BUFFER", "KV_share_buffer", "kv_Share_buffer",
+			"kV_sHARE_bUFFER", "Kv_share_buffer", "kv_share_buffeR"];
+		each(i : spellings) {
+			config := Cpu("fixed.onnx");
+			config->Insert(spellings[i], "0");
+			generator := TextGenerator->New(folder, config);
+			Report("{$spellings[i]} 0 is the caller's 0", <>generator->IsOpen());
+			Says("{$spellings[i]}: and only that is given to the session", generator->GetError(), "fixed length");
+			generator->Close();
+		};
 		generator := TextGenerator->New(folder, Cpu("fixed.onnx"));
 		Report("the named decoder, asked for by name, still is", generator->IsOpen());
 		reply := generator->Complete("See", Nil);

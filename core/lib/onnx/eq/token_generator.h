@@ -415,7 +415,7 @@ static std::string start_shared_buffers(TokenGeneratorState& generator, int64_t 
       return "the prompt has " + std::to_string(prompt) + " tokens, which is more than is run";
    }
    const int64_t wanted = generator.fixed_length > 0 ? generator.fixed_length : prompt + 16;
-   if(!generator.buffers.empty() && (generator.fixed_length > 0 ? generator.rows == wanted : generator.rows >= wanted)) {
+   if(keeps_shared_buffers(generator.buffers.empty(), generator.fixed_length > 0, generator.rows, wanted)) {
       return std::string();
    }
    if(generator.on_device && !generator.device_allocator) {
@@ -495,16 +495,11 @@ static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<
 // Whether a run wrote outside a buffer: empty, or which. The buffers are then given up, so
 // that the next sequence starts on new ones instead of failing on this damage again.
 static std::string shared_overrun(TokenGeneratorState& generator) {
-   for(size_t k = 0; k < generator.buffers.size(); ++k) {
-      if(!generator.buffers[k].guards_whole()) {
-         const std::string error = "the graph wrote outside the KV buffer of '" + generator.past_names[k] + "'";
-         generator.buffers.clear();
-         generator.rows = 0;
-         generator.cached = 0;
-         return error;
-      }
+   const int64_t damaged = give_up_damaged(generator.buffers, generator.rows, generator.cached);
+   if(damaged < 0) {
+      return std::string();
    }
-   return std::string();
+   return "the graph wrote outside the KV buffer of '" + generator.past_names[(size_t)damaged] + "'";
 }
 
 // One run of a graph whose KV cache is written in place: the tokens [first, first + count)

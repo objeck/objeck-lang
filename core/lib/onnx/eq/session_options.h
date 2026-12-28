@@ -23,7 +23,8 @@
 // A session option or a raw entry is checked HERE and refused with a message when its
 // value is not one it understands, exactly as a provider ONNX Runtime does not know is
 // refused; a provider option ONNX Runtime does not know is refused by ONNX Runtime
-// ("Unknown provider option"), never dropped.
+// ("Unknown provider option"), never dropped. A session option's name is read without regard
+// to case; one given under two spellings is refused.
 //
 // kv_share_buffer is for a decoder whose graph is built to read its past KV cache from, and
 // write its present one to, the same buffer (com.microsoft GroupQueryAttention, as
@@ -234,6 +235,16 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
       }
    }
 
+   // One setting under two spellings ("kv_share_buffer" and "KV_Share_Buffer") is refused: which
+   // of the two values was read last would depend on the order of a hash table.
+   for(size_t i = 0; i < consumed.size(); ++i) {
+      for(size_t k = i + 1; k < consumed.size(); ++k) {
+         if(fold_key(consumed[i]) == fold_key(consumed[k])) {
+            refuse_option(consumed[k], options[consumed[k]], ("given once; '" + consumed[i] + "' is the same setting").c_str());
+            return false;
+         }
+      }
+   }
    for(size_t i = 0; i < consumed.size(); ++i) {
       options.erase(consumed[i]);
    }

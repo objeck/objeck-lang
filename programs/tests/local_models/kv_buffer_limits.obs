@@ -18,7 +18,9 @@ generators. The ids it wrote go to <ids out>, to compare one provider's with ano
 Counts, refusals and "the same as before" do not show that the tokens are the right ones.
 <reference json> does: the file generator_parity_reference.py writes for the same graph,
 run on the CPU with a cache that grows (--provider cpu, no --kv-buffer) and --limits <tokens>.
-Every token here is then compared with that loop's, the ones at the buffer's end included.
+Every token here is then compared with that loop's, the ones at the buffer's end included;
+a reference made without --limits <tokens> is refused. Without a reference the run shows the
+limits only, not that a token is right.
 Its 4-bit graphs give DirectML and the CPU the same largest logit except at a near tie, so a
 difference names its position. It exits with 1 when a check fails.
 ~#
@@ -159,16 +161,22 @@ class KvBufferLimits {
 			Report("and their ids are this tokenizer's",
 				SameIds("short prompt", short, Case(reference, "The capital of France is", "ids"), short->Size()) &
 				SameIds("code prompt", code, Case(reference, "def fibonacci(n):\n", "ids"), code->Size()));
+			# without the tokens at the buffer's end the reference shows nothing of them
 			limits := reference->Get("limits");
-			if(limits <> Nil) {
-				if(limits->Get("rows")->GetInt() = rows) {
-					Report("the reference's long prompt is this tokenizer's", SameIds("long prompt", source, Ids(limits->Get("source")), rows + 1));
-					last_wanted := Ids(limits->Get("last"));
-					full_wanted := Ids(limits->Get("full"));
-				}
-				else {
-					Report("the reference's limits are for a buffer of {$rows} tokens", false);
-				};
+			if(limits = Nil) {
+				"the reference was made without --limits {$rows}: it has no tokens for the buffer's end"->ErrorLine();
+				Runtime->Exit(1);
+			};
+			if(limits->Get("rows")->GetInt() <> rows) {
+				"the reference's limits are not for a buffer of {$rows} tokens: make it with --limits {$rows}"->ErrorLine();
+				Runtime->Exit(1);
+			};
+			Report("the reference's long prompt is this tokenizer's", SameIds("long prompt", source, Ids(limits->Get("source")), rows + 1));
+			last_wanted := Ids(limits->Get("last"));
+			full_wanted := Ids(limits->Get("full"));
+			if(last_wanted->Size() <> 9 | full_wanted->Size() <> 1) {
+				"the reference's limits do not have the 9 tokens and the 1"->ErrorLine();
+				Runtime->Exit(1);
 			};
 		};
 
@@ -222,7 +230,7 @@ class KvBufferLimits {
 			good := good & id >= 0;
 		};
 		Report("the 9 tokens to the buffer's last one come", good);
-		if(last_wanted->Size() > 0) {
+		if(reference <> Nil) {
 			Report("and are the reference's", SameIds("last", last->ToArray(), last_wanted, 9));
 		};
 		lines->Append("last: {$Join(last->ToArray())}\n");
@@ -240,7 +248,7 @@ class KvBufferLimits {
 		Report("a prompt of the buffer's length starts", generator->Start(prompt));
 		token := generator->Next();
 		Report("and gives a token", token >= 0);
-		if(full_wanted->Size() > 0) {
+		if(reference <> Nil) {
 			Report("the reference's", token = full_wanted[0]);
 		};
 		lines->Append("full: {$token}\n");

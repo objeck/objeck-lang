@@ -200,7 +200,7 @@ The config map handed to a `Session` is one flat `String`-to-`String` map. The k
 | `kv_share_required` | `1` says the graph is only right with a KV buffer written in place (a folder whose `genai_config.json` has `past_present_share_buffer`; `TextGenerator` sets it). On `dml` a `TokenGenerator` is then refused when `kv_share_buffer` is `0` or not given, since the cache that grows writes wrong tokens there. On `cpu` it changes nothing |
 | anything else | an option of the provider chosen by `ep` |
 
-A session option with a value it cannot read is **refused** (the session does not open and says why), exactly as a provider option ONNX Runtime does not know is (`Unknown provider option`, an invalid `device_id`): nothing is dropped silently. Key names are not case sensitive. What you ask for wins over this library's per-provider defaults (the CUDA provider defaults to the parallel executor with the memory pattern off).
+A session option with a value it cannot read is **refused** (the session does not open and says why), exactly as a provider option ONNX Runtime does not know is (`Unknown provider option`, an invalid `device_id`): nothing is dropped silently. Key names are not case sensitive, and one session option given under two spellings (`kv_share_buffer` and `KV_Share_Buffer`) is refused, since neither value is the one to prefer. What you ask for wins over this library's per-provider defaults (the CUDA provider defaults to the parallel executor with the memory pattern off).
 
 ```objeck
 config := Map->New()<String, String>;

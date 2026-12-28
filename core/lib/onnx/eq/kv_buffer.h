@@ -84,6 +84,29 @@ struct GuardedBytes {
    }
 };
 
+// After a run: the first buffer whose guards are not whole, or -1. When there is one, every
+// buffer is given up and the rows and the tokens cached are 0, so that the next sequence is
+// given new buffers (keeps_shared_buffers) instead of failing on this damage again. A buffer
+// is anything with guards_whole().
+template<class Buffer>
+static int64_t give_up_damaged(std::vector<Buffer>& buffers, int64_t& rows, int64_t& cached) {
+   for(size_t k = 0; k < buffers.size(); ++k) {
+      if(!buffers[k].guards_whole()) {
+         buffers.clear();
+         rows = 0;
+         cached = 0;
+         return (int64_t)k;
+      }
+   }
+   return -1;
+}
+
+// Whether a sequence about to start keeps the buffers there are: of exactly the wanted rows
+// where the graph fixes the length, else of at least that many.
+static bool keeps_shared_buffers(bool none, bool fixed, int64_t rows, int64_t wanted) {
+   return !none && (fixed ? rows == wanted : rows >= wanted);
+}
+
 // What a graph declares of the lengths a KV buffer written in place depends on. A length is
 // 0 where the graph leaves it open; a dimension's name is the graph's own for an open one.
 struct SharedKvShape {

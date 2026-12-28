@@ -142,7 +142,8 @@ class KvBufferDirectML {
 		session := Session->New("{$@folder}/model.onnx", Dml(64));
 		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
 		Report("64 tokens of buffer: every token of the context", Good(generator, see, see_grown, 61) = 61);
-		Report("the token of the buffer's last entry comes", generator->Next() >= 0);
+		see_last := Expected("see_last");
+		Report("the token of the buffer's last entry is the expected one", see_last->Size() = 1 & generator->Next() = see_last[0]);
 		Report("and no more", generator->Next() = -1);
 		Says("with both numbers", generator->GetError(), "holds 64 tokens and the sequence has reached 65");
 		generator->Close();

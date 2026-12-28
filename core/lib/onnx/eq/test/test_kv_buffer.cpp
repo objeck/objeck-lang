@@ -53,6 +53,43 @@ static void test_guards() {
    CHECK(moved.whole() && moved.bytes == 0, "released, there is nothing to be damaged");
 }
 
+// a generator's buffer, as far as recovery goes
+struct TestBuffer {
+   GuardedBytes guarded;
+   bool guards_whole() const {
+      return guarded.whole();
+   }
+};
+
+// A run that wrote past a buffer: the buffers are given up, and the next sequence, which
+// would have kept them, is given new ones. Kept, they would fail every run after.
+static void test_recovery() {
+   std::vector<TestBuffer> buffers(4);
+   for(size_t k = 0; k < buffers.size(); ++k) {
+      CHECK(buffers[k].guarded.make(64), "a buffer is made");
+   }
+   int64_t rows = 19;
+   int64_t cached = 10;
+   CHECK(give_up_damaged(buffers, rows, cached) == -1, "whole buffers are not given up");
+   CHECK(buffers.size() == 4 && rows == 19 && cached == 10, "and nothing of them changes");
+   CHECK(keeps_shared_buffers(buffers.empty(), false, rows, 19), "a next sequence that fits keeps them");
+
+   buffers[2].guarded.data()[64] = 0;
+   CHECK(give_up_damaged(buffers, rows, cached) == 2, "the buffer written past is named");
+   CHECK(buffers.empty(), "every buffer is given up");
+   CHECK(rows == 0 && cached == 0, "with the rows and the tokens cached");
+   CHECK(!keeps_shared_buffers(buffers.empty(), false, rows, 19), "the next sequence is given new buffers");
+   CHECK(!keeps_shared_buffers(buffers.empty(), true, rows, 24), "on a fixed length too");
+   CHECK(give_up_damaged(buffers, rows, cached) == -1, "and no buffers are no damage");
+
+   // what is kept at a start
+   CHECK(keeps_shared_buffers(false, false, 64, 19) && !keeps_shared_buffers(false, false, 18, 19),
+         "open: buffers of at least the rows wanted");
+   CHECK(keeps_shared_buffers(false, true, 24, 24) && !keeps_shared_buffers(false, true, 48, 24),
+         "fixed: buffers of exactly the rows wanted");
+   CHECK(!keeps_shared_buffers(true, false, 64, 19), "none are not kept");
+}
+
 // a graph as onnxruntime-genai's builder writes it, after the session's overrides
 static SharedKvShape fixed_shape(bool on_device) {
    SharedKvShape shape;
@@ -166,6 +203,7 @@ static void test_masks() {
 
 int main() {
    test_guards();
+   test_recovery();
    test_shapes();
    test_masks();
    if(failures) {
