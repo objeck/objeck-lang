@@ -1516,9 +1516,8 @@ reply->GetText()->PrintLine();
 					drawn := true;
 					options->SetTemperature(temperature);
 					options->SetTopP(top_p);
-					if(top_k > 0) {
-						options->SetTopK(top_k);
-					};
+					# one that is not named is 50, the default of transformers and of ONNX Runtime GenAI
+					options->SetTopK(top_k < 0 ? 50 : top_k);
 				}
 				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
 					@error := "{$file}: do_sample is not true or false";

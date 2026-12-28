@@ -315,7 +315,7 @@ generator := TextGenerator->New(folder, config);
 
 The setters return the options, so they chain. A new `TextOptions` is greedy; `GetDefaultOptions` gives what the folder asks for, which for many chat models is sampling (Qwen2.5 asks for temperature 0.7, top-k 20, top-p 0.8 and a penalty of 1.1). For a result you can repeat, set the temperature to 0 or set a seed.
 
-The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder's other sampling settings, such as `min_p` or `no_repeat_ngram_size`, are not applied.
+The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder that asks for something else, such as `min_p` while sampling or `no_repeat_ngram_size`, does not open.
 
 ### The reply, and what to report
 
@@ -359,7 +359,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
 | the context length | `config.json`, else `genai_config.json` |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
-| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy. Beside a `generation_config.json` with no `max_new_tokens` and no `max_length`, the search's length limit is taken, and its `stop_strings` when the first has none |
+| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy. A file with `do_sample` true and no `top_k` gets 50, the default of transformers and of ONNX Runtime GenAI (`top_k` 0 is no limit). Beside a `generation_config.json` with no `max_new_tokens` and no `max_length`, the search's length limit is taken, and its `stop_strings` when the first has none |
 
 A fact that is needed and missing, or a file that is damaged, fails the open with the reason. So does a generation setting that would change the reply and is not applied here, named in the reason: `min_new_tokens`, `min_length` above 1, beam search (`num_beams`, `num_beam_groups`, `num_return_sequences` above 1), `no_repeat_ngram_size`, banned, forced or biased tokens (`bad_words_ids`, `suppress_tokens`, `sequence_bias`, `forced_eos_token_id` and the like), `penalty_alpha`, `guidance_scale`, `max_time`, and, with `do_sample`, `min_p`, `typical_p` and the other cutoffs. A value that says nothing (`num_beams` 1, `min_length` 0, an empty list) is let be. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. Images are not read yet.
 

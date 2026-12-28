@@ -149,6 +149,7 @@ class LocalModelsAiModel {
 		FolderLength();
 		FolderGaps();
 		FolderControls();
+		FolderTopK();
 		Covered();
 		Closed();
 		Reread();
@@ -512,7 +513,6 @@ class LocalModelsAiModel {
 		request->GetOptions()->SetMaxTokens(1);
 		model->SetDeadlineMs(3000);
 		stream := model->Stream(request);
-		model->SetDeadlineMs(0);
 		Report("the one token comes", stream->HasNext());
 		Same("its text", stream->Next()->GetText(), "e");
 		System.Concurrency.Thread->Sleep(3100);
@@ -669,6 +669,49 @@ class LocalModelsAiModel {
 		};
 		Answers(name, model->Generate(Text("H")), text);
 		model->Close();
+	}
+
+	# a folder that samples and names no top_k gets 50, which is the default of transformers and of
+	# ONNX Runtime GenAI
+	function : FolderTopK() ~ Nil {
+		folder := Scratch("local_models_test_ai_top_k", Files());
+		file := "{$folder}/generation_config.json";
+		TopK(folder, "\"do_sample\": true", 50, "a folder that samples and names none");
+		TopK(folder, "\"do_sample\": true, \"top_k\": null", 50, "a null one");
+		TopK(folder, "\"do_sample\": true, \"top_k\": 0", 0, "0 is no limit");
+		TopK(folder, "\"do_sample\": true, \"top_k\": 7", 7, "its own");
+		TopK(folder, "\"do_sample\": false", 0, "a folder that does not sample");
+		TopK(folder, "\"temperature\": 0.5", 0, "one that does not say");
+
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("the settings say it", model->GetSettings()->Has("\"top_k\":50"));
+		model->Close();
+
+		File->Delete(file);
+		genai := "{$folder}/genai_config.json";
+		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": true}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("genai_config.json that samples and names none", generator->GetDefaultOptions()->GetTopK() = 50);
+		generator->Close();
+		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": false}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("and one that does not sample", generator->GetDefaultOptions()->GetTopK() = 0);
+		generator->Close();
+		Discard(folder);
+	}
+
+	function : TopK(folder : String, settings : String, top_k : Int, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258], {$settings}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		got := generator->GetDefaultOptions()->GetTopK();
+		Report("{$name} ({$got})", got = top_k);
+		generator->Close();
 	}
 
 	# a setting that would change the reply and is not applied fails the open, one that says nothing
