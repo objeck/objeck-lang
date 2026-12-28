@@ -1,0 +1,15 @@
+{
+ "task": "image-segmentation",
+ "model": "seg_narrow.onnx",
+ "image": {
+  "size": [
+   5,
+   3
+  ],
+  "resize": "stretch",
+  "filter": "nearest",
+  "color": "rgb",
+  "scale": 0.00392156862745098,
+  "layout": "nhwc"
+ }
+}

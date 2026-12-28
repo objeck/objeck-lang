@@ -448,7 +448,29 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   was the only one. The call is now a compile error ("Ambiguous function/method call") that lists the
   two; with no such method in a parent it was refused already. Cast an argument to choose
   (`Pick(pup->As(Mammal), pup->As(Animal))`). The same holds with the parent or the class in a library.
-  A call that ties with one of the parent's own methods still calls the parent's.
+- **Compiler: a call that two overloads take equally is a compile error wherever they are declared and
+  whatever comes before the arguments they tie in.** Two cases compiled and are now refused
+  ("Ambiguous function/method call", with the methods listed):
+  - *Overloads that take the call's first arguments exactly.* With `Pick(Int, Mammal, Animal)` and
+    `Pick(Int, Animal, Mammal)`, `Pick(1, pup, pup)` called the one declared first, and the other where
+    a library lists them in another order; without the `Int` the call was already refused. This
+    reaches calls that do not look like a tie: `Nil` for a parameter that is a class in two overloads
+    (`element->Insert("version", Nil)` on a `JsonElement`, which has `Insert(String, JsonElement)` and
+    `Insert(String, String)`), and a `Byte` or a `Char` where one overload takes an `Int` and another a
+    `Float` (`Put("n", b)`). An argument of a type parameter, `Pick(1, v)` for a `v : T` with
+    `T : Pup` and `Pick(Int, Mammal)`, `Pick(Int, Animal)`, is refused too: the one declared first was
+    called, not the nearer one.
+  - *An overload of a child and one of its parent.* With `Far(Animal, Mammal)` in the child and
+    `Far(Mammal, Animal)` in the parent, `child->Far(pup, pup)` called the parent's. So did a call
+    with an argument of a type parameter, for a child's `Pick(Mammal)` and a parent's `Pick(Animal)`.
+
+  Write the type you mean: cast an argument (`Pick(1, pup->As(Mammal), pup)`,
+  `child->Far(pup->As(Animal), pup)`, `element->Insert("version", Nil->As(JsonElement))`,
+  `Put("n", b->As(Int))`, `Pick(1, v->As(Mammal))`). A call that one overload fits better, a method
+  a child declares again with the same parameters, and a call a cast settles compile and call what
+  they called. Where one overload fits every argument at least as well as the other and is the one
+  that was called, the call still compiles; where the other was called it is refused, so that no
+  program calls another method than it did.
 - **Compiler: the order of a type parameter's bounds no longer chooses between two methods.** With
   `Pick(Mammal, Animal)` in one bound and `Pick(Animal, Mammal)` in the other, `v->Pick(pup, pup)` on a
   `T : Ba & Bb` called the first bound's, and the other's with the bounds written the other way. The
@@ -782,6 +804,61 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **Pictures and faces with a model folder** (`API.LocalModels`, library `local_models`). `ImageClassifier`,
+  `ImageEmbedder`, `ObjectDetector`, `FaceDetector` and `FaceEmbedder` read what a model takes from its
+  folder (`config.json`, `preprocessor_config.json`) or from a short description of it
+  (`objeck_model.json`), and a fact neither gives is an error that names it. A Hugging Face export of
+  ResNet, ViT, DeiT, ConvNext or MobileViT needs no description, and its pictures are
+  resized with Pillow's filters, so the model gets the pixels `transformers` would give it. A detector of
+  your own is a `DetectionDecoder`; `ImagePreprocessor` makes a graph's input from an image's bytes.
+  `API.OpenCV.Image` gains `LoadColor`, `Resample`, `Pad`, `ToTensor` and `AlignPoints`. They replace
+  `YoloSession`, `ResNetSession`, `FaceSession` and their result classes of `API.Onnx`, which are
+  **deprecated**: they work in this release and are removed in the next. `FaceDetector` does not give
+  quite the numbers `FaceSession` does, which maps a face back half an input pixel off where the letterbox
+  padding is odd, and it can find another number of faces where two overlap by about the threshold:
+  `FaceSession` measures the overlap on boxes cut to whole pixels. It also rounds a resized side as Python
+  does (1280x721 becomes 640x360, where `FaceSession` makes 640x361), so scores and landmarks can differ a
+  little. Its boxes are cut to the picture, where `FaceSession`'s can reach past it. `FaceEmbedder->EmbedAll` takes all the faces of a picture and reads the image once.
+  Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
+  `local_models_vision_tasks`.
+
+  Migration notes, from `YoloSession` to `ObjectDetector`; the same picture and model can give other boxes:
+  - `ObjectDetector` suppresses overlapping boxes of one class at a time, as Ultralytics does, so two boxes
+    of different classes at one place are both kept. `YoloSession` suppresses across classes;
+    `"class_agnostic": true` in the description restores that.
+  - It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first. Two boxes
+    that lie mostly outside the picture can both be kept where one was, even with `class_agnostic`.
+  - The letterbox rounds a resized side as Python does (a half to the even number) and pads by whole
+    pixels, and a box is mapped back by the size the picture was actually resized to, matching Ultralytics.
+    `YoloSession` can differ by a pixel of the model's input: a 1280x721 picture is resized to 640x360
+    where it was 640x361. Boxes are `Float` pixels held to the picture's edges.
+  - A model that gives logits, not probabilities, needs `ObjectDetector` with a `DetectionDecoder` of your
+    own, or an export with its sigmoid: the built-in decoder refuses numbers outside 0 to 1.
+
+- **A model folder's detector for the image tables** (`Query.Structured.Vision`, new library
+  `query_vision_local`). `ModelDetector` is a `Detector` over `ObjectDetector`, so `VisionSource` can use
+  any detector `API.LocalModels` reads. It is a library of its own: a program compiled with
+  `query_vision` needs no change. Guide: docs/libraries/local_models.md#with-querystructured; test
+  `query_vision_local`.
+
+- **Segmentation and pose with a model folder** (`API.LocalModels`, library `local_models`).
+  `ImageSegmenter` gives a `SegmentationMask`, the class of every pixel at the picture's own size, with each
+  class's share, outlines and color overlay; a pixel a centre crop never showed the model has the class -1.
+  `PoseEstimator` gives each person's `Keypoint`s, from a model that finds people itself (YOLOv8-pose and
+  later) or from a single-input ViTPose export, given each person's box (ViTPose++ exports that take
+  `dataset_index`, and MMPose's UDPHeatmap and MSRAHeatmap exports, are not read). A graph with another output
+  layout is read by a decoder of the program's own, as for a detector: `SegmentationDecoder` (which gives a
+  `ClassScores`), `PoseDecoder` or `KeypointDecoder`, the interfaces the built-in decoders are behind; a
+  place or a score that is not a number is an error, whichever decoder gave it. A Hugging Face export of
+  SegFormer,
+  DeepLabV3 with MobileViT or ViTPose needs no description; other models take a short one. A JPEG's EXIF
+  orientation is applied, and boxes and points are in the upright picture (`Pose->GetImageWidth`).
+  `API.OpenCV` gains `ClassMap`, and `Image` gains `PaintClasses`. They replace
+  `DeepLabSession`, `OpenPoseSession` and their result classes of `API.Onnx`, which are **deprecated**:
+  they work in this release and are removed in the next. The `demo0`, `demo_one` and `demo_openpose`
+  programs use the new classes, with a YOLOv8 pose model and FCN-ResNet50 in place of the OpenPose and
+  DeepLab files. Guide: docs/libraries/local_models.md; test `local_models_vision_segment_pose`.
+
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
   Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling
@@ -791,37 +868,56 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder and images. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+  encoder-decoder. On DirectML a graph that uses
+  `GroupQueryAttention` is run without its KV cache, because with one that grows the provider gives wrong
+  output and no error (a cache written in place is kept: see below). With no session setting, a graph that does not open on the default provider is opened on the
+  CPU. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
 - **Phi-3 runs on the GPU (DirectML).** A graph built for a KV buffer written in place (a folder whose
   `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do) is run that
   way by `TextGenerator`, on the CPU and on DirectML: one buffer is bound as each past input and its
   present output. On DirectML, where these graphs write wrong text with a cache that grows, the session is
-  also given fixed shapes, which DirectML compiles once: Phi-3 Mini 4k wrote 245 tokens a second on an
-  RTX 4090. There the buffer holds the model's context (1.6 GB of GPU memory
+  also given fixed shapes, which DirectML compiles once, and the graph keeps its KV cache: Phi-3 Mini 4k
+  wrote 245 tokens a second on an RTX 4090. There the buffer holds the model's context (1.6 GB of GPU memory
   a reply for 4,096 tokens) and the prompt is run a token at a time. Two session settings carry it, for any
   `API.Onnx.Session`: `kv_share_buffer` (tokens; `0` for a cache that grows) and `free_dimension.<name>`,
   which fixes a dimension the graph leaves open. `TokenGenerator->SharesKvBuffer()` says which cache a
   generator has. A sequence that would pass a fixed buffer fails with both numbers and writes nothing.
-  What is refused rather than run wrong: such a folder opened on DirectML with `kv_share_buffer` `0` (the
-  cache that grows is right on the CPU only; the session setting `kv_share_required` carries the folder's
-  word), and on DirectML a graph that still has an open length, the attention mask's included, with the
-  `free_dimension.<name>` setting that fixes it. The folder's word is about the decoder it names: another
-  graph chosen with the `model` option is run as in any folder; the `model` option may spell the named decoder's path any way (on Windows in
-  any case). Setting
-  names are read without regard to case throughout, and a session option under two spellings is refused.
+  On DirectML a graph written in place that still has an open length, the attention mask's included, is
+  refused with the `free_dimension.<name>` setting that fixes it. With `kv_share_buffer` `0` such a graph
+  is run there without a KV cache, as above. The folder's word is about the decoder it names, however the
+  `model` option spells its path (on Windows in any case): another graph of the folder is run as in any
+  folder. It is not read for a vision-language model, whose decoder takes embeddings. Setting names are
+  read without regard to case throughout, and a session option under two spellings is refused.
   Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
   `core/lib/onnx/eq/test/test_kv_buffer.cpp` (guard bytes, shapes and masks, no ONNX Runtime),
   `programs/tests/local_models/kv_buffer_directml.obs` (the tiny decoder on DirectML),
   `kv_buffer_limits.obs` and `generator_parity` (a real folder).
 
+- **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
+  folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's
+  message; `AcceptsImages` says whether a model takes one. A vision-language model's context is no more than the 2^28 numbers of embeddings that can be held (87,381 tokens for Phi-3 Vision). Each picture is prepared as the model's publisher
+  does it, turned upright first as its EXIF orientation says, and with what is transparent over white. Chatting, streaming and the options are those of a text model. `API.Onnx.FeatureRows`,
+  new `TokenGenerator` constructors and `API.OpenCV.Image->ResizePlanes` are the parts below it. It replaces
+  `Phi3VisionSession`, which is **deprecated**; its replies differ somewhat from the new ones, since it
+  resizes pictures its own way. The `demo_phi3v` programs use the new classes. Guide:
+  docs/libraries/local_models.md; test `local_models_vlm`.
+
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
-  tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM; any other kind is refused by name. `ChatTemplate`
+  tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM and the Unigram tokenizer of Phonon 31M; any other
+  kind is refused by name. `ChatTemplate`
   runs a model's Jinja chat template as written, in an interpreter of its own, and gives the text
   `apply_chat_template` of `transformers` gives, with `ChatPrompt` to build the conversation. A template is
   downloaded input: the interpreter reads no file, address or environment variable, limits steps, loops,
   nesting and the size of what it builds, and refuses what it cannot run. Neither needs ONNX Runtime. Guide:
-  docs/libraries/local_models.md; tests `local_models_tokenizer` and `local_models_chat_template`.
+  docs/libraries/local_models.md; tests `local_models_tokenizer`, `local_models_unigram` and
+  `local_models_chat_template`.
+
+- **English text normaliser** (`API.LocalModels`, library `local_models`). `TextNormalizer` writes numbers,
+  ordinals, years, times, dates, money, percentages, units, common abbreviations, email addresses and web
+  addresses the way they are read, for speech output. It is on by default, `SetEnabled(false)` turns it off,
+  and what it does not handle is left as written. Guide: docs/libraries/local_models.md; test
+  `local_models_normalizer`.
 
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
@@ -879,6 +975,79 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **Compiler: a call with arguments on an indexed call result is made on the element.**
+  `Names()[0]->Has("ph")` passed the element as the argument and the argument as the receiver. With an
+  argument of the element's class the program ran and gave the wrong answer (`Has`, `Find` and `StartsWith`
+  on a `String[]` result; `Equals` came out right only because it reads the same both ways); with any other
+  argument, `Items()[i]->Add(5)`, the program was refused when it was loaded ("Invalid bytecode"). A call
+  with no arguments, and one on an element of a number or an enum array, were right and are unchanged.
+- **Compiler: a call with arguments on an enum value, or on what a function value returns, passes them in
+  the right order.** For a `Tone` of 2, `tone->Pow(3)` was 9: the value was taken for an object and the
+  argument for the receiver. So were an element (`tones[0]->Pow(3)`), a field, a call's result, an item
+  (`Tone->LOW->Pow(3)`) and `tone->As(Int)->Pow(3)`; and with `f := \() ~ Int : () => 10`, `f()->Pow(2)` was
+  1024, as was `f()[0]->Pow(2)` for an `Int[]`. Calls that read the same both ways (`Max`, `Min`, `+`) and
+  calls with no argument were right. A program that relied on the exchanged order gets another result.
+- **Compiler: a call on a variable of a library's enum loads.** With
+  `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
+  `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when
+  the program was loaded ("Invalid bytecode: ... a return with 1 words on the operand stack"): the value
+  was pushed twice. An enum declared in the program was not affected.
+- **Compiler: a function passed to a call in a guarded chain reaches it.** `h?->First()->Apply(f)`,
+  `(a ?? b)->Apply(f)` and `(t ? a : b)->Apply(f)`, with a function value, a function reference or a lambda
+  for `f`, compiled and were refused when the program was loaded ("Invalid bytecode"): a function value is
+  two words, and the receiver on the stack was moved under one of them. A chain that starts at a variable
+  with no `?->` was right and is unchanged.
+- **Compiler: four calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
+  `b->As(T)->Bark()` is a call of the bound's method, and a lambda may name `T` in its type
+  (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`, `\((T) ~ T) ~ T : (g) => g(@v)`). `box->Items()[0]->Age()`
+  finds `Age` in another bound of `T` where the first has none; a call the first bound takes is still the
+  first bound's. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
+  `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
+  bound to both 'A' and 'B'". No call that compiled before chooses another method.
+- **`API.OpenCV`'s `Image->Load(bytes)` ended the program** on bytes that are no picture, on no bytes or `Nil`,
+  and on a header claiming more pixels than OpenCV takes, and `Image->Load(path)` on a file with such a header.
+  Both now return `Nil`.
+- **`Phi3Session` on DirectML wrote wrong text, without an error**, with a model that uses the
+  `GroupQueryAttention` operator, such as Microsoft's Phi-3 ONNX exports. It now runs such a model there
+  without the KV cache, which makes each token cost more than the one before.
+- **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
+  Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
+  score was not the model's. The scores are now used as the model gives them. **`YoloSession` no longer
+  suits a model that gives logits**: it refuses nothing, and returns the logits as scores. Use
+  `ObjectDetector` with a `DetectionDecoder` of your own, or export the model with its sigmoid. A program
+  that chose its threshold to fit the old numbers chooses it again. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx` sessions read a model's output as FP32 whatever it was**: the deprecated `YoloSession`,
+  `ResNetSession` and `FaceSession`, and `DeepLabSession` and `OpenPoseSession`, gave garbage for an FP16
+  export, or ended the program reading past the output. FP16 outputs are now read; another type, an empty output, or for `YoloSession` an output that is
+  not a YOLO head, or for `DeepLabSession` one that is not `[1, classes, height, width]`, is refused with
+  the reason and a `Nil` result; so is a `Phi3VisionSession` image tower that does not answer
+  `[1, tokens, hidden]`, which was read past, and a text embedding whose hidden size or token count does not
+  fit the image's features, which was written past. An FP32 image tower with an FP16 text embedding, whose
+  image was left out of the prompt without a word, now reaches it, and features of any other type are
+  refused. A decoder whose logits it cannot read is refused, where
+  token 0 was generated. `Phi3Session` likewise refuses logits it
+  cannot read, and present keys and values that are not of the past ones' type and sizes. Test:
+  `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read only as many classes as the labels named**: with three labels and a model of
+  80 classes, an object of any other class was never reported, and a two-class model with one label was read
+  as a class and an objectness score. Every class the model has is read; one past the labels is named
+  `LABEL_` and its number. An output with fewer candidates than a candidate has numbers, as a small input
+  gives, was read turned round; the classes the model names now say which side is which. Test:
+  `onnx_deprecated_sessions`.
+- **`API.Onnx.YoloSession` read an end-to-end or NMS export as a raw head**: its boxes, `[1, boxes, 6]`,
+  came back with other classes, scores and places, and no error. Such an output is now refused, as
+  `ObjectDetector` refuses it. Test: `onnx_deprecated_sessions`.
+- **`API.Onnx.ResNetSession` could name the wrong class**: its search for the highest probability started
+  from the first class's raw output, so when that was above every probability the first class won.
+  Test: `onnx_deprecated_sessions`.
+- **A folder of images gave a turned photo's size as stored**: `VisionSource` and `ImageHeader` read the
+  width and height from the header and not the EXIF orientation, while a detector's boxes are in the pixels
+  as shown, so a box could lie outside the size in its own row. Width and height of a JPEG, PNG or WebP are
+  now those of the picture as shown. Tests: `query_source_vision`, `query_vision_local`.
+- **A turned WebP reached a model sideways**: OpenCV passes over a WebP's EXIF orientation. It is now
+  applied by the vision classes of `API.LocalModels`, the `API.Onnx` sessions that take an image file and
+  `API.OpenCV`'s `Image->LoadColor`, so boxes are of the picture as shown. Tests:
+  `local_models_vision_image`, `onnx_deprecated_sessions`, `query_vision_local`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

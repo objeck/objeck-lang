@@ -1,0 +1,19 @@
+{
+ "task": "image-segmentation",
+ "model": "seg_last.onnx",
+ "labels": [
+  "red",
+  "green",
+  "blue"
+ ],
+ "image": {
+  "size": [
+   16,
+   16
+  ],
+  "resize": "stretch",
+  "filter": "nearest",
+  "color": "rgb",
+  "scale": 0.00392156862745098
+ }
+}

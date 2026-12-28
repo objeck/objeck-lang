@@ -97,7 +97,7 @@ Each library typically consists of:
 - **json_stream.obs** - Streaming JSON parser for large files
 - **xml.obs** - XML DOM parser
 - **csv.obs** - CSV file reader/writer
-- **query.obs** - In-memory SQL-like queries; `query_server.obs` (read-only SQL endpoint over HTTP), `query_ml.obs` (System.ML results as tables), `query_vision.obs` (a folder of images and detector output as tables) and `query_odbc.obs` (ODBC tables) extend it, each its own library
+- **query.obs** - In-memory SQL-like queries; `query_server.obs` (read-only SQL endpoint over HTTP), `query_ml.obs` (System.ML results as tables), `query_vision.obs` (a folder of images and detector output as tables), `query_vision_local.obs` (`ModelDetector`, a model folder's detector for those tables) and `query_odbc.obs` (ODBC tables) extend it, each its own library
 
 ### Data Storage
 - **odbc.obs** - ODBC database connectivity (SQL Server, PostgreSQL, MySQL, etc.)

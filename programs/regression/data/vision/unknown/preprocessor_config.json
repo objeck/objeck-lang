@@ -1,0 +1,7 @@
+{
+ "image_processor_type": "DonutImageProcessor",
+ "size": {
+  "height": 4,
+  "width": 4
+ }
+}

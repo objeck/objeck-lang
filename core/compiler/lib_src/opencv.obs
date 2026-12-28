@@ -356,6 +356,15 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_is_empty_image : static : String;
 		@fn_opencv_load_image_bytes : static : String;
 		@fn_opencv_load_image_path : static : String;
+		@fn_opencv_load_image_color : static : String;
+		@fn_opencv_load_image_on_white : static : String;
+		@fn_opencv_resize_planes : static : String;
+		@fn_opencv_resample_image : static : String;
+		@fn_opencv_pad_image : static : String;
+		@fn_opencv_image_tensor : static : String;
+		@fn_opencv_input_from_bytes : static : String;
+		@fn_opencv_align_points : static : String;
+		@fn_opencv_paint_class_map : static : String;
 		@fn_opencv_median_blur : static : String;
 		@fn_opencv_morphology_ex : static : String;
 		@fn_opencv_normalize : static : String;
@@ -468,6 +477,224 @@ image := Image->Load(raw);
 
 			if(@fn_opencv_load_image_bytes = Nil) { @fn_opencv_load_image_bytes := "opencv_load_image_bytes"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_bytes, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Loads an image as 8-bit BGR with three channels, whatever the file holds: a gray image
+		and one with an alpha channel become three channels, and the EXIF orientation is
+		applied. Load keeps what the file holds; a model wants this one. A PNG of 16 bits a
+		channel is converted as Pillow's convert("RGB") does it (a gray one is clipped at 255,
+		others keep the high byte); other files deeper than 8 bits are refused.
+		@param image_bytes the bytes of an image file
+		@return the image; Nil when the bytes are not one
+
+```
+bytes := System.IO.Filesystem.FileReader->ReadBinaryFile("photo.jpg");
+image := Image->LoadColor(bytes);
+```
+		~#
+		function : LoadColor(image_bytes : Byte[]) ~ API.OpenCV.Image {
+			if(image_bytes = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			array_args[0] := Nil;
+			array_args[1] := ByteArrayRef->New(image_bytes);
+
+			if(@fn_opencv_load_image_color = Nil) { @fn_opencv_load_image_color := "opencv_load_image_color"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_color, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		@hidden
+		~#
+		# LoadColor with what is transparent put over white, as API.LocalModels gives a picture to
+		# a vision-language model
+		function : LoadOnWhite(image_bytes : Byte[]) ~ API.OpenCV.Image {
+			if(image_bytes = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			array_args[0] := Nil;
+			array_args[1] := ByteArrayRef->New(image_bytes);
+
+			if(@fn_opencv_load_image_on_white = Nil) { @fn_opencv_load_image_on_white := "opencv_load_image_on_white"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_on_white, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Resizes planes of numbers stored one after another (CHW), bicubically, with
+		torch's kernel and edges (align_corners false, no antialiasing). For a tensor of
+		pixels that has already been normalized; Resample resizes an image.
+		@param planes channels * rows * cols numbers
+		@param channels the number of planes
+		@param rows the height of each
+		@param cols the width of each
+		@param new_rows the height wanted
+		@param new_cols the width wanted
+		@return channels * new_rows * new_cols numbers; Nil when the sizes do not agree
+		~#
+		function : ResizePlanes(planes : Float[], channels : Int, rows : Int, cols : Int, new_rows : Int, new_cols : Int) ~ Float[] {
+			array_args := Base->New[7];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := FloatArrayRef->New(planes);
+			array_args[2] := IntRef->New(channels);
+			array_args[3] := IntRef->New(rows);
+			array_args[4] := IntRef->New(cols);
+			array_args[5] := IntRef->New(new_rows);
+			array_args[6] := IntRef->New(new_cols);
+
+			if(@fn_opencv_resize_planes = Nil) { @fn_opencv_resize_planes := "opencv_resize_planes"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_resize_planes, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
+		Resizes with Pillow's filters, giving the pixels Python's PIL.Image.resize gives. A
+		model exported from Hugging Face was trained on images resized that way, and Resize
+		(OpenCV's filters, which do not widen when an image is made smaller) gives others.
+		For 8-bit images of 1 or 3 channels.
+		@param width the new width
+		@param height the new height
+		@param filter which filter
+		@return the resized image; Nil for another kind of image or a size out of range
+		~#
+		method : public : Resample(width : Int, height : Int, filter : ResampleFilter) ~ API.OpenCV.Image {
+			array_args := Base->New[5];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(width);
+			array_args[3] := IntRef->New(height);
+			array_args[4] := IntRef->New(filter->As(Int));
+
+			if(@fn_opencv_resample_image = Nil) { @fn_opencv_resample_image := "opencv_resample_image"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_resample_image, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Adds a border around an 8-bit image.
+		@param left columns added on the left
+		@param top rows added above
+		@param right columns added on the right
+		@param bottom rows added below
+		@param value what every channel of the border holds, 0 to 255
+		@return the larger image; Nil for a width below 0 or a value out of range
+		~#
+		method : public : Pad(left : Int, top : Int, right : Int, bottom : Int, value : Int) ~ API.OpenCV.Image {
+			array_args := Base->New[7];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(left);
+			array_args[3] := IntRef->New(top);
+			array_args[4] := IntRef->New(right);
+			array_args[5] := IntRef->New(bottom);
+			array_args[6] := IntRef->New(value);
+
+			if(@fn_opencv_pad_image = Nil) { @fn_opencv_pad_image := "opencv_pad_image"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_pad_image, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		The pixels of an 8-bit BGR image as a model's input: (pixel * scale - mean) / std.
+		@param rgb true for the channels in the order red, green, blue
+		@param planar true for one channel after another (NCHW), false for the three channels of
+		each pixel together (NHWC)
+		@param scale what a pixel is multiplied by, e.g. 1/255
+		@param mean subtracted from each channel, in the output's order
+		@param std each channel is divided by it
+		@return rows * columns * 3 numbers; Nil for another kind of image, or one of more than
+		16777216 pixels
+		~#
+		method : public : ToTensor(rgb : Bool, planar : Bool, scale : Float, mean : Float[], std : Float[]) ~ Float[] {
+			array_args := Base->New[7];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := @self;
+			array_args[2] := IntRef->New(rgb ? 1 : 0);
+			array_args[3] := IntRef->New(planar ? 1 : 0);
+			array_args[4] := FloatRef->New(scale);
+			array_args[5] := FloatArrayRef->New(mean);
+			array_args[6] := FloatArrayRef->New(std);
+
+			if(@fn_opencv_image_tensor = Nil) { @fn_opencv_image_tensor := "opencv_image_tensor"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_image_tensor, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
+		@hidden
+		~#
+		# A model's input made of an image file's bytes in one call: decoded, resized, padded,
+		# cropped and made a tensor, the pixels never in the VM's memory. API.LocalModels'
+		# ImagePreprocessor is what a program uses; it says what the arrays hold
+		function : InputFrom(image_bytes : Byte[], settings : Int[], factors : Float[], placed : Float[]) ~ Float[] {
+			array_args := Base->New[5];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := ByteArrayRef->New(image_bytes);
+			array_args[2] := IntArrayRef->New(settings);
+			array_args[3] := FloatArrayRef->New(factors);
+			array_args[4] := FloatArrayRef->New(placed);
+
+			if(@fn_opencv_input_from_bytes = Nil) { @fn_opencv_input_from_bytes := "opencv_input_from_bytes"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_input_from_bytes, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
+		Warps the image so that the points given land on the targets as nearly as a
+		rotation, a scale and a shift can put them, and cuts out width x height. This is how a
+		face is aligned to the five points its recognizer was trained on.
+		@param points the points in this image, x then y for each
+		@param targets where they belong in the result, x then y for each
+		@param width the result's width
+		@param height the result's height
+		@return the aligned image; Nil when the points do not define a warp
+		~#
+		method : public : AlignPoints(points : Float[], targets : Float[], width : Int, height : Int) ~ API.OpenCV.Image {
+			array_args := Base->New[6];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := FloatArrayRef->New(points);
+			array_args[3] := FloatArrayRef->New(targets);
+			array_args[4] := IntRef->New(width);
+			array_args[5] := IntRef->New(height);
+
+			if(@fn_opencv_align_points = Nil) { @fn_opencv_align_points := "opencv_align_points"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_align_points, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Mixes the color of each pixel's class into an 8-bit BGR image. The colors are those of
+		the PASCAL VOC palette: class 0 is black and neighbouring classes are far apart.
+		@param classes the class of each pixel, row after row; a pixel below 0 keeps its own color
+		@param opacity how much of the class's color, from 0 to 1
+		@return the painted image; Nil when the classes are not one for each pixel
+		~#
+		method : public : PaintClasses(classes : Int[], opacity : Float) ~ API.OpenCV.Image {
+			array_args := Base->New[4];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntArrayRef->New(classes);
+			array_args[3] := FloatRef->New(opacity);
+
+			if(@fn_opencv_paint_class_map = Nil) { @fn_opencv_paint_class_map := "opencv_paint_class_map"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_paint_class_map, array_args);
 
 			return array_args[0]->As(API.OpenCV.Image);
 		}
@@ -1587,6 +1814,19 @@ cropped->Save("cropped.jpg");
 	}
 
 	#~
+	Pillow's resampling filters, for Image->Resample. The numbers are Pillow's own, which a
+	preprocessor_config.json gives as "resample".
+	~#
+	consts ResampleFilter {
+		NEAREST := 0,
+		LANCZOS := 1,
+		BILINEAR := 2,
+		BICUBIC := 3,
+		BOX := 4,
+		HAMMING := 5
+	}
+
+	#~
 	OpenCV interpolation values
 	~#
 	consts InterpolationFlags {
@@ -1775,5 +2015,94 @@ batch->Close();
 	consts ContourApproximationModes {
 		CHAIN_APPROX_NONE := 1,
 		CHAIN_APPROX_SIMPLE := 2
+	}
+
+	#~
+	Class maps, as a segmentation model's scores become them: one class for each pixel.
+	~#
+	class ClassMap {
+		@fn_opencv_class_map : static : String;
+		@fn_opencv_class_outlines : static : String;
+
+		#~
+		The class of each pixel of a picture, from a grid of scores the picture falls on: where a
+		pixel's centre lies on the grid the scores are interpolated (bilinear, as torch's
+		interpolate does it with align_corners=False), and the highest class wins.
+		@param scores classes x rows x columns numbers
+		@param classes the number of classes
+		@param rows the grid's rows
+		@param columns the grid's columns
+		@param planar true for one class after another, false for one cell after another
+		@param width the picture's width
+		@param height the picture's height
+		@param step_x grid cells for each pixel across
+		@param start_x where on the grid, in cells, the picture's left edge lies
+		@param step_y grid cells for each pixel down
+		@param start_y where the picture's top edge lies
+		@return width x height classes, row after row, -1 for a pixel off the grid; Nil when the
+		scores are not that many finite numbers
+		~#
+		function : ArgMax(scores : Float[], classes : Int, rows : Int, columns : Int, planar : Bool, width : Int,
+				height : Int, step_x : Float, start_x : Float, step_y : Float, start_y : Float) ~ Int[] {
+			return ArgMax(scores, classes, rows, columns, planar, width, height, step_x, start_x, step_y, start_y,
+				false);
+		}
+
+		#~
+		@hidden
+		~#
+		# the same for the scores of an FP16 model ('half'): a score interpolated between cells is
+		# rounded to FP16 before it is compared, as torch gives them
+		function : ArgMax(scores : Float[], classes : Int, rows : Int, columns : Int, planar : Bool, width : Int,
+				height : Int, step_x : Float, start_x : Float, step_y : Float, start_y : Float, half : Bool) ~ Int[] {
+			array_args := Base->New[13];
+			array_args[0] := IntArrayRef->New();
+			array_args[1] := FloatArrayRef->New(scores);
+			array_args[2] := IntRef->New(classes);
+			array_args[3] := IntRef->New(rows);
+			array_args[4] := IntRef->New(columns);
+			array_args[5] := IntRef->New(planar ? 1 : 0);
+			array_args[6] := IntRef->New(width);
+			array_args[7] := IntRef->New(height);
+			array_args[8] := FloatRef->New(step_x);
+			array_args[9] := FloatRef->New(start_x);
+			array_args[10] := FloatRef->New(step_y);
+			array_args[11] := FloatRef->New(start_y);
+			array_args[12] := IntRef->New(half ? 1 : 0);
+
+			if(@fn_opencv_class_map = Nil) { @fn_opencv_class_map := "opencv_class_map"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_class_map, array_args);
+
+			return array_args[0]->As(IntArrayRef)->Get();
+		}
+
+		#~
+		The outlines of one class of a class map: the outer edge of each of its areas, one that
+		lies inside a hole of another too (the holes have no outline of their own), each
+		simplified to within 'epsilon' pixels. An area too thin or too small to be simplified
+		keeps its edge as it is: a line a pixel wide gives its two ends, and a lone pixel its one
+		point, so an outline can have fewer than three points.
+		@param classes the class of each pixel, row after row
+		@param width the map's width
+		@param height the map's height
+		@param class_id the class
+		@param epsilon how far the outline may be from the class's edge
+		@return how many outlines there are, then for each its number of points and their x and y;
+		Nil on failure
+		~#
+		function : Outlines(classes : Int[], width : Int, height : Int, class_id : Int, epsilon : Float) ~ Int[] {
+			array_args := Base->New[6];
+			array_args[0] := IntArrayRef->New();
+			array_args[1] := IntArrayRef->New(classes);
+			array_args[2] := IntRef->New(width);
+			array_args[3] := IntRef->New(height);
+			array_args[4] := IntRef->New(class_id);
+			array_args[5] := FloatRef->New(epsilon);
+
+			if(@fn_opencv_class_outlines = Nil) { @fn_opencv_class_outlines := "opencv_class_outlines"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_class_outlines, array_args);
+
+			return array_args[0]->As(IntArrayRef)->Get();
+		}
 	}
 }

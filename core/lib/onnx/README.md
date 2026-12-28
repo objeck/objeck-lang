@@ -30,14 +30,14 @@ The [ONNX library page](../../../docs/libraries/onnx.md) goes on from here: runn
 
 | Class | Model | Task |
 |---|---|---|
-| `YoloSession` | YOLOv11/v12 | Object detection |
-| `ResNetSession` | ResNet-34 | Image classification |
-| `DeepLabSession` | DeepLabV3 | Semantic segmentation |
-| `OpenPoseSession` | OpenPose | Human pose estimation |
+| `YoloSession` | YOLOv11/v12 | Deprecated: use `API.LocalModels.ObjectDetector` |
+| `ResNetSession` | ResNet-34 | Deprecated: use `API.LocalModels.ImageClassifier` |
+| `DeepLabSession` | DeepLabV3 | Deprecated: use `API.LocalModels.ImageSegmenter` |
+| `OpenPoseSession` | OpenPose | Deprecated: use `API.LocalModels.PoseEstimator` |
 | `TokenGenerator` | Any text decoder (Phi-3, Qwen, ...) | Text generation, a token at a time; `API.LocalModels.TextGenerator` uses it |
 | `Phi3Session` | Phi-3 Mini 4K | Deprecated: use `TextGenerator` |
-| `Phi3VisionSession` | Phi-3 Vision 128K | Multimodal image understanding |
-| `FaceSession` | SCRFD + ArcFace R50 | Face detection + recognition |
+| `Phi3VisionSession` | Phi-3 Vision 128K | Deprecated: use `TextGenerator` with `ChatPrompt->AddImage` |
+| `FaceSession` | SCRFD + ArcFace R50 | Deprecated: use `API.LocalModels.FaceDetector` and `FaceEmbedder` |
 
 See [MODELS.md](MODELS.md) for download links, file layouts, and sizes.
 
@@ -63,7 +63,7 @@ if(OnnxRuntime->HasProvider("cuda")) {
   config->Insert("ep", "cuda");
   config->Insert("device_id", "0");     # other keys are provider options
 };
-session := YoloSession->New("yolo11n.onnx", config);
+session := Session->New("model.onnx", config);
 if(<>session->IsOpen()) {
   "no session, see the message above"->PrintLine();
 };
@@ -112,7 +112,7 @@ Measured on an RTX 4090 (YOLO11 fine-tune, 768x768, 40 MB, one 1080p photo, `ep=
 
 ### TensorRT, session options and CUDA graphs
 
-`ep=tensorrt` (`session_options.h`) appends the TensorRT provider, then the CUDA provider for what TensorRT cannot take, with the engine cache on by default in a per-user directory. Session-level keys in the config map (`intra_op_threads`, `inter_op_threads`, `graph_optimization`, `execution_mode`, `mem_pattern`, `cpu_mem_arena`, `session_config.<key>`, `free_dimension.<name>`, `kv_share_buffer`, `kv_share_required`) are checked and refused when unreadable; every other key is a provider option. `enable_cuda_graph=1` (CUDA) and `cuda_graph=1` (TensorRT) replay the recorded kernels for a bound run. A runtime that lacks the provider refuses the session. Keys, defaults and measurements: `docs/ai_sections/onnx_gpu.md`.
+`ep=tensorrt` (`session_options.h`) appends the TensorRT provider, then the CUDA provider for what TensorRT cannot take, with the engine cache on by default in a per-user directory. Session-level keys in the config map (`intra_op_threads`, `inter_op_threads`, `graph_optimization`, `execution_mode`, `mem_pattern`, `cpu_mem_arena`, `session_config.<key>`, `free_dimension.<name>`, `kv_share_buffer`) are checked and refused when unreadable; every other key is a provider option. `enable_cuda_graph=1` (CUDA) and `cuda_graph=1` (TensorRT) replay the recorded kernels for a bound run. A runtime that lacks the provider refuses the session. Keys, defaults and measurements: `docs/ai_sections/onnx_gpu.md`.
 
 ### Threads
 
@@ -158,9 +158,9 @@ Located in `programs/frameworks/opencv_onnx/`:
 |---|---|
 | `demo_yolo.obs` | Object detection with bounding boxes |
 | `demo_resnet.obs` | ImageNet classification |
-| `demo_openpose.obs` | Human pose keypoints |
+| `demo_openpose.obs` | Human pose keypoints (`API.LocalModels.PoseEstimator`) |
 | `demo_phi3_*.obs` | Text generation examples (compile with `-lib @local_models`) |
-| `demo_phi3v_*.obs` | Vision + language examples |
+| `demo_phi3v_*.obs` | Vision + language examples (compile with `-lib @local_models`) |
 | `demo_face.obs` | Face detection + recognition accuracy test |
 
 Compile any demo:

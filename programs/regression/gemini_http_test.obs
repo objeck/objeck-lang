@@ -547,6 +547,18 @@ class GeminiHttpTest {
 		return element->ToString();
 	}
 
+	# the object at a path of a request body as text, or "<not an object>": the text "{}" is not the object
+	function : ObjectText(json : JsonElement, path : String) ~ String {
+		element := json->FindElements(path);
+		if(element = Nil) {
+			return "<none>";
+		};
+		if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+			return "<not an object>";
+		};
+		return element->ToString();
+	}
+
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
 			"  [PASS] {$name}"->PrintLine();
@@ -836,6 +848,8 @@ class GeminiHttpTest {
 		TestBrokenEvent();
 		TestBrokenAndBlocked();
 		TestReplayedArguments();
+		TestBrokenOfTwo();
+		TestRecordedOfTwo();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -4012,13 +4026,19 @@ class GeminiHttpTest {
 			conversation->AddToolResult("c1", "f", "the arguments must be a JSON object", true);
 			conversation->AddToolResult("c2", "g", "done", false);
 			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-			Same("{$i}: an empty object goes back", Value(body, "contents/[1]/parts/[1]/functionCall/args"), "{}");
+			Check("{$i}: an empty object goes back", ObjectText(body, "contents/[1]/parts/[1]/functionCall/args")->Equals("{}"));
 			Same("{$i}: with its signature", Value(body, "contents/[1]/parts/[1]/thoughtSignature"), "sig-1");
 			Same("{$i}: its id", Value(body, "contents/[1]/parts/[1]/functionCall/id"), "c1");
 			Same("{$i}: the text before it", Value(body, "contents/[1]/parts/[0]/text"), "let me see");
 			Same("{$i}: the other call as it was", Value(body, "contents/[1]/parts/[2]/functionCall/args/a"), "1");
 			raw := reply->GetRaw();
-			Check("{$i}: the reply still says what the model wrote", <>Value(raw, "candidates/[0]/content/parts/[1]/functionCall/args")->Equals("{}"));
+			wrote := raw->FindElements("candidates/[0]/content/parts/[1]/functionCall/args");
+			fixture := JsonParser->TextToElement(J("{'a':" + kinds[i] + "}"))->Get("a");
+			same := false;
+			if(wrote <> Nil) {
+				same := wrote->GetType() = fixture->GetType() & wrote->ToString()->Equals(fixture->ToString());
+			};
+			Check("{$i}: the reply still says what the model wrote", same);
 		};
 
 		# the other spelling
@@ -4030,7 +4050,116 @@ class GeminiHttpTest {
 		conversation->AddAssistant(reply, "gemini");
 		conversation->AddToolResult("c1", "f", "no", true);
 		body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-		Same("function_call too", Value(body, "contents/[1]/parts/[0]/function_call/args"), "{}");
+		Check("function_call too", ObjectText(body, "contents/[1]/parts/[0]/function_call/args")->Equals("{}"));
+
+		# one spelling null beside the other: the call is replaced under the one that holds it
+		spellings := ["functionCall", "function_call"];
+		each(i : spellings) {
+			held := spellings[i];
+			beside := spellings[1 - i];
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'" + beside + "':null,'" + held + "':{'name':'f','id':'c1','args':[]}}]},'finishReason':'STOP'}]}");
+			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
+			Check("{$held} beside a null: a call", reply->IsOk() & Calls(reply) = 1);
+			conversation := AiConversation->New();
+			conversation->AddUser("hi");
+			conversation->AddAssistant(reply, "gemini");
+			conversation->AddToolResult("c1", "f", "no", true);
+			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
+			Check("{$held} beside a null: replaced", ObjectText(body, "contents/[1]/parts/[0]/{$held}/args")->Equals("{}"));
+			turn := body->FindElements("contents/[1]");
+			again := Gem("test-key")->ParseBody(J("{'candidates':[{'content':") + turn->ToString() + J(",'finishReason':'STOP'}]}"));
+			Check("{$held} beside a null: what is sent can be read", again->IsOk() & Calls(again) = 1);
+		};
+	}
+
+	function : TestBrokenOfTwo() ~ Nil {
+		"-- one of two answers broken: reported at once, with its reason"->PrintLine();
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetCandidateCount(2);
+		partly := Data("{'candidates':[{'index':0,'content':{'parts':[{'text':'so far '}]}}]}");
+		broken := Data("{'candidates':[{'index':1,'finishReason':'MALFORMED_RESPONSE'}]}");
+		ends := ["", "data: [DONE]\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(partly + broken + ends[i]);
+			stream := Gem("test-key")->Stream(request);
+			Same("{$i}: what came before", Handed(stream), "text:so far ;");
+			Broken("{$i}: the other unfinished", stream->GetReply(), "MALFORMED_RESPONSE");
+			Broken("{$i}: the same, recorded", Got(Gem("test-key")->ParseStream(J(partly + broken + ends[i]))), "MALFORMED_RESPONSE");
+		};
+
+		# the connection stays open: the other answer is not waited for
+		Reset();
+		PushOpenEvents(broken, -1, 5000, false);
+		timer := System.Time.Timer->New(true);
+		reply := Got(Gem("test-key")->Stream(request));
+		elapsed := timer->GetElapsedTime();
+		Broken("held open", reply, "MALFORMED_RESPONSE");
+		Check("held open: not waited for", elapsed < 4.0);
+		System.Concurrency.Thread->Sleep(4000);
+	}
+
+	# a recording does not say how many answers were asked for
+	function : TestRecordedOfTwo() ~ Nil {
+		"-- a recorded stream whose second answer starts after the first has finished"->PrintLine();
+		first := Data("{'candidates':[{'index':0,'content':{'role':'model','parts':[{'text':'ok'}]},'finishReason':'STOP'}]}");
+		broken := Data("{'candidates':[{'index':1,'finishReason':'MALFORMED_RESPONSE'}]}");
+		second := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}");
+		begun := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]}}]}");
+		usage := Data("{'usageMetadata':{'totalTokenCount':12}}");
+		two := AiRequest->New("hi");
+		two->GetOptions()->SetCandidateCount(2);
+		ends := ["", "data: [DONE]\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(first + broken + ends[i]);
+			Broken("{$i}: live", Got(Gem("test-key")->Stream(two)), "MALFORMED_RESPONSE");
+			Broken("{$i}: recorded", Got(Gem("test-key")->ParseStream(J(first + broken + ends[i]))), "MALFORMED_RESPONSE");
+			Broken("{$i}: recorded, after usage", Got(Gem("test-key")->ParseStream(J(first + usage + broken + ends[i]))), "MALFORMED_RESPONSE");
+
+			reply := Got(Gem("test-key")->ParseStream(J(first + second + usage + ends[i])));
+			Check("{$i}: recorded, the second answer is kept", reply->IsOk() & reply->GetCandidates()->Size() = 1);
+			if(reply->GetCandidates()->Size() = 1) {
+				Same("{$i}: with its text", reply->GetCandidates()->Get(0)->GetText(), "b");
+				Same("{$i}: and the first's", reply->GetText(), "ok");
+			};
+			Same("{$i}: only the first's text is handed out", Handed(Gem("test-key")->ParseStream(J(first + second + ends[i]))), "text:ok;");
+
+			reply := Got(Gem("test-key")->ParseStream(J(first + begun + ends[i])));
+			Check("{$i}: recorded, a second answer that does not finish fails", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+		};
+
+		# cut off before the blank line that would end the second answer's event
+		cut := J(broken);
+		reply := Got(Gem("test-key")->ParseStream(J(first) + cut->SubString(cut->Size() - 2)));
+		Check("recorded, cut inside the second answer: a failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+
+		reply := Got(Gem("test-key")->ParseStream(J(first + usage)));
+		Check("recorded, one answer and its usage", reply->IsOk() & Total(reply)->Equals("12") & reply->GetCandidates()->Size() = 0);
+
+		# an answer that starts after the end mark is not one more of the same reply
+		mark := "data: [DONE]\n\n";
+		late := [broken, second, broken->SubString(broken->Size() - 2)];
+		each(i : late) {
+			reply := Got(Gem("test-key")->ParseStream(J(first + mark + late[i])));
+			Check("after the end mark {$i}: a failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL);
+			Has("after the end mark {$i}: says so", reply->GetError() ?? "", "after the end");
+		};
+		reply := Got(Gem("test-key")->ParseStream(J(first + second + mark + ": ping\n\n")));
+		Check("a ping after the end mark", reply->IsOk() & reply->GetCandidates()->Size() = 1);
+
+		# a recorded call keeps no body of a stream that fails: one put together again would not be what came, and
+		# a key sent back in two parts would stay in it
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'test-secret-','thoughtSignature':'s'},{'text':'123456'}]}}]}") +
+			Data("{'candidates':[{'finishReason':'MALFORMED_RESPONSE'}]}"));
+		request := AiRequest->New("hi");
+		request->SetRecorder(AiLog->New());
+		reply := Got(Gem("test-secret-123456")->Stream(request));
+		Broken("a recorded broken stream", reply, "MALFORMED_RESPONSE");
+		Check("what was sent is kept", reply->GetRequestBody() <> Nil);
+		Check("no answer body", reply->GetResponseBody() = Nil);
 	}
 
 	function : TestStreamEdges() ~ Nil {

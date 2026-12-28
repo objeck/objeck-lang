@@ -20,6 +20,8 @@ namespace fs = std::filesystem;
 
 // The generic generator: a text decoder run one token at a time
 #include "token_generator.h"
+#include "graph_scan.h"
+#include "vision_run.h"
 
 //
 // Execution provider selection. Every provider this library can request, as the
@@ -463,6 +465,10 @@ extern "C" {
 
          Ort::Env* ort_env = get_env();
 
+         // DirectML's GroupQueryAttention gives wrong logits for a cache that grows. The file
+         // is read before the session is made, so a scan that throws leaves none behind
+         const bool growing_cache_wrong = ep == "dml" && model_uses_operator(model_path, "GroupQueryAttention");
+
 #if defined(ONNX_EP_COREML)
          // Persist the compiled CoreML model across runs. Without
          // ModelCacheDirectory the EP compiles the ONNX graph into a temp dir and
@@ -518,8 +524,11 @@ extern "C" {
          if(device_option != provider_options.end()) {
             device_id = atoi(device_option->second.c_str());
          }
-         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0,
-                      tuning_options.kv_share_required == 1);
+         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0);
+
+         if(growing_cache_wrong) {
+            registry_set_growing_cache_wrong(session);
+         }
 
          APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }
@@ -561,6 +570,14 @@ extern "C" {
 #endif
    void onnx_run(VMContext& context) {
       generic_run(context);
+   }
+
+   // A vision model run on an image file's bytes, in one call (vision_run.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_image_run(VMContext& context) {
+      image_run(context);
    }
 
    // Device tensors and IO binding (device_tensor.h): tensors that stay in the
@@ -723,6 +740,36 @@ extern "C" {
 #endif
    void onnx_generator_close(VMContext& context) {
       generator_close(context);
+   }
+
+   // A vision-language model: the decoder behind an embedding graph, and the features of
+   // its pictures (embedding_input.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_new_embedded(VMContext& context) {
+      generator_new_embedded(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_start_embedded(VMContext& context) {
+      generator_start_embedded(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_features_new(VMContext& context) {
+      features_new(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_features_close(VMContext& context) {
+      features_close(context);
    }
 
    // Phi-3 text inference

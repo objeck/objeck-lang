@@ -15,7 +15,6 @@
 //                                   (free_dimension.batch_size=1)
 //   kv_share_buffer                 how many tokens a text decoder's KV buffer holds when it is
 //                                   written in place; 0 for a cache that grows (see below)
-//   kv_share_required               1 when the graph is only right with that buffer (see below)
 //   session_config.<key>            a raw ONNX Runtime session config entry, <key> verbatim
 //                                   (session_config.session.disable_prepacking, ...)
 //   everything else                 an option of the provider chosen by "ep"
@@ -41,10 +40,9 @@
 // dimension otherwise is refused when a generator is made on it, with the free_dimension.<name>
 // setting that fixes it.
 //
-// kv_share_required says that the graph is one of those: API.LocalModels sets it for a folder
-// whose genai_config.json has past_present_share_buffer. On dml such a graph run with a cache
-// that grows writes wrong tokens and reports nothing, so a generator is refused there when
-// kv_share_buffer is 0 or not given. On cpu the cache that grows is right, and 0 gives it.
+// Without the buffer, on dml, a decoder with GroupQueryAttention is run with no KV cache at all
+// (graph_scan.h): a cache that grows gives it wrong logits there. On cpu the cache that grows
+// is right.
 //
 // ep=tensorrt is described in append_tensorrt below.
 //
@@ -69,12 +67,11 @@ struct SessionTuning {
    int mem_pattern;            // -1 unset, 0 off, 1 on
    int cpu_mem_arena;          // -1 unset, 0 off, 1 on
    int kv_share_buffer;        // 0 unset or off; else the tokens a KV buffer written in place holds
-   int kv_share_required;      // 1 when the graph is wrong, on DirectML, with a cache that grows
    std::vector<std::pair<std::string, std::string> > config_entries;
    std::vector<std::pair<std::string, int> > free_dimensions;
 
    SessionTuning() : has_intra(false), intra(0), has_inter(false), inter(0), graph_optimization(-1),
-                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1), kv_share_buffer(0), kv_share_required(0) {}
+                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1), kv_share_buffer(0) {}
 };
 
 static std::string fold_key(const std::string& key) {
@@ -159,13 +156,6 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
          // to the most tokens a buffer is ever made for (token_generator.h's MOST_SHARED_ROWS)
          if(!parse_count(value, tuning.kv_share_buffer, 7) || tuning.kv_share_buffer > (1 << 22)) {
             refuse_option(key, value, "a whole number of tokens up to 4194304, 0 for a KV cache that grows");
-            return false;
-         }
-         consumed.push_back(key);
-      }
-      else if(folded == "kv_share_required") {
-         if(!parse_count(value, tuning.kv_share_required) || tuning.kv_share_required > 1) {
-            refuse_option(key, value, "0 or 1");
             return false;
          }
          consumed.push_back(key);

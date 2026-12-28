@@ -15,8 +15,10 @@ other tokens when its attention mask is not [1, 24] with a one for each token he
 
 What is refused: a graph whose attention mask stays open when the rest is fixed (its
 dimension has a name that is not onnxruntime-genai's), with the free_dimension setting that
-fixes it, and a folder that asks for the buffer written in place opened with kv_share_buffer
-0, which on DirectML would write wrong tokens. It exits with 1 when a check fails.
+fixes it. Without the buffer (kv_share_buffer 0, or a graph that is not the decoder the
+folder names) a decoder with GroupQueryAttention is run with no KV cache, the whole sequence
+for each token, since a cache that grows gives it wrong logits on DirectML: the tokens are
+the expected ones all the same. It exits with 1 when a check fails.
 ~#
 
 use API.LocalModels;
@@ -72,6 +74,24 @@ class KvBufferDirectML {
 		config->Insert("ep", "dml");
 		config->Insert("kv_share_buffer", rows->ToString());
 		return config;
+	}
+
+	# a folder's reply to "See" is every expected token of its context, made with or without
+	# a KV cache as said
+	function : Writes(name : String, text : TextGenerator, expected : Int[], cache : Bool) ~ Nil {
+		error := text->GetError();
+		Report("{$name}: opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("See", Nil);
+			Report("{$name}: replies", reply <> Nil);
+			if(reply <> Nil) {
+				Report("{$name}: every expected token of the context", reply->GetOutputTokens() = 61 &
+					SameIds(reply->GetTokenIds(), expected, 61));
+				kept := cache ? "keeps" : "goes without";
+				Report("{$name}: {$kept} its KV cache", reply->IsKvCacheUsed() = cache);
+			};
+		};
+		text->Close();
 	}
 
 	# how many of the first 'count' tokens after a prompt are the expected ones
@@ -200,60 +220,58 @@ class KvBufferDirectML {
 		generator->Close();
 		session->Close();
 
-		# a graph said to need the buffer, and a session told 0
-		config := Dml(0);
-		config->Insert("kv_share_required", "1");
-		session := Session->New("{$@folder}/model.onnx", config);
+		# the buffer asked for as 0: no cache, and the same tokens
+		session := Session->New("{$@folder}/model.onnx", Dml(0));
 		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
-		Report("kv_share_required and kv_share_buffer 0 make no generator", <>generator->IsOpen());
-		Says("for the reason", generator->GetError(), "wrong tokens");
+		Report("kv_share_buffer 0 writes nothing in place", generator->IsOpen() & <>generator->SharesKvBuffer());
+		Report("and keeps no KV cache", <>generator->UsesKvCache());
+		Report("with every expected token", Good(generator, see, see_grown, 61) = 61);
 		generator->Close();
 		session->Close();
 
 		# the folder: its genai_config.json asks for the buffer
 		config := Map->New()<String, String>;
 		config->Insert("ep", "dml");
-		text := TextGenerator->New(@folder, config);
-		Report("the folder opens on DirectML", text->IsOpen());
-		if(text->IsOpen()) {
-			reply := text->Complete("See", Nil);
-			Report("and replies", reply <> Nil);
-			if(reply <> Nil) {
-				Report("with every expected token of its context", reply->GetOutputTokens() = 61 &
-					SameIds(reply->GetTokenIds(), see_grown, 61));
-			};
-		};
-		text->Close();
-		text := TextGenerator->New(@folder, Dml(0));
-		Report("told kv_share_buffer 0 it does not open", <>text->IsOpen());
-		Says("because the tokens would be wrong", text->GetError(), "wrong tokens");
-		Says("and 0 is for the CPU", text->GetError(), "\"cpu\" provider only");
-		Report("and gives nothing", text->Complete("See", Nil) = Nil);
-		text->Close();
+		Writes("the folder on DirectML", TextGenerator->New(@folder, config), see_grown, true);
+		Writes("the folder told kv_share_buffer 0", TextGenerator->New(@folder, Dml(0)), see_grown, false);
 		config := Dml(0);
 		config->Insert("model", "model.onnx");
-		text := TextGenerator->New(@folder, config);
-		Report("nor when the decoder is asked for by name", <>text->IsOpen());
-		text->Close();
+		Writes("the decoder asked for by name, told 0", TextGenerator->New(@folder, config), see_grown, false);
 
 		# The named decoder under another case of its file name is the named decoder (Windows)
 		config := Map->New()<String, String>;
 		config->Insert("ep", "dml");
 		config->Insert("model", "MODEL.ONNX");
-		text := TextGenerator->New(@folder, config);
-		error := text->GetError();
-		Report("the named decoder as MODEL.ONNX opens: {$error}", text->IsOpen());
-		if(text->IsOpen()) {
-			reply := text->Complete("See", Nil);
-			Report("and writes in place, every expected token", reply <> Nil & reply->GetOutputTokens() = 61 &
-				SameIds(reply->GetTokenIds(), see_grown, 61));
+		Writes("the named decoder as MODEL.ONNX", TextGenerator->New(@folder, config), see_grown, true);
+
+		# The same graph under a name the folder does not say, as a link to the named decoder is
+		# found: a copy found as model.onnx, ahead of the named one. It is not given the buffer,
+		# so it is run without the cache, and writes the expected tokens
+		copied := "kv_directml_test_{$Runtime->GetProcessId()}";
+		Directory->Create(copied);
+		names := ["tokenizer.json", "tokenizer_config.json", "config.json", "model.onnx"];
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+			File->Copy("{$@folder}/{$names[i]}", "{$copied}/{$names[i]}");
 		};
-		text->Close();
-		config->Insert("kv_share_buffer", "0");
-		text := TextGenerator->New(@folder, config);
-		Report("and is refused a kv_share_buffer of 0 like it", <>text->IsOpen());
-		Says("for the same reason", text->GetError(), "wrong tokens");
-		text->Close();
+		File->Delete("{$copied}/named.onnx");
+		File->Copy("{$@folder}/model.onnx", "{$copied}/named.onnx");
+		writer := FileWriter->New("{$copied}/genai_config.json");
+		writer->WriteString("{\"model\": {\"eos_token_id\": 258, \"decoder\": {\"filename\": \"named.onnx\"}}, \"search\": {\"past_present_share_buffer\": true}}");
+		writer->Close();
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		Writes("a graph that is not the named decoder", TextGenerator->New(copied, config), see_grown, false);
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", "named.onnx");
+		Writes("the named decoder beside it", TextGenerator->New(copied, config), see_grown, true);
+		each(i : names) {
+			File->Delete("{$copied}/{$names[i]}");
+		};
+		File->Delete("{$copied}/named.onnx");
+		File->Delete("{$copied}/genai_config.json");
+		Directory->Delete(copied);
 
 		# The folder's word is about the decoder it names. Another graph is run as in any
 		# folder: one with no KV cache opens and writes its text.

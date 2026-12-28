@@ -1,0 +1,11 @@
+{
+ "image_processor_type": "CLIPImageProcessor",
+ "do_resize": false,
+ "do_center_crop": true,
+ "crop_size": {
+  "height": 4,
+  "width": 4
+ },
+ "do_rescale": false,
+ "do_normalize": false
+}

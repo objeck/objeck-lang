@@ -1,0 +1,7 @@
+{
+ "image_processor_type": "ViTImageProcessor",
+ "do_resize": "false",
+ "size": 4,
+ "resample": 2,
+ "do_normalize": false
+}

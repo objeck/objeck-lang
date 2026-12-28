@@ -647,28 +647,43 @@ per-platform table, and how to check each one, is in
 ### Face Recognition Example
 
 ```objeck
-use API.OpenCV, API.Onnx;
+use API.LocalModels, Collection, System.IO.Filesystem;
 
 class FaceDemo {
   function : Main(args : String[]) ~ Nil {
-    session := FaceSession->New("det_10g.onnx", "w600k_r50.onnx");
+    # det.json and rec.json, in the folder, say what each model takes
+    detector := FaceDetector->New("buffalo_l", Described("det.json"));
+    embedder := FaceEmbedder->New("buffalo_l", Described("rec.json"));
+    if(<>detector->IsOpen() | <>embedder->IsOpen()) {
+      return;
+    };
+    leaving { detector->Close(); embedder->Close(); };
 
-    img1 := Image->Load("person_a.jpg")->Convert(Image->Format->JPEG);
-    img2 := Image->Load("person_b.jpg")->Convert(Image->Format->JPEG);
+    a := FileReader->ReadBinaryFile("person_a.jpg");
+    b := FileReader->ReadBinaryFile("person_b.jpg");
+    first := detector->Detect(a, 0.5);
+    second := detector->Detect(b, 0.5);
+    if(first <> Nil & second <> Nil) {
+      if(first->Size() > 0 & second->Size() > 0) {
+        x := embedder->Embed(a, first[0]);
+        y := embedder->Embed(b, second[0]);
+        if(x <> Nil & y <> Nil) {
+          similarity := FaceEmbedder->Similarity(x, y);    # >0.35 = same person
+          "Similarity: {$similarity}"->PrintLine();
+        };
+      };
+    };
+  }
 
-    r1 := session->Recognize(img1, 0.5);
-    r2 := session->Recognize(img2, 0.5);
-
-    faces1 := r1->GetResults();
-    faces2 := r2->GetResults();
-    sim := FaceSession->Compare(faces1[0]->GetEmbedding(), faces2[0]->GetEmbedding());
-    "Similarity: {$sim}"->PrintLine();   # >0.35 = same person
-    session->Close();
+  function : Described(name : String) ~ Map<String, String> {
+    config := Map->New()<String, String>;
+    config->Insert("description", name);
+    return config;
   }
 }
 ```
 
-Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).
+Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l, through [`local_models`](libraries/face_recognition.md). Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).
 
 **Source Files:**
 - `core/compiler/lib_src/*.obs` - Library source code

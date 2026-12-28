@@ -1,0 +1,15 @@
+{
+ "model": "identity.onnx",
+ "activation": "none",
+ "image": {
+  "size": [
+   13,
+   9
+  ],
+  "resize": "stretch",
+  "filter": "box",
+  "color": "rgb",
+  "scale": 1,
+  "layout": "nchw"
+ }
+}

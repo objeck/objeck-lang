@@ -1,0 +1,508 @@
+#~
+# API.LocalModels' vision classes against the classes they replace, on real models and
+# pictures. Both go through the same native libraries and the same execution provider.
+#
+#   parity_vision classify <model folder> <old model.onnx> <labels.txt> <images...>
+#   parity_vision embed    <model folder> <description.json or -> - <images...>
+#   parity_vision detect   <model folder> <old model.onnx> <labels.txt> <images...>
+#   parity_vision faces    <buffalo_l folder> <det.json> <rec.json> <images...>
+#
+# A model folder holds the model and, where it ships no configuration, an objeck_model.json.
+# "classify" takes a folder alone ("-" for the old model) for models the old class cannot
+# run, and prints the top five, to compare with another runtime.
+#
+# The exit code is 1 when a call fails or the two disagree by more than:
+#   classify  another top-1, or a score 0.001 apart
+#   detect    an old box with no box of its class within 4 pixels and 0.01 of its score, or a
+#             new box nothing of the old answers to that does not overlap a matched box of
+#             another class (which the old class, suppressing across classes, dropped)
+#   faces     another count, a box 4 pixels apart, a score 0.001 apart, or embeddings with a
+#             cosine under 0.95 (0.999 from the same landmarks), or landmarks that are not the old
+#             ones moved by the half pixel the old padding can be off by
+#   embed     every picture the same embedding (there is no old class to compare with)
+#
+# Compile with: obc -src parity_vision -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect
+# Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+use System.Time;
+
+class ParityVision {
+	@failures : static : Int;
+
+	function : Disagree(what : String) ~ Nil {
+		"DIFFERS: {$what}"->PrintLine();
+		@failures += 1;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 5) {
+			"usage: parity_vision classify|detect|faces <folder> <old model|det.json> <labels|rec.json> <images...>"->PrintLine();
+			Runtime->Exit(1);
+		};
+		images := String->New[args->Size() - 4];
+		each(i : images) {
+			images[i] := args[i + 4];
+		};
+
+		task := args[0];
+		ep := Provider();
+		"provider: {$ep}"->PrintLine();
+		if(task->Equals("classify")) {
+			Classify(args[1], args[2], args[3], images);
+		}
+		else if(task->Equals("embed")) {
+			Embed(args[1], args[2], images);
+		}
+		else if(task->Equals("detect")) {
+			Detect(args[1], args[2], args[3], images);
+		}
+		else if(task->Equals("faces")) {
+			Faces(args[1], args[2], args[3], images);
+		}
+		else {
+			Disagree("unknown task {$task}");
+		};
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} disagreement(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Config(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", Provider());
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	# the provider both sides run on. A variable that is not set reads as an empty string, and
+	# an empty "ep" is the library's default provider (DirectML on Windows), not the CPU
+	function : Provider() ~ String {
+		ep := System.Runtime->GetEnvironmentVariable("OBJECK_PARITY_EP");
+		if(ep <> Nil) {
+			if(ep->Size() > 0) {
+				return ep;
+			};
+		};
+		return "cpu";
+	}
+
+	function : OldConfig() ~ Map<String, String> {
+		return Config(Nil);
+	}
+
+	function : Name(path : String) ~ String {
+		parts := path->Replace("\\", "/")->Split("/");
+		return parts[parts->Size() - 1];
+	}
+
+	# ------------------------------------------------------------------------ classification
+	function : Classify(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
+		classifier := ImageClassifier->New(folder, Config(Nil));
+		if(<>classifier->IsOpen()) {
+			Disagree(classifier->GetError());
+			return;
+		};
+		old : ResNetSession;
+		labels : String[];
+		if(<>old_model->Equals("-")) {
+			old := ResNetSession->New(old_model, OldConfig());
+			labels := classifier->GetLabels();
+		};
+
+		worst := 0.0;
+		differ := 0;
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			top := classifier->Classify(bytes, 5);
+			if(top = Nil) {
+				reason := classifier->GetError();
+				Disagree("{$name}: {$reason}");
+				differ += 1;
+				continue;
+			};
+			line := name->Clone();
+			each(t : top) {
+				index := top[t]->GetIndex();
+				score := top[t]->GetScore();
+				line += " | {$index} {$score}";
+			};
+			line->PrintLine();
+
+			if(old <> Nil) {
+				result := old->Inference(bytes, 224, 224, labels);
+				confidences := result->GetConfidences();
+				scores := top[0]->GetScores();
+				each(c : scores) {
+					apart := (scores[c] - confidences[c])->Abs();
+					worst := apart > worst ? apart : worst;
+				};
+				if(result->GetId() <> top[0]->GetIndex()) {
+					differ += 1;
+					id := result->GetId();
+					theirs := confidences[id];
+					index := top[0]->GetIndex();
+					mine := scores[index];
+					"  {$name}: old's top is {$id} ({$theirs}), new's {$index} ({$mine})"->PrintLine();
+				};
+			};
+		};
+		if(old <> Nil) {
+			count := images->Size();
+			"old vs new over {$count} images: {$differ} with another top-1, largest score difference {$worst}"->PrintLine();
+			if(differ > 0 | <>(worst <= 0.001)) {
+				Disagree("the classifiers, by the line above");
+			};
+		};
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 50; i += 1;) {
+			classifier->Classify(bytes);
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 20.0;
+		"new: {$new_time} ms an image"->PrintLine();
+		if(old <> Nil) {
+			timer->Start();
+			for(i := 0; i < 50; i += 1;) {
+				old->Inference(bytes, 224, 224, labels);
+			};
+			timer->End();
+			old_time := timer->GetElapsedTime() * 20.0;
+			"old: {$old_time} ms an image"->PrintLine();
+			old->Close();
+		};
+		classifier->Close();
+	}
+
+	# ------------------------------------------------------------------------ embeddings
+	# "-" for no description; prints each embedding, to compare with another runtime
+	function : Embed(folder : String, description : String, images : String[]) ~ Nil {
+		if(description->Equals("-")) {
+			description := Nil;
+		};
+		embedder := ImageEmbedder->New(folder, Config(description));
+		if(<>embedder->IsOpen()) {
+			Disagree(embedder->GetError());
+			return;
+		};
+		first : Float[];
+		others := 0;
+		unlike := 0;
+		each(i : images) {
+			values := embedder->Embed(FileReader->ReadBinaryFile(images[i]));
+			if(values = Nil) {
+				Disagree(embedder->GetError());
+				continue;
+			};
+			line := Name(images[i]);
+			each(v : values) {
+				value := values[v];
+				line += " {$value}";
+			};
+			line->PrintLine();
+			if(first = Nil) {
+				first := values;
+			}
+			else {
+				others += 1;
+				if(ImageEmbedder->Similarity(first, values) < 0.9999) {
+					unlike += 1;
+				};
+			};
+		};
+		if(others > 0 & unlike = 0) {
+			Disagree("every picture has the embedding of the first");
+		};
+		embedder->Close();
+	}
+
+	# ------------------------------------------------------------------------ detection
+	function : Detect(folder : String, old_model : String, labels_path : String, images : String[]) ~ Nil {
+		detector := ObjectDetector->New(folder, Config(Nil));
+		if(<>detector->IsOpen()) {
+			Disagree(detector->GetError());
+			return;
+		};
+		old := YoloSession->New(old_model, OldConfig());
+		labels := detector->GetLabels();
+
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			boxes := detector->Detect(bytes, 0.25);
+			if(boxes = Nil) {
+				reason := detector->GetError();
+				Disagree("{$name}: {$reason}");
+				continue;
+			};
+			count := boxes->Size();
+			"{$name}: new {$count}"->PrintLine();
+			each(b : boxes) {
+				class_id := boxes[b]->GetClassId();
+				score := boxes[b]->GetScore();
+				x := boxes[b]->GetX();
+				y := boxes[b]->GetY();
+				right := x + boxes[b]->GetWidth();
+				bottom := y + boxes[b]->GetHeight();
+				"  new {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
+			};
+			result := old->Inference(bytes, 640, 640, 0.25, labels);
+			classes := result->GetClassifications();
+			each(c : classes) {
+				class_id := classes[c]->GetId();
+				score := classes[c]->GetConfidence();
+				bounds := classes[c]->GetBounds();
+				x := bounds->GetX();
+				y := bounds->GetY();
+				right := x + bounds->GetWidth();
+				bottom := y + bounds->GetHeight();
+				"  old {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
+			};
+			Matched(name, boxes, classes, Image->LoadColor(bytes));
+		};
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 30; i += 1;) {
+			detector->Detect(bytes, 0.25);
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 1000.0 / 30.0;
+		timer->Start();
+		for(i := 0; i < 30; i += 1;) {
+			old->Inference(bytes, 640, 640, 0.25, labels);
+		};
+		timer->End();
+		old_time := timer->GetElapsedTime() * 1000.0 / 30.0;
+		"new: {$new_time} ms an image, old: {$old_time} ms"->PrintLine();
+		old->Close();
+		detector->Close();
+	}
+
+	# How far an old box's edge can lie from the new one's: the old class rounded to whole
+	# pixels, and its letterbox could round the resized height the other way, which is one
+	# pixel of the model's 640 input
+	function : Allowed(pixels : Image) ~ Float {
+		side := pixels->Columns() > pixels->Rows() ? pixels->Columns() : pixels->Rows();
+		return 1.5 + side->ToFloat() / 640.0;
+	}
+
+	# Each old box has its box among the new ones, at its score and edges. A new box over is one
+	# the old class dropped for overlapping a better box of another class
+	function : Matched(name : String, boxes : ObjectBox[], classes : YoloClassification[], pixels : Image) ~ Nil {
+		allowed := Allowed(pixels);
+		last_column := pixels->Columns() - 1.0;
+		last_row := pixels->Rows() - 1.0;
+		taken := Bool->New[boxes->Size()];
+		each(c : classes) {
+			bounds := classes[c]->GetBounds();
+			found := -1;
+			each(b : boxes) {
+				box := boxes[b];
+				if(found < 0 & <>taken[b] & box->GetClassId() = classes[c]->GetId()) {
+					# the old class held a box to the last pixel, the new one to the picture's edge
+					right := box->GetX() + box->GetWidth();
+					right := right < last_column ? right : last_column;
+					bottom := box->GetY() + box->GetHeight();
+					bottom := bottom < last_row ? bottom : last_row;
+					if((box->GetScore() - classes[c]->GetConfidence())->Abs() <= 0.001 &
+							(box->GetX() - bounds->GetX())->Abs() <= allowed & (box->GetY() - bounds->GetY())->Abs() <= allowed &
+							(right - bounds->GetX() - bounds->GetWidth())->Abs() <= allowed &
+							(bottom - bounds->GetY() - bounds->GetHeight())->Abs() <= allowed) {
+						found := b;
+					};
+				};
+			};
+			if(found < 0) {
+				Disagree("{$name}: an old box with no new one");
+			}
+			else {
+				taken[found] := true;
+			};
+		};
+		each(b : boxes) {
+			if(<>taken[b]) {
+				box := boxes[b];
+				covered := false;
+				each(o : boxes) {
+					if(taken[o] & boxes[o]->GetClassId() <> box->GetClassId() & boxes[o]->GetScore() >= box->GetScore()) {
+						covered := covered | Overlap(box, boxes[o]) > 0.45;
+					};
+				};
+				if(<>covered) {
+					Disagree("{$name}: a new box with no old one");
+				};
+			};
+		};
+	}
+
+	function : Overlap(a : ObjectBox, b : ObjectBox) ~ Float {
+		left := a->GetX() > b->GetX() ? a->GetX() : b->GetX();
+		top := a->GetY() > b->GetY() ? a->GetY() : b->GetY();
+		a_right := a->GetX() + a->GetWidth();
+		b_right := b->GetX() + b->GetWidth();
+		a_bottom := a->GetY() + a->GetHeight();
+		b_bottom := b->GetY() + b->GetHeight();
+		right := a_right < b_right ? a_right : b_right;
+		bottom := a_bottom < b_bottom ? a_bottom : b_bottom;
+		if(right <= left | bottom <= top) {
+			return 0.0;
+		};
+		shared := (right - left) * (bottom - top);
+		return shared / (a->GetWidth() * a->GetHeight() + b->GetWidth() * b->GetHeight() - shared);
+	}
+
+	# ------------------------------------------------------------------------ faces
+	function : Faces(folder : String, detect_description : String, embed_description : String,
+			images : String[]) ~ Nil {
+		detect := Config(detect_description);
+		detect->Insert("model", "det_10g.onnx");
+		detector := FaceDetector->New(folder, detect);
+		embed := Config(embed_description);
+		embed->Insert("model", "w600k_r50.onnx");
+		embedder := FaceEmbedder->New(folder, embed);
+		if(<>detector->IsOpen() | <>embedder->IsOpen()) {
+			reason := detector->GetError();
+			reason := reason ?? embedder->GetError();
+			Disagree(reason);
+			return;
+		};
+		old := FaceSession->New("{$folder}/det_10g.onnx", "{$folder}/w600k_r50.onnx", OldConfig());
+
+		faces := 0;
+		unmatched := 0;
+		worst_box := 0.0;
+		least := 1.0;
+		least_same := 1.0;
+		each(i : images) {
+			bytes := FileReader->ReadBinaryFile(images[i]);
+			name := Name(images[i]);
+			boxes := detector->Detect(bytes, 0.5);
+			if(boxes = Nil) {
+				reason := detector->GetError();
+				Disagree("{$name}: {$reason}");
+				continue;
+			};
+			theirs := old->Recognize(bytes, 0.5)->GetResults();
+			count := boxes->Size();
+			old_count := theirs->Size();
+			"{$name}: new {$count} faces, old {$old_count}"->PrintLine();
+			if(count <> old_count) {
+				unmatched += 1;
+				Disagree("{$name}: {$count} faces and {$old_count}");
+			};
+
+			# one old face for one new one: two new faces on one old one do not pass
+			taken := Bool->New[theirs->Size()];
+			each(b : boxes) {
+				box := boxes[b];
+				# the old face nearest this one
+				best := -1;
+				apart := 1.0e18;
+				each(o : theirs) {
+					bounds := theirs[o]->GetDetection()->GetBounds();
+					d := (box->GetX() - bounds->GetX())->Abs() + (box->GetY() - bounds->GetY())->Abs();
+					if(d < apart & <>taken[o]) {
+						apart := d;
+						best := o;
+					};
+				};
+				if(best < 0) {
+					continue;
+				};
+				taken[best] := true;
+				bounds := theirs[best]->GetDetection()->GetBounds();
+				# the old boxes are whole pixels and may leave the picture
+				d := (box->GetX() - bounds->GetX())->Abs();
+				e := (box->GetY() - bounds->GetY())->Abs();
+				f := (box->GetX() + box->GetWidth() - bounds->GetX() - bounds->GetWidth())->Abs();
+				g := (box->GetY() + box->GetHeight() - bounds->GetY() - bounds->GetHeight())->Abs();
+				worst_box := d > worst_box ? d : worst_box;
+				worst_box := e > worst_box ? e : worst_box;
+				worst_box := f > worst_box ? f : worst_box;
+				worst_box := g > worst_box ? g : worst_box;
+
+				mine := embedder->Embed(bytes, box);
+				if(mine = Nil) {
+					reason := embedder->GetError();
+					Disagree("{$name}: {$reason}");
+					continue;
+				};
+				cosine := FaceEmbedder->Similarity(mine, theirs[best]->GetEmbedding());
+				score := box->GetScore();
+				old_score := theirs[best]->GetDetection()->GetScore();
+				"  score {$score} / {$old_score}, box apart {$d} {$e} {$f} {$g}, embedding cosine {$cosine}"->PrintLine();
+				least := cosine < least ? cosine : least;
+				faces += 1;
+
+				# the embedder alone: the old landmarks, so that both align the same points
+				old_marks := theirs[best]->GetDetection()->GetLandmarks();
+				same_points := embedder->Embed(bytes, ObjectBox->New(0, old_score, 0.0, 0.0, 1.0, 1.0, old_marks));
+				same := FaceEmbedder->Similarity(same_points, theirs[best]->GetEmbedding());
+				least_same := same < least_same ? same : least_same;
+				allowed := Allowed(Image->LoadColor(bytes));
+				if(<>(d <= allowed & e <= allowed & f <= allowed & g <= allowed) | <>((score - old_score)->Abs() <= 0.001) |
+						<>(cosine >= 0.98) | <>(same >= 0.999)) {
+					Disagree("{$name}: a face, by the lines here");
+				};
+
+				# how the new landmarks differ from the old, in the letterbox's own pixels: the old
+				# code took off half the padding, with its fraction, where the picture is pasted at a
+				# whole pixel
+				pixels := Image->LoadColor(bytes);
+				side := pixels->Columns() > pixels->Rows() ? pixels->Columns() : pixels->Rows();
+				ratio := 640.0 / side->ToFloat();
+				marks := box->GetLandmarks();
+				across := (marks[0] - old_marks[0]) * ratio;
+				down := (marks[1] - old_marks[1]) * ratio;
+				spread := 0.0;
+				each(k : marks) {
+					shift := k % 2 = 0 ? across : down;
+					d := ((marks[k] - old_marks[k]) * ratio - shift)->Abs();
+					spread := d > spread ? d : spread;
+				};
+				"    with the old landmarks: cosine {$same}; new - old landmarks, input pixels: {$across} {$down}, spread {$spread}"->PrintLine();
+				# half a pixel at most, one way only, and every landmark by the same
+				if(<>(across >= -0.25 & across <= 0.75 & down >= -0.25 & down <= 0.75 & spread <= 0.1)) {
+					Disagree("{$name}: the landmarks moved, by the line above");
+				};
+			};
+		};
+		"{$faces} faces: largest box difference {$worst_box} px, least cosine {$least} ({$least_same} from the same landmarks); images with another count: {$unmatched}"->PrintLine();
+
+		bytes := FileReader->ReadBinaryFile(images[0]);
+		timer := Timer->New();
+		timer->Start();
+		for(i := 0; i < 20; i += 1;) {
+			boxes := detector->Detect(bytes, 0.5);
+			embedder->EmbedAll(bytes, boxes);
+		};
+		timer->End();
+		new_time := timer->GetElapsedTime() * 50.0;
+		timer->Start();
+		for(i := 0; i < 20; i += 1;) {
+			old->Recognize(bytes, 0.5);
+		};
+		timer->End();
+		old_time := timer->GetElapsedTime() * 50.0;
+		"new: {$new_time} ms an image, old: {$old_time} ms"->PrintLine();
+		old->Close();
+		detector->Close();
+		embedder->Close();
+	}
+}

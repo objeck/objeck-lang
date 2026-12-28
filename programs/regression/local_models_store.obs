@@ -97,6 +97,16 @@ class Repo {
 		if(name->Equals("cpu/nohash.bin")) {
 			return "no hash";
 		};
+		# a vision model's description, and the files of any name that it reads
+		if(name->Equals("cpu/objeck_model.json")) {
+			return "{\"labels\": \"names.txt\", \"model\": \"net.bin\"}";
+		};
+		if(name->Equals("cpu/names.txt")) {
+			return "cat\ndog\n";
+		};
+		if(name->Equals("cpu/net.bin")) {
+			return "net v1";
+		};
 		# a graph that keeps its weights in files of other names, as an ONNX graph may
 		if(name->Equals("ext/model.onnx")) {
 			return ExtGraph();
@@ -168,6 +178,9 @@ class Repo {
 		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"5a9d28b1be7c3aed0fe70f114d61c26d7da5620b\"}, ";
 		json += "{\"rfilename\": \"ext/tensors/block.raw\", \"size\": 12, \"blobId\": \"bc7e0153cede3fb418ad3cd6693b3346d461d03a\"}, ";
 		json += "{\"rfilename\": \"ext/weights.bin\", \"size\": 14, \"blobId\": \"1b3cf2747f1631f11170a61a941751a23fadc250\"}, ";
+		json += "{\"rfilename\": \"cpu/objeck_model.json\", \"size\": 43, \"blobId\": \"4aa7092aa35e22e3d82be2e7a65ed86e928fa97a\"}, ";
+		json += "{\"rfilename\": \"cpu/names.txt\", \"size\": 8, \"blobId\": \"ff9bc6d884efbf0f36d5c056c3c15506f1dbf4d0\"}, ";
+		json += "{\"rfilename\": \"cpu/net.bin\", \"size\": 6, \"blobId\": \"29d5b666d028006a75560c0a8494522c3a3e3690\"}, ";
 		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
 		json += "]}";
 		return json;
@@ -344,6 +357,7 @@ class LocalModelsStore {
 			Shares();
 			Conflicts();
 			Readers();
+			Described();
 			Weights();
 			Ways();
 			Held();
@@ -1131,6 +1145,26 @@ class LocalModelsStore {
 		Check("tokenizers: its own vocabulary", tokens->Fetch("m") <> Nil);
 		Check("tokenizers: another's tokenizer.json is locked", tokens->Add("j", "lock-org/model", "main", "cpu", "", ["tokenizer.json"]) <> Nil);
 		Check("tokenizers: and would be read in its place", tokens->Fetch("m") = Nil & Says(tokens->GetError(), "tokenizer.json"));
+	}
+
+	# the files a vision description reads, under whatever names it gives them
+	method : Described() ~ Nil {
+		store := Locked("described", "described", "cpu", ["model.onnx", "objeck_model.json"]);
+		snapshot := Snapshot("described");
+		folder := "{$snapshot}/cpu";
+		Check("described: what it names need not be there", store->Fetch("m") <> Nil);
+		names := ["names.txt", "net.bin"];
+		each(i : names) {
+			name := names[i];
+			Write("{$folder}/{$name}", "another's");
+			Check("described: an unlocked {$name}", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/{$name}"));
+			File->Delete("{$folder}/{$name}");
+		};
+
+		# held by another entry of the lock file
+		Check("described: locked by another entry", store->Add("l", "lock-org/model", "main", "cpu", "cpu", ["names.txt"]) <> Nil & store->Fetch("m") <> Nil);
+		Write("{$folder}/names.txt", "dog\ncat\n");
+		Check("described: and held to what it locked", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/names.txt"));
 	}
 
 	# links on the way to what is read or written

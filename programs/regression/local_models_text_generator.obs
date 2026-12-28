@@ -868,16 +868,6 @@ class LocalModelsTextGenerator {
 		generator->Close();
 		session->Close();
 
-		# kv_share_required: the graph is wrong with a cache that grows on DirectML. On the CPU
-		# the cache that grows is right, and 0 still gives it.
-		config := Shared(Nil, 0);
-		config->Insert("kv_share_required", "1");
-		session := Session->New("data/decoder_gqa/model.onnx", config);
-		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
-		Report("kv_share_required and 0 is the cache that grows on the CPU", generator->IsOpen() & <>generator->SharesKvBuffer());
-		Report("with its tokens", SameIds(Tokens(generator, prompt, 61), written, 61));
-		generator->Close();
-		session->Close();
 		config := Shared(Nil, 0);
 		config->Insert("KV_Share_Buffer", "8");
 		Report("one setting under two spellings is refused", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
@@ -888,10 +878,6 @@ class LocalModelsTextGenerator {
 		Report("under one, whatever its case, it is read", generator->IsOpen() & generator->SharesKvBuffer());
 		generator->Close();
 		session->Close();
-		config := Cpu(Nil);
-		config->Insert("kv_share_required", "2");
-		Report("kv_share_required is 0 or 1", <>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
-
 		Report("kv_share_buffer takes 4194304", Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194304))->IsOpen());
 		Report("and no more", <>Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 4194305))->IsOpen());
 		config := Cpu(Nil);
@@ -1212,11 +1198,33 @@ class LocalModelsTextGenerator {
 		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
 		Report("so do config.json's", generator->IsOpen());
 		generator->Close();
+		# a text_config that says some other thing leaves the facts beside it as they were
+		Write("{$folder}/config.json",
+			"{\"max_position_embeddings\": 48, \"eos_token_id\": 258, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 4, \"text_config\": {\"vocab_size\": 260}}");
+		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
+		Report("a text_config without them leaves config.json's", generator->IsOpen());
+		generator->Close();
 
 		# A folder that says its KV buffer is written in place and does not say which decoder
-		# that is about: no graph is given the buffer on that word. This one joins past and new
-		# with Concat, and runs as it would without the word.
+		# that is about: no graph is given the buffer on that word. It opens on DirectML where a
+		# folder without the word does, and keeps its cache there.
+		dml := Map->New()<String, String>;
+		dml->Insert("ep", "DirectML");
+		generator := TextGenerator->New(folder, dml);
+		plain := generator->IsOpen();
+		generator->Close();
 		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
+		generator := TextGenerator->New(folder, dml);
+		shared := generator->IsOpen();
+		Report("an in-place KV buffer flag keeps no folder from DirectML", plain = shared);
+		if(shared) {
+			reply := generator->Complete("H", Nil);
+			Same("which replies there", reply->GetText(), "ello, world!");
+			# only a GroupQueryAttention graph goes without its cache
+			Report("keeping its KV cache", reply->IsKvCacheUsed());
+		};
+		generator->Close();
+		# on the CPU too: this one joins past and new with Concat, and runs as it would without it
 		generator := TextGenerator->New(folder, Cpu(Nil));
 		reply := generator->Complete("H", Nil);
 		Report("a word about no named decoder turns nothing on", reply <> Nil);

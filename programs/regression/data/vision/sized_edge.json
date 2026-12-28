@@ -1,0 +1,14 @@
+{
+ "model": "fixed.onnx",
+ "activation": "none",
+ "image": {
+  "color": "rgb",
+  "scale": 1,
+  "resize": "shortest-edge",
+  "shortest_edge": 4,
+  "size": [
+   8,
+   8
+  ]
+ }
+}

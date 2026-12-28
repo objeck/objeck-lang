@@ -1,0 +1,1262 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# API.LocalModels' ImageSegmenter and PoseEstimator on tiny graphs whose answer says what
+# they were fed (data/vision/segment_pose, made by gen_tiny_segment_pose.py beside it), and
+# what each refuses.
+#
+# The reference numbers are torch's interpolation and Hugging Face's SegFormer and ViTPose
+# processors on the same graphs, so a mask or a point that agrees says that the resize, the
+# way back to the picture and the decoding all do.
+#
+# Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Models;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+
+# a program's own segmentation decoder, for a graph that already says the class of each place
+# ([1, rows, columns]); 'how' breaks it in one way or another
+class ClassIdDecoder implements SegmentationDecoder {
+	@how : String;
+	@outputs : Int;
+
+	New(how : String) {
+		@how := how;
+	}
+
+	method : public : Outputs() ~ Int {
+		return @outputs;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ ClassScores {
+		@outputs := outputs->Size();
+		if(@how->Equals("fails") | @how->Equals("silent")) {
+			return Nil;
+		};
+		output := outputs->Get(0);
+		shape := output->GetShape();
+		ids := output->AsFloats();
+		rows := shape[shape->Size() - 2];
+		columns := shape[shape->Size() - 1];
+		cells := rows * columns;
+		scores := Float->New[3 * cells];
+		for(i := 0; i < cells; i += 1;) {
+			id := ids[i]->As(Int);
+			if(id >= 0 & id < 3) {
+				scores[id * cells + i] := 1.0;
+			};
+		};
+		if(@how->Equals("short")) {
+			return ClassScores->New(scores, 3, rows + 1, columns, true);
+		};
+		return ClassScores->New(scores, 3, rows, columns, true);
+	}
+
+	method : public : GetError() ~ String {
+		if(@how->Equals("fails")) {
+			return "the decoder gave up";
+		};
+		return Nil;
+	}
+}
+
+# a program's own segmentation decoder that reads [1, 3, rows, columns] scores from the first
+# tensor it is given, and remembers the names of all it was given
+class FirstScoresDecoder implements SegmentationDecoder {
+	@given : String;
+
+	New() {
+		@given := "";
+	}
+
+	method : public : Given() ~ String {
+		return @given;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ ClassScores {
+		@given := "";
+		each(i : outputs) {
+			name := outputs->Get(i)->GetName();
+			@given += i = 0 ? name : " {$name}";
+		};
+		output := outputs->Get(0);
+		shape := output->GetShape();
+		return ClassScores->New(output->AsFloats(), shape[1], shape[2], shape[3], true);
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
+# a program's own reader of the tiny pose graph, [1, 14, candidates]: cx, cy, width, height,
+# the person's score, then x, y and score of 3 points
+class ColumnsPoseDecoder implements PoseDecoder {
+	@how : String;
+
+	New(how : String) {
+		@how := how;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ Pose[] {
+		if(@how->Equals("fails")) {
+			return Nil;
+		};
+		values := outputs->Get(0)->AsFloats();
+		shape := outputs->Get(0)->GetShape();
+		candidates := shape[2];
+		people := Vector->New()<Pose>;
+		for(i := 0; i < candidates; i += 1;) {
+			score := values[4 * candidates + i];
+			if(score >= threshold) {
+				width := values[2 * candidates + i];
+				height := values[3 * candidates + i];
+				box := ObjectBox->New(0, score, values[i] - width * 0.5, values[candidates + i] - height * 0.5,
+					width, height);
+				points := Keypoint->New[3];
+				each(k : points) {
+					row := 5 + k * 3;
+					points[k] := Keypoint->New(values[row * candidates + i], values[(row + 1) * candidates + i],
+						values[(row + 2) * candidates + i]);
+				};
+				if(@how->Equals("two points")) {
+					points := [points[0], points[1]];
+				};
+				if(@how->Equals("no box")) {
+					box := Nil;
+				};
+				if(@how->Equals("nan point")) {
+					points[1] := Keypoint->New((-1.0)->Sqrt(), 4.0, 0.9);
+				};
+				if(@how->Equals("nan score")) {
+					points[1] := Keypoint->New(4.0, 4.0, (-1.0)->Sqrt());
+				};
+				if(@how->Equals("endless box")) {
+					far := 1.0e308;
+					box := ObjectBox->New(0, score, 0.0, 0.0, far * 10.0, height);
+				};
+				if(@how->Equals("nan box")) {
+					box := ObjectBox->New(0, score, (-1.0)->Sqrt(), 0.0, width, height);
+				};
+				people->AddBack(Pose->New(box, points));
+			};
+		};
+		result := Pose->New[people->Size()];
+		each(j : result) {
+			result[j] := people->Get(j);
+		};
+		return result;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
+# a program's own reader of the heatmap graph: the best cell of the first map, then the first
+# and last pixels of the input, which lie on the corners of the region the model looked at
+# what the model was shown of the middle row: the first and the last column of the heatmap
+class RowDecoder implements KeypointDecoder {
+	New() {
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ Keypoint[] {
+		values := outputs->Get(0)->AsFloats();
+		shape := outputs->Get(0)->GetShape();
+		columns := shape[3];
+		row := shape[2] / 2 * columns;
+		points := Keypoint->New[3];
+		points[0] := Keypoint->New(0.0, 0.0, values[row]);
+		points[1] := Keypoint->New(0.0, 0.0, values[row + columns - 1]);
+		points[2] := Keypoint->New(0.0, 0.0, 0.0);
+		return points;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
+class CornersDecoder implements KeypointDecoder {
+	@how : String;
+
+	New(how : String) {
+		@how := how;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ Keypoint[] {
+		if(@how->Equals("fails")) {
+			return Nil;
+		};
+		values := outputs->Get(0)->AsFloats();
+		shape := outputs->Get(0)->GetShape();
+		rows := shape[2];
+		columns := shape[3];
+		best := 0;
+		for(i := 1; i < rows * columns; i += 1;) {
+			if(values[i] > values[best]) {
+				best := i;
+			};
+		};
+		across := (best % columns)->ToFloat() * (input_width - 1)->ToFloat() / (columns - 1)->ToFloat();
+		down := (best / columns)->ToFloat() * (input_height - 1)->ToFloat() / (rows - 1)->ToFloat();
+		points := Keypoint->New[3];
+		points[0] := Keypoint->New(across, down, values[best]);
+		points[1] := Keypoint->New(0.0, 0.0, 0.5);
+		points[2] := Keypoint->New((input_width - 1)->ToFloat(), (input_height - 1)->ToFloat(), 0.25);
+		if(@how->Equals("two points")) {
+			points := [points[0], points[1]];
+		};
+		if(@how->Equals("nan point")) {
+			points[2] := Keypoint->New(1.0, (-1.0)->Sqrt(), 0.9);
+		};
+		return points;
+	}
+
+	method : public : GetError() ~ String {
+		if(@how->Equals("fails")) {
+			return "the reader gave up";
+		};
+		return Nil;
+	}
+}
+
+class LocalModelsVisionSegmentPose {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Near(name : String, got : Float, want : Float, within : Float) ~ Nil {
+		near := (got - want)->Abs() < within;
+		if(<>near) {
+			"{$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+		Report(name, near);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Bytes(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vision/pictures/{$name}.png");
+	}
+
+	function : Cpu(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	function : Segmenter(description : String) ~ ImageSegmenter {
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu(description));
+		if(<>segmenter->IsOpen()) {
+			error := segmenter->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return segmenter;
+	}
+
+	function : Mask(description : String, picture : String) ~ SegmentationMask {
+		segmenter := Segmenter(description);
+		leaving {
+			segmenter->Close();
+		};
+		mask := segmenter->Segment(Bytes(picture));
+		if(mask = Nil) {
+			error := segmenter->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return mask;
+	}
+
+	# every pixel against a reference file, a row of digits a line
+	function : SameMap(name : String, mask : SegmentationMask, file : String) ~ Nil {
+		if(mask = Nil) {
+			Report(name, false);
+			return;
+		};
+		lines := FileReader->ReadFile("data/vision/segment_pose/{$file}.txt")->Split("\n");
+		wrong := 0;
+		height := 0;
+		each(line in lines) {
+			row := line->Trim();
+			if(row->Size() > 0) {
+				each(x : row) {
+					if(mask->GetClassId(x, height) <> row->Get(x) - '0') {
+						wrong += 1;
+					};
+				};
+				if(row->Size() <> mask->GetWidth()) {
+					wrong += 1;
+				};
+				height += 1;
+			};
+		};
+		if(wrong > 0 | height <> mask->GetHeight()) {
+			"{$name}: {$wrong} pixels of {$height} rows differ"->PrintLine();
+		};
+		Report(name, wrong = 0 & height = mask->GetHeight());
+	}
+
+	function : Refused(description : String, part : String) ~ Nil {
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu(description));
+		Report("{$description} does not open", <>segmenter->IsOpen());
+		Says("{$description}: why", segmenter->GetError(), part);
+		segmenter->Close();
+	}
+
+	function : RefusedCall(description : String, part : String) ~ Nil {
+		segmenter := Segmenter(description);
+		Report("{$description} gives nothing", segmenter->Segment(Bytes("quadrants")) = Nil);
+		Says("{$description}: why", segmenter->GetError(), part);
+		segmenter->Close();
+	}
+
+	function : Segmentation() ~ Nil {
+		mask := Mask("seg.json", "quadrants");
+		SameMap("stretch: the quadrants", mask, "map_quadrants");
+		Narrow();
+		SameMap("stretch: noise, wide", Mask("seg.json", "wide"), "map_wide");
+		SameMap("stretch: noise, tall", Mask("seg.json", "tall"), "map_tall");
+		SameMap("scores last", Mask("seg_last.json", "wide"), "map_wide");
+		SameMap("input and scores last", Mask("seg_nhwc.json", "wide"), "map_wide");
+		# (not on noise, where a half float's rounding decides a near tie the other way)
+		SameMap("half floats, the output named out", Mask("seg_half.json", "quadrants"), "map_quadrants");
+		SameMap("the output the description names", Mask("seg_aux.json", "tall"), "map_tall");
+
+		if(mask <> Nil) {
+			Report("size", mask->GetWidth() = 32 & mask->GetHeight() = 24);
+			Report("classes", mask->GetClasses()->Size() = 768);
+			Report("outside the picture", mask->GetClassId(-1, 0) = -1 & mask->GetClassId(32, 0) = -1 &
+				mask->GetClassId(0, 24) = -1);
+			Report("labels", mask->GetLabels()->Size() = 3 & mask->GetLabel(1)->Equals("green") &
+				mask->GetLabel(3) = Nil & mask->GetLabel(-1) = Nil);
+
+			regions := mask->GetRegions();
+			Report("regions", regions->Size() = 3);
+			if(regions->Size() = 3) {
+				Report("the largest first", regions[0]->GetClassId() = 0 & regions[0]->GetPixels() = 388 &
+					regions[0]->GetLabel()->Equals("red"));
+				Near("its share", regions[0]->GetShare(), 388.0 / 768.0, 0.000001);
+				Report("equals in class order", regions[1]->GetClassId() = 1 & regions[2]->GetClassId() = 2 &
+					regions[1]->GetPixels() = 190 & regions[2]->GetPixels() = 190);
+			};
+
+			outlines := mask->GetOutlines(0);
+			if(outlines <> Nil) {
+				Report("one outline", outlines->Size() = 1);
+				if(outlines->Size() = 1) {
+					points := outlines->Get(0)->Get();
+					right := 0;
+					bottom := 0;
+					least := 100;
+					for(i := 0; i < points->Size(); i += 2;) {
+						if(points[i] > right) { right := points[i]; };
+						if(points[i] < least) { least := points[i]; };
+						if(points[i + 1] > bottom) { bottom := points[i + 1]; };
+					};
+					Report("where it is", least = 0 & bottom = 23 & right >= 15 & right <= 18);
+				};
+			}
+			else {
+				Report("outlines", false);
+			};
+			Report("no outline of a class it has not", mask->GetOutlines(7)->Size() = 0 &
+				mask->GetOutlines(-1)->Size() = 0);
+
+			painted := mask->Paint(Bytes("quadrants"), 1.0);
+			Report("painted", painted <> Nil);
+			if(painted <> Nil) {
+				pixels := painted->Bytes();
+				Report("class 0 is black", Pixel(pixels, 32, 0, 0, 0, 0, 0));
+				Report("class 1 is dark red", Pixel(pixels, 32, 31, 0, 0, 0, 128));
+				Report("class 2 is dark green", Pixel(pixels, 32, 31, 23, 0, 128, 0));
+			};
+			untouched := mask->Paint(Bytes("quadrants"), 0.0);
+			Report("no opacity leaves the picture", untouched <> Nil &
+				Pixel(untouched->Bytes(), 32, 0, 0, 20, 20, 220));
+			half := mask->Paint(Bytes("quadrants"), 0.5);
+			Report("half of each", half <> Nil & Pixel(half->Bytes(), 32, 0, 0, 10, 10, 110));
+			Report("another size is not painted", mask->Paint(Bytes("wide"), 0.5) = Nil);
+			Report("an opacity past 1", mask->Paint(Bytes("quadrants"), 1.5) = Nil);
+		};
+
+		# the padding of a letterbox is no part of the picture
+		boxed := Mask("seg_letterbox.json", "quadrants");
+		if(boxed <> Nil) {
+			Report("letterbox: every pixel has a class", Count(boxed, -1) = 0);
+			Report("letterbox: the quadrants", boxed->GetClassId(2, 2) = 0 & boxed->GetClassId(2, 21) = 0 &
+				boxed->GetClassId(29, 2) = 1 & boxed->GetClassId(29, 21) = 2);
+		}
+		else {
+			Report("letterbox", false);
+		};
+
+		# A letterbox resizes to whole pixels: 5 wide becomes 2, not the 2.22 of the ratio it
+		# aimed at, and a pixel is looked up on the grid through the 2. Through 2.22 the column
+		# at the boundary of the two classes falls on the other side of it
+		thin := Mask("seg_letterbox.json", "thin");
+		if(thin <> Nil) {
+			Report("letterbox: the column at a boundary", thin->GetClassId(0, 18) = 0 & thin->GetClassId(3, 18) = 0 &
+				thin->GetClassId(4, 18) = 1);
+		}
+		else {
+			Report("letterbox: the column at a boundary", false);
+		};
+		low := Mask("seg_letterbox.json", "low");
+		if(low <> Nil) {
+			Report("letterbox: the row at a boundary", low->GetClassId(18, 0) = 0 & low->GetClassId(18, 3) = 0 &
+				low->GetClassId(18, 4) = 1);
+		}
+		else {
+			Report("letterbox: the row at a boundary", false);
+		};
+
+		# what a centre crop left out has no class
+		cropped := Mask("seg_crop.json", "quadrants");
+		if(cropped <> Nil) {
+			Report("crop: outside has no class", cropped->GetClassId(0, 12) = -1 & cropped->GetClassId(2, 12) = -1 &
+				cropped->GetClassId(27, 12) = -1 & cropped->GetClassId(31, 12) = -1);
+			Report("crop: inside has one", cropped->GetClassId(3, 0) = 0 & cropped->GetClassId(26, 0) = 1 &
+				cropped->GetClassId(26, 23) = 2);
+			Report("crop: eight columns", Count(cropped, -1) = 8 * 24);
+			shares := 0.0;
+			each(region in cropped->GetRegions()) {
+				shares += region->GetShare();
+			};
+			Near("crop: the shares are of the whole picture", shares, 24.0 / 32.0, 0.000001);
+		}
+		else {
+			Report("crop", false);
+		};
+
+		# the same folder under the name of the class that works with Pillow
+		pil := ImageSegmenter->New("data/vision/segment_pose/segformer_pil", Cpu(Nil));
+		Report("a SegFormer folder named for its Pillow class opens", pil->IsOpen());
+		if(pil->IsOpen()) {
+			SameMap("as the other, wide", pil->Segment(Bytes("wide")), "segformer_wide");
+		}
+		else {
+			error := pil->GetError();
+			error->PrintLine();
+		};
+		pil->Close();
+
+		# a folder as a SegFormer export is
+		segmenter := ImageSegmenter->New("data/vision/segment_pose/segformer", Cpu(Nil));
+		Report("a SegFormer folder opens", segmenter->IsOpen());
+		if(segmenter->IsOpen()) {
+			Report("its labels", segmenter->GetLabels()->Size() = 3 & segmenter->GetLabels()[2]->Equals("blue"));
+			SameMap("SegFormer's processor, wide", segmenter->Segment(Bytes("wide")), "segformer_wide");
+			SameMap("SegFormer's processor, tall", segmenter->Segment(Bytes("tall")), "segformer_tall");
+			Report("a broken picture", segmenter->Segment(Bytes("broken")) = Nil);
+			Says("a broken picture: why", segmenter->GetError(), "not an image");
+			Report("no bytes", segmenter->Segment(Nil) = Nil);
+			Report("the next call is fine", segmenter->Segment(Bytes("wide")) <> Nil & segmenter->GetError() = Nil);
+		}
+		else {
+			error := segmenter->GetError();
+			error->PrintLine();
+		};
+		segmenter->Close();
+		Report("closed", <>segmenter->IsOpen() & segmenter->Segment(Bytes("wide")) = Nil);
+		Says("closed: why", segmenter->GetError(), "not open");
+
+		unnamed := Segmenter("seg_unnamed.json");
+		Report("no names before a picture", unnamed->GetLabels() = Nil);
+		made := unnamed->Segment(Bytes("quadrants"));
+		Report("names made up", made <> Nil & made->GetLabel(2)->Equals("LABEL_2") &
+			unnamed->GetLabels()->Size() = 3);
+		unnamed->Close();
+
+		# channels last with an input 3 high: the height is not the number of colors
+		narrow := Mask("seg_narrow.json", "quadrants");
+		Report("an input 3 high, channels last: two classes", narrow <> Nil & narrow->GetLabels()->Size() = 2);
+		if(narrow <> Nil) {
+			Report("its mask", narrow->GetClassId(2, 2) = 0 & narrow->GetClassId(29, 2) = 1 &
+				narrow->GetClassId(29, 21) = 0);
+		};
+
+		# (the labels say which way round the scores are)
+		RefusedCall("bad_seg_one.json", "one class");
+		RefusedCall("bad_seg_flat.json", "[1, classes, height, width]");
+		RefusedCall("bad_seg_nan.json", "not numbers");
+		RefusedCall("bad_seg_labels.json", "5 labels");
+		Refused("bad_seg_names.json", "output");
+		Refused("bad_seg_output.json", "\"output\"");
+		Refused("bad_seg_key.json", "decoder");
+		Refused("pose.json", "pose-estimation");
+		Refused("missing.json", "not there");
+		none := ImageSegmenter->New("data/vision/segment_pose/nothing_here");
+		Report("no folder", <>none->IsOpen() & none->GetError() <> Nil);
+		Report("no folder: no call", none->Segment(Bytes("wide")) = Nil);
+		none->Close();
+	}
+
+	function : Count(mask : SegmentationMask, class_id : Int) ~ Int {
+		count := 0;
+		classes := mask->GetClasses();
+		each(i : classes) {
+			if(classes[i] = class_id) {
+				count += 1;
+			};
+		};
+		return count;
+	}
+
+	function : Pixel(pixels : Byte[], width : Int, x : Int, y : Int, b : Int, g : Int, r : Int) ~ Bool {
+		at := (y * width + x) * 3;
+		return (pixels[at]->As(Int) and 0xff) = b & (pixels[at + 1]->As(Int) and 0xff) = g &
+			(pixels[at + 2]->As(Int) and 0xff) = r;
+	}
+
+	function : Estimator(description : String) ~ PoseEstimator {
+		estimator := PoseEstimator->New("data/vision/segment_pose", Cpu(description));
+		if(<>estimator->IsOpen()) {
+			error := estimator->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return estimator;
+	}
+
+	function : NoEstimator(description : String, part : String) ~ Nil {
+		estimator := PoseEstimator->New("data/vision/segment_pose", Cpu(description));
+		Report("{$description} does not open", <>estimator->IsOpen());
+		Says("{$description}: why", estimator->GetError(), part);
+		estimator->Close();
+	}
+
+	function : Point(name : String, point : Keypoint, what : String, score : Float, x : Float, y : Float) ~ Nil {
+		if(point = Nil) {
+			Report(name, false);
+			return;
+		};
+		same := point->GetName()->Equals(what) & (point->GetScore() - score)->Abs() < 0.0001 &
+			(point->GetX() - x)->Abs() < 0.01 & (point->GetY() - y)->Abs() < 0.01;
+		if(<>same) {
+			got := point->ToString();
+			px := point->GetX();
+			py := point->GetY();
+			"{$name}: got {$got} ({$px}, {$py})"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Person(name : String, pose : Pose, score : Float, x : Float, y : Float, width : Float,
+			height : Float) ~ Nil {
+		box := pose->GetBox();
+		same := (pose->GetScore() - score)->Abs() < 0.0001 & (box->GetX() - x)->Abs() < 0.01 &
+			(box->GetY() - y)->Abs() < 0.01 & (box->GetWidth() - width)->Abs() < 0.01 &
+			(box->GetHeight() - height)->Abs() < 0.01;
+		if(<>same) {
+			got := pose->ToString();
+			"{$name}: got {$got}"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : OnePerson(description : String, wanted : String) ~ Nil {
+		estimator := Estimator(description);
+		leaving {
+			estimator->Close();
+		};
+		poses := estimator->Estimate(Bytes("scene"), 0.5);
+		Report("{$description}: one person", poses <> Nil & poses->Size() = 1);
+		if(poses <> Nil & poses->Size() = 1) {
+			Person(description, poses[0], 0.9, 24.0, 16.0, 16.0, 16.0);
+			Report("{$description}: its class", poses[0]->GetBox()->GetLabel()->Equals(wanted));
+			Point(description, poses[0]->GetKeypoints()[0], "top_left", 0.9, 28.0, 20.0);
+		}
+		else {
+			error := estimator->GetError();
+			error?->PrintLine();
+		};
+	}
+
+	function : OnePass() ~ Nil {
+		estimator := Estimator("pose.json");
+		Report("finds people", estimator->FindsPeople());
+		names := estimator->GetKeypointNames();
+		Report("point names", names <> Nil & names->Size() = 3 & names[2]->Equals("middle"));
+		skeleton := estimator->GetSkeleton();
+		Report("skeleton", skeleton <> Nil & skeleton->Size() = 4 & skeleton[1] = 2 & skeleton[2] = 2 &
+			skeleton[3] = 1);
+
+		poses := estimator->Estimate(Bytes("scene"), 0.5);
+		if(poses <> Nil) {
+			Report("two people", poses->Size() = 2);
+			if(poses->Size() = 2) {
+				Person("the first is the rectangle", poses[0], 0.9, 12.0, 8.0, 28.0, 24.0);
+				Report("its label", poses[0]->GetBox()->GetLabel()->Equals("LABEL_0"));
+				Report("the picture's size", poses[0]->GetImageWidth() = 64 & poses[0]->GetImageHeight() = 48);
+				points := poses[0]->GetKeypoints();
+				Report("three points", points->Size() = 3);
+				Point("top left", points[0], "top_left", 0.9, 12.0, 8.0);
+				Point("bottom right", points[1], "bottom_right", 0.8, 40.0, 32.0);
+				Point("middle", poses[0]->GetKeypoint("middle"), "middle", 0.1, 26.0, 20.0);
+				Report("no such point", poses[0]->GetKeypoint("tail") = Nil & poses[0]->GetKeypoint(Nil) = Nil);
+				Person("the second is cut to the picture", poses[1], 0.6, 0.0, 32.0, 16.0, 16.0);
+				Point("cut at the left", poses[1]->GetKeypoints()[0], "top_left", 0.5, 0.0, 40.0);
+				Point("cut at the far corner", poses[1]->GetKeypoints()[1], "bottom_right", 0.4, 64.0, 48.0);
+			};
+		}
+		else {
+			error := estimator->GetError();
+			error->PrintLine();
+			Report("poses", false);
+		};
+		nobody := estimator->Estimate(Bytes("scene"), 0.95);
+		Report("nobody above the threshold", nobody <> Nil & nobody->Size() = 0);
+		Report("a threshold past 1", estimator->Estimate(Bytes("scene"), 1.5) = Nil);
+		Says("a threshold past 1: why", estimator->GetError(), "from 0 to 1");
+		Report("a broken picture", estimator->Estimate(Bytes("broken"), 0.5) = Nil);
+		Says("a broken picture: why", estimator->GetError(), "not an image");
+		Report("a box, to a model that finds people", estimator->Estimate(Bytes("scene"),
+			ObjectBox->New(0, 1.0, 0.0, 0.0, 10.0, 10.0)) = Nil);
+		Says("why", estimator->GetError(), "finds people itself");
+		estimator->Close();
+		Report("closed", <>estimator->IsOpen() & estimator->Estimate(Bytes("scene"), 0.5) = Nil);
+
+		named := Estimator("pose_named.json");
+		found := named->Estimate(Bytes("scene"), 0.5);
+		Report("the box's label", found <> Nil & found->Size() = 2 & found[0]->GetBox()->GetLabel()->Equals("person"));
+		named->Close();
+
+		across := Estimator("pose_transposed.json");
+		found := across->Estimate(Bytes("scene"), 0.5);
+		Report("candidates as rows", found <> Nil & found->Size() = 2);
+		if(found <> Nil & found->Size() = 2) {
+			Point("as rows", found[0]->GetKeypoints()[1], "bottom_right", 0.8, 40.0, 32.0);
+		};
+		across->Close();
+
+		# two people at the left edge: apart as the model saw them, one box once cut to the
+		# picture. A third is wholly outside it, and has no box
+		edge := Estimator("pose_edge.json");
+		found := edge->Estimate(Bytes("scene"), 0.5);
+		Report("people who are one box only once cut", found <> Nil & found->Size() = 3);
+		if(found <> Nil & found->Size() = 3) {
+			Person("the first at the edge", found[1], 0.6, 0.0, 36.0, 40.0, 12.0);
+			Person("the second at the edge", found[2], 0.55, 0.0, 36.0, 40.0, 12.0);
+		};
+		edge->Close();
+
+		# the same [1, 15, 14] both ways: the way whose scores are probabilities is taken
+		OnePerson("pose_square.json", "LABEL_1");
+		OnePerson("pose_turned.json", "LABEL_0");
+
+		# labels that name only the first of the model's two classes: the other is numbered
+		OnePerson("pose_two.json", "LABEL_1");
+
+		# an export that dropped the overlapping people itself is not a raw head turned round
+		each(description in ["pose_nms.json", "pose_nms_named.json"]) {
+			nms := Estimator(description);
+			Report("{$description} gives nothing", nms->Estimate(Bytes("scene"), 0.5) = Nil);
+			Says("{$description}: why", nms->GetError(), "NMS export");
+			nms->Close();
+		};
+
+		# a person wholly off the picture does not drop one who is partly on it
+		outside := Estimator("pose_outside.json");
+		found := outside->Estimate(Bytes("scene"), 0.5);
+		Report("the one on the picture stays", found <> Nil & found->Size() = 1);
+		if(found <> Nil & found->Size() = 1) {
+			Person("cut to it", found[0], 0.55, 0.0, 36.0, 20.0, 12.0);
+		};
+		outside->Close();
+
+		loose := Estimator("pose_loose.json");
+		found := loose->Estimate(Bytes("scene"), 0.5);
+		Report("the description's iou", found <> Nil & found->Size() = 3);
+		loose->Close();
+
+		each(description in ["pose_bad_logits.json", "pose_bad_points.json", "pose_bad_count.json",
+				"pose_bad_classes.json", "pose_bad_nan.json"]) {
+			bad := Estimator(description);
+			Report("{$description} gives nothing", bad->Estimate(Bytes("scene"), 0.5) = Nil);
+			part := "probabilit";
+			if(description->Equals("pose_bad_count.json")) {
+				part := "points";
+			}
+			else if(description->Equals("pose_bad_classes.json")) {
+				part := "2 classes";
+			}
+			else if(description->Equals("pose_bad_nan.json")) {
+				part := "not a number";
+			};
+			Says("{$description}: why", bad->GetError(), part);
+			bad->Close();
+		};
+
+		NoEstimator("pose_bad_decoder.json", "openpose");
+		NoEstimator("pose_no_decoder.json", "\"decoder\"");
+		NoEstimator("pose_no_names.json", "names the model's points");
+		NoEstimator("pose_bad_names.json", "keypoints");
+		NoEstimator("pose_bad_skeleton.json", "skeleton");
+		NoEstimator("pose_bad_iou.json", "iou");
+		NoEstimator("pose_bad_padding.json", "box_padding");
+		NoEstimator("seg.json", "image-segmentation");
+	}
+
+	# the points against ViTPose's processor on the same graph
+	function : SamePose(name : String, pose : Pose, file : String) ~ Nil {
+		if(pose = Nil) {
+			Report(name, false);
+			return;
+		};
+		points := pose->GetKeypoints();
+		lines := FileReader->ReadFile("data/vision/segment_pose/{$file}.txt")->Split("\n");
+		names := ["red", "green", "blue"];
+		found := 0;
+		sum := 0.0;
+		each(line in lines) {
+			parts := line->Trim()->Split(" ");
+			if(parts->Size() = 4) {
+				k := parts[0]->ToInt();
+				score := parts[3]->ToFloat();
+				Point("{$name}, point {$k}", points[k], names[k], score, parts[1]->ToFloat(),
+					parts[2]->ToFloat());
+				sum += score;
+				found += 1;
+			};
+		};
+		Report("{$name}: every point", found = 3 & points->Size() = 3);
+		Near("{$name}: the score is the mean", pose->GetScore(), sum / 3.0, 0.0001);
+	}
+
+	# A picture stored sideways, with the EXIF orientation that says to turn it: boxes are read
+	# and points reported in the upright picture, whose size the pose gives
+	function : Sideways(estimator : PoseEstimator) ~ Nil {
+		bytes := FileReader->ReadBinaryFile("data/vision/pictures/blobs_sideways.jpg");
+		whole := estimator->Estimate(bytes, Nil->As(ObjectBox));
+		Report("sideways: the upright picture's size", whole <> Nil & whole->GetImageWidth() = 80 &
+			whole->GetImageHeight() = 96);
+		if(whole <> Nil) {
+			box := whole->GetBox();
+			Report("sideways: the whole picture is the upright one", box->GetWidth() = 80.0 & box->GetHeight() = 96.0);
+		};
+
+		# the same box as on the upright picture finds the same points (within what JPEG moves)
+		inside := ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0);
+		pose := estimator->Estimate(bytes, inside);
+		upright := estimator->Estimate(Bytes("blobs"), inside);
+		if(pose <> Nil & upright <> Nil) {
+			Report("upright: its size", upright->GetImageWidth() = 80 & upright->GetImageHeight() = 96);
+			points := pose->GetKeypoints();
+			wanted := upright->GetKeypoints();
+			each(i : points) {
+				Near("sideways: across, point {$i}", points[i]->GetX(), wanted[i]->GetX(), 0.5);
+				Near("sideways: down, point {$i}", points[i]->GetY(), wanted[i]->GetY(), 0.5);
+			};
+		}
+		else {
+			Report("sideways", false);
+		};
+	}
+
+	function : Heatmaps() ~ Nil {
+		estimator := Estimator("heat.json");
+		Report("reads one person", <>estimator->FindsPeople());
+		Report("no skeleton", estimator->GetSkeleton() = Nil);
+		bytes := Bytes("blobs");
+		SamePose("the whole picture", estimator->Estimate(bytes, Nil->As(ObjectBox)), "pose_whole");
+		whole := ObjectBox->New(0, 1.0, 0.0, 0.0, 80.0, 96.0);
+		SamePose("a box of the whole picture", estimator->Estimate(bytes, whole), "pose_whole");
+		inside := ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0);
+		pose := estimator->Estimate(bytes, inside);
+		SamePose("a box inside", pose, "pose_inside");
+		Report("its box is the one given", pose <> Nil & pose->GetBox() = inside);
+		SamePose("a box that reaches outside", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, -12.0, 30.0, 70.0, 90.0)), "pose_over");
+
+		Report("a box of no width", estimator->Estimate(bytes, ObjectBox->New(0, 1.0, 5.0, 5.0, 0.0, 10.0)) = Nil);
+		Says("why", estimator->GetError(), "no area");
+		Report("a box turned inside out", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, 5.0, 5.0, 10.0, -10.0)) = Nil);
+		Report("a box far away", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, 1.0e9, 5.0, 10.0, 10.0)) = Nil);
+		Sideways(estimator);
+		Report("a threshold, to a model of one person", estimator->Estimate(bytes, 0.5) = Nil);
+		Says("why", estimator->GetError(), "person's box");
+		Report("a broken picture", estimator->Estimate(Bytes("broken"), Nil->As(ObjectBox)) = Nil);
+		Says("a broken picture: why", estimator->GetError(), "not an image");
+		estimator->Close();
+
+		# a folder as a ViTPose export is: no description
+		vitpose := PoseEstimator->New("data/vision/segment_pose/vitpose", Cpu(Nil));
+		Report("a ViTPose folder opens", vitpose->IsOpen());
+		if(vitpose->IsOpen()) {
+			names := vitpose->GetKeypointNames();
+			skeleton := vitpose->GetSkeleton();
+			Report("its names and edges", names->Size() = 3 & names[0]->Equals("red") & skeleton->Size() = 4 &
+				skeleton[3] = 2);
+			SamePose("as its processor does it", vitpose->Estimate(bytes, inside), "pose_inside");
+		}
+		else {
+			error := vitpose->GetError();
+			error->PrintLine();
+		};
+		vitpose->Close();
+
+		# the same folder under the name of the class that works with Pillow
+		pil := PoseEstimator->New("data/vision/segment_pose/vitpose_pil", Cpu(Nil));
+		Report("a ViTPose folder named for its Pillow class opens", pil->IsOpen());
+		if(pil->IsOpen()) {
+			SamePose("as the other", pil->Estimate(bytes, inside), "pose_inside");
+		}
+		else {
+			error := pil->GetError();
+			error->PrintLine();
+		};
+		pil->Close();
+
+		# a crop that no description asks for: the processor config's own
+		cut := PoseEstimator->New("data/vision/segment_pose/vitpose_cropped", Cpu(Nil));
+		Report("a processor config that crops opens", cut->IsOpen());
+		Report("and reads no one", cut->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+		Says("a processor config that crops: why", cut->GetError(), "sampled into it");
+		cut->Close();
+
+		unnamed := Estimator("heat_unnamed.json");
+		Report("no names before a picture", unnamed->GetKeypointNames() = Nil);
+		made := unnamed->Estimate(bytes, Nil->As(ObjectBox));
+		Report("names made up", made <> Nil & made->GetKeypoints()[2]->GetName()->Equals("KEYPOINT_2"));
+		unnamed->Close();
+
+		# a skeleton is checked against the points of the first answer when the folder names none
+		lines := Estimator("heat_unnamed_lines.json");
+		drawn := lines->Estimate(bytes, Nil->As(ObjectBox));
+		skeleton := lines->GetSkeleton();
+		Report("lines between points that are there", drawn <> Nil & skeleton <> Nil & skeleton->Size() = 2);
+		lines->Close();
+		past := Estimator("heat_unnamed_past.json");
+		Report("a line to a point that is not there", past->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+		Says("why", past->GetError(), "skeleton");
+		Report("nor the next time", past->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+		past->Close();
+
+		# the region's last column is the picture's, not black for the last digit of a sum
+		row := PoseEstimator->New("data/vision/segment_pose", Cpu("heat_no_codec.json"), RowDecoder->New());
+		edge := row->Estimate(Bytes("edge"), ObjectBox->New(0, 1.0, 23.0, 0.0, 179.0, 240.0));
+		if(edge <> Nil) {
+			points := edge->GetKeypoints();
+			first := points[0]->GetScore();
+			last := points[1]->GetScore();
+			Near("the region's first column is the picture's", first, 1.0, 0.0001);
+			Near("and its last", last, 1.0, 0.0001);
+		}
+		else {
+			Report("a box that ends on the last column", false);
+		};
+		row->Close();
+
+		# a processor that says not to sample the box would be ignored: it is refused
+		refused := ["vitpose_no_affine", "vitpose_affine_word"];
+		each(i : refused) {
+			folder := refused[i];
+			none := PoseEstimator->New("data/vision/segment_pose/{$folder}", Cpu(Nil));
+			Report("{$folder} does not open", <>none->IsOpen());
+			Says("{$folder}: why", none->GetError(), "do_affine_transform");
+			none->Close();
+		};
+
+		# ViTPose++ picks an expert with a second input, which nothing gives it
+		plus := PoseEstimator->New("data/vision/segment_pose/vitpose_plus", Cpu(Nil));
+		Report("a ViTPose++ export does not open", <>plus->IsOpen());
+		Says("its second input is named", plus->GetError(), "dataset_index");
+		Says("and what to do", plus->GetError(), "ViTPose++");
+		plus->Close();
+
+		each(description in ["heat_bad_count.json", "heat_bad_flat.json", "heat_bad_nan.json"]) {
+			bad := Estimator(description);
+			Report("{$description} gives nothing", bad->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+			part := "not numbers";
+			if(description->Equals("heat_bad_count.json")) {
+				part := "2 points";
+			}
+			else if(description->Equals("heat_bad_flat.json")) {
+				part := "[1, points, height, width]";
+			};
+			Says("{$description}: why", bad->GetError(), part);
+			bad->Close();
+		};
+		NoEstimator("heat_no_padding.json", "box_padding");
+		NoEstimator("heat_zero_padding.json", "box_padding");
+		NoEstimator("heat_bad_iou.json", "iou");
+		NoEstimator("heat_bad_filter.json", "bilinear");
+		NoEstimator("heat_bad_crop.json", "sampled into it");
+		NoEstimator("heat_letterbox.json", "sampled into it");
+		NoEstimator("heat_bad_pad.json", "sampled into it");
+		# how the heatmaps are laid over the box is never assumed of a folder that does not say
+		NoEstimator("heat_no_codec.json", "\"codec\": \"vitpose\"");
+		NoEstimator("heat_bad_codec.json", "not \"msra\"");
+		NoEstimator("heat_udp.json", "MMPose's UDPHeatmap and MSRAHeatmap exports are not read");
+		# OpenCV's sampling is not what the box is given
+		NoEstimator("heat_opencv.json", "bilinear");
+		NoEstimator("pose_bad_codec.json", "for a \"heatmap\" model");
+		linear := Estimator("heat_linear.json");
+		Report("the filter the box is sampled with may be named", linear->IsOpen());
+		linear->Close();
+		Missing();
+	}
+
+	# A joint whose map has no positive value is missing: as ViTPose's processor does it, it
+	# is put at the cell above and left of the first one, outside the box, with that score
+	function : Missing() ~ Nil {
+		estimator := Estimator("heat_missing.json");
+		pose := estimator->Estimate(Bytes("blobs"), ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0));
+		if(pose <> Nil) {
+			points := pose->GetKeypoints();
+			Point("a joint that is there", points[0], "red", 0.893137, 21.227547, 19.328560);
+			Point("a map of zeros", points[1], "green", 0.0, -6.318182, -8.666667);
+			Point("a map under zero", points[2], "blue", 0.801226 - 10.0, -6.318182, -8.666667);
+			Near("missing joints: the score is the mean", pose->GetScore(), (0.893137 + 0.801226 - 10.0) / 3.0,
+				0.0001);
+		}
+		else {
+			error := estimator->GetError();
+			error->PrintLine();
+			Report("missing joints", false);
+		};
+		estimator->Close();
+	}
+
+	# Scores are compared as the reference compares them: resized in their own type. In FP16 the
+	# two classes stay equal half way across the grid, and the earlier one wins
+	function : Narrow() ~ Nil {
+		names := ["seg_fp16", "seg_fp32_tie"];
+		turns := [16, 8];
+		each(i : names) {
+			name := names[i];
+			mask := Mask("{$name}.json", "quadrants");
+			if(mask <> Nil) {
+				turn := turns[i];
+				Report("{$name}: class 0 up to where the scores differ", mask->GetClassId(0, 5) = 0 &
+					mask->GetClassId(turn - 1, 5) = 0);
+				Report("{$name}: class 1 from there", mask->GetClassId(turn, 5) = 1 & mask->GetClassId(31, 5) = 1);
+			}
+			else {
+				Report(name, false);
+			};
+		};
+	}
+
+	function : OwnSegmenter(description : String, decoder : SegmentationDecoder) ~ ImageSegmenter {
+		return ImageSegmenter->New("data/vision/segment_pose", Cpu(description), decoder);
+	}
+
+	function : OwnMask(name : String, description : String, decoder : SegmentationDecoder) ~ Nil {
+		segmenter := OwnSegmenter(description, decoder);
+		leaving {
+			segmenter->Close();
+		};
+		mask := segmenter->Segment(Bytes("quadrants"));
+		if(mask = Nil) {
+			error := segmenter->GetError();
+			"{$name}: {$error}"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		Report(name, mask->GetClassId(2, 2) = 0 & mask->GetClassId(2, 21) = 0 & mask->GetClassId(29, 2) = 1 &
+			mask->GetClassId(29, 21) = 2 & mask->GetLabel(2)->Equals("blue") & mask->GetRegions()->Size() = 3);
+	}
+
+	function : OwnRefused(description : String, decoder : SegmentationDecoder, part : String) ~ Nil {
+		segmenter := OwnSegmenter(description, decoder);
+		Report("a decoder that gives no mask", segmenter->IsOpen() & segmenter->Segment(Bytes("quadrants")) = Nil);
+		Says("why", segmenter->GetError(), part);
+		segmenter->Close();
+	}
+
+	# decoders of the program's own, behind the interfaces the built-in ones are behind
+	function : Decoders() ~ Nil {
+		# a layout the usual decoder does not read
+		RefusedCall("seg_ids.json", "[1, classes, height, width]");
+		OwnMask("a segmentation decoder of the program's own", "seg_ids.json", ClassIdDecoder->New(""));
+		OwnRefused("seg_ids.json", ClassIdDecoder->New("fails"), "gave up");
+		OwnRefused("seg_ids.json", ClassIdDecoder->New("silent"), "gave nothing");
+		OwnRefused("seg_ids.json", ClassIdDecoder->New("short"), "do not match");
+		SameMap("the usual decoder, named", Mask("seg_named.json", "wide"), "map_wide");
+
+		# every output of the graph, or the one the description names
+		both := FirstScoresDecoder->New();
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu("seg_half.json"), both);
+		SameMap("from the first of two outputs", segmenter->Segment(Bytes("quadrants")), "map_quadrants");
+		Report("a decoder is given every output, in order", both->Given()->Equals("out aux"));
+		segmenter->Close();
+		one := FirstScoresDecoder->New();
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu("seg_aux.json"), one);
+		SameMap("from the output the description names", segmenter->Segment(Bytes("tall")), "map_tall");
+		Report("or the one named, and no other", one->Given()->Equals("aux"));
+		segmenter->Close();
+		# (a folder with no description's decoder at all)
+		folder := ImageSegmenter->New("data/vision/segment_pose/segformer", ClassIdDecoder->New(""));
+		Report("a folder, with a decoder and no settings", folder->IsOpen());
+		folder->Close();
+
+		# people found by a reader of the program's own: mapped, cut, named and compared as the
+		# usual one's are
+		people := PoseEstimator->New("data/vision/segment_pose", Cpu("pose.json"), ColumnsPoseDecoder->New(""));
+		Report("a pose decoder of the program's own", people->IsOpen() & people->FindsPeople());
+		poses := people->Estimate(Bytes("scene"), 0.5);
+		Report("its people", poses <> Nil & poses->Size() = 2);
+		if(poses <> Nil & poses->Size() = 2) {
+			Person("its first", poses[0], 0.9, 12.0, 8.0, 28.0, 24.0);
+			Person("its second, cut to the picture", poses[1], 0.6, 0.0, 32.0, 16.0, 16.0);
+			Point("its points are named", poses[0]->GetKeypoints()[1], "bottom_right", 0.8, 40.0, 32.0);
+			Point("and cut", poses[1]->GetKeypoints()[1], "bottom_right", 0.4, 64.0, 48.0);
+			Report("its box's label and the picture", poses[0]->GetBox()->GetLabel()->Equals("LABEL_0") &
+				poses[0]->GetImageWidth() = 64);
+		};
+		people->Close();
+		unnamed := PoseEstimator->New("data/vision/segment_pose", Cpu("pose_no_decoder.json"),
+			ColumnsPoseDecoder->New(""));
+		Report("no \"decoder\" is needed with one", unnamed->IsOpen());
+		unnamed->Close();
+		unnamed := PoseEstimator->New("data/vision/segment_pose", Cpu("pose_no_names.json"),
+			ColumnsPoseDecoder->New(""));
+		poses := unnamed->Estimate(Bytes("scene"), 0.5);
+		Report("points without names get them", poses <> Nil & poses->Size() = 2 &
+			poses[0]->GetKeypoints()[2]->GetName()->Equals("KEYPOINT_2"));
+		unnamed->Close();
+		each(how in ["fails", "two points", "no box", "nan point", "nan score", "endless box", "nan box"]) {
+			bad := PoseEstimator->New("data/vision/segment_pose", Cpu("pose.json"), ColumnsPoseDecoder->New(how));
+			Report("{$how}: no people", bad->Estimate(Bytes("scene"), 0.5) = Nil);
+			part := "gave nothing";
+			if(how->Equals("two points")) {
+				part := "names 3 points and the decoder gave 2";
+			}
+			else if(how->Equals("no box")) {
+				part := "without a box";
+			}
+			else if(how->Has("nan") | how->Has("endless")) {
+				part := "not a number";
+			};
+			Says("{$how}: why", bad->GetError(), part);
+			bad->Close();
+		};
+
+		# one person, read by a decoder of the program's own. The box [10.5, 8, 55, 80] is
+		# widened to the input's shape, 60x80, and by 1.25: from (0.5, -2) to (75.5, 98)
+		bytes := Bytes("blobs");
+		inside := ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0);
+		own := PoseEstimator->New("data/vision/segment_pose", Cpu("heat_no_codec.json"), CornersDecoder->New(""));
+		Report("a decoder of the program's own needs no codec", own->IsOpen());
+		own->Close();
+		reader := PoseEstimator->New("data/vision/segment_pose", Cpu("heat.json"), CornersDecoder->New(""));
+		Report("a keypoint decoder of the program's own", reader->IsOpen() & <>reader->FindsPeople());
+		pose := reader->Estimate(bytes, inside);
+		if(pose <> Nil) {
+			points := pose->GetKeypoints();
+			Point("the region's first pixel", points[1], "green", 0.5, 0.5, -2.0);
+			Point("its last", points[2], "blue", 0.25, 75.5, 98.0);
+			Near("the red spot, across", points[0]->GetX(), 22.3, 7.0);
+			Near("the red spot, down", points[0]->GetY(), 20.7, 7.0);
+			Near("the score is the mean", pose->GetScore(), (points[0]->GetScore() + 0.75) / 3.0, 0.0001);
+			Report("its box and picture", pose->GetBox() = inside & pose->GetImageHeight() = 96);
+		}
+		else {
+			error := reader->GetError();
+			error->PrintLine();
+			Report("a keypoint decoder", false);
+		};
+		reader->Close();
+		# (a ViTPose folder's padding applies to it too)
+		vitpose := PoseEstimator->New("data/vision/segment_pose/vitpose", CornersDecoder->New(""));
+		Report("a ViTPose folder with one", vitpose->IsOpen() & <>vitpose->FindsPeople());
+		vitpose->Close();
+		each(how in ["fails", "two points", "nan point"]) {
+			bad := PoseEstimator->New("data/vision/segment_pose", Cpu("heat.json"), CornersDecoder->New(how));
+			Report("{$how}: no points", bad->Estimate(bytes, inside) = Nil);
+			part := "gave up";
+			if(how->Equals("two points")) {
+				part := "names 3 points and the decoder gave 2";
+			}
+			else if(how->Equals("nan point")) {
+				part := "not a number";
+			};
+			Says("{$how}: why", bad->GetError(), part);
+			bad->Close();
+		};
+	}
+
+	# the pixel operations on their own, with what they refuse
+	function : Operations() ~ Nil {
+		scores := [1.0, 0.0, 0.0, 1.0];
+		classes := ClassMap->ArgMax(scores, 2, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0);
+		Report("argmax", classes <> Nil & classes->Size() = 4 & classes[0] = 0 & classes[1] = 0 & classes[2] = 1 &
+			classes[3] = 1);
+		Report("too few scores", ClassMap->ArgMax(scores, 3, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("no classes", ClassMap->ArgMax(scores, 0, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("sizes that overflow", ClassMap->ArgMax(scores, 1 << 40, 1 << 40, 1 << 40, true, 4, 1, 0.5, 0.0,
+			1.0, 0.0) = Nil);
+		Report("a picture of no width", ClassMap->ArgMax(scores, 2, 1, 2, true, 0, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("no scores", ClassMap->ArgMax(Nil, 2, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("outlines of too few classes", ClassMap->Outlines([1, 1, 1], 2, 2, 1, 1.0) = Nil);
+		Report("outlines of no classes", ClassMap->Outlines(Nil, 2, 2, 1, 1.0) = Nil);
+
+		# a ring of class 1 with an island of it in the middle: two areas, two outlines
+		ring := Int->New[121];
+		for(y := 0; y < 11; y += 1;) {
+			for(x := 0; x < 11; x += 1;) {
+				away := (x - 5)->Abs();
+				down := (y - 5)->Abs();
+				away := away > down ? away : down;
+				ring[y * 11 + x] := (away <= 1 | away >= 4) ? 1 : 0;
+			};
+		};
+		found := ClassMap->Outlines(ring, 11, 11, 1, 0.0);
+		Report("an island inside a ring has an outline", found <> Nil & found[0] = 2);
+		found := ClassMap->Outlines(ring, 11, 11, 0, 0.0);
+		Report("the hole between them is one area", found <> Nil & found[0] = 1);
+
+		# every area has an outline, however thin: a line a pixel wide, one along the picture's
+		# edge, a lone pixel, and a block so small that simplifying it would leave two points
+		thin := Int->New[100];
+		for(y := 1; y <= 5; y += 1;) {
+			thin[y * 10 + 2] := 1;
+		};
+		for(x := 0; x <= 3; x += 1;) {
+			thin[90 + x] := 1;
+		};
+		thin[7 * 10 + 7] := 1;
+		for(y := 0; y <= 1; y += 1;) {
+			for(x := 6; x <= 7; x += 1;) {
+				thin[y * 10 + x] := 1;
+			};
+		};
+		found := ClassMap->Outlines(thin, 10, 10, 1, 2.0);
+		Report("thin areas have outlines", found <> Nil & found[0] = 4);
+		Report("a lone pixel is its one point", OutlineAt(found, 7, 7) = 1);
+		Report("a line is its two ends", OutlineAt(found, 2, 1) = 2 & OutlineAt(found, 0, 9) = 2);
+		Report("a small block keeps its corners", OutlineAt(found, 6, 0) = 4);
+		outlines := SegmentationMask->New(10, 10, thin, ["ground", "wire"])->GetOutlines(1);
+		Report("the mask gives each of them", outlines <> Nil & outlines->Size() = 4);
+
+		# a grid wider than a float counts exactly: the picture's right edge reads the last
+		# cell. Cell 0 of the second class sits just past the first class's last one
+		wide := 16777220;
+		large := Float->New[wide * 2];
+		large[wide - 1] := 1.0;
+		large[wide] := 100.0;
+		large[wide * 2 - 1] := 5.0;
+		edge := ClassMap->ArgMax(large, 2, 1, wide, true, 1, 1, 0.0, wide->ToFloat(), 1.0, 0.0);
+		Report("the last cell of a very wide grid", edge <> Nil & edge[0] = 1);
+
+		# two scores a float cannot tell apart, and the lowest a float holds
+		close := ClassMap->ArgMax([1.0, 1.00000001], 2, 1, 1, true, 1, 1, 1.0, 0.0, 1.0, 0.0);
+		Report("scores a float rounds together", close <> Nil & close[0] = 1);
+		least := -3.4028234663852886e38;
+		lowest := ClassMap->ArgMax([least, least], 2, 1, 1, true, 1, 1, 1.0, 0.0, 1.0, 0.0);
+		Report("the lowest scores still give a class", lowest <> Nil & lowest[0] = 0);
+		# a pixel whose centre is just off the grid has no class; one whose centre is on its
+		# edge has
+		off := ClassMap->ArgMax([1.0, 0.0], 2, 1, 1, true, 2, 1, 1.0, -0.50006, 1.0, 0.0);
+		Report("a centre just off the grid", off <> Nil & off[0] = -1 & off[1] = 0);
+		on := ClassMap->ArgMax([1.0, 0.0], 2, 1, 1, true, 2, 1, 1.0, -0.5, 1.0, 0.0);
+		Report("a centre on its edge", on <> Nil & on[0] = 0);
+
+		image := Image->LoadColor(Bytes("quadrants"));
+		Report("classes that are not one a pixel", image->PaintClasses([1, 2, 3], 0.5) = Nil);
+		Report("no classes to paint", image->PaintClasses(Nil, 0.5) = Nil);
+	}
+
+	# the number of points of the outline that has the point (x, y), or 0 when none has
+	function : OutlineAt(numbers : Int[], x : Int, y : Int) ~ Int {
+		if(numbers = Nil) {
+			return 0;
+		};
+		at := 1;
+		for(i := 0; i < numbers[0]; i += 1;) {
+			count := numbers[at];
+			at += 1;
+			has := false;
+			for(j := 0; j < count; j += 1;) {
+				has := has | (numbers[at] = x & numbers[at + 1] = y);
+				at += 2;
+			};
+			if(has) {
+				return count;
+			};
+		};
+		return 0;
+	}
+
+	# With no provider asked for, a model the build's own cannot open is opened on the CPU.
+	# DirectML cannot build the rank9_* graphs (on a build whose own provider is the CPU they
+	# simply open)
+	function : Fallback() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("model", "rank9_seg.onnx");
+		config->Insert("description", "seg.json");
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", config);
+		Report("a segmenter opens on the CPU", segmenter->IsOpen() & segmenter->Segment(Bytes("quadrants")) <> Nil);
+		segmenter->Close();
+		config->Insert("model", "rank9_pose.onnx");
+		config->Insert("description", "pose.json");
+		estimator := PoseEstimator->New("data/vision/segment_pose", config);
+		Report("a pose estimator opens on the CPU", estimator->IsOpen() &
+			estimator->Estimate(Bytes("scene"), 0.5) <> Nil);
+		estimator->Close();
+		config->Insert("ep", "dml");
+		asked := PoseEstimator->New("data/vision/segment_pose", config);
+		Report("a provider that was asked for is not replaced", <>asked->IsOpen());
+		asked->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_opencv or libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+
+		Segmentation();
+		OnePass();
+		Heatmaps();
+		Decoders();
+		Operations();
+		Fallback();
+
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0 | @passed = 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

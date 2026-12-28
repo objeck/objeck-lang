@@ -230,6 +230,7 @@ class IntermediateEmitter {
   void EmitMethodCallParameters(MethodCall* method_call);
   void EmitNamedArgumentTemps(MethodCall* method_call);
   void EmitCallArgument(MethodCall* method_call, const size_t i);
+  void EmitArgumentsUnderReceiver(MethodCall* method_call, Expression* expression, bool under_receiver);
   void EmitMethodCallExpression(MethodCall* method_call, bool is_variable = false, bool is_closure = false);
   void EmitMethodCall(MethodCall* method_call, bool is_nested);
   void EmitCallIndices(MethodCall* method_call, size_t* subscript_mark = nullptr);

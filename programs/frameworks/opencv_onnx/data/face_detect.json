@@ -1,0 +1,7 @@
+{
+  "task": "face-detection",
+  "model": "det_10g.onnx",
+  "decoder": "scrfd",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114, "color": "rgb",
+             "scale": 1, "mean": [127.5, 127.5, 127.5], "std": [128, 128, 128] }
+}

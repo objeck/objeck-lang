@@ -9,8 +9,9 @@ use System.AI.Hub;
 use System.IO.Filesystem;
 
 #~
-Models that run on this machine: text embeddings and classification from BERT-family ONNX
-models, and the management of model files. ModelStore pins a project's models in a lock
+Models that run on this machine: text embeddings, classification and generation, image
+classification, object detection and faces, from ONNX model folders, and the management of
+model files. ModelStore pins a project's models in a lock
 file; ModelCache lists, verifies and removes what the cache holds.
 
 Compile with -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect. The
@@ -52,8 +53,10 @@ bundle API.LocalModels {
 	  is missing or is not held by the lock file. A cache that already holds the locked files is used without a request. A
 	  download that differs replaces nothing and is not kept.
 	- The folder Fetch and Add give holds nothing the task classes open that the lock file
-	  does not hold as it is: graphs, config.json, the tokenizer and its settings. Other files
-	  are not looked at, and a local folder is the project's own.
+	  does not hold as it is: graphs, config.json, the tokenizer and its settings,
+	  preprocessor_config.json and objeck_model.json, and the labels and the graph that
+	  objeck_model.json names. Other files are not looked at, and a local folder is the
+	  project's own.
 	- Update is the only call that moves a commit.
 
 	The licence the Hub reports is recorded and shown. It is not enforced, and nothing is
@@ -927,6 +930,33 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 
+			# and what a vision model's description names, under whatever name: its labels and
+			# its graph
+			description := HubClient->Join(folder, "objeck_model.json");
+			if(File->Exists(description)) {
+				named := Named(description);
+				each(j : named) {
+					name := named[j];
+					if(name <> Nil) {
+						# as it is named in the folder: Windows opens it whatever the case of its letters
+						if(<>Has(files, name) & File->Exists(HubClient->Join(folder, name))) {
+							lower := name->ToLower();
+							each(entry in files) {
+								if(entry->ToLower()->Equals(lower)) {
+									name := entry;
+								};
+							};
+						};
+						if(<>Contains(own, name) & File->Exists(HubClient->Join(folder, name))) {
+							problem := Unheld(folder, root, name, commit, locked);
+							if(problem <> Nil) {
+								return problem;
+							};
+						};
+					};
+				};
+			};
+
 			# of alternatives, the one they would take must be this variant's, if it has one
 			alternatives := [ModelFolder->Graphs(), ModelFolder->Tokenizers()];
 			each(i : alternatives) {
@@ -948,6 +978,50 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 			return Nil;
+		}
+
+		# the files a model description names, "labels" and "model", each a path of the folder
+		# written with "/"; Nil for one it does not name. A description that cannot be read names
+		# none: the task classes refuse it
+		function : Named(description : String) ~ String[] {
+			named := String->New[2];
+			text := File->Size(description) <= 1048576 ? JsonParser->FileToText(description) : Nil;
+			if(text = Nil) {
+				return named;
+			};
+			parser := JsonParser->New(text);
+			if(<>parser->Parse()) {
+				return named;
+			};
+			root := parser->GetRoot();
+			if(root->GetType() <> JsonElement->JsonType->OBJECT) {
+				return named;
+			};
+			keys := ["labels", "model"];
+			each(i : keys) {
+				value := root->Get(keys[i]);
+				if(value <> Nil) {
+					if(value->GetType() = JsonElement->JsonType->STRING) {
+						name := value->GetString()->ReplaceAll("\\", "/");
+						while(name->StartsWith("./")) {
+							name := name->SubString(2, name->Size() - 2);
+						};
+						if(name->Size() > 0) {
+							named[i] := name;
+						};
+					};
+				};
+			};
+			return named;
+		}
+
+		function : Has(files : Vector<String>, name : String) ~ Bool {
+			each(file in files) {
+				if(file->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# why a file of the folder that this variant does not lock cannot be there: it is not in

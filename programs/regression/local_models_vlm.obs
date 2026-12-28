@@ -1,0 +1,1289 @@
+# SKIP_ALLOWED: libobjk_onnx or libobjk_opencv is not deployed
+#~
+# TextGenerator on vision-language models, on tiny ones whose reply can be worked out from
+# the pictures (data/vlm, made by gen_tiny_vlm.py there). The model writes back the prompt as
+# its decoder received it: a text token's id, and for each picture's place a digit '0' to '7'
+# for the colour of a region of the pixels. So one reply checks which pixels a processor
+# made, how many image tokens it wrote, where the features went and in what order; the model
+# writes '!' for a wrong position, mask or KV cache. The expected ids (expected.json) come
+# from the two processors' published steps, run with Pillow in the generator script.
+#
+# Covered: the phi3v and idefics3 processors (tiles, the view of the whole picture, a tall
+# picture, padding), several pictures over a conversation, a text chat and Complete on a
+# vision-language model, FP16 in each graph, an embedding graph that takes image_features,
+# a decoder with no KV cache and "kv_cache" off, streaming, and the refusals: a picture that
+# cannot be attached or decoded, a text-only model, graphs that do not fit and folders that
+# are wrong. The low level API.Onnx classes are called with positions that are wrong.
+#
+# The processors' exact pixel values are compared too, since a digit hides an error smaller
+# than a colour. Pictures reach a model upright, as their EXIF orientation says.
+#
+# Sessions are on the CPU provider: the numbers are the graphs', and a CI machine has no
+# display adapter for DirectML. The one DirectML check, that a decoder using
+# GroupQueryAttention runs without the KV cache there, runs on a machine that has one.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class LocalModelsVlm {
+	@failed : static : Int;
+	@passed : static : Int;
+	@expected : static : JsonElement;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil & want <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Cpu() ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		return config;
+	}
+
+	function : Cpu(key : String, value : String) ~ Map<String, String> {
+		config := Cpu();
+		config->Insert(key, value);
+		return config;
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		names := ["libobjk_onnx", "libobjk_opencv"];
+		each(i : names) {
+			base := "{$dir}native/{$names[i]}";
+			if(<>(File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib"))) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# the expected ids of a case, as "a b c"
+	function : Expected(group : String, name : String) ~ String {
+		element := @expected->Get(group);
+		if(name <> Nil) {
+			element := element->Get(name);
+		};
+		text := String->New();
+		for(i := 0; i < element->Size(); i += 1;) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			text->Append(element->Get(i)->GetString());
+		};
+		return text;
+	}
+
+	function : Ids(reply : TextReply) ~ String {
+		ids := reply->GetTokenIds();
+		text := String->New();
+		each(i : ids) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			id := ids[i];
+			text->Append("{$id}");
+		};
+		return text;
+	}
+
+	function : Picture(name : String) ~ Byte[] {
+		path := "data/vlm/pictures/{$name}.png";
+		extensions := ["webp", "gif"];
+		each(i : extensions) {
+			if(<>File->Exists(path)) {
+				path := "data/vlm/pictures/{$name}.{$extensions[i]}";
+			};
+		};
+		return FileReader->ReadBinaryFile(path);
+	}
+
+	function : OnePicture(name : String) ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddImage(Picture(name));
+		return chat;
+	}
+
+	function : History() ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("a");
+		chat->AddImage(Picture("wide"));
+		chat->AddAssistant("b");
+		chat->AddUser("c");
+		chat->AddImage(Picture("red"));
+		chat->AddImage(Picture("tall"));
+		return chat;
+	}
+
+	function : Open(folder : String, config : Map<String, String>) ~ TextGenerator {
+		generator := TextGenerator->New(folder, config);
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$folder} opens: {$error}", false);
+			return Nil;
+		};
+		return generator;
+	}
+
+	# a chat's reply is the expected ids
+	function : Replies(name : String, generator : TextGenerator, chat : ChatPrompt, group : String, shot : String) ~ TextReply {
+		reply := generator->Chat(chat, Nil);
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return Nil;
+		};
+		Same(name, Ids(reply), Expected(group, shot));
+		return reply;
+	}
+
+	function : Refused(name : String, generator : TextGenerator, chat : ChatPrompt, part : String) ~ Nil {
+		reply := generator->Chat(chat, Nil);
+		Report("{$name} is refused", reply = Nil);
+		Says(name, generator->GetError(), part);
+	}
+
+	function : NotOpened(name : String, folder : String, config : Map<String, String>, part : String) ~ Nil {
+		generator := TextGenerator->New(folder, config);
+		Report("{$name} does not open", <>generator->IsOpen() & <>generator->AcceptsImages());
+		Says(name, generator->GetError(), part);
+		generator->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_onnx or libobjk_opencv is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/vlm/expected.json")) {
+			"FAIL: data/vlm/expected.json not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		@expected := JsonParser->TextToElement(JsonParser->FileToText("data/vlm/expected.json"));
+
+		Phi3v();
+		Idefics3();
+		Variants();
+		Refusals();
+		Folders();
+		Upright();
+		Conversations();
+		Discovery();
+		Fallback();
+		Named();
+		Oversized();
+		Room();
+		Attention();
+		BufferWord();
+		LowLevel();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Phi3v() ~ Nil {
+		generator := Open("data/vlm/phi3v", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+		Report("phi3v takes pictures", generator->AcceptsImages());
+		Report("phi3v's context is config.json's", generator->GetContextLength() = 256);
+
+		shots := ["wide", "tall", "flat", "square", "red"];
+		each(i : shots) {
+			reply := Replies("phi3v {$shots[i]}", generator, OnePicture(shots[i]), "phi3v", shots[i]);
+			if(reply <> Nil) {
+				Report("phi3v {$shots[i]} counts the image tokens",
+					reply->GetInputTokens() = reply->GetOutputTokens());
+				Report("phi3v {$shots[i]} uses the KV cache", reply->IsKvCacheUsed());
+				Report("phi3v {$shots[i]} ends", reply->GetStopReason()->Equals("end"));
+			};
+		};
+		reply := Replies("phi3v: pictures over a conversation", generator, History(), "phi3v_history", Nil);
+		if(reply <> Nil) {
+			prompt := reply->GetPrompt();
+			Report("the prompt numbers the pictures in order", prompt->Has("<|image_1|>") & prompt->Has("<|image_3|>"));
+		};
+
+		# the same generator again, then text alone
+		Replies("phi3v again", generator, OnePicture("wide"), "phi3v", "wide");
+		text := ChatPrompt->New();
+		text->AddUser("hi");
+		Replies("phi3v: a chat with no picture", generator, text, "phi3v_text", Nil);
+		completed := generator->Complete("ab<|go|>", Nil);
+		if(completed <> Nil) {
+			Same("Complete on a vision-language model", completed->GetText(), "ab");
+		}
+		else {
+			Report("Complete on a vision-language model", false);
+		};
+
+		# a stream gives the same text a piece at a time
+		whole := generator->Chat(OnePicture("square"), Nil);
+		stream := generator->Stream(OnePicture("square"), Nil);
+		if(stream = Nil | whole = Nil) {
+			Report("a chat with a picture streams", false);
+		}
+		else {
+			pieces := String->New();
+			count := 0;
+			while(stream->HasNext()) {
+				pieces->Append(stream->Next());
+				count += 1;
+			};
+			Same("the pieces are the reply", pieces, whole->GetText());
+			Report("in more than one piece", count > 1);
+			stream->Close();
+		};
+
+		# a limit on the reply
+		options := generator->GetDefaultOptions();
+		options->SetMaxTokens(3);
+		short := generator->Chat(OnePicture("wide"), options);
+		Report("max_tokens stops a picture's reply",
+			short <> Nil & short->GetOutputTokens() = 3 & short->GetStopReason()->Equals("length"));
+
+		options := generator->GetDefaultOptions();
+		options->SetTemperature(-1.0);
+		Report("a bad option is refused with a picture", generator->Chat(OnePicture("wide"), options) = Nil);
+		Says("and named", generator->GetError(), "temperature");
+
+		generator->Close();
+		Report("a closed generator takes no pictures", <>generator->AcceptsImages());
+		Report("and answers nothing", generator->Chat(OnePicture("wide"), Nil) = Nil);
+	}
+
+	function : Idefics3() ~ Nil {
+		generator := Open("data/vlm/idefics3", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+		Report("idefics3 takes pictures", generator->AcceptsImages());
+		Report("idefics3's context is config.json's text_config's", generator->GetContextLength() = 256);
+		shots := ["wide", "tall", "square", "red"];
+		each(i : shots) {
+			Replies("idefics3 {$shots[i]}", generator, OnePicture(shots[i]), "idefics3", shots[i]);
+		};
+		Replies("idefics3: pictures over a conversation", generator, History(), "idefics3_history", Nil);
+		text := ChatPrompt->New();
+		text->AddUser("hi");
+		Replies("idefics3: a chat with no picture", generator, text, "idefics3_text", Nil);
+
+		mark := ChatPrompt->New();
+		mark->AddUser("what is <image> this?");
+		Refused("a message with the template's picture mark", generator, mark, "AddImage");
+		generator->Close();
+
+		# a picture no larger than a tile is one view, with no tiles
+		whole := Open("data/vlm/idefics3_whole", Cpu());
+		if(whole <> Nil) {
+			Replies("idefics3 square, not cut", whole, OnePicture("square"), "idefics3_whole", "square");
+			Replies("idefics3 red, not cut", whole, OnePicture("red"), "idefics3_whole", "red");
+			whole->Close();
+		};
+
+		# the template is given an image part for each picture
+		template := ChatTemplate->Load("data/vlm/idefics3");
+		chat := History();
+		Same("Render writes a mark for each picture", template->Render(chat, true),
+			"<|im_start|><image>a<|im_end|><|im_start|>b<|im_end|><|im_start|><image><image>c<|im_end|><|go|>");
+		Report("the pictures are counted", chat->GetImageCount() = 3 & chat->GetImageCount(0) = 1 &
+			chat->GetImageCount(1) = 0 & chat->GetImageCount(2) = 2);
+		Report("and returned", chat->GetImage(2, 1)->Size() = Picture("tall")->Size() & chat->GetImage(2, 2) = Nil &
+			chat->GetImage(1, 0) = Nil);
+	}
+
+	# the same model with other graphs, chosen by a model description
+	function : Variants() ~ Nil {
+		# "nudged": features just under a whole number, into FP16 graphs, so the conversion
+		# has to round to the nearest
+		names := ["half_vision", "half_embed", "half_decoder", "half_all", "takes", "nudged"];
+		each(i : names) {
+			generator := Open("data/vlm/phi3v", Cpu("description", "{$names[i]}.json"));
+			if(generator <> Nil) {
+				Replies("phi3v {$names[i]}", generator, OnePicture("wide"), "phi3v", "wide");
+				Replies("phi3v {$names[i]}, a conversation", generator, History(), "phi3v_history", Nil);
+				generator->Close();
+			};
+		};
+
+		# the whole sequence for every token gives what the cache gives
+		cases := [Cpu("description", "no_cache.json"), Cpu("kv_cache", "off")];
+		each(i : cases) {
+			generator := Open("data/vlm/phi3v", cases[i]);
+			if(generator <> Nil) {
+				reply := Replies("recomputed", generator, History(), "phi3v_history", Nil);
+				Report("and says no cache was used", reply <> Nil & <>reply->IsKvCacheUsed());
+				generator->Close();
+			};
+		};
+		recomputed := Open("data/vlm/idefics3", Cpu("kv_cache", "off"));
+		if(recomputed <> Nil) {
+			Replies("idefics3 recomputed", recomputed, OnePicture("wide"), "idefics3", "wide");
+			recomputed->Close();
+		};
+	}
+
+	function : Refusals() ~ Nil {
+		generator := Open("data/vlm/phi3v", Cpu());
+		if(generator = Nil) {
+			return;
+		};
+
+		chat := ChatPrompt->New();
+		Report("a picture before any message is not attached", <>chat->AddImage(Picture("wide")));
+		chat->AddUser("go?");
+		Refused("a chat with that conversation", generator, chat, "AddUser");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddAssistant("yes");
+		Report("a picture after an answer is not attached", <>chat->AddImage(Picture("wide")));
+		Refused("a chat whose picture was not attached", generator, chat, "AddUser");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		none : Byte[];
+		Report("no bytes are not attached", <>chat->AddImage(none));
+		Refused("a chat with a picture of no bytes", generator, chat, "no bytes");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		Report("any bytes attach", chat->AddImage("not an image"->ToByteArray()));
+		Refused("bytes that are no image", generator, chat, "could not be decoded");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("see <|image_1|>");
+		Refused("a message with a picture mark", generator, chat, "AddImage");
+
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		for(i := 0; i < 20; i += 1;) {
+			chat->AddImage(Picture("square"));
+		};
+		Refused("more pictures than the context holds", generator, chat, "context");
+
+		# a failure leaves the generator usable
+		Replies("the generator goes on after refusals", generator, OnePicture("wide"), "phi3v", "wide");
+		generator->Close();
+
+		text := Open("data/decoder", Cpu());
+		if(text <> Nil) {
+			Report("a text model takes no pictures", <>text->AcceptsImages());
+			chat := ChatPrompt->New();
+			chat->AddUser("H");
+			chat->AddImage(Picture("wide"));
+			Refused("a picture for a text model", text, chat, "takes text only");
+			text->Close();
+		};
+	}
+
+	function : Folders() ~ Nil {
+		phi := "data/vlm/phi3v";
+		short := Open(phi, Cpu("description", "short.json"));
+		if(short <> Nil) {
+			Refused("fewer feature rows than image tokens", short, OnePicture("wide"), "rows of features");
+			short->Close();
+		};
+		narrow := Open(phi, Cpu("description", "narrow.json"));
+		if(narrow <> Nil) {
+			Refused("features of another width", narrow, OnePicture("wide"), "wide");
+			narrow->Close();
+		};
+		# a named decoder that takes ids is a text model's, whatever else the folder holds
+		text := Open(phi, Cpu("model", "../../decoder/model.onnx"));
+		if(text <> Nil) {
+			Report("a named decoder that takes ids takes no pictures", <>text->AcceptsImages());
+			Refused("a picture for it", text, OnePicture("wide"), "takes text only");
+			text->Close();
+		};
+		# the folder's own decoder is not one to be asked about
+		copy := Idefics3Copy("vlm_ids", "onnx/decoder_model_merged.onnx");
+		Copy("data/decoder/model.onnx", "{$copy}/onnx/decoder_model_merged.onnx");
+		NotOpened("a folder's decoder that takes ids", copy, Cpu(), "takes 'input_ids'");
+		Remove(copy);
+		NotOpened("an embedding graph of another width", phi, Cpu("description", "wide_embed.json"), "rows 5 wide");
+		NotOpened("an embedding graph with an input of its own", phi, Cpu("description", "extra_embed.json"), "'other'");
+		NotOpened("a graph that is not there", phi, Cpu("description", "missing.json"), "not_there.onnx");
+		NotOpened("a graph outside the folder", phi, Cpu("description", "outside.json"), "not a file of the folder");
+		NotOpened("two graphs of three", phi, Cpu("description", "two_graphs.json"), "no embedding graph");
+		NotOpened("a description that is not there", phi, Cpu("description", "none.json"), "none.json");
+		NotOpened("a description with a setting it does not take", phi, Cpu("description", "extra_setting.json"), "\"image\"");
+		NotOpened("a graph it does not have", phi, Cpu("description", "extra_graph.json"), "\"decodr\"");
+		NotOpened("a named description with graphs misspelt", phi, Cpu("description", "no_graphs.json"), "\"grahps\"");
+		NotOpened("a kv_cache setting that is neither", phi, Cpu("kv_cache", "on"), "kv_cache");
+
+		# folders wrong in one file each, made from the good one
+		Broken("no processor", "processor_config.json", "{}", "image_processor_type");
+		Broken("an unknown processor", "preprocessor_config.json",
+			"{\"image_processor_type\": \"Qwen2VLImageProcessor\"}", "Qwen2VLImageProcessor");
+		Broken("no tile count", "processor_config.json", "{\"image_processor_type\": \"Phi3VImageProcessor\"}", "num_crops");
+		Broken("a tile size of nothing", "preprocessor_config.json", "{\"crop_size\": 0}", "crop_size");
+		Broken("a deviation of zero", "preprocessor_config.json",
+			"{\"crop_size\": 4, \"image_std\": [0, 1, 1]}", "image_std");
+		Broken("a processor file that is not JSON", "processor_config.json", "[1", "not a JSON object");
+		# one picture's tensor of these would be 1.6 GB of numbers, and a failed allocation ends
+		# the program
+		Broken("tiles too many to hold", "preprocessor_config.json", "{\"crop_size\": 1024, \"num_crops\": 64}",
+			"more than");
+		large := Idefics3Copy("vlm_large", "onnx/decoder_model_merged.onnx");
+		settings := FileReader->ReadFile("{$large}/preprocessor_config.json");
+		settings := settings->ReplaceAll("\"longest_edge\": 4", "\"longest_edge\": 4096");
+		settings := settings->ReplaceAll("\"longest_edge\": 8", "\"longest_edge\": 16384");
+		Write("{$large}/preprocessor_config.json", settings);
+		NotOpened("tiles too large to hold", large, Cpu(), "more than");
+		Remove(large);
+	}
+
+	# a copy of the phi3v folder with one file changed
+	function : Broken(name : String, file : String, content : String, part : String) ~ Nil {
+		folder := "vlm_broken_{$name->Size()}_{$part->Size()}";
+		System.IO.Filesystem.Directory->Create(folder);
+		names := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : names) {
+			bytes := FileReader->ReadBinaryFile("data/vlm/phi3v/{$names[i]}");
+			if(names[i]->Equals(file)) {
+				bytes := content->ToByteArray();
+			};
+			writer := FileWriter->New("{$folder}/{$names[i]}");
+			writer->WriteBuffer(bytes);
+			writer->Close();
+		};
+		NotOpened(name, folder, Cpu(), part);
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	# pictures as a person sees them, and the processors' exact numbers
+	function : Upright() ~ Nil {
+		folders := ["phi3v", "idefics3"];
+		# "deep" is a gray PNG of 16 bits a sample, which Pillow clips at 255; the last four are
+		# transparent (RGBA turned by its EXIF tag, a WebP, a palette, a gray with a key) and
+		# go over white
+		shots := [["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed", "cleargif"],
+			["wide", "tall", "tall", "deep", "clear", "webp", "palette", "keyed", "cleargif"]];
+		each(i : folders) {
+			generator := Open("data/vlm/{$folders[i]}", Cpu());
+			if(generator = Nil) {
+				continue;
+			};
+			chat := ChatPrompt->New();
+			chat->AddUser("go?");
+			chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/exif.jpg"));
+			Replies("{$folders[i]}: a picture its EXIF tag turns", generator, chat, "{$folders[i]}_exif", Nil);
+			# OpenCV reads GIF from 4.12, and a build against an older one refuses it. Image->LoadColor
+			# decodes apart from the code under test, so it can say which this build is
+			gifs := Image->LoadColor(FileReader->ReadBinaryFile("data/vlm/pictures/cleargif.gif")) <> Nil;
+			for(j := 0; j < 9; j += 1;) {
+				if(shots[i, j]->Equals("cleargif") & <>gifs) {
+					Report("{$folders[i]}: a build with no GIF decoder refuses one",
+						generator->PromptInputs(OnePicture("cleargif")) = Nil);
+					Says("{$folders[i]}: cleargif", generator->GetError(), "an image could not be decoded");
+				}
+				else {
+					Pixels(generator, folders[i], shots[i, j]);
+				};
+			};
+			# a strip keeps a short side of 1, as the publisher's processor keeps it
+			if(folders[i]->Equals("idefics3")) {
+				Pixels(generator, folders[i], "thin");
+				Pixels(generator, folders[i], "sliver");
+			}
+			else {
+				Refused("{$folders[i]}: a strip is too thin for this model's tiles", generator, OnePicture("thin"),
+					"is too narrow for the model");
+			};
+			Report("{$folders[i]}: no inputs for a conversation that is refused",
+				generator->PromptInputs(ChatPrompt->New()) = Nil);
+			generator->Close();
+		};
+	}
+
+	# the vision graph's pixel input for a picture, number by number
+	function : Pixels(generator : TextGenerator, family : String, shot : String) ~ Nil {
+		inputs := generator->PromptInputs(OnePicture(shot));
+		if(inputs = Nil) {
+			error := generator->GetError();
+			Report("{$family} {$shot} gives its inputs: {$error}", false);
+			return;
+		};
+		pixels := inputs->Get(2)->GetFloats();
+		want := @expected->Get("{$family}_pixels")->Get(shot);
+		worst := 1.0;
+		if(pixels <> Nil) {
+			if(pixels->Size() = want->Size()) {
+				worst := 0.0;
+				each(i : pixels) {
+					difference := (pixels[i] - want->Get(i)->GetString()->ToFloat())->Abs();
+					worst := difference > worst ? difference : worst;
+				};
+			};
+		};
+		if(worst > 0.00001) {
+			"the pixels differ by {$worst}"->PrintLine();
+		};
+		Report("{$family} {$shot}: the pixels are the reference's", worst <= 0.00001);
+		Report("{$family} {$shot}: one image position for each image token",
+			inputs->Get(1)->GetInts()->Size() > 0 & inputs->Get(0)->GetInts()->Size() > inputs->Get(1)->GetInts()->Size());
+	}
+
+	# conversations where a picture could end up with the wrong turn, or too late refused
+	function : Conversations() ~ Nil {
+		none : String;
+		chat := ChatPrompt->New();
+		chat->AddUser("first");
+		chat->AddImage(Picture("wide"));
+		chat->AddUser(none);
+		Report("a picture after a message that was not added is not attached", <>chat->AddImage(Picture("red")));
+		generator := Open("data/vlm/phi3v", Cpu());
+		if(generator <> Nil) {
+			Refused("a chat whose picture would have gone to an older turn", generator, chat, "no text");
+			generator->Close();
+		};
+		text := ChatPrompt->New();
+		text->AddUser("hi");
+		text->AddUser(none);
+		Report("a text conversation is as before", text->Size() = 1 & text->GetProblem() = Nil);
+
+		# the length of the whole prompt is checked before the vision graph runs: this one
+		# would give an error of its own
+		short := Open("data/vlm/phi3v", Cpu("description", "short.json"));
+		if(short <> Nil) {
+			long := String->New();
+			for(i := 0; i < 245; i += 1;) {
+				long->Append('a');
+			};
+			chat := ChatPrompt->New();
+			chat->AddUser(long);
+			chat->AddImage(Picture("wide"));
+			Refused("a prompt too long with its picture", short, chat, "context");
+			short->Close();
+		};
+
+		# a Phi-3 template that writes a turn twice writes its picture mark twice
+		repeating := Open("data/vlm/phi3v", Cpu());
+		if(repeating <> Nil) {
+			repeating->SetChatTemplate("{% for message in messages %}<|im_start|>{{ message.content }}<|im_end|>{% endfor %}<|im_start|>{{ messages[0].content }}<|im_end|>{% if add_generation_prompt %}<|go|>{% endif %}");
+			Refused("a picture's mark written twice", repeating, History(), "twice");
+			repeating->Close();
+		};
+
+		# a template that writes the turns in another order than the conversation's
+		reversed := "{% for message in messages | reverse %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% else %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
+		folder := Idefics3Copy("vlm_reversed", "onnx/decoder_model_merged.onnx");
+		Write("{$folder}/chat_template.jinja", reversed);
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Refused("pictures over turns written in another order", generator, History(), "order");
+			Report("one picture's turn is in order", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+			generator->Close();
+		};
+		# Each of these writes the pictures of one message where another's belong. The first
+		# writes the latest question and only the pictures of earlier turns, so their text
+		# cannot show the order; the second writes every picture, latest first, then the text
+		latest_first := "{% for message in messages | reverse %}<|im_start|>{% set latest = loop.first %}{% if message.content is string %}{% if latest %}{{ message.content }}{% endif %}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% elif latest %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
+		hoisted := "{% for message in messages | reverse %}{% if message.content is not string %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}{% endfor %}{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
+		templates := [latest_first, hoisted];
+		names := ["a template that leaves out an earlier turn's text", "a template that collects the pictures"];
+		each(i : templates) {
+			Write("{$folder}/chat_template.jinja", templates[i]);
+			generator := Open(folder, Cpu());
+			if(generator <> Nil) {
+				Refused(names[i], generator, History(), "order");
+				Report("{$names[i]}: one picture's turn needs no order", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+				generator->Close();
+			};
+		};
+		# One message with pictures is no surer than several: in a longer conversation the
+		# template can still write them at another turn. This one writes them all at the last
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if loop.last %}{% for other_message in messages %}{% if other_message.content is not string %}{% for part in other_message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}{% endfor %}{% endif %}{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		follow := ChatPrompt->New();
+		follow->AddUser("a");
+		follow->AddImage(Picture("wide"));
+		follow->AddAssistant("b");
+		follow->AddUser("c");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Refused("one picture written at a later turn", generator, follow, "order");
+			Report("alone it has one place", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+			generator->Close();
+		};
+		# Messages that hold no picture may be left out, and the system's words may be written
+		# inside the first turn
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}{% if message.role == 'user' %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% if loop.index0 == 1 %}{{ messages[0].content }}{% endif %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endif %}{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		brief := ChatPrompt->New();
+		brief->AddSystem("s");
+		brief->AddUser("a");
+		brief->AddImage(Picture("wide"));
+		brief->AddAssistant("b");
+		brief->AddUser("c");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			reply := generator->Chat(brief, Nil);
+			error := generator->GetError();
+			Report("a template that leaves out answers and moves the system's words is accepted: {$error}", reply <> Nil);
+			generator->Close();
+		};
+		# the pictures of a turn after its text are as good as before it
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Report("a template that writes pictures after the text is accepted", generator->Chat(History(), Nil) <> Nil);
+			generator->Close();
+		};
+		# one that changes the text it writes keeps the order
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content | upper }}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% else %}{{ part.text | upper | trim }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Report("a template that changes the text is accepted", generator->Chat(History(), Nil) <> Nil);
+			generator->Close();
+		};
+		Remove(folder);
+	}
+
+	# which graphs of a folder are run
+	function : Discovery() ~ Nil {
+		folder := Idefics3Copy("vlm_renamed", "onnx/decoder_q4.onnx");
+		NotOpened("a folder whose decoder has another name", folder, Cpu(), "decoder_model_merged.onnx");
+		generator := Open(folder, Cpu("model", "onnx/decoder_q4.onnx"));
+		if(generator <> Nil) {
+			Report("the \"model\" option names a vision-language model's decoder", generator->AcceptsImages());
+			Replies("the named decoder", generator, OnePicture("wide"), "idefics3", "wide");
+			generator->Close();
+		};
+		Remove(folder);
+
+		# a text model's folder with a vision graph left in it
+		folder := "vlm_stray";
+		MakeFolders(folder);
+		names := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja",
+			"model.onnx"];
+		each(i : names) {
+			Copy("data/decoder/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		Copy("data/vlm/idefics3/onnx/vision_encoder.onnx", "{$folder}/onnx/vision_encoder.onnx");
+		configs := [Cpu(), Cpu("model", "model.onnx")];
+		each(i : configs) {
+			generator := TextGenerator->New(folder, configs[i]);
+			error := generator->GetError();
+			Report("a stray vision graph leaves a text model one: {$error}", generator->IsOpen() & <>generator->AcceptsImages());
+			generator->Close();
+		};
+		# with no text decoder, what the folder lacks is named
+		File->Delete("{$folder}/model.onnx");
+		NotOpened("a vision graph alone", folder, Cpu(), "embed_tokens.onnx");
+		# with a vision and an embedding graph but no decoder of theirs, naming the text
+		# decoder is as good as leaving it to the folder
+		Copy("data/decoder/model.onnx", "{$folder}/model.onnx");
+		Copy("data/vlm/idefics3/onnx/embed_tokens.onnx", "{$folder}/onnx/embed_tokens.onnx");
+		configs := [Cpu(), Cpu("model", "model.onnx"), Cpu("model", "./model.onnx")];
+		each(i : configs) {
+			generator := TextGenerator->New(folder, configs[i]);
+			error := generator->GetError();
+			Report("text graphs left beside a text decoder: {$error}", generator->IsOpen() & <>generator->AcceptsImages());
+			generator->Close();
+		};
+		# with all three graphs of the other export beside it, the named decoder still opens
+		# as a text model's: the graph says what it takes
+		Copy("data/vlm/idefics3/onnx/decoder_model_merged.onnx", "{$folder}/onnx/decoder_model_merged.onnx");
+		Copy("data/decoder/model.onnx", "{$folder}/model_text.onnx");
+		configs := [Cpu("model", "model.onnx"), Cpu("model", "model_text.onnx")];
+		each(i : configs) {
+			generator := TextGenerator->New(folder, configs[i]);
+			error := generator->GetError();
+			Report("a named text decoder beside a whole vision export: {$error}",
+				generator->IsOpen() & <>generator->AcceptsImages());
+			if(generator->IsOpen()) {
+				reply := generator->Complete("H", Nil);
+				Report("and it replies", reply <> Nil);
+			};
+			generator->Close();
+		};
+		File->Delete("{$folder}/model_text.onnx");
+		Remove(folder);
+
+		# the decoder that takes embeddings is a vision-language model's whatever its name
+		folder := Idefics3Copy("vlm_plain_name", "onnx/model.onnx");
+		generator := Open(folder, Cpu("model", "onnx/model.onnx"));
+		if(generator <> Nil) {
+			Report("a named decoder of embeddings takes pictures", generator->AcceptsImages());
+			Replies("the decoder named model.onnx", generator, OnePicture("wide"), "idefics3", "wide");
+			generator->Close();
+		};
+		File->Delete("{$folder}/onnx/model.onnx");
+		Remove(folder);
+	}
+
+	# GroupQueryAttention with a KV cache that grows: right on the CPU, wrong on DirectML, so
+	# the cache is left out there however the graph holds the operator
+	function : Attention() ~ Nil {
+		graphs := ["gqa", "gqa_function", "gqa_ort"];
+		each(i : graphs) {
+			generator := Open("data/vlm/phi3v", Cpu("description", "{$graphs[i]}.json"));
+			if(generator <> Nil) {
+				reply := Replies("{$graphs[i]} on the CPU", generator, History(), "phi3v_history", Nil);
+				Report("{$graphs[i]} keeps the KV cache on the CPU", reply <> Nil & reply->IsKvCacheUsed());
+				generator->Close();
+			};
+		};
+
+		if(<>DirectML()) {
+			"note: no DirectML session opens here, so its checks did not run"->PrintLine();
+			return;
+		};
+		generator := Open("data/vlm/phi3v", Dml(Nil));
+		if(generator <> Nil) {
+			reply := Replies("phi3v on DirectML", generator, History(), "phi3v_history", Nil);
+			Report("a graph without the operator keeps the cache on DirectML", reply <> Nil & reply->IsKvCacheUsed());
+			generator->Close();
+		};
+		# DirectML runs no ORT-format decoder, with the operator or without, so of that one only
+		# the choice about the cache is seen
+		graphs := ["gqa", "gqa_function"];
+		each(i : graphs) {
+			generator := Open("data/vlm/phi3v", Dml("{$graphs[i]}.json"));
+			if(generator <> Nil) {
+				reply := Replies("{$graphs[i]} on DirectML", generator, History(), "phi3v_history", Nil);
+				Report("{$graphs[i]} runs without the KV cache on DirectML", reply <> Nil & <>reply->IsKvCacheUsed());
+				generator->Close();
+			};
+		};
+		Report("a plain decoder keeps the cache on DirectML", DmlKeepsCache("decoder.onnx"));
+		Report("the operator in an ORT-format file turns the cache off on DirectML", <>DmlKeepsCache("decoder_gqa.ort"));
+	}
+
+	# genai_config.json's past_present_share_buffer, which Microsoft's Phi-3 Vision folders
+	# say, is about a KV cache written in place for a decoder that takes ids. A vision-language
+	# decoder takes embeddings: its folder opens and runs as without the word, and a buffer the
+	# caller asks for is refused
+	function : BufferWord() ~ Nil {
+		folder := "vlm_buffer_word_{$Runtime->GetProcessId()}";
+		System.IO.Filesystem.Directory->Create(folder);
+		names := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : names) {
+			Copy("data/vlm/phi3v/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		genai := FileReader->ReadFile("{$folder}/genai_config.json");
+		said := genai->ReplaceAll("\"past_present_share_buffer\": false", "\"past_present_share_buffer\": true");
+		Report("the folder's copy says the buffer is shared", <>said->Equals(genai));
+		Write("{$folder}/genai_config.json", said);
+		configs := [Cpu(), Cpu("model", "decoder.onnx")];
+		each(i : configs) {
+			BufferWordReplies("the word, {$i}", folder, configs[i], true);
+		};
+		NotOpened("a buffer written in place for a vision-language model", folder, Cpu("kv_share_buffer", "64"),
+			"kv_share_buffer");
+		if(DirectML()) {
+			BufferWordReplies("the word on DirectML", folder, Dml(Nil), true);
+		};
+
+		# graphs named by objeck_model.json, beside a genai_config.json that knows only a decoder:
+		# the word seems to be about a text model's until the graph says it takes embeddings
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"context_length\": 256, \"eos_token_id\": 256, \"decoder\": {\"filename\": \"decoder.onnx\", \"head_size\": 4, \"num_key_value_heads\": 1}}, \"search\": {\"past_present_share_buffer\": true}}");
+		Write("{$folder}/objeck_model.json",
+			"{\"graphs\": {\"vision\": \"vision.onnx\", \"embedding\": \"embed.onnx\", \"decoder\": \"decoder.onnx\"}}");
+		each(i : configs) {
+			BufferWordReplies("the word beside objeck_model.json, {$i}", folder, configs[i], true);
+		};
+
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		File->Delete("{$folder}/objeck_model.json");
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	function : BufferWordReplies(name : String, folder : String, config : Map<String, String>, cache : Bool) ~ Nil {
+		generator := Open(folder, config);
+		if(generator = Nil) {
+			return;
+		};
+		Report("{$name}: takes pictures", generator->AcceptsImages());
+		reply := Replies(name, generator, History(), "phi3v_history", Nil);
+		Report("{$name}: with a KV cache", reply <> Nil & reply->IsKvCacheUsed() = cache);
+		generator->Close();
+	}
+
+	function : DmlKeepsCache(file : String) ~ Bool {
+		decoder := Session->New("data/vlm/phi3v/{$file}", Dml(Nil));
+		embedder := Session->New("data/vlm/phi3v/embed.onnx", Dml(Nil));
+		generator := TokenGenerator->New(decoder, embedder, 1, 8, 0.0, 0, 1.0, 1.0, true);
+		if(<>generator->IsOpen()) {
+			generator->GetError()->PrintLine();
+		};
+		keeps := generator->UsesKvCache();
+		opened := generator->IsOpen();
+		generator->Close();
+		decoder->Close();
+		embedder->Close();
+		# one that did not open answers neither way
+		if(<>opened) {
+			Report("a generator on {$file} opens", false);
+		};
+		return keeps;
+	}
+
+	function : Dml(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	function : DirectML() ~ Bool {
+		if(<>OnnxRuntime->HasProvider("dml")) {
+			return false;
+		};
+		session := Session->New("data/vlm/phi3v/embed.onnx", Dml(Nil));
+		opens := session->IsOpen();
+		session->Close();
+		return opens;
+	}
+
+	function : Copy(source : String, target : String) ~ Nil {
+		writer := FileWriter->New(target);
+		writer->WriteBuffer(FileReader->ReadBinaryFile(source));
+		writer->Close();
+	}
+
+	function : Write(path : String, content : String) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(content->ToByteArray());
+		writer->Close();
+	}
+
+	function : MakeFolders(folder : String) ~ Nil {
+		System.IO.Filesystem.Directory->Create(folder);
+		System.IO.Filesystem.Directory->Create("{$folder}/onnx");
+	}
+
+	# a copy of the idefics3 folder, its decoder under the name given
+	function : Idefics3Copy(folder : String, decoder : String) ~ String {
+		MakeFolders(folder);
+		names := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja",
+			"processor_config.json", "preprocessor_config.json", "onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx"];
+		each(i : names) {
+			Copy("data/vlm/idefics3/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		Copy("data/vlm/idefics3/onnx/decoder_model_merged.onnx", "{$folder}/{$decoder}");
+		return folder;
+	}
+
+	# removes a folder a test made
+	function : Remove(folder : String) ~ Nil {
+		names := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja",
+			"processor_config.json", "preprocessor_config.json", "model.onnx", "onnx/vision_encoder.onnx",
+			"onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx", "onnx/decoder_q4.onnx"];
+		each(i : names) {
+			path := "{$folder}/{$names[i]}";
+			if(File->Exists(path)) {
+				File->Delete(path);
+			};
+		};
+		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	# A "model" that names a text decoder needs no vision file, and a failed open keeps no
+	# decoder: both on folders whose decoder is opened before the rest is read
+	function : Named() ~ Nil {
+		folder := "vlm_partial";
+		MakeFolders(folder);
+		files := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja"];
+		each(i : files) {
+			Copy("data/vlm/phi3v/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		Copy("data/decoder/model.onnx", "{$folder}/model_text.onnx");
+		# genai_config.json names three graphs, none of them there
+		generator := TextGenerator->New(folder, Cpu("model", "model_text.onnx"));
+		error := generator->GetError();
+		Report("a named text decoder with no vision file beside it: {$error}",
+			generator->IsOpen() & <>generator->AcceptsImages());
+		generator->Close();
+		NotOpened("kv_cache for a named text decoder", folder, Cpu2("model", "model_text.onnx", "kv_cache", "off"), "kv_cache");
+		NotOpened("kv_cache for a text model", "data/decoder", Cpu("kv_cache", "off"), "kv_cache");
+		File->Delete("{$folder}/model_text.onnx");
+		each(i : files) {
+			File->Delete("{$folder}/{$files[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
+		System.IO.Filesystem.Directory->Delete(folder);
+
+		# failures after the decoder has opened
+		phi := "data/vlm/phi3v";
+		Released("a setting that is neither", phi, Cpu2("model", "decoder.onnx", "kv_cache", "on"));
+		Released("a description with a setting of its own", phi,
+			Cpu2("model", "decoder.onnx", "description", "extra_setting.json"));
+		Released("an embedding graph of another width", phi,
+			Cpu2("model", "decoder.onnx", "description", "wide_embed.json"));
+		copy := Idefics3Copy("vlm_release", "onnx/decoder_q4.onnx");
+		File->Delete("{$copy}/tokenizer.json");
+		Released("a tokenizer that is not there", copy, Cpu("model", "onnx/decoder_q4.onnx"));
+		Remove(copy);
+	}
+
+	function : Released(name : String, folder : String, config : Map<String, String>) ~ Nil {
+		generator := TextGenerator->New(folder, config);
+		Report("{$name}: the open fails and keeps no decoder", <>generator->IsOpen() & <>generator->HoldsDecoder());
+		generator->Close();
+	}
+
+	function : Cpu2(key : String, value : String, other_key : String, other_value : String) ~ Map<String, String> {
+		config := Cpu(key, value);
+		config->Insert(other_key, other_value);
+		return config;
+	}
+
+	# A picture with a side over the limit is refused from its header, before anything is
+	# decoded: these files have no pixels to decode
+	function : Oversized() ~ Nil {
+		folders := ["phi3v", "idefics3"];
+		files := ["huge.png", "huge.jpg", "huge.gif", "huge.webp",
+			"huge.bmp", "huge_down.bmp", "huge_core.bmp", "huge.tif", "huge_be.tif"];
+		sizes := ["40000x30", "30x40000", "40000x40", "40000x20",
+			"40000x100", "200x40000", "40000x100", "200x40000", "40000x100"];
+		real := ["real.bmp", "real.tif"];
+		each(i : folders) {
+			generator := Open("data/vlm/{$folders[i]}", Cpu());
+			if(generator = Nil) {
+				continue;
+			};
+			each(j : files) {
+				Refused("{$folders[i]}: {$files[j]}", generator, FromFile(files[j]), "{$sizes[j]} pixels");
+			};
+			Refused("{$folders[i]}: a side at the limit is the decoder's to read", generator, FromFile("limit.png"),
+				"could not be decoded");
+			Refused("{$folders[i]}: and a BMP's", generator, FromFile("limit.bmp"), "could not be decoded");
+			Refused("{$folders[i]}: and a TIFF's", generator, FromFile("limit.tif"), "could not be decoded");
+			# a refusal leaves nothing behind: the next picture is read
+			each(j : real) {
+				Refused("{$folders[i]}: refused just before {$real[j]}", generator, FromFile("huge.bmp"), "40000x100 pixels");
+				Report("{$folders[i]}: {$real[j]} is taken after it", generator->PromptInputs(FromFile(real[j])) <> Nil);
+			};
+			generator->Close();
+		};
+	}
+
+	# The native library holds 2^28 numbers of a sequence's embeddings, so rows 2^20 wide leave
+	# room for 256 tokens, however long the context config.json gives
+	function : Room() ~ Nil {
+		folder := "vlm_room";
+		MakeFolders(folder);
+		files := ["generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx"];
+		each(i : files) {
+			Copy("data/vlm/phi3v/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		Copy("data/vlm/phi3v/embed_room.onnx", "{$folder}/embed.onnx");
+		Copy("data/vlm/phi3v/decoder_room.onnx", "{$folder}/decoder.onnx");
+		Write("{$folder}/config.json", "{\"model_type\": \"phi3_v\", \"max_position_embeddings\": 1024, \"num_attention_heads\": 1, \"hidden_size\": 4, \"img_processor\": {\"num_img_tokens\": 4}}");
+
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			length := generator->GetContextLength();
+			Report("the context is what the embeddings can hold: {$length}", length = 256);
+			long := "go?";
+			for(i := 0; i < 100; i += 1;) {
+				long += "go?";
+			};
+			chat := ChatPrompt->New();
+			chat->AddUser(long);
+			Refused("a prompt over it is refused before a graph runs", generator, chat,
+				"context is 256 (its embeddings, 1048576 numbers a token");
+			chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/wide.png"));
+			Refused("and so is one with a picture", generator, chat, "context is 256 (its embeddings");
+			generator->Close();
+		};
+		files := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : files) {
+			File->Delete("{$folder}/{$files[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	function : FromFile(file : String) ~ ChatPrompt {
+		chat := ChatPrompt->New();
+		chat->AddUser("go?");
+		chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/{$file}"));
+		return chat;
+	}
+
+	# With no setting of the session asked for, a graph the build's own provider cannot open
+	# is opened on the CPU. DirectML cannot build the rank9_* graphs (on a build whose own
+	# provider is the CPU they simply open)
+	function : Fallback() ~ Nil {
+		own := OnnxRuntime->GetDefaultProvider()->ToLower();
+		directml := own->Has("dml") | own->Has("directml");
+
+		names := ["rank9_vision", "rank9_embed", "rank9_decoder"];
+		graphs := ["onnx/vision_encoder.onnx", "onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
+		each(i : names) {
+			folder := Idefics3Copy("vlm_{$names[i]}", graphs[2]);
+			Copy("data/vlm/{$names[i]}.onnx", "{$folder}/{$graphs[i]}");
+			generator := TextGenerator->New(folder);
+			error := generator->GetError();
+			Report("{$names[i]}: opens on the CPU: {$error}", generator->IsOpen());
+			if(generator->IsOpen()) {
+				Replies(names[i], generator, OnePicture("wide"), "idefics3", "wide");
+			};
+			generator->Close();
+			# never where a provider was named
+			if(directml) {
+				config := Map->New()<String, String>;
+				config->Insert("ep", "dml");
+				asked := TextGenerator->New(folder, config);
+				Report("{$names[i]}: a provider that was asked for is not replaced", <>asked->IsOpen());
+				asked->Close();
+			};
+			Remove(folder);
+		};
+
+		folder := "vlm_rank9_text";
+		MakeFolders(folder);
+		files := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja"];
+		each(i : files) {
+			Copy("data/decoder/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		Copy("data/vlm/rank9_text.onnx", "{$folder}/model.onnx");
+		generator := TextGenerator->New(folder);
+		error := generator->GetError();
+		Report("a text model opens on the CPU: {$error}", generator->IsOpen());
+		if(generator->IsOpen()) {
+			Report("and replies", generator->Complete("H", Nil) <> Nil);
+		};
+		generator->Close();
+		Remove(folder);
+	}
+
+	# API.Onnx's FeatureRows and the generator that takes them
+	function : LowLevel() ~ Nil {
+		vision := Session->New("data/vlm/phi3v/vision.onnx", Cpu());
+		embedder := Session->New("data/vlm/phi3v/embed.onnx", Cpu());
+		decoder := Session->New("data/vlm/phi3v/decoder.onnx", Cpu());
+
+		# a gray 4x4 picture's worth (normalized zeros) as one tile: two views and three marks
+		pixels := Float->New[5 * 3 * 16];
+		inputs := Vector->New()<Tensor>;
+		inputs->AddBack(Tensor->New("pixel_values", [1, 5, 3, 4, 4], pixels));
+		inputs->AddBack(Tensor->New("image_sizes", [1, 2], [4, 4]));
+		features := FeatureRows->New(vision, inputs, "visual_features");
+		error := features->GetError();
+		Report("features are made: {$error}", features->IsOpen());
+		Report("with their rows and width", features->GetRows() = 13 & features->GetWidth() = 4);
+
+		wrong := FeatureRows->New(vision, inputs, "no_such_output");
+		Report("an output the graph does not have is refused", <>wrong->IsOpen());
+		Says("and named", wrong->GetError(), "no_such_output");
+
+		one := Vector->New()<Tensor>;
+		one->AddBack(Tensor->New("pixel_values", [1, 5, 3, 4, 4], pixels));
+		wrong := FeatureRows->New(vision, one, Nil);
+		Report("an input left out is refused", <>wrong->IsOpen());
+		Says("naming the graph's inputs", wrong->GetError(), "image_sizes");
+
+		alien := Vector->New()<Tensor>;
+		alien->AddBack(Tensor->New("pixels", [1, 1], [1.0]));
+		wrong := FeatureRows->New(vision, alien, Nil);
+		Says("an input the graph does not have is refused", wrong->GetError(), "no input 'pixels'");
+
+		generator := TokenGenerator->New(decoder, embedder, 1, 4, 0.0, 0, 1.0, 1.0, true);
+		error := generator->GetError();
+		Report("a generator on embeddings is made: {$error}", generator->IsOpen());
+		Report("which keeps a KV cache", generator->UsesKvCache());
+
+		ids := Int->New[15];
+		each(i : ids) {
+			ids[i] := 'a';
+		};
+		ids[14] := 259;   # <|go|>
+		positions := Int->New[13];
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		Report("it starts with features and their positions", generator->Start(ids, [features], positions));
+		first := generator->Next();
+		second := generator->Next();
+		Report("the text, then the features at their positions", first = 'a' & second = '3');
+
+		Report("too few positions are refused", <>generator->Start(ids, [features], [1, 2]));
+		Says("with both counts", generator->GetError(), "2 image positions");
+		Report("after which Next gives nothing", generator->Next() < 0);
+		positions[0] := 3;
+		Report("positions that do not increase are refused", <>generator->Start(ids, [features], positions));
+		Says("so", generator->GetError(), "increasing");
+		positions[0] := 1;
+		positions[12] := 15;
+		Report("a position past the prompt is refused", <>generator->Start(ids, [features], positions));
+		positions[12] := 13;
+		Report("ids alone do not start it", <>generator->Start(ids));
+		Says("asking for features", generator->GetError(), "features");
+
+		plain := TokenGenerator->New(decoder, 1, 4, 0.0, 0, 1.0, 1.0);
+		Report("a decoder of embeddings needs an embedding graph", <>plain->IsOpen());
+
+		takes := Session->New("data/vlm/phi3v/embed_takes.onnx", Cpu());
+		takers := TokenGenerator->New(decoder, takes, 1, 4, 0.0, 0, 1.0, 1.0, true);
+		marked := Int->New[15];
+		each(i : marked) {
+			marked[i] := 'a';
+		};
+		for(i := 1; i <= 13; i += 1;) {
+			marked[i] := 260;   # <|image|>
+		};
+		marked[14] := 259;
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		Report("a graph that takes the features starts at its markers", takers->Start(marked, [features], positions));
+		first := takers->Next();
+		second := takers->Next();
+		Report("and reads them there", first = 'a' & second = '3');
+		each(i : positions) {
+			positions[i] := i;
+		};
+		Report("positions that are not the graph's are refused", <>takers->Start(marked, [features], positions));
+		Says("so", takers->GetError(), "positions");
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		positions[12] := 14;
+		Report("so is one of them alone", <>takers->Start(marked, [features], positions));
+		takers->Close();
+		takes->Close();
+
+		# Where the rows end up is not enough: each has to end at its own position. A graph
+		# that reverses them is refused, also one that changes them on the way; one that only
+		# changes them is not
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		graphs := ["embed_swapped", "embed_scaled_swapped", "embed_scaled"];
+		each(i : graphs) {
+			variant := Session->New("data/vlm/phi3v/{$graphs[i]}.onnx", Cpu());
+			placed := TokenGenerator->New(decoder, variant, 1, 4, 0.0, 0, 1.0, 1.0, true);
+			started := placed->Start(marked, [features], positions);
+			if(i < 2) {
+				Report("{$graphs[i]}: rows in one another's places are refused", <>started);
+				Says("{$graphs[i]}: the reason", placed->GetError(), "order");
+			}
+			else {
+				Report("{$graphs[i]}: rows changed where they are put are taken", started);
+			};
+			placed->Close();
+			variant->Close();
+		};
+		# a conversation with no picture gives a graph that takes the features none, in rows as
+		# wide as its own
+		bare := Open("data/vlm/phi3v", Cpu());
+		joining := Open("data/vlm/phi3v", Cpu("description", "concat.json"));
+		if(bare <> Nil & joining <> Nil) {
+			alone_reply : TextReply := bare->Complete("aaa", Nil);
+			joined_reply : TextReply := joining->Complete("aaa", Nil);
+			error := joining->GetError();
+			Report("no pictures, through a graph that joins them on: {$error}", joined_reply <> Nil);
+			if(alone_reply <> Nil & joined_reply <> Nil) {
+				Same("and its reply", Ids(joined_reply), Ids(alone_reply));
+			};
+			Replies("and with a picture", joining, OnePicture("wide"), "phi3v", "wide");
+			bare->Close();
+			joining->Close();
+		};
+		# the features of all the pictures together have a limit, known once one picture has
+		# been run: 17 rows of 2^21 numbers a picture, so eight pictures are too many
+		huge := Open("data/vlm/phi3v", Cpu("description", "huge.json"));
+		if(huge <> Nil) {
+			many := ChatPrompt->New();
+			many->AddUser("a");
+			for(i := 0; i < 8; i += 1;) {
+				many->AddImage(Picture("wide"));
+			};
+			Refused("more features than can be held", huge, many, "would be");
+			huge->Close();
+		};
+		# a graph that projects features of a width it does not declare is given that width
+		# at the later steps too, where it takes none
+		projecting := Open("data/vlm/phi3v", Cpu("description", "project.json"));
+		if(projecting <> Nil) {
+			reply := projecting->Chat(OnePicture("wide"), Nil);
+			error := projecting->GetError();
+			Report("a projecting embedding graph goes on past the first token: {$error}",
+				reply <> Nil & reply->GetOutputTokens() > 1);
+			projecting->Close();
+		};
+		swapped := Open("data/vlm/phi3v", Cpu("description", "swapped.json"));
+		if(swapped <> Nil) {
+			Refused("pictures through a graph that swaps their rows", swapped, OnePicture("wide"), "order");
+			swapped->Close();
+		};
+
+		features->Close();
+		Report("closed features have no rows", <>features->IsOpen() & features->GetRows() = 0);
+		Report("and do not start a sequence", <>generator->Start(ids, [features], positions));
+		Says("being closed", generator->GetError(), "not open");
+
+		generator->Close();
+		vision->Close();
+		embedder->Close();
+		decoder->Close();
+		Report("a closed session makes no features", <>FeatureRows->New(vision, inputs, Nil)->IsOpen());
+	}
+}

@@ -12,10 +12,34 @@
 # compile check: a wrong value is far harder to notice than a build failure.
 ~~#
 
+enum Tone := 2 { LOW, MID, HIGH }
+
 class Item {
 	@name : String;
 	New(name : String) { @name := name; }
 	method : public : GetName() ~ String { return @name; }
+	method : public : Tag(suffix : String) ~ String { return @name + suffix; }
+	method : public : Join(a : String, n : Int) ~ String { return @name + a + n->ToString(); }
+	method : public : Before(that : Item) ~ String { return @name + "<" + that->GetName(); }
+	method : public : Tones() ~ Tone[] { return IndexedCallResult->GetTones(); }
+	method : public : Twice(n : Int) ~ Item { return Item->New(@name + n->ToString()); }
+	method : public : Self() ~ Item { return @self; }
+	method : public : Callback() ~ (Int) ~ Int { return \(Int) ~ Int : (n) => n + 1; }
+	method : public : Apply(f : (Int) ~ Int) ~ Int { return f(4) + @name->Size(); }
+	method : public : Apply2(a : Int, f : (Int) ~ Int, b : Float) ~ Int { return f(a) + @name->Size() + b->As(Int); }
+	method : public : Apply3(f : (Int) ~ Int, g : (Int) ~ Int) ~ Int { return g(f(1)) + @name->Size(); }
+	method : public : Apply4(f : (Int) ~ Int, s : String, g : (Int) ~ Int, c : Char, x : Float, h : Holder) ~ Int {
+		return g(f(s->Size())) + c->As(Int) + x->As(Int) + h->GetItems()[0]->Apply(f) + @name->Size();
+	}
+	method : public : Apply5(f : (Int) ~ Int) ~ Item { return Item->New(@name + f(1)->ToString()); }
+	method : public : Apply6(that : Item, f : (Int) ~ Int) ~ Int { return that->Apply(f) + @name->Size(); }
+	method : public : ApplyFloat(f : (Int) ~ Int, x : Float) ~ Float { return f(4)->As(Float) + x; }
+}
+
+interface Shown { method : virtual : public : Show(n : Int) ~ String; }
+class Card implements Shown {
+	New() {}
+	method : public : Show(n : Int) ~ String { return "card" + n->ToString(); }
 }
 
 class Holder {
@@ -26,6 +50,7 @@ class Holder {
 		@items[1] := Item->New("second");
 	}
 	method : public : GetItems() ~ Item[] { return @items; }
+	method : public : GetTones() ~ Tone[] { return IndexedCallResult->GetTones(); }
 }
 
 class IndexedCallResult {
@@ -84,6 +109,141 @@ class IndexedCallResult {
 		# chaining continues past the subscript
 		Check("double chain", GetStrs()[0]->ToUpper(), "ALPHA");
 
+		# A call with arguments on an object element. The element was taken for a
+		# whole array, which is its call's first argument, so the arguments were
+		# emitted after it and the last of them was the call's receiver: the
+		# program was refused when it was loaded ("Invalid bytecode ... an integer
+		# literal used as a reference").
+		Check("object element, one argument", h->GetItems()[0]->Tag("!"), "first!");
+		Check("object element, two arguments", h->GetItems()[1]->Join("-", 7), "second-7");
+		Check("object element via static call, argument", MakeItems()[i]->Tag("?"), "second?");
+		Check("object element, argument is a call", h->GetItems()[0]->Tag(h->GetItems()[1]->Tag("+")), "firstsecond+");
+		Check("object element, chain goes on", h->GetItems()[0]->Twice(2)->Tag("."), "first2.");
+		Check("object element, indexed argument", h->GetItems()[GetInts()[0] / 10]->Join(GetStrs()[1], GetInts()[1]), "secondbeta20");
+		tagged := h->GetItems()[1]->Tag("#");
+		Check("object element, argument, to a variable", tagged, "second#");
+		Check("String[] element, argument", GetStrs()[0]->SubString(1, 3), "lph");
+		Check("String[] element, argument is an element's part", GetStrs()[0]->Has(GetStrs()[0]->SubString(1, 3))->ToString(), "true");
+		Check("interface element, argument", MakeShown()[0]->Show(4), "card4");
+		# Where the argument was of the element's class the program loaded, and
+		# ran with the two exchanged: 'GetStrs()[0]->Has("ph")' asked whether "ph"
+		# has "alpha" in it, and was false.
+		Check("String[] element Has()", GetStrs()[0]->Has("ph")->ToString(), "true");
+		# (both of them elements of what a call returns: "alpha" has "ph", and
+		# "ph" has no "alpha")
+		Check("String[] element Has() an element", Names()[0]->Has(Names()[1])->ToString(), "true");
+		Check("String[] element Has() an element, the other way", Names()[1]->Has(Names()[0])->ToString(), "false");
+		CheckInt("String[] element Find()", GetStrs()[1]->Find("ta"), 2);
+		Check("String[] element StartsWith()", GetStrs()[i]->StartsWith("be")->ToString(), "true");
+		Check("object element, argument of its class", h->GetItems()[0]->Before(h->GetItems()[1]), "first<second");
+		# A primitive element is its call's first argument, as it was. (Calls that
+		# give another answer with the two exchanged: 'Max' does not.)
+		CheckInt("Int[] element Pow()", GetInts()[0]->Pow(2), 100);
+		CheckInt("Int[] element Pow(), variable index", GetInts()[i]->Pow(2), 400);
+		Check("Float[] element Pow()", GetFloats()[1]->Pow(2.0)->ToString(), 6.25->ToString());
+		CheckInt("Byte[] element, cast, Pow()", GetBytes()[0]->As(Int)->Pow(2), 100);
+		CheckInt("Char[] element, cast, Pow()", GetChars()[0]->As(Int)->Pow(2), 9409);
+		# An enum's element is an Int, though its type is written as a class: its
+		# call is the Int's, the element first.
+		CheckInt("enum element Pow()", GetTones()[0]->Pow(3), 8);
+		CheckInt("enum element Pow(), second", GetTones()[1]->Pow(2), 16);
+		CheckInt("enum element via instance call", h->GetTones()[0]->Pow(3), 8);
+		CheckInt("enum element after an object element", h->GetItems()[0]->Tones()[1]->Pow(2), 16);
+		# the array itself, not indexed, is its call's first argument, and an
+		# element of what that returns is one more receiver
+		CheckInt("un-indexed call result, arguments, then an element", GetInts()->ToBytes(1, 1)->ToInts()[0], 20);
+		CheckInt("and a call on that element", GetInts()->ToBytes(1, 1)->ToInts()[0]->Pow(2), 400);
+		# What a function value returns, indexed: the element's type was not
+		# found, so a primitive element was taken for an object and its argument
+		# was the receiver ('f()[0]->Pow(2)' was 2^10).
+		ints_fn := \() ~ Int[] : () => [10, 20];
+		floats_fn := \(Int) ~ Float[] : (k) => [1.5, 2.5];
+		strs_fn := \() ~ String[] : () => ["alpha", "beta"];
+		items_fn := \() ~ Item[] : () => IndexedCallResult->MakeItems();
+		tones_fn := \() ~ Tone[] : () => IndexedCallResult->GetTones();
+		CheckInt("function value, Int[] element Pow()", ints_fn()[0]->Pow(2), 100);
+		CheckInt("function value, Int[] element, chain goes on", ints_fn()[0]->Pow(2)->Pow(2), 10000);
+		fn_sum := ints_fn()[1]->Pow(2) + 1;
+		CheckInt("function value, Int[] element, in arithmetic", fn_sum, 401);
+		Check("function value, Float[] element Pow()", floats_fn(3)[1]->Pow(2.0)->ToString(), 6.25->ToString());
+		CheckInt("function value, enum element Pow()", tones_fn()[0]->Pow(3), 8);
+		Check("function value, String[] element Has()", strs_fn()[0]->Has("ph")->ToString(), "true");
+		Check("function value, object element, two arguments", items_fn()[1]->Join("-", 7), "second-7");
+		CheckInt("function value, array Size() then Pow()", ints_fn()->Size()->Pow(3), 8);
+		CheckInt("returned function value, Int[] element Pow()", MakeIntsFn()()[1]->Pow(2), 400);
+
+		# inside a '?->' region and after a '??'
+		none : Holder := Nil;
+		guarded_tag := h?->GetItems()[0]->Tag("!");
+		Check("?-> object element, argument", guarded_tag, "first!");
+		guarded_pow := h?->GetTones()[0]->Pow(3);
+		CheckInt("?-> enum element Pow()", guarded_pow, 8);
+		Check("?? object element, argument", (none ?? h)->GetItems()[1]->Join("-", 7), "second-7");
+		CheckInt("?? enum element Pow()", (none ?? h)->GetTones()[0]->Pow(3), 8);
+
+		# An argument that is a function value, which is two words: the receiver
+		# on the stack was swapped under one of them, and the call was made on
+		# the other. Refused when the program was loaded.
+		inc := \(Int) ~ Int : (n) => n + 1;
+		tenfold := \(Int) ~ Int : (n) => n * 10;
+		CheckInt("object element, function argument", h->GetItems()[0]->Apply(inc), 10);
+		fn_guarded := h?->GetItems()[0]->Apply(inc);
+		CheckInt("?-> object element, function argument", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[1]->Apply2(3, inc, 2.5);
+		CheckInt("?-> object element, a function between an Int and a Float", fn_guarded, 12);
+		fn_guarded := h?->GetItems()[1]->Apply3(inc, tenfold);
+		CheckInt("?-> object element, two functions", fn_guarded, 26);
+		fn_guarded := h?->GetItems()[0]->Apply4(inc, "ab", tenfold, 'c', 2.5, h);
+		CheckInt("?-> object element, functions among a String, Char, Float and object", fn_guarded, 146);
+		fn_guarded := h?->GetItems()[0]->Apply(IndexedCallResult->Increment(Int) ~ Int);
+		CheckInt("?-> object element, a function reference", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply(\(Int) ~ Int : (n) => n + 2);
+		CheckInt("?-> object element, a lambda", fn_guarded, 11);
+		fn_guarded := h?->GetItems()[0]->Apply(MakeTriple());
+		CheckInt("?-> object element, a returned function", fn_guarded, 17);
+		fn_guarded := h?->GetItems()[0]->Apply(none = Nil ? tenfold : inc);
+		CheckInt("?-> object element, a function chosen by a conditional", fn_guarded, 45);
+		fn_guarded := h?->GetItems()[0]->Apply2(h?->GetItems()[1]->Apply(tenfold), inc, 1.5);
+		CheckInt("?-> object element, a guarded call with a function as an argument", fn_guarded, 53);
+		fn_guarded := h?->GetItems()[0]->Apply6(h?->GetItems()[1], inc);
+		CheckInt("?-> object element, a guarded element and a function", fn_guarded, 16);
+		fn_guarded := h?->GetItems()[0]->Apply(\(Int) ~ Int : (n) => h?->GetItems()[1]->Apply(tenfold) + n);
+		CheckInt("?-> object element, a lambda that makes such a call", fn_guarded, 55);
+		fn_guarded := h?->GetItems()[0]->Apply5(inc)->Apply(tenfold);
+		CheckInt("?-> object element, function argument, chain goes on", fn_guarded, 46);
+		fn_guarded := h?->GetItems()[0]->Twice(3)->Apply(inc);
+		CheckInt("?-> call after an element's call, function argument", fn_guarded, 11);
+		fn_guarded := h?->GetItems()[0]->Self()?->Self()->Apply3(MakeTriple(), inc);
+		CheckInt("?-> twice, two functions", fn_guarded, 9);
+		fn_float := h?->GetItems()[0]->ApplyFloat(inc, 2.5);
+		Check("?-> object element, function argument, Float result", fn_float->ToString(), 7.5->ToString());
+		fn_default := none?->GetItems()[0]->Apply(inc) ?? -7;
+		CheckInt("?-> Nil receiver, function argument", fn_default, -7);
+		fn_default := h?->GetItems()[5]->Apply(inc) ?? -8;
+		CheckInt("?-> element out of bounds, function argument", fn_default, -8);
+		fn_index := 0;
+		fn_guarded := h?->GetItems()[fn_index++]->Apply2(fn_index++, inc, 0.0);
+		CheckInt("?-> object element, function argument, postfix updates", fn_guarded * 10 + fn_index, 62);
+		CheckInt("?? object element, two functions", (none ?? h)->GetItems()[1]->Apply3(inc, tenfold), 26);
+		CheckInt("conditional receiver, function argument", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply(inc), 11);
+		CheckInt("conditional receiver, two functions", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply3(inc, tenfold), 26);
+		# (a function that a chain of calls ends with: what the argument leaves
+		# is its last link's, and the first, an 'Item[]', was asked)
+		fn_guarded := h?->GetItems()[0]->Apply(h->GetItems()[1]->Callback());
+		CheckInt("?-> object element, a function a chain ends with", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply(h->GetItems()[1]->Self()->Twice(2)->Callback());
+		CheckInt("?-> object element, a function a longer chain ends with", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply3(h->GetItems()[1]->Callback(), (none ?? h)->GetItems()[0]->Callback());
+		CheckInt("?-> object element, two functions that chains end with", fn_guarded, 8);
+		fn_guarded := h?->GetItems()[0]->Apply2(h->GetItems()[1]->Callback()(4), h->GetItems()[1]->Callback(), 1.5);
+		CheckInt("?-> object element, a chain's function called and passed", fn_guarded, 12);
+		fn_guarded := h?->GetItems()[0]->Apply6(h->GetItems()[1]->Self(), inc);
+		CheckInt("?-> object element, a chain that ends with an object beside a function", fn_guarded, 16);
+		CheckInt("?? object element, a function a chain ends with", (none ?? h)->GetItems()[1]->Apply(h->GetItems()[0]->Callback()), 11);
+		CheckInt("conditional receiver, a function a chain ends with", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply(h->GetItems()[0]->Callback()), 11);
+		fn_plain := h?->GetItems()[0]->Self()->Apply(inc);
+		CheckInt("?-> call result, function argument", fn_plain, 10);
+
 		# usable as an ordinary operand
         CheckInt("element in arithmetic", GetInts()[0] + GetInts()[1], 30);
 
@@ -103,6 +263,7 @@ class IndexedCallResult {
 	}
 
 	function : GetStrs() ~ String[] { return ["alpha", "beta"]; }
+	function : Names() ~ String[] { return ["alpha", "ph"]; }
 	function : GetInts() ~ Int[] { return [10, 20, 30]; }
 	function : GetFloats() ~ Float[] { return [1.5, 2.5]; }
 	function : GetBytes() ~ Byte[] {
@@ -111,6 +272,25 @@ class IndexedCallResult {
 		bytes[1] := 20;
 		bytes[2] := 30;
 		return bytes;
+	}
+
+	function : GetTones() ~ Tone[] {
+		tones := Tone->New[2];
+		tones[0] := Tone->LOW;
+		tones[1] := Tone->HIGH;
+		return tones;
+	}
+
+	function : GetChars() ~ Char[] { return ['a', 'b']; }
+
+	function : MakeIntsFn() ~ () ~ Int[] { return \() ~ Int[] : () => [10, 20]; }
+	function : MakeTriple() ~ (Int) ~ Int { return \(Int) ~ Int : (n) => n * 3; }
+	function : Increment(n : Int) ~ Int { return n + 1; }
+
+	function : MakeShown() ~ Shown[] {
+		shown := Shown->New[1];
+		shown[0] := Card->New();
+		return shown;
 	}
 
 	function : MakeItems() ~ Item[] {

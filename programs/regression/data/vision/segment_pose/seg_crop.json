@@ -1,0 +1,20 @@
+{
+ "task": "image-segmentation",
+ "model": "seg.onnx",
+ "labels": [
+  "red",
+  "green",
+  "blue"
+ ],
+ "image": {
+  "resize": "shortest-edge",
+  "shortest_edge": 16,
+  "crop": [
+   16,
+   16
+  ],
+  "filter": "nearest",
+  "color": "rgb",
+  "scale": 0.00392156862745098
+ }
+}

@@ -1,8 +1,9 @@
 #~~
 # Copyright (c) 2026 Randy Hollines
 # Text tokenizers for models that run on this machine, built from a model folder's
-# tokenizer.json alone: byte-level BPE (Qwen, Llama 3, SmolLM, SmolVLM) and metaspace
-# BPE (Phi-3). They give the ids Hugging Face's tokenizers library gives.
+# tokenizer.json alone: byte-level BPE (Qwen, Llama 3, SmolLM, SmolVLM), metaspace
+# BPE (Phi-3) and Unigram (Phonon). They give the ids Hugging Face's tokenizers library
+# gives.
 ~~#
 
 use Collection;
@@ -19,14 +20,21 @@ bundle API.LocalModels {
 
 	What it runs, matched exactly; anything else is refused by name:
 
-	- the model: BPE, with byte fallback and the unknown token;
+	- the model: BPE or Unigram, with byte fallback and the unknown token;
 	- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then
 	  ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);
 	- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;
 	- added tokens, with their lstrip, rstrip and normalized rules; templates that put a
-	  token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders.
+	  token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders;
+	- Unigram tokenizers also: the Strip normalizer, Replace with a regular expression, and
+	  the Metaspace pre-tokenizer and decoder (prepend_scheme always or never).
 
-	WordPiece and Unigram tokenizers are not run here; System.NLP has WordPiece.
+	A regular expression may use characters, escapes of punctuation, \n \r \t \s \S, the
+	properties Cc, N and Alphabetic, classes without negation, (?:...), |, + (greedy), ^, $
+	and lookarounds of one character. Matching never backtracks: its time grows with the
+	length of the text. Anything else is refused by name when the tokenizer loads.
+
+	WordPiece tokenizers are not run here; System.NLP has WordPiece.
 
 	A special token's own text in the input is read as that token, as Hugging Face reads it.
 
@@ -58,6 +66,13 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@merge_ranks : Int[];
 		@merge_ids : Int[];
 		@merge_mask : Int;
+
+		# Unigram: the vocabulary's pieces by their characters, the score of each and the score
+		# of a character no piece is
+		@unigram : Bool;
+		@pieces : TokenizerTrie;
+		@scores : Float[];
+		@unk_score : Float;
 
 		@unk_id : Int;
 		@fuse_unk : Bool;
@@ -265,6 +280,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(previous < size) {
 				EncodeSegment(TextUnicode->Slice(points, previous, size), out);
 			};
+			# a segment that did not encode
+			if(@error <> Nil) {
+				return Nil;
+			};
 
 			if(add_special_tokens) {
 				each(j : @suffix_ids) {
@@ -309,7 +328,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				return Join(tokens, " ");
 			};
 			each(step in @decoders) {
-				tokens := RunDecoder(step, tokens);
+				tokens := RunDecoder(step, tokens, true);
 			};
 			return Join(tokens, "");
 		}
@@ -387,7 +406,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					else if(kind = TokenizerStep->Kind->BYTE_LEVEL) {
 						partial := true;
 					};
-					tokens := RunDecoder(step, tokens);
+					# after Fuse a Metaspace step sees one token, the first of the text, wherever
+					# the part lies, and leaves out every delimiter in it
+					tokens := RunDecoder(step, tokens, <>after | (fused & kind = TokenizerStep->Kind->METASPACE));
 					if(kind = TokenizerStep->Kind->FUSE | kind = TokenizerStep->Kind->BYTE_LEVEL) {
 						fused := true;
 					};
@@ -433,8 +454,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# encoding
 		# ------------------------------------------------------------------------------------
 		method : EncodeSegment(points : Int[], out : IntVector) ~ Nil {
+			# for Unigram, how long the Replace steps may make the text
+			limit := 16 * points->Size() + 1024;
 			each(step in @normalizers) {
-				points := Normalize(step, points);
+				points := Normalize(step, points, limit);
+				if(points = Nil) {
+					Fail("tokenizer.json's Replace steps make the text longer than 16 times its length, plus 1024 characters");
+					return;
+				};
 			};
 
 			if(@normal_added->IsEmpty()) {
@@ -476,17 +503,50 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 		}
 
-		method : Normalize(step : TokenizerStep, points : Int[]) ~ Int[] {
+		# Nil when a Replace step of a Unigram tokenizer would make the text longer than 'limit'
+		method : Normalize(step : TokenizerStep, points : Int[], limit : Int) ~ Int[] {
 			kind := step->GetKind();
+			# a text already longer, by a Prepend or NFC, may stay as long as it is
+			if(limit < points->Size()) {
+				limit := points->Size();
+			};
 			if(kind = TokenizerStep->Kind->NFC) {
 				return TextUnicode->Nfc(points);
 			};
+			if(kind = TokenizerStep->Kind->REGEX) {
+				return step->GetPattern()->Replace(points, step->GetReplacement(), limit);
+			};
+			if(kind = TokenizerStep->Kind->TRIM) {
+				size := points->Size();
+				start := 0;
+				while(step->GetStart() > 0 & start < size) {
+					if(<>TextUnicode->IsWhiteSpace(points[start])) {
+						break;
+					};
+					start += 1;
+				};
+				stop := size;
+				while(step->GetStop() > 0 & stop > start) {
+					if(<>TextUnicode->IsWhiteSpace(points[stop - 1])) {
+						break;
+					};
+					stop -= 1;
+				};
+				return stop - start = size ? points : TextUnicode->Slice(points, start, stop);
+			};
 			if(kind = TokenizerStep->Kind->PREPEND) {
+				# tokenizers puts nothing before an empty text; BPE here always has, and still does
+				if(@unigram & points->Size() = 0) {
+					return points;
+				};
 				prefix := step->GetContent();
 				joined := Int->New[prefix->Size() + points->Size()];
 				Runtime->Copy(joined, 0, prefix, 0, prefix->Size());
 				Runtime->Copy(joined, prefix->Size(), points, 0, points->Size());
 				return joined;
+			};
+			if(@unigram) {
+				return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement(), limit);
 			};
 			return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement());
 		}
@@ -557,6 +617,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				return;
 			};
 
+			if(kind = TokenizerStep->Kind->METASPACE) {
+				SplitMetaspace(step, points, out);
+				return;
+			};
+
 			# the Qwen and Llama 3 splits
 			digits := kind = TokenizerStep->Kind->SPLIT_QWEN ? 1 : 3;
 			i := 0;
@@ -565,6 +630,38 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				out->AddBack(TokenizerText->New(TextUnicode->Slice(points, i, j)));
 				i := j;
 			};
+		}
+
+		# spaces become the delimiter, one is put in front when there is none, and each piece
+		# begins at a delimiter
+		method : SplitMetaspace(step : TokenizerStep, points : Int[], out : Vector<TokenizerText>) ~ Nil {
+			size := points->Size();
+			if(size = 0) {
+				return;
+			};
+			mark := step->GetContent()[0];
+			prefix := step->IsPrefixSpace() & points[0] <> ' ' & points[0] <> mark ? 1 : 0;
+			text := Int->New[size + prefix];
+			if(prefix = 1) {
+				text[0] := mark;
+			};
+			for(i := 0; i < size; i += 1;) {
+				cp := points[i];
+				text[i + prefix] := cp = ' ' ? mark : cp;
+			};
+			if(<>step->IsUseRegex()) {
+				out->AddBack(TokenizerText->New(text));
+				return;
+			};
+			start := 0;
+			length := text->Size();
+			for(i := 1; i < length; i += 1;) {
+				if(text[i] = mark) {
+					out->AddBack(TokenizerText->New(TextUnicode->Slice(text, start, i)));
+					start := i;
+				};
+			};
+			out->AddBack(TokenizerText->New(TextUnicode->Slice(text, start, length)));
 		}
 
 		method : EncodeWord(word : Int[], out : IntVector) ~ Nil {
@@ -582,7 +679,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 
 			ids : Int[];
-			if(@ignore_merges) {
+			if(@unigram) {
+				ids := BestPieces(word);
+				if(ids = Nil) {
+					Fail("the text needs an unknown token, and tokenizer.json's Unigram model has none");
+					return;
+				};
+			}
+			else if(@ignore_merges) {
 				whole := WholeWord(word);
 				if(whole >= 0) {
 					ids := [whole];
@@ -599,6 +703,109 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@cache->Insert(key, TokenizerIds->New(ids));
 				@cached += 1;
 			};
+		}
+
+		# Unigram: the pieces of the best total score (Viterbi), the first found of equals. A
+		# character no piece is takes the unknown token at a penalty; a run of those is one
+		# unknown piece, written as its bytes' <0xHH> tokens when the model falls back to bytes.
+		# Nil when the unknown token is taken and the model has none, as tokenizers fails
+		method : BestPieces(word : Int[]) ~ Int[] {
+			size := word->Size();
+			best := Float->New[size + 1];
+			came := Int->New[size + 1];
+			ids := Int->New[size + 1];
+			for(i := 1; i <= size; i += 1;) {
+				came[i] := -1;
+			};
+
+			for(start := 0; start < size; start += 1;) {
+				till := best[start];
+				single := false;
+				node := @pieces;
+				stop := start;
+				while(stop < size) {
+					node := node->Next(word[stop]);
+					if(node = Nil) {
+						break;
+					};
+					stop += 1;
+					piece := node->GetToken();
+					if(piece <> Nil) {
+						id := piece->GetId();
+						score := @scores[id] + till;
+						if(came[stop] < 0 | score > best[stop]) {
+							best[stop] := score;
+							came[stop] := start;
+							ids[stop] := id;
+						};
+						if(stop = start + 1) {
+							single := true;
+						};
+					};
+				};
+				if(<>single) {
+					score := @unk_score + till;
+					if(came[start + 1] < 0 | score > best[start + 1]) {
+						if(@unk_id < 0) {
+							return Nil;
+						};
+						best[start + 1] := score;
+						came[start + 1] := start;
+						ids[start + 1] := @unk_id;
+					};
+				};
+			};
+
+			# walking back gives the pieces last first
+			reversed := IntVector->New();
+			stop := size;
+			while(stop > 0) {
+				if(ids[stop] = @unk_id) {
+					end := stop;
+					while(stop > 0 & ids[stop] = @unk_id) {
+						stop := came[stop];
+					};
+					AddRun(TextUnicode->Slice(word, stop, end), reversed);
+				}
+				else {
+					reversed->AddBack(ids[stop]);
+					stop := came[stop];
+				};
+			};
+
+			count := reversed->Size();
+			result := Int->New[count];
+			for(i := 0; i < count; i += 1;) {
+				result[i] := reversed->Get(count - 1 - i);
+			};
+			return result;
+		}
+
+		# the ids of a run of unknown characters, added last first
+		method : AddRun(run : Int[], reversed : IntVector) ~ Nil {
+			whole := ModelId(TextUnicode->Text(run));
+			if(whole >= 0) {
+				reversed->AddBack(whole);
+				return;
+			};
+			if(@byte_fallback) {
+				bytes := TextUnicode->Utf8(run);
+				found := Int->New[bytes->Size()];
+				all := true;
+				each(b : bytes) {
+					found[b] := ModelId(TextUnicode->ByteToken(bytes[b]));
+					if(found[b] < 0) {
+						all := false;
+					};
+				};
+				if(all) {
+					for(i := found->Size() - 1; i >= 0; i -= 1;) {
+						reversed->AddBack(found[i]);
+					};
+					return;
+				};
+			};
+			reversed->AddBack(@unk_id);
 		}
 
 		# a token's id in the model's vocabulary, -1 when it is not there
@@ -807,16 +1014,47 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			return text;
 		}
 
-		method : RunDecoder(step : TokenizerStep, tokens : Vector<TokenizerText>) ~ Vector<TokenizerText> {
+		# 'begins' says the first token begins the text
+		method : RunDecoder(step : TokenizerStep, tokens : Vector<TokenizerText>, begins : Bool) ~ Vector<TokenizerText> {
 			out := Vector->New()<TokenizerText>;
 			select(step->GetKind()) {
+				label TokenizerStep->Kind->METASPACE {
+					# the delimiter is a space again, and the one put in front of the text is left out
+					mark := step->GetContent()[0];
+					first := begins;
+					each(token in tokens) {
+						points := token->GetPoints();
+						text := IntVector->New();
+						each(i : points) {
+							if(points[i] <> mark) {
+								text->AddBack(points[i]);
+							}
+							else if(<>(first & step->IsPrefixSpace())) {
+								text->AddBack(' ');
+							};
+						};
+						out->AddBack(TokenizerText->New(text->ToArray()));
+						first := false;
+					};
+				}
+
 				label TokenizerStep->Kind->BYTE_LEVEL {
 					bytes := IntVector->New();
 					each(token in tokens) {
 						points := token->GetPoints();
+						# as Hugging Face does, a Unigram piece with a character outside the byte
+						# alphabet stands for itself
+						whole := false;
+						if(@unigram) {
+							each(i : points) {
+								if(points[i] >= 324 | @char_bytes[points[i]] < 0) {
+									whole := true;
+								};
+							};
+						};
 						each(i : points) {
 							cp := points[i];
-							if(cp < 324 & @char_bytes[cp] >= 0) {
+							if(<>whole & cp < 324 & @char_bytes[cp] >= 0) {
 								bytes->AddBack(@char_bytes[cp]);
 							}
 							else {
@@ -942,8 +1180,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				return Fail("tokenizer.json has no model");
 			};
 			type := Text(model, "type");
-			if(type <> Nil & <>type->Equals("BPE")) {
-				return Fail("tokenizer.json is a {$type} tokenizer; only BPE is run here");
+			if(type <> Nil) {
+				@unigram := type->Equals("Unigram");
+				if(<>@unigram & <>type->Equals("BPE")) {
+					return Fail("tokenizer.json is a {$type} tokenizer; only BPE and Unigram are run here");
+				};
 			};
 			if(<>Missing(model, "dropout")) {
 				return Fail("tokenizer.json's model has 'dropout', which is not run");
@@ -955,19 +1196,26 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@fuse_unk := Flag(model, "fuse_unk");
 			@byte_fallback := Flag(model, "byte_fallback");
 
-			if(<>LoadVocabulary(root, model)) {
-				return false;
-			};
-			unk := Text(model, "unk_token");
-			if(unk <> Nil) {
-				id := @ids->Find(unk);
-				if(id = Nil) {
-					return Fail("tokenizer.json's unk_token '{$unk}' is not in the vocabulary");
+			if(@unigram) {
+				if(<>LoadPieces(root, model)) {
+					return false;
 				};
-				@unk_id := id->Get();
-			};
-			if(<>LoadMerges(model)) {
-				return false;
+			}
+			else {
+				if(<>LoadVocabulary(root, model)) {
+					return false;
+				};
+				unk := Text(model, "unk_token");
+				if(unk <> Nil) {
+					id := @ids->Find(unk);
+					if(id = Nil) {
+						return Fail("tokenizer.json's unk_token '{$unk}' is not in the vocabulary");
+					};
+					@unk_id := id->Get();
+				};
+				if(<>LoadMerges(model)) {
+					return false;
+				};
 			};
 			if(<>LoadNormalizer(Member(root, "normalizer"), 0)) {
 				return false;
@@ -1095,15 +1343,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					top := id + 1;
 				};
 			};
-			added := Member(root, "added_tokens");
-			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
-				for(i := 0; i < added->Size(); i += 1;) {
-					id := Whole(Member(added->Get(i), "id"), 4 * 1024 * 1024);
-					if(id >= top) {
-						top := id + 1;
-					};
-				};
-			};
+			top := AddedTop(root, top);
 			if(top = 0) {
 				return Fail("tokenizer.json's vocabulary is empty");
 			};
@@ -1120,6 +1360,103 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@token_count += 1;
 			};
 			return true;
+		}
+
+		# the ids the vocabulary and the added tokens need: one past the greatest
+		method : AddedTop(root : JsonElement, top : Int) ~ Int {
+			added := Member(root, "added_tokens");
+			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < added->Size(); i += 1;) {
+					id := Whole(Member(added->Get(i), "id"), 4 * 1024 * 1024);
+					if(id >= top) {
+						top := id + 1;
+					};
+				};
+			};
+			return top;
+		}
+
+		# Unigram's vocabulary: a list of [piece, score], the place in the list the id
+		method : LoadPieces(root : JsonElement, model : JsonElement) ~ Bool {
+			vocab := Member(model, "vocab");
+			if(vocab = Nil | vocab->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Fail("tokenizer.json's Unigram model has no vocabulary list");
+			};
+			count := vocab->Size();
+			if(count = 0 | count > 4 * 1024 * 1024) {
+				return Fail("tokenizer.json's vocabulary is empty or too large");
+			};
+			# null is a model with no unknown token: a text that needs one does not encode
+			unk := -1;
+			value := Member(model, "unk_id");
+			if(value = Nil | value->GetType() <> JsonElement->JsonType->NULL) {
+				unk := Whole(value, count);
+				if(unk < 0) {
+					return Fail("tokenizer.json's Unigram model has no unk_id in its vocabulary");
+				};
+			};
+
+			@tokens := String->New[AddedTop(root, count)];
+			@scores := Float->New[count];
+			@pieces := TokenizerTrie->New();
+			point := DecimalPoint();
+			least := 0.0;
+			for(i := 0; i < count; i += 1;) {
+				entry := vocab->Get(i);
+				piece : String;
+				score : JsonElement;
+				if(entry->GetType() = JsonElement->JsonType->ARRAY & entry->Size() = 2) {
+					if(entry->Get(0)->GetType() = JsonElement->JsonType->STRING & entry->Get(1)->GetType() = JsonElement->JsonType->NUMBER) {
+						piece := entry->Get(0)->GetString();
+						score := entry->Get(1);
+					};
+				};
+				if(piece = Nil) {
+					return Fail("tokenizer.json's vocabulary entry {$i} is not a token and a score");
+				};
+				number := score->GetString();
+				if(point <> '.') {
+					number := number->ReplaceAll('.', point);
+				};
+				@scores[i] := number->ToFloat();
+				if(i = 0 | @scores[i] < least) {
+					least := @scores[i];
+				};
+				@tokens[i] := piece;
+				# of a piece written twice the later entry counts, as in tokenizers
+				@ids->Insert(piece, IntRef->New(i));
+				@token_count += 1;
+				# the encoder's work at each character grows with the longest piece
+				if(TextUnicode->Points(piece)->Size() > 256) {
+					return Fail("tokenizer.json's vocabulary has a token longer than 256 characters");
+				};
+			};
+			# the trie keeps the first of two, so only the entry that counts goes in
+			for(i := 0; i < count; i += 1;) {
+				if(@ids->Find(@tokens[i])->Get() = i) {
+					points := TextUnicode->Points(@tokens[i]);
+					if(points->Size() > 0) {
+						@pieces->Add(TokenizerAdded->New(points, i, false, false));
+					};
+				};
+			};
+			@unk_id := unk;
+			@unk_score := least - 10.0;
+			return true;
+		}
+
+		# what String->ToFloat takes for a decimal point. It reads by the process's locale,
+		# which obr takes from the environment on Linux and macOS, while a number in
+		# tokenizer.json is always written with '.': under de_DE, "-1.5" read as it stands is -1.
+		# The C libraries' locales use '.', ',' or the Arabic separator U+066B
+		function : private : DecimalPoint() ~ Char {
+			if("0.5"->ToFloat() = 0.5) {
+				return '.';
+			};
+			if("0,5"->ToFloat() = 0.5) {
+				return ',';
+			};
+			return 0x066B->As(Char);
 		}
 
 		method : LoadMerges(model : JsonElement) ~ Bool {
@@ -1227,21 +1564,55 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			}
 			else if(type->Equals("Replace")) {
+				if(@unigram & Text(Member(element, "pattern"), "Regex") <> Nil) {
+					return LoadPattern(element);
+				};
 				step := Replacement(element);
 				if(step <> Nil) {
 					@normalizers->AddBack(step);
 					return true;
 				};
+			}
+			else if(@unigram & type->Equals("Strip")) {
+				step := TokenizerStep->New(TokenizerStep->Kind->TRIM);
+				step->SetStrip(Flag(element, "strip_left") ? 1 : 0, Flag(element, "strip_right") ? 1 : 0);
+				@normalizers->AddBack(step);
+				return true;
 			};
 			return Fail("tokenizer.json has a normalizer that is not run: {$type}");
 		}
 
-		# a Replace of a plain string; a regular expression is not run
+		# a Replace of a regular expression
+		method : LoadPattern(element : JsonElement) ~ Bool {
+			source := Text(Member(element, "pattern"), "Regex");
+			content := Text(element, "content");
+			if(content = Nil) {
+				return Fail("tokenizer.json has a Replace with no content");
+			};
+			pattern := TextPattern->New(source);
+			reason := pattern->GetError();
+			if(reason <> Nil) {
+				return Fail("tokenizer.json has a Replace that is not run: {$reason}");
+			};
+			step := TokenizerStep->New(TokenizerStep->Kind->REGEX);
+			step->SetPattern(pattern);
+			step->SetReplacement(TextUnicode->Points(content));
+			@normalizers->AddBack(step);
+			return true;
+		}
+
+		# a Replace of a plain string
 		method : Replacement(element : JsonElement) ~ TokenizerStep {
 			pattern := Text(Member(element, "pattern"), "String");
 			content := Text(element, "content");
 			if(pattern = Nil | pattern->IsEmpty() | content = Nil) {
 				return Nil;
+			};
+			# the pattern is compared at every character; BPE takes what it always took
+			if(@unigram) {
+				if(TextUnicode->Points(pattern)->Size() > 256) {
+					return Nil;
+				};
 			};
 			step := TokenizerStep->New(TokenizerStep->Kind->REPLACE);
 			step->SetContent(TextUnicode->Points(pattern));
@@ -1267,6 +1638,17 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			}
 			else if(@byte_level) {
 				return Fail("tokenizer.json has a pre-tokenizer after ByteLevel, which is not run: {$type}");
+			}
+			else if(@unigram) {
+				if(type->Equals("Metaspace")) {
+					step := Metaspace(element);
+					if(step <> Nil) {
+						# split is true unless the file says otherwise
+						step->SetUseRegex(Missing(element, "split") | Flag(element, "split"));
+						@splitters->AddBack(step);
+						return true;
+					};
+				};
 			}
 			else if(type->Equals("Digits")) {
 				if(Flag(element, "individual_digits")) {
@@ -1319,6 +1701,13 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@decoders->AddBack(TokenizerStep->New(TokenizerStep->Kind->BYTE_LEVEL));
 				return true;
 			}
+			else if(@unigram & type->Equals("Metaspace")) {
+				step := Metaspace(element);
+				if(step <> Nil) {
+					@decoders->AddBack(step);
+					return true;
+				};
+			}
 			else if(type->Equals("ByteFallback")) {
 				@decoders->AddBack(TokenizerStep->New(TokenizerStep->Kind->BYTE_FALLBACK));
 				return true;
@@ -1350,6 +1739,38 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			};
 			return Fail("tokenizer.json has a decoder that is not run: {$type}");
+		}
+
+		# a Metaspace step: its delimiter and whether it goes in front of a text; Nil when it is
+		# one not run here
+		method : Metaspace(element : JsonElement) ~ TokenizerStep {
+			mark := Text(element, "replacement");
+			if(mark = Nil) {
+				return Nil;
+			};
+			points := TextUnicode->Points(mark);
+			if(points->Size() <> 1) {
+				return Nil;
+			};
+			scheme := Missing(element, "prepend_scheme") ? "always" : Text(element, "prepend_scheme");
+			if(scheme = Nil) {
+				return Nil;
+			};
+			if(<>scheme->Equals("always") & <>scheme->Equals("never")) {
+				return Nil;
+			};
+			# the older add_prefix_space: true changes nothing, false goes with "never" only
+			if(<>Missing(element, "add_prefix_space")) {
+				type := Member(element, "add_prefix_space")->GetType();
+				if(type <> JsonElement->JsonType->TRUE &
+						(type <> JsonElement->JsonType->FALSE | <>scheme->Equals("never"))) {
+					return Nil;
+				};
+			};
+			step := TokenizerStep->New(TokenizerStep->Kind->METASPACE);
+			step->SetContent(points);
+			step->SetPrefixSpace(scheme->Equals("always"));
+			return step;
 		}
 
 		# the post-processor: the ids a template puts before and after a text
@@ -1474,8 +1895,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				table := @raw_added;
 				if(Flag(entry, "normalized")) {
 					# tokenizers matches the normalized form of the content in normalized text
+					limit := 16 * points->Size() + 1024;
 					each(step in @normalizers) {
-						points := Normalize(step, points);
+						points := Normalize(step, points, limit);
+						if(points = Nil) {
+							return Fail("tokenizer.json's Replace steps make the added token '{$content}' too long");
+						};
 					};
 					table := @normal_added;
 					# and the token it decodes to is that form; GetId still takes the content
@@ -1629,7 +2054,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			SPLIT_LLAMA,
 			BYTE_FALLBACK,
 			FUSE,
-			STRIP
+			STRIP,
+			REGEX,
+			TRIM,
+			METASPACE
 		}
 
 		@kind : TokenizerStep->Kind;
@@ -1639,6 +2067,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@use_regex : Bool;
 		@start : Int;
 		@stop : Int;
+		@pattern : TextPattern;
 
 		New(kind : TokenizerStep->Kind) {
 			@kind := kind;
@@ -1659,6 +2088,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@start := start;
 			@stop := stop;
 		}
+		method : public : GetPattern() ~ TextPattern { return @pattern; }
+		method : public : SetPattern(pattern : TextPattern) ~ Nil { @pattern := pattern; }
 	}
 
 	# added tokens by their characters, so that finding the one at a position does not depend
@@ -2010,6 +2441,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 	class : private : TextUnicode {
 		@letters : static : Int[];
 		@numbers : static : Int[];
+		@alphabetic : static : Int[];
 		@classes : static : Int[];
 		@decomposition_keys : static : Int[];
 		@decomposition_offsets : static : Int[];
@@ -2021,6 +2453,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(@compositions = Nil) {
 				@letters := UnicodeData->Letters();
 				@numbers := UnicodeData->Numbers();
+				@alphabetic := UnicodeData->Alphabetic();
 				@classes := UnicodeData->Classes();
 				@decomposition_keys := UnicodeData->DecompositionKeys();
 				@decomposition_offsets := UnicodeData->DecompositionOffsets();
@@ -2086,6 +2519,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		}
 
 		function : Replace(points : Int[], sought : Int[], replacement : Int[]) ~ Int[] {
+			return Replace(points, sought, replacement, -1);
+		}
+
+		# Nil when the text would be longer than 'limit'; no limit when that is negative
+		function : Replace(points : Int[], sought : Int[], replacement : Int[], limit : Int) ~ Int[] {
 			size := points->Size();
 			length := sought->Size();
 			out := IntVector->New();
@@ -2098,6 +2536,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					};
 				};
 				if(same) {
+					# checked first, so that a long replacement is not written only to be refused
+					if(limit >= 0 & out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
 					each(k : replacement) {
 						out->AddBack(replacement[k]);
 					};
@@ -2107,6 +2549,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					out->AddBack(points[i]);
 					i += 1;
 				};
+			};
+			if(limit >= 0 & out->Size() > limit) {
+				return Nil;
 			};
 			return out->ToArray();
 		}
@@ -2136,6 +2581,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 			Load();
 			return InRanges(@numbers, cp);
+		}
+
+		function : IsAlphabetic(cp : Int) ~ Bool {
+			if(cp < 128) {
+				return (cp >= 'a' & cp <= 'z') | (cp >= 'A' & cp <= 'Z');
+			};
+			Load();
+			return InRanges(@alphabetic, cp);
 		}
 
 		# whether cp is in one of the [start, end] pairs

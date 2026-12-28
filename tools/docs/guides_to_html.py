@@ -522,6 +522,7 @@ LIBS = {
     "query_odbc": (1, "A table or a query in a real database, read as a table."),
     "query_server": (1, "Publish tables over HTTP, read-only, with a SQL endpoint."),
     "query_vision": (1, "A folder of images, and what a detector found in them, as tables."),
+    "query_vision_local": (1, "A model folder's object detector for the image tables of <code>query_vision</code>."),
     "odbc": (1, "ODBC database access: connections, statements, result sets."),
     "rss": (2, "An RSS 2.0 feed reader."),
     "net": (2, "HTTP/1.1 and HTTPS clients, URL and response types, and a downloader."),

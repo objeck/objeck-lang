@@ -80,6 +80,34 @@ interface). `rag_adapters` is the one library consumer of `BertEmbedder`.
 
 ## 2. The new library
 
+### The abstractions
+
+Task classes, not model classes. Each reads its settings from the model folder; text classes share the tokenizer
+and chat templates, vision classes share one image preprocessor and take a decoder of your own for a new output
+layout. (The diagram shows the 2026.12.1 design; some of it is still landing.)
+
+```mermaid
+flowchart TD
+    subgraph textTasks["Text"]
+        generator["TextGenerator: text and pictures"]
+        classifier["TextClassifier"]
+        bert["BertEmbedder"]
+    end
+    subgraph visionTasks["Vision"]
+        images["ImageClassifier, ImageEmbedder"]
+        objects["ObjectDetector, FaceDetector, FaceEmbedder"]
+        shapes["ImageSegmenter, PoseEstimator"]
+    end
+    textTasks --> tokenizer["TextTokenizer, ChatTemplate"]
+    visionTasks --> prep["ImagePreprocessor: resize, and map coordinates back"]
+    objects --> decoders["DetectionDecoder"]
+    shapes --> more["SegmentationDecoder, PoseDecoder, KeypointDecoder"]
+    tokenizer --> runtime["ONNX Runtime, with settings from the model folder"]
+    prep --> runtime
+    decoders --> runtime
+    more --> runtime
+```
+
 ### Layout
 
 | | |
@@ -212,16 +240,19 @@ that grows.
   compiled for, so it is refused when the generator is made, with the setting
   that fixes it ("open the session with free_dimension.mask_length set to
   4096"). No message there offers `kv_share_buffer` 0.
-- *A folder that needs it.* `TextGenerator` also sets `kv_share_required`, and
-  on DirectML a generator is then refused when `kv_share_buffer` is 0: the
-  cache that grows would write wrong tokens. On the CPU 0 gives that cache,
-  which is right there. The folder's word describes the decoder
-  `genai_config.json` names; a graph chosen with the `model` option that is not
-  that file gets neither setting and is run as in any folder (a graph with no
-  KV cache, for one, has to open on DirectML). The named decoder is recognised
-  by its full path, on Windows without regard to case. What that leaves open is
-  in `docs/BACKLOG.md`: an alternate that is itself built for the buffer needs
-  `kv_share_buffer` from the program.
+- *Without the buffer.* On DirectML a graph with `GroupQueryAttention` that is
+  not written in place is run with no KV cache, the whole sequence for every
+  token (`graph_scan.h` reads the operator from the file): right, and slower as
+  the reply grows. So a `kv_share_buffer` of 0 is not refused, and a graph the
+  folder's word is not about, or one whose path the generator does not
+  recognise, costs speed and not correctness.
+- *The folder's word.* It describes the decoder `genai_config.json` names; a
+  graph that is not that file is opened as in any folder. The named decoder is
+  recognised by its full path, on Windows without regard to case. It is not
+  read for a vision-language model: that decoder takes embeddings, which are not
+  run in place, so Phi-3 Vision, whose folders say the same word, keeps its
+  cache on the CPU and runs without one on DirectML. A `kv_share_buffer` a
+  program gives such a model is refused.
 - *CPU.* The shapes stay open. The buffer starts at the prompt and 16 tokens and
   doubles, the rows held being copied; the mask is as long as the sequence.
 - *Bounds.* Before every run the generator checks that the tokens the cache will
@@ -259,8 +290,10 @@ both come from tables made by `tools/local_models/gen_unicode_tables.py`, with
 `tokenizers` itself as the reference, not from a regex approximation. Python's
 `unicodedata` was not used: the classes `tokenizers` splits on are newer than
 it, and the NFC data older. Unigram
-SentencePiece and WordPiece are refused here. A rendered template is encoded
-without adding a BOS, because the template writes it.
+with Metaspace was added for speech (docs/DESIGN_SPEECH.md, "Local speech
+output"); SentencePiece's `Precompiled` normalizer and WordPiece are still
+refused here. A rendered template is encoded without adding a BOS, because the
+template writes it.
 
 ### Chat templates
 
@@ -419,12 +452,17 @@ InsightFace) ship no configuration. The caller writes a small
 ```
 
 **Decoders** are what remains family-specific, because output layouts differ.
-Each is named (`yolo-v8`, `scrfd`, `deeplab`, `openpose`) and chosen by the
-description. A program can supply its own by implementing `DetectionDecoder`
-(output tensors in, boxes out).
+Each is named (`yolo-v8`, `scrfd`, `class-scores`, `yolo-v8-pose`, `heatmap`) and
+chosen by the description. A program can supply its own by implementing the
+interface the built-in one is behind: `DetectionDecoder` (output tensors in,
+boxes out), `SegmentationDecoder` (a score for each class at each place),
+`PoseDecoder` (people and their points) or `KeypointDecoder` (the points of one
+person, in a box).
 
 `Query.Structured.Vision` gains `ModelDetector implements Detector` over
-`ObjectDetector`; `YoloDetector` stays until the old classes are removed.
+`ObjectDetector`, in a library of its own, `query_vision_local`, so that a
+program using `query_vision` alone links no local models; `YoloDetector` stays
+until the old classes are removed.
 
 ### Vision-language generation
 
@@ -492,6 +530,16 @@ runs; the splice. Phi-3 Vision at 16 crops is about 2,500 rows of 3,072 values,
 some 62 MB as `Float[]`, so features never cross into Objeck. Parameters, the
 token layout and the template are Objeck. The native operations are named for
 what they do and take parameters; nothing is compiled in for 336 px.
+
+**As built (2026-12-28).** The publisher's first resize is Pillow's antialiased
+bilinear (confirmed). The DirectML fault still happens with ONNX Runtime 1.22.1
+and is not Phi-3 Vision's alone: any graph with `GroupQueryAttention` gave wrong
+text there with a growing cache, without an error, text decoders included. The
+library looks for the operator in the graph file and runs such a graph without
+the cache on DirectML. The cause in the provider is not found. `AddImage` takes a
+picture only when the last message is the user's. A file that sets no tile size,
+mean or deviation gets `phi3v`'s published 336 pixels and CLIP values, which the
+exports do not carry.
 
 **The DirectML KV-cache workaround.** Today `use_kv_cache = false` for every
 provider, with the comment that the DirectML GroupQueryAttention decode produces

@@ -46,7 +46,7 @@ Some libraries are documented by a guide rather than a page here; the table link
 | [OpenCV](opencv.md) | Read, change and save pictures and video | `opencv,cipher,json` |
 | [ONNX Runtime](onnx.md) | Run a trained model, for example to find objects in a photo | `models,opencv,cipher,json,onnx` |
 | [Face recognition](face_recognition.md) | Find faces in photos and tell whether two show the same person | `models,opencv,cipher,json,onnx` |
-| [Phi-3 and Phi-3 Vision](phi3.md) | Run a small chat model on your own computer | `@local_models` (text), `models,opencv,cipher,json,onnx` (Vision) |
+| [Phi-3 and Phi-3 Vision](phi3.md) | Run a small chat model on your own computer | `@local_models` |
 
 ## Web and networking
 

@@ -232,7 +232,7 @@ bundle LSP {
 
 					text_doc_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 					text_doc_json->Insert("uri", found_uri);
-					text_doc_json->Insert("version", Nil);
+					text_doc_json->Insert("version", Nil->As(JsonElement));
 
 					doc_changes_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 					doc_changes_json->Insert("textDocument", text_doc_json);
@@ -1312,7 +1312,7 @@ bundle LSP {
 
 			text_doc_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			text_doc_json->Insert("uri", uri);
-			text_doc_json->Insert("version", Nil);
+			text_doc_json->Insert("version", Nil->As(JsonElement));
 
 			text_doc_edit_json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			text_doc_edit_json->Insert("textDocument", text_doc_json);

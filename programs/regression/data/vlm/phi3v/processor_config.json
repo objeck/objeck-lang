@@ -1,0 +1,17 @@
+{
+ "processor": {
+  "name": "image_processing",
+  "transforms": [
+   {
+    "operation": {
+     "name": "phi3_image_transform",
+     "type": "Phi3ImageTransform",
+     "attrs": {
+      "num_crops": 4,
+      "num_img_tokens": 4
+     }
+    }
+   }
+  ]
+ }
+}

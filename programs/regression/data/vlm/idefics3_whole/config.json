@@ -1,0 +1,9 @@
+{
+ "model_type": "idefics3",
+ "image_token_id": 261,
+ "text_config": {
+  "max_position_embeddings": 256,
+  "num_attention_heads": 1,
+  "hidden_size": 4
+ }
+}

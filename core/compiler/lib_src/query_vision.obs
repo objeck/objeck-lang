@@ -269,7 +269,9 @@ detector->Close();
 
 	#~
 	An image's format and size, read from the first bytes of its file without decoding it: PNG,
-	JPEG, BMP, GIF and WebP
+	JPEG, BMP, GIF and WebP. The size is the picture's as it is shown: where a JPEG's, a
+	PNG's or a WebP's EXIF orientation turns it a quarter round, width and height are the
+	turned ones, as the pixels a detector decodes are
 	~#
 	class ImageHeader {
 		@format : String;
@@ -367,16 +369,73 @@ detector->Close();
 			else if(color = 6) {
 				channels := 4;
 			};
-			return ImageHeader->New("png", Big32(bytes, 16), Big32(bytes, 20), channels);
+			# an eXIf chunk, before the pixels or after them
+			orientation := 1;
+			at := 8;
+			while(at + 8 <= bytes->Size()) {
+				length := Big32(bytes, at);
+				if(At(bytes, at + 4) = 'e' & At(bytes, at + 5) = 'X' & At(bytes, at + 6) = 'I' & At(bytes, at + 7) = 'f') {
+					orientation := Orientation(bytes, at + 8, at + 8 + length);
+					break;
+				};
+				if(length < 0 | length > bytes->Size()) {
+					break;
+				};
+				at += 12 + length;
+			};
+			return Shown("png", Big32(bytes, 16), Big32(bytes, 20), channels, orientation);
 		}
 
-		# the first start-of-frame segment holds the size; markers before it are skipped by
-		# their lengths
+		function : Shown(format : String, width : Int, height : Int, channels : Int, orientation : Int) ~ ImageHeader {
+			if(orientation >= 5) {
+				return ImageHeader->New(format, height, width, channels);
+			};
+			return ImageHeader->New(format, width, height, channels);
+		}
+
+		# EXIF's orientation, 1 to 8, from the TIFF block of those bytes; 1 when it has none
+		function : Orientation(bytes : Byte[], start : Int, stop : Int) ~ Int {
+			if(stop > bytes->Size()) {
+				stop := bytes->Size();
+			};
+			if(start + 8 > stop) {
+				return 1;
+			};
+			big := At(bytes, start) = 'M' & At(bytes, start + 1) = 'M';
+			if(<>big & <>(At(bytes, start) = 'I' & At(bytes, start + 1) = 'I')) {
+				return 1;
+			};
+			offset := big ? Big32(bytes, start + 4) : Little32(bytes, start + 4);
+			directory := start + offset;
+			if(offset < 8 | directory + 2 > stop) {
+				return 1;
+			};
+			count := big ? Big16(bytes, directory) : Little16(bytes, directory);
+			for(i := 0; i < count; i += 1;) {
+				entry := directory + 2 + i * 12;
+				if(entry + 12 > stop) {
+					return 1;
+				};
+				tag := big ? Big16(bytes, entry) : Little16(bytes, entry);
+				if(tag = 0x0112) {
+					value := big ? Big16(bytes, entry + 8) : Little16(bytes, entry + 8);
+					return value >= 1 & value <= 8 ? value : 1;
+				};
+			};
+			return 1;
+		}
+
+		# the first start-of-frame segment holds the size, and an APP1 segment named Exif the
+		# orientation; the other markers are passed over by their lengths, up to the scan
 		function : Jpeg(bytes : Byte[]) ~ ImageHeader {
 			i := 2;
+			width := -1;
+			height := 0;
+			channels := 0;
+			orientation := 1;
 			while(i + 3 < bytes->Size()) {
 				if(At(bytes, i) <> 0xFF) {
-					return Nil;
+					break;
 				};
 				marker := At(bytes, i + 1);
 				if(marker = 0xFF) {
@@ -388,26 +447,35 @@ detector->Close();
 					i += 2;
 				}
 				else if(marker = 0xD9 | marker = 0xDA) {
-					# end of image or start of scan before any frame
-					return Nil;
+					break;
 				}
 				else {
 					length := Big16(bytes, i + 2);
 					if(length < 2) {
-						return Nil;
+						break;
 					};
 					is_frame := marker >= 0xC0 & marker <= 0xCF & marker <> 0xC4 & marker <> 0xC8 & marker <> 0xCC;
-					if(is_frame) {
+					if(is_frame & width < 0) {
 						if(i + 9 >= bytes->Size()) {
 							return Nil;
 						};
-						return ImageHeader->New("jpeg", Big16(bytes, i + 7), Big16(bytes, i + 5), At(bytes, i + 9));
+						height := Big16(bytes, i + 5);
+						width := Big16(bytes, i + 7);
+						channels := At(bytes, i + 9);
+					}
+					else if(marker = 0xE1 & At(bytes, i + 4) = 'E' & At(bytes, i + 5) = 'x' & At(bytes, i + 6) = 'i' &
+							At(bytes, i + 7) = 'f' & At(bytes, i + 8) = 0 & At(bytes, i + 9) = 0) {
+						orientation := Orientation(bytes, i + 10, i + 2 + length);
 					};
 					i += 2 + length;
 				};
 			};
 
-			return Nil;
+			# no frame before the scan or the end
+			if(width < 0) {
+				return Nil;
+			};
+			return Shown("jpeg", width, height, channels, orientation);
 		}
 
 		function : Bmp(bytes : Byte[]) ~ ImageHeader {
@@ -449,7 +517,7 @@ detector->Close();
 					if(At(bytes, 23) <> 0x9D | At(bytes, 24) <> 0x01 | At(bytes, 25) <> 0x2A) {
 						return Nil;
 					};
-					return ImageHeader->New("webp", Little16(bytes, 26) and 0x3FFF, Little16(bytes, 28) and 0x3FFF, 3);
+					return Shown("webp", Little16(bytes, 26) and 0x3FFF, Little16(bytes, 28) and 0x3FFF, 3, WebPOrientation(bytes));
 				}
 				else if(kind = 'L') {
 					# lossless: a signature byte, then 14-bit sizes less one and an alpha bit
@@ -460,16 +528,36 @@ detector->Close();
 					width := (bits and 0x3FFF) + 1;
 					height := ((bits >> 14) and 0x3FFF) + 1;
 					channels := ((bits >> 28) and 1) = 1 ? 4 : 3;
-					return ImageHeader->New("webp", width, height, channels);
+					return Shown("webp", width, height, channels, WebPOrientation(bytes));
 				}
 				else if(kind = 'X') {
 					# extended: flags (bit 4 is alpha), then 24-bit canvas sizes less one
 					channels := (At(bytes, 20) and 0x10) <> 0 ? 4 : 3;
-					return ImageHeader->New("webp", Little24(bytes, 24) + 1, Little24(bytes, 27) + 1, channels);
+					return Shown("webp", Little24(bytes, 24) + 1, Little24(bytes, 27) + 1, channels, WebPOrientation(bytes));
 				};
 			};
 
 			return Nil;
+		}
+
+		# the orientation an EXIF chunk holds; 1 without one
+		function : WebPOrientation(bytes : Byte[]) ~ Int {
+			# chunks of a name, a length and the data, padded to an even length
+			at := 12;
+			while(at + 8 <= bytes->Size()) {
+				length := Little32(bytes, at + 4);
+				if(At(bytes, at) = 'E' & At(bytes, at + 1) = 'X' & At(bytes, at + 2) = 'I' & At(bytes, at + 3) = 'F') {
+					start := at + 8;
+					# (begun by some writers as a JPEG's segment is)
+					if(At(bytes, start) = 'E' & At(bytes, start + 1) = 'x' & At(bytes, start + 2) = 'i' &
+							At(bytes, start + 3) = 'f' & At(bytes, start + 4) = 0 & At(bytes, start + 5) = 0) {
+						start += 6;
+					};
+					return Orientation(bytes, start, at + 8 + length);
+				};
+				at += 8 + length + (length and 1);
+			};
+			return 1;
 		}
 
 		function : At(bytes : Byte[], i : Int) ~ Int {
@@ -508,7 +596,8 @@ detector->Close();
 	  width, height, channels, bytes (file size), modified, detections (how many objects were
 	  found; empty with no detector) and error (why the file could not be read or the detector
 	  failed; empty otherwise). Format, size and channels come from the file's header, without
-	  decoding the image.
+	  decoding the image; width and height are the picture's as shown, its EXIF orientation
+	  applied (see ImageHeader).
 	- 'detections': id, image_id (the image's id), path, label, class_id, score, x, y, width,
 	  height and area, one row per object found, with the box in the image's pixels.
 

@@ -1,0 +1,917 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# The regular expressions of a tokenizer's Replace steps: the subset the tokenizers run here
+# use, matched as tokenizers' own engine (Oniguruma) matches them, in time that grows with the
+# text and never with the ways a pattern could be backtracked. Anything else is refused by
+# name when the tokenizer loads.
+~~#
+
+use Collection;
+
+bundle API.LocalModels {
+	# A pattern compiled to a small program. It reads:
+	#
+	#   characters, and the escapes of punctuation, \n \r \t, \s \S \p{Cc} \p{N} \p{Alphabetic}
+	#   [...] of characters, ranges and those escapes (no negation)
+	#   (?:...) and |
+	#   + after a character, a class or a group (greedy)
+	#   ^ and $, the start and end of a line
+	#   (?=x) (?!x) (?<=x) (?<!x), where x is one character, escape or class
+	#
+	# Matching keeps, for every position from the last to the first, where the preferred match
+	# from each state ends. That is what backtracking finds, without backtracking.
+	class : private : TextPattern {
+		@pattern : String;
+		@error : String;
+
+		# the program: what a state does, the states that follow it and its set of characters
+		@ops : Int[];
+		@next : Int[];
+		@other : Int[];
+		@set_of : Int[];
+		@count : Int;
+		@sets : Vector<PatternSet>;
+		@start : Int;
+
+		# the states a consumed character leads to
+		@resume : Int[];
+		# the characters a match can begin with; Nil when a match can be empty
+		@first : Vector<PatternSet>;
+
+		# parsing
+		@points : Int[];
+		@at : Int;
+
+		consts Op {
+			MATCH := 0,
+			CHARACTER := 1,
+			SPLIT := 2,
+			LINE_START := 3,
+			LINE_END := 4,
+			AHEAD := 5,
+			NOT_AHEAD := 6,
+			BEHIND := 7,
+			NOT_BEHIND := 8,
+			GROUP := 9
+		}
+
+		New(pattern : String) {
+			@pattern := pattern;
+			@sets := Vector->New()<PatternSet>;
+			@points := TextUnicode->Points(pattern);
+			if(@points->Size() = 0 | @points->Size() > 4096) {
+				Refuse("is empty or longer than 4096 characters");
+				return;
+			};
+
+			branches := ParseBranches(0);
+			if(@error <> Nil) {
+				return;
+			};
+			if(@at < @points->Size()) {
+				Refuse("has a ')' that opens nothing");
+				return;
+			};
+
+			capacity := @points->Size() * 4 + 8;
+			@ops := Int->New[capacity];
+			@next := Int->New[capacity];
+			@other := Int->New[capacity];
+			@set_of := Int->New[capacity];
+			match_state := Emit(Op->MATCH, -1, -1, -1);
+			@start := Compile(branches, match_state);
+			Analyze();
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : Refuse(why : String) ~ Nil {
+			if(@error = Nil) {
+				@error := "the pattern '{$@pattern}' {$why}";
+			};
+		}
+
+		method : Unsupported(what : String) ~ Nil {
+			Refuse("uses {$what}, which is not run");
+		}
+
+		# ------------------------------------------------------------------------------------
+		# parsing
+		# ------------------------------------------------------------------------------------
+		method : Peek(ahead : Int) ~ Int {
+			return @at + ahead < @points->Size() ? @points[@at + ahead] : -1;
+		}
+
+		method : ParseBranches(depth : Int) ~ Vector<PatternBranch> {
+			branches := Vector->New()<PatternBranch>;
+			branch := PatternBranch->New();
+			while(@error = Nil & @at < @points->Size() & Peek(0) <> ')') {
+				if(Peek(0) = '|') {
+					@at += 1;
+					if(branch->Size() = 0) {
+						Unsupported("an empty alternative");
+					};
+					branches->AddBack(branch);
+					branch := PatternBranch->New();
+				}
+				else {
+					node := ParseAtom(depth);
+					if(node <> Nil) {
+						if(Peek(0) = '+') {
+							@at += 1;
+							if(Peek(0) = '+' | Peek(0) = '?' | Peek(0) = '*') {
+								Unsupported("a lazy or possessive quantifier");
+							}
+							else if(node->CanBeEmpty()) {
+								Unsupported("'+' after something that can match nothing");
+							};
+							node->Repeat();
+						};
+						branch->Add(node);
+					};
+				};
+			};
+			if(branch->Size() = 0) {
+				Unsupported("an empty alternative or group");
+			};
+			branches->AddBack(branch);
+			return branches;
+		}
+
+		method : ParseAtom(depth : Int) ~ PatternNode {
+			c := Peek(0);
+			@at += 1;
+			select(c) {
+				label '^' {
+					return PatternNode->New(Op->LINE_START, Nil);
+				}
+
+				label '$' {
+					return PatternNode->New(Op->LINE_END, Nil);
+				}
+
+				label '[' {
+					set := ParseClass();
+					return set = Nil ? Nil : PatternNode->New(Op->CHARACTER, set);
+				}
+
+				label '(' {
+					return ParseGroup(depth);
+				}
+
+				label '\\' {
+					set := PatternSet->New();
+					if(ParseEscape(set) <> -2) {
+						return PatternNode->New(Op->CHARACTER, set);
+					};
+					return Nil;
+				}
+
+				label '.' {
+					Unsupported("'.'");
+				}
+
+				label '*' {
+					Unsupported("the quantifier '*'");
+				}
+
+				label '?' {
+					Unsupported("the quantifier '?'");
+				}
+
+				label '+' {
+					Unsupported("'+' after nothing or after another quantifier");
+				}
+
+				label '{' {
+					Unsupported("'{'");
+				}
+
+				label '}' {
+					Unsupported("a bare '}'");
+				}
+
+				label ']' {
+					Unsupported("a bare ']'");
+				}
+
+				other {
+					set := PatternSet->New();
+					set->Add(c, c);
+					return PatternNode->New(Op->CHARACTER, set);
+				}
+			};
+			return Nil;
+		}
+
+		# after '('
+		method : ParseGroup(depth : Int) ~ PatternNode {
+			if(Peek(0) <> '?') {
+				Unsupported("a capturing group");
+				return Nil;
+			};
+
+			look := -1;
+			if(Peek(1) = ':') {
+				@at += 2;
+			}
+			else if(Peek(1) = '=') {
+				look := Op->AHEAD;
+				@at += 2;
+			}
+			else if(Peek(1) = '!') {
+				look := Op->NOT_AHEAD;
+				@at += 2;
+			}
+			else if(Peek(1) = '<' & Peek(2) = '=') {
+				look := Op->BEHIND;
+				@at += 3;
+			}
+			else if(Peek(1) = '<' & Peek(2) = '!') {
+				look := Op->NOT_BEHIND;
+				@at += 3;
+			}
+			else {
+				Unsupported("a group of a kind other than (?:...) and the lookarounds");
+				return Nil;
+			};
+
+			if(depth >= 16) {
+				Unsupported("groups nested more than 16 deep");
+				return Nil;
+			};
+			branches := ParseBranches(depth + 1);
+			if(@error <> Nil) {
+				return Nil;
+			};
+			if(Peek(0) <> ')') {
+				Refuse("has a '(' that is not closed");
+				return Nil;
+			};
+			@at += 1;
+
+			if(look < 0) {
+				node := PatternNode->New(Op->GROUP, Nil);
+				node->SetBranches(branches);
+				return node;
+			};
+
+			# a lookaround holds one character, escape or class
+			if(branches->Size() = 1) {
+				branch := branches->Get(0);
+				if(branch->Size() = 1) {
+					one := branch->Get(0);
+					if(one->GetOp() = Op->CHARACTER & <>one->IsRepeated()) {
+						return PatternNode->New(look, one->GetSet());
+					};
+				};
+			};
+			Unsupported("a lookaround of more than one character");
+			return Nil;
+		}
+
+		# after '['
+		method : ParseClass() ~ PatternSet {
+			set := PatternSet->New();
+			if(Peek(0) = '^') {
+				Unsupported("a negated class");
+				return Nil;
+			};
+
+			empty := true;
+			while(@error = Nil) {
+				c := Peek(0);
+				if(c < 0) {
+					Refuse("has a '[' that is not closed");
+					return Nil;
+				};
+				@at += 1;
+				if(c = ']') {
+					if(empty) {
+						Unsupported("an empty class, or ']' first in one");
+						return Nil;
+					};
+					return set;
+				};
+				if(c = '[') {
+					Unsupported("a class inside a class");
+					return Nil;
+				};
+				if(c = '&' & Peek(0) = '&') {
+					Unsupported("a class intersection");
+					return Nil;
+				};
+
+				empty := false;
+				first := c;
+				if(c = '\\') {
+					first := ParseEscape(set);
+					if(first = -2) {
+						return Nil;
+					};
+					# a class escape is added by ParseEscape, and no range starts at it
+					if(first = -1) {
+						if(Peek(0) = '-' & Peek(1) <> ']') {
+							Unsupported("a range that starts at a class escape");
+							return Nil;
+						};
+					};
+				};
+				if(first >= 0) {
+					if(Peek(0) = '-' & Peek(1) >= 0 & Peek(1) <> ']') {
+						@at += 1;
+						last := Peek(0);
+						@at += 1;
+						if(last = '[') {
+							Unsupported("a class inside a class");
+							return Nil;
+						};
+						if(last = '\\') {
+							ignored := PatternSet->New();
+							last := ParseEscape(ignored);
+							if(last < 0) {
+								Unsupported("a range that ends at a class escape");
+								return Nil;
+							};
+						};
+						if(last < first) {
+							Refuse("has a range that runs backwards");
+							return Nil;
+						};
+						set->Add(first, last);
+					}
+					else if(c <> '\\') {
+						set->Add(first, first);
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# after '\': adds what it stands for to the set; the code point of a single character, -1
+		# for a class of them and -2 when it is refused
+		method : ParseEscape(set : PatternSet) ~ Int {
+			c := Peek(0);
+			if(c < 0) {
+				Refuse("ends in a '\\'");
+				return -2;
+			};
+			@at += 1;
+
+			if(c = 's') {
+				set->AddSpace(true);
+				return -1;
+			};
+			if(c = 'S') {
+				set->AddSpace(false);
+				return -1;
+			};
+			if(c = 'p') {
+				name := String->New();
+				if(Peek(0) = '{') {
+					@at += 1;
+					while(Peek(0) >= 0 & Peek(0) <> '}' & name->Size() < 32) {
+						name->Append(Peek(0)->As(Char));
+						@at += 1;
+					};
+					if(Peek(0) = '}') {
+						@at += 1;
+						if(name->Equals("Cc")) {
+							set->Add(0, 0x1F);
+							set->Add(0x7F, 0x9F);
+							return -1;
+						};
+						if(name->Equals("N")) {
+							set->AddNumber();
+							return -1;
+						};
+						if(name->Equals("Alphabetic")) {
+							set->AddAlphabetic();
+							return -1;
+						};
+					};
+				};
+				property := String->New("\\p{");
+				property->Append(name);
+				property->Append('}');
+				Unsupported("the property {$property}");
+				return -2;
+			};
+
+			value := -1;
+			if(c = 'n') {
+				value := 10;
+			}
+			else if(c = 'r') {
+				value := 13;
+			}
+			else if(c = 't') {
+				value := 9;
+			}
+			else if(c < 128 & <>TextUnicode->IsLetter(c) & <>TextUnicode->IsNumber(c)) {
+				value := c;
+			}
+			else {
+				escape := String->New("\\");
+				escape->Append(c->As(Char));
+				Unsupported("the escape {$escape}");
+				return -2;
+			};
+			set->Add(value, value);
+			return value;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# compiling: from the end of the pattern to its start, each part given what follows it
+		# ------------------------------------------------------------------------------------
+		method : Emit(op : Int, next : Int, second : Int, set : Int) ~ Int {
+			at := @count;
+			@ops[at] := op;
+			@next[at] := next;
+			@other[at] := second;
+			@set_of[at] := set;
+			@count += 1;
+			return at;
+		}
+
+		method : Compile(branches : Vector<PatternBranch>, follow : Int) ~ Int {
+			entry := -1;
+			for(b := branches->Size() - 1; b >= 0; b -= 1;) {
+				branch := branches->Get(b);
+				state := follow;
+				for(i := branch->Size() - 1; i >= 0; i -= 1;) {
+					state := CompileNode(branch->Get(i), state);
+				};
+				# the first branch is preferred
+				entry := entry < 0 ? state : Emit(Op->SPLIT, state, entry, -1);
+			};
+			return entry;
+		}
+
+		method : CompileNode(node : PatternNode, follow : Int) ~ Int {
+			if(<>node->IsRepeated()) {
+				return CompileOnce(node, follow);
+			};
+			# again is preferred to going on: greedy
+			loop := Emit(Op->SPLIT, -1, follow, -1);
+			body := CompileOnce(node, loop);
+			@next[loop] := body;
+			return body;
+		}
+
+		method : CompileOnce(node : PatternNode, follow : Int) ~ Int {
+			if(node->GetOp() = Op->GROUP) {
+				return Compile(node->GetBranches(), follow);
+			};
+			set := -1;
+			if(node->GetSet() <> Nil) {
+				set := @sets->Size();
+				@sets->AddBack(node->GetSet());
+			};
+			return Emit(node->GetOp(), follow, -1, set);
+		}
+
+		method : Analyze() ~ Nil {
+			resume := IntVector->New();
+			for(s := 0; s < @count; s += 1;) {
+				if(@ops[s] = Op->CHARACTER) {
+					resume->AddBack(@next[s]);
+				};
+			};
+			@resume := resume->ToArray();
+
+			first := Vector->New()<PatternSet>;
+			seen := Bool->New[@count];
+			waiting := IntVector->New();
+			waiting->AddBack(@start);
+			while(waiting->Size() > 0) {
+				s := waiting->RemoveBack();
+				if(<>seen[s]) {
+					seen[s] := true;
+					op := @ops[s];
+					if(op = Op->MATCH) {
+						return;
+					};
+					if(op = Op->CHARACTER) {
+						first->AddBack(@sets->Get(@set_of[s]));
+					}
+					else {
+						waiting->AddBack(@next[s]);
+						if(op = Op->SPLIT) {
+							waiting->AddBack(@other[s]);
+						};
+					};
+				};
+			};
+			@first := first;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# matching
+		# ------------------------------------------------------------------------------------
+		# the text with every match, found left to right on the text as it came, written as
+		# 'replacement'; Nil when that text is longer than 'limit', which is at least the length
+		# of the text given
+		method : public : Replace(points : Int[], replacement : Int[], limit : Int) ~ Int[] {
+			result := Substitute(points, replacement, limit);
+			if(result <> Nil) {
+				if(result->Size() > limit) {
+					return Nil;
+				};
+			};
+			return result;
+		}
+
+		# Replace, giving up as soon as the text is too long
+		method : Substitute(points : Int[], replacement : Int[], limit : Int) ~ Int[] {
+			size := points->Size();
+			# tokenizers finds nothing in an empty text
+			if(size = 0 | <>CanMatch(points)) {
+				return points;
+			};
+
+			# a single class, a run of one, and a class at the start of a line are what most
+			# patterns are
+			if(@ops[@start] = Op->CHARACTER) {
+				follow := @next[@start];
+				set := @sets->Get(@set_of[@start]);
+				if(@ops[follow] = Op->MATCH) {
+					return Each(points, set, replacement, limit);
+				};
+				if(@ops[follow] = Op->SPLIT & @next[follow] = @start & @ops[@other[follow]] = Op->MATCH) {
+					return Runs(points, set, replacement, limit);
+				};
+			};
+			if(@ops[@start] = Op->LINE_START) {
+				follow := @next[@start];
+				if(@ops[follow] = Op->CHARACTER & @ops[@next[follow]] = Op->MATCH) {
+					return Starts(points, @sets->Get(@set_of[follow]), replacement, limit);
+				};
+			};
+
+			ends := Ends(points);
+			out := IntVector->New();
+			kept := 0;
+			at := 0;
+			last := -1;
+			while(at <= size) {
+				stop := ends[at];
+				if(stop < 0) {
+					at += 1;
+				}
+				else if(stop = at & stop = last) {
+					# an empty match where the one before ended
+					at += 1;
+				}
+				else {
+					for(i := kept; i < at; i += 1;) {
+						out->AddBack(points[i]);
+					};
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
+					each(r : replacement) {
+						out->AddBack(replacement[r]);
+					};
+					kept := stop;
+					last := stop;
+					at := stop = at ? at + 1 : stop;
+				};
+			};
+			if(last < 0) {
+				return points;
+			};
+			for(i := kept; i < size; i += 1;) {
+				out->AddBack(points[i]);
+			};
+			return out->ToArray();
+		}
+
+		# whether some character of the text can begin a match
+		method : CanMatch(points : Int[]) ~ Bool {
+			if(@first = Nil) {
+				return true;
+			};
+			count := @first->Size();
+			each(i : points) {
+				cp := points[i];
+				for(s := 0; s < count; s += 1;) {
+					if(@first->Get(s)->Has(cp)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		method : Each(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
+			out := IntVector->New();
+			each(i : points) {
+				if(set->Has(points[i])) {
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
+					each(r : replacement) {
+						out->AddBack(replacement[r]);
+					};
+				}
+				else {
+					out->AddBack(points[i]);
+				};
+			};
+			return out->ToArray();
+		}
+
+		method : Runs(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
+			out := IntVector->New();
+			inside := false;
+			each(i : points) {
+				if(set->Has(points[i])) {
+					if(<>inside) {
+						if(out->Size() + replacement->Size() > limit) {
+							return Nil;
+						};
+						each(r : replacement) {
+							out->AddBack(replacement[r]);
+						};
+						inside := true;
+					};
+				}
+				else {
+					out->AddBack(points[i]);
+					inside := false;
+				};
+			};
+			return out->ToArray();
+		}
+
+		method : Starts(points : Int[], set : PatternSet, replacement : Int[], limit : Int) ~ Int[] {
+			out := IntVector->New();
+			found := false;
+			previous := 10;
+			each(i : points) {
+				cp := points[i];
+				if(previous = 10 & set->Has(cp)) {
+					if(out->Size() + replacement->Size() > limit) {
+						return Nil;
+					};
+					each(r : replacement) {
+						out->AddBack(replacement[r]);
+					};
+					found := true;
+				}
+				else {
+					out->AddBack(cp);
+				};
+				previous := cp;
+			};
+			return found ? out->ToArray() : points;
+		}
+
+		# for each position, where the preferred match that starts there ends, or -1
+		method : Ends(points : Int[]) ~ Int[] {
+			size := points->Size();
+			ends := Int->New[size + 1];
+			value := Int->New[@count];
+			done := Int->New[@count];
+			after := Int->New[@count];
+			for(i := size; i >= 0; i -= 1;) {
+				ends[i] := Evaluate(@start, i, points, value, done, after);
+				each(r : @resume) {
+					Evaluate(@resume[r], i, points, value, done, after);
+				};
+				each(r : @resume) {
+					state := @resume[r];
+					after[state] := value[state];
+				};
+			};
+			return ends;
+		}
+
+		# where the match from 'state' at position i ends. 'after' has the answers of position
+		# i + 1. The recursion is over states that consume nothing, and no loop of the program
+		# is made of those alone.
+		method : Evaluate(state : Int, i : Int, points : Int[], value : Int[], done : Int[], after : Int[]) ~ Int {
+			if(done[state] = i + 1) {
+				return value[state];
+			};
+
+			size := points->Size();
+			result := -1;
+			select(@ops[state]) {
+				label Op->MATCH {
+					result := i;
+				}
+
+				label Op->CHARACTER {
+					if(i < size) {
+						if(@sets->Get(@set_of[state])->Has(points[i])) {
+							result := after[@next[state]];
+						};
+					};
+				}
+
+				label Op->SPLIT {
+					result := Evaluate(@next[state], i, points, value, done, after);
+					if(result < 0) {
+						result := Evaluate(@other[state], i, points, value, done, after);
+					};
+				}
+
+				label Op->LINE_START {
+					# as Oniguruma has it, no line begins at the very end of a text
+					holds := i = 0;
+					if(i > 0 & i < size) {
+						holds := points[i - 1] = 10;
+					};
+					if(holds) {
+						result := Evaluate(@next[state], i, points, value, done, after);
+					};
+				}
+
+				label Op->LINE_END {
+					holds := i = size;
+					if(i < size) {
+						holds := points[i] = 10;
+					};
+					if(holds) {
+						result := Evaluate(@next[state], i, points, value, done, after);
+					};
+				}
+
+				label Op->AHEAD {
+					if(i < size) {
+						if(@sets->Get(@set_of[state])->Has(points[i])) {
+							result := Evaluate(@next[state], i, points, value, done, after);
+						};
+					};
+				}
+
+				label Op->NOT_AHEAD {
+					holds := true;
+					if(i < size) {
+						holds := <>@sets->Get(@set_of[state])->Has(points[i]);
+					};
+					if(holds) {
+						result := Evaluate(@next[state], i, points, value, done, after);
+					};
+				}
+
+				label Op->BEHIND {
+					if(i > 0) {
+						if(@sets->Get(@set_of[state])->Has(points[i - 1])) {
+							result := Evaluate(@next[state], i, points, value, done, after);
+						};
+					};
+				}
+
+				label Op->NOT_BEHIND {
+					holds := true;
+					if(i > 0) {
+						holds := <>@sets->Get(@set_of[state])->Has(points[i - 1]);
+					};
+					if(holds) {
+						result := Evaluate(@next[state], i, points, value, done, after);
+					};
+				}
+			};
+
+			value[state] := result;
+			done[state] := i + 1;
+			return result;
+		}
+	}
+
+	# one part of a parsed pattern
+	class : private : PatternNode {
+		@op : Int;
+		@set : PatternSet;
+		@branches : Vector<PatternBranch>;
+		@repeated : Bool;
+
+		New(op : Int, set : PatternSet) {
+			@op := op;
+			@set := set;
+		}
+
+		method : public : GetOp() ~ Int { return @op; }
+		method : public : GetSet() ~ PatternSet { return @set; }
+		method : public : GetBranches() ~ Vector<PatternBranch> { return @branches; }
+		method : public : SetBranches(branches : Vector<PatternBranch>) ~ Nil { @branches := branches; }
+		method : public : Repeat() ~ Nil { @repeated := true; }
+		method : public : IsRepeated() ~ Bool { return @repeated; }
+
+		# whether it can match without consuming a character
+		method : public : CanBeEmpty() ~ Bool {
+			if(@op = TextPattern->Op->CHARACTER) {
+				return false;
+			};
+			if(@op <> TextPattern->Op->GROUP) {
+				return true;
+			};
+			each(branch in @branches) {
+				empty := true;
+				for(i := 0; i < branch->Size(); i += 1;) {
+					if(<>branch->Get(i)->CanBeEmpty()) {
+						empty := false;
+					};
+				};
+				if(empty) {
+					return true;
+				};
+			};
+			return false;
+		}
+	}
+
+	# one alternative of a parsed pattern: its parts in order
+	class : private : PatternBranch {
+		@nodes : Vector<PatternNode>;
+
+		New() {
+			@nodes := Vector->New()<PatternNode>;
+		}
+
+		method : public : Add(node : PatternNode) ~ Nil { @nodes->AddBack(node); }
+		method : public : Size() ~ Int { return @nodes->Size(); }
+		method : public : Get(i : Int) ~ PatternNode { return @nodes->Get(i); }
+	}
+
+	# the characters a class or an escape stands for
+	class : private : PatternSet {
+		# [start, end] pairs, and the least and greatest of them
+		@ranges : IntVector;
+		@pairs : Int[];
+		@low : Int;
+		@high : Int;
+		@space : Bool;
+		@not_space : Bool;
+		@number : Bool;
+		@alphabetic : Bool;
+
+		New() {
+			@ranges := IntVector->New();
+			@low := 0x110000;
+			@high := -1;
+		}
+
+		method : public : Add(first : Int, last : Int) ~ Nil {
+			@ranges->AddBack(first);
+			@ranges->AddBack(last);
+			@pairs := Nil;
+			if(first < @low) {
+				@low := first;
+			};
+			if(last > @high) {
+				@high := last;
+			};
+		}
+
+		method : public : AddSpace(space : Bool) ~ Nil {
+			if(space) {
+				@space := true;
+			}
+			else {
+				@not_space := true;
+			};
+		}
+
+		method : public : AddNumber() ~ Nil { @number := true; }
+		method : public : AddAlphabetic() ~ Nil { @alphabetic := true; }
+
+		method : public : Has(cp : Int) ~ Bool {
+			if(cp >= @low & cp <= @high) {
+				if(@pairs = Nil) {
+					@pairs := @ranges->ToArray();
+				};
+				count := @pairs->Size();
+				for(i := 0; i < count; i += 2;) {
+					if(cp >= @pairs[i] & cp <= @pairs[i + 1]) {
+						return true;
+					};
+				};
+			};
+			if(@space) {
+				if(TextUnicode->IsWhiteSpace(cp)) {
+					return true;
+				};
+			};
+			if(@not_space) {
+				if(<>TextUnicode->IsWhiteSpace(cp)) {
+					return true;
+				};
+			};
+			if(@number) {
+				if(TextUnicode->IsNumber(cp)) {
+					return true;
+				};
+			};
+			if(@alphabetic) {
+				return TextUnicode->IsAlphabetic(cp);
+			};
+			return false;
+		}
+	}
+}

@@ -350,24 +350,34 @@ text<span class="t-op">-&gt;</span>PrintLine();
     <div class="raw"><a name="computer-vision"></a>
     ## Computer Vision</div>
     <h3 id="face-detection-onnx--opencv">Face Detection (ONNX + OpenCV)</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenCV, <span class="t-cls">API</span>.Onnx, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenCV, <span class="t-cls">API</span>.LocalModels, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-<span class="t-com"># The OpenCV bundle has no cascade classifier: detect faces with the ONNX</span>
-<span class="t-com"># FaceSession (compile with -lib models,opencv,cipher,json,onnx, or -lib @vision) and draw the boxes with OpenCV</span>
-bytes   <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"group.jpg"</span>);
-session <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"det_10g.onnx"</span>);
-faces   <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
-count   <span class="t-op">:=</span> faces<span class="t-op">-&gt;</span>GetSize();
-<span class="t-str">"Faces: {$count}"</span><span class="t-op">-&gt;</span>PrintLine();
-
-image <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(bytes);
-green <span class="t-op">:=</span> <span class="t-cls">Scalar</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">0.0</span>, <span class="t-num">255.0</span>, <span class="t-num">0.0</span>);
-detections <span class="t-op">:=</span> faces<span class="t-op">-&gt;</span>GetDetections();
-<span class="t-kw">each</span>(face <span class="t-kw">in</span> detections) {
-    image <span class="t-op">:=</span> image<span class="t-op">-&gt;</span>DrawRectangle(face<span class="t-op">-&gt;</span>GetBounds(), green, <span class="t-num">2</span>);
+<span class="t-com"># The OpenCV bundle has no cascade classifier: detect faces with an ONNX model (compile with</span>
+<span class="t-com"># -lib @local_models) and draw the boxes with OpenCV. det.json says what the model takes:</span>
+<span class="t-com"># docs/libraries/face_recognition.md</span>
+config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
+config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"description"</span>, <span class="t-str">"det.json"</span>);
+detector <span class="t-op">:=</span> <span class="t-cls">FaceDetector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"buffalo_l"</span>, config);
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>detector<span class="t-op">-&gt;</span>IsOpen()) {
+    detector<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+    <span class="t-kw">return</span>;
 };
-image<span class="t-op">-&gt;</span>Save(<span class="t-str">"faces.jpg"</span>);
-session<span class="t-op">-&gt;</span>Close();
+
+bytes <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"group.jpg"</span>);
+faces <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
+<span class="t-kw">if</span>(faces <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+    <span class="t-str">"Faces: {$(faces-&gt;Size())}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    image <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(<span class="t-str">"group.jpg"</span>);
+    green <span class="t-op">:=</span> <span class="t-cls">Scalar</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">0.0</span>, <span class="t-num">255.0</span>, <span class="t-num">0.0</span>);
+    <span class="t-kw">each</span>(face <span class="t-kw">in</span> faces) {
+        area <span class="t-op">:=</span> <span class="t-cls">Rect</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(face<span class="t-op">-&gt;</span>GetX()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>), face<span class="t-op">-&gt;</span>GetY()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>),
+            face<span class="t-op">-&gt;</span>GetWidth()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>), face<span class="t-op">-&gt;</span>GetHeight()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>));
+        image <span class="t-op">:=</span> image<span class="t-op">-&gt;</span>DrawRectangle(area, green, <span class="t-num">2</span>);
+    };
+    image<span class="t-op">-&gt;</span>Save(<span class="t-str">"faces.jpg"</span>);
+};
+detector<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <h3 id="opencv-image-processing">OpenCV Image Processing</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Load and process an image</span>
