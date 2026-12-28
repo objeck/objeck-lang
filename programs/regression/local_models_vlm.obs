@@ -202,6 +202,7 @@ class LocalModelsVlm {
 		Conversations();
 		Discovery();
 		Fallback();
+		Named();
 		Attention();
 		LowLevel();
 
@@ -848,6 +849,57 @@ class LocalModelsVlm {
 		};
 		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
 		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
+	# A "model" that names a text decoder needs no vision file, and a failed open keeps no
+	# decoder: both on folders whose decoder is opened before the rest is read
+	function : Named() ~ Nil {
+		folder := "vlm_partial";
+		MakeFolders(folder);
+		files := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja"];
+		each(i : files) {
+			Copy("data/vlm/phi3v/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		Copy("data/decoder/model.onnx", "{$folder}/model_text.onnx");
+		# genai_config.json names three graphs, none of them there
+		generator := TextGenerator->New(folder, Cpu("model", "model_text.onnx"));
+		error := generator->GetError();
+		Report("a named text decoder with no vision file beside it: {$error}",
+			generator->IsOpen() & <>generator->AcceptsImages());
+		generator->Close();
+		NotOpened("kv_cache for a named text decoder", folder, Cpu2("model", "model_text.onnx", "kv_cache", "off"), "kv_cache");
+		NotOpened("kv_cache for a text model", "data/decoder", Cpu("kv_cache", "off"), "kv_cache");
+		File->Delete("{$folder}/model_text.onnx");
+		each(i : files) {
+			File->Delete("{$folder}/{$files[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete("{$folder}/onnx");
+		System.IO.Filesystem.Directory->Delete(folder);
+
+		# failures after the decoder has opened
+		phi := "data/vlm/phi3v";
+		Released("a setting that is neither", phi, Cpu2("model", "decoder.onnx", "kv_cache", "on"));
+		Released("a description with a setting of its own", phi,
+			Cpu2("model", "decoder.onnx", "description", "extra_setting.json"));
+		Released("an embedding graph of another width", phi,
+			Cpu2("model", "decoder.onnx", "description", "wide_embed.json"));
+		copy := Idefics3Copy("vlm_release", "onnx/decoder_q4.onnx");
+		File->Delete("{$copy}/tokenizer.json");
+		Released("a tokenizer that is not there", copy, Cpu("model", "onnx/decoder_q4.onnx"));
+		Remove(copy);
+	}
+
+	function : Released(name : String, folder : String, config : Map<String, String>) ~ Nil {
+		generator := TextGenerator->New(folder, config);
+		Report("{$name}: the open fails and keeps no decoder", <>generator->IsOpen() & <>generator->HoldsDecoder());
+		generator->Close();
+	}
+
+	function : Cpu2(key : String, value : String, other_key : String, other_value : String) ~ Map<String, String> {
+		config := Cpu(key, value);
+		config->Insert(other_key, other_value);
+		return config;
 	}
 
 	# With no setting of the session asked for, a graph the build's own provider cannot open

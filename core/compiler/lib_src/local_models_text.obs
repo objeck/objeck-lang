@@ -688,6 +688,9 @@ reply->GetText()->PrintLine();
 		~#
 		New(folder : String) {
 			Open(folder, Nil);
+			if(<>@open) {
+				CloseSessions();
+			};
 		}
 
 		#~
@@ -695,8 +698,9 @@ reply->GetText()->PrintLine();
 		folder (a vision-language model's decoder); every other entry is a session option, such
 		as "ep" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model
 		also takes "description", a model description in place of objeck_model.json, and
-		"kv_cache" set to "off", which runs the whole sequence for every token. A "model" that
-		names a decoder taking input_ids, in a folder with vision graphs, opens that text model.
+		"kv_cache" set to "off", which runs the whole sequence for every token; a text model is
+		refused with it. A "model" that names a decoder taking input_ids, in a folder with vision
+		graphs, opens that text model, and no vision file is looked for.
 		With no session option, a graph that does not open on the default provider is opened on
 		the CPU.
 		@param folder the model folder
@@ -704,6 +708,10 @@ reply->GetText()->PrintLine();
 		~#
 		New(folder : String, config : Map<String, String>) {
 			Open(folder, config);
+			# whatever stopped the open, a session it had made is not kept
+			if(<>@open) {
+				CloseSessions();
+			};
 		}
 
 		method : Open(folder : String, config : Map<String, String>) ~ Nil {
@@ -767,36 +775,46 @@ reply->GetText()->PrintLine();
 			if(config <> Nil) {
 				decoder_given := config->Find("model") <> Nil;
 			};
-			graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
-			if(graphs = Nil) {
-				@error := pictures->GetError();
-				return;
-			};
-			has_vision := graphs->Size() > 0;
-
-			# the graph
-			graph : String;
-			if(has_vision) {
-				graph := decoder_given ? GraphPath(config, Nil) : graphs[2];
-			}
-			else {
-				graph := GraphPath(config, genai_decoder);
-			};
-			if(graph = Nil) {
-				return;
-			};
-
 			# The "model" option can name the text decoder of a folder that has vision graphs
-			# too. Which of the two it names, the graph says: the one of a vision-language model
-			# takes embeddings. The session opened to ask is the one the generator keeps
-			if(has_vision & decoder_given) {
+			# too. Which it names, the graph says: a text model's takes token ids, and then no
+			# vision file is looked for. The session opened to ask is the one the generator keeps
+			graph : String;
+			text_named := false;
+			if(decoder_given) {
+				graph := GraphPath(config, Nil);
+				if(graph = Nil) {
+					return;
+				};
 				@session := VisionLanguage->Start(graph, SessionOptions(config, true));
 				if(<>@session->IsOpen()) {
 					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
-					CloseSessions();
 					return;
 				};
-				has_vision := <>TakesIds(@session);
+				text_named := TakesIds(@session);
+			};
+
+			# a vision graph makes this a vision-language model, and names its decoder
+			has_vision := false;
+			graphs : String[];
+			if(<>text_named) {
+				graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
+				if(graphs = Nil) {
+					@error := pictures->GetError();
+					return;
+				};
+				has_vision := graphs->Size() > 0;
+			};
+
+			if(<>decoder_given) {
+				if(has_vision) {
+					graph := graphs[2];
+				}
+				else {
+					graph := GraphPath(config, genai_decoder);
+				};
+				if(graph = Nil) {
+					return;
+				};
 			};
 
 			# A GroupQueryAttention graph, as onnxruntime-genai runs it, writes its KV cache in
@@ -804,9 +822,13 @@ reply->GetText()->PrintLine();
 			# CPU takes that. DirectML writes wrong text with it, so the native generator runs
 			# the whole sequence for every token there
 			@kv_cache := true;
-			if(has_vision & config <> Nil) {
+			if(config <> Nil) {
 				asked := config->Find("kv_cache");
 				if(asked <> Nil) {
+					if(<>has_vision) {
+						@error := "the \"kv_cache\" setting is a vision-language model's, and '{$graph}' is a text model's";
+						return;
+					};
 					if(<>asked->Equals("off")) {
 						@error := "the \"kv_cache\" setting is \"off\" or left out, not \"{$asked}\"";
 						return;
@@ -938,6 +960,17 @@ reply->GetText()->PrintLine();
 		~#
 		method : public : IsOpen() ~ Bool {
 			return @open;
+		}
+
+		#~
+		@hidden
+		~#
+		# for tests: whether the decoder's native session is still open
+		method : public : HoldsDecoder() ~ Bool {
+			if(@session = Nil) {
+				return false;
+			};
+			return @session->IsOpen();
 		}
 
 		#~

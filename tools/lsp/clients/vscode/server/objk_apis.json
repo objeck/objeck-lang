@@ -5011,7 +5011,7 @@
 					"descriptions": ["**Whether the model opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token. A \"model\" that names a decoder taking input_ids, in a folder with vision graphs, opens that text model. With no session option, a graph that does not open on the default provider is opened on the CPU.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token; a text model is refused with it. A \"model\" that names a decoder taking input_ids, in a folder with vision graphs, opens that text model, and no vision file is looked for. With no session option, a graph that does not open on the default provider is opened on the CPU.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, for a model whose template is missing or cannot be run. The folder's special tokens are given to it.**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
@@ -38795,6 +38795,7 @@
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
+		"HoldsDecoder": ["API.LocalModels.TextGenerator"],
 		"Input": ["API.LocalModels.ImagePreprocessor"],
 		"InputFrom": ["API.OpenCV.Image"],
 		"InputOf": ["API.OpenCV.Image"],
