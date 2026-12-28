@@ -1,4 +1,4 @@
-# Compile with: obc -src demo_one.obs -lib @local_models
+# Compile with: obc -src demo_one.obs -lib "@local_models"
 # <data folder>/models holds the models and label files; the models' descriptions, resnet34.json,
 # yolo.json, segmentation.json and pose.json, are beside it.
 

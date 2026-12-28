@@ -19,7 +19,7 @@ Reference pages (how the system is today) have no status: they are expected to m
 
 Start with the one-page map, then follow the part you care about. Every page below carries a status and, where the repository has the evidence, how to reproduce what it says.
 
-1. **The whole system:** [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md), then [architecture.md](architecture.md) for a diagram per subsystem.
+1. **The whole system:** [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md), then [architecture.md](architecture.md) for a diagram per subsystem, [CLASS_MAP.md](CLASS_MAP.md) for the library classes and [NATIVE_BOUNDARY.md](NATIVE_BOUNDARY.md) for what is Objeck and what is C++.
 2. **Language and compiler:** [compiler README](../core/compiler/README.md), [optimization_pipeline.md](optimization_pipeline.md), [FEATURES.md](FEATURES.md), and the language design records below.
 3. **Virtual machine and collector:** [VM README](../core/vm/README.md), [collector README](../core/vm/arch/README.md), [GC_ROOTS_DESIGN.md](GC_ROOTS_DESIGN.md) (the root model and its invariants), [native_interface.md](native_interface.md).
 4. **JIT:** [JIT overview](../core/vm/arch/jit/README.md), [AMD64](../core/vm/arch/jit/amd64/README.md) and [ARM64](../core/vm/arch/jit/arm64/README.md) back-ends, [JIT_CALLING_CONVENTION_DESIGN.md](JIT_CALLING_CONVENTION_DESIGN.md), and the dated [JIT_CODEGEN_ASSESSMENT_2026_09.md](JIT_CODEGEN_ASSESSMENT_2026_09.md).
@@ -33,6 +33,8 @@ Start with the one-page map, then follow the part you care about. Every page bel
 | [GETTING_STARTED.md](GETTING_STARTED.md) | New here: install, write a program, run it, use a library |
 | [guides/](guides/README.md) | Getting-started guides: Query, HTTP, JSON/XML/RegEx, collections, game AI, editor setup, and what is new in [10.3](guides/whats_new_10_3.md) and [11.4](guides/whats_new_11_4.md) |
 | [libraries/](libraries/README.md) | One page per standard library: what it is, its `-lib` line and a runnable example |
+| [CLASS_MAP.md](CLASS_MAP.md) | **Diagrams of the library classes**: AI providers, agents, local models, web, each class with its source file |
+| [NATIVE_BOUNDARY.md](NATIVE_BOUNDARY.md) | Which part of a library is Objeck and which is C++, the files on the way, and who owns the data |
 | [FEATURES.md](FEATURES.md) | What the language has |
 | [EXAMPLES.md](EXAMPLES.md) | Code examples |
 | [cli_options.md](cli_options.md) | `obc` and `obr` command-line options, library groups, and the environment variables they read |
@@ -58,6 +60,8 @@ How the code is organised and what must not be done to it.
 | [DEVELOPING.md](DEVELOPING.md) | **Getting started as a developer**: get the source, build, run the tests, send a change |
 | [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md) | **The one-page map**: components, directories, inputs and outputs, invariants, and the page that goes deeper |
 | [architecture.md](architecture.md) | The long illustrated tour of the same ground, with a diagram per subsystem |
+| [CLASS_MAP.md](CLASS_MAP.md) | Class diagrams of the main library families, checked against `lib_src` |
+| [NATIVE_BOUNDARY.md](NATIVE_BOUNDARY.md) | Every call path from a library class into C++: native modules and VM traps |
 | [native_interface.md](native_interface.md) | Calling C/C++ from Objeck: the whole contract, the collector rules, what a call costs |
 | [programs/examples/native/](../programs/examples/native/README.md) | A complete small native library to copy: C++, the Objeck side, build commands for Windows, Linux and macOS; CI builds and runs it |
 | [ADDING_AN_INTRINSIC.md](ADDING_AN_INTRINSIC.md) | Every file to touch for a new intrinsic or VM trap, and what breaks when one is missed |
@@ -94,7 +98,7 @@ Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/READM
 
 Written before the work, and kept afterwards as the record of why it looks the way it does.
 
-AI work for 2026.12.1 (**proposed**): the [staged plan](PLAN_AI_2026_12_1.md), [generic models and model management](DESIGN_GENERIC_MODELS.md) and [the AI API](DESIGN_AI_API.md). [Speech](DESIGN_SPEECH.md) is designed and approved, not yet built.
+AI work for 2026.12.1 (**partly built**; the plan's status line says which stages): the [staged plan](PLAN_AI_2026_12_1.md), [generic models and model management](DESIGN_GENERIC_MODELS.md) and [the AI API](DESIGN_AI_API.md). [Speech](DESIGN_SPEECH.md) is designed and approved, not yet built.
 
 ### Language and compiler
 

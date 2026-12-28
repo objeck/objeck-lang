@@ -2,7 +2,7 @@
 
 Four helpers for the work around a chat model, written in Objeck with no network code of their own: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any `AiModel` of `API.AI` for JSON matching a schema and retry with the validation errors until the reply is right.
 
-The library is `llm_util`, compiled with `-lib llm_util,regex,json,gen_collect`. It links no client, makes no network call and needs no key. The structured calls ask a model, so they are in `API.AI` (library `ai_api`): compile them with `-lib @ai_api`, which names `llm_util` too. `-lib @ml` lists both.
+The library is `llm_util`, compiled with `-lib llm_util,regex,json,gen_collect`. It links no client, makes no network call and needs no key. The structured calls ask a model, so they are in `API.AI` (library `ai_api`): compile them with `-lib "@ai_api"`, which names `llm_util` too. `-lib "@ml"` lists both.
 
 ### Prompt templates
 

@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en">
+ <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Class maps: finding your way through the libraries — Objeck Language</title>
+  <meta name="description" content="Diagrams of how the main library classes fit together, each with the source file every class is written in. The sources are the Objeck files in core/compiler/lib_src; how to use a library is on its page under libraries. For what runs in Obj">
+  <meta name="color-scheme" content="dark light">
+  <link rel="canonical" href="https://www.objeck.org/doc_class_map.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Objeck">
+  <meta property="og:title" content="Class maps: finding your way through the libraries — Objeck Language">
+  <meta property="og:description" content="Diagrams of how the main library classes fit together, each with the source file every class is written in. The sources are the Objeck files in core/compiler/lib_src; how to use a library is on its page under libraries. For what runs in Obj">
+  <meta property="og:url" content="https://www.objeck.org/doc_class_map.html">
+  <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Objeck: an agentic language and runtime. A function with a @tool doc comment, served over MCP.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="style/favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="style/site.css">
+  <script>document.documentElement.className = "js";</script>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs';
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'loose' });
+    await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true });
+    document.querySelectorAll('pre.mermaid svg').forEach(function (s) {
+      var w = s.viewBox.baseVal && s.viewBox.baseVal.width;
+      if (w) s.style.minWidth = Math.round(w * 0.7) + 'px';
+    });
+    var at = location.hash && document.getElementById(location.hash.slice(1));
+    if (at) at.scrollIntoView();
+  </script>
+ </head>
+ <body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+   <div class="bar">
+    <a class="brand" href="index.html" aria-label="Objeck home"><img src="style/objeck-logo-sm.png" alt="Objeck" width="94" height="36"></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+     <ul>
+     <li><a href="start.html">Get started</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="learn.html">Learn</a></li>
+     <li><a href="docs.html" aria-current="page">Docs</a></li>
+     <li><a href="libraries.html">Libraries</a></li>
+     <li><a href="community.html">Community</a></li>
+     </ul>
+    </nav>
+    <div class="bar-actions">
+     <a class="link" href="https://github.com/objeck/objeck-lang">GitHub</a>
+     <a class="btn btn-primary btn-small" href="https://playground.objeck.org">Playground</a>
+    </div>
+   </div>
+  </header>
+  <main id="main" tabindex="-1">
+   <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li><a href="docs.html">Docs</a></li><li><a href="docs.html#how-it-works">How it works</a></li><li aria-current="page">Class maps: finding your way through the libraries</li></ol></nav>
+  <div class="layout has-side has-toc">
+   <nav class="sidebar" aria-label="Documentation sections">
+    <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_class_map.html" aria-current="page">Class maps: finding your way through the libraries</a></li><li><a href="doc_native_boundary.html">Objeck and native code: where each library's work happens</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
+    <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
+    <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
+    <p class="nav-title">Contributing</p><ul><li><a href="doc_intrinsic.html">Adding an intrinsic (a new trap)</a></li><li><a href="doc_instruction_set.html">The instruction table</a></li><li><a href="doc_regression.html">Objeck Language Regression Test Suite</a></li><li><a href="doc_fuzz.html">Loader fuzz targets</a></li></ul>
+    <p class="nav-title">Tools</p><ul><li><a href="doc_editors.html">Editor &amp; IDE Support</a></li><li><a href="doc_lsp.html">Debian / Ubuntu</a></li><li><a href="doc_sublime.html">Objeck LSP</a></li><li><a href="doc_deploy_examples.html">Objeck example programs</a></li><li><a href="doc_checkers.html">Checkers: a game, a thinking computer and a music box, all in Objeck</a></li></ul>
+    <p class="nav-title">Releases</p><ul><li><a href="readme.html">Release notes and install</a></li><li><a href="doc_changelog.html">Changelog</a></li></ul>
+   </nav>
+   <div class="content">
+<!-- content:start -->
+    <h1 class="page-title">Class maps: finding your way through the libraries</h1>
+    <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/CLASS_MAP.md" target="_blank" rel="noopener">View docs/CLASS_MAP.md on GitHub</a></p>
+    <p class="page-lead">Diagrams of how the main library classes fit together, each with the source file every class is written in. The sources are the Objeck files in <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/README.md" target="_blank" rel="noopener"><code>core/compiler/lib_src</code></a>; how to <em>use</em> a library is on its page under <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/README.md" target="_blank" rel="noopener">libraries</a>. For what runs in Objeck and what runs in native code, see <a href="doc_native_boundary.html">Objeck and native code</a>.</p>
+
+    <p><strong>Reading the diagrams</strong></p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Mark</th><th>Meaning</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Mark">hollow triangle, solid line</td><td data-label="Meaning"><code>from</code>: the lower class inherits the one the triangle touches</td></tr>
+      <tr><td data-label="Mark">hollow triangle, dashed line</td><td data-label="Meaning"><code>implements</code> an interface</td></tr>
+      <tr><td data-label="Mark">plain arrow</td><td data-label="Meaning">a field: the class holds one</td></tr>
+      <tr><td data-label="Mark">dotted arrow</td><td data-label="Meaning">takes, returns or uses it</td></tr>
+      <tr><td data-label="Mark">diamond</td><td data-label="Meaning">a field holding a collection of them</td></tr>
+      <tr><td data-label="Mark">italic method</td><td data-label="Meaning"><code>virtual</code>: each subclass supplies it</td></tr>
+      <tr><td data-label="Mark"><code>private</code></td><td data-label="Meaning">a class only its own library can use</td></tr>
+     </tbody>
+    </table>
+    <p>A diagram shows a few methods, not all of them; the <a href="https://www.objeck.org/api/latest/">API reference</a> lists everything. Click a class to open its source file, or use the table under the diagram.</p>
+    <h2 id="start-here">Start here</h2>
+<pre class="mermaid">flowchart TB
+    P["Your program"]
+    P --&gt; AI["Ask a model service&lt;br/&gt;Claude, OpenAI, Gemini, Ollama&lt;br/&gt;API.AI and API.Agent"]
+    P --&gt; LM["Run a model in your process&lt;br/&gt;API.LocalModels and API.Onnx"]
+    P --&gt; WEB["Serve or call the web&lt;br/&gt;Web.HTTP and Web.Server"]
+    P --&gt; DEV["Vision, graphics, audio,&lt;br/&gt;databases, crypto"]
+    AI --&gt;|"HTTP"| WEB
+    WEB --&gt;|"sockets and TLS"| VM["Built into the VM, obr"]
+    LM --&gt; NAT["Native modules&lt;br/&gt;libobjk_*"]
+    DEV --&gt; NAT
+    click AI href "doc_class_map.html#the-ai-provider-api" "The AI provider API"
+    click LM href "doc_class_map.html#local-models" "Local models"
+    click WEB href "doc_class_map.html#web-servers-and-clients" "Web servers and clients"
+    click DEV href "doc_native_boundary.html#library-by-library" "Libraries with a native module"
+    click VM href "doc_native_boundary.html#networking-tls-and-compression-built-into-the-vm" "Built into the VM"
+    click NAT href "doc_native_boundary.html#two-ways-into-native-code" "How a native module is called"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>You want to</th><th>Read</th><th>Library page</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="You want to">Ask a model, stream a reply, record and replay</td><td data-label="Read"><a href="#the-ai-provider-api">The AI provider API</a></td><td data-label="Library page"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md" target="_blank" rel="noopener">AI models</a></td></tr>
+      <tr><td data-label="You want to">Let a model call your functions</td><td data-label="Read"><a href="#agents">Agents</a></td><td data-label="Library page"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/agent.md" target="_blank" rel="noopener">Agent</a></td></tr>
+      <tr><td data-label="You want to">Answer from your own documents</td><td data-label="Read"><a href="#retrieval-rag">Retrieval</a></td><td data-label="Library page"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/rag.md" target="_blank" rel="noopener">RAG kit</a></td></tr>
+      <tr><td data-label="You want to">Run a model on your machine</td><td data-label="Read"><a href="#local-models">Local models</a></td><td data-label="Library page"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md" target="_blank" rel="noopener">Local models</a></td></tr>
+      <tr><td data-label="You want to">Serve HTTP, or call it</td><td data-label="Read"><a href="#web-servers-and-clients">Web servers and clients</a></td><td data-label="Library page"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/web_server.md" target="_blank" rel="noopener">Web.Server</a></td></tr>
+      <tr><td data-label="You want to">Know which part is C++</td><td data-label="Read"><a href="doc_native_boundary.html">Objeck and native code</a></td><td data-label="Library page"></td></tr>
+     </tbody>
+    </table>
+    <h2 id="the-ai-provider-api">The AI provider API</h2>
+    <p>The bundle <code>API.AI</code> is one way to ask any model. All of it is in one file, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a>, and all of it is Objeck: requests are built as JSON and sent with the <a href="#web-servers-and-clients">HTTP client</a>. Design: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_AI_API.md" target="_blank" rel="noopener">DESIGN_AI_API.md</a>.</p>
+    <h3 id="a-request-and-its-reply">A request and its reply</h3>
+<pre class="mermaid">classDiagram
+    direction TB
+    class AiChat {
+        +Send(prompt) AiReply
+        +Stream(prompt) AiStream
+    }
+    class AiModel {
+        +Generate(request) AiReply
+        +Stream(request) AiStream
+    }
+    class AiRequest {
+        +AddTool(tool) AiRequest
+        +GetOptions() AiOptions
+    }
+    class AiConversation {
+        +AddUser(text)
+        +AddToolResult(result)
+    }
+    class AiReply {
+        +GetText() String
+        +GetToolCalls() Vector
+    }
+    AiChat --&gt; AiModel
+    AiChat --&gt; AiConversation
+    AiRequest --&gt; AiConversation
+    AiRequest --&gt; AiOptions
+    AiRequest o-- AiToolSpec
+    AiModel ..&gt; AiRequest : takes
+    AiModel ..&gt; AiReply : returns
+    AiStatus &lt;|-- AiReply
+    AiReply o-- AiPart
+    click AiChat href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiRequest href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiConversation href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiReply href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiOptions href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiToolSpec href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiStatus href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiPart href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiChat</code>, <code>AiModel</code>, <code>AiRequest</code>, <code>AiConversation</code>, <code>AiReply</code>, <code>AiOptions</code>, <code>AiToolSpec</code>, <code>AiStatus</code>, <code>AiPart</code></td></tr>
+     </tbody>
+    </table>
+    <p>A reply is always returned: check <code>IsOk()</code> and, when it fails, <code>GetKind()</code> says why (<code>CONFIG</code>, <code>TRANSPORT</code>, <code>TIMEOUT</code>, <code>HTTP</code>, <code>PROTOCOL</code>, <code>REFUSED</code>, <code>UNSUPPORTED</code>). There is no exception to catch.</p>
+    <h3 id="one-class-per-provider">One class per provider</h3>
+    <p>A provider class supplies <code>Exchange</code>: it writes the provider's JSON, sends it to its <code>AiEndpoint</code> and reads the answer back into an <code>AiReply</code>. <code>Generate</code>, streaming, options and logging are in <code>AiModel</code> and work the same for all of them.</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class AiModel {
+        +Generate(request) AiReply
+        +Exchange(request)* AiReply
+        +Supports(field) Bool
+    }
+    class AiEndpoint {
+        +Anthropic()$ AiEndpoint
+        +Ollama()$ AiEndpoint
+        +SetKey(key) AiEndpoint
+    }
+    AiModel &lt;|-- AnthropicModel
+    AiModel &lt;|-- OpenAIChatModel
+    AiModel &lt;|-- GeminiModel
+    AiModel &lt;|-- GeminiInteractionModel
+    AiModel &lt;|-- OllamaModel
+    AiModel &lt;|-- ScriptedModel
+    AiModel --&gt; AiEndpoint
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiEndpoint href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AnthropicModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click OpenAIChatModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click GeminiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click GeminiInteractionModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click OllamaModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click ScriptedModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiModel</code>, <code>AiEndpoint</code>, <code>AnthropicModel</code>, <code>OpenAIChatModel</code>, <code>GeminiModel</code>, <code>GeminiInteractionModel</code>, <code>OllamaModel</code>, <code>ScriptedModel</code></td></tr>
+     </tbody>
+    </table>
+    <p><code>ScriptedModel</code> answers from a list you give it, for tests with no network and no key. A model of your own is one more subclass.</p>
+    <p>A local model as an <code>AiModel</code> (<code>ai_api_local</code>, <code>LocalTextModel</code>) is designed in <a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_AI_API.md" target="_blank" rel="noopener">DESIGN_AI_API.md</a> and is <strong>not in this source tree</strong>; to run a model in your process today, use <a href="#text"><code>TextGenerator</code></a>.</p>
+    <h3 id="streaming">Streaming</h3>
+    <p>A stream hands out parts as they arrive. Behind it, each provider has a private reader of its wire format that implements <code>AiSource</code>.</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class AiStream {
+        +HasNext() Bool
+        +Next() AiPart
+        +GetReply() AiReply
+        +Close()
+    }
+    class AiSource {
+        &lt;&lt;interface&gt;&gt;
+        +Next()* AiPart
+        +GetReply()* AiReply
+        +Close()*
+    }
+    class AnthropicSource {
+        &lt;&lt;private&gt;&gt;
+    }
+    class GeminiSource {
+        &lt;&lt;private&gt;&gt;
+    }
+    class InteractionSource {
+        &lt;&lt;private&gt;&gt;
+    }
+    class OllamaSource {
+        &lt;&lt;private&gt;&gt;
+    }
+    AiStream --&gt; AiSource
+    AiSource &lt;|.. AnthropicSource
+    AiSource &lt;|.. GeminiSource
+    AiSource &lt;|.. InteractionSource
+    AiSource &lt;|.. OllamaSource
+    click AiStream href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiSource href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AnthropicSource href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click GeminiSource href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click InteractionSource href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click OllamaSource href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiStream</code>, <code>AiSource</code>, <code>AnthropicSource</code>, <code>GeminiSource</code>, <code>InteractionSource</code>, <code>OllamaSource</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="embeddings">Embeddings</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class AiEmbedder {
+        +Embed(texts) AiEmbeddings
+        +Exchange(request)* AiEmbeddings
+    }
+    class AiEmbeddings {
+        +GetSize() Int
+        +GetVector(index) Float[]
+    }
+    AiEmbedder &lt;|-- OpenAIEmbedder
+    AiEmbedder &lt;|-- GeminiEmbedder
+    AiEmbedder &lt;|-- OllamaEmbedder
+    AiEmbedder ..&gt; AiEmbeddings : returns
+    AiStatus &lt;|-- AiEmbeddings
+    click AiEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiEmbeddings href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click OpenAIEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click GeminiEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click OllamaEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiStatus href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiEmbedder</code>, <code>AiEmbeddings</code>, <code>OpenAIEmbedder</code>, <code>GeminiEmbedder</code>, <code>OllamaEmbedder</code>, <code>AiStatus</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="typed-answers">Typed answers</h3>
+    <p><code>StructuredCall</code> asks a model for JSON that matches a schema, checks it, and asks again with the errors when it does not.</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class StructuredCall {
+        +Ask(prompt) StructuredOutcome
+        +SetMaxRetries(retries) StructuredCall
+    }
+    class StructuredOutcome {
+        +IsOk() Bool
+        +GetValue() JsonElement
+    }
+    StructuredCall --&gt; AiModel
+    StructuredCall --&gt; JsonSchema
+    StructuredCall ..&gt; StructuredOutcome : returns
+    click StructuredCall href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click StructuredOutcome href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click JsonSchema href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/llm_util.obs" "llm_util.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>StructuredCall</code>, <code>StructuredOutcome</code>, <code>AiModel</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/llm_util.obs" target="_blank" rel="noopener"><code>llm_util.obs</code></a></td><td data-label="Classes in the diagram"><code>JsonSchema</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="recording-and-replay">Recording and replay</h3>
+    <p>An <code>AiLog</code> set on a model, an embedder or an agent records each call. Saved and loaded again, it answers the same calls with no network and no key.</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class AiLog {
+        +Load(path)$ AiLog
+        +Save(path) Bool
+        +SetAutoSave(path, every) AiLog
+        +IsReplaying() Bool
+    }
+    AiModel --&gt; AiLog : SetLog
+    AiEmbedder --&gt; AiLog : SetLog
+    Agent --&gt; AiLog : SetLog
+    click AiLog href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click Agent href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiLog</code>, <code>AiModel</code>, <code>AiEmbedder</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" target="_blank" rel="noopener"><code>agent.obs</code></a></td><td data-label="Classes in the diagram"><code>Agent</code></td></tr>
+     </tbody>
+    </table>
+<pre class="mermaid">flowchart TB
+    CALL["Generate, Stream or Embed"] --&gt; Q{"Log loaded&lt;br/&gt;from a file?"}
+    Q --&gt;|"no"| NET["Ask the provider"]
+    NET --&gt; REC["Append to the log,&lt;br/&gt;if one is set"]
+    Q --&gt;|"yes"| REP["Answer from the log&lt;br/&gt;nothing is sent"]
+    click CALL href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click REP href "https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_api.md" "AI models"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a> holds both paths.</p>
+    <h3 id="the-providers-other-services">The provider's other services</h3>
+    <p>Files, caches, model management and the like are not part of <code>API.AI</code>. They are separate libraries: <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/openai.obs" target="_blank" rel="noopener"><code>openai.obs</code></a> (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/openai.md" target="_blank" rel="noopener">page</a>), <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/gemini.obs" target="_blank" rel="noopener"><code>gemini.obs</code></a> (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/gemini.md" target="_blank" rel="noopener">page</a>) and <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ollama.obs" target="_blank" rel="noopener"><code>ollama.obs</code></a> (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ollama.md" target="_blank" rel="noopener">page</a>).</p>
+    <h2 id="agents">Agents</h2>
+    <p>An agent sends a conversation to a model, runs the tools the model asks for, sends the results back, and repeats until the model answers or a limit is reached.</p>
+    <h3 id="the-loop">The loop</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class Agent {
+        +Run(prompt) AgentResult
+        +SetBudget(budget) Agent
+        +SetApprover(approver) Agent
+    }
+    class AgentResult {
+        +GetText() String
+        +IsCompleted() Bool
+        +GetSteps() Vector
+    }
+    Agent --&gt; AiModel
+    Agent --&gt; ToolRegistry
+    Agent --&gt; AiConversation
+    Agent --&gt; AgentBudget
+    Agent --&gt; AgentCancel
+    Agent ..&gt; AgentResult : returns
+    AgentResult o-- AgentStep
+    AgentStep --&gt; AiReply
+    AgentStep o-- AgentToolResult
+    click Agent href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentResult href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click ToolRegistry href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AiConversation href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AgentBudget href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentCancel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentStep href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AiReply href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AgentToolResult href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" target="_blank" rel="noopener"><code>agent.obs</code></a></td><td data-label="Classes in the diagram"><code>Agent</code>, <code>AgentResult</code>, <code>ToolRegistry</code>, <code>AgentBudget</code>, <code>AgentCancel</code>, <code>AgentStep</code>, <code>AgentToolResult</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiModel</code>, <code>AiConversation</code>, <code>AiReply</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="tools">Tools</h3>
+<pre class="mermaid">classDiagram
+    direction TB
+    class ToolRegistry {
+        +Add(tool) ToolRegistry
+        +Allow(name) ToolRegistry
+        +Deny(name) ToolRegistry
+    }
+    class AgentTool {
+        +SetDangerous(dangerous) AgentTool
+        +Invoke(arguments) String
+    }
+    class AgentToolHandler {
+        &lt;&lt;interface&gt;&gt;
+        +Run(arguments)* String
+    }
+    class AgentCancelableHandler {
+        &lt;&lt;interface&gt;&gt;
+        +Run(arguments, cancel)* String
+    }
+    AiToolSpec &lt;|-- AgentTool
+    ToolRegistry o-- AgentTool
+    AgentTool --&gt; AgentToolHandler
+    AgentTool --&gt; AgentCancelableHandler
+    AgentToolHandler &lt;|.. McpAgentRemote
+    AgentCancelableHandler &lt;|.. McpAgentLocal
+    click ToolRegistry href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentTool href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentToolHandler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentCancelableHandler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AiToolSpec href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click McpAgentRemote href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/mcp_agent.obs" "mcp_agent.obs"
+    click McpAgentLocal href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/mcp_agent.obs" "mcp_agent.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" target="_blank" rel="noopener"><code>agent.obs</code></a></td><td data-label="Classes in the diagram"><code>ToolRegistry</code>, <code>AgentTool</code>, <code>AgentToolHandler</code>, <code>AgentCancelableHandler</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiToolSpec</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/mcp_agent.obs" target="_blank" rel="noopener"><code>mcp_agent.obs</code></a></td><td data-label="Classes in the diagram"><code>McpAgentRemote</code>, <code>McpAgentLocal</code></td></tr>
+     </tbody>
+    </table>
+    <p><code>McpAgentTools</code> turns <a href="https://github.com/objeck/objeck-lang/blob/master/docs/ai_sections/mcp.md" target="_blank" rel="noopener">MCP</a> tools, local or on a server, into <code>AgentTool</code>s; the two <code>McpAgent</code> handlers are what it puts inside them.</p>
+    <h3 id="limits-watching-and-actors">Limits, watching and actors</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class AgentScope {
+        +Run(scope, body)$
+        +Child() AgentScope
+        +SetMaxTokens(limit) AgentScope
+    }
+    class AgentTraceSink {
+        &lt;&lt;interface&gt;&gt;
+        +OnEvent(event)*
+    }
+    class AgentApprover {
+        &lt;&lt;interface&gt;&gt;
+        +Approve(call, tool)* Bool
+    }
+    class AgentObserver {
+        &lt;&lt;interface&gt;&gt;
+        +OnReply(step_index, reply)*
+    }
+    AgentScope --&gt; AgentTraceBuffer
+    AgentTraceSink &lt;|.. AgentTraceBuffer
+    Agent --&gt; AgentTraceSink
+    Agent --&gt; AgentApprover
+    Agent --&gt; AgentObserver
+    ActorBehavior &lt;|.. AgentActorBehavior
+    AgentActorBehavior --&gt; Agent
+    click AgentScope href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentTraceSink href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentApprover href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentObserver href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click AgentTraceBuffer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click Agent href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" "agent.obs"
+    click ActorBehavior href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/actor.obs" "actor.obs"
+    click AgentActorBehavior href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/actor_agents.obs" "actor_agents.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/agent.obs" target="_blank" rel="noopener"><code>agent.obs</code></a></td><td data-label="Classes in the diagram"><code>AgentScope</code>, <code>AgentTraceSink</code>, <code>AgentApprover</code>, <code>AgentObserver</code>, <code>AgentTraceBuffer</code>, <code>Agent</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/actor.obs" target="_blank" rel="noopener"><code>actor.obs</code></a></td><td data-label="Classes in the diagram"><code>ActorBehavior</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/actor_agents.obs" target="_blank" rel="noopener"><code>actor_agents.obs</code></a></td><td data-label="Classes in the diagram"><code>AgentActorBehavior</code></td></tr>
+     </tbody>
+    </table>
+    <h2 id="retrieval-rag">Retrieval (RAG)</h2>
+<pre class="mermaid">classDiagram
+    direction LR
+    class RagPipeline {
+        +AddText(source, text) RagAdded
+        +Retrieve(question) RagRetrieved
+        +Answer(question) RagAnswer
+    }
+    RagPipeline --&gt; AiEmbedder
+    RagPipeline --&gt; AiModel
+    RagPipeline --&gt; RagChunker
+    RagPipeline --&gt; RagIndex
+    RagIndex --&gt; VectorIndex
+    AiStatus &lt;|-- RagAnswer
+    click RagPipeline href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"
+    click AiEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click RagChunker href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"
+    click RagIndex href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"
+    click VectorIndex href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_vector.obs" "ml_vector.obs"
+    click AiStatus href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click RagAnswer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" target="_blank" rel="noopener"><code>rag.obs</code></a></td><td data-label="Classes in the diagram"><code>RagPipeline</code>, <code>RagChunker</code>, <code>RagIndex</code>, <code>RagAnswer</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiEmbedder</code>, <code>AiModel</code>, <code>AiStatus</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_vector.obs" target="_blank" rel="noopener"><code>ml_vector.obs</code></a></td><td data-label="Classes in the diagram"><code>VectorIndex</code></td></tr>
+     </tbody>
+    </table>
+    <p>Any <code>AiEmbedder</code> and any <code>AiModel</code> fit. The library adds stand-ins that need nothing, and adapters for local models:</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    AiEmbedder &lt;|-- RagHashEmbedder
+    AiEmbedder &lt;|-- RagBertEmbedder
+    AiEmbedder &lt;|-- RagClipImageEmbedder
+    AiModel &lt;|-- RagStubGenerator
+    RagBertEmbedder --&gt; BertEmbedder
+    RagClipImageEmbedder --&gt; ClipEncoder
+    click AiEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click RagHashEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"
+    click RagBertEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag_adapters.obs" "rag_adapters.obs"
+    click RagClipImageEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag_adapters.obs" "rag_adapters.obs"
+    click AiModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" "ai_api.obs"
+    click RagStubGenerator href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" "rag.obs"
+    click BertEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_bert.obs" "local_models_bert.obs"
+    click ClipEncoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_clip.obs" "ml_clip.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api.obs" target="_blank" rel="noopener"><code>ai_api.obs</code></a></td><td data-label="Classes in the diagram"><code>AiEmbedder</code>, <code>AiModel</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag.obs" target="_blank" rel="noopener"><code>rag.obs</code></a></td><td data-label="Classes in the diagram"><code>RagHashEmbedder</code>, <code>RagStubGenerator</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/rag_adapters.obs" target="_blank" rel="noopener"><code>rag_adapters.obs</code></a></td><td data-label="Classes in the diagram"><code>RagBertEmbedder</code>, <code>RagClipImageEmbedder</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_bert.obs" target="_blank" rel="noopener"><code>local_models_bert.obs</code></a></td><td data-label="Classes in the diagram"><code>BertEmbedder</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_clip.obs" target="_blank" rel="noopener"><code>ml_clip.obs</code></a></td><td data-label="Classes in the diagram"><code>ClipEncoder</code></td></tr>
+     </tbody>
+    </table>
+    <h2 id="local-models">Local models</h2>
+    <p>The bundle <code>API.LocalModels</code> runs models in your process over <a href="doc_native_boundary.html#onnx-runtime">ONNX Runtime</a>. Its classes are split over several <code>local_models_*.obs</code> files that build into one library. Page: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md" target="_blank" rel="noopener">local models</a>.</p>
+    <h3 id="text">Text</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class TextGenerator {
+        +Chat(chat, options) TextReply
+        +Complete(prompt, options) TextReply
+        +Stream(chat, options) TextStream
+        +Close()
+    }
+    class TextStream {
+        +HasNext() Bool
+        +Next() String
+        +GetReply() TextReply
+    }
+    TextGenerator --&gt; Session : model
+    TextGenerator --&gt; TextTokenizer
+    TextGenerator --&gt; ChatTemplate
+    TextGenerator --&gt; VisionLanguage : pictures
+    TextGenerator ..&gt; ChatPrompt : takes
+    TextGenerator ..&gt; TextStream : returns
+    TextStream --&gt; TokenGenerator
+    TextStream --&gt; TokenizerStream
+    click TextGenerator href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_text.obs" "local_models_text.obs"
+    click TextStream href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_text.obs" "local_models_text.obs"
+    click Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click TextTokenizer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_tokenizer.obs" "local_models_tokenizer.obs"
+    click ChatTemplate href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_template.obs" "local_models_template.obs"
+    click VisionLanguage href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" "local_models_vlm.obs"
+    click ChatPrompt href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_template.obs" "local_models_template.obs"
+    click TokenGenerator href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click TokenizerStream href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_tokenizer.obs" "local_models_tokenizer.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_text.obs" target="_blank" rel="noopener"><code>local_models_text.obs</code></a></td><td data-label="Classes in the diagram"><code>TextGenerator</code>, <code>TextStream</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Classes in the diagram"><code>Session</code>, <code>TokenGenerator</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_tokenizer.obs" target="_blank" rel="noopener"><code>local_models_tokenizer.obs</code></a></td><td data-label="Classes in the diagram"><code>TextTokenizer</code>, <code>TokenizerStream</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_template.obs" target="_blank" rel="noopener"><code>local_models_template.obs</code></a></td><td data-label="Classes in the diagram"><code>ChatTemplate</code>, <code>ChatPrompt</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" target="_blank" rel="noopener"><code>local_models_vlm.obs</code></a></td><td data-label="Classes in the diagram"><code>VisionLanguage</code></td></tr>
+     </tbody>
+    </table>
+    <p>A model that reads pictures also has <code>VisionLanguage</code>, with one processor per model family:</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class VisionLanguage {
+        &lt;&lt;private&gt;&gt;
+    }
+    class PictureProcessor {
+        &lt;&lt;private&gt;&gt;
+        +Prepare(image, pixels)* Picture
+    }
+    VisionLanguage --&gt; Session
+    VisionLanguage --&gt; PictureProcessor
+    PictureProcessor &lt;|-- Phi3VProcessor
+    PictureProcessor &lt;|-- Idefics3Processor
+    click VisionLanguage href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" "local_models_vlm.obs"
+    click PictureProcessor href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" "local_models_vlm.obs"
+    click Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click Phi3VProcessor href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" "local_models_vlm.obs"
+    click Idefics3Processor href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" "local_models_vlm.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vlm.obs" target="_blank" rel="noopener"><code>local_models_vlm.obs</code></a></td><td data-label="Classes in the diagram"><code>VisionLanguage</code>, <code>PictureProcessor</code>, <code>Phi3VProcessor</code>, <code>Idefics3Processor</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Classes in the diagram"><code>Session</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="text-embeddings-and-classification">Text embeddings and classification</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class BertEmbedder {
+        +Embed(texts) Float[,]
+        +Close()
+    }
+    class TextClassifier {
+        +Classify(text) Prediction
+        +Close()
+    }
+    class SubwordTokenizer {
+        &lt;&lt;interface&gt;&gt;
+    }
+    BertEmbedder --&gt; Session
+    BertEmbedder --&gt; WordPieceTokenizer
+    TextClassifier --&gt; Session
+    TextClassifier --&gt; WordPieceTokenizer
+    SubwordTokenizer &lt;|.. WordPieceTokenizer
+    click BertEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_bert.obs" "local_models_bert.obs"
+    click TextClassifier href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_bert.obs" "local_models_bert.obs"
+    click SubwordTokenizer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/nlp.obs" "nlp.obs"
+    click Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click WordPieceTokenizer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/nlp.obs" "nlp.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_bert.obs" target="_blank" rel="noopener"><code>local_models_bert.obs</code></a></td><td data-label="Classes in the diagram"><code>BertEmbedder</code>, <code>TextClassifier</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/nlp.obs" target="_blank" rel="noopener"><code>nlp.obs</code></a></td><td data-label="Classes in the diagram"><code>SubwordTokenizer</code>, <code>WordPieceTokenizer</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Classes in the diagram"><code>Session</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="vision">Vision</h3>
+    <p>Each vision class holds a <code>VisionModel</code>, which reads the model folder, hands the image bytes to native code to be decoded and prepared, and runs the model.</p>
+<pre class="mermaid">classDiagram
+    direction LR
+    class ImageClassifier {
+        +Classify(image) Prediction
+    }
+    class ImageEmbedder {
+        +Embed(image) Float[]
+    }
+    class FaceEmbedder {
+        +Embed(image, face) Float[]
+    }
+    class VisionModel {
+        &lt;&lt;private&gt;&gt;
+        +Run(image, outputs, input) Vector
+    }
+    ImageClassifier --&gt; VisionModel
+    ImageEmbedder --&gt; VisionModel
+    FaceEmbedder --&gt; VisionModel
+    VisionModel --&gt; Session
+    VisionModel --&gt; ImagePreprocessor
+    click ImageClassifier href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click ImageEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click FaceEmbedder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click VisionModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click ImagePreprocessor href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_image.obs" "local_models_image.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" target="_blank" rel="noopener"><code>local_models_vision.obs</code></a></td><td data-label="Classes in the diagram"><code>ImageClassifier</code>, <code>ImageEmbedder</code>, <code>FaceEmbedder</code>, <code>VisionModel</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Classes in the diagram"><code>Session</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_image.obs" target="_blank" rel="noopener"><code>local_models_image.obs</code></a></td><td data-label="Classes in the diagram"><code>ImagePreprocessor</code></td></tr>
+     </tbody>
+    </table>
+    <p>Models whose output needs reading (boxes, masks, poses) take a decoder. Implement the interface to support a model with a different output.</p>
+<pre class="mermaid">classDiagram
+    direction TB
+    class ObjectDetector {
+        +Detect(image, threshold) ObjectBox[]
+    }
+    class FaceDetector {
+        +Detect(image, threshold) ObjectBox[]
+    }
+    class Detecting {
+        &lt;&lt;private&gt;&gt;
+    }
+    class DetectionDecoder {
+        &lt;&lt;interface&gt;&gt;
+        +Decode(outputs, input_width, input_height, threshold)* ObjectBox[]
+    }
+    ObjectDetector --&gt; Detecting
+    FaceDetector --&gt; Detecting
+    Detecting --&gt; VisionModel
+    Detecting --&gt; DetectionDecoder
+    DetectionDecoder &lt;|.. YoloV8Decoder
+    DetectionDecoder &lt;|.. ScrfdDecoder
+    click ObjectDetector href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click FaceDetector href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click Detecting href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click DetectionDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click VisionModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click YoloV8Decoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click ScrfdDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" target="_blank" rel="noopener"><code>local_models_vision.obs</code></a></td><td data-label="Classes in the diagram"><code>ObjectDetector</code>, <code>FaceDetector</code>, <code>Detecting</code>, <code>DetectionDecoder</code>, <code>VisionModel</code>, <code>YoloV8Decoder</code>, <code>ScrfdDecoder</code></td></tr>
+     </tbody>
+    </table>
+<pre class="mermaid">classDiagram
+    direction LR
+    class ImageSegmenter {
+        +Segment(image) SegmentationMask
+    }
+    class PoseEstimator {
+        +Estimate(image, threshold) Pose[]
+    }
+    ImageSegmenter --&gt; VisionModel
+    ImageSegmenter --&gt; SegmentationDecoder
+    PoseEstimator --&gt; VisionModel
+    PoseEstimator --&gt; PoseDecoder
+    PoseEstimator --&gt; KeypointDecoder
+    SegmentationDecoder &lt;|.. ClassScoresDecoder
+    PoseDecoder &lt;|.. YoloV8PoseDecoder
+    KeypointDecoder &lt;|.. HeatmapDecoder
+    click ImageSegmenter href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click PoseEstimator href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click VisionModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"
+    click SegmentationDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click PoseDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click KeypointDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click ClassScoresDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click YoloV8PoseDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"
+    click HeatmapDecoder href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" "local_models_segment_pose.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_segment_pose.obs" target="_blank" rel="noopener"><code>local_models_segment_pose.obs</code></a></td><td data-label="Classes in the diagram"><code>ImageSegmenter</code>, <code>PoseEstimator</code>, <code>SegmentationDecoder</code>, <code>PoseDecoder</code>, <code>KeypointDecoder</code>, <code>ClassScoresDecoder</code>, <code>YoloV8PoseDecoder</code>, <code>HeatmapDecoder</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" target="_blank" rel="noopener"><code>local_models_vision.obs</code></a></td><td data-label="Classes in the diagram"><code>VisionModel</code></td></tr>
+     </tbody>
+    </table>
+    <h3 id="getting-and-keeping-model-files">Getting and keeping model files</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class ModelStore {
+        +Add(name, repo, files) String
+        +Fetch(name) String
+        +Update(name) Bool
+    }
+    class ModelCache {
+        +List() Vector
+        +Verify(repo, commit) Bool
+        +Remove(repo, commit) Bool
+    }
+    class HubClient {
+        +Download(repo, file) String
+        +Snapshot(repo, files) String
+    }
+    ModelStore --&gt; HubClient
+    ModelCache --&gt; HubClient
+    ModelCache ..&gt; CachedModel : lists
+    click ModelStore href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_store.obs" "local_models_store.obs"
+    click ModelCache href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_store.obs" "local_models_store.obs"
+    click HubClient href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_hub.obs" "ai_hub.obs"
+    click CachedModel href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_store.obs" "local_models_store.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_store.obs" target="_blank" rel="noopener"><code>local_models_store.obs</code></a></td><td data-label="Classes in the diagram"><code>ModelStore</code>, <code>ModelCache</code>, <code>CachedModel</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_hub.obs" target="_blank" rel="noopener"><code>ai_hub.obs</code></a></td><td data-label="Classes in the diagram"><code>HubClient</code></td></tr>
+     </tbody>
+    </table>
+    <p><code>ModelStore</code> keeps a lock file of the exact files a project uses; <code>HubClient</code> (bundle <code>System.AI.Hub</code>) downloads them from the Hugging Face Hub.</p>
+    <h3 id="one-engine-interface-local-or-remote">One engine interface, local or remote</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class Engine {
+        &lt;&lt;interface&gt;&gt;
+        +Run(inputs)* Vector
+        +Close()*
+    }
+    class OnnxEngine {
+        +Run(inputs) Vector
+    }
+    class HttpEngine {
+        +Run(inputs) Vector
+    }
+    Engine &lt;|.. OnnxEngine
+    Engine &lt;|.. HttpEngine
+    OnnxEngine --&gt; Session
+    click Engine href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/models.obs" "models.obs"
+    click OnnxEngine href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click HttpEngine href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/inference.obs" "inference.obs"
+    click Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/models.obs" target="_blank" rel="noopener"><code>models.obs</code></a></td><td data-label="Classes in the diagram"><code>Engine</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Classes in the diagram"><code>OnnxEngine</code>, <code>Session</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/inference.obs" target="_blank" rel="noopener"><code>inference.obs</code></a></td><td data-label="Classes in the diagram"><code>HttpEngine</code></td></tr>
+     </tbody>
+    </table>
+    <p><code>OnnxEngine</code> runs a model file in your process; <code>HttpEngine</code> sends the same tensors to an inference server.</p>
+    <h3 id="speech">Speech</h3>
+    <p>Speech recognition and speech synthesis classes are <strong>not built</strong>. <a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_SPEECH.md" target="_blank" rel="noopener">DESIGN_SPEECH.md</a> has the design. What exists in the tree are parts they would use: the <code>TextNormalizer</code> class (<a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_normalizer.obs" target="_blank" rel="noopener"><code>local_models_normalizer.obs</code></a>), which nothing calls yet, and native headers in <a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/onnx/eq" target="_blank" rel="noopener"><code>core/lib/onnx/eq</code></a> that no library function reaches. Audio that does work today is MP3 encoding (<a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lame.obs" target="_blank" rel="noopener"><code>lame.obs</code></a>) and SDL playback (<a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl2.obs" target="_blank" rel="noopener"><code>sdl2.obs</code></a>).</p>
+    <h2 id="web-servers-and-clients">Web servers and clients</h2>
+    <p>HTTP/1.1 is written in Objeck over the VM's sockets. See <a href="doc_native_boundary.html#networking-tls-and-compression-built-into-the-vm">where the native code starts</a>.</p>
+    <h3 id="server">Server</h3>
+<pre class="mermaid">classDiagram
+    direction TB
+    class WebServer {
+        +Serve(callback, port)$
+        +ServeSecure(filename)$
+        +Stop()$
+    }
+    class HttpRequestHandler {
+        +ProcessGet(request, response)* Bool
+        +ProcessPost(request, response)* Bool
+    }
+    class Handler {
+        +Process(request, response)* Bool
+    }
+    Thread &lt;|-- HttpRequestHandler
+    Thread &lt;|-- HttpsRequestHandler
+    HttpRequestHandler &lt;|-- Handler
+    HttpRequestHandler &lt;|-- McpRequestHandler
+    WebServer ..&gt; HttpRequestHandler : starts
+    click WebServer href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" "net_server.obs"
+    click HttpRequestHandler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" "net_server.obs"
+    click Handler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/web_server.obs" "web_server.obs"
+    click Thread href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click HttpsRequestHandler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" "net_server.obs"
+    click McpRequestHandler href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" "net_server.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" target="_blank" rel="noopener"><code>net_server.obs</code></a></td><td data-label="Classes in the diagram"><code>WebServer</code>, <code>HttpRequestHandler</code>, <code>HttpsRequestHandler</code>, <code>McpRequestHandler</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/web_server.obs" target="_blank" rel="noopener"><code>web_server.obs</code></a></td><td data-label="Classes in the diagram"><code>Handler</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" target="_blank" rel="noopener"><code>lang.obs</code></a></td><td data-label="Classes in the diagram"><code>Thread</code></td></tr>
+     </tbody>
+    </table>
+    <p>You write one subclass. <code>Web.Server.Handler</code> has a single <code>Process</code> method; <code>Web.HTTP.Server.HttpRequestHandler</code> has one per verb; <code>McpRequestHandler</code> serves MCP. HTTPS uses a subclass of <code>HttpsRequestHandler</code>.</p>
+    <h3 id="client">Client</h3>
+<pre class="mermaid">classDiagram
+    direction LR
+    class HttpClient {
+        +Get(url) Response
+        +Post(url, data, content_type) Response
+    }
+    class HttpsClient {
+        +Get(url) Response
+        +StreamPost(url, data, content_type) SSEStream
+    }
+    class Http2Client
+    class Http3Client
+    HttpClient ..&gt; TCPSocket : uses
+    HttpsClient ..&gt; TCPSecureSocket : uses
+    HttpsClient ..&gt; SSEStream : returns
+    Http2Client --&gt; Http2Session
+    Http3Client --&gt; Http3Session
+    click HttpClient href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net.obs" "net.obs"
+    click HttpsClient href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_secure.obs" "net_secure.obs"
+    click Http2Client href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_h2.obs" "net_h2.obs"
+    click Http3Client href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_quic.obs" "net_quic.obs"
+    click TCPSocket href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click TCPSecureSocket href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click SSEStream href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_common.obs" "net_common.obs"
+    click Http2Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click Http3Session href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Source</th><th>Classes in the diagram</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net.obs" target="_blank" rel="noopener"><code>net.obs</code></a></td><td data-label="Classes in the diagram"><code>HttpClient</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_secure.obs" target="_blank" rel="noopener"><code>net_secure.obs</code></a></td><td data-label="Classes in the diagram"><code>HttpsClient</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_h2.obs" target="_blank" rel="noopener"><code>net_h2.obs</code></a></td><td data-label="Classes in the diagram"><code>Http2Client</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_quic.obs" target="_blank" rel="noopener"><code>net_quic.obs</code></a></td><td data-label="Classes in the diagram"><code>Http3Client</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" target="_blank" rel="noopener"><code>lang.obs</code></a></td><td data-label="Classes in the diagram"><code>TCPSocket</code>, <code>TCPSecureSocket</code>, <code>Http2Session</code>, <code>Http3Session</code></td></tr>
+      <tr><td data-label="Source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_common.obs" target="_blank" rel="noopener"><code>net_common.obs</code></a></td><td data-label="Classes in the diagram"><code>SSEStream</code></td></tr>
+     </tbody>
+    </table>
+    <h2 id="collections">Collections</h2>
+    <p>The collections have no class hierarchy to learn: <code>Vector</code>, <code>Hash</code>, <code>Map</code>, <code>Set</code> and the rest are separate generic classes in <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/gen_collect.obs" target="_blank" rel="noopener"><code>gen_collect.obs</code></a>. What keyed collections share is the <code>System.Compare</code> interface on their keys. To choose one, read the <a href="doc_collections.html">collections guide</a>.</p>
+<!-- content:end -->
+   </div>
+   <nav class="toc" aria-label="On this page">
+    <p class="nav-title">On this page</p>
+    <ul><li><a href="#start-here">Start here</a></li><li><a href="#the-ai-provider-api">The AI provider API</a></li><li><a href="#agents">Agents</a></li><li><a href="#retrieval-rag">Retrieval (RAG)</a></li><li><a href="#local-models">Local models</a></li><li><a href="#web-servers-and-clients">Web servers and clients</a></li><li><a href="#collections">Collections</a></li></ul>
+   </nav>
+  </div>
+  </main>
+  <footer class="site-footer">
+   <div class="wrap">
+    <nav aria-label="Footer"><ul class="footer-links">
+     <li><a href="https://playground.objeck.org">Playground</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/releases/latest">Download</a></li>
+     <li><a href="https://www.objeck.org/api/latest/index.html">API reference</a></li>
+     <li><a href="ai_guide.html">AI &amp; ML guide</a></li>
+     <li><a href="readme.html">Changelog</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang">GitHub</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/discussions">Discussions</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/issues">Issues</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/LICENSE">License</a></li>
+    </ul></nav>
+    <div class="footer-base">
+     <p>&copy; 2026 Randy Hollines. All Rights Reserved.</p>
+     <a class="powered" href="https://github.com/objeck/objeck-lang" title="This site is served by Objeck's own web server">Powered by <img src="style/objeck-logo-sm.png" alt="Objeck" width="52" height="20"></a>
+    </div>
+   </div>
+  </footer>
+  <script src="style/site.js"></script>
+ </body>
+</html>

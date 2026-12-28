@@ -12,7 +12,7 @@ of words, so it matches shared words and not meaning) and the model is RagStubGe
 those two objects with any AiEmbedder and AiModel of API.AI, for example OllamaEmbedder and
 OllamaModel, and nothing else changes.
 
-  compile: obc -src rag_demo.obs -lib rag,ml_vector,@ai_api
+  compile: obc -src rag_demo.obs -lib "rag,ml_vector,@ai_api"
   run:     obr rag_demo.obe
            obr rag_demo.obe "how do I save an index"
 ~#

@@ -33,7 +33,7 @@ class Quickstart {
 }
 ```
 
-Compile with `obc -src quickstart.obs -lib rag,ml_vector,@ai_api`. It prints:
+Compile with `obc -src quickstart.obs -lib "rag,ml_vector,@ai_api"`. It prints:
 
 ```
 The virtual machine has a generational garbage collector. [1]
@@ -275,7 +275,7 @@ class Real {
 }
 ```
 
-Compile with `-lib rag,ml_vector,@ai_api`. This one needs a running Ollama server with the two models pulled, so unlike the examples above it was compiled but not run against a model; with no server it prints `embedder: no response from the Ollama server at http://localhost:11434` and ends. `rag_ollama_test` runs the same two classes against a fake server on loopback, a whole pipeline with record and replay.
+Compile with `-lib "rag,ml_vector,@ai_api"`. This one needs a running Ollama server with the two models pulled, so unlike the examples above it was compiled but not run against a model; with no server it prints `embedder: no response from the Ollama server at http://localhost:11434` and ends. `rag_ollama_test` runs the same two classes against a fake server on loopback, a whole pipeline with record and replay.
 
 > **Experimental (`rag_adapters`):** API may change.
 
@@ -335,7 +335,7 @@ The name is what a recording keeps for the model: give each model its own. A rec
 `programs/examples/rag_demo.obs` indexes three small documents, answers four questions (one the documents do not cover), saves the index, loads it into a fresh pipeline and asks again, with no key or model:
 
 ```
-obc -src rag_demo.obs -lib rag,ml_vector,@ai_api
+obc -src rag_demo.obs -lib "rag,ml_vector,@ai_api"
 obr rag_demo.obe
 obr rag_demo.obe "how do I save an index"
 ```

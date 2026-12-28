@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+ <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Objeck and native code: where each library's work happens — Objeck Language</title>
+  <meta name="description" content="Most of the standard library is Objeck. Where a library needs a third-party engine or the operating system, the work crosses into C++. This page shows, for each of those libraries, what is done on each side, the files on the way, and who ow">
+  <meta name="color-scheme" content="dark light">
+  <link rel="canonical" href="https://www.objeck.org/doc_native_boundary.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Objeck">
+  <meta property="og:title" content="Objeck and native code: where each library&#x27;s work happens — Objeck Language">
+  <meta property="og:description" content="Most of the standard library is Objeck. Where a library needs a third-party engine or the operating system, the work crosses into C++. This page shows, for each of those libraries, what is done on each side, the files on the way, and who ow">
+  <meta property="og:url" content="https://www.objeck.org/doc_native_boundary.html">
+  <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Objeck: an agentic language and runtime. A function with a @tool doc comment, served over MCP.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="style/favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="style/site.css">
+  <script>document.documentElement.className = "js";</script>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs';
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'loose' });
+    await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true });
+    document.querySelectorAll('pre.mermaid svg').forEach(function (s) {
+      var w = s.viewBox.baseVal && s.viewBox.baseVal.width;
+      if (w) s.style.minWidth = Math.round(w * 0.7) + 'px';
+    });
+    var at = location.hash && document.getElementById(location.hash.slice(1));
+    if (at) at.scrollIntoView();
+  </script>
+ </head>
+ <body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+   <div class="bar">
+    <a class="brand" href="index.html" aria-label="Objeck home"><img src="style/objeck-logo-sm.png" alt="Objeck" width="94" height="36"></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+     <ul>
+     <li><a href="start.html">Get started</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="learn.html">Learn</a></li>
+     <li><a href="docs.html" aria-current="page">Docs</a></li>
+     <li><a href="libraries.html">Libraries</a></li>
+     <li><a href="community.html">Community</a></li>
+     </ul>
+    </nav>
+    <div class="bar-actions">
+     <a class="link" href="https://github.com/objeck/objeck-lang">GitHub</a>
+     <a class="btn btn-primary btn-small" href="https://playground.objeck.org">Playground</a>
+    </div>
+   </div>
+  </header>
+  <main id="main" tabindex="-1">
+   <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li><a href="docs.html">Docs</a></li><li><a href="docs.html#how-it-works">How it works</a></li><li aria-current="page">Objeck and native code: where each library's work happens</li></ol></nav>
+  <div class="layout has-side has-toc">
+   <nav class="sidebar" aria-label="Documentation sections">
+    <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_class_map.html">Class maps: finding your way through the libraries</a></li><li><a href="doc_native_boundary.html" aria-current="page">Objeck and native code: where each library's work happens</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
+    <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
+    <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
+    <p class="nav-title">Contributing</p><ul><li><a href="doc_intrinsic.html">Adding an intrinsic (a new trap)</a></li><li><a href="doc_instruction_set.html">The instruction table</a></li><li><a href="doc_regression.html">Objeck Language Regression Test Suite</a></li><li><a href="doc_fuzz.html">Loader fuzz targets</a></li></ul>
+    <p class="nav-title">Tools</p><ul><li><a href="doc_editors.html">Editor &amp; IDE Support</a></li><li><a href="doc_lsp.html">Debian / Ubuntu</a></li><li><a href="doc_sublime.html">Objeck LSP</a></li><li><a href="doc_deploy_examples.html">Objeck example programs</a></li><li><a href="doc_checkers.html">Checkers: a game, a thinking computer and a music box, all in Objeck</a></li></ul>
+    <p class="nav-title">Releases</p><ul><li><a href="readme.html">Release notes and install</a></li><li><a href="doc_changelog.html">Changelog</a></li></ul>
+   </nav>
+   <div class="content">
+<!-- content:start -->
+    <h1 class="page-title">Objeck and native code: where each library's work happens</h1>
+    <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/NATIVE_BOUNDARY.md" target="_blank" rel="noopener">View docs/NATIVE_BOUNDARY.md on GitHub</a></p>
+    <p class="page-lead">Most of the standard library is Objeck. Where a library needs a third-party engine or the operating system, the work crosses into C++. This page shows, for each of those libraries, what is done on each side, the files on the way, and who owns the data. For the classes themselves see <a href="doc_class_map.html">Class maps</a>; to write a native library of your own see <a href="doc_native_interface.html">native_interface.md</a>.</p>
+
+    <p>One word to watch: a method marked <code>native</code> in Objeck source (<code>method : native : ...</code>) is <strong>Objeck</strong> that is compiled to machine code on its first call. It is not C++.</p>
+    <h2 id="two-ways-into-native-code">Two ways into native code</h2>
+<pre class="mermaid">flowchart TB
+    OBS["An Objeck class&lt;br/&gt;in a .obl library"]
+    OBS --&gt;|"DllProxy-&gt;CallFunction"| LOAD["obr loads&lt;br/&gt;lib/native/libobjk_*"]
+    OBS --&gt;|"a TRAP instruction"| TRAP["code already&lt;br/&gt;inside obr"]
+    LOAD --&gt; TP1["ONNX Runtime, OpenCV,&lt;br/&gt;SDL2, mbedTLS, ODBC,&lt;br/&gt;LAME, Eigen"]
+    TRAP --&gt; TP2["the operating system,&lt;br/&gt;mbedTLS, nghttp2,&lt;br/&gt;HTTP/3 engine, zlib"]
+    click OBS href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/README.md" "Library sources"
+    click LOAD href "doc_native_interface.html" "The native interface"
+    click TRAP href "https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" "Trap handlers"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th></th><th>Native module</th><th>Built into the VM</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="">Used by</td><td data-label="Native module">ONNX, OpenCV, crypto, ODBC, SDL, audio, machine learning, diagnostics</td><td data-label="Built into the VM">files, sockets, TLS, HTTP/2, HTTP/3, compression, threads, time</td></tr>
+      <tr><td data-label="">Objeck side</td><td data-label="Native module"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" target="_blank" rel="noopener"><code>DllProxy</code></a>: <code>New("libobjk_x")</code>, then <code>CallFunction(name, args)</code></td><td data-label="Built into the VM">a method of <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" target="_blank" rel="noopener"><code>lang.obs</code></a> that the compiler turns into a <code>TRAP</code></td></tr>
+      <tr><td data-label="">VM side</td><td data-label="Native module"><a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/interpreter.cpp" target="_blank" rel="noopener"><code>interpreter.cpp</code></a> loads the file and looks the function up <strong>by name</strong></td><td data-label="Built into the VM"><a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" target="_blank" rel="noopener"><code>common.cpp</code></a>, numbered by <a href="https://github.com/objeck/objeck-lang/blob/master/core/shared/trap_table.h" target="_blank" rel="noopener"><code>trap_table.h</code></a></td></tr>
+      <tr><td data-label="">Native side</td><td data-label="Native module"><code>void name(VMContext&amp;)</code> exported by the module (<a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/lib_api.h" target="_blank" rel="noopener"><code>lib_api.h</code></a>)</td><td data-label="Built into the VM">a C++ handler</td></tr>
+      <tr><td data-label="">Loaded</td><td data-label="Native module">at the program's first call, so a program that never calls pays nothing</td><td data-label="Built into the VM">always</td></tr>
+     </tbody>
+    </table>
+    <p>The name is the only link between an Objeck method and a module function: nothing checks the argument list, so both sides must change together.</p>
+    <h2 id="the-modules">The modules</h2>
+    <p>Each module is built from one folder of <code>core/lib</code> and ships as <code>lib/native/libobjk_&lt;name&gt;</code> (<code>.dll</code>, <code>.so</code> or <code>.dylib</code>).</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Objeck source</th><th>Native source</th><th>Module</th><th>Third-party code</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/onnx" target="_blank" rel="noopener"><code>core/lib/onnx</code></a></td><td data-label="Module"><code>libobjk_onnx</code></td><td data-label="Third-party code">ONNX Runtime, OpenCV</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/opencv.obs" target="_blank" rel="noopener"><code>opencv.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/opencv" target="_blank" rel="noopener"><code>core/lib/opencv</code></a></td><td data-label="Module"><code>libobjk_opencv</code></td><td data-label="Third-party code">OpenCV</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/cipher.obs" target="_blank" rel="noopener"><code>cipher.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/crypto" target="_blank" rel="noopener"><code>core/lib/crypto</code></a></td><td data-label="Module"><code>libobjk_crypto</code></td><td data-label="Third-party code">mbedTLS</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/odbc.obs" target="_blank" rel="noopener"><code>odbc.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/odbc" target="_blank" rel="noopener"><code>core/lib/odbc</code></a></td><td data-label="Module"><code>libobjk_odbc</code></td><td data-label="Third-party code">the ODBC driver manager</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl2.obs" target="_blank" rel="noopener"><code>sdl2.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl_gl.obs" target="_blank" rel="noopener"><code>sdl_gl.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/sdl" target="_blank" rel="noopener"><code>core/lib/sdl</code></a></td><td data-label="Module"><code>libobjk_sdl</code></td><td data-label="Third-party code">SDL2 with image, mixer and ttf; OpenGL</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lame.obs" target="_blank" rel="noopener"><code>lame.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/lame" target="_blank" rel="noopener"><code>core/lib/lame</code></a></td><td data-label="Module"><code>libobjk_lame</code></td><td data-label="Third-party code">LAME</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_core.obs" target="_blank" rel="noopener"><code>ml_core.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_sparse.obs" target="_blank" rel="noopener"><code>ml_sparse.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_cnn.obs" target="_blank" rel="noopener"><code>ml_cnn.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/nlp.obs" target="_blank" rel="noopener"><code>nlp.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/matrix" target="_blank" rel="noopener"><code>core/lib/matrix</code></a></td><td data-label="Module"><code>libobjk_ml</code></td><td data-label="Third-party code">Eigen, plus its own SIMD kernels</td></tr>
+      <tr><td data-label="Objeck source"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/diags.obs" target="_blank" rel="noopener"><code>diags.obs</code></a></td><td data-label="Native source"><a href="https://github.com/objeck/objeck-lang/tree/master/core/lib/diags" target="_blank" rel="noopener"><code>core/lib/diags</code></a></td><td data-label="Module"><code>libobjk_diags</code></td><td data-label="Third-party code">the compiler's own front end</td></tr>
+     </tbody>
+    </table>
+    <p>Everything else in <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/README.md" target="_blank" rel="noopener"><code>lib_src</code></a>, including JSON, XML, regular expressions, CSV, Query, the tokenizers, the AI provider API, agents and the web server, has no module of its own: it is Objeck, reaching native code only through the VM or through one of the libraries above.</p>
+    <h2 id="who-owns-the-data">Who owns the data</h2>
+    <table class="ref-table">
+     <thead>
+      <tr><th>What crosses</th><th>What happens</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="What crosses"><code>Int</code>, <code>Float</code></td><td data-label="What happens">read from the argument array; a result is written back into it</td></tr>
+      <tr><td data-label="What crosses"><code>String</code></td><td data-label="What happens">read as wide characters; converted to UTF-8 where the third-party API wants bytes</td></tr>
+      <tr><td data-label="What crosses">Arrays</td><td data-label="What happens">stay on the Objeck heap and do not move; a module reads them in place or copies them, as the sections below say</td></tr>
+      <tr><td data-label="What crosses">Returned objects and arrays</td><td data-label="What happens">created by the module <strong>on the Objeck heap</strong>, in the old generation, and collected like any other</td></tr>
+      <tr><td data-label="What crosses">Native resources (a model session, a database connection, a window)</td><td data-label="What happens">stay in native memory; the Objeck object holds an <code>Int</code> handle, and <code>Close</code> releases it</td></tr>
+      <tr><td data-label="What crosses">A long call</td><td data-label="What happens">the module parks the thread first, so other threads can collect garbage meanwhile, and does not touch Objeck memory until it is back</td></tr>
+     </tbody>
+    </table>
+    <h2 id="library-by-library">Library by library</h2>
+    <h3 id="onnx-runtime">ONNX Runtime</h3>
+    <p>Tensors you pass in are copied into native blocks, and the outputs are copied back into new Objeck arrays.</p>
+<pre class="mermaid">flowchart TB
+    A["API.Onnx.Session-&gt;Run&lt;br/&gt;Objeck: Tensor of Float[] or Int[]"]
+    B["onnx_run&lt;br/&gt;copies inputs to native blocks"]
+    C["ONNX Runtime&lt;br/&gt;CPU, DirectML, QNN or CoreML"]
+    D["new Objeck arrays&lt;br/&gt;one Tensor per output"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/common.h" "common.h"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/README.md" "ONNX module"</pre>
+    <p>An image takes a shorter path: the module gets the file's bytes (JPEG, PNG), decodes and prepares them with OpenCV and runs the model, without ever building the pixel tensor in Objeck.</p>
+<pre class="mermaid">flowchart TB
+    A["Session-&gt;RunImage&lt;br/&gt;Objeck: Byte[] of an image file"]
+    B["onnx_image_run&lt;br/&gt;OpenCV decodes, resizes,&lt;br/&gt;normalizes"]
+    C["ONNX Runtime"]
+    D["output tensors&lt;br/&gt;read by Objeck decoders"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/vision_run.h" "vision_run.h"
+    click D href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" "local_models_vision.obs"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Side</th><th>Files</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Side">Objeck</td><td data-label="Files"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" target="_blank" rel="noopener"><code>onnx.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_vision.obs" target="_blank" rel="noopener"><code>local_models_vision.obs</code></a></td></tr>
+      <tr><td data-label="Side">Native</td><td data-label="Files"><a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/common.h" target="_blank" rel="noopener"><code>common.h</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/vision_run.h" target="_blank" rel="noopener"><code>vision_run.h</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/onnx.cpp" target="_blank" rel="noopener"><code>onnx.cpp</code></a></td></tr>
+      <tr><td data-label="Side">Module</td><td data-label="Files"><code>libobjk_onnx</code>, described in <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/README.md" target="_blank" rel="noopener">core/lib/onnx</a></td></tr>
+     </tbody>
+    </table>
+    <p>Which execution providers exist depends on the build: the CPU everywhere, plus DirectML on Windows x64, QNN on Windows ARM64 and CoreML on macOS. The Linux release has the CPU only. See <a href="doc_dependencies.html">third_party_dependencies.md</a>.</p>
+    <h3 id="text-generation">Text generation</h3>
+    <p>The words are handled in Objeck and the numbers in native code: Objeck renders the chat template and turns text into token ids; the module runs the model one token at a time and keeps the key-value cache and the sampler.</p>
+<pre class="mermaid">flowchart TB
+    A["TextGenerator, in Objeck:&lt;br/&gt;ChatTemplate renders the chat,&lt;br/&gt;TextTokenizer makes token ids"]
+    B["TokenGenerator-&gt;Start, -&gt;Next"]
+    C["libobjk_onnx&lt;br/&gt;KV cache and sampling&lt;br/&gt;stay native"]
+    D["one token id back;&lt;br/&gt;Objeck decodes it to text"]
+    A --&gt; B --&gt; C --&gt; D
+    D --&gt;|"until done"| B
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_text.obs" "local_models_text.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/token_generator.h" "token_generator.h"</pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Side</th><th>Files</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Side">Objeck</td><td data-label="Files"><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_text.obs" target="_blank" rel="noopener"><code>local_models_text.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_template.obs" target="_blank" rel="noopener"><code>local_models_template.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/local_models_tokenizer.obs" target="_blank" rel="noopener"><code>local_models_tokenizer.obs</code></a></td></tr>
+      <tr><td data-label="Side">Native</td><td data-label="Files"><a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/token_generator.h" target="_blank" rel="noopener"><code>token_generator.h</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/eq/kv_buffer.h" target="_blank" rel="noopener"><code>kv_buffer.h</code></a></td></tr>
+     </tbody>
+    </table>
+    <h3 id="opencv">OpenCV</h3>
+    <p>An <code>API.OpenCV.Image</code> is an ordinary Objeck object: width, height, type and a <code>Byte[]</code> of pixels. Each operation copies the pixels into an OpenCV matrix and copies the result into a new <code>Image</code>, so there is nothing to close. Video capture and writers are native resources behind handles.</p>
+<pre class="mermaid">flowchart TB
+    A["Image-&gt;Load&lt;br/&gt;Objeck: file bytes or a path"]
+    B["libobjk_opencv&lt;br/&gt;OpenCV decodes"]
+    C["new Image object&lt;br/&gt;pixels copied into Byte[]"]
+    D["an operation on it:&lt;br/&gt;pixels copied to cv::Mat,&lt;br/&gt;result copied back"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/opencv.obs" "opencv.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/opencv/opencv.cpp" "opencv.cpp"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/lib/opencv/opencv.h" "opencv.h"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/opencv.obs" target="_blank" rel="noopener"><code>opencv.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/opencv/opencv.cpp" target="_blank" rel="noopener"><code>opencv.cpp</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/opencv/opencv.h" target="_blank" rel="noopener"><code>opencv.h</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/opencv.md" target="_blank" rel="noopener">OpenCV page</a>.</p>
+    <h3 id="cryptography">Cryptography</h3>
+    <p><code>Byte[]</code> in, new <code>Byte[]</code> out. The module reads the input where it is. <code>SHA256File</code> reads the file in native code, a piece at a time.</p>
+<pre class="mermaid">flowchart TB
+    A["Cipher.Hash, Encrypt, Decrypt&lt;br/&gt;Objeck: Byte[]"]
+    B["libobjk_crypto"]
+    C["mbedTLS"]
+    D["new Byte[] result"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/cipher.obs" "cipher.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/crypto/crypto.cpp" "crypto.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/cipher.obs" target="_blank" rel="noopener"><code>cipher.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/crypto/crypto.cpp" target="_blank" rel="noopener"><code>crypto.cpp</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/cipher.md" target="_blank" rel="noopener">cipher page</a>.</p>
+    <h3 id="databases-odbc">Databases (ODBC)</h3>
+    <p>Connections, statements and result sets are handles. Strings are converted to bytes for the driver and back.</p>
+<pre class="mermaid">flowchart TB
+    A["Database.ODBC.Connection&lt;br/&gt;Statement, ResultSet"]
+    B["libobjk_odbc"]
+    C["ODBC driver manager"]
+    D["the database's driver"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/odbc.obs" "odbc.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/odbc/odbc.cpp" "odbc.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/odbc.obs" target="_blank" rel="noopener"><code>odbc.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/odbc/odbc.cpp" target="_blank" rel="noopener"><code>odbc.cpp</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/odbc.md" target="_blank" rel="noopener">ODBC page</a>.</p>
+    <h3 id="graphics-input-and-sound-sdl2-and-opengl">Graphics, input and sound (SDL2 and OpenGL)</h3>
+    <p>Windows, textures, fonts and sounds live in SDL or on the GPU; Objeck objects hold handles to them. The game framework on top (sprites, scenes, cameras) is Objeck.</p>
+<pre class="mermaid">flowchart TB
+    A["sdl_game, plot_sdl&lt;br/&gt;all Objeck"]
+    B["sdl2 and sdl_gl classes&lt;br/&gt;hold Int handles"]
+    C["libobjk_sdl"]
+    D["SDL2, image, mixer, ttf&lt;br/&gt;OpenGL"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl_game.obs" "sdl_game.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl2.obs" "sdl2.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/lib/sdl/sdl.cpp" "sdl.cpp"
+    click D href "https://github.com/objeck/objeck-lang/blob/master/core/lib/sdl/sdl_handles.h" "sdl_handles.h"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl2.obs" target="_blank" rel="noopener"><code>sdl2.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/sdl_gl.obs" target="_blank" rel="noopener"><code>sdl_gl.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/sdl/sdl.cpp" target="_blank" rel="noopener"><code>sdl.cpp</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/sdl.md" target="_blank" rel="noopener">SDL2 page</a>, <a href="https://github.com/objeck/objeck-lang/blob/master/docs/opengl.md" target="_blank" rel="noopener">OpenGL</a>.</p>
+    <h3 id="mp3-encoding">MP3 encoding</h3>
+<pre class="mermaid">flowchart TB
+    A["Lame-&gt;PcmToMp3&lt;br/&gt;Objeck: PCM Byte[]"]
+    B["libobjk_lame"]
+    C["LAME"]
+    D["new Byte[] of MP3"]
+    A --&gt; B --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lame.obs" "lame.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/lib/lame/lame.cpp" "lame.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lame.obs" target="_blank" rel="noopener"><code>lame.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/lame/lame.cpp" target="_blank" rel="noopener"><code>lame.cpp</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/lame.md" target="_blank" rel="noopener">LAME page</a>.</p>
+    <h3 id="matrices-and-machine-learning">Matrices and machine learning</h3>
+    <p>Dense matrices are Objeck arrays: a call copies them into Eigen matrices and returns a new array. A sparse matrix is the other way round: it stays in native memory and the <code>SparseMatrix</code> object holds a handle. The models themselves are written in Objeck; the matrix arithmetic, the sparse operations, the convolution kernels and TF-IDF counting come from this module.</p>
+<pre class="mermaid">flowchart TB
+    A["System.ML and System.NLP&lt;br/&gt;models and training in Objeck"]
+    B["dense: Float[,] copied in,&lt;br/&gt;new Float[,] out"]
+    C["sparse: Objeck holds&lt;br/&gt;a handle"]
+    D["libobjk_ml&lt;br/&gt;Eigen and SIMD kernels"]
+    A --&gt; B --&gt; D
+    A --&gt; C --&gt; D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_core.obs" "ml_core.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_sparse.obs" "ml_sparse.obs"
+    click D href "https://github.com/objeck/objeck-lang/blob/master/core/lib/matrix/matrix.cpp" "matrix.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_core.obs" target="_blank" rel="noopener"><code>ml_core.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_sparse.obs" target="_blank" rel="noopener"><code>ml_sparse.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ml_cnn.obs" target="_blank" rel="noopener"><code>ml_cnn.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/matrix/matrix.cpp" target="_blank" rel="noopener"><code>matrix.cpp</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/matrix/sparse.h" target="_blank" rel="noopener"><code>sparse.h</code></a>; <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ml.md" target="_blank" rel="noopener">System.ML page</a>.</p>
+    <h3 id="compiler-diagnostics">Compiler diagnostics</h3>
+    <p>Used by the <a href="doc_lsp.html">language server</a>: the module is the compiler's scanner, parser and analyzer, and it returns the result as Objeck objects.</p>
+<pre class="mermaid">flowchart TB
+    A["Language server&lt;br/&gt;Objeck"]
+    B["System.Diagnostics&lt;br/&gt;diags.obs"]
+    C["libobjk_diags&lt;br/&gt;compiler front end"]
+    A --&gt; B --&gt; C
+    click A href "doc_lsp.html" "Language server"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/diags.obs" "diags.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/lib/diags/diags.cpp" "diags.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/diags.obs" target="_blank" rel="noopener"><code>diags.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/diags/diags.cpp" target="_blank" rel="noopener"><code>diags.cpp</code></a>.</p>
+    <h2 id="networking-tls-and-compression-built-into-the-vm">Networking, TLS and compression: built into the VM</h2>
+    <p>There is <strong>no networking module</strong>. Sockets, TLS, HTTP/2, HTTP/3 and compression are traps handled inside <code>obr</code>.</p>
+    <h3 id="http11-https-tcp">HTTP/1.1, HTTPS, TCP</h3>
+    <p>The protocol (request lines, headers, redirects, chunked bodies, the whole web server) is Objeck. Native code moves the bytes and does the TLS.</p>
+<pre class="mermaid">flowchart TB
+    A["Web.HTTP clients and servers&lt;br/&gt;Objeck builds and parses HTTP"]
+    B["TCPSocket,&lt;br/&gt;TCPSecureSocket"]
+    C["obr: sockets&lt;br/&gt;and mbedTLS"]
+    A --&gt; B --&gt;|"TRAP"| C
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net.obs" "net.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" "common.cpp"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net.obs" target="_blank" rel="noopener"><code>net.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_secure.obs" target="_blank" rel="noopener"><code>net_secure.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_server.obs" target="_blank" rel="noopener"><code>net_server.obs</code></a>; socket code in <a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/arch/posix/posix.h" target="_blank" rel="noopener"><code>posix.h</code></a> and <a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/arch/win32/win32.h" target="_blank" rel="noopener"><code>win32.h</code></a>.</p>
+    <h3 id="http2-and-http3">HTTP/2 and HTTP/3</h3>
+    <p>Here the protocol itself is native: the Objeck client hands over method, path, headers and body, and gets the response back.</p>
+<pre class="mermaid">flowchart TB
+    A["Http2Client, Http3Client&lt;br/&gt;Objeck"]
+    B["Http2Session,&lt;br/&gt;Http3Session"]
+    C["HTTP/2: nghttp2&lt;br/&gt;and mbedTLS"]
+    D["HTTP/3: ngtcp2, nghttp3,&lt;br/&gt;AWS-LC; WinHTTP on Windows"]
+    A --&gt; B
+    B --&gt;|"TRAP"| C
+    B --&gt;|"TRAP"| D
+    click A href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_h2.obs" "net_h2.obs"
+    click B href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" "lang.obs"
+    click C href "https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" "common.cpp"
+    click D href "https://github.com/objeck/objeck-lang/blob/master/core/vm/win_http3.h" "win_http3.h"</pre>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_h2.obs" target="_blank" rel="noopener"><code>net_h2.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/net_quic.obs" target="_blank" rel="noopener"><code>net_quic.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" target="_blank" rel="noopener"><code>common.cpp</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/win_http3.h" target="_blank" rel="noopener"><code>win_http3.h</code></a>. <code>Runtime-&gt;GetProperty("runtime.feature.http3")</code> says whether this build has an HTTP/3 engine.</p>
+    <h3 id="compression">Compression</h3>
+    <p><code>Byte-&gt;CompressZlib</code>, <code>CompressGzip</code>, <code>CompressDeflate</code> and their partners are traps into zlib: <a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/lang.obs" target="_blank" rel="noopener"><code>lang.obs</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/common.cpp" target="_blank" rel="noopener"><code>common.cpp</code></a>, <a href="https://github.com/objeck/objeck-lang/blob/master/core/shared/sys.h" target="_blank" rel="noopener"><code>sys.h</code></a>.</p>
+<!-- content:end -->
+   </div>
+   <nav class="toc" aria-label="On this page">
+    <p class="nav-title">On this page</p>
+    <ul><li><a href="#two-ways-into-native-code">Two ways into native code</a></li><li><a href="#the-modules">The modules</a></li><li><a href="#who-owns-the-data">Who owns the data</a></li><li><a href="#library-by-library">Library by library</a></li><li><a href="#networking-tls-and-compression-built-into-the-vm">Networking, TLS and compression: built into the VM</a></li></ul>
+   </nav>
+  </div>
+  </main>
+  <footer class="site-footer">
+   <div class="wrap">
+    <nav aria-label="Footer"><ul class="footer-links">
+     <li><a href="https://playground.objeck.org">Playground</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/releases/latest">Download</a></li>
+     <li><a href="https://www.objeck.org/api/latest/index.html">API reference</a></li>
+     <li><a href="ai_guide.html">AI &amp; ML guide</a></li>
+     <li><a href="readme.html">Changelog</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang">GitHub</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/discussions">Discussions</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/issues">Issues</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/LICENSE">License</a></li>
+    </ul></nav>
+    <div class="footer-base">
+     <p>&copy; 2026 Randy Hollines. All Rights Reserved.</p>
+     <a class="powered" href="https://github.com/objeck/objeck-lang" title="This site is served by Objeck's own web server">Powered by <img src="style/objeck-logo-sm.png" alt="Objeck" width="52" height="20"></a>
+    </div>
+   </div>
+  </footer>
+  <script src="style/site.js"></script>
+ </body>
+</html>

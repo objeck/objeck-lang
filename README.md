@@ -795,7 +795,7 @@ result := agent->Run("What is 17 plus 25? Use the add tool.");
 
 [![Objeck toolchain architecture](docs/images/objeck-architecture.svg)](docs/architecture.md)
 
-One compiler front end serves `obc` and the language server; the VM interprets, then JIT-compiles hot methods for AMD64 and ARM64; libraries reach SDL2, ONNX Runtime, OpenCV, mbedTLS and more through native modules. [How the compiler, VM and libraries fit together](docs/architecture.md).
+One compiler front end serves `obc` and the language server; the VM interprets, then JIT-compiles hot methods for AMD64 and ARM64; libraries reach SDL2, ONNX Runtime, OpenCV, mbedTLS and more through native modules. [How the compiler, VM and libraries fit together](docs/architecture.md). Finding your way through the code: [class maps of the libraries](docs/CLASS_MAP.md) and [what is Objeck and what is C++](docs/NATIVE_BOUNDARY.md).
 
 ## Repository layout
 

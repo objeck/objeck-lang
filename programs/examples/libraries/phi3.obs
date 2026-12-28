@@ -1,5 +1,5 @@
 #~
-# compile: obc -src phi3.obs -lib @local_models
+# compile: obc -src phi3.obs -lib "@local_models"
 # run:     obr phi3.obe <model folder> "What is 17 times 23?"
 # needs:   a Phi-3 Mini ONNX model folder holding model.onnx, tokenizer.json and
 #          the model's configuration files (see docs/MODELS.md)

@@ -7,7 +7,7 @@ Answer questions from your own documents, with citations. The kit cuts text into
 | | |
 |---|---|
 | `use` | `System.ML.Rag` |
-| Compile with | `-lib rag,ml_vector,@ai_api` |
+| Compile with | `-lib "rag,ml_vector,@ai_api"` |
 | Needs | nothing for the example; Ollama or an API key for real models ([below](#use-real-models)) |
 
 ## Example
@@ -49,7 +49,7 @@ class AskDocs {
 ```
 
 ```text
-$ obc -src rag.obs -lib rag,ml_vector,@ai_api
+$ obc -src rag.obs -lib "rag,ml_vector,@ai_api"
 $ obr rag.obe
 Q: What kind of garbage collector does the virtual machine have?
 A: The virtual machine has a generational garbage collector, so short-lived objects are cheap. [1]
@@ -102,7 +102,7 @@ class Tasks {
 With a one-line `notes.txt` beside it:
 
 ```text
-$ obc -src tasks.obs -lib rag,ml_vector,@ai_api
+$ obc -src tasks.obs -lib "rag,ml_vector,@ai_api"
 $ obr tasks.obe
 indexed 1 chunk(s) from notes.txt
 reloaded 1 chunk(s)
@@ -139,7 +139,7 @@ class Real {
 ```
 
 ```text
-$ obc -src real.obs -lib rag,ml_vector,@ai_api
+$ obc -src real.obs -lib "rag,ml_vector,@ai_api"
 ```
 
 To run it, start [Ollama](https://ollama.com) and fetch the two models with `ollama pull nomic-embed-text` and `ollama pull llama3.2`. This page does not show an answer from a real model because it was not run against one. Without a server the program prints why:
@@ -158,7 +158,7 @@ embedder: no response from the Ollama server at http://localhost:11434
 | BERT (ONNX) | `RagBertEmbedder` | | [model files](../MODELS.md#onnx-models) |
 | CLIP (images) | `RagClipImageEmbedder`, searching pictures by example | | [model files](../MODELS.md#onnx-models) |
 
-The last two run a model in your program. They are in a second library, `rag_adapters` (compile with `-lib @rag`), and each is given the name a recording keeps for its model: `RagBertEmbedder->New(bert, "bge-small")`.
+The last two run a model in your program. They are in a second library, `rag_adapters` (compile with `-lib "@rag"`), and each is given the name a recording keeps for its model: `RagBertEmbedder->New(bert, "bge-small")`.
 
 A key, a server's address and a certificate are set as for any model, with `SetEndpoint(AiEndpoint->New(url)->SetKey(key))`, and `SetLog` records the calls and replays them with no server.
 

@@ -2,7 +2,7 @@
 
 The one-page entry point to how Objeck is put together: what each part is for, where it lives, what goes in and out, what must not be done to it, and which document goes deeper. Where this page and the code disagree, the code wins.
 
-This page is the map. [architecture.md](architecture.md) is the long illustrated tour of the same ground, and every other page in `docs/` is listed in [README.md](README.md).
+This page is the map. [architecture.md](architecture.md) is the long illustrated tour of the same ground, [Class maps](CLASS_MAP.md) draws the library classes, [Objeck and native code](NATIVE_BOUNDARY.md) follows each call into C++, and every other page in `docs/` is listed in [README.md](README.md).
 
 ## The whole system
 
@@ -161,6 +161,8 @@ A stack machine over the opcodes in `core/shared/instrs.h`. System services (fil
 
 `DllProxy->New("libobjk_x")` loads `<lib dir>/native/libobjk_x.dll|.so|.dylib` (`StackInterpreter::SharedLibraryLoad`); `CallFunction` finds an exported function by name and passes a `VMContext` (`core/vm/lib_api.h`) with the argument array. There is no signature checking: the name is the only link. `VMContext` only grows at the end. Since 2026.10.3 it carries `abi_version` and `struct_size`; a library must read fields appended after them through `APITools_HasField`.
 
+Networking, TLS, HTTP/2, HTTP/3 and compression are **not** native libraries: they are traps built into `obr`. [NATIVE_BOUNDARY.md](NATIVE_BOUNDARY.md) draws both routes, library by library.
+
 **Rules.** Never insert or reorder a `VMContext` field. A native library must not let an exception escape or call `exit()`. Everything a native library allocates lives in the old generation. A native library that stores an object it *received* (an argument, or a callback's result) into one it allocated must run the write barrier; `tools/cicd/check_native_write_barrier.py` scans for it.
 
 **Deeper.** [native_interface.md](native_interface.md) is the whole contract.
@@ -206,6 +208,19 @@ A method is compiled on its call count reaching the threshold (default 10, `--ji
 - Report failure the way the library you are editing does, until [ERROR_CONVENTIONS.md](ERROR_CONVENTIONS.md) (a proposal) is adopted.
 
 **Deeper.** [core/lib/README.md](../core/lib/README.md); [COLLECTIONS_GUIDE.md](COLLECTIONS_GUIDE.md); [AI.md](AI.md), [MODELS.md](MODELS.md), [QUERY_DESIGN.md](QUERY_DESIGN.md), [opengl.md](opengl.md).
+
+### AI and local model layers
+
+| Layer | Source | Library | Reaches the model by |
+|---|---|---|---|
+| Provider API: requests, replies, streaming, logs | `lib_src/ai_api.obs` | `ai_api` | HTTP (`net`) |
+| Agents and tools | `lib_src/agent.obs`, `mcp_agent.obs` | `agent`, `mcp_agent` | the provider API |
+| Retrieval | `lib_src/rag.obs`, `rag_adapters.obs` | `rag`, `rag_adapters` | the provider API and local models |
+| Local models: text, embeddings, vision | `lib_src/local_models_*.obs` | `local_models` | `onnx`, then `libobjk_onnx` |
+| ONNX sessions and tensors | `lib_src/onnx.obs`, `models.obs` | `onnx`, `models` | `libobjk_onnx` |
+| Model downloads and cache | `lib_src/ai_hub.obs` | `ai_hub` | HTTP (`net`) |
+
+The dependency order is the one in `build_libs.sh`. The classes are drawn in [CLASS_MAP.md](CLASS_MAP.md). Speech is designed and not built ([DESIGN_SPEECH.md](DESIGN_SPEECH.md)).
 
 ## Tools
 

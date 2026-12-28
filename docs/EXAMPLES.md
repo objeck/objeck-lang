@@ -345,7 +345,7 @@ text->PrintLine();
 use API.OpenCV, API.LocalModels, Collection, System.IO.Filesystem;
 
 # The OpenCV bundle has no cascade classifier: detect faces with an ONNX model (compile with
-# -lib @local_models) and draw the boxes with OpenCV. det.json says what the model takes:
+# -lib "@local_models") and draw the boxes with OpenCV. det.json says what the model takes:
 # docs/libraries/face_recognition.md
 config := Map->New()<String, String>;
 config->Insert("description", "det.json");

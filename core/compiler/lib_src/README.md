@@ -2,7 +2,9 @@
 
 The Objeck source of the standard libraries. Each `.obs` file here is compiled, alone or with its
 neighbours, into one `.obl` in [`core/lib`](../../lib/README.md). This is the place to read how a
-class works; to learn how to use a library, follow the page in the right-hand column.
+class works; to learn how to use a library, follow the page in the right-hand column. For diagrams of
+how the classes fit together, see the [class maps](../../../docs/CLASS_MAP.md); for the libraries with a
+C++ half, [Objeck and native code](../../../docs/NATIVE_BOUNDARY.md).
 
 Using a library takes a `use` line in the program and a `-lib` list at compile time. `obc` links
 `lang` and `gen_collect` by itself and does not pull in a library's own dependencies, so each page

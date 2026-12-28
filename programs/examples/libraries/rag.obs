@@ -1,5 +1,5 @@
 #~
-# compile: obc -src rag.obs -lib rag,ml_vector,@ai_api
+# compile: obc -src rag.obs -lib "rag,ml_vector,@ai_api"
 # run:     obr rag.obe
 # needs:   nothing; a hashing embedder and a stub generator stand in for models
 ~#

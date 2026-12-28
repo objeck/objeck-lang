@@ -49,7 +49,7 @@ reply := OllamaModel->New("llama3.2")->Generate("Why is the sky blue?");
 reply->GetText()->PrintLine();
 ```
 
-Compile with: `obc -src your.obs -lib @ai_api`. The [Ollama library page](libraries/ollama.md) covers streaming, tools, Ollama's settings and model management.
+Compile with: `obc -src your.obs -lib "@ai_api"`. The [Ollama library page](libraries/ollama.md) covers streaming, tools, Ollama's settings and model management.
 
 See the [Ollama examples](../programs/frameworks/ollama/) and the [AI Developer Guide](https://www.objeck.org/ai_guide.html).
 
@@ -83,7 +83,7 @@ folder := HubClient->New()->Snapshot("Xenova/distilbert-base-uncased-finetuned-s
 classifier := TextClassifier->New(folder);
 ```
 
-Compile with: `obc -src your.obs -lib @local_models`. The tests that cover this path are `programs/regression/ai_hub_client.obs` (the cache, hash verification, token handling and offline rules, against two in-process servers that stand in for the Hub and its CDN) and `programs/regression/local_models_text_classifier.obs` (token ids exactly, logits within 1e-5 of ONNX Runtime and 1e-4 of PyTorch, on three tiny classifiers with fixtures in `programs/regression/data/bert/`).
+Compile with: `obc -src your.obs -lib "@local_models"`. The tests that cover this path are `programs/regression/ai_hub_client.obs` (the cache, hash verification, token handling and offline rules, against two in-process servers that stand in for the Hub and its CDN) and `programs/regression/local_models_text_classifier.obs` (token ids exactly, logits within 1e-5 of ONNX Runtime and 1e-4 of PyTorch, on three tiny classifiers with fixtures in `programs/regression/data/bert/`).
 
 ### Pinning a project's models
 
@@ -188,6 +188,6 @@ config->Insert("ep", "cpu");   # "dml", "cuda", "coreml" or "qnn" choose an acce
 generator := TextGenerator->New("data/models/phi3/directml/directml-int4-awq-block-128", config);
 ```
 
-Compile with: `obc -src your.obs -lib @local_models`. Microsoft's Phi-3 folders are refused on DirectML (see [local models](libraries/local_models.md#text-generation)); run them on the CPU.
+Compile with: `obc -src your.obs -lib "@local_models"`. Microsoft's Phi-3 folders are refused on DirectML (see [local models](libraries/local_models.md#text-generation)); run them on the CPU.
 
 See the [ONNX examples](../programs/frameworks/opencv_onnx/), the [detailed model reference](../core/lib/onnx/MODELS.md), and the [AI Developer Guide](https://www.objeck.org/ai_guide.html).

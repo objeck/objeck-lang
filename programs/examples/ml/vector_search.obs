@@ -16,7 +16,7 @@ Where the vectors come from is the only thing that changes:
     dropped). Nothing to download and it runs anywhere, but it only matches shared words,
     so it shows the index and not the meaning.
 
-  compile: obc -src vector_search.obs -lib @local_models,ml_vector
+  compile: obc -src vector_search.obs -lib "@local_models,ml_vector"
   run:     obr vector_search.obe
            obr vector_search.obe --query "how do I get a refund"
            obr vector_search.obe --model model.onnx --vocab vocab.txt --query "my parcel never arrived"

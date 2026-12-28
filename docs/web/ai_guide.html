@@ -756,7 +756,7 @@ session<span class="t-op">-&gt;</span>Close();
     <!-- ═══════════════════════════════════════ NLP ═══ -->
     <h2 id="nlp">Natural Language Processing</h2>
     <div class="lib-flag">gen_collect,nlp</div>
-    <p>Built-in NLP primitives — no model download required. Pure Objeck bytecode. For sentence embeddings from a BERT-family ONNX export, <code>API.LocalModels.BertEmbedder</code> is in the <code>local_models</code> library (<code>-lib @local_models</code>, or <code>@vision</code>); <code>WordPieceTokenizer</code> and <code>System.ML.EmbeddingClassifier</code> complete the pipeline.</p>
+    <p>Built-in NLP primitives — no model download required. Pure Objeck bytecode. For sentence embeddings from a BERT-family ONNX export, <code>API.LocalModels.BertEmbedder</code> is in the <code>local_models</code> library (<code>-lib "@local_models"</code>, or <code>@vision</code>); <code>WordPieceTokenizer</code> and <code>System.ML.EmbeddingClassifier</code> complete the pipeline.</p>
 
     <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.NLP;
 
@@ -860,7 +860,7 @@ session<span class="t-op">-&gt;</span>Close();
   }
 }
 </code></pre>
-    <pre class="cmd">&gt; obc -src hf_classify.obs -lib @local_models
+    <pre class="cmd">&gt; obc -src hf_classify.obs -lib "@local_models"
 &gt; obr hf_classify</pre>
     <p>Files of any size download with <code>HttpClient-&gt;GetToFile(url, path)</code> and <code>HttpsClient-&gt;GetToFile(url, path)</code>, which stream the body to <code>path.part</code> and move it into place only once it is complete.</p>
 

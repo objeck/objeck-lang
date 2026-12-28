@@ -25,6 +25,12 @@
     var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'loose' });
     await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true });
+    document.querySelectorAll('pre.mermaid svg').forEach(function (s) {
+      var w = s.viewBox.baseVal && s.viewBox.baseVal.width;
+      if (w) s.style.minWidth = Math.round(w * 0.7) + 'px';
+    });
+    var at = location.hash && document.getElementById(location.hash.slice(1));
+    if (at) at.scrollIntoView();
   </script>
  </head>
  <body>
@@ -54,7 +60,7 @@
   <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
-    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html" aria-current="page">Objeck Language Architecture</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html" aria-current="page">Objeck Language Architecture</a></li><li><a href="doc_class_map.html">Class maps: finding your way through the libraries</a></li><li><a href="doc_native_boundary.html">Objeck and native code: where each library's work happens</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
     <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
     <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
     <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
@@ -70,7 +76,7 @@
 
     <div class="note"><strong>Comprehensive technical architecture with interactive diagrams</strong></div>
     <p><img src="https://raw.githubusercontent.com/objeck/objeck-lang/master/docs/images/objeck-architecture.svg" alt="Objeck toolchain architecture" width="1600" height="1376" loading="lazy"></p>
-    <p><em>The whole toolchain on one page (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/images/objeck-architecture.svg" target="_blank" rel="noopener">SVG</a>); the sections below go into each part. For a short written map with the invariants and the page that goes deeper on each part, see <a href="doc_architecture_map.html">ARCHITECTURE_MAP.md</a>.</em></p>
+    <p><em>The whole toolchain on one page (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/images/objeck-architecture.svg" target="_blank" rel="noopener">SVG</a>); the sections below go into each part. For a short written map with the invariants and the page that goes deeper on each part, see <a href="doc_architecture_map.html">ARCHITECTURE_MAP.md</a>. To find your way through the library classes, see <a href="doc_class_map.html">Class maps</a>; for what runs in Objeck and what in C++, see <a href="doc_native_boundary.html">Objeck and native code</a>.</em></p>
     <hr class="section-end">
     <h2 id="1-complete-system-overview">1. Complete System Overview</h2>
     <p>The whole toolchain, from the editor to the five platforms a release ships to. Source is compiled by <code>obc</code> into an executable (<code>.obe</code>) or a library (<code>.obl</code>); <code>obr</code> runs it, interpreting until a method is hot and then compiling it to native code. The language server analyzes the same source with the compiler's own front end, linked into a native library.</p>
@@ -109,7 +115,7 @@
         INTERP --&gt; TRAPS
     end
 
-    subgraph LIBS["Libraries · 64 .obl"]
+    subgraph LIBS["Libraries · .obl"]
         direction TB
         CORE["lang · collections · concurrency&lt;br/&gt;regex · math · misc"]
         DOMAIN["Data · Networking · Web&lt;br/&gt;AI and ML · Media"]
@@ -170,62 +176,27 @@
     COMPILE -.-&gt; CI
     RUN -.-&gt; CI</pre>
     <h3 id="the-library-stack">The library stack</h3>
-    <p>Most libraries are Objeck alone. The rest pair an Objeck interface with a C++ module that the VM loads when the program first calls it, and that module wraps the third-party code a release bundles or the platform supplies.</p>
-<pre class="mermaid">flowchart TB
-    subgraph OBJECK["Objeck libraries (.obl)"]
-        direction LR
-        L_CORE["lang · gen_collect&lt;br/&gt;concurrent · regex · misc"]
-        L_DATA["json · json_stream · xml&lt;br/&gt;csv · query · odbc"]
-        L_NET["net · net_h2 · net_quic&lt;br/&gt;net_server · web_server&lt;br/&gt;json_rpc · rss · cipher"]
-        L_AI["ml_* · ai_* · nlp · local_models&lt;br/&gt;ai_hub (Hugging Face Hub)&lt;br/&gt;ai_api · openai · gemini · ollama&lt;br/&gt;models · inference"]
-        L_VISION["onnx · opencv"]
-        L_MEDIA["sdl2 · sdl_game · sdl_gl&lt;br/&gt;lame"]
-        L_TOOLS["diags"]
-    end
-
-    subgraph MODULES["Native modules (C++)"]
-        direction LR
-        M_CRYPTO["crypto"]
-        M_NET["net / TLS"]
-        M_ODBC["odbc"]
-        M_MATRIX["matrix"]
-        M_ONNX["onnx"]
-        M_CV["opencv"]
-        M_SDL["sdl"]
-        M_LAME["lame"]
-        M_DIAGS["diags"]
-    end
-
-    subgraph THIRD["Third-party and system code"]
-        direction LR
-        T_TLS["mbedTLS"]
-        T_HTTP["nghttp2 (HTTP/2)&lt;br/&gt;ngtcp2 + nghttp3 (HTTP/3, POSIX)"]
-        T_ODBC["ODBC driver manager"]
-        T_ORT["ONNX Runtime&lt;br/&gt;CPU · DirectML · QNN&lt;br/&gt;CUDA · CoreML"]
-        T_CV["OpenCV"]
-        T_SDL["SDL2 · image · mixer · ttf&lt;br/&gt;OpenGL 3.3 – 4.1 core"]
-        T_LAME["LAME (MP3)"]
-        T_ZLIB["zlib"]
-        T_CC["obc front end"]
-    end
-
-    L_NET --&gt; M_CRYPTO &amp; M_NET
-    L_DATA --&gt; M_ODBC
-    L_AI --&gt; M_MATRIX
-    L_AI --&gt;|"model inference"| M_ONNX
-    L_VISION --&gt; M_ONNX &amp; M_CV
-    L_MEDIA --&gt; M_SDL &amp; M_LAME
-    L_TOOLS --&gt; M_DIAGS
-    L_CORE --&gt;|"compression"| T_ZLIB
-
-    M_CRYPTO &amp; M_NET --&gt; T_TLS
-    M_NET --&gt; T_HTTP
-    M_ODBC --&gt; T_ODBC
-    M_ONNX --&gt; T_ORT
-    M_CV --&gt; T_CV
-    M_SDL --&gt; T_SDL
-    M_LAME --&gt; T_LAME
-    M_DIAGS --&gt; T_CC</pre>
+    <p>Most libraries are Objeck alone. Some pair an Objeck interface with a C++ module that the VM loads when the program first calls it, and that module wraps the third-party code a release bundles or the platform supplies. Networking is different: sockets, TLS, HTTP/2, HTTP/3 and compression are built into <code>obr</code> and reached through traps, with no module to load.</p>
+<pre class="mermaid">flowchart LR
+    L_AI["onnx&lt;br/&gt;local_models"] --&gt; M_ONNX["libobjk_onnx"] --&gt; T_ORT["ONNX Runtime&lt;br/&gt;and OpenCV"]
+    L_CV["opencv"] --&gt; M_CV["libobjk_opencv"] --&gt; T_CV["OpenCV"]
+    L_ML["ml_* and nlp"] --&gt; M_ML["libobjk_ml"] --&gt; T_ML["Eigen, SIMD"]
+    L_CRY["cipher"] --&gt; M_CRY["libobjk_crypto"] --&gt; T_TLS["mbedTLS"]
+    L_DB["odbc"] --&gt; M_ODBC["libobjk_odbc"] --&gt; T_ODBC["ODBC driver&lt;br/&gt;manager"]
+    L_SDL["sdl2 and sdl_gl"] --&gt; M_SDL["libobjk_sdl"] --&gt; T_SDL["SDL2, OpenGL"]
+    L_MP3["lame"] --&gt; M_LAME["libobjk_lame"] --&gt; T_LAME["LAME"]
+    L_DIAG["diags"] --&gt; M_DIAG["libobjk_diags"] --&gt; T_CC["compiler&lt;br/&gt;front end"]
+    L_NET["lang, net*,&lt;br/&gt;web_server"] --&gt;|"TRAP"| VM["inside obr"] --&gt; T_VM["mbedTLS, nghttp2,&lt;br/&gt;HTTP/3 engine, zlib"]
+    click L_AI href "doc_native_boundary.html#onnx-runtime" "ONNX"
+    click L_CV href "doc_native_boundary.html#opencv" "OpenCV"
+    click L_ML href "doc_native_boundary.html#matrices-and-machine-learning" "Machine learning"
+    click L_CRY href "doc_native_boundary.html#cryptography" "Cryptography"
+    click L_DB href "doc_native_boundary.html#databases-odbc" "ODBC"
+    click L_SDL href "doc_native_boundary.html#graphics-input-and-sound-sdl2-and-opengl" "SDL2"
+    click L_MP3 href "doc_native_boundary.html#mp3-encoding" "MP3"
+    click L_DIAG href "doc_native_boundary.html#compiler-diagnostics" "Diagnostics"
+    click L_NET href "doc_native_boundary.html#networking-tls-and-compression-built-into-the-vm" "Networking"</pre>
+    <p>Each path, the files on it and who owns the data: <a href="doc_native_boundary.html">Objeck and native code</a>.</p>
     <p><strong>Key components:</strong></p>
     <ul>
      <li><strong>Compiler (<code>obc</code>):</strong> scanner, parser and context analyzer, an intermediate emitter, an optimizer with four levels (s0–s3, s3 by default), and a linker that reads <code>.obl</code> libraries. Libraries record their methods' parameter names and type parameters, so named arguments and generic inference work across binaries.</li>
@@ -235,7 +206,7 @@
      <li><strong>Tools:</strong> <code>obi</code> (REPL and full-screen editor), <code>obd</code> (debugger, also a Debug Adapter Protocol server), <code>obu</code> (updater that verifies signed manifests), <code>obb</code> (builds a native launcher for a program).</li>
      <li><strong>Agents and MCP:</strong> <code>API.Agent</code> runs a provider-neutral tool-use loop (<code>ToolRegistry</code> with allow and deny lists; run control with budgets, cancellation, approval hints and a trace; <code>AgentScope</code> limits every run in a block) over a <code>AiModel</code> for Claude, OpenAI, Gemini or a local Ollama model. <code>API.MCP</code> is a Model Context Protocol server (<code>McpService</code>, stdio or streamable HTTP) and client (<code>McpClient</code>, <code>McpToolBridge</code>); <code>mcp_stubs --manifest</code> and <code>--check</code> generate typed client stubs and fail the build when they drift. The scanner keeps <code>@tool</code>, <code>@resource</code> and <code>@prompt</code> doc-comment tags, the context analyzer derives the JSON Schema and writes the registration, and <code>obr --mcp prog.obe</code> (or <code>--mcp-http=&lt;port&gt;</code>) serves the functions with no server code.</li>
      <li><strong>VM safety:</strong> a load-time stack verifier refuses a malformed <code>.obe</code>; <code>--thread-faults=isolate</code> ends only the thread that raised an uncaught error; native libraries are unloaded at exit.</li>
-     <li><strong>Libraries:</strong> 64 compiled libraries (<code>.obl</code>); native modules wrap mbedTLS, nghttp2/ngtcp2, ODBC, ONNX Runtime, OpenCV, SDL2 and LAME.</li>
+     <li><strong>Libraries:</strong> compiled libraries (<code>.obl</code>, listed on the <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/README.md" target="_blank" rel="noopener">libraries page</a>); native modules wrap ONNX Runtime, OpenCV, Eigen, mbedTLS, ODBC, SDL2 and LAME, and <code>obr</code> itself links mbedTLS, nghttp2, the HTTP/3 engine and zlib.</li>
      <li><strong>CI and release:</strong> five platform legs on every pull request, the regression suite at the default JIT threshold and with every method compiled, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.</li>
     </ul>
     <hr class="section-end">
@@ -507,13 +478,13 @@
     </ul>
     <hr class="section-end">
     <h2 id="5-library-ecosystem">5. Library Ecosystem</h2>
-    <p>64 compiled libraries (<code>.obl</code>) providing comprehensive functionality.</p>
+    <p>The compiled libraries (<code>.obl</code>), by family. Their classes are drawn in <a href="doc_class_map.html">Class maps</a>.</p>
 <pre class="mermaid">mindmap
     root((Objeck Libraries))
         Core Runtime
-            lang: runtime, errors, strings
+            lang: runtime, errors, strings, sockets
             gen_collect: Vector, Map, Hash, List
-            concurrent: locks, Condition, Semaphore, Barrier
+            concurrent · actor: locks, tasks, actors
             math: Rational, Complex
             regex · misc · diags
         Machine Learning
@@ -523,11 +494,12 @@
             nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
-            local_models: BERT embeddings and classifiers, lock file
+            local_models: text, embeddings and vision
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
             ai_api · openai · gemini · ollama
+            agent · mcp · llm_util · rag
             ai: search, games, optimization, reinforcement learning
             opencv: computer vision
         Web and Networking
@@ -542,6 +514,26 @@
         Media and Gaming
             sdl2 · sdl_game · sdl_gl
             lame: MP3 encoding</pre>
+    <h3 id="ai-and-local-model-layers">AI and local model layers</h3>
+    <p>Two routes to a model. A hosted model, or an Ollama server, is reached over HTTP by <code>API.AI</code>. A model file is run in your process by <code>API.LocalModels</code> over ONNX Runtime. <code>API.Agent</code> and the RAG kit sit on top of <code>API.AI</code>.</p>
+<pre class="mermaid">flowchart TB
+    APP["Your program"]
+    APP --&gt; TOP["API.Agent and&lt;br/&gt;System.ML.Rag"]
+    APP --&gt; AIAPI["API.AI"]
+    APP --&gt; LM["API.LocalModels"]
+    TOP --&gt; AIAPI
+    AIAPI --&gt; HTTP["Web.HTTP"] --&gt; SVC["Claude, OpenAI,&lt;br/&gt;Gemini, Ollama"]
+    TOP -.-&gt;|"rag_adapters"| LM
+    LM --&gt; ONNX["API.Onnx"] --&gt; MOD["libobjk_onnx"] --&gt; ORT["ONNX Runtime&lt;br/&gt;and OpenCV"]
+    LM --&gt; HUB["System.AI.Hub&lt;br/&gt;downloads models"] --&gt; HTTP
+    click TOP href "doc_class_map.html#agents" "Agents"
+    click AIAPI href "doc_class_map.html#the-ai-provider-api" "The AI provider API"
+    click LM href "doc_class_map.html#local-models" "Local models"
+    click HTTP href "doc_class_map.html#web-servers-and-clients" "HTTP clients"
+    click ONNX href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
+    click MOD href "doc_native_boundary.html#onnx-runtime" "ONNX in native code"
+    click HUB href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_hub.obs" "ai_hub.obs"</pre>
+    <p>A local model behind the <code>API.AI</code> interface is designed (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_AI_API.md" target="_blank" rel="noopener">DESIGN_AI_API.md</a>) and not built. Speech classes are not built either (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_SPEECH.md" target="_blank" rel="noopener">DESIGN_SPEECH.md</a>).</p>
     <h3 id="library-dependencies">Library Dependencies</h3>
 <pre class="mermaid">graph TB
     subgraph "Core Dependencies"
@@ -558,13 +550,14 @@
         L[gemini.obl] --&gt; AI
         HUB[ai_hub.obl] --&gt; J
         NO[local_models.obl] --&gt; C
+        C --&gt; E
     end
 
     subgraph "Web Stack"
         M[web_server.obl] --&gt; N[net_server.obl]
         O[json_rpc.obl] --&gt; P[json.obl]
         N --&gt; Q[net.obl]
-        Q --&gt; R[mbedTLS 3.6]
+        Q --&gt;|"TLS in obr"| R[mbedTLS 3.6]
     end
 
     subgraph "Data Stack"
@@ -593,7 +586,7 @@
      <tbody>
       <tr><td data-label="Category"><strong>Crypto</strong></td><td data-label="Library">mbedTLS 3.6 LTS</td><td data-label="Purpose">TLS, hashing, encryption</td></tr>
       <tr><td data-label="Category"><strong>HTTP</strong></td><td data-label="Library">nghttp2; ngtcp2 + nghttp3 + AWS-LC (POSIX)</td><td data-label="Purpose">HTTP/2, HTTP/3</td></tr>
-      <tr><td data-label="Category"><strong>ML/AI</strong></td><td data-label="Library">ONNX Runtime (CPU, DirectML, QNN, CUDA, CoreML)</td><td data-label="Purpose">Neural network inference</td></tr>
+      <tr><td data-label="Category"><strong>ML/AI</strong></td><td data-label="Library">ONNX Runtime (CPU, DirectML, QNN, CoreML)</td><td data-label="Purpose">Neural network inference</td></tr>
       <tr><td data-label="Category"><strong>Vision</strong></td><td data-label="Library">OpenCV 4.12</td><td data-label="Purpose">Computer vision, image processing</td></tr>
       <tr><td data-label="Category"><strong>Math</strong></td><td data-label="Library">Eigen 3.4 (vendored)</td><td data-label="Purpose">Linear algebra, matrices</td></tr>
       <tr><td data-label="Category"><strong>Graphics</strong></td><td data-label="Library">SDL2, SDL2_image, SDL2_mixer, SDL2_ttf</td><td data-label="Purpose">Cross-platform graphics/input/audio</td></tr>
@@ -637,7 +630,7 @@
   }
 }
 </code></pre>
-    <p>Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l, through <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/face_recognition.md" target="_blank" rel="noopener"><code>local_models</code></a>. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).</p>
+    <p>Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l, through <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/face_recognition.md" target="_blank" rel="noopener"><code>local_models</code></a>. Runs on DirectML (Windows x64), QNN (Windows ARM64), CoreML (macOS) and the CPU (Linux).</p>
     <p><strong>Source Files:</strong></p>
     <ul>
      <li><code>core/compiler/lib_src/*.obs</code> - Library source code</li>
@@ -1060,20 +1053,20 @@
 <pre class="mermaid">graph LR
     subgraph "File I/O"
         A1[open/read/write] --&gt;|POSIX| B1[open/read/write syscalls]
-        A1 --&gt;|Win32| B2[CreateFile/ReadFile/WriteFile]
+        A1 --&gt;|Win32| B2[_wfopen / CreateFileW]
     end
 
     subgraph "Threading"
         A2[Thread Create] --&gt;|POSIX| C1[pthread_create]
-        A2 --&gt;|Win32| C2[CreateThread]
+        A2 --&gt;|Win32| C2[_beginthreadex]
 
         A3[Mutex] --&gt;|POSIX| C3[pthread_mutex_*]
-        A3 --&gt;|Win32| C4[CreateMutex/WaitForSingleObject]
+        A3 --&gt;|Win32| C4[CRITICAL_SECTION]
     end
 
     subgraph "Networking"
         A4[Socket] --&gt;|POSIX| D1[socket/bind/listen]
-        A4 --&gt;|Win32| D2[WSASocket/bind/listen]
+        A4 --&gt;|Win32| D2[Winsock socket/bind/listen]
         A6[HTTP/2] --&gt; D3[nghttp2 + mbedTLS]
         A7[HTTP/3] --&gt;|POSIX| D4[ngtcp2 + nghttp3 + AWS-LC, static]
         A7 --&gt;|Win32| D5[WinHTTP over MsQuic]
@@ -1110,35 +1103,21 @@
      <li><strong>Capability is reportable.</strong> The traps compile unconditionally, so the presence of <code>Http3Client</code> proves nothing about whether an engine is behind it. <code>Runtime-&gt;GetProperty("runtime.feature.http3")</code> (and <code>.http2</code>) returns <code>"1"</code> only when one is compiled in — which is how a caller, or a test, tells <em>unsupported</em> apart from <em>the network failed</em>. The msys2 Windows builds have no HTTP/3 engine and correctly report <code>"0"</code>.</li>
     </ul>
     <h3 id="threading-model">Threading Model</h3>
+    <p>Objeck threads are operating-system threads. There is no collector thread waiting in the background: the thread whose allocation fills the nursery runs the collection, after every other thread has parked at a safepoint, and it starts short-lived helper threads to mark.</p>
 <pre class="mermaid">sequenceDiagram
-    participant Main as Main Thread
-    participant VM as VM Thread Manager
-    participant T1 as Worker Thread 1
-    participant T2 as Worker Thread 2
-    participant GC as GC Thread
+    participant T1 as Thread 1
+    participant T2 as Thread 2
+    participant M as Mark threads
 
-    Main-&gt;&gt;VM: Create thread
-    VM-&gt;&gt;T1: Start execution
-
-    Main-&gt;&gt;VM: Create thread
-    VM-&gt;&gt;T2: Start execution
-
-    T1-&gt;&gt;T1: Execute bytecode
-    T2-&gt;&gt;T2: Execute bytecode
-
-    Note over T1,T2: GC triggered
-
-    VM-&gt;&gt;GC: Start GC
-    GC-&gt;&gt;T1: Suspend (safepoint)
-    GC-&gt;&gt;T2: Suspend (safepoint)
-
-    GC-&gt;&gt;GC: Mark &amp; Sweep
-
-    GC-&gt;&gt;T1: Resume
-    GC-&gt;&gt;T2: Resume
-
-    T1-&gt;&gt;VM: Thread complete
-    T2-&gt;&gt;VM: Thread complete</pre>
+    T1-&gt;&gt;T2: create
+    Note over T1,T2: both run
+    T1-&gt;&gt;T1: allocation fills the nursery
+    T1-&gt;&gt;T2: ask to stop
+    T2-&gt;&gt;T2: park at its next safepoint
+    T1-&gt;&gt;M: start
+    M-&gt;&gt;T1: marked
+    T1-&gt;&gt;T1: promote, fix up, reset
+    T1-&gt;&gt;T2: resume</pre>
     <h3 id="platform-detection">Platform Detection</h3>
     <table class="ref-table">
      <thead>
@@ -1206,7 +1185,7 @@ finally {                           <span class="t-com"># runs on every way out,
     <hr class="section-end">
     <h2 id="summary">Summary</h2>
     <p>This architecture demonstrates a modern, multi-platform language implementation with:</p>
-    <p>✅ <strong>Multi-tiered Execution:</strong> Interpreter → call counting → JIT compilation ✅ <strong>Platform-Specific JIT:</strong> Optimized ARM64 and x64 code generation ✅ <strong>Efficient Memory Management:</strong> O(1) lookups, generational GC ✅ <strong>Structured Errors:</strong> <code>try</code>/<code>on</code>/<code>finally</code> over typed <code>Error</code> objects, plus <code>?-&gt;</code> recovery ✅ <strong>Rich Library Ecosystem:</strong> 64 compiled libraries including AI/ML, web servers ✅ <strong>Modern Development Tools:</strong> REPL, debugger, LSP support ✅ <strong>Automated CI/CD:</strong> Multi-platform testing with caching ✅ <strong>Cross-Platform:</strong> Linux x64/ARM64, macOS ARM64 (Apple silicon), Windows x64/ARM64 ✅ <strong>Full Unicode:</strong> Emoji and supplementary plane characters on all platforms including Windows console</p>
+    <p>✅ <strong>Multi-tiered Execution:</strong> Interpreter → call counting → JIT compilation ✅ <strong>Platform-Specific JIT:</strong> Optimized ARM64 and x64 code generation ✅ <strong>Efficient Memory Management:</strong> O(1) lookups, generational GC ✅ <strong>Structured Errors:</strong> <code>try</code>/<code>on</code>/<code>finally</code> over typed <code>Error</code> objects, plus <code>?-&gt;</code> recovery ✅ <strong>Rich Library Ecosystem:</strong> compiled libraries including AI/ML and web servers ✅ <strong>Modern Development Tools:</strong> REPL, debugger, LSP support ✅ <strong>Automated CI/CD:</strong> Multi-platform testing with caching ✅ <strong>Cross-Platform:</strong> Linux x64/ARM64, macOS ARM64 (Apple silicon), Windows x64/ARM64 ✅ <strong>Full Unicode:</strong> Emoji and supplementary plane characters on all platforms including Windows console</p>
     <p><strong>For More Information:</strong></p>
     <ul>
      <li><a href="https://github.com/objeck/objeck-lang/blob/master/core/readme.md" target="_blank" rel="noopener">Core Implementation README</a></li>
