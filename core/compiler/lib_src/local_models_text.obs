@@ -703,19 +703,19 @@ if(stream <> Nil) {
 
 			given := @text->Size();
 			at := -1;
+			first := -1;
 			held := 0;
 			each(j : @marked) {
 				stop := @marked->Get(j);
-				position := raw->Find(stop);
-				if(position >= 0) {
-					position := Unmarked(position, starts, lengths) - given;
-					if(position < 0) {
-						position := 0;
+				# the one that began first where the tokens are: several can stand at one place in the text
+				began := raw->Find(stop);
+				if(began >= 0 & (first < 0 | began < first)) {
+					first := began;
+					at := Unmarked(began, starts, lengths) - given;
+					if(at < 0) {
+						at := 0;
 					};
-					if(at < 0 | position < at) {
-						at := position;
-						@reached := stop;
-					};
+					@reached := stop;
 				};
 
 				length := stop->Size() - 1;

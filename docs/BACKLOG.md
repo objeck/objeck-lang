@@ -130,6 +130,7 @@ goes on. Remove an entry in the change that fixes it.
 | A key that is percent-encoded and also split between two stream pieces is struck from the finished reply but not from the pieces as they are handed out | The encoded key can be read from the pieces | Read the finished reply where a server might echo the key |
 | A Gemini reply with `"content": null` is accepted whole and refused when streamed | The two calls differ for the same answer | None needed; no such reply has been seen |
 | `TextGenerator` itself, unlike `LocalTextModel`, opens a cpu session with a provider's options, with a warning on stderr | The options are not applied | Check stderr |
+| `LocalTextModel->New` asks the ONNX library for its provider before it looks at the folder; with `libobjk_onnx` or a library it needs missing, the VM ends the program | No `IsOpen()` or `GetError()` to report it | Install the ONNX libraries the release ships |
 | An `Agent` with a log identifies a `LocalTextModel` before the time of the call starts, the first time | That call can take some seconds longer than its limit | None needed; it is done once for a model |
 | A stream whose reply ends at a stop token learns it from a step that gives no text, so `Close()` straight after the last piece reports `TRANSPORT` | A program that counts pieces and closes loses the reply | Ask `HasNext()` until it is false, or `GetReply()` |
 | The `LocalTextModel` path that opens with CoreML and else on the cpu has not run on a Mac | The open could behave otherwise than written | Name `ep` |

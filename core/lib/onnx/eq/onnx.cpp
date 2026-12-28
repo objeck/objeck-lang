@@ -398,11 +398,11 @@ extern "C" {
             if(provider_options.find("qnn_context_cache_enable") == provider_options.end()) {
                provider_options["qnn_context_cache_enable"] = "1";
                const std::string qnn_dir = qnn_cache_dir();
-               provider_options["qnn_context_cache_path"] = qnn_dir;
-               provider_options["profiling_level"] = "off";
-               provider_options["ep.context_enable"] = "1";
-               provider_options["ep.context_file_path"] = qnn_dir + "/model_ctx.onnx";
-               provider_options["ep.context_embed_mode"] = "1";
+               provider_options.emplace("qnn_context_cache_path", qnn_dir);
+               provider_options.emplace("profiling_level", "off");
+               provider_options.emplace("ep.context_enable", "1");
+               provider_options.emplace("ep.context_file_path", qnn_dir + "/model_ctx.onnx");
+               provider_options.emplace("ep.context_embed_mode", "1");
             }
             session_options.AppendExecutionProvider("QNN", provider_options);
          }
@@ -463,14 +463,12 @@ extern "C" {
          // disable. Note (per the ORT header): the cache key hashes the model
          // path — replacing a model file in place requires clearing the cache.
          // TextGenerator passes the empty string for that reason.
-         // An empty one only turns the cache off: it is not an option of CoreML's, so
-         // it does not count against the fallback below.
+         // An empty one is not handed to CoreML.
          auto cache_opt = provider_options.find("ModelCacheDirectory");
          const bool no_cache = cache_opt != provider_options.end() && cache_opt->second.empty();
          if(no_cache) {
             provider_options.erase(cache_opt);
          }
-         const bool caller_options = !provider_options.empty();
          if(!no_cache && provider_options.find("ModelCacheDirectory") == provider_options.end()) {
             const char* home = getenv("HOME");
             if(home) {
@@ -485,8 +483,9 @@ extern "C" {
 
          // Try CoreML first, fall back to CPU if it fails
          // (CoreML EP has issues with models using external data files).
-         // The fallback is the macOS default and is announced; a caller that NAMED a
-         // provider, or gave CoreML options, asked for that and gets the error instead.
+         // The fallback is the macOS default and is announced; a caller that NAMED
+         // ep=coreml asked for CoreML specifically and gets the error instead. (A caller
+         // that must not lose CoreML's options names it: LocalTextModel does.)
          // The session's own settings hold for the second try as for the first.
          const Ort::Session* session = nullptr;
          try {
@@ -494,7 +493,7 @@ extern "C" {
             session = new Ort::Session(*ort_env, model_path.c_str(), session_options);
          }
          catch(const std::exception& e) {
-            if(explicit_ep || caller_options) {
+            if(explicit_ep && ep == "coreml") {
                throw;
             }
             std::wcerr << L"=> CoreML session failed (" << BytesToUnicode(e.what())

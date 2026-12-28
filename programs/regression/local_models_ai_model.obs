@@ -829,6 +829,20 @@ class LocalModelsAiModel {
 		Stops(model, "K", ["<|endoftext|>c"], "Ab", Nil, 4);
 		model->Close();
 		Discard(folder);
+
+		# here "a" is a special token too, so two that are not in the text stand at one place in it
+		folder := Scratch("local_models_test_ai_specials", Files());
+		file := "{$folder}/tokenizer.json";
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile(file);
+		tokenizer := tokenizer->ReplaceAll("\"added_tokens\":[",
+			"\"added_tokens\":[{\"id\":97,\"content\":\"a\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true},");
+		Write(file, tokenizer);
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("two special tokens", model->Generate(Text("K")), "b");
+		Stops(model, "K", ["<|endoftext|>b", "a<|endoftext|>b"], "", "a<|endoftext|>b", 3);
+		Stops(model, "K", ["a<|endoftext|>b", "<|endoftext|>b"], "", "a<|endoftext|>b", 3);
+		model->Close();
+		Discard(folder);
 	}
 
 	# whole and streamed: the text, and the stop string that ended it, or Nil when none did
@@ -953,7 +967,10 @@ class LocalModelsAiModel {
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		body := stream->GetReply()->GetRequestBody();
+		reply := stream->GetReply();
+		Report("the reply stops where it was asked to: {$(reply->GetText())}",
+			reply->IsOk() & reply->GetText()->Equals("ello") & reply->GetRawStopReason()->Equals("stop_string"));
+		body := reply->GetRequestBody();
 		Report("the logged stop string is the one asked for: {$body}", body->Has("\"stop\":[\", w\"]"));
 		stream->Close();
 		model->Close();
@@ -1326,6 +1343,23 @@ class LocalModelsAiModel {
 			generator := TextGenerator->New("data/decoder", config);
 			Report("with no cache the generator opens", generator->IsOpen());
 			generator->Close();
+
+			# so does every caller but LocalTextModel that names no ep, options of CoreML's or not
+			cache := "local_models_test_ai_coreml_{$(Runtime->GetProcessId())}";
+			cached := Map->New()<String, String>;
+			cached->Insert("ModelCacheDirectory", cache);
+			generator := TextGenerator->New("data/decoder", cached);
+			Report("with a cache of the caller's the generator opens", generator->IsOpen());
+			generator->Close();
+			session := API.Onnx.Session->New("data/decoder/model.onnx", cached);
+			Report("and a session", session->IsOpen());
+			session->Close();
+			# the model does not open without what it was given
+			kept := LocalTextModel->New("data/decoder", cached);
+			Report("a model is not opened without CoreML's options",
+				<>kept->IsOpen() | kept->GetSettings()->Has("\"ep\":\"coreml\""));
+			kept->Close();
+			Directory->Delete(cache);
 			model := LocalTextModel->New("data/decoder", config);
 			Report("and so does the model", model->IsOpen());
 			model->Close();
