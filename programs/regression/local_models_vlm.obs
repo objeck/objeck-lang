@@ -28,6 +28,7 @@
 use API.LocalModels;
 use API.Models;
 use API.Onnx;
+use API.OpenCV;
 use Collection;
 use Data.JSON;
 use System.IO.Filesystem;
@@ -515,8 +516,27 @@ class LocalModelsVlm {
 			chat->AddUser("go?");
 			chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/exif.jpg"));
 			Replies("{$folders[i]}: a picture its EXIF tag turns", generator, chat, "{$folders[i]}_exif", Nil);
+			# OpenCV reads GIF from 4.12, and a build against an older one refuses it. Image->LoadColor
+			# decodes apart from the code under test, so it can say which this build is
+			gifs := Image->LoadColor(FileReader->ReadBinaryFile("data/vlm/pictures/cleargif.gif")) <> Nil;
 			for(j := 0; j < 9; j += 1;) {
-				Pixels(generator, folders[i], shots[i, j]);
+				if(shots[i, j]->Equals("cleargif") & <>gifs) {
+					Report("{$folders[i]}: a build with no GIF decoder refuses one",
+						generator->PromptInputs(OnePicture("cleargif")) = Nil);
+					Says("{$folders[i]}: cleargif", generator->GetError(), "an image could not be decoded");
+				}
+				else {
+					Pixels(generator, folders[i], shots[i, j]);
+				};
+			};
+			# a strip keeps a short side of 1, as the publisher's processor keeps it
+			if(folders[i]->Equals("idefics3")) {
+				Pixels(generator, folders[i], "thin");
+				Pixels(generator, folders[i], "sliver");
+			}
+			else {
+				Refused("{$folders[i]}: a strip is too thin for this model's tiles", generator, OnePicture("thin"),
+					"is too narrow for the model");
 			};
 			Report("{$folders[i]}: no inputs for a conversation that is refused",
 				generator->PromptInputs(ChatPrompt->New()) = Nil);

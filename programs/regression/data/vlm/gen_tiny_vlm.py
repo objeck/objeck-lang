@@ -510,10 +510,10 @@ def idefics_frames(image, longest=8, tile=4):
     ratio = width / height
     if width >= height:
         width, height = longest, int(longest / ratio)
-        height += height % 2
+        height = max(height + height % 2, 1)
     else:
         width, height = int(longest * ratio), longest
-        width += width % 2
+        width = max(width + width % 2, 1)
     image = image.resize((width, height), Image.LANCZOS)
     ratio = width / height
     if width >= height:
@@ -937,6 +937,11 @@ def main():
     # for the pixels only: its levels are no digits for the tiny decoder to read
     deep = {"deep": Image.open(deep_path).convert("RGB")}
     deep.update(transparent(pictures_folder))
+    # strips so thin that the short side of the resized picture rounds down to nothing
+    thin = blocks(4, 1, [RED, GREEN, BLUE, BLACK], size=10).crop((0, 0, 40, 1))
+    for name, image in [("thin", thin), ("sliver", thin.transpose(Image.ROTATE_90))]:
+        image.save(os.path.join(pictures_folder, name + ".png"))
+        deep[name] = image
     headers(pictures_folder)
 
     def one(name):
@@ -955,7 +960,8 @@ def main():
                 "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name])
                                 for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed", "cleargif"]},
                 "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name])
-                                  for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed", "cleargif"]}}
+                                  for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed", "cleargif",
+                                               "thin", "sliver"]}}
     write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
     for key, value in expected.items():
         for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):

@@ -570,27 +570,28 @@ bundle API.LocalModels {
 			};
 
 			if(@resize) {
-				# the longest edge to 'longest', the other one even
+				# the longest edge to 'longest', the other one even; as transformers, the short one is
+				# never less than 1, however thin the picture
 				ratio := width->As(Float) / height;
 				if(width >= height) {
 					width := @longest;
 					height := (width / ratio)->As(Int);
-					height += height % 2;
+					height := Int->Max(height + height % 2, 1);
 				}
 				else {
 					height := @longest;
 					width := (height * ratio)->As(Int);
-					width += width % 2;
+					width := Int->Max(width + width % 2, 1);
 				};
 				# never past 4096
 				ratio := width->As(Float) / height;
 				if(width >= height & width > 4096) {
 					width := 4096;
-					height := (width / ratio)->As(Int);
+					height := Int->Max((width / ratio)->As(Int), 1);
 				}
 				else if(height > width & height > 4096) {
 					height := 4096;
-					width := (height * ratio)->As(Int);
+					width := Int->Max((height * ratio)->As(Int), 1);
 				};
 				if(width < 1 | height < 1) {
 					return Refuse("an image of this shape could not be resized for the model");

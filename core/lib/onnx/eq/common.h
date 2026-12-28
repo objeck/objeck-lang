@@ -1974,12 +1974,12 @@ static std::vector<float> extract_last_logits(Ort::Value& logits_tensor, int& vo
 
    if(elem_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
       const float* data = logits_tensor.GetTensorData<float>();
-      const float* last = data + (seq_len - 1) * vocab_size;
+      const float* last = data + (size_t)(seq_len - 1) * (size_t)vocab_size;
       std::copy(last, last + vocab_size, last_logits.begin());
    }
    else if(elem_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
       const uint16_t* data = logits_tensor.GetTensorData<uint16_t>();
-      const uint16_t* last = data + (seq_len - 1) * vocab_size;
+      const uint16_t* last = data + (size_t)(seq_len - 1) * (size_t)vocab_size;
       for(int j = 0; j < vocab_size; ++j) {
          last_logits[j] = half_to_float_u16(last[j]);
       }
