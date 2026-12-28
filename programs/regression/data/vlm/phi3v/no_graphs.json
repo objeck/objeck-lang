@@ -1,0 +1,7 @@
+{
+ "grahps": {
+  "vision": "vision.onnx",
+  "embedding": "embed.onnx",
+  "decoder": "decoder.onnx"
+ }
+}

@@ -158,7 +158,7 @@ Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 202
 
 ## Pictures: classification, detection and faces
 
-Each class opens a model folder, reads from it what the model takes and takes the bytes of an image file (JPEG, PNG and the others OpenCV reads).
+Each class opens a model folder, reads from it what the model takes and takes the bytes of an image file (JPEG, PNG and the others OpenCV reads). A photograph's EXIF orientation is applied first, so the model sees it upright, and boxes and landmarks are in that upright picture's pixels.
 
 | Class | Gives | Models it was checked with |
 |---|---|---|
@@ -594,17 +594,103 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the graph | the `model` setting, else `model.onnx`, else `onnx/model.onnx`, else the file `genai_config.json` names |
 | the tokenizer | `tokenizer.json`, with `tokenizer_config.json` |
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
-| the context length | `config.json`, else `genai_config.json` |
+| the context length | `config.json`, else `genai_config.json`; less for a vision-language model with wide embeddings, [as below](#pictures-in-a-conversation) |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
 | default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
 
-A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. Images are not read yet.
+A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
-- **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.
+- **DirectML and GroupQueryAttention.** With ONNX Runtime 1.22.1, a graph that uses the `GroupQueryAttention` operator, as Microsoft's Phi-3 ONNX folders do, gives wrong output on DirectML, without an error, when its KV cache grows. (Those folders say `past_present_share_buffer`, a cache written in place, which the generator does not do.) Such a graph is run there without the cache: the whole sequence for each token, so a long reply slows down as it grows. `IsKvCacheUsed()` is false. Set `ep` to `cpu` to keep the cache.
 - **One thread per generator.** Its tokenizer caches what it has merged.
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
+
+## Pictures in a conversation
+
+The same `TextGenerator` opens a vision-language model, such as Phi-3 Vision or SmolVLM, from its folder. `AddImage` puts a picture (the bytes of a PNG or JPEG file) before the text of the user's last message:
+
+```ruby
+use API.LocalModels, System.IO.Filesystem;
+
+class Look {
+  function : Main(args : String[]) ~ Nil {
+    generator := TextGenerator->New(args[0]);   # the model folder
+    if(<>generator->IsOpen()) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    leaving { generator->Close(); };
+    if(<>generator->AcceptsImages()) {
+      "this model takes text only"->ErrorLine();
+      return;
+    };
+
+    chat := ChatPrompt->New();
+    chat->AddUser("What is in this picture?");
+    chat->AddImage(FileReader->ReadBinaryFile(args[1]));
+
+    reply := generator->Chat(chat, generator->GetDefaultOptions()->SetMaxTokens(128));
+    if(reply = Nil) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    reply->GetText()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src look.obs -lib @local_models
+$ obr look.obe models/phi3v street.jpg
+```
+
+- `AddImage` returns false when the last message is not the user's or was not added (`AddUser` adds nothing when given `Nil`), or there are no bytes; `Chat` and `Stream` on that conversation then fail with the reason.
+- **A picture is read upright.** A photograph's EXIF orientation is applied, so the model sees it as a person does. The publishers' Python processors do not apply it; to compare with one, pass it `ImageOps.exif_transpose(image)`.
+- **What is transparent is white.** A PNG, WebP or GIF with transparency is put over white before anything else, as the publishers' processors do through `transformers`' `convert_to_rgb`. `transformers` before the version that composites there (4.38, for one) drops the alpha instead, which shows whatever colour the file holds under it.
+- **GIF needs OpenCV 4.12 or later.** The release packages have it. A build against an older OpenCV, such as Ubuntu 24.04's 4.6, refuses a GIF with `an image could not be decoded`; PNG, JPEG and WebP are read by every build.
+- A message may have several pictures, and earlier messages keep theirs. `GetImageCount()` and `GetImage(message, number)` give them back.
+- Do not write a picture mark such as `<|image_1|>` or `<image>` in a message: the generator writes them, and a message that holds one is refused.
+- Streaming, options and the reply are as for text. `GetInputTokens()` counts the picture's tokens, which are many: about 1,000 to 2,500 for one photograph. A prompt longer than the context is refused before the vision graph runs.
+- The pictures are prepared and run one at a time, so memory does not grow with the pixels of every picture at once.
+- A picture given to a text-only model is an error.
+- Each call runs the vision graph again for every picture in the conversation.
+- In a conversation of more than one message, an `idefics3` chat template has to write each message's pictures beside that message's text: its picture marks do not say whose they are. A template that writes the pictures at another turn, reorders the messages or leaves out the text of a message that has pictures is refused. A Phi-3 Vision template that writes a picture's message twice is refused too.
+- A prompt and its reply also have their embeddings held, at most 2^28 numbers. Where that is fewer tokens than the model's own context, it is the context, and `GetContextLength()` says it: Phi-3 Vision, with 3,072 numbers a token, has 87,381 rather than 131,072. A longer prompt is refused before any graph runs.
+- The pictures' features are held together until the reply starts, at most 2^28 numbers (1 GB). A conversation past that is refused once the first picture has shown how wide they are.
+- A folder that would need more than 2^26 numbers (512 MB) for one picture's tensor, by its `crop_size` and `num_crops` or its tile size, is refused when it is opened.
+- An embedding graph that takes `image_features` itself has to put each row at its own image position. This is checked at the start of every reply, and a graph that does otherwise is refused.
+
+### The folders that work
+
+| Processor | Models | What happens to a picture |
+|---|---|---|
+| `phi3v` | Phi-3 Vision | scaled to at most `num_crops` tiles of 336 pixels, padded with white, plus one view of the whole picture |
+| `idefics3` | SmolVLM, Idefics3 | longest edge resized, cut into tiles (512 pixels for SmolVLM), plus one view of the whole picture |
+
+Any other `image_processor_type` is refused by name. Proven on Phi-3 Vision 128K (the ONNX CPU and DirectML INT4 exports) and SmolVLM-256M-Instruct.
+
+| What | From |
+|---|---|
+| vision, embedding and decoder graphs | the model description's `graphs` (`vision`, `embedding`, `decoder`), else `genai_config.json`, else `onnx/vision_encoder.onnx`, `onnx/embed_tokens.onnx` and `onnx/decoder_model_merged.onnx` |
+| the processor | `image_processor_type` in `preprocessor_config.json` or `processor_config.json`, or the `Phi3ImageTransform` of an ONNX Runtime GenAI folder |
+| sizes, mean, deviation, filter | the same files |
+| image token, tokens for each tile | `config.json`, the processor config and the tokenizer |
+
+The publisher's Phi-3 Vision processor fixes the tile at 336 pixels and uses CLIP's mean and deviation; its exports do not say so, and these are the values used unless `preprocessor_config.json` sets `crop_size`, `image_mean` or `image_std`. A model description may name other graph files:
+
+```json
+{"graphs": {"vision": "vision_fp16.onnx", "embedding": "embed_fp16.onnx", "decoder": "decoder_q4.onnx"}}
+```
+
+Such a description has `graphs` and nothing else: another setting, or another graph, is refused, so an `image` block does not pass for a change of the picture's size.
+
+The `model` setting names the decoder alone, and the folder's own is then not looked for. Where the decoder it names takes `input_ids` and not `inputs_embeds`, it is a text model's: the folder opens as that text model, and no vision file is looked for. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx` or the one `genai_config.json` names), is opened as a text model.
+
+The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs. With none, a graph that does not open on the default provider is opened on the CPU, for a text model too, and `kv_cache` set to `off` (a vision-language model's setting; a text model is refused with it) runs the whole sequence for each token, to compare with.
+
+- **Choose the export for the device.** Microsoft's `cpu-int4` Phi-3 Vision export runs on the CPU only: on DirectML its decoder fails with an ONNX Runtime error. Open it with `ep` set to `cpu`, or use the `directml-int4` export.
+- **It replaces `Phi3VisionSession`** of `API.Onnx`, which still works in 2026.12.1 and is deprecated. The replies are not identical: the old class resizes pictures differently from the model's publisher, and this one follows the publisher.
 
 ## Main classes
 
@@ -612,7 +698,7 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 |---|---|
 | `ModelStore` | `Add`, `Fetch`, `Update` a project's models; `GetNames`, `GetCommit`, `GetLicense`, `GetVariant`, `GetDescription`, `GetError` |
 | `ModelCache`, `CachedModel` | `List`, `Verify`, `Remove`; `GetCacheDir`, `GetError` |
-| `TextGenerator`, `TextOptions` | chat with a text model or have it continue a text |
+| `TextGenerator`, `TextOptions` | chat with a text or vision-language model, or have it continue a text |
 | `TextReply`, `TextStream` | what it wrote, at once or a piece at a time |
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
 | `ImageClassifier`, `ImageEmbedder` | name what is in a picture; a picture as numbers |

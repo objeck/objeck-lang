@@ -139,9 +139,15 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| `TokenGenerator->New` does not release the generator or its hold on the session if the handle table fails to allocate (`token_generator.h`) | Memory is kept until the program ends; only when it is out of memory | None needed |
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
+| With ONNX Runtime 1.22.1, a `GroupQueryAttention` graph gives wrong output on DirectML when its KV cache grows, so it is run without the cache. The cause is not found (a fixed buffer written in place may work) | Each token costs more than the one before; Phi-3 Vision writes about 2 tokens a second on an RTX 4090 | `ep` set to `cpu` for a long reply from a small model |
+| A vision-language model runs its vision graph again for every picture of the conversation on every call | Later turns of a chat with pictures are slower (about 13 s a picture for Phi-3 Vision on a 16-core CPU) | |
+| Phi-3 Vision's `cpu-int4` export on DirectML fails at the first token with ONNX Runtime's own error (`GroupQueryAttention`, "The parameter is incorrect") | An unclear message | `ep` set to `cpu`, or the `directml` export |
+| ONNX Runtime 1.22.1 runs no decoder in its own format (`.ort`) on DirectML that was tried: an `Equal` node fails with "The parameter is incorrect" | The first reply fails | Use the `.onnx` file, or `ep` set to `cpu` |
+| `Phi3VisionSession` cuts a FP32 pixel value off to FP16 where the new classes round to the nearest (`common.h`) | Pixel values differ from numpy's in the last bit | Use `TextGenerator` |
+| No test has a text decoder with `GroupQueryAttention`: the tiny one is a vision-language model's. The flag that runs such a graph without its cache on DirectML is read the same way for both | A change that kept the cache for a text model alone would pass the tests | None needed |
+| `ModelStore` does not hold `generation_config.json`, `genai_config.json`, `processor_config.json`, a chat template file or a vision-language model's graphs to the lock file when they are in a locked folder but not locked | A file added or changed by hand is read unchecked | Lock every file the model reads |
 
 ## Generic cast check tests
 
@@ -177,6 +183,8 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A 32-bit BMP with an alpha mask is read without its transparency by the vision-language processors | A transparent area reaches the model as black, not white | Convert the picture to PNG |
+| A failed ONNX session open can leave the native session allocated when registering it runs out of memory | Memory stays held until the program ends; older than this release | None |
 | `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
 | YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
 | The deprecated `FaceSession->Recognize` returns no faces if the program never names `FaceResult` | Empty result with no error; older than 2026.12.1 | Name `FaceResult` in the program, or use `FaceEmbedder` |
@@ -195,3 +203,23 @@ goes on. Remove an entry in the change that fixes it.
 | The shared KV cache check compares element counts, not shapes | Nothing with published Phi-3 models; a hand-made decoder could be read in the wrong layout |  |
 | The image embedding parity check passes when every vector is zero | Nothing today; a test gap |  |
 | The detection parity check passes when neither path finds anything | Nothing today; a test gap |  |
+
+## Vision-language
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The picture placement check can be fooled by a custom template that moves pictures only when a turn has two or more | A wrong reply with no error; not the published templates | Use the folder's own template |
+| The private-use character U+E002 in an earlier reply can make a multi-picture SmolVLM chat be refused | A refused call | Remove the character |
+| Two vision-language tests are loose: the DirectML comparison passes when both opens fail, and the pixel check ignores NaN and the second input | Nothing today |  |
+| A custom decoder that exposes only `logits` beside its `past_key_values` inputs is refused at the open, though it could run without its cache | A refused open; no published export is like this | Export with the `present` outputs |
+| No test runs the deprecated `Phi3Session` on DirectML past its first token with a `GroupQueryAttention` graph | Taking its cache guard out would pass the tests | None needed |
+| A custom embedding graph that mixes one feature row into another's position can pass the placement check | A wrong reply with no error; no published export does this | Use the published export |
+| A picture within 32768 pixels a side is decoded whole, whatever its pixel count: a 16384 by 16384 transparent PNG takes about 1.8 GB before it is resized | High memory use, or a failed allocation on a small machine | Make very large pictures smaller first |
+| A transparent TIFF goes to a vision-language model with its alpha dropped, not over white | What was transparent may be black | Save it as a PNG |
+| `do_convert_rgb: false` in a vision-language model's processor settings is not read; pictures are always converted, transparency over white | A custom folder's setting has no effect; the published folders ask for the conversion | Convert pictures as you want them first |
+| The oversized-picture tests see the refusal's message and not whether the pixels were decoded first | A change that decoded before refusing would still pass | None needed |
+| A PNM, PAM, PFM, Sun raster, Radiance HDR, JPEG 2000 or BigTIFF picture over 32768 pixels a side is decoded before it is refused; only PNG, JPEG, GIF, WebP, BMP and TIFF headers are read first (OpenCV offers no size query, and swapping its allocator would race other threads) | Memory for a picture that is then refused, at most OpenCV's 2^30 pixels | Give pictures in a format whose header is read |
+| A custom vision-language decoder that leaves the width of `inputs_embeds` symbolic keeps the configured context, so a prompt past what 2^28 embedding numbers hold is refused only after the embedding graph has run | A late refusal; the published Phi-3 Vision export declares its width | Declare the width in the export |
+| With `model=` naming a text decoder, a damaged `objeck_model.json` still refuses the open; a `description` of `{}` falls back to the folder's own graphs without saying so | A refused open, or graphs found by name | Fix or remove the file |
+| The DirectML attention checks are skipped when the probe graph does not open, on a machine that has DirectML too | A test that would pass over a session-opening regression | None needed |
+| The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |

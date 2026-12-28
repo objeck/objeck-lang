@@ -1,60 +1,64 @@
-use API.Onnx, System.IO.Filesystem;
+#~
+# Vision-language demo: count the objects in a picture
+#
+# TextGenerator reads the model's folder, formats the chat with the model's template and
+# prepares the picture as the model's processor does. Any vision-language folder it can
+# read will do; this one is Phi-3 Vision 128K Instruct (INT4, ~2.3 GB):
+#
+#   huggingface-cli download microsoft/Phi-3-vision-128k-instruct-onnx-directml \
+#     --include "directml-int4-rtn-block-32/*" --local-dir data/models/phi3v
+#
+# Usage: obr demo_phi3v_count <model folder> <image file>
+#   obr demo_phi3v_count data/models/phi3v/directml-int4-rtn-block-32 data/media/dog.jpg
+#
+# Build: obc -src demo_phi3v_count.obs -lib @local_models
+# Guide: https://github.com/objeck/objeck-lang/blob/master/docs/MODELS.md#onnx-models
+~#
+use API.LocalModels, System.IO.Filesystem;
 
 class Demo {
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() <> 2) {
-			"Usage: obr demo_phi3v_count <model_dir> <image_path>"->PrintLine();
+			"Usage: obr demo_phi3v_count <model folder> <image file>"->PrintLine();
 			return;
 		};
 
-		model_dir := args[0];
-		if(model_dir->EndsWith('/') | model_dir->EndsWith('\\')) {
-			model_dir->Pop();
-		};
-
-		image_path := args[1];
-
-		tokenizer := Phi3Tokenizer->New(model_dir + "/tokenizer.json");
-		if(tokenizer->IsLoaded() = false) {
-			">>> Failed to load tokenizer <<<"->PrintLine();
+		generator := TextGenerator->New(args[0]);
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
 			return;
 		};
 
-		vision_model := model_dir + "/phi-3-v-128k-instruct-vision.onnx";
-		embed_model := model_dir + "/phi-3-v-128k-instruct-text-embedding.onnx";
-		decoder_model := model_dir + "/model.onnx";
-
-		session := Phi3VisionSession->New(vision_model, embed_model, decoder_model);
-		if(session = Nil) {
-			">>> Failed to create session <<<"->PrintLine();
+		image := FileReader->ReadBinaryFile(args[1]);
+		if(image = Nil) {
+			"Cannot read '{$args[1]}'"->ErrorLine();
+			generator->Close();
 			return;
 		};
 
-		image_bytes := FileReader->ReadBinaryFile(image_path);
-		if(image_bytes = Nil) {
-			">>> Failed to read image <<<"->PrintLine();
-			session->Close();
-			return;
-		};
-
-		prefix := tokenizer->Encode("<|user|>\n");
-		suffix := tokenizer->Encode("How many objects are in this image?<|end|>\n<|assistant|>\n");
-		eos_tokens := [32000, 32007];
+		chat := ChatPrompt->New();
+		chat->AddUser("How many objects are in this image?");
+		chat->AddImage(image);
 
 		"--- Phi-3 Vision: Count Objects ---"->PrintLine();
-		"Image: {$image_path}"->PrintLine();
+		"Image: {$args[1]}"->PrintLine();
 		"Prompt: How many objects are in this image?"->PrintLine();
-		"Generating..."->PrintLine();
 
-		result := session->Generate(image_bytes, prefix, suffix, 128, 0.0, eos_tokens);
-		session->Close();
-
-		if(result = Nil) {
-			">>> Generation failed <<<"->PrintLine();
-			return;
+		options := generator->GetDefaultOptions()->SetMaxTokens(128);
+		stream := generator->Stream(chat, options);
+		if(stream = Nil) {
+			generator->GetError()->ErrorLine();
+		}
+		else {
+			while(stream->HasNext()) {
+				stream->Next()->Print();
+			};
+			""->PrintLine();
+			if(stream->GetError() <> Nil) {
+				stream->GetError()->ErrorLine();
+			};
+			stream->Close();
 		};
-
-		text := tokenizer->Decode(result->GetTokens());
-		"\nResponse: {$text}"->PrintLine();
+		generator->Close();
 	}
 }

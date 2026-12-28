@@ -666,26 +666,28 @@ reply <span class="t-op">:=</span> generator<span class="t-op">-&gt;</span>Chat(
 generator<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <p><code>Phi3Session</code>, <code>Phi3Result</code> and <code>Phi3Tokenizer</code> are deprecated: they work in 2026.12.1 and are removed in the release after.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Phi-3 Vision (image + text): the image goes between the prefix and suffix tokens</span>
-tokenizer <span class="t-op">:=</span> <span class="t-cls">Phi3Tokenizer</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"tokenizer.json"</span>);
-eos_tokens <span class="t-op">:=</span> [<span class="t-num">32000</span>, <span class="t-num">32007</span>];
-vision <span class="t-op">:=</span> <span class="t-cls">Phi3VisionSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(
-    <span class="t-str">"phi3v-vision.onnx"</span>,
-    <span class="t-str">"phi3v-embed.onnx"</span>,
-    <span class="t-str">"phi3v-decoder.onnx"</span>);
+    <p>A picture goes to the same <code>TextGenerator</code>, on the folder of a vision-language model such as Phi-3 Vision or SmolVLM:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.LocalModels, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-img    <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"diagram.png"</span>);
-prefix <span class="t-op">:=</span> tokenizer<span class="t-op">-&gt;</span>Encode(<span class="t-str">"&lt;|user|&gt;\n"</span>);
-suffix <span class="t-op">:=</span> tokenizer<span class="t-op">-&gt;</span>Encode(<span class="t-str">"Describe this diagram.&lt;|end|&gt;\n&lt;|assistant|&gt;\n"</span>);
+generator <span class="t-op">:=</span> <span class="t-cls">TextGenerator</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"phi3v"</span>);   <span class="t-com"># the model folder</span>
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>generator<span class="t-op">-&gt;</span>IsOpen()) {
+  generator<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+  <span class="t-kw">return</span>;
+};
 
-result <span class="t-op">:=</span> vision<span class="t-op">-&gt;</span>Generate(img, prefix, suffix, <span class="t-num">300</span>, <span class="t-num">0.7</span>, eos_tokens);
-tokenizer<span class="t-op">-&gt;</span>Decode(result<span class="t-op">-&gt;</span>GetTokens())<span class="t-op">-&gt;</span>PrintLine();
-
-vision<span class="t-op">-&gt;</span>Close();
+chat <span class="t-op">:=</span> <span class="t-cls">ChatPrompt</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+chat<span class="t-op">-&gt;</span>AddUser(<span class="t-str">"Describe this diagram."</span>);
+chat<span class="t-op">-&gt;</span>AddImage(<span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"diagram.png"</span>));
+reply <span class="t-op">:=</span> generator<span class="t-op">-&gt;</span>Chat(chat, generator<span class="t-op">-&gt;</span>GetDefaultOptions()<span class="t-op">-&gt;</span>SetMaxTokens(<span class="t-num">300</span>));
+<span class="t-kw">if</span>(reply <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+  reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+};
+generator<span class="t-op">-&gt;</span>Close();
 </code></pre>
+    <p><code>Phi3VisionSession</code> is deprecated with the classes above. Details: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#pictures-in-a-conversation" target="_blank" rel="noopener">pictures in a conversation</a>.</p>
     <hr class="section-end">
     <h3 id="any-model-generic-run">Any Model (generic run)</h3>
-    <p><code>DeepLabSession</code>, <code>OpenPoseSession</code> and <code>Phi3VisionSession</code> each handle one model family, and <code>API.LocalModels</code> handles pictures, faces and text by the model folder. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
+    <p><code>DeepLabSession</code> and <code>OpenPoseSession</code> each handle one model family, and <code>API.LocalModels</code> handles pictures, faces, text and vision-language models by the model folder. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">API</span>.Models, Collection;
 
 session <span class="t-op">:=</span> <span class="t-cls">Session</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"model.onnx"</span>);

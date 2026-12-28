@@ -502,25 +502,27 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_load_image_bytes(VMContext& context) {
+      APITools_SetObjectValue(context, 0, nullptr);
+
       // get parameters
       APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
-      const long input_size = (long)APITools_GetArraySize(input_array);
+      const size_t input_size = APITools_GetArraySize(input_array);
       const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
-      if(!input_size) {
+      if(!input_bytes || !input_size) {
          // no image; imdecode throws for it
-         APITools_SetIntValue(context, 0, 0);
          return;
       }
 
-      std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
-      cv::Mat image = cv::imdecode(image_data, cv::IMREAD_UNCHANGED);
-      if(image.empty()) {
-         APITools_SetIntValue(context, 0, 0);
-         return;
+      try {
+         std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
+         cv::Mat image = cv::imdecode(image_data, cv::IMREAD_UNCHANGED);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
       }
-
-      size_t* image_obj = opencv_raw_write(image, context);
-      APITools_SetObjectValue(context, 0, image_obj);
+      catch(const std::exception&) {
+         // a header claiming more pixels than OpenCV takes: the caller gets Nil
+      }
    }
 
    // Determines if an image is empty
@@ -543,14 +545,16 @@ extern "C" {
       const std::string image_path = UnicodeToBytes(w_image_path);
       APITOOLS_ARGS_OK;
 
-      cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
-      if(image.empty()) {
-         APITools_SetObjectValue(context, 0, 0);
-         return;
+      APITools_SetObjectValue(context, 0, nullptr);
+      try {
+         cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
       }
-
-      size_t* image_obj = opencv_raw_write(image, context);
-      APITools_SetObjectValue(context, 0, image_obj);
+      catch(const std::exception&) {
+         // a header claiming more pixels than OpenCV takes: the caller gets Nil
+      }
    }
 
    // Display image
@@ -1724,6 +1728,31 @@ extern "C" {
       }
    }
 
+   // The same, with what is transparent put over white (image_decode_on_white)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_load_image_on_white(VMContext& context) {
+      APITools_SetObjectValue(context, 0, nullptr);
+
+      APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
+      const size_t input_size = APITools_GetArraySize(input_array);
+      const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
+      if(!input_bytes) {
+         return;
+      }
+
+      try {
+         cv::Mat image = image_decode_on_white(input_bytes, input_size);
+         if(!image.empty()) {
+            APITools_SetObjectValue(context, 0, opencv_raw_write(image, context));
+         }
+      }
+      catch(const std::exception&) {
+         // the caller gets Nil
+      }
+   }
+
    // Resizes an 8-bit image with Pillow's resampling filters (image_input.h)
 #ifdef _WIN32
    __declspec(dllexport)
@@ -1830,6 +1859,63 @@ extern "C" {
          size_t* float_array = APITools_MakeFloatArray(context, pixels * 3);
          double* out = reinterpret_cast<double*>(float_array + ARRAY_HEADER_OFFSET);
          image_tensor(image, rgb, planar, scale, mean, deviation, out);
+         output_holder[0] = (size_t)float_array;
+      }
+      catch(const std::exception&) {
+         // the caller gets Nil
+      }
+   }
+
+   // Resizes planes of numbers, one after another (CHW), bicubically. This is the resize a
+   // tensor of pixels gets after normalization, where an 8-bit image resize would round
+   // (the Phi-3 Vision global view): OpenCV's INTER_CUBIC on floats uses the same kernel
+   // and edges as torch's bicubic with align_corners=False.
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void opencv_resize_planes(VMContext& context) {
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
+      output_holder[0] = 0;
+
+      APITOOLS_ARRAY(data_array, 1, APITOOLS_FLOAT_ARRAY);
+      const long long channels = (long long)APITools_GetIntValue(context, 2);
+      const long long rows = (long long)APITools_GetIntValue(context, 3);
+      const long long cols = (long long)APITools_GetIntValue(context, 4);
+      const long long new_rows = (long long)APITools_GetIntValue(context, 5);
+      const long long new_cols = (long long)APITools_GetIntValue(context, 6);
+      APITOOLS_ARGS_OK;
+
+      if(!data_array || channels < 1 || channels > 16 || !image_size_ok(cols, rows) || !image_size_ok(new_cols, new_rows) ||
+         APITools_GetArraySize(data_array) != (size_t)(channels * rows * cols)) {
+         return;
+      }
+      const double* data = reinterpret_cast<const double*>(data_array + ARRAY_HEADER_OFFSET);
+
+      try {
+         const size_t from_pixels = (size_t)(rows * cols);
+         const size_t to_pixels = (size_t)(new_rows * new_cols);
+         std::vector<cv::Mat> planes;
+         for(long long c = 0; c < channels; ++c) {
+            cv::Mat plane((int)rows, (int)cols, CV_32F);
+            float* into = plane.ptr<float>();
+            for(size_t i = 0; i < from_pixels; ++i) {
+               into[i] = (float)data[(size_t)c * from_pixels + i];
+            }
+            cv::Mat resized;
+            cv::resize(plane, resized, cv::Size((int)new_cols, (int)new_rows), 0, 0, cv::INTER_CUBIC);
+            planes.push_back(resized);
+         }
+
+         size_t* float_array = APITools_MakeFloatArray(context, (size_t)channels * to_pixels);
+         double* out = reinterpret_cast<double*>(float_array + ARRAY_HEADER_OFFSET);
+         for(long long c = 0; c < channels; ++c) {
+            for(int y = 0; y < (int)new_rows; ++y) {
+               const float* from = planes[(size_t)c].ptr<float>(y);
+               for(int x = 0; x < (int)new_cols; ++x) {
+                  out[(size_t)c * to_pixels + (size_t)y * (size_t)new_cols + (size_t)x] = from[x];
+               }
+            }
+         }
          output_holder[0] = (size_t)float_array;
       }
       catch(const std::exception&) {

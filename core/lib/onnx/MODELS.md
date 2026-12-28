@@ -60,6 +60,16 @@ This document lists the ONNX models used by the Objeck ONNX library (`-lib model
     --local-dir phi3v
   ```
 - **Precision**: INT4 RTN block-32 (vision + decoder weights), FP16 (embedding + KV cache)
+- **Used by**: `API.LocalModels.TextGenerator` with `ChatPrompt->AddImage` (`-lib @local_models`). Microsoft's
+  `onnx-cpu` export works too, on the CPU provider only.
+
+## SmolVLM (a small vision-language model)
+
+- **Files**: `onnx/{vision_encoder,embed_tokens,decoder_model_merged}.onnx` (~1 GB together), with `config.json`,
+  `preprocessor_config.json`, `processor_config.json`, `tokenizer.json`, `tokenizer_config.json`,
+  `generation_config.json` and `chat_template.json`
+- **Source**: [HuggingFaceTB/SmolVLM-256M-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct)
+- **Used by**: `API.LocalModels.TextGenerator`, as above
 
 ## Face Recognition Models (InsightFace buffalo_l)
 

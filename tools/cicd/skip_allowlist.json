@@ -293,6 +293,17 @@
    "reason": "libobjk_opencv or libobjk_onnx is not deployed"
   },
   {
+   "test": "local_models_vlm",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx or libobjk_opencv is not deployed"
+  },
+  {
    "test": "onnx_deprecated_sessions",
    "class": "skip_allowed",
    "platforms": [

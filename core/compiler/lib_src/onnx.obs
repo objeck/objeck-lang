@@ -2193,6 +2193,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels.TextGenerator, which reads a vision-language model's
+	folder, formats the chat with its template and takes pictures with ChatPrompt->AddImage.
+
 	Phi-3 Vision multimodal session for image understanding and generation.
 	Uses three separate ONNX models: vision encoder, text embedding, and text decoder.
 	Accepts raw image bytes (JPEG/PNG) and pre-tokenized prompt tokens split into
@@ -3367,71 +3370,9 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 				return Nil;
 			};
 
-			count := inputs->Size();
-			names := String->New[count];
-			ranks := Int->New[count];
-
-			# Two passes: size the flat arrays, then fill them. One crossing with
-			# four arrays beats one crossing per tensor, and the shapes have to be
-			# summed before anything can be allocated anyway.
-			dim_total := 0;
-			data_total := 0;
-			for(i := 0; i < count; i += 1;) {
-				tensor := inputs->Get(i);
-				if(tensor = Nil) {
-					">>> ONNX: input tensor {$i} is Nil. <<<"->ErrorLine();
-					return Nil;
-				};
-
-				shape := tensor->GetShape();
-				if(shape = Nil | shape->Size() = 0) {
-					name := tensor->GetName();
-					">>> ONNX: input tensor '{$name}' has no shape. <<<"->ErrorLine();
-					return Nil;
-				};
-
-				# Checked here as well as natively, because only here can the
-				# message name the tensor the caller built.
-				if(<>tensor->IsConsistent()) {
-					name := tensor->GetName();
-					held := tensor->GetCount();
-					wanted := tensor->GetShapeProduct();
-					">>> ONNX: input tensor '{$name}' holds {$held} element(s) but its shape calls for {$wanted}. <<<"->ErrorLine();
-					return Nil;
-				};
-
-				names[i] := tensor->GetName();
-				ranks[i] := shape->Size();
-				dim_total += shape->Size();
-				data_total += tensor->GetCount();
-			};
-
-			dims := Int->New[dim_total];
-			data := Float->New[data_total];
-
-			dim_at := 0;
-			data_at := 0;
-			for(i := 0; i < count; i += 1;) {
-				tensor := inputs->Get(i);
-				shape := tensor->GetShape();
-				for(d := 0; d < shape->Size(); d += 1;) {
-					dims[dim_at] := shape[d];
-					dim_at += 1;
-				};
-
-				# AsFloats, not GetFloats: an integer tensor is stored as integers and
-				# only this crossing needs floats. The conversion refuses past 2^53
-				# rather than rounding, and returns Nil when it does.
-				values := tensor->AsFloats();
-				if(values = Nil) {
-					name := tensor->GetName();
-					EndPoint->SetLastError("input tensor '{$name}' holds a value no Float can carry");
-					return Nil;
-				};
-				for(e := 0; e < values->Size(); e += 1;) {
-					data[data_at] := values[e];
-					data_at += 1;
-				};
+			arguments := RunArguments->New(inputs);
+			if(<>arguments->IsGood()) {
+				return Nil;
 			};
 
 			wanted := output_names;
@@ -3445,10 +3386,10 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			array_args := Base->New[7];
 			array_args[0] := Nil;
 			array_args[1] := IntRef->New(@session);
-			array_args[2] := StringArrayRef->New(names);
-			array_args[3] := IntArrayRef->New(ranks);
-			array_args[4] := IntArrayRef->New(dims);
-			array_args[5] := FloatArrayRef->New(data);
+			array_args[2] := StringArrayRef->New(arguments->GetNames());
+			array_args[3] := IntArrayRef->New(arguments->GetRanks());
+			array_args[4] := IntArrayRef->New(arguments->GetDims());
+			array_args[5] := FloatArrayRef->New(arguments->GetData());
 			array_args[6] := StringArrayRef->New(wanted);
 
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
@@ -3462,11 +3403,260 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			return array_args[0]->As(API.Onnx.RunResult);
 		}
 	}
+	# A run's inputs as the four flat arrays the native side takes them in
+	class : private : RunArguments {
+		@names : String[];
+		@ranks : Int[];
+		@dims : Int[];
+		@data : Float[];
+		@is_good : Bool;
+
+		New(inputs : Vector<Tensor>) {
+			@is_good := Flatten(inputs);
+		}
+
+		method : public : IsGood() ~ Bool {
+			return @is_good;
+		}
+
+		method : public : GetNames() ~ String[] {
+			return @names;
+		}
+
+		method : public : GetRanks() ~ Int[] {
+			return @ranks;
+		}
+
+		method : public : GetDims() ~ Int[] {
+			return @dims;
+		}
+
+		method : public : GetData() ~ Float[] {
+			return @data;
+		}
+
+		method : Flatten(inputs : Vector<Tensor>) ~ Bool {
+			count := inputs->Size();
+			@names := String->New[count];
+			@ranks := Int->New[count];
+
+			# Two passes: size the flat arrays, then fill them. One crossing with
+			# four arrays beats one crossing per tensor, and the shapes have to be
+			# summed before anything can be allocated anyway.
+			dim_total := 0;
+			data_total := 0;
+			for(i := 0; i < count; i += 1;) {
+				tensor := inputs->Get(i);
+				if(tensor = Nil) {
+					">>> ONNX: input tensor {$i} is Nil. <<<"->ErrorLine();
+					return false;
+				};
+
+				shape := tensor->GetShape();
+				if(shape = Nil | shape->Size() = 0) {
+					name := tensor->GetName();
+					">>> ONNX: input tensor '{$name}' has no shape. <<<"->ErrorLine();
+					return false;
+				};
+
+				# Checked here as well as natively, because only here can the
+				# message name the tensor the caller built.
+				if(<>tensor->IsConsistent()) {
+					name := tensor->GetName();
+					held := tensor->GetCount();
+					wanted := tensor->GetShapeProduct();
+					">>> ONNX: input tensor '{$name}' holds {$held} element(s) but its shape calls for {$wanted}. <<<"->ErrorLine();
+					return false;
+				};
+
+				@names[i] := tensor->GetName();
+				@ranks[i] := shape->Size();
+				dim_total += shape->Size();
+				data_total += tensor->GetCount();
+			};
+
+			@dims := Int->New[dim_total];
+			@data := Float->New[data_total];
+
+			dim_at := 0;
+			data_at := 0;
+			for(i := 0; i < count; i += 1;) {
+				tensor := inputs->Get(i);
+				shape := tensor->GetShape();
+				for(d := 0; d < shape->Size(); d += 1;) {
+					@dims[dim_at] := shape[d];
+					dim_at += 1;
+				};
+
+				# AsFloats, not GetFloats: an integer tensor is stored as integers and
+				# only this crossing needs floats. The conversion refuses past 2^53
+				# rather than rounding, and returns Nil when it does.
+				values := tensor->AsFloats();
+				if(values = Nil) {
+					name := tensor->GetName();
+					EndPoint->SetLastError("input tensor '{$name}' holds a value no Float can carry");
+					return false;
+				};
+				Runtime->Copy(@data, data_at, values, 0, values->Size());
+				data_at += values->Size();
+			};
+
+			return true;
+		}
+	}
+
+	#~
+	A vision graph's output, held in the native library: the features of a picture, rows of
+	numbers that a TokenGenerator puts into a prompt. They are not copied to the program.
+	This is the low level of API.LocalModels' TextGenerator for a vision-language model,
+	which is what a program should use.
+
+	```
+vision := Session->New("vision_encoder.onnx");
+inputs := Vector->New()<Tensor>;
+inputs->AddBack(Tensor->New("pixel_values", [1, 3, 224, 224], pixels));
+features := FeatureRows->New(vision, inputs, "image_features");
+if(<>features->IsOpen()) {
+  features->GetError()->ErrorLine();
+  return;
+};
+"{$features->GetRows()} rows of {$features->GetWidth()}"->PrintLine();
+features->Close();
+vision->Close();
+	```
+	~#
+	class FeatureRows {
+		@fn_onnx_features_new : static : String;
+		@fn_onnx_features_close : static : String;
+		@features : Int;
+		@error : String;
+		@rows : Int;
+		@width : Int;
+
+		#~
+		Runs a vision graph and keeps one of its outputs. Test IsOpen before using it.
+		@param session an open session on the vision graph
+		@param inputs every input the graph takes, as named tensors; numbers are converted to
+		the element type the graph declares
+		@param output the output to keep, [..., rows, width]; Nil or empty for a graph's only
+		output
+		~#
+		New(session : Session, inputs : Vector<Tensor>, output : String) {
+			if(session = Nil) {
+				@error := "no vision session";
+				return;
+			};
+			if(<>session->IsOpen()) {
+				@error := "the vision session is not open";
+				return;
+			};
+			if(inputs = Nil) {
+				@error := "no inputs for the vision graph";
+				return;
+			};
+			if(inputs->IsEmpty()) {
+				@error := "no inputs for the vision graph";
+				return;
+			};
+			arguments := RunArguments->New(inputs);
+			if(<>arguments->IsGood()) {
+				@error := "the vision graph's inputs are not complete tensors";
+				return;
+			};
+
+			array_args := Base->New[10];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(session->GetHandle());
+			array_args[3] := StringArrayRef->New(arguments->GetNames());
+			array_args[4] := IntArrayRef->New(arguments->GetRanks());
+			array_args[5] := IntArrayRef->New(arguments->GetDims());
+			array_args[6] := FloatArrayRef->New(arguments->GetData());
+			array_args[7] := output = Nil ? "" : output;
+			array_args[8] := IntRef->New(0);
+			array_args[9] := IntRef->New(0);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_features_new = Nil) { @fn_onnx_features_new := "onnx_features_new"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_features_new, array_args);
+
+			@features := array_args[0]->As(IntRef)->Get();
+			@error := array_args[1]->As(String);
+			@rows := array_args[8]->As(IntRef)->Get();
+			@width := array_args[9]->As(IntRef)->Get();
+		}
+
+		#~
+		Whether the features were made.
+		@return true when a TokenGenerator can take them
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @features <> 0;
+		}
+
+		#~
+		Why the features were not made.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The number of rows: the image tokens the prompt needs for this picture.
+		@return the rows, 0 when not open
+		~#
+		method : public : GetRows() ~ Int {
+			return @rows;
+		}
+
+		#~
+		The numbers in each row, the model's hidden size.
+		@return the width, 0 when not open
+		~#
+		method : public : GetWidth() ~ Int {
+			return @width;
+		}
+
+		#~
+		The native handle, which TokenGenerator takes. 0 once closed.
+		@return the handle
+		~#
+		method : public : GetHandle() ~ Int {
+			return @features;
+		}
+
+		#~
+		Frees the features. A sequence already started with them goes on.
+		~#
+		method : public : Close() ~ Nil {
+			if(@features = 0) {
+				return;
+			};
+
+			array_args := Base->New[1];
+			array_args[0] := IntRef->New(@features);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_features_close = Nil) { @fn_onnx_features_close := "onnx_features_close"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_features_close, array_args);
+			@features := 0;
+			@rows := 0;
+			@width := 0;
+		}
+	}
+
 	#~
 	A text decoder run one token at a time, with the KV cache kept in the native library:
 	the low level of API.LocalModels' TextGenerator, which is what a program should use.
 	It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the
 	context length are the caller's.
+
+	A vision-language model's decoder takes embeddings in place of ids. Give the generator
+	its embedding graph too, and start it with the FeatureRows of the pictures and the
+	prompt's positions their rows belong to.
 
 	The graph says what it is fed: input_ids, and where it declares them attention_mask,
 	position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a
@@ -3497,6 +3687,8 @@ session->Close();
 	class TokenGenerator {
 		@fn_onnx_generator_new : static : String;
 		@fn_onnx_generator_start : static : String;
+		@fn_onnx_generator_new_embedded : static : String;
+		@fn_onnx_generator_start_embedded : static : String;
 		@fn_onnx_generator_next : static : String;
 		@fn_onnx_generator_close : static : String;
 		@generator : Int;
@@ -3533,6 +3725,88 @@ session->Close();
 		New(session : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int, top_p : Float,
 				repetition_penalty : Float, seed : Int) {
 			Init(session, kv_heads, head_size, temperature, top_k, top_p, repetition_penalty, seed, true);
+		}
+
+		#~
+		Constructor for a decoder that takes embeddings (a vision-language model), drawing a
+		seed. The embedding graph makes rows from token ids; one that also takes
+		image_features puts the features in place itself, otherwise the generator writes
+		them over the rows at the positions given to Start. Test IsOpen before using it.
+		@param session an open session on the decoder, with the input inputs_embeds
+		@param embedder an open session on the embedding graph, input_ids to inputs_embeds
+		@param kv_heads the KV cache's head count, used where the graph leaves it open; 0 when unknown
+		@param head_size the KV cache's head size, used where the graph leaves it open; 0 when unknown
+		@param temperature 0 takes the likeliest token; above 0 draws from the distribution
+		@param top_k how many of the likeliest tokens are drawn from; 0 for no limit
+		@param top_p the share of the probability drawn from, from 0 to 1; 1 for no limit
+		@param repetition_penalty above 1, makes a token already in the sequence less likely; 1 for none
+		@param kv_cache false runs the whole sequence again for every token, for a provider
+		whose cached decode is wrong
+		~#
+		New(session : Session, embedder : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int,
+				top_p : Float, repetition_penalty : Float, kv_cache : Bool) {
+			InitEmbedded(session, embedder, kv_heads, head_size, temperature, top_k, top_p, repetition_penalty, kv_cache, 0, false);
+		}
+
+		#~
+		As above, with a seed: the same seed, prompt, pictures and model give the same tokens.
+		@param session an open session on the decoder, with the input inputs_embeds
+		@param embedder an open session on the embedding graph, input_ids to inputs_embeds
+		@param kv_heads the KV cache's head count, used where the graph leaves it open; 0 when unknown
+		@param head_size the KV cache's head size, used where the graph leaves it open; 0 when unknown
+		@param temperature 0 takes the likeliest token; above 0 draws from the distribution
+		@param top_k how many of the likeliest tokens are drawn from; 0 for no limit
+		@param top_p the share of the probability drawn from, from 0 to 1; 1 for no limit
+		@param repetition_penalty above 1, makes a token already in the sequence less likely; 1 for none
+		@param kv_cache false runs the whole sequence again for every token
+		@param seed the seed of the draws
+		~#
+		New(session : Session, embedder : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int,
+				top_p : Float, repetition_penalty : Float, kv_cache : Bool, seed : Int) {
+			InitEmbedded(session, embedder, kv_heads, head_size, temperature, top_k, top_p, repetition_penalty, kv_cache, seed, true);
+		}
+
+		method : InitEmbedded(session : Session, embedder : Session, kv_heads : Int, head_size : Int, temperature : Float,
+				top_k : Int, top_p : Float, repetition_penalty : Float, kv_cache : Bool, seed : Int, has_seed : Bool) ~ Nil {
+			if(session = Nil | embedder = Nil) {
+				@error := "no session";
+				return;
+			};
+			if(<>session->IsOpen()) {
+				@error := "the session is not open";
+				return;
+			};
+			if(<>embedder->IsOpen()) {
+				@error := "the embedding session is not open";
+				return;
+			};
+
+			array_args := Base->New[15];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(session->GetHandle());
+			array_args[3] := IntRef->New(kv_heads);
+			array_args[4] := IntRef->New(head_size);
+			array_args[5] := FloatRef->New(temperature);
+			array_args[6] := IntRef->New(top_k);
+			array_args[7] := FloatRef->New(top_p);
+			array_args[8] := FloatRef->New(repetition_penalty);
+			array_args[9] := IntRef->New(seed);
+			array_args[10] := IntRef->New(has_seed ? 1 : 0);
+			array_args[11] := IntRef->New(0);
+			array_args[12] := IntRef->New(0);
+			array_args[13] := IntRef->New(embedder->GetHandle());
+			array_args[14] := IntRef->New(kv_cache ? 1 : 0);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_new_embedded = Nil) { @fn_onnx_generator_new_embedded := "onnx_generator_new_embedded"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_new_embedded, array_args);
+
+			@generator := array_args[0]->As(IntRef)->Get();
+			@error := array_args[1]->As(String);
+			@seed := array_args[11]->As(IntRef)->Get();
+			@uses_cache := array_args[12]->As(IntRef)->Get() <> 0;
 		}
 
 		method : Init(session : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int, top_p : Float,
@@ -3597,8 +3871,10 @@ session->Close();
 		}
 
 		#~
-		Whether the graph has a KV cache, so that each token is run by itself. Without one the
-		whole sequence is run again for every token.
+		Whether a KV cache is used, so that each token is run by itself. Without one the whole
+		sequence is run again for every token: for a graph with no cache, when it was turned
+		off, and for a graph with GroupQueryAttention on DirectML, whose cache would give
+		wrong text.
 		@return true with a KV cache
 		~#
 		method : public : UsesKvCache() ~ Bool {
@@ -3631,6 +3907,57 @@ session->Close();
 			lib_lock := Proxy->Lock();
 			critical(lib_lock) { if(@fn_onnx_generator_start = Nil) { @fn_onnx_generator_start := "onnx_generator_start"; }; };
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_start, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		#~
+		Starts a sequence with pictures in it, for a generator made with an embedding graph.
+		The KV cache is emptied and the draws start again from the seed.
+		@param ids the prompt, at least one id. Where the embedding graph gives rows of ids alone,
+		the features are written over the positions given and the ids there are placeholders,
+		any the model has. A graph that takes the features (image_features) places them itself,
+		at its image token: those ids have to be at exactly the positions given, and each row has
+		to end at its own position, or Start fails
+		@param features the pictures' features in the order they appear in the prompt; an
+		empty array for a prompt of text only
+		@param positions the positions of the prompt the features' rows go to, increasing,
+		one for every row
+		@return true when Next can be called
+		~#
+		method : public : Start(ids : Int[], features : FeatureRows[], positions : Int[]) ~ Bool {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return false;
+			};
+			if(ids = Nil | features = Nil | positions = Nil) {
+				@error := "no prompt";
+				return false;
+			};
+
+			handles := Int->New[features->Size()];
+			each(i : features) {
+				feature := features[i];
+				if(feature = Nil) {
+					@error := "a picture's features are missing";
+					return false;
+				};
+				handles[i] := feature->GetHandle();
+			};
+
+			array_args := Base->New[6];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(ids);
+			array_args[4] := IntArrayRef->New(handles);
+			array_args[5] := IntArrayRef->New(positions);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_start_embedded = Nil) { @fn_onnx_generator_start_embedded := "onnx_generator_start_embedded"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_start_embedded, array_args);
 
 			@error := array_args[1]->As(String);
 			return array_args[0]->As(IntRef)->Get() <> 0;

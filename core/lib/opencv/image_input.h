@@ -466,6 +466,41 @@ static cv::Mat image_narrow_png(const cv::Mat& deep, bool gray) {
    return image;
 }
 
+// EXIF's orientation, 1 to 8, of a TIFF block; 1 when it says none
+static int image_tiff_orientation(const unsigned char* tiff, size_t length) {
+   const auto little32 = [](const unsigned char* at) {
+      return (size_t)at[0] | ((size_t)at[1] << 8) | ((size_t)at[2] << 16) | ((size_t)at[3] << 24);
+   };
+   // (begun by some writers as a JPEG's segment is)
+   if(length >= 6 && !std::memcmp(tiff, "Exif\0\0", 6)) {
+      tiff += 6;
+      length -= 6;
+   }
+   if(length < 8 || (tiff[0] != tiff[1]) || (tiff[0] != 'M' && tiff[0] != 'I')) {
+      return 1;
+   }
+   const bool big = tiff[0] == 'M';
+   const auto number16 = [big](const unsigned char* at) {
+      return big ? (at[0] << 8) | at[1] : at[0] | (at[1] << 8);
+   };
+   const size_t directory = big ? ((size_t)number16(tiff + 4) << 16) | (size_t)number16(tiff + 6) : little32(tiff + 4);
+   if(directory < 8 || directory > length - 2) {
+      return 1;
+   }
+   const int count = number16(tiff + directory);
+   for(int i = 0; i < count; ++i) {
+      const size_t entry = directory + 2 + (size_t)i * 12;
+      if(entry + 12 > length) {
+         return 1;
+      }
+      if(number16(tiff + entry) == 0x0112) {
+         const int value = number16(tiff + entry + 8);
+         return value >= 1 && value <= 8 ? value : 1;
+      }
+   }
+   return 1;
+}
+
 // EXIF's orientation, 1 to 8, of a WebP file; 1 when the bytes are not a WebP or say none
 static int image_webp_orientation(const unsigned char* bytes, size_t size) {
    if(size < 12 || std::memcmp(bytes, "RIFF", 4) || std::memcmp(bytes + 8, "WEBP", 4)) {
@@ -482,38 +517,26 @@ static int image_webp_orientation(const unsigned char* bytes, size_t size) {
          at += 8 + length + (length & 1);
          continue;
       }
-      const unsigned char* tiff = bytes + at + 8;
-      length = std::min(length, size - at - 8);
-      // (begun by some writers as a JPEG's segment is)
-      if(length >= 6 && !std::memcmp(tiff, "Exif\0\0", 6)) {
-         tiff += 6;
-         length -= 6;
-      }
-      if(length < 8 || (tiff[0] != tiff[1]) || (tiff[0] != 'M' && tiff[0] != 'I')) {
-         return 1;
-      }
-      const bool big = tiff[0] == 'M';
-      const auto number16 = [big](const unsigned char* at) {
-         return big ? (at[0] << 8) | at[1] : at[0] | (at[1] << 8);
-      };
-      const size_t directory = big ? ((size_t)number16(tiff + 4) << 16) | (size_t)number16(tiff + 6) : little32(tiff + 4);
-      if(directory < 8 || directory > length - 2) {
-         return 1;
-      }
-      const int count = number16(tiff + directory);
-      for(int i = 0; i < count; ++i) {
-         const size_t entry = directory + 2 + (size_t)i * 12;
-         if(entry + 12 > length) {
-            return 1;
-         }
-         if(number16(tiff + entry) == 0x0112) {
-            const int value = number16(tiff + entry + 8);
-            return value >= 1 && value <= 8 ? value : 1;
-         }
-      }
-      return 1;
+      return image_tiff_orientation(bytes + at + 8, std::min(length, size - at - 8));
    }
    return 1;
+}
+
+// turns a picture as stored into the picture as its EXIF orientation shows it
+static void image_turn(cv::Mat& image, int orientation) {
+   // 5 to 8 swap the sides; then 2 and 6 mirror across, 4 and 8 down, 3 and 7 both
+   if(orientation >= 5) {
+      cv::transpose(image, image);
+   }
+   if(orientation == 2 || orientation == 6) {
+      cv::flip(image, image, 1);
+   }
+   else if(orientation == 4 || orientation == 8) {
+      cv::flip(image, image, 0);
+   }
+   else if(orientation == 3 || orientation == 7) {
+      cv::flip(image, image, -1);
+   }
 }
 
 // cv::imdecode with the EXIF orientation applied to a WebP too, which OpenCV does not do for
@@ -527,19 +550,7 @@ static cv::Mat image_imdecode(const cv::Mat& encoded, int flags) {
    // (told to leave it, so that a build that reads a WebP's EXIF does not turn it twice)
    cv::Mat image = cv::imdecode(encoded, flags | cv::IMREAD_IGNORE_ORIENTATION);
    if(!image.empty()) {
-      // 5 to 8 swap the sides; then 2 and 6 mirror across, 4 and 8 down, 3 and 7 both
-      if(orientation >= 5) {
-         cv::transpose(image, image);
-      }
-      if(orientation == 2 || orientation == 6) {
-         cv::flip(image, image, 1);
-      }
-      else if(orientation == 4 || orientation == 8) {
-         cv::flip(image, image, 0);
-      }
-      else if(orientation == 3 || orientation == 7) {
-         cv::flip(image, image, -1);
-      }
+      image_turn(image, orientation);
    }
    return image;
 }
@@ -569,6 +580,108 @@ static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
       // not an image
    }
    return cv::Mat();
+}
+
+// A decode with transparency, made 8-bit BGR over white with the arithmetic of Pillow's
+// alpha_composite; a 16-bit sample gives its high byte first
+static cv::Mat image_over_white(const cv::Mat& decoded) {
+   const bool deep = decoded.depth() == CV_16U;
+   cv::Mat image(decoded.rows, decoded.cols, CV_8UC3);
+   for(int y = 0; y < decoded.rows; ++y) {
+      uint8_t* to = image.ptr<uint8_t>(y);
+      for(int x = 0; x < decoded.cols; ++x) {
+         uint32_t sample[4];
+         for(int c = 0; c < 4; ++c) {
+            sample[c] = deep ? (uint32_t)(decoded.ptr<uint16_t>(y)[x * 4 + c] >> 8) : decoded.ptr<uint8_t>(y)[x * 4 + c];
+         }
+         for(int c = 0; c < 3; ++c) {
+            const uint32_t sum = (sample[c] * sample[3] + 255u * (255u - sample[3])) * 128u + (0x80u << 7);
+            to[x * 3 + c] = sample[3] == 0 ? 255 : (uint8_t)((((sum >> 8) + sum) >> 8) >> 7);
+         }
+      }
+   }
+   return image;
+}
+
+// What a PNG's chunks say that its decoded pixels do not: the transparency chunk (tRNS),
+// nullptr when it has none, and the EXIF orientation
+static void image_png_chunks(const unsigned char* bytes, size_t size, const unsigned char*& trns, size_t& trns_size,
+                             int& orientation) {
+   trns = nullptr;
+   trns_size = 0;
+   orientation = 1;
+   // after the signature: a length, a name, the data and a CRC
+   for(size_t at = 8; at + 12 <= size;) {
+      const size_t length = ((size_t)bytes[at] << 24) | ((size_t)bytes[at + 1] << 16) |
+         ((size_t)bytes[at + 2] << 8) | (size_t)bytes[at + 3];
+      if(length > size - at - 12) {
+         return;
+      }
+      if(!std::memcmp(bytes + at + 4, "tRNS", 4)) {
+         trns = bytes + at + 8;
+         trns_size = length;
+      }
+      else if(!std::memcmp(bytes + at + 4, "eXIf", 4)) {
+         orientation = image_tiff_orientation(bytes + at + 8, length);
+      }
+      at += 12 + length;
+   }
+}
+
+// image_decode, with what is transparent put over white, as the publishers' processors give a
+// picture to a vision-language model (transformers' convert_to_rgb): a PNG with alpha or a
+// transparency chunk, a WebP or a GIF. Another file is decoded as image_decode does
+static cv::Mat image_decode_on_white(const unsigned char* bytes, size_t size) {
+   if(!bytes || size < 1 || size > (size_t)INT_MAX) {
+      return cv::Mat();
+   }
+   const bool png = size > 33 && !std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8);
+   const bool webp = size >= 12 && !std::memcmp(bytes, "RIFF", 4) && !std::memcmp(bytes + 8, "WEBP", 4);
+   const bool gif = size >= 6 && !std::memcmp(bytes, "GIF8", 4);
+   const unsigned char* trns = nullptr;
+   size_t trns_size = 0;
+   int orientation = webp ? image_webp_orientation(bytes, size) : 1;
+   if(png) {
+      image_png_chunks(bytes, size, trns, trns_size, orientation);
+   }
+   // IHDR's bit depth and color type: 0 gray, 2 color, 3 palette, 4 and 6 with alpha
+   const int depth = png ? bytes[24] : 8;
+   const int color = png ? bytes[25] : -1;
+
+   try {
+      // a gray PNG's transparency is one level, which OpenCV's decode does not report
+      if(color == 0 && trns && trns_size >= 2) {
+         cv::Mat image = image_decode(bytes, size);
+         const int key = (trns[0] << 8) | trns[1];
+         const int level = depth == 1 ? key * 255 : depth == 2 ? key * 85 : depth == 4 ? key * 17 : key;
+         for(int y = 0; level <= 255 && y < image.rows; ++y) {
+            cv::Vec3b* row = image.ptr<cv::Vec3b>(y);
+            for(int x = 0; x < image.cols; ++x) {
+               if(row[x][0] == level) {
+                  row[x] = cv::Vec3b(255, 255, 255);
+               }
+            }
+         }
+         return image;
+      }
+
+      // (a key in a 16-bit color PNG is one Pillow does not match, so none is looked for)
+      if(webp || gif || color == 4 || color == 6 || (trns && (color == 3 || (color == 2 && depth == 8)))) {
+         const cv::Mat encoded(1, (int)size, CV_8U, (void*)bytes);
+         // UNCHANGED keeps the alpha, and leaves the orientation to be applied here
+         const cv::Mat decoded = cv::imdecode(encoded, cv::IMREAD_UNCHANGED);
+         if(!decoded.empty() && decoded.channels() == 4 &&
+            (decoded.depth() == CV_8U || decoded.depth() == CV_16U)) {
+            cv::Mat image = image_over_white(decoded);
+            image_turn(image, orientation);
+            return image;
+         }
+      }
+   }
+   catch(const std::exception&) {
+      return cv::Mat();
+   }
+   return image_decode(bytes, size);
 }
 
 // a size an input or an image on the way to one can have

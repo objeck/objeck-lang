@@ -701,15 +701,31 @@ class LocalModelsTextGenerator {
 		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
 		Report("so do config.json's", generator->IsOpen());
 		generator->Close();
+		# a text_config that says some other thing leaves the facts beside it as they were
+		Write("{$folder}/config.json",
+			"{\"max_position_embeddings\": 48, \"eos_token_id\": 258, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 4, \"text_config\": {\"vocab_size\": 260}}");
+		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
+		Report("a text_config without them leaves config.json's", generator->IsOpen());
+		generator->Close();
 
-		# a graph made for a KV buffer written in place is refused on DirectML, before a
-		# session is made, so on every platform
-		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
+		# a folder that says its graph writes the KV buffer in place opens on the CPU, and on
+		# DirectML where a folder without that does
 		config := Map->New()<String, String>;
 		config->Insert("ep", "DirectML");
 		generator := TextGenerator->New(folder, config);
-		Report("an in-place KV buffer is refused on DirectML", <>generator->IsOpen());
-		Says("saying what to do", generator->GetError(), "\"cpu\"");
+		plain := generator->IsOpen();
+		generator->Close();
+		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
+		generator := TextGenerator->New(folder, config);
+		shared := generator->IsOpen();
+		Report("an in-place KV buffer flag keeps no folder from DirectML", plain = shared);
+		if(shared) {
+			reply := generator->Complete("H", Nil);
+			Same("which replies there", reply->GetText(), "ello, world!");
+			# only a GroupQueryAttention graph goes without its cache
+			Report("keeping its KV cache", reply->IsKvCacheUsed());
+		};
+		generator->Close();
 		generator := TextGenerator->New(folder, Cpu(Nil));
 		Report("and opens on the CPU", generator->IsOpen());
 		generator->Close();

@@ -1,0 +1,266 @@
+#~
+TextGenerator on a downloaded vision-language model folder against a loop over ONNX Runtime
+in Python. Not part of the regression suite, which needs no download:
+
+  python -I -X utf8 vlm_parity_reference.py <model folder> <picture folder> cases.json
+  obc -src vlm_parity.obs -lib cipher,collect,xml,json,@local_models -dest vlm_parity.obe
+  obr vlm_parity.obe <model folder> <picture folder> cases.json [cpu|cuda|dml [cache|nocache]]
+
+Each case is a conversation with pictures. What the graphs are given (the prompt's ids, the
+image positions and each picture's vision inputs, to within 0.0001), the prompt's token
+count, the reply's ids, its text and the text of its stream must be the reference's. The
+last argument says whether the reply must use the KV cache, or must not: "nocache" for a
+decoder with GroupQueryAttention on DirectML. It exits with 1 when something differs.
+~#
+
+use API.LocalModels;
+use API.Models;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class VlmParity {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: vlm_parity <model folder> <picture folder> <cases.json> [cpu|cuda|dml [cache|nocache]]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		parser := JsonParser->New(JsonParser->FileToText(args[2]));
+		if(<>parser->Parse()) {
+			"the cases did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		root := parser->GetRoot();
+		limit := root->Get("tokens")->GetInt();
+		cases := root->Get("cases");
+
+		config := Map->New()<String, String>;
+		if(args->Size() > 3) {
+			config->Insert("ep", args[3]);
+		};
+		timer := System.Time.Timer->New(true);
+		generator := TextGenerator->New(args[0], config);
+		timer->End();
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		leaving { generator->Close(); };
+		seconds := timer->GetElapsedTime();
+		context := generator->GetContextLength();
+		"opened in {$seconds} s; context {$context}"->PrintLine();
+
+		options := generator->GetDefaultOptions()->SetTemperature(0.0)->SetRepetitionPenalty(1.0)->SetMaxTokens(limit);
+		bad := 0;
+		count := cases->Size();
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			chat := ChatPrompt->New();
+			messages := one->Get("messages");
+			for(j := 0; j < messages->Size(); j += 1;) {
+				message := messages->Get(j);
+				chat->AddMessage(message->Get("role")->GetString(), message->Get("content")->GetString());
+				pictures := message->Get("pictures");
+				for(k := 0; k < pictures->Size(); k += 1;) {
+					name := pictures->Get(k)->GetString();
+					chat->AddImage(FileReader->ReadBinaryFile("{$args[1]}/{$name}"));
+				};
+			};
+
+			timer := System.Time.Timer->New(true);
+			reply := generator->Chat(chat, options);
+			timer->End();
+			seconds := timer->GetElapsedTime();
+			if(reply = Nil) {
+				error := generator->GetError();
+				"case {$i}: {$error}"->PrintLine();
+				bad += 1;
+				continue;
+			};
+
+			differs := String->New();
+			Inputs(generator, chat, one, args[2], differs);
+			if(args->Size() > 4) {
+				wanted_cache := args[4]->Equals("cache");
+				if(reply->IsKvCacheUsed() <> wanted_cache) {
+					differs->Append(" kv-cache");
+				};
+			};
+			input := reply->GetInputTokens();
+			wanted := one->Get("input_tokens")->GetInt();
+			if(input <> wanted) {
+				differs->Append(" input-tokens ({$input}, not {$wanted})");
+			};
+			ids := reply->GetTokenIds();
+			expected := one->Get("written");
+			same := ids->Size() = expected->Size();
+			first := -1;
+			each(k : ids) {
+				if(k < expected->Size()) {
+					if(first < 0 & ids[k] <> expected->Get(k)->GetInt()) {
+						first := k;
+					};
+				};
+			};
+			if(<>same | first >= 0) {
+				size := ids->Size();
+				want := expected->Size();
+				differs->Append(" ids (first difference at {$first}; {$size} of {$want})");
+			};
+			if(<>reply->GetText()->Equals(one->Get("text")->GetString())) {
+				differs->Append(" text");
+			};
+
+			# the same as a stream
+			Streamed(generator, chat, options, reply, differs);
+
+			text := reply->GetText();
+			output := reply->GetOutputTokens();
+			cached := reply->IsKvCacheUsed();
+			"case {$i}: {$input} in, {$output} out, {$seconds} s, cache {$cached}: {$text}"->PrintLine();
+			if(differs->Size() > 0) {
+				bad += 1;
+				"case {$i} differs:{$differs}"->PrintLine();
+			};
+		};
+		"differences: {$bad}"->PrintLine();
+		if(bad > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	# A stream of the same chat: its pieces are the reply's text, and it ends as a reply does,
+	# with the same ids and no error. The text alone is all there before the last step
+	function : Streamed(generator : TextGenerator, chat : ChatPrompt, options : TextOptions, reply : TextReply,
+			differs : String) ~ Nil {
+		stream := generator->Stream(chat, options);
+		if(stream = Nil) {
+			differs->Append(" stream (none: {$generator->GetError()})");
+			return;
+		};
+		streamed := String->New();
+		while(stream->HasNext()) {
+			streamed->Append(stream->Next());
+		};
+		last := stream->GetReply();
+		error := stream->GetError();
+		stream->Close();
+
+		if(error <> Nil) {
+			differs->Append(" stream (failed: {$error})");
+		}
+		else if(last = Nil) {
+			differs->Append(" stream (ended without a reply)");
+		}
+		else {
+			ids := reply->GetTokenIds();
+			got := last->GetTokenIds();
+			same := ids->Size() = got->Size();
+			if(same) {
+				each(i : ids) {
+					same := same & ids[i] = got[i];
+				};
+			};
+			if(<>same | <>streamed->Equals(reply->GetText()) | <>last->GetText()->Equals(reply->GetText())) {
+				differs->Append(" stream");
+			};
+		};
+	}
+
+	# what the graphs are given: ids, positions, and the vision inputs picture by picture
+	function : Inputs(generator : TextGenerator, chat : ChatPrompt, one : JsonElement, cases_path : String,
+			differs : String) ~ Nil {
+		tensors := generator->PromptInputs(chat);
+		if(tensors = Nil) {
+			differs->Append(" inputs ({$generator->GetError()})");
+			return;
+		};
+
+		# at an image's positions the ids are placeholders, so those are left out
+		ids := tensors->Get(0)->GetInts();
+		positions := tensors->Get(1)->GetInts();
+		want_ids := one->Get("ids");
+		want_positions := one->Get("positions");
+		same := positions->Size() = want_positions->Size();
+		if(same) {
+			each(i : positions) {
+				same := same & positions[i] = want_positions->Get(i)->GetInt();
+			};
+		};
+		if(<>same) {
+			differs->Append(" image-positions");
+		};
+		same := ids->Size() = want_ids->Size();
+		if(same) {
+			next := 0;
+			each(i : ids) {
+				image := false;
+				if(next < positions->Size()) {
+					image := positions[next] = i;
+				};
+				if(image) {
+					next += 1;
+				}
+				else {
+					same := same & ids[i] = want_ids->Get(i)->GetInt();
+				};
+			};
+		};
+		if(<>same) {
+			differs->Append(" prompt-ids");
+		};
+
+		separator := cases_path->FindLast('/');
+		backslash := cases_path->FindLast('\\');
+		separator := separator > backslash ? separator : backslash;
+		folder := separator < 0 ? "" : cases_path->SubString(0, separator + 1);
+		files := one->Get("inputs");
+		at := 2;
+		worst := 0.0;
+		unlike := 0;
+		for(picture := 0; picture < files->Size(); picture += 1;) {
+			names := files->Get(picture);
+			for(k := 0; k < names->Size(); k += 1;) {
+				name := names->Get(k)->GetString();
+				bytes := FileReader->ReadBinaryFile("{$folder}{$name}");
+				if(bytes = Nil | at >= tensors->Size()) {
+					differs->Append(" vision-inputs ({$name} is missing)");
+					return;
+				};
+				want := Byte->ToFloats(bytes);
+				got := tensors->Get(at)->AsFloats();
+				# the same numbers in another shape are another picture
+				shape := tensors->Get(at)->GetShape();
+				wanted_shape := one->Get("shapes")->Get(picture)->Get(k);
+				same_shape := shape->Size() = wanted_shape->Size();
+				if(same_shape) {
+					each(i : shape) {
+						same_shape := same_shape & shape[i] = wanted_shape->Get(i)->GetInt();
+					};
+				};
+				if(<>same_shape) {
+					differs->Append(" vision-inputs ({$name}: another shape)");
+				};
+				at += 1;
+				if(got->Size() <> want->Size()) {
+					size := got->Size();
+					wanted := want->Size();
+					differs->Append(" vision-inputs ({$name}: {$size} numbers, not {$wanted})");
+					return;
+				};
+				each(i : got) {
+					difference := (got[i] - want[i])->Abs();
+					# a number that is not one compares as neither larger nor smaller
+					if(<>(difference <= 0.0001)) {
+						unlike += 1;
+					};
+					worst := difference > worst ? difference : worst;
+				};
+			};
+		};
+		"vision inputs differ by at most {$worst}"->PrintLine();
+		if(at <> tensors->Size() | unlike > 0) {
+			differs->Append(" vision-inputs");
+		};
+	}
+}

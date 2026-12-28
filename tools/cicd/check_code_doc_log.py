@@ -3,7 +3,8 @@
 
 Usage:
   check_code_doc_log.py <code_doc.log>      fail if the log holds a rejection line
-  check_code_doc_log.py --self-test         the patterns, against sample lines (no toolchain)
+  check_code_doc_log.py --self-test         the patterns, against sample lines, and the file
+                                            list of gen_api_docs.sh (no toolchain)
   check_code_doc_log.py --fixture <bin-dir> compile code_doc with <bin-dir>/obc, run it on a
                                             deliberately bad fixture (must be flagged) and on
                                             every library source (must be clean)
@@ -54,7 +55,20 @@ SAMPLES = ["ERROR: '#~", "\u00b7*** Unable to parse bundle block. text='x' ***",
            "--- Unable load header CSS template ---"]
 
 
+def bad_sources(script):
+    """the arguments of gen_api_docs.sh that do not each name one library source"""
+    names = re.findall(r'^\s*"\$SRC/([^"]*)"', script, re.M)
+    sources = os.path.join(ROOT, "core", "compiler", "lib_src")
+    return [n for n in names if not os.path.isfile(os.path.join(sources, n))] if names else ["(none found)"]
+
+
 def self_test():
+    # code_doc takes one file an argument, so two names in one pair of quotes fail a release build
+    with open(os.path.join(ROOT, "tools", "cicd", "gen_api_docs.sh"), encoding="utf-8") as f:
+        bad = bad_sources(f.read())
+    if bad:
+        print("FAIL: gen_api_docs.sh passes what is not one source file: " + ", ".join(bad))
+        return 1
     for s in SAMPLES:
         if not findings(s):
             print("FAIL: not flagged: " + s)

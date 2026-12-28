@@ -1,0 +1,7 @@
+{
+ "graphs": {
+  "vision": "vision_half.onnx",
+  "embedding": "embed_half.onnx",
+  "decoder": "decoder_half.onnx"
+ }
+}

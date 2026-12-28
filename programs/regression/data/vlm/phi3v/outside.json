@@ -1,0 +1,7 @@
+{
+ "graphs": {
+  "vision": "../phi3v/vision.onnx",
+  "embedding": "embed.onnx",
+  "decoder": "decoder.onnx"
+ }
+}

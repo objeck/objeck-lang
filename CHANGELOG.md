@@ -850,9 +850,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder, images, and, on DirectML, a graph built for a KV buffer written in place
-  (`past_present_share_buffer`), which is refused with the reason. Guide: docs/libraries/local_models.md;
-  test `local_models_text_generator`.
+  encoder-decoder. On DirectML a graph that uses
+  `GroupQueryAttention` is run without its KV cache, because with one the provider gives wrong output and
+  no error. With no session setting, a graph that does not open on the default provider is opened on the
+  CPU. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
+
+- **Pictures in a conversation** (`API.LocalModels`). `TextGenerator` opens a vision-language model from its
+  folder (Phi-3 Vision, SmolVLM), and `ChatPrompt->AddImage` puts a picture before the text of the user's
+  message; `AcceptsImages` says whether a model takes one. A vision-language model's context is no more than the 2^28 numbers of embeddings that can be held (87,381 tokens for Phi-3 Vision). Each picture is prepared as the model's publisher
+  does it, turned upright first as its EXIF orientation says, and with what is transparent over white. Chatting, streaming and the options are those of a text model. `API.Onnx.FeatureRows`,
+  new `TokenGenerator` constructors and `API.OpenCV.Image->ResizePlanes` are the parts below it. It replaces
+  `Phi3VisionSession`, which is **deprecated**; its replies differ somewhat from the new ones, since it
+  resizes pictures its own way. The `demo_phi3v` programs use the new classes. Guide:
+  docs/libraries/local_models.md; test `local_models_vlm`.
 
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
@@ -948,6 +958,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   first bound's. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
   `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
   bound to both 'A' and 'B'". No call that compiled before chooses another method.
+- **`API.OpenCV`'s `Image->Load(bytes)` ended the program** on bytes that are no picture, on no bytes or `Nil`,
+  and on a header claiming more pixels than OpenCV takes, and `Image->Load(path)` on a file with such a header.
+  Both now return `Nil`.
+- **`Phi3Session` on DirectML wrote wrong text, without an error**, with a model that uses the
+  `GroupQueryAttention` operator, such as Microsoft's Phi-3 ONNX exports. It now runs such a model there
+  without the KV cache, which makes each token cost more than the one before.
 - **`API.Onnx.YoloSession` scored every box 0.5 or more**: it applied a sigmoid to the class scores of an
   Ultralytics export, which are probabilities already, so a threshold below 0.5 dropped nothing and a
   score was not the model's. The scores are now used as the model gives them. **`YoloSession` no longer

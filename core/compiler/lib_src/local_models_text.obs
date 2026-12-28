@@ -598,8 +598,9 @@ if(stream <> Nil) {
 	}
 
 	#~
-	A text model in a folder: chat with it, or have it continue a text. It runs on this machine
-	through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:
+	A text or vision-language model in a folder: chat with it, or have it continue a text. It
+	runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder
+	what it needs:
 
 	| what | from |
 	|---|---|
@@ -613,6 +614,32 @@ if(stream <> Nil) {
 	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
 	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
 	past_key_values.* (the KV cache, FP32 or FP16).
+
+	A vision-language model has three graphs: a vision graph, an embedding graph and a decoder
+	that takes inputs_embeds. AcceptsImages is then true, and a chat can have pictures
+	(ChatPrompt's AddImage). Also read from the folder:
+
+	| what | from |
+	|---|---|
+	| the three graphs | objeck_model.json's "graphs" ({"vision", "embedding", "decoder"}), else genai_config.json, else onnx/vision_encoder.onnx, onnx/embed_tokens.onnx and onnx/decoder_model_merged.onnx |
+	| how a picture is prepared | image_processor_type of preprocessor_config.json or processor_config.json: Phi3VImageProcessor (Phi-3 Vision) or Idefics3ImageProcessor (SmolVLM) |
+	| its sizes, tokens, mean and deviation | the same files, genai_config.json, config.json and the tokenizer |
+
+	The pictures' features replace the embeddings of the image tokens. Where DirectML cannot
+	keep the decoder's KV cache (a graph with GroupQueryAttention), the whole sequence is run
+	for every token, which the reply's IsKvCacheUsed reports; that goes for text models too.
+
+	```
+generator := TextGenerator->New(folder);
+if(<>generator->AcceptsImages()) {
+  "this model takes text only"->ErrorLine();
+  return;
+};
+chat := ChatPrompt->New();
+chat->AddUser("What is in this image?");
+chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
+reply := generator->Chat(chat, generator->GetDefaultOptions());
+	```
 
 	The KV cache of a reply is freed when the reply is done, or when its stream is closed. A
 	tokenizer caches what it has merged, so one generator is not to be used by two threads at
@@ -652,6 +679,8 @@ reply->GetText()->PrintLine();
 		@head_size : Int;
 		@stop_ids : Int[];
 		@defaults : TextOptions;
+		@pictures : VisionLanguage;   # Nil for a text model
+		@kv_cache : Bool;
 
 		#~
 		Opens the model of a folder. Test IsOpen before using it.
@@ -659,17 +688,30 @@ reply->GetText()->PrintLine();
 		~#
 		New(folder : String) {
 			Open(folder, Nil);
+			if(<>@open) {
+				CloseSessions();
+			};
 		}
 
 		#~
 		Opens the model of a folder with settings. "model" names the graph, relative to the
-		folder; every other entry is a session option, such as "ep" for the execution provider
-		(see API.Onnx.OnnxRuntime).
+		folder (a vision-language model's decoder); every other entry is a session option, such
+		as "ep" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model
+		also takes "description", a model description in place of objeck_model.json, and
+		"kv_cache" set to "off", which runs the whole sequence for every token; a text model is
+		refused with it. A "model" that names a decoder taking input_ids, in a folder with vision
+		graphs, opens that text model, and no vision file is looked for.
+		With no session option, a graph that does not open on the default provider is opened on
+		the CPU.
 		@param folder the model folder
 		@param config the settings
 		~#
 		New(folder : String, config : Map<String, String>) {
 			Open(folder, config);
+			# whatever stopped the open, a session it had made is not kept
+			if(<>@open) {
+				CloseSessions();
+			};
 		}
 
 		method : Open(folder : String, config : Map<String, String>) ~ Nil {
@@ -705,20 +747,93 @@ reply->GetText()->PrintLine();
 			genai_model := Member(genai, "model");
 			genai_decoder := Member(genai_model, "decoder");
 
-			# the graph
-			graph := GraphPath(config, genai_decoder);
-			if(graph = Nil) {
-				return;
+			# a model description, for the graphs of a vision-language model
+			description : JsonElement;
+			description_name := "objeck_model.json";
+			path := "{$@folder}{$description_name}";
+			if(config <> Nil) {
+				named := config->Find("description");
+				if(named <> Nil) {
+					description_name := named;
+					path := IsRooted(named) ? named : "{$@folder}{$named}";
+					if(<>File->Exists(path)) {
+						@error := "the \"description\" option names '{$path}', which is not there";
+						return;
+					};
+				};
+			};
+			if(File->Exists(path)) {
+				description := ReadObject(path);
+				if(description = Nil) {
+					return;
+				};
 			};
 
-			# A graph made for a KV cache written in place (GroupQueryAttention, as
-			# onnxruntime-genai runs it) is given a cache that grows instead. The CPU takes
-			# that; DirectML fails, or writes text that is wrong without saying so.
-			shared := Member(Member(genai, "search"), "past_present_share_buffer");
-			if(shared <> Nil) {
-				if(shared->GetType() = JsonElement->JsonType->TRUE & OnDirectML(config)) {
-					@error := "'{$@folder}' is built for a KV buffer written in place (genai_config.json's past_present_share_buffer), which is not supported on DirectML: open it with the \"ep\" setting \"cpu\"";
+			# a vision graph makes this a vision-language model, and names its decoder
+			pictures := VisionLanguage->New();
+			decoder_given := false;
+			if(config <> Nil) {
+				decoder_given := config->Find("model") <> Nil;
+			};
+			# The "model" option can name the text decoder of a folder that has vision graphs
+			# too. Which it names, the graph says: a text model's takes token ids, and then no
+			# vision file is looked for. The session opened to ask is the one the generator keeps
+			graph : String;
+			text_named := false;
+			if(decoder_given) {
+				graph := GraphPath(config, Nil);
+				if(graph = Nil) {
 					return;
+				};
+				@session := VisionLanguage->Start(graph, SessionOptions(config, true));
+				if(<>@session->IsOpen()) {
+					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					return;
+				};
+				text_named := TakesIds(@session);
+			};
+
+			# a vision graph makes this a vision-language model, and names its decoder
+			has_vision := false;
+			graphs : String[];
+			if(<>text_named) {
+				graphs := pictures->Find(@folder, description, description_name, genai_model, decoder_given);
+				if(graphs = Nil) {
+					@error := pictures->GetError();
+					return;
+				};
+				has_vision := graphs->Size() > 0;
+			};
+
+			if(<>decoder_given) {
+				if(has_vision) {
+					graph := graphs[2];
+				}
+				else {
+					graph := GraphPath(config, genai_decoder);
+				};
+				if(graph = Nil) {
+					return;
+				};
+			};
+
+			# A GroupQueryAttention graph, as onnxruntime-genai runs it, writes its KV cache in
+			# place where the folder says past_present_share_buffer; here the cache grows. The
+			# CPU takes that. DirectML writes wrong text with it, so the native generator runs
+			# the whole sequence for every token there
+			@kv_cache := true;
+			if(config <> Nil) {
+				asked := config->Find("kv_cache");
+				if(asked <> Nil) {
+					if(<>has_vision) {
+						@error := "the \"kv_cache\" setting is a vision-language model's, and '{$graph}' is a text model's";
+						return;
+					};
+					if(<>asked->Equals("off")) {
+						@error := "the \"kv_cache\" setting is \"off\" or left out, not \"{$asked}\"";
+						return;
+					};
+					@kv_cache := false;
 				};
 			};
 
@@ -728,8 +843,14 @@ reply->GetText()->PrintLine();
 				return;
 			};
 
+			# a vision-language model's config.json keeps the decoder's facts under text_config
+			text_config := Member(model_config, "text_config");
+
 			# the context length
 			@context := Whole(model_config, "config.json", "max_position_embeddings");
+			if(@context < 0 & @error = Nil) {
+				@context := Whole(text_config, "config.json", "max_position_embeddings");
+			};
 			if(@error <> Nil) {
 				return;
 			};
@@ -773,14 +894,14 @@ reply->GetText()->PrintLine();
 			};
 
 			# the KV cache's dimensions, for a graph that leaves them open
-			heads := Whole(model_config, "config.json", "num_attention_heads");
-			@kv_heads := Whole(model_config, "config.json", "num_key_value_heads");
+			heads := Fact(model_config, text_config, "num_attention_heads");
+			@kv_heads := Fact(model_config, text_config, "num_key_value_heads");
 			if(@kv_heads < 0) {
 				@kv_heads := heads;
 			};
-			@head_size := Whole(model_config, "config.json", "head_dim");
+			@head_size := Fact(model_config, text_config, "head_dim");
 			if(@head_size < 0) {
-				hidden := Whole(model_config, "config.json", "hidden_size");
+				hidden := Fact(model_config, text_config, "hidden_size");
 				if(hidden > 0 & heads > 0) {
 					@head_size := hidden / heads;
 				};
@@ -800,27 +921,34 @@ reply->GetText()->PrintLine();
 			@head_size := @head_size < 0 ? 0 : @head_size;
 
 			# the session
-			options := Map->New()<String, String>;
-			if(config <> Nil) {
-				pairs := config->GetKeyValues()<Pair<String, String>>;
-				each(pair in pairs) {
-					if(<>pair->GetFirst()->Equals("model")) {
-						options->Insert(pair->GetFirst(), pair->GetSecond());
-					};
+			options := SessionOptions(config, has_vision);
+			if(has_vision) {
+				if(<>pictures->Open(@folder, graphs[0], graphs[1], options, files[0], genai_model, @tokenizer)) {
+					@error := pictures->GetError();
+					pictures->Close();
+					return;
 				};
+				@pictures := pictures;
 			};
-			@session := Session->New(graph, options);
+			if(@session = Nil) {
+				@session := VisionLanguage->Start(graph, options);
+			};
 			if(<>@session->IsOpen()) {
 				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+				CloseSessions();
 				return;
 			};
 
+			if(@pictures <> Nil) {
+				@context := @pictures->Limit(@context, @session);
+			};
+
 			# whether the graph can be run at all, found now and not at the first call
-			probe := TokenGenerator->New(@session, @kv_heads, @head_size, 0.0, 0, 1.0, 1.0);
+			probe := NewGenerator(TextOptions->New());
 			if(<>probe->IsOpen()) {
 				reason := probe->GetError();
 				@error := "the graph '{$graph}' cannot be run: {$reason}";
-				@session->Close();
+				CloseSessions();
 				return;
 			};
 			probe->Close();
@@ -839,11 +967,30 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
+		@hidden
+		~#
+		# for tests: whether the decoder's native session is still open
+		method : public : HoldsDecoder() ~ Bool {
+			if(@session = Nil) {
+				return false;
+			};
+			return @session->IsOpen();
+		}
+
+		#~
 		Why the model did not open, or why the last call returned Nil.
 		@return the reason, or Nil
 		~#
 		method : public : GetError() ~ String {
 			return @error;
+		}
+
+		#~
+		Whether the model takes pictures (ChatPrompt's AddImage).
+		@return true for a vision-language model that opened
+		~#
+		method : public : AcceptsImages() ~ Bool {
+			return @open & @pictures <> Nil;
 		}
 
 		#~
@@ -856,7 +1003,8 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
-		@return the most tokens of a prompt and its reply together
+		@return the most tokens of a prompt and its reply together: the model's context, or less
+			where a vision-language model's embeddings are too wide for that many to be held
 		~#
 		method : public : GetContextLength() ~ Int {
 			return @context;
@@ -937,7 +1085,58 @@ reply->GetText()->PrintLine();
 				@error := @tokenizer->GetError();
 				return Nil;
 			};
-			return Drain(Start(prompt, ids, options));
+			return Drain(Start(prompt, ids, Nil, options));
+		}
+
+		#~
+		@hidden
+		~#
+		# What a chat with pictures would give the graphs, for tests and parity checks:
+		# "input_ids", "image_positions", then each picture's vision inputs. No graph is run.
+		# Nil with the reason
+		method : public : PromptInputs(chat : ChatPrompt) ~ Vector<Tensor> {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(chat = Nil) {
+				@error := "no conversation";
+				return Nil;
+			};
+			if(<>CanWrite(chat)) {
+				return Nil;
+			};
+			if(@pictures = Nil) {
+				@error := "this model takes text only";
+				return Nil;
+			};
+			inputs := @pictures->Inputs(chat, @template, @tokenizer, @context);
+			if(inputs = Nil) {
+				@error := @pictures->GetError();
+			};
+			return inputs;
+		}
+
+		# whether a conversation can be written for this model; the reason is left when not
+		method : CanWrite(chat : ChatPrompt) ~ Bool {
+			if(chat->Size() = 0) {
+				@error := "the conversation has no messages";
+				return false;
+			};
+			if(chat->GetProblem() <> Nil) {
+				@error := chat->GetProblem();
+				return false;
+			};
+			if(chat->GetImageCount() > 0 & @pictures = Nil) {
+				@error := "this model takes text only, and the conversation has a picture";
+				return false;
+			};
+			if(<>@template->IsOpen()) {
+				@error := @template->GetError();
+				return false;
+			};
+			return true;
 		}
 
 		#~
@@ -956,13 +1155,25 @@ reply->GetText()->PrintLine();
 				@error := "no conversation";
 				return Nil;
 			};
-			if(chat->Size() = 0) {
-				@error := "the conversation has no messages";
+			if(<>CanWrite(chat)) {
 				return Nil;
 			};
-			if(<>@template->IsOpen()) {
-				@error := @template->GetError();
-				return Nil;
+			if(@pictures <> Nil) {
+				# a bad option is refused before the pictures are run
+				settings := options;
+				settings := settings ?? @defaults;
+				if(settings->Problem() <> Nil) {
+					@error := settings->Problem();
+					return Nil;
+				};
+				written := @pictures->Prompt(chat, @template, @tokenizer, @context);
+				if(written = Nil) {
+					@error := @pictures->GetError();
+					return Nil;
+				};
+				stream := Start(written->GetText(), written->GetIds(), written, settings);
+				written->Close();
+				return stream;
 			};
 			prompt := @template->Render(chat, true);
 			if(prompt = Nil) {
@@ -975,21 +1186,47 @@ reply->GetText()->PrintLine();
 				@error := @tokenizer->GetError();
 				return Nil;
 			};
-			return Start(prompt, ids, options);
+			return Start(prompt, ids, Nil, options);
 		}
 
 		#~
 		Closes the model. A stream still open can be read to its end.
 		~#
 		method : public : Close() ~ Nil {
-			if(@session <> Nil) {
-				@session->Close();
-			};
+			CloseSessions();
 			@open := false;
 		}
 
-		# a stream over a prompt's ids, its first token not yet run
-		method : Start(prompt : String, ids : Int[], options : TextOptions) ~ TextStream {
+		method : CloseSessions() ~ Nil {
+			if(@session <> Nil) {
+				@session->Close();
+			};
+			if(@pictures <> Nil) {
+				@pictures->Close();
+			};
+		}
+
+		# a generator on the model's graphs, with the settings of 'settings'
+		method : NewGenerator(settings : TextOptions) ~ TokenGenerator {
+			if(@pictures <> Nil) {
+				if(settings->HasSeed()) {
+					return TokenGenerator->New(@session, @pictures->GetEmbedder(), @kv_heads, @head_size, settings->GetTemperature(),
+						settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty(), @kv_cache, settings->GetSeed());
+				};
+				return TokenGenerator->New(@session, @pictures->GetEmbedder(), @kv_heads, @head_size, settings->GetTemperature(),
+					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty(), @kv_cache);
+			};
+			if(settings->HasSeed()) {
+				return TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
+					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty(), settings->GetSeed());
+			};
+			return TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
+				settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty());
+		}
+
+		# a stream over a prompt's ids, its first token not yet run; 'written' has the
+		# pictures' features, or is Nil
+		method : Start(prompt : String, ids : Int[], written : PicturePrompt, options : TextOptions) ~ TextStream {
 			settings := options;
 			settings := settings ?? @defaults;
 			problem := settings->Problem();
@@ -1005,7 +1242,8 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			if(count >= context) {
-				@error := "the prompt is {$count} tokens and the model's context is {$context}";
+				note := @pictures <> Nil ? @pictures->GetNote() : "";
+				@error := "the prompt is {$count} tokens and the model's context is {$context}{$note}";
 				return Nil;
 			};
 			limit := context - count;
@@ -1014,20 +1252,22 @@ reply->GetText()->PrintLine();
 				limit := max_tokens;
 			};
 
-			generator : TokenGenerator;
-			if(settings->HasSeed()) {
-				generator := TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
-					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty(), settings->GetSeed());
-			}
-			else {
-				generator := TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
-					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty());
-			};
+			generator := NewGenerator(settings);
 			if(<>generator->IsOpen()) {
 				@error := generator->GetError();
 				return Nil;
 			};
-			if(<>generator->Start(ids)) {
+			started := false;
+			if(@pictures = Nil) {
+				started := generator->Start(ids);
+			}
+			else if(written = Nil) {
+				started := generator->Start(ids, FeatureRows->New[0], Int->New[0]);
+			}
+			else {
+				started := generator->Start(ids, written->GetFeatures(), written->GetPositions());
+			};
+			if(<>started) {
 				@error := generator->GetError();
 				generator->Close();
 				return Nil;
@@ -1101,25 +1341,36 @@ reply->GetText()->PrintLine();
 			return Nil;
 		}
 
-		# whether the session would run on DirectML: the "ep" setting, else the library's default
-		function : private : OnDirectML(config : Map<String, String>) ~ Bool {
-			provider : String;
+		# the settings that are a session's, without the generator's own
+		function : private : SessionOptions(config : Map<String, String>, vision : Bool) ~ Map<String, String> {
+			options := Map->New()<String, String>;
 			if(config <> Nil) {
-				keys := config->GetKeys()<String>;
-				each(key in keys) {
-					if(key->ToLower()->Equals("ep")) {
-						provider := config->Find(key);
+				pairs := config->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					key := pair->GetFirst();
+					ours := key->Equals("model") | (vision & (key->Equals("description") | key->Equals("kv_cache")));
+					if(<>ours) {
+						options->Insert(key, pair->GetSecond());
 					};
 				};
 			};
-			if(provider = Nil) {
-				provider := OnnxRuntime->GetDefaultProvider();
-			};
-			if(provider = Nil) {
+			return options;
+		}
+
+		# a text model's decoder: it is fed token ids, and no embeddings
+		function : private : TakesIds(session : Session) ~ Bool {
+			info := session->GetModelInfo();
+			if(info = Nil) {
 				return false;
 			};
-			provider := provider->ToLower();
-			return provider->Has("dml") | provider->Has("directml");
+			ids := false;
+			embeddings := false;
+			names := info->GetInputNames();
+			each(i : names) {
+				ids := ids | names[i]->Equals("input_ids");
+				embeddings := embeddings | names[i]->Equals("inputs_embeds");
+			};
+			return ids & <>embeddings;
 		}
 
 		function : private : IsRooted(path : String) ~ Bool {
@@ -1197,6 +1448,15 @@ reply->GetText()->PrintLine();
 				};
 			};
 			return text->ToInt();
+		}
+
+		# a fact of the decoder's from config.json, else from its text_config; or -1
+		method : Fact(model_config : JsonElement, text_config : JsonElement, name : String) ~ Int {
+			number := Whole(model_config, "config.json", name);
+			if(number < 0 & @error = Nil) {
+				number := Whole(text_config, "config.json", name);
+			};
+			return number;
 		}
 
 		# a whole number, or -1 when the member is absent; a member of another kind is an error

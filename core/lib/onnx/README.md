@@ -36,7 +36,7 @@ The [ONNX library page](../../../docs/libraries/onnx.md) goes on from here: runn
 | `OpenPoseSession` | OpenPose | Human pose estimation |
 | `TokenGenerator` | Any text decoder (Phi-3, Qwen, ...) | Text generation, a token at a time; `API.LocalModels.TextGenerator` uses it |
 | `Phi3Session` | Phi-3 Mini 4K | Deprecated: use `TextGenerator` |
-| `Phi3VisionSession` | Phi-3 Vision 128K | Multimodal image understanding |
+| `Phi3VisionSession` | Phi-3 Vision 128K | Deprecated: use `TextGenerator` with `ChatPrompt->AddImage` |
 | `FaceSession` | SCRFD + ArcFace R50 | Deprecated: use `API.LocalModels.FaceDetector` and `FaceEmbedder` |
 
 See [MODELS.md](MODELS.md) for download links, file layouts, and sizes.
@@ -160,7 +160,7 @@ Located in `programs/frameworks/opencv_onnx/`:
 | `demo_resnet.obs` | ImageNet classification |
 | `demo_openpose.obs` | Human pose keypoints |
 | `demo_phi3_*.obs` | Text generation examples (compile with `-lib @local_models`) |
-| `demo_phi3v_*.obs` | Vision + language examples |
+| `demo_phi3v_*.obs` | Vision + language examples (compile with `-lib @local_models`) |
 | `demo_face.obs` | Face detection + recognition accuracy test |
 
 Compile any demo:

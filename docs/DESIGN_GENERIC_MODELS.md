@@ -461,6 +461,16 @@ some 62 MB as `Float[]`, so features never cross into Objeck. Parameters, the
 token layout and the template are Objeck. The native operations are named for
 what they do and take parameters; nothing is compiled in for 336 px.
 
+**As built (2026-12-28).** The publisher's first resize is Pillow's antialiased
+bilinear (confirmed). The DirectML fault still happens with ONNX Runtime 1.22.1
+and is not Phi-3 Vision's alone: any graph with `GroupQueryAttention` gave wrong
+text there with a growing cache, without an error, text decoders included. The
+library looks for the operator in the graph file and runs such a graph without
+the cache on DirectML. The cause in the provider is not found. `AddImage` takes a
+picture only when the last message is the user's. A file that sets no tile size,
+mean or deviation gets `phi3v`'s published 336 pixels and CLIP values, which the
+exports do not carry.
+
 **The DirectML KV-cache workaround.** Today `use_kv_cache = false` for every
 provider, with the comment that the DirectML GroupQueryAttention decode produces
 garbage with a cache. Each token re-embeds and re-splices the whole sequence, so

@@ -21,14 +21,27 @@ chat := ChatPrompt->New();
 chat->AddSystem("Answer in one sentence.");
 chat->AddUser("What is 17 times 23?");
 	```
+
+	For a vision-language model, a user message can have pictures:
+
+	```
+chat->AddUser("What is in this image?");
+chat->AddImage(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
+	```
 	~#
 	class ChatPrompt {
 		@roles : Vector<String>;
 		@contents : Vector<String>;
+		@images : Vector<ByteArrayRef>;
+		@image_messages : IntVector;   # the message each picture belongs to
+		@problem : String;
+		@unadded : Bool;               # the last message asked for was not added
 
 		New() {
 			@roles := Vector->New()<String>;
 			@contents := Vector->New()<String>;
+			@images := Vector->New()<ByteArrayRef>;
+			@image_messages := IntVector->New();
 		}
 
 		#~
@@ -64,7 +77,99 @@ chat->AddUser("What is 17 times 23?");
 			if(role <> Nil & content <> Nil) {
 				@roles->AddBack(role);
 				@contents->AddBack(content);
+				@unadded := false;
+			}
+			else {
+				@unadded := true;
 			};
+		}
+
+		#~
+		Adds a picture to the user message just added, to be read before its text. The bytes
+		are those of an image file (PNG, JPEG and the other formats API.OpenCV reads). A
+		message can have several, in the order added. Only a vision-language model takes a
+		picture; TextGenerator's AcceptsImages says whether one does.
+
+		A picture that cannot be added also makes a later Chat or Stream of this conversation
+		fail, so the model never answers without a picture it was meant to see.
+		@param image the bytes of the image file
+		@return false when the last message is not the user's or was not added, or there are no bytes
+		~#
+		method : public : AddImage(image : Byte[]) ~ Bool {
+			if(image = Nil) {
+				@problem := "a picture added with AddImage has no bytes";
+				return false;
+			};
+			if(image->Size() = 0) {
+				@problem := "a picture added with AddImage has no bytes";
+				return false;
+			};
+			if(@unadded) {
+				# the picture would go to the turn before the one it was meant for
+				@problem := "AddImage needs a user message to attach the picture to: the last one had no text or no role, and was not added";
+				return false;
+			};
+			last := @roles->Size() - 1;
+			if(last < 0) {
+				@problem := "AddImage needs a user message to attach the picture to: add it after AddUser";
+				return false;
+			};
+			if(<>@roles->Get(last)->Equals("user")) {
+				@problem := "AddImage needs a user message to attach the picture to: add it after AddUser";
+				return false;
+			};
+			@images->AddBack(ByteArrayRef->New(image));
+			@image_messages->AddBack(last);
+			return true;
+		}
+
+		#~
+		How many pictures the conversation has.
+		@return the count
+		~#
+		method : public : GetImageCount() ~ Int {
+			return @images->Size();
+		}
+
+		#~
+		How many pictures a message has.
+		@param index the message, from 0
+		@return the count
+		~#
+		method : public : GetImageCount(index : Int) ~ Int {
+			count := 0;
+			each(i : @image_messages) {
+				if(@image_messages->Get(i) = index) {
+					count += 1;
+				};
+			};
+			return count;
+		}
+
+		#~
+		A picture of a message.
+		@param index the message, from 0
+		@param number the picture within the message, from 0
+		@return the image file's bytes, or Nil
+		~#
+		method : public : GetImage(index : Int, number : Int) ~ Byte[] {
+			count := 0;
+			each(i : @image_messages) {
+				if(@image_messages->Get(i) = index) {
+					if(count = number) {
+						return @images->Get(i)->Get();
+					};
+					count += 1;
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetProblem() ~ String {
+			return @problem;
 		}
 
 		#~
@@ -389,7 +494,9 @@ if(text <> Nil) {
 
 		#~
 		Renders a conversation, as apply_chat_template renders it: the template sees messages,
-		add_generation_prompt, the special tokens, and tools and documents as None.
+		add_generation_prompt, the special tokens, and tools and documents as None. The content
+		of a message with pictures is a list, {"type": "image"} for each and then
+		{"type": "text", "text": ...}, as transformers gives it.
 		@param chat the messages
 		@param add_generation_prompt true to write up to where the model's answer starts
 		@return the text; Nil on failure (see GetError)
@@ -408,7 +515,23 @@ if(text <> Nil) {
 			for(i := 0; i < chat->Size(); i += 1;) {
 				message := TemplateValue->NewMap();
 				message->Put("role", TemplateValue->NewText(chat->GetRole(i)));
-				message->Put("content", TemplateValue->NewText(chat->GetContent(i)));
+				count := chat->GetImageCount(i);
+				if(count = 0) {
+					message->Put("content", TemplateValue->NewText(chat->GetContent(i)));
+				}
+				else {
+					parts := Vector->New()<TemplateValue>;
+					for(j := 0; j < count; j += 1;) {
+						image := TemplateValue->NewMap();
+						image->Put("type", TemplateValue->NewText("image"));
+						parts->AddBack(image);
+					};
+					text := TemplateValue->NewMap();
+					text->Put("type", TemplateValue->NewText("text"));
+					text->Put("text", TemplateValue->NewText(chat->GetContent(i)));
+					parts->AddBack(text);
+					message->Put("content", TemplateValue->NewList(parts));
+				};
 				messages->AddBack(message);
 			};
 			run->Define("messages", TemplateValue->NewList(messages));

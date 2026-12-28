@@ -142,7 +142,7 @@ The first answer stops in the middle because of the limit of 64 tokens: `GetStop
 | `session->Generate(tokens, 128, 0.0, [32000, 32001, 32007])` | `generator->Chat(chat, options)` |
 | `tokenizer->Decode(result->GetTokens())` | `reply->GetText()` |
 
-Pictures are still `Phi3VisionSession`'s, with the Phi-3 Vision model.
+Pictures go to the same `TextGenerator`, on a Phi-3 Vision folder: see [pictures in a conversation](local_models.md#pictures-in-a-conversation). `Phi3VisionSession` is deprecated with the others.
 
 ## More
 

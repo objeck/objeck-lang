@@ -357,6 +357,8 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_load_image_bytes : static : String;
 		@fn_opencv_load_image_path : static : String;
 		@fn_opencv_load_image_color : static : String;
+		@fn_opencv_load_image_on_white : static : String;
+		@fn_opencv_resize_planes : static : String;
 		@fn_opencv_resample_image : static : String;
 		@fn_opencv_pad_image : static : String;
 		@fn_opencv_image_tensor : static : String;
@@ -506,6 +508,54 @@ image := Image->LoadColor(bytes);
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_color, array_args);
 
 			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		@hidden
+		~#
+		# LoadColor with what is transparent put over white, as API.LocalModels gives a picture to
+		# a vision-language model
+		function : LoadOnWhite(image_bytes : Byte[]) ~ API.OpenCV.Image {
+			if(image_bytes = Nil) {
+				return Nil;
+			};
+
+			array_args := Base->New[2];
+			array_args[0] := Nil;
+			array_args[1] := ByteArrayRef->New(image_bytes);
+
+			if(@fn_opencv_load_image_on_white = Nil) { @fn_opencv_load_image_on_white := "opencv_load_image_on_white"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_load_image_on_white, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Resizes planes of numbers stored one after another (CHW), bicubically, with
+		torch's kernel and edges (align_corners false, no antialiasing). For a tensor of
+		pixels that has already been normalized; Resample resizes an image.
+		@param planes channels * rows * cols numbers
+		@param channels the number of planes
+		@param rows the height of each
+		@param cols the width of each
+		@param new_rows the height wanted
+		@param new_cols the width wanted
+		@return channels * new_rows * new_cols numbers; Nil when the sizes do not agree
+		~#
+		function : ResizePlanes(planes : Float[], channels : Int, rows : Int, cols : Int, new_rows : Int, new_cols : Int) ~ Float[] {
+			array_args := Base->New[7];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := FloatArrayRef->New(planes);
+			array_args[2] := IntRef->New(channels);
+			array_args[3] := IntRef->New(rows);
+			array_args[4] := IntRef->New(cols);
+			array_args[5] := IntRef->New(new_rows);
+			array_args[6] := IntRef->New(new_cols);
+
+			if(@fn_opencv_resize_planes = Nil) { @fn_opencv_resize_planes := "opencv_resize_planes"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_resize_planes, array_args);
+
+			return array_args[0]->As(FloatArrayRef)->Get();
 		}
 
 		#~

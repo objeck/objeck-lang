@@ -1,0 +1,9 @@
+{
+ "model_type": "phi3_v",
+ "max_position_embeddings": 256,
+ "num_attention_heads": 1,
+ "hidden_size": 4,
+ "img_processor": {
+  "num_img_tokens": 4
+ }
+}
