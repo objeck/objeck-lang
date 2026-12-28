@@ -1,0 +1,85 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Vector, CompareVector, Map, Hash, IntVector, FloatVector, List, Stack, Queue and nested generics.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class G09 {
+  function : Main(args : String[]) ~ Nil {
+    v := Vector->New()<String>;
+    v->AddBack("c"); v->AddBack("a"); v->AddBack("b"); v->AddBack("z");
+    Chk->P(v->Size());
+    Chk->P(v->Get(0));
+    Chk->P(v->Remove(0));
+    v->Set("q", 1);
+    each(i : v) { Chk->P(v->Get(i)); };
+    cv := CompareVector->New()<String>;
+    cv->AddBack("pear"); cv->AddBack("apple"); cv->AddBack("fig");
+    cv->Sort();
+    each(i : cv) { Chk->P(cv->Get(i)); };
+    Chk->P(cv->Has("fig"));
+    m := Map->New()<String, IntRef>;
+    m->Insert("one", 1); m->Insert("two", 2); m->Insert("three", 3);
+    Chk->P(m->Size());
+    Chk->P(m->Find("two")->Get());
+    Chk->P(m->Has("four"));
+    Chk->P((m->Find("four") = Nil));
+    m->Remove("one");
+    ks := m->GetKeys()<String>;
+    each(i : ks) { Chk->P("{$ks->Get(i)}={$m->Find(ks->Get(i))->Get()}"); };
+    h := Hash->New()<String, String>;
+    h->Insert("k1", "v1"); h->Insert("k2", "v2"); h->Insert("k1", "v3");
+    Chk->P(h->Size());
+    Chk->P(h->Find("k1"));
+    iv := IntVector->New();
+    for(i := 10; i > 0; i -= 1;) { iv->AddBack(i * 3 % 7); };
+    iv->Sort();
+    t := "";
+    each(i : iv) { t += iv->Get(i); t += ' '; };
+    Chk->P(t);
+    fv := FloatVector->New();
+    fv->AddBack(2.5); fv->AddBack(0.5);
+    fv->Sort();
+    Chk->P(fv->Get(0));
+    l := List->New()<IntRef>;
+    l->AddBack(1); l->AddBack(2); l->AddFront(0);
+    Chk->P(l->Size());
+    l->Rewind();
+    sum := 0;
+    while(l->More()) { sum += l->Get()->Get(); l->Next(); };
+    Chk->P(sum);
+    st := Stack->New()<String>;
+    st->Push("x"); st->Push("y");
+    Chk->P(st->Pop()); Chk->P(st->Top()); Chk->P(st->Size());
+    q := Queue->New()<IntRef>;
+    q->AddBack(5); q->AddBack(6);
+    Chk->P(q->RemoveFront()->Get());
+    Chk->P(q->Size());
+    vv := Vector->New()<Vector<IntRef>>;
+    for(i := 0; i < 3; i += 1;) {
+      row := Vector->New()<IntRef>;
+      for(j := 0; j <= i; j += 1;) { row->AddBack(i * j); };
+      vv->AddBack(row);
+    };
+    Chk->P(vv->Get(2)->Get(2)->Get());
+    mm := Map->New()<IntRef, Vector<String>>;
+    mm->Insert(1, v);
+    Chk->P(mm->Find(1)->Get(1));
+    Chk->Done("sweep_collections", "4|c|c|a|q|z|apple|fig|pear|true|3|2|false|true|three=3|two=2|2|v3|0 1 2 2 3 3 4 5 6 6 |0.500000|3|3|y|x|1|5|1|4|q|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

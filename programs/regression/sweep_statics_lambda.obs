@@ -1,0 +1,63 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Class variables read by lambdas and function values, hooks held in a class variable, counters in a parent and a child.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Cfg {
+  @level : static : Int;
+  @name : static : String;
+  @hooks : static : Vector<FuncRef<IntRef>>;
+  function : Init() ~ Nil { @level := 2; @name := "cfg"; @hooks := Vector->New()<FuncRef<IntRef>>; }
+  function : Level() ~ Int { return @level; }
+  function : SetLevel(l : Int) ~ Nil { @level := l; }
+  function : Name() ~ String { return @name; }
+  function : Hook(f : FuncRef<IntRef>) ~ Nil { @hooks->AddBack(f); }
+  function : RunHooks() ~ Int { t := 0; each(i : @hooks) { f := @hooks->Get(i); r := f(); t += r->Get(); }; return t; }
+  function : Scaler() ~ (Int) ~ Int { return \(Int) ~ Int : (a) => a * Cfg->Level(); }
+}
+class Base2 {
+  @made : static : Int;
+  @id : Int;
+  New() { @made += 1; @id := @made; }
+  function : Made() ~ Int { return @made; }
+  method : public : Id() ~ Int { return @id; }
+}
+class Kid2 from Base2 {
+  @kids : static : Int;
+  New() { Parent(); @kids += 1; }
+  function : Kids() ~ Int { return @kids; }
+}
+class G32 {
+  function : Main(args : String[]) ~ Nil {
+    Cfg->Init();
+    sc := Cfg->Scaler();
+    Chk->P(sc(5));
+    Cfg->SetLevel(Cfg->Level() + 5);
+    Chk->P(sc(5));
+    for(i := 1; i <= 4; i += 1;) { k := IntRef->New(i); Cfg->Hook(\() => IntRef->New(k->Get() * Cfg->Level())); };
+    Chk->P(Cfg->RunHooks());
+    Cfg->SetLevel(1);
+    Chk->P(Cfg->RunHooks());
+    Chk->P(Cfg->Name());
+    a := Base2->New(); b := Kid2->New(); c := Kid2->New(); d := Base2->New();
+    Chk->P(Base2->Made()); Chk->P(Kid2->Kids()); Chk->P(c->Id()); Chk->P(d->Id());
+    Chk->P((a->Id() + b->Id()));
+    Chk->Done("sweep_statics_lambda", "10|35|70|10|cfg|4|2|3|4|3|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

@@ -1,0 +1,80 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Enums with offsets, consts, enum fields, arrays, select on an enum, casts to and from Int.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+enum Color := 1 { RED, GREEN, BLUE }
+enum Level := -1 { LOW, MID, HIGH }
+consts Lim { MAX := 10, MIN := -3 }
+class Paint {
+  @c : Color;
+  @l : Level;
+  @cs : Color[];
+  New(c : Color, l : Level) { @c := c; @l := l; @cs := Color->New[3]; @cs[0] := c; @cs[2] := Color->BLUE; }
+  method : public : GetColor() ~ Color { return @c; }
+  method : public : SetColor(c : Color) ~ Nil { @c := c; }
+  method : public : GetLevel() ~ Level { return @l; }
+  method : public : At(i : Int) ~ Color { return @cs[i]; }
+  method : public : Name() ~ String {
+    select(@c) {
+      label Color->RED: { return "red"; }
+      label Color->GREEN: { return "green"; }
+      label Color->BLUE: { return "blue"; }
+    };
+    return "?";
+  }
+}
+class G04 {
+  function : Next(c : Color) ~ Color {
+    if(c = Color->RED) { return Color->GREEN; };
+    if(c = Color->GREEN) { return Color->BLUE; };
+    return Color->RED;
+  }
+  function : Main(args : String[]) ~ Nil {
+    p := Paint->New(Color->GREEN, Level->HIGH);
+    Chk->P(p->Name());
+    Chk->P(p->GetColor()->As(Int));
+    Chk->P(p->GetLevel()->As(Int));
+    p->SetColor(Next(p->GetColor()));
+    Chk->P(p->Name());
+    p->SetColor(Next(Next(p->GetColor())));
+    Chk->P(p->Name());
+    Chk->P((p->GetColor() = Color->GREEN));
+    Chk->P((p->GetColor() <> Color->GREEN));
+    Chk->P(p->At(0)->As(Int));
+    Chk->P(p->At(1)->As(Int));
+    Chk->P(p->At(2)->As(Int));
+    i : Int := Color->BLUE;
+    Chk->P((i + Lim->MAX + Lim->MIN));
+    c := 2->As(Color);
+    Chk->P((c = Color->GREEN));
+    lv := Level->LOW;
+    Chk->P(lv->As(Int));
+    Chk->P((Level->HIGH->As(Int) * 10));
+    n := 0;
+    for(k := Color->RED->As(Int); k <= Color->BLUE->As(Int); k += 1;) {
+      select(k->As(Color)) {
+        label Color->RED: { n += 1; }
+        label Color->BLUE: { n += 100; }
+        other: { n += 10; }
+      };
+    };
+    Chk->P(n);
+    Chk->Done("sweep_enums", "green|2|1|blue|green|true|false|2|0|3|10|true|-1|10|111|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

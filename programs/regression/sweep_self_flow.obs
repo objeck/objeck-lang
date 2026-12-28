@@ -1,0 +1,58 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): An object graph built by chained calls that return @self: search, walking parent links, a lambda that returns @self.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Emp {
+  @name : String; @boss : Emp; @team : Vector<Emp>; @pay : Float;
+  New(name : String, pay : Float) { @name := name; @pay := pay; @team := Vector->New()<Emp>; }
+  method : public : Hire(e : Emp) ~ Emp { e->SetBoss(@self); @team->AddBack(e); return @self; }
+  method : public : SetBoss(b : Emp) ~ Nil { @boss := b; }
+  method : public : GetBoss() ~ Emp { return @boss; }
+  method : public : GetName() ~ String { return @name; }
+  method : public : GetPay() ~ Float { return @pay; }
+  method : public : Raise(pct : Float) ~ Emp { @pay *= 1.0 + pct / 100.0; return @self; }
+  method : public : Cost() ~ Float { t := @pay; each(i : @team) { t += @team->Get(i)->Cost(); }; return t; }
+  method : public : Chain() ~ String { if(@boss = Nil) { return @name; }; return @name + "<" + @boss->Chain(); }
+  method : public : Top() ~ Emp { e := @self; while(e->GetBoss() <> Nil) { e := e->GetBoss(); }; return e; }
+  method : public : Depth() ~ Int { d := 0; e := @boss; while(e <> Nil) { d += 1; e := e->GetBoss(); }; return d; }
+  method : public : Find(n : String) ~ Emp {
+    if(@name->Equals(n)) { return @self; };
+    each(i : @team) { f := @team->Get(i)->Find(n); if(f <> Nil) { return f; }; };
+    return Nil;
+  }
+  method : public : Me() ~ FuncRef<Emp> { return \() => @self; }
+}
+class G34 {
+  function : Main(args : String[]) ~ Nil {
+    ceo := Emp->New("ann", 100.0);
+    ceo->Hire(Emp->New("bob", 50.0)->Hire(Emp->New("cy", 20.0))->Hire(Emp->New("di", 25.0)))->Hire(Emp->New("ed", 40.0));
+    Chk->P(ceo->Cost());
+    Chk->P(ceo->Find("di")->Chain());
+    Chk->P(ceo->Find("cy")->Top()->GetName());
+    Chk->P(ceo->Find("cy")->Depth());
+    Chk->P((ceo->Find("zed") = Nil));
+    Chk->P(ceo->Find("bob")->Raise(10.0)->Raise(10.0)->GetPay());
+    f := ceo->Find("ed")->Me();
+    Chk->P(f()->GetBoss()->GetName());
+    Chk->P((ceo->Top() = ceo));
+    Chk->P(ceo->Cost());
+    Chk->Done("sweep_self_flow", "235.000000|di<bob<ann|ann|2|true|60.500000|ann|true|245.500000|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

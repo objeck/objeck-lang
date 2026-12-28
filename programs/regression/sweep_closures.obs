@@ -1,0 +1,80 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Function values, captured locals and fields, lambdas in collections, Filter and Map.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Acc {
+  @total : Int;
+  New() { @total := 0; }
+  method : public : Adder(n : Int) ~ FuncRef<IntRef> {
+    return \() => { @total += n; return IntRef->New(@total); };
+  }
+  method : public : GetTotal() ~ Int { return @total; }
+}
+class G05 {
+  function : Apply(f : (Int) ~ Int, x : Int) ~ Int { return f(x); }
+  function : Twice(f : (Int) ~ Int, x : Int) ~ Int { return f(f(x)); }
+  function : Compose(x : Int) ~ Int {
+    add := \(Int) ~ Int : (a) => a + 10;
+    mul := \(Int) ~ Int : (a) => a * 3;
+    return mul(add(x));
+  }
+  function : Counter(start : Int) ~ FuncRef<IntRef> {
+    c := IntRef->New(start);
+    return \() => { c->Set(c->Get() + 1); return c; };
+  }
+  function : Main(args : String[]) ~ Nil {
+    sq := \(Int) ~ Int : (a) => a * a;
+    Chk->P(Apply(sq, 7));
+    Chk->P(Twice(sq, 3));
+    Chk->P(Compose(4));
+    cnt := Counter(10);
+    cnt(); cnt();
+    r := cnt();
+    Chk->P(r->Get());
+    oth := Counter(100);
+    o := oth();
+    Chk->P(o->Get());
+    a := Acc->New();
+    add5 := a->Adder(5);
+    add7 := a->Adder(7);
+    add5(); add7(); add5();
+    Chk->P(a->GetTotal());
+    v := Vector->New()<IntRef>;
+    for(i := 1; i <= 6; i += 1;) { v->AddBack(IntRef->New(i)); };
+    ev := v->Filter(\(x) => x->Get() % 2 = 0);
+    Chk->P(ev->Size());
+    m := v->Map(\(x) => IntRef->New(x->Get() * x->Get()));
+    s := 0;
+    each(i : m) { s += m->Get(i)->Get(); };
+    Chk->P(s);
+    fs := Vector->New()<FuncRef<IntRef>>;
+    for(i := 0; i < 4; i += 1;) {
+      k := IntRef->New(i * 11);
+      fs->AddBack(\() => k);
+    };
+    t := 0;
+    each(i : fs) { g := fs->Get(i); gr := g(); t += gr->Get(); };
+    Chk->P(t);
+    str := "pre";
+    cat := \(String) ~ String : (x) => "<{$x}>";
+    Chk->P(cat(str));
+    Chk->Done("sweep_closures", "49|81|42|13|101|17|3|91|66|<pre>|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

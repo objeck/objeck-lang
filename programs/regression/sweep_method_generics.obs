@@ -1,0 +1,65 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Functions and methods with their own type parameters, inferred from arrays, vectors and values.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Util {
+  function : First<T>(a : T[]) ~ T { return a[0]; }
+  function : Last<T>(v : Vector<T>) ~ T { return v->Get(v->Size() - 1); }
+  function : Max<T : Compare>(a : T, b : T) ~ T { if(a->Compare(b) > 0) { return a; }; return b; }
+  function : Wrap<T>(x : T) ~ Vector<T> { v := Vector->New()<T>; v->AddBack(x); return v; }
+  function : Left<A, B>(a : A, b : B) ~ A { return a; }
+  function : Right<A, B>(a : A, b : B) ~ B { return b; }
+  function : Count<T>(v : Vector<T>) ~ Int { return v->Size(); }
+  function : Rev<T>(a : T[]) ~ T[] {
+    n := a->Size();
+    for(i := 0; i < n / 2; i += 1;) { t := a[i]; a[i] := a[n - 1 - i]; a[n - 1 - i] := t; };
+    return a;
+  }
+}
+class Holder {
+  @items : Vector<String>;
+  New() { @items := Vector->New()<String>; @items->AddBack("one"); @items->AddBack("three"); }
+  method : public : Pick<T>(v : Vector<T>, i : Int) ~ T { return v->Get(i); }
+  method : public : Own(i : Int) ~ String { return Pick(@items, i); }
+  method : public : Id<T>(x : T) ~ T { return x; }
+}
+class G06 {
+  function : Main(args : String[]) ~ Nil {
+    ss := ["b", "a", "c"];
+    Chk->P(Util->First(ss));
+    Chk->P(Util->Rev(ss)[0]);
+    v := Vector->New()<IntRef>;
+    v->AddBack(IntRef->New(4)); v->AddBack(IntRef->New(9));
+    Chk->P(Util->Last(v)->Get());
+    Chk->P(Util->Max(IntRef->New(3), IntRef->New(8))->Get());
+    Chk->P(Util->Max("pear", "apple"));
+    Chk->P(Util->Wrap("w")->Get(0)->Size());
+    Chk->P(Util->Wrap(v)->Get(0)->Get(1)->Get());
+    Chk->P(Util->Left("l", IntRef->New(1)));
+    Chk->P(Util->Right("l", IntRef->New(5))->Get());
+    Chk->P(Util->Count(v));
+    h := Holder->New();
+    Chk->P(h->Own(1));
+    Chk->P(h->Pick(v, 0)->Get());
+    Chk->P(h->Id("id")->Size());
+    Chk->P(h->Id(h->Id(IntRef->New(77)))->Get());
+    Chk->Done("sweep_method_generics", "b|c|9|8|pear|1|9|l|5|2|three|4|2|77|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

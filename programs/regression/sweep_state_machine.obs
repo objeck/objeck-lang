@@ -1,0 +1,70 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): A state machine over two enums: select inside select, enum arrays, an enum as an array index.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+enum State { IDLE, RUN, PAUSE, DONE }
+enum Event := 10 { START, STOP, TICK, HALT }
+class Machine {
+  @s : State; @ticks : Int; @hist : Vector<IntRef>; @names : String[];
+  @on_change : (State, State) ~ Nil;
+  New() { @s := State->IDLE; @ticks := 0; @hist := Vector->New()<IntRef>; @names := ["idle", "run", "pause", "done"]; }
+  method : public : GetState() ~ State { return @s; }
+  method : public : Name() ~ String { return @names[@s->As(Int)]; }
+  method : public : Ticks() ~ Int { return @ticks; }
+  method : public : Hist() ~ Vector<IntRef> { return @hist; }
+  method : Go(n : State) ~ Nil { @hist->AddBack(IntRef->New(@s->As(Int) * 10 + n->As(Int))); @s := n; }
+  method : public : Fire(e : Event) ~ Bool {
+    select(@s) {
+      label State->IDLE: { if(e = Event->START) { Go(State->RUN); return true; }; }
+      label State->RUN: {
+        select(e) {
+          label Event->TICK: { @ticks += 1; if(@ticks >= 3) { Go(State->DONE); }; return true; }
+          label Event->STOP: { Go(State->PAUSE); return true; }
+          label Event->HALT: { Go(State->DONE); return true; }
+        };
+      }
+      label State->PAUSE: { if(e = Event->START) { Go(State->RUN); return true; }; if(e = Event->HALT) { Go(State->DONE); return true; }; }
+      other: { return false; }
+    };
+    return false;
+  }
+}
+class G28 {
+  function : Main(args : String[]) ~ Nil {
+    m := Machine->New();
+    evs := [Event->TICK, Event->START, Event->TICK, Event->STOP, Event->TICK, Event->START, Event->TICK, Event->TICK, Event->TICK, Event->START];
+    ok := 0;
+    each(i : evs) { if(m->Fire(evs[i])) { ok += 1; }; Chk->P("{$i}:{$m->Name()}"); };
+    Chk->P(ok);
+    Chk->P(m->Ticks());
+    Chk->P((m->GetState() = State->DONE));
+    h := m->Hist(); t := "";
+    each(i : h) { t += h->Get(i)->Get(); t += ","; };
+    Chk->P(t);
+    st := State->New[4]; st[0] := State->DONE; st[3] := State->RUN;
+    c := 0;
+    each(i : st) { if(st[i] <> State->IDLE) { c += st[i]->As(Int); }; };
+    Chk->P(c);
+    total := 0;
+    for(r := 0; r < 50; r += 1;) { mm := Machine->New(); mm->Fire(Event->START); while(mm->GetState() <> State->DONE) { mm->Fire(Event->TICK); }; total += mm->Ticks() + mm->Hist()->Size(); };
+    Chk->P(total);
+    Chk->Done("sweep_state_machine", "0:idle|1:run|2:run|3:pause|4:pause|5:run|6:run|7:done|8:done|9:done|6|3|true|1,12,21,13,|4|250|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

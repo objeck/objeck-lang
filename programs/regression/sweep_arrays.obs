@@ -1,0 +1,76 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Arrays of every primitive kind, 2D arrays, array fields returned by getters, array literals, compound assignment to elements.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class Grid {
+  @cells : Int[,]; @w : Int; @h : Int; @names : String[]; @rows : Float[];
+  New(w : Int, h : Int) { @w := w; @h := h; @cells := Int->New[w, h]; @names := String->New[w]; @rows := Float->New[h]; }
+  method : public : Set(x : Int, y : Int, v : Int) ~ Nil { @cells[x, y] := v; }
+  method : public : Get(x : Int, y : Int) ~ Int { return @cells[x, y]; }
+  method : public : Cells() ~ Int[,] { return @cells; }
+  method : public : Names() ~ String[] { return @names; }
+  method : public : Rows() ~ Float[] { return @rows; }
+  method : public : SetRows(r : Float[]) ~ Nil { @rows := r; }
+  method : public : Sum() ~ Int { s := 0; for(x := 0; x < @w; x += 1;) { for(y := 0; y < @h; y += 1;) { s += @cells[x, y]; }; }; return s; }
+}
+class G18 {
+  function : Sum(a : Int[]) ~ Int { s := 0; each(i : a) { s += a[i]; }; return s; }
+  function : Dbl(a : Int[]) ~ Int[] { b := Int->New[a->Size()]; each(i : a) { b[i] := a[i] * 2; }; return b; }
+  function : Join(a : String[]) ~ String { s := ""; each(i : a) { if(a[i] <> Nil) { s += a[i]; } else { s += "_"; }; }; return s; }
+  function : Main(args : String[]) ~ Nil {
+    g := Grid->New(3, 4);
+    for(x := 0; x < 3; x += 1;) { for(y := 0; y < 4; y += 1;) { g->Set(x, y, x * 10 + y); }; };
+    Chk->P(g->Sum());
+    Chk->P(g->Get(2, 3));
+    cl := g->Cells(); Chk->P(cl[1, 2]);
+    g->Names()[1] := "mid";
+    Chk->P(Join(g->Names()));
+    g->Rows()[2] := 2.5;
+    Chk->P(g->Rows()[2]);
+    g->SetRows([1.0, 2.0]);
+    Chk->P(g->Rows()->Size());
+    a := [5, 3, 8, 1];
+    Chk->P(Sum(a));
+    Chk->P(Sum(Dbl(Dbl(a))));
+    Chk->P(Dbl(a)[2]);
+    b := Int->New[5];
+    b[0] := 1;
+    for(i := 1; i < 5; i += 1;) { b[i] := b[i - 1] * 3; };
+    Chk->P(b[4]);
+    cs := Char->New[3]; cs[0] := 'o'; cs[1] := 'k'; cs[2] := '!';
+    Chk->P(String->New(cs));
+    bs := Byte->New[4]; bs[1] := 200; bs[2] := 0x7f;
+    Chk->P((bs[1]->As(Int) + bs[2]));
+    fl := Float->New[3]; fl[0] := 0.5; fl[1] := fl[0] * 3.0; fl[2] := fl[0] + fl[1];
+    Chk->P(fl[2]);
+    bo := Bool->New[2]; bo[1] := true;
+    Chk->P((bo[0] | bo[1]));
+    ss := ["b", "a"]; tmp := ss[0]; ss[0] := ss[1]; ss[1] := tmp;
+    Chk->P(Join(ss));
+    m := [[1, 2, 3], [4, 5, 6]];
+    Chk->P(m[1, 2]);
+    idx := 2;
+    a[idx - 1] += 10; a[idx] -= a[0];
+    Chk->P((a[1] * 100 + a[2]));
+    k := 0;
+    while(k < a->Size() & a[k] <> 13) { k += 1; };
+    Chk->P(k);
+    Chk->Done("sweep_arrays", "138|23|12|_mid_|2.500000|2|17|68|16|81|ok!|327|2.000000|true|ab|6|1303|1|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

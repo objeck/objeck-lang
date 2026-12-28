@@ -1,0 +1,91 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Values held as Base and cast back, type tests with type arguments, a refused generic cast caught by try.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Animal { New() {} method : public : Kind() ~ String { return "animal"; } }
+class Dog from Animal { New() { Parent(); } method : public : Kind() ~ String { return "dog"; } method : public : Bark() ~ String { return "woof"; } }
+class Cat from Animal { New() { Parent(); } method : public : Kind() ~ String { return "cat"; } }
+class Cell<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Dup() ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Twin() ~ Vector<Cell<T>> { r := Vector->New()<Cell<T>>; r->AddBack(@self); r->AddBack(Dup()); return r; }
+}
+class Reg {
+  @items : Vector<Base>;
+  @byname : Map<String, Base>;
+  New() { @items := Vector->New()<Base>; @byname := Map->New()<String, Base>; }
+  method : public : Put(n : String, b : Base) ~ Nil { @items->AddBack(b); @byname->Insert(n, b); }
+  method : public : At(i : Int) ~ Base { return @items->Get(i); }
+  method : public : Named(n : String) ~ Base { return @byname->Find(n); }
+  method : public : Size() ~ Int { return @items->Size(); }
+}
+class G26 {
+  function : Show(b : Base) ~ String {
+    if(b = Nil) { return "nil"; };
+    if(b->TypeOf(String)) { return "String:" + b->As(String); };
+    if(b->TypeOf(IntRef)) { return "IntRef:" + b->As(IntRef)->Get()->ToString(); };
+    if(b->TypeOf(Dog)) { return "Dog:" + b->As(Dog)->Bark(); };
+    if(b->TypeOf(Animal)) { return "Animal:" + b->As(Animal)->Kind(); };
+    if(b->TypeOf(Cell<Dog>)) { return "Cell<Dog>:" + b->As(Cell<Dog>)->Get()->Bark(); };
+    if(b->TypeOf(Cell<String>)) { return "Cell<String>:" + b->As(Cell<String>)->Get(); };
+    if(b->TypeOf(Vector<String>)) { return "Vector<String>:" + b->As(Vector<String>)->Size()->ToString(); };
+    return "other";
+  }
+  function : Main(args : String[]) ~ Nil {
+    r := Reg->New();
+    r->Put("s", "text"); r->Put("i", IntRef->New(5)); r->Put("d", Dog->New()); r->Put("c", Cat->New());
+    r->Put("cd", Cell->New(Dog->New())<Dog>); r->Put("cs", Cell->New("in")<String>);
+    vs := Vector->New()<String>; vs->AddBack("a");
+    r->Put("vs", vs); r->Put("f", FloatRef->New(1.5));
+    for(i := 0; i < r->Size(); i += 1;) { Chk->P(Show(r->At(i))); };
+    Chk->P(Show(r->Named("cd"))); Chk->P(Show(r->Named("zz")));
+    cd := r->Named("cd")->As(Cell<Dog>);
+    Chk->P(cd->Get()->Bark());
+    Chk->P(cd->Dup()->Get()->Kind());
+    tw := cd->Twin();
+    Chk->P(tw->Size());
+    Chk->P(tw->Get(1)->Get()->Bark());
+    b2 : Base := tw->Get(0);
+    Chk->P(b2->TypeOf(Cell<Dog>));
+    Chk->P(b2->TypeOf(Cell<Cat>));
+    Chk->P(b2->TypeOf(Cell<String>));
+    bad : Cell<Cat>;
+    try { bad := b2->As(Cell<Cat>); } on(e : CastError) { Chk->P("no cell of cat"); };
+    Chk->P((bad = Nil));
+    x := "refused";
+    try { y := b2->As(Cell<String>); x := y->Get(); } on(e : CastError) { x := "cast error"; };
+    Chk->P(x);
+    back : Cell<Dog> := b2->As(Cell<Dog>);
+    back->Set(Dog->New());
+    Chk->P(back->Get()->Kind());
+    m := Map->New()<String, Cell<Dog>>;
+    m->Insert("k", back);
+    Chk->P(m->Find("k")->Dup()->Twin()->Get(0)->Get()->Bark());
+    vb : Base := m;
+    Chk->P(vb->TypeOf(Map<String, Cell<Dog>>));
+    n := 0;
+    for(i := 0; i < 60; i += 1;) { if(r->At(i % r->Size())->TypeOf(Cell<Dog>)) { n += 1; }; if(Show(r->At(i % 8))->Size() > 8) { n += 10; }; };
+    Chk->P(n);
+    Chk->Done("sweep_generic_casts", "String:text|IntRef:5|Dog:woof|Animal:animal|Cell<Dog>:woof|Cell<String>:in|Vector<String>:1|other|Cell<Dog>:woof|nil|woof|dog|2|woof|true|false|false|no cell of cat|true|cast error|dog|woof|true|377|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

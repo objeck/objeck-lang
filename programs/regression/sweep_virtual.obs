@@ -1,0 +1,79 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): A tree of nodes: virtual and plain methods, recursion, @self returned and chained.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Node {
+  @id : Int;
+  @kids : Vector<Node>;
+  New(id : Int) { @id := id; @kids := Vector->New()<Node>; }
+  method : public : GetId() ~ Int { return @id; }
+  method : public : Add(n : Node) ~ Node { @kids->AddBack(n); return @self; }
+  method : public : Kids() ~ Vector<Node> { return @kids; }
+  method : public : virtual : Weight() ~ Int;
+  method : public : Total() ~ Int {
+    t := Weight();
+    each(i : @kids) { t += @kids->Get(i)->Total(); };
+    return t;
+  }
+  method : public : Label() ~ String { return "n{$@id}"; }
+  method : public : Self() ~ Node { return @self; }
+}
+class Leaf from Node {
+  @w : Int;
+  New(id : Int, w : Int) { Parent(id); @w := w; }
+  method : public : Weight() ~ Int { return @w; }
+  method : public : Label() ~ String { return "leaf{$GetId()}"; }
+}
+class Branch from Node {
+  New(id : Int) { Parent(id); }
+  method : public : Weight() ~ Int { return 1; }
+}
+class Heavy from Leaf {
+  New(id : Int) { Parent(id, 100); }
+  method : public : Weight() ~ Int { return 1000; }
+  method : public : Extra() ~ String { return "x"; }
+}
+class G11 {
+  function : Find(n : Node, id : Int) ~ Node {
+    if(n->GetId() = id) { return n; };
+    ks := n->Kids();
+    each(i : ks) { r := Find(ks->Get(i), id); if(r <> Nil) { return r; }; };
+    return Nil;
+  }
+  function : Main(args : String[]) ~ Nil {
+    root := Branch->New(0);
+    root->Add(Leaf->New(1, 5))->Add(Leaf->New(2, 7))->Add(Branch->New(3)->Add(Heavy->New(4))->Add(Leaf->New(5, 2)));
+    Chk->P(root->Total());
+    Chk->P(root->Label());
+    Chk->P(Find(root, 4)->Label());
+    Chk->P(Find(root, 4)->Weight());
+    h := Find(root, 4);
+    if(h->TypeOf(Heavy)) { Chk->P(h->As(Heavy)->Extra()); };
+    Chk->P((Find(root, 99) = Nil));
+    Chk->P(root->Self()->Self()->Kids()->Get(2)->Self()->Total());
+    n : Node := Find(root, 5);
+    l : Leaf := n->As(Leaf);
+    Chk->P(l->Weight());
+    sum := 0;
+    for(i := 0; i < 200; i += 1;) { sum += root->Total() + Find(root, i % 6)->Weight(); };
+    Chk->P(sum);
+    Chk->Done("sweep_virtual", "1016|n0|n4|1000|x|true|1003|2|236734|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

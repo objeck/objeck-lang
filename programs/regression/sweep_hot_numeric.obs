@@ -1,0 +1,77 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Loops hot enough to be compiled: recursion, float getters and setters, bit operations, sorting, 2D arrays, integer edges.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class P {
+  @x : Float; @y : Float; @vx : Float; @vy : Float; @m : Int;
+  New(x : Float, y : Float) { @x := x; @y := y; @vx := 0.25; @vy := -0.5; @m := 1; }
+  method : public : GetX() ~ Float { return @x; }
+  method : public : GetY() ~ Float { return @y; }
+  method : public : SetX(x : Float) ~ Nil { @x := x; }
+  method : public : SetY(y : Float) ~ Nil { @y := y; }
+  method : public : GetVx() ~ Float { return @vx; }
+  method : public : GetVy() ~ Float { return @vy; }
+  method : public : GetM() ~ Int { return @m; }
+  method : public : SetM(m : Int) ~ Nil { @m := m; }
+  method : public : Step(dt : Float) ~ Nil { SetX(GetX() + GetVx() * dt); SetY(GetY() + GetVy() * dt); SetM(GetM() + 1); }
+  method : public : Dist2(o : P) ~ Float { dx := @x - o->GetX(); dy := @y - o->GetY(); return dx * dx + dy * dy; }
+}
+class G14 {
+  function : Fib(n : Int) ~ Int { if(n < 2) { return n; }; return Fib(n - 1) + Fib(n - 2); }
+  function : Gcd(a : Int, b : Int) ~ Int { while(b <> 0) { t := a % b; a := b; b := t; }; return a; }
+  function : IsEven(n : Int) ~ Bool { if(n = 0) { return true; }; return IsOdd(n - 1); }
+  function : IsOdd(n : Int) ~ Bool { if(n = 0) { return false; }; return IsEven(n - 1); }
+  function : Main(args : String[]) ~ Nil {
+    Chk->P(Fib(22));
+    Chk->P(Gcd(1071, 462));
+    Chk->P(IsEven(101));
+    ps := P->New[8];
+    each(i : ps) { ps[i] := P->New(i->As(Float), i * 2.0); };
+    for(s := 0; s < 500; s += 1;) { each(i : ps) { ps[i]->Step(0.01); }; };
+    tot := 0.0;
+    for(i := 0; i < 8; i += 1;) { for(j := i + 1; j < 8; j += 1;) { tot += ps[i]->Dist2(ps[j]); }; };
+    Chk->P(tot);
+    Chk->P(ps[3]->GetM());
+    h := 17;
+    for(i := 0; i < 5000; i += 1;) { h := (h * 31 + i) % 1000003; h := h xor (i << 3); h := h and 0xffffff; h += i >> 2; };
+    Chk->P(h);
+    a := Int->New[64];
+    each(i : a) { a[i] := (i * 37) % 64; };
+    for(i := 0; i < 64; i += 1;) { for(j := 0; j < 63 - i; j += 1;) { if(a[j] > a[j + 1]) { t := a[j]; a[j] := a[j + 1]; a[j + 1] := t; }; }; };
+    Chk->P((a[0] + a[10] * 2 + a[63] * 3));
+    f := 0.0;
+    for(i := 1; i < 2000; i += 1;) { f += 1.0 / (i * i)->As(Float); };
+    Chk->P(f);
+    m := Float->New[4, 4];
+    for(i := 0; i < 4; i += 1;) { for(j := 0; j < 4; j += 1;) { m[i, j] := i * 4.0 + j; }; };
+    tr := 0.0;
+    for(i := 0; i < 4; i += 1;) { tr += m[i, i] * m[3 - i, i]; };
+    Chk->P(tr);
+    big := 1;
+    for(i := 0; i < 62; i += 1;) { big *= 2; };
+    Chk->P(big);
+    Chk->P((big + big));
+    Chk->P((-17 / 5)); Chk->P((-17 % 5)); Chk->P((17 / -5));
+    Chk->P((1.0 / 3.0));
+    Chk->P((2.0->Pow(10.0)));
+    Chk->P(7->Max(9)); Chk->P(7->Min(9)); Chk->P((-7)->Abs());
+    Chk->P(3.7->Floor()); Chk->P(3.2->Ceil()); Chk->P(16.0->Sqrt());
+    Chk->Done("sweep_hot_numeric", "17711|21|false|1680.000000|501|934786|209|1.644434|150.000000|4611686018427387904|-9223372036854775808|-3|-2|-3|0.333333|1024.000000|9|7|7|3.000000|4.000000|4.000000|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

@@ -1,0 +1,67 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Generic Box<T> and Pair-like class with two type parameters: getters, setters, swap, nesting, in a loop.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Box<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Swap(o : Box<T>) ~ Nil { t := @v; @v := o->Get(); o->Set(t); }
+}
+class Duo<A, B> {
+  @a : A; @b : B;
+  New(a : A, b : B) { @a := a; @b := b; }
+  method : public : First() ~ A { return @a; }
+  method : public : Second() ~ B { return @b; }
+  method : public : Flip() ~ Duo<B, A> { return Duo->New(@b, @a)<B, A>; }
+}
+class G01 {
+  function : Main(args : String[]) ~ Nil {
+    b := Box->New("alpha")<String>;
+    Chk->P(b->Get());
+    b->Set("beta");
+    Chk->P(b->Get()->Size());
+    c := Box->New("gamma")<String>;
+    b->Swap(c);
+    Chk->P("{$b->Get()} {$c->Get()}");
+    i := Box->New(IntRef->New(41))<IntRef>;
+    Chk->P((i->Get()->Get() + 1));
+    f := Box->New(FloatRef->New(1.5))<FloatRef>;
+    Chk->P((f->Get()->Get() * 2.0));
+    p := Duo->New("k", IntRef->New(7))<String, IntRef>;
+    Chk->P(p->First());
+    Chk->P(p->Second()->Get());
+    q := p->Flip();
+    Chk->P(q->First()->Get());
+    Chk->P(q->Second());
+    bb := Box->New(Box->New("deep")<String>)<Box<String>>;
+    Chk->P(bb->Get()->Get());
+    bb->Get()->Set("deeper");
+    Chk->P(bb->Get()->Get()->Size());
+    sum := 0;
+    for(k := 0; k < 100; k += 1;) {
+      t := Box->New(IntRef->New(k))<IntRef>;
+      sum += t->Get()->Get();
+    };
+    Chk->P(sum);
+    Chk->Done("sweep_generic_box", "alpha|4|gamma beta|42|3.000000|k|7|7|k|deep|6|4950|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

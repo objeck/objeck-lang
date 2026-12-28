@@ -1,0 +1,80 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Overloads told apart by primitive kind, class, child class, interface, array and argument count; overloaded constructors; a child that adds one.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Animal { New() {} method : public : Kind() ~ String { return "animal"; } }
+class Dog from Animal { New() { Parent(); } method : public : Kind() ~ String { return "dog"; } }
+class Puppy from Dog { New() { Parent(); } }
+interface Loud { method : public : virtual : Noise() ~ String; }
+class Horn implements Loud { New() {} method : public : Noise() ~ String { return "honk"; } }
+class Out {
+  @log : String;
+  New() { @log := ""; }
+  New(s : String) { @log := s; }
+  New(n : Int) { @log := "n{$n}"; }
+  New(a : Animal) { @log := "ctor-animal"; }
+  New(d : Dog) { @log := "ctor-dog"; }
+  method : public : Log() ~ String { return @log; }
+  method : public : P(i : Int) ~ String { return "Int"; }
+  method : public : P(f : Float) ~ String { return "Float"; }
+  method : public : P(s : String) ~ String { return "String"; }
+  method : public : P(c : Char) ~ String { return "Char"; }
+  method : public : P(b : Bool) ~ String { return "Bool"; }
+  method : public : P(a : Animal) ~ String { return "Animal"; }
+  method : public : P(d : Dog) ~ String { return "Dog"; }
+  method : public : P(l : Loud) ~ String { return "Loud"; }
+  method : public : P(a : Int[]) ~ String { return "Int[]"; }
+  method : public : P(a : String[]) ~ String { return "String[]"; }
+  method : public : P(v : Vector<String>) ~ String { return "Vector<String>"; }
+  method : public : P(a : Int, b : Int) ~ String { return "Int,Int"; }
+  method : public : P(a : Int, b : Float) ~ String { return "Int,Float"; }
+  method : public : P(a : String, b : Int) ~ String { return "String,Int"; }
+  method : public : Q(a : Animal, b : Animal) ~ String { return "A,A"; }
+  method : public : Q(a : Dog, b : Animal) ~ String { return "D,A"; }
+  method : public : Q(a : Dog, b : Dog) ~ String { return "D,D"; }
+}
+class Sub from Out {
+  New() { Parent(); }
+  method : public : P(i : Int) ~ String { return "Sub.Int"; }
+  method : public : R(x : Float) ~ String { return "R.Float"; }
+  method : public : R(x : Int) ~ String { return "R.Int"; }
+}
+class G25 {
+  function : Main(args : String[]) ~ Nil {
+    o := Out->New();
+    Chk->P(o->P(1)); Chk->P(o->P(1.0)); Chk->P(o->P("s")); Chk->P(o->P('c')); Chk->P(o->P(true));
+    Chk->P(o->P(Animal->New())); Chk->P(o->P(Dog->New())); Chk->P(o->P(Puppy->New())); Chk->P(o->P(Horn->New()));
+    Chk->P(o->P([1, 2])); Chk->P(o->P(["a"])); Chk->P(o->P(Vector->New()<String>));
+    Chk->P(o->P(1, 2)); Chk->P(o->P(1, 2.0)); Chk->P(o->P("a", 2));
+    i := 3; f := 2.5; c := 'x'; b := i > 2; d := Dog->New(); a : Animal := d; p := Puppy->New();
+    Chk->P(o->P(i)); Chk->P(o->P(f)); Chk->P(o->P(c)); Chk->P(o->P(b));
+    Chk->P(o->P(i + 1)); Chk->P(o->P(i * f)); Chk->P(o->P(i > 1)); Chk->P(o->P(i->As(Float))); Chk->P(o->P(f->As(Int)));
+    Chk->P(o->P(a)); Chk->P(o->P(d)); Chk->P(o->P(p)); Chk->P(o->P(a->As(Dog)));
+    Chk->P(o->P(i->ToString())); Chk->P(o->P("a" + "b")); Chk->P(o->P("{$i}"));
+    Chk->P(o->Q(a, a)); Chk->P(o->Q(d, a)); Chk->P(o->Q(d, d)); Chk->P(o->Q(p, p)); Chk->P(o->Q(p, a));
+    Chk->P(Out->New("s")->Log()); Chk->P(Out->New(7)->Log()); Chk->P(Out->New(a)->Log()); Chk->P(Out->New(d)->Log()); Chk->P(Out->New(p)->Log());
+    s := Sub->New();
+    Chk->P(s->P(1)); Chk->P(s->P(1.5)); Chk->P(s->P("x")); Chk->P(s->P(d));
+    Chk->P(s->R(1)); Chk->P(s->R(1.0));
+    up : Out := s;
+    Chk->P(up->P(1));
+    Chk->Done("sweep_overloads", "Int|Float|String|Char|Bool|Animal|Dog|Dog|Loud|Int[]|String[]|Vector<String>|Int,Int|Int,Float|String,Int|Int|Float|Char|Bool|Int|Float|Bool|Float|Int|Animal|Dog|Dog|Dog|String|String|String|A,A|D,A|D,D|D,D|D,A|s|n7|ctor-animal|ctor-dog|ctor-dog|Sub.Int|Float|String|Dog|R.Int|R.Float|Int|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

@@ -1,0 +1,81 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): A class as a Map and Hash key (Compare and HashID), sorting, a word count, a small to-do list.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Key implements Compare {
+  @a : Int; @b : String;
+  New(a : Int, b : String) { @a := a; @b := b; }
+  method : public : Compare(c : Compare) ~ Int {
+    o := c->As(Key);
+    if(@a <> o->GetA()) { return @a < o->GetA() ? -1 : 1; };
+    return @b->Compare(o->GetB());
+  }
+  method : public : HashID() ~ Int { return @a * 31 + @b->HashID(); }
+  method : public : GetA() ~ Int { return @a; }
+  method : public : GetB() ~ String { return @b; }
+  method : public : ToString() ~ String { return "{$@a}:{$@b}"; }
+}
+class Todo {
+  @title : String; @done : Bool; @pri : Int;
+  New(t : String, p : Int) { @title := t; @pri := p; @done := false; }
+  method : public : GetTitle() ~ String { return @title; }
+  method : public : IsDone() ~ Bool { return @done; }
+  method : public : Finish() ~ Nil { @done := true; }
+  method : public : GetPri() ~ Int { return @pri; }
+}
+class G27 {
+  function : Main(args : String[]) ~ Nil {
+    m := Map->New()<Key, String>;
+    m->Insert(Key->New(2, "b"), "two-b"); m->Insert(Key->New(1, "z"), "one-z"); m->Insert(Key->New(2, "a"), "two-a"); m->Insert(Key->New(1, "a"), "one-a");
+    ks := m->GetKeys()<Key>;
+    each(i : ks) { k := ks->Get(i); Chk->P("{$k->ToString()} => {$m->Find(k)}"); };
+    Chk->P(m->Find(Key->New(2, "a")));
+    Chk->P(m->Has(Key->New(3, "a")));
+    h := Hash->New()<Key, IntRef>;
+    for(i := 0; i < 50; i += 1;) { h->Insert(Key->New(i % 7, "k{$i % 3}"), i); };
+    Chk->P(h->Size());
+    Chk->P(h->Find(Key->New(6, "k0"))->Get());
+    cv := CompareVector->New()<Key>;
+    cv->AddBack(Key->New(5, "e")); cv->AddBack(Key->New(1, "q")); cv->AddBack(Key->New(5, "a"));
+    cv->Sort();
+    each(i : cv) { Chk->P(cv->Get(i)->ToString()); };
+    todos := Vector->New()<Todo>;
+    todos->AddBack(Todo->New("write", 2)); todos->AddBack(Todo->New("test", 1)); todos->AddBack(Todo->New("ship", 3));
+    todos->Get(1)->Finish();
+    open := todos->Filter(\(t) => <>t->IsDone());
+    Chk->P(open->Size());
+    hi := 0; top : Todo;
+    each(i : todos) { t := todos->Get(i); if(t->GetPri() > hi & <>t->IsDone()) { hi := t->GetPri(); top := t; }; };
+    Chk->P(top->GetTitle());
+    by := Map->New()<String, Todo>;
+    each(i : todos) { by->Insert(todos->Get(i)->GetTitle(), todos->Get(i)); };
+    Chk->P(by->Find("test")->IsDone());
+    Chk->P((by->Find("none") = Nil));
+    counts := Map->New()<String, IntRef>;
+    words := "the cat and the dog and the bird"->Split(" ");
+    each(i : words) {
+      w := words[i]; c := counts->Find(w);
+      if(c = Nil) { counts->Insert(w, 1); } else { c->Set(c->Get() + 1); };
+    };
+    wk := counts->GetKeys()<String>;
+    each(i : wk) { Chk->P("{$wk->Get(i)}={$counts->Find(wk->Get(i))->Get()}"); };
+    Chk->Done("sweep_custom_keys", "1:a => one-a|1:z => one-z|2:a => two-a|2:b => two-b|two-a|false|21|48|1:q|5:a|5:e|2|ship|true|true|and=2|bird=1|cat=1|dog=1|the=3|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

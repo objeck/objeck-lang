@@ -1,0 +1,74 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Getters and setters of every primitive kind and of an object, chained and in a loop (inlined at -opt s1 and above).
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class Vec {
+  @x : Float; @y : Float; @n : Int; @tag : String; @on : Bool; @c : Char; @b : Byte;
+  @next : Vec;
+  New(x : Float, y : Float) { @x := x; @y := y; @n := 0; @tag := "v"; @on := false; @c := 'a'; @b := 1; }
+  method : public : GetX() ~ Float { return @x; }
+  method : public : GetY() ~ Float { return @y; }
+  method : public : SetX(x : Float) ~ Nil { @x := x; }
+  method : public : SetY(y : Float) ~ Nil { @y := y; }
+  method : public : GetN() ~ Int { return @n; }
+  method : public : SetN(n : Int) ~ Nil { @n := n; }
+  method : public : GetTag() ~ String { return @tag; }
+  method : public : SetTag(t : String) ~ Nil { @tag := t; }
+  method : public : IsOn() ~ Bool { return @on; }
+  method : public : SetOn(o : Bool) ~ Nil { @on := o; }
+  method : public : GetC() ~ Char { return @c; }
+  method : public : SetC(c : Char) ~ Nil { @c := c; }
+  method : public : GetB() ~ Byte { return @b; }
+  method : public : SetB(b : Byte) ~ Nil { @b := b; }
+  method : public : GetNext() ~ Vec { return @next; }
+  method : public : SetNext(v : Vec) ~ Nil { @next := v; }
+  method : public : Len2() ~ Float { return GetX() * GetX() + GetY() * GetY(); }
+}
+class G07 {
+  function : Main(args : String[]) ~ Nil {
+    a := Vec->New(3.0, 4.0);
+    Chk->P(a->Len2());
+    a->SetX(a->GetX() + a->GetY());
+    a->SetY(a->GetX() - a->GetY());
+    Chk->P(a->GetX()); Chk->P(a->GetY());
+    for(i := 0; i < 50; i += 1;) { a->SetN(a->GetN() + i); };
+    Chk->P(a->GetN());
+    a->SetTag(a->GetTag() + "!");
+    a->SetTag(a->GetTag() + a->GetTag());
+    Chk->P(a->GetTag());
+    a->SetOn(<>a->IsOn());
+    Chk->P(a->IsOn());
+    a->SetC(a->GetC() + 2);
+    Chk->P(a->GetC());
+    a->SetB(a->GetB() + 41);
+    Chk->P(a->GetB()->As(Int));
+    b := Vec->New(1.0, 1.0);
+    a->SetNext(b);
+    b->SetNext(Vec->New(9.0, 9.0));
+    Chk->P(a->GetNext()->GetNext()->GetX());
+    a->GetNext()->SetN(a->GetN() * 2);
+    Chk->P(a->GetNext()->GetN());
+    a->GetNext()->GetNext()->SetTag("end");
+    Chk->P(b->GetNext()->GetTag());
+    Chk->P((a->GetNext()->GetNext()->GetNext() = Nil));
+    x := a->GetN() + b->GetN() * a->GetNext()->GetN() - b->GetNext()->GetN();
+    Chk->P(x);
+    Chk->Done("sweep_getset_inline", "25.000000|7.000000|3.000000|1225|v!v!|true|c|42|9.000000|2450|end|true|6003725|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

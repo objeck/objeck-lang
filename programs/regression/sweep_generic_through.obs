@@ -1,0 +1,106 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): A getter called through a second type parameter (Outer<U> over Cell<U>), through a function with its own type parameter, and through nested generics.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+interface Named { method : public : virtual : Name() ~ String; }
+class Animal implements Named { @n : String; New(n : String) { @n := n; } method : public : Name() ~ String { return @n; } }
+class Dog from Animal { New(n : String) { Parent(n); } method : public : Bark() ~ String { return "woof"; } }
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+class Any<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+class Tag<T : Named> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Label() ~ String { return "<" + @v->Name() + ">"; }
+}
+class Outer<U : Animal> {
+  @c : Cell<U>; @a : Any<U>; @last : U;
+  New(u : U) { @c := Cell->New(u)<U>; @a := Any->New(u)<U>; }
+  method : public : Get() ~ U { return @c->Get(); }
+  method : public : GetAny() ~ U { return @a->Get(); }
+  method : public : Put(u : U) ~ Nil { @c->Set(u); @a->Set(u); @last := @c->Get(); }
+  method : public : Last() ~ U { return @last; }
+  method : public : Local() ~ U { t := @c->Get(); w : U := @a->Get(); if(t = w) { return t; }; return w; }
+  method : public : Cell() ~ Cell<U> { return @c; }
+  method : public : Name() ~ String { return @c->Get()->Name() + "/" + @a->Get()->Name(); }
+}
+class Two<A : Animal, B> {
+  @a : Cell<A>; @b : Any<B>;
+  New(a : A, b : B) { @a := Cell->New(a)<A>; @b := Any->New(b)<B>; }
+  method : public : First() ~ A { return @a->Get(); }
+  method : public : Second() ~ B { return @b->Get(); }
+  method : public : Swap(o : Two<A, B>) ~ Nil { ta := @a->Get(); tb := @b->Get(); @a->Set(o->First()); @b->Set(o->Second()); o->SetBoth(ta, tb); }
+  method : public : SetBoth(a : A, b : B) ~ Nil { @a->Set(a); @b->Set(b); }
+}
+class G42 {
+  function : Unbox<T : Animal>(c : Cell<T>) ~ T { return c->Get(); }
+  function : UnAny<T>(c : Any<T>) ~ T { x := c->Get(); return x; }
+  function : Rebox<T : Animal>(c : Cell<T>) ~ Cell<T> { n := Cell->New(c->Get())<T>; n->Set(c->Get()); return n; }
+  function : First<T : Animal>(v : Vector<Cell<T>>) ~ T { return v->Get(0)->Get(); }
+  function : Main(args : String[]) ~ Nil {
+    d := Dog->New("rex"); e := Dog->New("fido");
+    o := Outer->New(d)<Dog>;
+    Chk->P(o->Get()->Bark());
+    x : Dog := o->Get(); Chk->P(x->Name());
+    y : Dog := o->GetAny(); Chk->P(y->Name());
+    o->Put(e);
+    z : Dog := o->Last(); Chk->P(z->Name());
+    w : Dog := o->Local(); Chk->P(w->Bark());
+    a : Animal := o->Get(); Chk->P(a->Name());
+    Chk->P(o->Cell()->Get()->Bark());
+    q : Dog := o->Cell()->Get(); Chk->P(q->Name());
+    Chk->P(o->Name());
+    c := Cell->New(d)<Dog>;
+    u : Dog := Unbox(c); Chk->P(u->Bark());
+    Chk->P(Unbox(c)->Name());
+    s : String := UnAny(Any->New("str")<String>); Chk->P(s->Size());
+    dd : Dog := UnAny(Any->New(e)<Dog>); Chk->P(dd->Name());
+    r : Cell<Dog> := Rebox(c); rd : Dog := r->Get(); Chk->P(rd->Name());
+    v := Vector->New()<Cell<Dog>>; v->AddBack(c); v->AddBack(r);
+    f : Dog := First(v); Chk->P(f->Bark());
+    t := Tag->New(d)<Dog>;
+    td : Dog := t->Get(); Chk->P(td->Bark()); Chk->P(t->Label());
+    ta := Tag->New(Animal->New("gen"))<Animal>;
+    tn : Named := ta->Get(); Chk->P(tn->Name());
+    two := Two->New(d, "one")<Dog, String>; three := Two->New(e, "three")<Dog, String>;
+    two->Swap(three);
+    fa : Dog := two->First(); fb : String := two->Second();
+    Chk->P("{$fa->Name()} {$fb} {$three->First()->Name()} {$three->Second()}");
+    nest := Any->New(Cell->New(d)<Dog>)<Cell<Dog>>;
+    nd : Dog := nest->Get()->Get(); Chk->P(nd->Name());
+    nc : Cell<Dog> := nest->Get(); nc->Set(e); Chk->P(nest->Get()->Get()->Name());
+    lam := \() ~ Dog : () => o->Get();
+    ld : Dog := lam(); Chk->P(ld->Name());
+    n := 0;
+    for(i := 0; i < 40; i += 1;) { o->Put(i % 2 = 0 ? d : e); g : Dog := o->Get(); h : Dog := Unbox(o->Cell()); n += g->Name()->Size() + h->Bark()->Size() + UnAny(Any->New(i->ToString())<String>)->Size(); };
+    Chk->P(n);
+    Chk->Done("sweep_generic_through", "woof|rex|rex|fido|woof|fido|woof|fido|fido/fido|woof|rex|3|fido|rex|woof|woof|<rex>|gen|fido three rex one|rex|fido|fido|370|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

@@ -1,0 +1,66 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Class variables of several kinds, functions over them, consts in expressions and array sizes.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+consts Cfg { W := 640, H := 480, DEPTH := 3 }
+class Reg {
+  @count : static : Int;
+  @names : static : String[];
+  @last : static : Reg;
+  @ratio : static : Float;
+  @id : Int;
+  New() { @count += 1; @id := @count; @last := @self; }
+  function : Init() ~ Nil { @names := String->New[4]; @ratio := 1.5; @count := 0; }
+  function : Count() ~ Int { return @count; }
+  function : Last() ~ Reg { return @last; }
+  function : Name(i : Int, s : String) ~ Nil { @names[i] := s; }
+  function : NameAt(i : Int) ~ String { return @names[i]; }
+  function : Ratio() ~ Float { return @ratio; }
+  function : Bump(f : Float) ~ Nil { @ratio *= f; }
+  method : public : GetId() ~ Int { return @id; }
+  method : public : Others() ~ Int { return @count - 1; }
+}
+class G17 {
+  @total : static : Int;
+  function : Add(n : Int) ~ Int { @total += n; return @total; }
+  function : Main(args : String[]) ~ Nil {
+    Reg->Init();
+    a := Reg->New(); b := Reg->New(); c := Reg->New();
+    Chk->P(Reg->Count());
+    Chk->P(Reg->Last()->GetId());
+    Chk->P(a->Others());
+    Chk->P((Reg->Last() = c));
+    Reg->Name(0, "zero"); Reg->Name(3, "three");
+    Chk->P(Reg->NameAt(3));
+    Chk->P((Reg->NameAt(1) = Nil));
+    Reg->Bump(2.0); Reg->Bump(Reg->Ratio());
+    Chk->P(Reg->Ratio());
+    Chk->P((Cfg->W * Cfg->H * Cfg->DEPTH));
+    area := Cfg->W; area *= Cfg->H;
+    Chk->P(area);
+    for(i := 0; i < 10; i += 1;) { Add(i); };
+    Chk->P(Add(0));
+    buf := Int->New[Cfg->DEPTH];
+    Chk->P(buf->Size());
+    Chk->P(b->GetId());
+    for(i := 0; i < 25; i += 1;) { r := Reg->New(); };
+    Chk->P(Reg->Count()); Chk->P(Reg->Last()->GetId());
+    Chk->Done("sweep_static_consts", "3|3|2|true|three|true|9.000000|921600|307200|45|3|2|28|28|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

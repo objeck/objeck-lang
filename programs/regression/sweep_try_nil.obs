@@ -1,0 +1,69 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Nil-safe calls, ??, try blocks that catch bounds, divide, Nil and cast errors.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+class Acct {
+  @bal : Int; @owner : Acct; @tag : String;
+  New(b : Int) { @bal := b; }
+  method : public : GetBal() ~ Int { return @bal; }
+  method : public : GetOwner() ~ Acct { return @owner; }
+  method : public : SetOwner(o : Acct) ~ Nil { @owner := o; }
+  method : public : GetTag() ~ String { return @tag; }
+  method : public : SetTag(t : String) ~ Nil { @tag := t; }
+}
+class G16 {
+  function : Div(a : Int, b : Int) ~ Int { return a / b; }
+  function : At(a : Int[], i : Int) ~ Int { return a[i]; }
+  function : Safe(a : Int[], i : Int) ~ Int {
+    try { return At(a, i); } on(e : Error) { return -1; };
+    return -2;
+  }
+  function : Main(args : String[]) ~ Nil {
+    a := Acct->New(10);
+    b := Acct->New(20);
+    a->SetOwner(b);
+    Chk->P(a->GetOwner()->GetBal());
+    Chk->P((a->GetOwner()->GetOwner() = Nil));
+    t := a?->GetOwner()?->GetOwner()?->GetTag();
+    Chk->P((t = Nil));
+    Chk->P((a->GetTag() ?? "none"));
+    a->SetTag("gold");
+    Chk->P((a->GetTag() ?? "none"));
+    Chk->P((b?->GetOwner()?->GetTag() ?? "deep-none"));
+    arr := [1, 2, 3];
+    Chk->P(Safe(arr, 1));
+    Chk->P(Safe(arr, 7));
+    Chk->P(Safe(arr, -1));
+    r := 0;
+    try { r := Div(10, 0); } on(e : Error) { r := -99; };
+    Chk->P(r);
+    try { x : Acct; Chk->P(x->GetBal()); } on(e : NilError) { Chk->P("nil caught"); };
+    try { o : Base := "s"; Chk->P(o->As(Acct)->GetBal()); } on(e : CastError) { Chk->P("cast caught"); };
+    n := 0;
+    for(i := 0; i < 20; i += 1;) { n += Safe(arr, i % 5); };
+    Chk->P(n);
+    v := Vector->New()<Acct>;
+    v->AddBack(a); v->AddBack(Nil); v->AddBack(b);
+    tot := 0;
+    each(i : v) { c := v->Get(i); if(c <> Nil) { tot += c->GetBal(); }; };
+    Chk->P(tot);
+    Chk->Done("sweep_try_nil", "20|true|true|none|gold|deep-none|2|-1|-1|-99|nil caught|cast caught|16|30|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

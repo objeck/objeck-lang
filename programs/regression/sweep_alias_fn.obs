@@ -1,0 +1,50 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): An alias of function types, a function value in a field, function references and lambdas as arguments.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+use Collection;
+alias Fn { IntOp : (Int, Int) ~ Int, Pred : (Int) ~ Bool, Str : (String) ~ String }
+class Calc {
+  @ops : Map<String, FuncRef<IntRef>>;
+  @op : (Int, Int) ~ Int;
+  New() { @op := \Fn->IntOp : (a, b) => a + b; }
+  method : public : SetOp(f : (Int, Int) ~ Int) ~ Nil { @op := f; }
+  method : public : Run(a : Int, b : Int) ~ Int { f := @op; return f(a, b); }
+  method : public : GetOp() ~ (Int, Int) ~ Int { return @op; }
+}
+class G19 {
+  function : Sub(a : Int, b : Int) ~ Int { return a - b; }
+  function : Pos(a : Int) ~ Bool { return a > 0; }
+  function : Count(v : Int[], p : (Int) ~ Bool) ~ Int { n := 0; each(i : v) { if(p(v[i])) { n += 1; }; }; return n; }
+  function : Main(args : String[]) ~ Nil {
+    c := Calc->New();
+    Chk->P(c->Run(2, 3));
+    c->SetOp(\Fn->IntOp : (a, b) => a * b);
+    Chk->P(c->Run(2, 3));
+    c->SetOp(Sub(Int, Int) ~ Int);
+    Chk->P(c->Run(2, 3));
+    g := c->GetOp();
+    Chk->P(g(10, 4));
+    Chk->P(Count([1, -2, 3, 0], Pos(Int) ~ Bool));
+    Chk->P(Count([1, -2, 3, 0], \Fn->Pred : (a) => a <= 0));
+    up := \Fn->Str : (s) => s->ToUpper();
+    Chk->P(up("shout"));
+    Chk->Done("sweep_alias_fn", "5|6|-1|6|2|2|SHOUT|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}

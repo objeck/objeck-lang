@@ -1,0 +1,74 @@
+#~
+Language sweep before v2026.12.1 (ordinary programs run at -opt s0..s3, interpreted and
+compiled, and against v2026.12.0): Small methods and functions that the optimizer inlines: vector math, a counter with side effects, nested calls.
+The expected values were checked by hand; the test compares every value the program computes.
+~#
+class V3 {
+  @x : Float; @y : Float; @z : Float;
+  New(x : Float, y : Float, z : Float) { @x := x; @y := y; @z := z; }
+  method : public : X() ~ Float { return @x; }
+  method : public : Y() ~ Float { return @y; }
+  method : public : Z() ~ Float { return @z; }
+  method : public : Add(o : V3) ~ V3 { return V3->New(@x + o->X(), @y + o->Y(), @z + o->Z()); }
+  method : public : Scale(f : Float) ~ V3 { return V3->New(@x * f, @y * f, @z * f); }
+  method : public : Dot(o : V3) ~ Float { return @x * o->X() + @y * o->Y() + @z * o->Z(); }
+  method : public : Len2() ~ Float { return Dot(@self); }
+  method : public : IsZero() ~ Bool { return @x = 0.0 & @y = 0.0 & @z = 0.0; }
+  method : public : Max() ~ Float { m := @x; if(@y > m) { m := @y; }; if(@z > m) { m := @z; }; return m; }
+}
+class Cnt {
+  @n : Int; @step : Int; @log : String;
+  New(step : Int) { @n := 0; @step := step; @log := ""; }
+  method : public : Next() ~ Int { @n += @step; return @n; }
+  method : public : Peek() ~ Int { return @n; }
+  method : public : Reset() ~ Nil { @n := 0; }
+  method : public : IsBig() ~ Bool { return @n > 20; }
+  method : public : Note(s : String) ~ Cnt { @log += s; return @self; }
+  method : public : Log() ~ String { return @log; }
+  method : public : Twice() ~ Int { return Next() + Next(); }
+  function : Sq(a : Int) ~ Int { return a * a; }
+  function : Cube(a : Int) ~ Int { return Sq(a) * a; }
+  function : Avg(a : Int, b : Int) ~ Float { return (a + b)->As(Float) / 2.0; }
+  function : Sign(a : Int) ~ Int { if(a < 0) { return -1; }; if(a > 0) { return 1; }; return 0; }
+  function : Lerp(a : Float, b : Float, t : Float) ~ Float { return a + (b - a) * t; }
+}
+class G41 {
+  function : Main(args : String[]) ~ Nil {
+    a := V3->New(1.0, 2.0, 3.0); b := V3->New(0.5, -1.0, 4.0);
+    Chk->P(a->Add(b)->Scale(2.0)->Dot(a));
+    Chk->P(a->Len2()); Chk->P(a->Add(a->Scale(-1.0))->IsZero()); Chk->P(b->Max());
+    acc := V3->New(0.0, 0.0, 0.0);
+    for(i := 0; i < 100; i += 1;) { acc := acc->Add(a->Scale(i->As(Float) * 0.01))->Add(b); };
+    Chk->P(acc->X()); Chk->P(acc->Y()); Chk->P(acc->Z());
+    c := Cnt->New(3);
+    Chk->P((c->Next() + c->Next() * c->Next()));
+    Chk->P(c->Peek());
+    Chk->P((c->Twice() - c->Twice()));
+    Chk->P(c->IsBig());
+    Chk->P(c->Note("a")->Note("b")->Note(c->Peek()->ToString())->Log());
+    c->Reset();
+    t := 0;
+    while(<>c->IsBig()) { t += c->Next() * Cnt->Sign(10 - c->Peek()); };
+    Chk->P(t);
+    Chk->P(Cnt->Cube(Cnt->Sq(2))); Chk->P(Cnt->Avg(3, Cnt->Cube(2))); Chk->P(Cnt->Lerp(1.0, 5.0, Cnt->Avg(0, 1)));
+    s := 0;
+    for(i := -20; i < 20; i += 1;) { s += Cnt->Sign(i) * Cnt->Sq(i) + Cnt->Cube(Cnt->Sign(i)); };
+    Chk->P(s);
+    Chk->Done("sweep_inline_methods", "49.000000|14.000000|true|4.000000|99.500000|-1.000000|548.500000|27|9|12|true|ab21|-24|64|5.500000|3.000000|-401|");
+  }
+}
+
+class Chk {
+  @out : static : String;
+  function : P(v : Int) ~ Nil { Add(v->ToString()); }
+  function : P(v : Float) ~ Nil { Add(v->ToString()); }
+  function : P(v : Bool) ~ Nil { Add(v->ToString()); }
+  function : P(v : Char) ~ Nil { Add(v->ToString()); }
+  function : P(v : String) ~ Nil { Add(v); }
+  function : Add(s : String) ~ Nil { if(@out = Nil) { @out := ""; }; @out += s; @out += "|"; }
+  function : Done(name : String, want : String) ~ Nil {
+    if(@out = Nil) { @out := ""; };
+    if(@out->Equals(want)) { "PASS: {$name}"->PrintLine(); }
+    else { "FAIL: {$name}"->PrintLine(); "GOT:{$@out}"->PrintLine(); Runtime->Exit(1); };
+  }
+}
