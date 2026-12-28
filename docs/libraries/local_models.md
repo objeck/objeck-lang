@@ -594,7 +594,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the graph | the `model` setting, else `model.onnx`, else `onnx/model.onnx`, else the file `genai_config.json` names |
 | the tokenizer | `tokenizer.json`, with `tokenizer_config.json` |
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
-| the context length | `config.json`, else `genai_config.json` |
+| the context length | `config.json`, else `genai_config.json`; less for a vision-language model with wide embeddings, [as below](#pictures-in-a-conversation) |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
 | default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
 
@@ -655,6 +655,7 @@ $ obr look.obe models/phi3v street.jpg
 - A picture given to a text-only model is an error.
 - Each call runs the vision graph again for every picture in the conversation.
 - In a conversation of more than one message, an `idefics3` chat template has to write each message's pictures beside that message's text: its picture marks do not say whose they are. A template that writes the pictures at another turn, reorders the messages or leaves out the text of a message that has pictures is refused. A Phi-3 Vision template that writes a picture's message twice is refused too.
+- A prompt and its reply also have their embeddings held, at most 2^28 numbers. Where that is fewer tokens than the model's own context, it is the context, and `GetContextLength()` says it: Phi-3 Vision, with 3,072 numbers a token, has 87,381 rather than 131,072. A longer prompt is refused before any graph runs.
 - The pictures' features are held together until the reply starts, at most 2^28 numbers (1 GB). A conversation past that is refused once the first picture has shown how wide they are.
 - A folder that would need more than 2^26 numbers (512 MB) for one picture's tensor, by its `crop_size` and `num_crops` or its tile size, is refused when it is opened.
 - An embedding graph that takes `image_features` itself has to put each row at its own image position. This is checked at the start of every reply, and a graph that does otherwise is refused.

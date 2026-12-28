@@ -818,8 +818,35 @@ bundle API.LocalModels {
 		@processor : PictureProcessor;
 		@output : String;
 		@error : String;
+		@note : String;
 
 		New() {
+			@note := "";
+		}
+
+		#~
+		@hidden
+		~#
+		# The native library holds 2^28 numbers of a sequence's embeddings, the prompt's and the
+		# reply's. A decoder whose rows are so wide that those are fewer tokens than the model's
+		# context has that many for its context, known before any graph is run
+		method : public : Limit(context : Int, decoder : Session) ~ Int {
+			spec := decoder->GetModelInfo()->Find("inputs_embeds");
+			if(spec = Nil) {
+				return context;
+			};
+			shape := spec->GetShape();
+			width := shape->Size() = 3 ? shape[2] : 0;
+			if(width < 1 | 268435456 / Int->Max(width, 1) >= context) {
+				return context;
+			};
+			@note := " (its embeddings, {$width} numbers a token, leave room for no more)";
+			return 268435456 / width;
+		}
+
+		# why the context is less than the model's own, or nothing
+		method : public : GetNote() ~ String {
+			return @note;
 		}
 
 		method : public : GetError() ~ String {
@@ -1077,7 +1104,7 @@ bundle API.LocalModels {
 				};
 				total += picture->GetTokens();
 				if(total >= limit) {
-					@error := "the pictures alone are {$total} tokens or more and the model's context is {$limit}";
+					@error := "the pictures alone are {$total} tokens or more and the model's context is {$limit}{$@note}";
 					return Nil;
 				};
 				pictures->AddBack(picture);
@@ -1095,7 +1122,7 @@ bundle API.LocalModels {
 				return Nil;
 			};
 			if(ids->Size() >= limit) {
-				@error := "the prompt is {$ids->Size()} tokens and the model's context is {$limit}";
+				@error := "the prompt is {$ids->Size()} tokens and the model's context is {$limit}{$@note}";
 				return Nil;
 			};
 

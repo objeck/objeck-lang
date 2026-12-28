@@ -38840,7 +38840,7 @@
 		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
 		"Largest": ["API.LocalModels.ImagePreprocessor"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
-		"Limit": ["System.AI.ProbTrace"],
+		"Limit": ["API.LocalModels.FaceEmbedder", "System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"LinkCredentials": ["Web.HTTP.KeyGuard"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],

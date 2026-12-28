@@ -90,13 +90,14 @@ def info(name, kind, shape):
 
 
 def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, reverse=False, scale=None,
-              concat=False, project=None):
+              concat=False, project=None, pad=None):
     """input_ids -> inputs_embeds: a token's row is [id, 0, 0, 0]. With 'features' the graph
     takes image_features too and puts them over the rows of the <|image|> tokens itself --
     with 'reverse' last row first, which is wrong, and with 'scale' each row times that. With
     'concat' it joins the features to the token rows first, so they have to be as wide, though
     the graph does not say how wide. With 'project' it takes features that wide, without
-    declaring it, and projects them to its rows' width."""
+    declaring it, and projects them to its rows' width. With 'pad' its rows are that wide, zeros
+    after the first 'width'."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     table = np.zeros((VOCABULARY, width), np.float32)
@@ -140,6 +141,11 @@ def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, r
             given = "scaled"
         g.node("ScatterND", [base, "indices", given], "placed")
         g.node("Cast", ["placed"], "inputs_embeds", to=element)
+    elif pad:
+        g.constant("pads", [0, 0, 0, 0, 0, pad - width])
+        g.node("Pad", ["rows", "pads"], "padded")
+        g.node("Cast", ["padded"], "inputs_embeds", to=element)
+        width = pad
     else:
         g.node("Cast", ["rows"], "inputs_embeds", to=element)
     g.save(path, "tiny_embedding", inputs, [info("inputs_embeds", element, [1, "n", width])])
@@ -152,13 +158,14 @@ def attention(name_in, mask, total, past, present):
                             kv_num_heads=1)
 
 
-def decoder(path, half=False, cache=True, width=WIDTH, gqa=None):
+def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None):
     """inputs_embeds -> logits: the echo of the prompt, up to <|go|>. With 'gqa' the cache is a
     GroupQueryAttention node's ("graph"), or one inside a function of the model ("function");
-    the operator wants heads of 8 or more, so its rows are the embeddings twice over."""
+    the operator wants heads of 8 or more, so its rows are the embeddings twice over. With 'room'
+    it takes embeddings that wide and reads the first 'width' of each."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
-    inputs = [info("inputs_embeds", element, [1, "n", width]), info("attention_mask", TensorProto.INT64, [1, "total"]),
+    inputs = [info("inputs_embeds", element, [1, "n", room or width]), info("attention_mask", TensorProto.INT64, [1, "total"]),
               info("position_ids", TensorProto.INT64, [1, "n"])]
     names = ["0.key", "0.value"] if cache else []
     held_width = 2 * width if gqa else width
@@ -172,7 +179,13 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None):
     g.constant("half", 0.5, np.float32)
     g.constant("ten", 10, np.float32)
 
-    g.node("Unsqueeze", ["inputs_embeds", "axis1"], "new_rows")
+    embeds = "inputs_embeds"
+    if room:
+        for name, value in [("from_column", [0]), ("to_column", [width]), ("columns", [2])]:
+            g.constant(name, value)
+        g.node("Slice", ["inputs_embeds", "from_column", "to_column", "columns"], "narrow")
+        embeds = "narrow"
+    g.node("Unsqueeze", [embeds, "axis1"], "new_rows")
     functions, domains = [], []
     if gqa:
         g.node("Concat", ["inputs_embeds", "inputs_embeds"], "doubled", axis=2)
@@ -723,6 +736,8 @@ def phi_folder():
                 "embed_scaled": lambda p: embedding(p, features=True, scale=2.0),
                 "embed_scaled_swapped": lambda p: embedding(p, features=True, reverse=True, scale=2.0),
                 "embed_extra": lambda p: embedding(p, extra_input="other"),
+                # rows so wide that the native library's 2^28 numbers hold 256 of them
+                "embed_room": lambda p: embedding(p, pad=1 << 20), "decoder_room": lambda p: decoder(p, room=1 << 20),
                 "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False),
                 "decoder_gqa": lambda p: decoder(p, gqa="graph"),
                 "decoder_gqa_function": lambda p: decoder(p, gqa="function")}
@@ -753,6 +768,7 @@ def phi_folder():
     description("narrow", vision="vision_narrow")
     description("wide_embed", embed="embed_wide")
     description("extra_embed", embed="embed_extra")
+    description("room", embed="embed_room", decode="decoder_room")
     description("missing", vision="not_there")
     write_json(os.path.join(folder, "outside.json"), {"graphs": {
         "vision": "../phi3v/vision.onnx", "embedding": "embed.onnx", "decoder": "decoder.onnx"}})
@@ -788,15 +804,18 @@ def transparent(folder):
     paletted = Image.fromarray(across, "P")
     paletted.putpalette([0, 0, 0, 0, 0, 0, 200, 40, 10, 20, 180, 240])
     paletted.save(os.path.join(folder, "palette.png"), transparency=bytes([0, 128, 255, 77]))
+    # one frame of GIF, whose transparency is one colour of its palette
+    paletted.save(os.path.join(folder, "cleargif.gif"), transparency=0)
     levels = np.array([10, 90, 170, 250], np.uint8)
     Image.fromarray(levels[across]).save(os.path.join(folder, "keyed.png"), transparency=10)
     out = {}
-    for name in ["clear.png", "webp.webp", "palette.png", "keyed.png"]:
+    for name in ["clear.png", "webp.webp", "palette.png", "keyed.png", "cleargif.gif"]:
         seen = on_white(ImageOps.exif_transpose(Image.open(os.path.join(folder, name))))
         out[name.split(".")[0]] = seen
     # the two that would be black corners come out white
     assert out["keyed"].getpixel((0, 0)) == (255, 255, 255)
     assert out["palette"].getpixel((0, 0)) == (255, 255, 255)
+    assert out["cleargif"].getpixel((0, 0)) == (255, 255, 255)
     return out
 
 
@@ -822,9 +841,31 @@ def headers(folder):
         body = b"WEBP" + kind + struct.pack("<I", len(data)) + data
         return b"RIFF" + struct.pack("<I", len(body)) + body
 
+    def bmp(width, height):
+        return b"BM" + struct.pack("<IHHI", 54, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24,
+                                                                        0, 0, 0, 0, 0, 0)
+
+    def tiff(width, height):
+        # one strip of gray, its bytes not there
+        tags = [(256, 4, width), (257, 4, height), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 8),
+                (277, 3, 1), (278, 4, height), (279, 4, width * height)]
+        entries = b"".join(struct.pack("<HHII", tag, kind, 1, value) for tag, kind, value in tags)
+        return b"II" + struct.pack("<HIH", 42, 8, len(tags)) + entries + bytes(4)
+
+    def sun(width, height):
+        return struct.pack(">IIIIIIII", 0x59a66a95, width, height, 24, width * height * 3, 1, 0, 0)
+
     canvas = bytes(4) + (40000 - 1).to_bytes(3, "little") + (20 - 1).to_bytes(3, "little")
     files = {"huge.png": png(40000, 30), "huge.jpg": jpeg(30, 40000), "huge.gif": gif(40000, 40),
-             "huge.webp": webp(b"VP8X", canvas), "limit.png": png(32768, 1)}
+             "huge.webp": webp(b"VP8X", canvas), "limit.png": png(32768, 1),
+             # formats whose header is not read: the decoder says the size as it makes room
+             "huge.bmp": bmp(40000, 200), "huge.tif": tiff(200, 40000), "huge.ppm": b"P6\n40000 200\n255\n",
+             "huge.sr": sun(40000, 200), "huge.hdr": b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 200 +X 40000\n",
+             "limit.bmp": bmp(32768, 200)}
+    # a zero where the pixels would start, so that git takes the files of text for binary ones and
+    # leaves their line ends alone
+    for name in ["huge.ppm", "huge.hdr"]:
+        files[name] += bytes(1)
     for name, data in files.items():
         with open(os.path.join(folder, name), "wb") as handle:
             handle.write(data)
@@ -908,9 +949,9 @@ def main():
                 "phi3v_exif": phi_reply([("user", "go?", 1)], [seen]),
                 "idefics3_exif": idefics_reply([("user", "go?", 1)], [seen]),
                 "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name])
-                                for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed"]},
+                                for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed", "cleargif"]},
                 "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name])
-                                  for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed"]}}
+                                  for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed", "cleargif"]}}
     write(os.path.join(HERE, "expected.json"), json.dumps(expected, separators=(",", ":")) + "\n")
     for key, value in expected.items():
         for name, ids in (value.items() if isinstance(value, dict) else [("", value)]):

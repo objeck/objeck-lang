@@ -939,6 +939,10 @@ reply->GetText()->PrintLine();
 				return;
 			};
 
+			if(@pictures <> Nil) {
+				@context := @pictures->Limit(@context, @session);
+			};
+
 			# whether the graph can be run at all, found now and not at the first call
 			probe := NewGenerator(TextOptions->New());
 			if(<>probe->IsOpen()) {
@@ -999,7 +1003,8 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
-		@return the most tokens of a prompt and its reply together
+		@return the most tokens of a prompt and its reply together: the model's context, or less
+			where a vision-language model's embeddings are too wide for that many to be held
 		~#
 		method : public : GetContextLength() ~ Int {
 			return @context;
@@ -1237,7 +1242,8 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			if(count >= context) {
-				@error := "the prompt is {$count} tokens and the model's context is {$context}";
+				note := @pictures <> Nil ? @pictures->GetNote() : "";
+				@error := "the prompt is {$count} tokens and the model's context is {$context}{$note}";
 				return Nil;
 			};
 			limit := context - count;
