@@ -4274,6 +4274,7 @@ class Echo from AiModel {
 		@supports : String[];        # what the class of the model takes, as its constructor gave it
 		@refuses : Vector<String>;   # of those, what a script was told to refuse
 		@chunk : Int;                # characters of text in one piece of a stream, 0 for all
+		@always_thinks : Bool;       # the API takes the thinking option and has no way to have none
 
 		#~
 		Constructor, for a model that takes no option, part or hosted tool
@@ -4287,6 +4288,16 @@ class Echo from AiModel {
 		~#
 		New(supports : String[]) {
 			@supports := supports;
+		}
+
+		#~
+		Constructor for a model whose API may have no way to turn thinking off
+		@param supports the names of what its Exchange reads, see Supports
+		@param always_thinks true to fail a request that turns thinking off, as an option the model does not take
+		~#
+		New(supports : String[], always_thinks : Bool) {
+			@supports := supports;
+			@always_thinks := always_thinks;
 		}
 
 		#~
@@ -4547,12 +4558,21 @@ class Echo from AiModel {
 				names := options->GetNames();
 				each(i : names) {
 					name := names->Get(i);
+					refused : String := Nil;
 					if(<>Supports(name)) {
+						refused := name;
+					}
+					else if(@always_thinks & name->Equals("thinking")) {
+						if(options->Get(name)->GetType() = JsonElement->JsonType->FALSE) {
+							refused := "turning thinking off";
+						};
+					};
+					if(refused <> Nil) {
 						if(options->IsLenient()) {
 							dropped->AddBack(name);
 						}
 						else {
-							missing->AddBack(name);
+							missing->AddBack(refused);
 							optional := true;
 						};
 					};
@@ -12930,19 +12950,19 @@ reply := stream->GetReply();
 		@return the stream; its reply is a failure when the events are not those of a whole response
 		~#
 		method : public : ParseStream(events : String) ~ AiStream {
-			source := GeminiSource->New(@self, events, Target(), @model, Expected(GetOptions()));
+			source := GeminiSource->New(@self, events, Target(), @model, Expected(BuildBody(AiRequest->New(AiConversation->New()))));
 			stream := AiStream->New();
 			stream->Waits(source, Nil, Nil, Nil, Nil, Nil, Vector->New()<String>, AiJs->Now());
 			return stream;
 		}
 
-		# how many candidates the request asked for
-		method : private : Expected(options : AiOptions) ~ Int {
-			if(options = Nil) {
+		# the candidates a body asks for, however the count got into it
+		method : private : Expected(body : JsonElement) ~ Int {
+			value := AiJs->Child(AiJs->Child(body, "generationConfig"), "candidateCount");
+			if(value = Nil) {
 				return 1;
 			};
-			value := options->Get("candidate_count");
-			return value = Nil ? 1 : value->GetInt();
+			return value->GetType() = JsonElement->JsonType->NUMBER ? value->GetInt() : 1;
 		}
 
 		#~
@@ -12977,11 +12997,12 @@ reply := stream->GetReply();
 			base := "{$endpoint->GetUrl()}/models/{$@model}";
 
 			if(request->IsStreamed()) {
-				opened := AiWire->Open(endpoint, "{$base}:streamGenerateContent?alt=sse", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request));
+				body := BuildBody(request);
+				opened := AiWire->Open(endpoint, "{$base}:streamGenerateContent?alt=sse", headers, body, "the Gemini API", key, KeepsWire(request));
 				if(<>opened->IsOk()) {
 					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
-				return AiReply->Streaming(GeminiSource->New(@self, opened, endpoint, @model, key, Expected(Effective(request))));
+				return AiReply->Streaming(GeminiSource->New(@self, opened, endpoint, @model, key, Expected(body)));
 			};
 
 			outcome := AiWire->Post(endpoint, "{$base}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs());
@@ -13081,13 +13102,17 @@ reply := stream->GetReply();
 	#~
 	The Gemini Interactions API (POST /interactions): the model keeps a conversation on the server, so a turn
 	can continue one with AiRequest->SetPreviousReplyId(reply->GetId()), and can run it in the background.
-	Only what came after the last assistant turn is sent then. GetRawStopReason() is the interaction's
+	The server holds that interaction and what led to it, so the conversation's turn that is that reply, and
+	everything before it, is not sent again. A conversation that does not hold the reply is sent whole. A
+	function call whose result the interaction already holds has run: it is a hosted_call part with its
+	tool_result, and not among GetToolCalls(). GetRawStopReason() is the interaction's
 	status: "completed", "requires_action" (its calls are to be answered), "incomplete" (cut short),
 	"in_progress" (a background one, to be read with StoredInteraction->Get of library gemini) or
 	"requires_continuation". A failed or cancelled interaction is a failed reply.
 
 	What it takes of AiOptions: max_tokens, seed, stop, effort (thinking_level), thinking (true asks for
-	summaries of it), service_tier, tool_choice, schema (response_format) and Set, which is merged into the
+	summaries of it; the API has no way to turn thinking off, so false fails the call as UNSUPPORTED, or is
+	left out by a lenient request: SetEffort("low") keeps the thinking short), service_tier, tool_choice, schema (response_format) and Set, which is merged into the
 	request body. It takes no temperature or top_p. Store, background and previous reply ids are those of
 	AiRequest. Parts may be text, images, audio, video and documents, as bytes or by address. Hosted tools:
 	Google Search, URL context, code execution, file search, computer use, maps and MCP servers.
@@ -13115,7 +13140,7 @@ model->Generate(request)->GetText()->PrintLine();
 		~#
 		New(model : String, key : String) {
 			Parent(["max_tokens", "seed", "stop", "effort", "thinking", "service_tier", "tool_choice", "schema", "set",
-				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"]);
+				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"], true);
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -13188,7 +13213,7 @@ model->Generate(request)->GetText()->PrintLine();
 
 			body := AiJs->Object();
 			body->Insert("model", @model);
-			body->Insert("input", Steps(conversation, request->GetPreviousReplyId() <> Nil));
+			body->Insert("input", Steps(conversation, request->GetPreviousReplyId()));
 			if(conversation->GetSystem() <> Nil) {
 				body->Insert("system_instruction", conversation->GetSystem());
 			};
@@ -13212,7 +13237,9 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 			thinking := options->Get("thinking");
 			if(thinking <> Nil) {
-				config->Insert("thinking_summaries", thinking->GetType() = JsonElement->JsonType->TRUE ? "auto" : "none");
+				if(thinking->GetType() = JsonElement->JsonType->TRUE) {
+					config->Insert("thinking_summaries", "auto");
+				};
 			};
 			if(tools->Size() > 0) {
 				ToolChoice(options, config);
@@ -13367,16 +13394,20 @@ model->Generate(request)->GetText()->PrintLine();
 			return list;
 		}
 
-		# the steps of the input. A request that continues an interaction sends only what came after the last
-		# assistant turn, which the server holds
-		method : private : Steps(conversation : AiConversation, continued : Bool) ~ JsonElement {
+		# the steps of the input. A request that continues an interaction leaves out the turn that is that
+		# interaction and what came before it, which the server holds. A history that does not hold the turn is
+		# sent whole: what the server has of it can't be told
+		method : private : Steps(conversation : AiConversation, previous : String) ~ JsonElement {
 			steps := AiJs->Array();
 			entries := conversation->GetEntries();
 			first := 0;
-			if(continued) {
+			if(previous <> Nil) {
 				each(i : entries) {
-					if(entries->Get(i)->GetRole()->Equals("assistant")) {
-						first := i + 1;
+					entry := entries->Get(i);
+					if(entry->GetRole()->Equals("assistant") & AiJs->Same(entry->GetProvider(), GetName())) {
+						if(AiJs->Same(GeminiChecks->Str(entry->GetRaw(), "id"), previous)) {
+							first := i + 1;
+						};
 					};
 				};
 			};
@@ -13572,12 +13603,22 @@ model->Generate(request)->GetText()->PrintLine();
 			citations := Vector->New()<AiCitation>;
 			itemized := false;
 			given_ids := Vector->New()<String>;
+			# the calls whose results the interaction holds: they have run
+			answered := Vector->New()<String>;
+			ran := Vector->New()<String>;
 			steps := GeminiChecks->ArrayOf(json, "steps");
 			if(steps <> Nil) {
 				each(i : steps->Size()) {
-					id := GeminiChecks->Str(steps->Get(i), "id");
+					step := steps->Get(i);
+					id := GeminiChecks->Str(step, "id");
 					if(id <> Nil) {
 						given_ids->AddBack(id);
+					};
+					if(AiJs->Same(GeminiChecks->Str(step, "type"), "function_result")) {
+						id := GeminiChecks->Str(step, "call_id");
+						if(id <> Nil) {
+							answered->AddBack(id);
+						};
 					};
 				};
 				each(i : steps->Size()) {
@@ -13631,8 +13672,15 @@ model->Generate(request)->GetText()->PrintLine();
 							arguments := AiJs->Object();
 						};
 						call := AiToolCall->New(GeminiChecks->Str(step, "id"), GeminiChecks->Str(step, "name"), arguments);
-						calls->AddBack(call);
-						read->AddBack(AiPart->ToolCall(call));
+						if(Among(answered, call->GetId())) {
+							itemized := true;
+							ran->AddBack(call->GetId());
+							read->AddBack(AiPart->HostedCall(call));
+						}
+						else {
+							calls->AddBack(call);
+							read->AddBack(AiPart->ToolCall(call));
+						};
 					}
 					else if(type->EndsWith("_call")) {
 						itemized := true;
@@ -13653,6 +13701,19 @@ model->Generate(request)->GetText()->PrintLine();
 							is_error := mark->GetType() = JsonElement->JsonType->TRUE;
 						};
 						read->AddBack(AiPart->ToolResult(GeminiChecks->Str(step, "call_id"), name, output ?? "", is_error));
+					}
+					else if(type->Equals("function_result")) {
+						# the result of a call of this interaction; one that answers an earlier call is input
+						id := GeminiChecks->Str(step, "call_id");
+						if(Among(ran, id)) {
+							mark := step->Get("is_error");
+							is_error := false;
+							if(mark <> Nil) {
+								is_error := mark->GetType() = JsonElement->JsonType->TRUE;
+							};
+							output := AiJs->Text(step->Get("result"));
+							read->AddBack(AiPart->ToolResult(id, GeminiChecks->Str(step, "name"), output ?? "", is_error));
+						};
 					};
 				};
 			};
@@ -13697,8 +13758,20 @@ model->Generate(request)->GetText()->PrintLine();
 			reply->SetTokenDetails(GeminiChecks->Count(usage, "total_cached_tokens"), 0, thoughts);
 			reply->SetRawStopReason(status->Size() > 0 ? status : Nil);
 			reply->SetServed(GeminiChecks->Str(json, "model"), GeminiChecks->Str(json, "id"), Nil);
-			reply->SetRaw(Kept(json, steps, calls->Size() = running->Size()));
+			reply->SetRaw(Kept(json, steps, calls->Size() = running->Size(), answered));
 			return reply;
+		}
+
+		method : private : Among(ids : Vector<String>, id : String) ~ Bool {
+			if(id = Nil) {
+				return false;
+			};
+			each(i : ids) {
+				if(ids->Get(i)->Equals(id)) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		method : private : Unread(why : String) ~ AiReply {
@@ -13790,15 +13863,15 @@ model->Generate(request)->GetText()->PrintLine();
 			return GeminiChecks->Count(item, name);
 		}
 
-		# the interaction as it is kept: without the calls that may not run
-		method : private : Kept(json : JsonElement, steps : JsonElement, runs : Bool) ~ JsonElement {
+		# the interaction as it is kept: without the calls that may not run. One that has run stays with its result
+		method : private : Kept(json : JsonElement, steps : JsonElement, runs : Bool, answered : Vector<String>) ~ JsonElement {
 			if(runs | steps = Nil) {
 				return json;
 			};
 			held := AiJs->Array();
 			each(i : steps->Size()) {
 				step := steps->Get(i);
-				if(<>AiJs->Same(GeminiChecks->Str(step, "type"), "function_call")) {
+				if(<>AiJs->Same(GeminiChecks->Str(step, "type"), "function_call") | Among(answered, GeminiChecks->Str(step, "id"))) {
 					held->Add(step);
 				};
 			};
@@ -15370,10 +15443,12 @@ model->Generate(request)->GetText()->PrintLine();
 		@usage : JsonElement;
 		@prompt : JsonElement;
 		@candidates : Vector<GeminiCandidate>;   # in the order of their indices
+		@beside : JsonElement;   # the other members of the response, i.e. serviceTier and modelStatus
 		@error : String;
 
 		New() {
 			@candidates := Vector->New()<GeminiCandidate>;
+			@beside := AiJs->Object();
 		}
 
 		method : public : GetError() ~ String {
@@ -15535,6 +15610,21 @@ model->Generate(request)->GetText()->PrintLine();
 				};
 			};
 
+			# whatever else the response says is kept as it was last said
+			read := ["candidates", "usageMetadata", "responseId", "modelVersion", "createTime", "promptFeedback"];
+			names := json->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				known := false;
+				each(j : read) {
+					known := known | read[j]->Equals(name);
+				};
+				value := json->Get(name);
+				if(<>known & <>value->IsNull()) {
+					@beside->Insert(name, value);
+				};
+			};
+
 			# a mark that the reply is blocked is kept: a later event does not take its place
 			prompt := GeminiChecks->Member(json, "promptFeedback", JsonElement->JsonType->OBJECT);
 			if(prompt <> Nil) {
@@ -15609,6 +15699,10 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 			if(@created <> Nil) {
 				response->Insert("createTime", @created);
+			};
+			names := @beside->GetNames();
+			each(i : names) {
+				response->Insert(names->Get(i), @beside->Get(names->Get(i)));
 			};
 			return response;
 		}
@@ -15745,7 +15839,7 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 			if(error = Nil) {
 				reason := @body->GetError();
-				if(<>@message->IsEnded(1) & <>@message->IsRefused()) {
+				if(<>@message->IsEnded(@expected) & <>@message->IsRefused()) {
 					kind := AiStatus->Kind->TRANSPORT;
 					error := "the stream ended before the reply was complete";
 					if(reason <> Nil) {
@@ -16063,6 +16157,7 @@ model->Generate(request)->GetText()->PrintLine();
 		@text : String;
 		@arguments : String;
 		@signature : String;
+		@sent : JsonElement;   # the members a hosted tool's deltas gave
 		@stopped : Bool;
 
 		New(index : Int, start : JsonElement) {
@@ -16138,6 +16233,10 @@ model->Generate(request)->GetText()->PrintLine();
 					};
 				};
 				return true;
+			};
+			# a hosted tool's arguments or result go to the step of that kind
+			if(IsHosted(kind)) {
+				return type->Equals(kind);
 			};
 			# media is part of an output or a summary, and a call has neither
 			if(InteractionChecks->IsMediaKind(kind)) {
@@ -16272,6 +16371,44 @@ model->Generate(request)->GetText()->PrintLine();
 			else if(InteractionChecks->IsMediaKind(type)) {
 				FlushText();
 				@items->AddBack(delta);
+			}
+			else if(IsHosted(type)) {
+				Gather(delta);
+			};
+		}
+
+		method : private : IsHosted(kind : String) ~ Bool {
+			return kind->EndsWith("_call") | kind->EndsWith("_result");
+		}
+
+		# adds the members of a hosted tool's delta: the items of a list follow those before, another member
+		# takes the place of what was there
+		method : private : Gather(delta : JsonElement) ~ Nil {
+			@sent := @sent ?? AiJs->Object();
+			names := delta->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				value := delta->Get(name);
+				if(name->Equals("type") | value->IsNull()) {
+					continue;
+				};
+				held := @sent->Get(name);
+				held := held ?? @start->Get(name);
+				if(held <> Nil) {
+					if(AiJs->IsArray(held) & AiJs->IsArray(value)) {
+						if(<>System.Utility.JsonSame->Equal(held, value)) {
+							all := AiJs->Array();
+							each(j : held->Size()) {
+								all->Add(held->Get(j));
+							};
+							each(j : value->Size()) {
+								all->Add(value->Get(j));
+							};
+							value := all;
+						};
+					};
+				};
+				@sent->Insert(name, value);
 			};
 		}
 
@@ -16400,12 +16537,18 @@ model->Generate(request)->GetText()->PrintLine();
 			}
 			else {
 				# a kind not put together here is kept as it started, with what was sent for it
-				if(@arguments->IsEmpty() & @annotations->IsEmpty() & @signature = Nil) {
+				if(@arguments->IsEmpty() & @annotations->IsEmpty() & @signature = Nil & @sent = Nil) {
 					return @start;
 				};
 				names := @start->GetNames();
 				each(i : names) {
 					step->Insert(names->Get(i), @start->Get(names->Get(i)));
+				};
+				if(@sent <> Nil) {
+					names := @sent->GetNames();
+					each(i : names) {
+						step->Insert(names->Get(i), @sent->Get(names->Get(i)));
+					};
 				};
 				if(<>@arguments->IsEmpty()) {
 					step->Insert("arguments", System.Utility.StrictJson->ParseLenient(@arguments));
@@ -16463,6 +16606,13 @@ model->Generate(request)->GetText()->PrintLine();
 			pieces := Vector->New()<AiPart>;
 			blank := data->Trim();
 			if(blank->Equals("[DONE]")) {
+				# the end mark says nothing of its own: an event named for something else is judged by its name
+				if(name->Equals("error") | name->EndsWith(".failed")) {
+					@error := "the stream reported an error";
+				}
+				else if(<>name->Equals("message") & <>name->Equals("done")) {
+					@error := "the stream held an event with no data";
+				};
 				return pieces;
 			};
 			# one that was given a name has to carry what that name promises

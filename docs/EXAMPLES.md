@@ -167,22 +167,30 @@ if(response <> Nil & response->GetFirst() <> Nil & response->GetSecond() <> Nil)
 };
 ```
 
+The Gemini snippets ask models through `API.AI` and use `API.Google.Gemini` for files and caches: compile with
+`-lib gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc` and `use API.AI, API.Google.Gemini, Data.JSON, Collection;`.
+
 ### Gemini with Schema
 ```ruby
 # Gemini generate w/ schema
-content := Content->New("user")->AddPart(TextPart->New("What are the top 5 cities average snowfall in the Eastern US by city for the past 5 years?"));
+model := GeminiModel->New("gemini-3.8-flash", Nil);   # Nil: the key is read from GOOGLE_API_KEY
 
-# set schema
-schema_def := ParameterType->New(["year", "name", "inches"], true);
-schema_def->AddProp("year", ParameterType->New(ParameterType->Type->STRING));
-schema_def->AddProp("name", ParameterType->New(ParameterType->Type->STRING));
-schema_def->AddProp("inches", ParameterType->New(ParameterType->Type->INTEGER));
-resp_schema := Pair->New("application/json", schema_def)<String, ParameterType>;
+year := json {"type": "string"};
+name := json {"type": "string"};
+inches := json {"type": "integer"};
+fields := json {"year": year, "name": name, "inches": inches};
+schema := json {"type": "object", "required": ["year", "name", "inches"], "properties": fields};
 
-# make query
-candidates := Model->GenerateContent(Model->GEMINI_3_8_FLASH(), content, resp_schema, EndPoint->GetApiKey());
-if(candidates <> Nil & <>candidates->IsEmpty()) {
-  candidates->First()->GetAllText()->Trim()->PrintLine();
+request := AiRequest->New("What are the top 5 cities average snowfall in the Eastern US by city for the past 5 years?");
+request->GetOptions()->SetSchema("snowfall", schema);
+
+reply := model->Generate(request);
+value := reply->GetJson();
+if(value <> Nil) {
+  value->ToString()->PrintLine();
+}
+else {
+  reply->GetJsonError()->ErrorLine();
 };
 ```
 
@@ -238,55 +246,93 @@ if(job->IsComplete()) {
 ### Gemini Google Search Grounding
 ```ruby
 # Ground the model's answer in live Google Search results
-content := Content->New("user")->AddPart(TextPart->New("What are the latest AI breakthroughs?"));
-candidates := Model->GenerateContentWithGrounding("models/gemini-3.8-flash", content, token);
-if(candidates <> Nil & <>candidates->IsEmpty()) {
-  candidates->First()->GetAllText()->PrintLine();
+model := GeminiModel->New("gemini-3.8-flash", Nil);
+request := AiRequest->New("What are the latest AI breakthroughs?");
+request->AddHostedTool(AiHostedTool->WebSearch());
+
+reply := model->Generate(request);
+if(reply->IsOk()) {
+  reply->GetText()->PrintLine();
+  each(source in reply->GetCitations()) {
+    source->GetUrl()->PrintLine();
+  };
+}
+else {
+  reply->GetError()->ErrorLine();
 };
 ```
 
 ### Gemini Batch Embeddings
 ```ruby
-# Embed multiple texts in one round-trip
+# Embed multiple texts in one call
 texts := Vector->New()<String>;
 texts->AddBack("Objeck is a JIT-compiled language");
 texts->AddBack("Python is popular for data science");
 texts->AddBack("Rust focuses on memory safety");
 
-embeddings := Model->BatchEmbedContent("models/text-embedding-004", texts, token);
-each(i : embeddings) {
-  emb := embeddings->Get(i);
-  dim := emb->Size();
-  "  [{$i}] dim={$dim}"->PrintLine();
+made := GeminiEmbedder->New("gemini-embedding-001", Nil)->Embed(texts);
+if(made->IsOk()) {
+  each(i : texts) {
+    dim := made->GetVector(i)->Size();
+    "  [{$i}] dim={$dim}"->PrintLine();
+  };
+}
+else {
+  made->GetError()->ErrorLine();
 };
 ```
 
 ### Gemini Files API
 ```ruby
-# Upload a file for use in model requests
-data := FileReader->ReadBinaryFile("document.pdf");
-file := FileManager->Upload("my-doc", data, "application/pdf", token);
-if(file <> Nil & file->IsActive()) {
-  "URI: {$file->GetUri()}"->PrintLine();
-};
+# Upload a file, ask about it and delete it
+endpoint := AiEndpoint->Gemini();
+data := System.IO.Filesystem.FileReader->ReadBinaryFile("document.pdf");
 
-# List and delete
-files := FileManager->List(token);
-each(f in files) {
-  FileManager->Delete(f->GetName(), token);
+uploaded := FileManager->Upload(endpoint, "my-doc", data, "application/pdf");
+if(<>uploaded->IsOk()) {
+  uploaded->GetError()->ErrorLine();
+  return;
+};
+file := uploaded->Get();
+"URI: {$file->GetUri()}"->PrintLine();
+
+parts := Vector->New()<AiPart>;
+parts->AddBack(file->ToPart());
+parts->AddBack(AiPart->Text("Summarize this document."));
+conversation := AiConversation->New();
+conversation->AddUserParts(parts);
+reply := GeminiModel->New("gemini-3.8-flash", Nil)->Generate(AiRequest->New(conversation));
+text := reply->IsOk() ? reply->GetText() : reply->GetError();
+text->PrintLine();
+
+status := FileManager->Delete(endpoint, file->GetName());
+if(<>status->IsOk()) {
+  status->GetError()->ErrorLine();
 };
 ```
 
 ### Gemini Context Caching
 ```ruby
 # Cache large content server-side to avoid re-tokenizing on every request
-content := Content->New("user")->AddPart(TextPart->New(large_system_prompt));
-item := CachedContent->Create("models/gemini-3.8-flash", content, 300, "my-cache", token);
-if(item <> Nil) {
-  "name: {$item->GetName()}"->PrintLine();
-  "tokens cached: {$item->GetTokenCount()}"->PrintLine();
-  "expires: {$item->GetExpireTime()}"->PrintLine();
+model := GeminiModel->New("gemini-3.8-flash", Nil);
+conversation := AiConversation->New();
+conversation->SetSystem("Answer from the manual.");
+conversation->AddUser(manual);   # a long text: the API has a smallest size for a cache
+
+cache := CachedContent->Create(AiEndpoint->Gemini(), model, AiRequest->New(conversation), 300, "my-cache");
+if(<>cache->IsOk()) {
+  cache->GetError()->ErrorLine();
+  return;
 };
+item := cache->Get();
+"name: {$item->GetName()}"->PrintLine();
+"tokens cached: {$item->GetTokenCount()}"->PrintLine();
+"expires: {$item->GetExpireTime()}"->PrintLine();
+
+request := AiRequest->New("How is it cleaned?")->SetCachedContent(item->GetName());
+reply := model->Generate(request);
+text := reply->IsOk() ? reply->GetText() : reply->GetError();
+text->PrintLine();
 ```
 
 ---

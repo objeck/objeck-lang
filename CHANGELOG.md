@@ -100,7 +100,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `Chat->New(model, key)`, `SendPart` | `AiChat->New(GeminiModel->New(model, key))`, `Send`, `SendParts` |
   | a map of `FunctionType` and callbacks that the library ran, `SetMaxFunctionRounds` | `AiToolSpec`; answer `reply->GetToolCalls()` with `chat->AddToolResult(id, name, result, is_error)`, then `chat->Send()`; or an `Agent`, which runs them |
   | search, file search, code execution and the other tools of `ContentRequest` | `AiHostedTool->WebSearch()`, `FileSearch(stores)`, `CodeExecution()`, `UrlContext()`, `Maps()`, `ComputerUse(width, height)`, `McpServer(name, url)` |
-  | `Model->EmbedContent`, `BatchEmbedContent`, `TaskType` | `GeminiEmbedder->New(model, key)->Embed(texts)`, or an `AiEmbedRequest` with `SetTask` |
+  | `Model->EmbedContent`, `BatchEmbedContent`, `TaskType` | `GeminiEmbedder->New(model, key)->Embed(texts)`, or an `AiEmbedRequest` with `SetTask`; see what was lost, below |
   | `Interaction`, `InteractionRequest`, `InteractionStream` | `GeminiInteractionModel`: `Generate`, `Stream`, and `AiRequest->SetPreviousReplyId`, `SetStore`, `SetBackground`; `StoredInteraction->Get`, `Delete`, `Cancel` |
   | `Candidate`, `UsageMetadata`, `Citation`, the grounding classes | `AiReply`: `GetText`, `GetThinking`, `GetToolCalls`, `GetMedia`, `GetCitations`, the token counts, and `GetRaw()` for the rest |
   | `Model->List`, `Get`, `CountTokens` | `Models->List(endpoint)`, `Get(endpoint, name)`, `CountTokens(endpoint, model, request)` |
@@ -108,6 +108,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `CachedContent->Create` and `GeminiBatch->Create` with `Content` or `ContentRequest` | a `GeminiModel` and `AiRequest` |
   | `EndPoint->SetBaseUrl`, `SetApiKey`, `SetCertificate`, `GetApiKey`, `GetLastError` | `AiEndpoint->Gemini()` or `AiEndpoint->New(url)`, with `SetKey` and `SetCertificate`; `GetError()` on what the call returns |
   | `Model->GEMINI_3_8_FLASH()` and the other model names | the id as text, `"gemini-3.8-flash"` |
+
+  Lost with `Model->EmbedContent`, with no replacement in `API.AI`:
+  - One vector for several parts together, i.e. an image with its caption. `GeminiEmbedder` gives each
+    text or medium its own vector.
+  - The task types `SEMANTIC_SIMILARITY`, `CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`,
+    `FACT_VERIFICATION` and `CODE_RETRIEVAL_QUERY`. `AiEmbedRequest->SetTask` has `QUERY`
+    (`RETRIEVAL_QUERY`), `DOCUMENT` (`RETRIEVAL_DOCUMENT`) and `NONE`.
 
   What behaves differently:
   - The key from `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `gemini_api_key.dat` goes to
@@ -119,6 +126,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.
   - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
   - A tool call whose arguments are not an object has `GetArguments()` `Nil`.
+  - `GeminiInteractionModel` has no way to turn thinking off, so `SetThinking(false)` fails the call.
   - A tool call recorded from another provider carries no thought signature, which Gemini 3 and later
     models require of the calls in the history.
 

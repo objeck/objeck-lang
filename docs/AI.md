@@ -3947,11 +3947,10 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Text embeddings | `Embedding` | `openai` | OpenAI |
 | Content moderation | `Moderation` | `openai` | OpenAI |
 | Batch processing | `Batch` | `openai` | OpenAI |
-| Generate (text/vision) | `Model::GenerateContent` | `gemini` | Gemini |
-| Structured JSON output | `Model::GenerateContent` + schema | `gemini` | Gemini |
-| Search grounding | `Model::GenerateContentWithGrounding` | `gemini` | Gemini |
-| Gemini embeddings | `Model::EmbedContent` | `gemini` | Gemini |
-| Batch embeddings | `Model::BatchEmbedContent` | `gemini` | Gemini |
+| Generate (text/vision) | `GeminiModel`, `GeminiInteractionModel` | `@ai_api` | Gemini |
+| Structured JSON output | `AiOptions::SetSchema` + `AiReply::GetJson` | `@ai_api` | Gemini |
+| Search grounding | `AiHostedTool::WebSearch` | `@ai_api` | Gemini |
+| Gemini embeddings | `GeminiEmbedder` | `@ai_api` | Gemini |
 | File upload | `FileManager` | `gemini` | Gemini |
 | Context caching | `CachedContent` | `gemini` | Gemini |
 | Local chat models | `OllamaModel` | `@ai_api` | None |

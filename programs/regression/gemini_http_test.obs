@@ -822,6 +822,10 @@ class GeminiHttpTest {
 		TestInteractionKinds();
 		TestStreamEdges();
 		TestPrecedence();
+		TestCandidateCount();
+		TestContinued();
+		TestAnsweredCalls();
+		TestKeptMembers();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -3513,6 +3517,195 @@ class GeminiHttpTest {
 		Same("and the rest stays", At(0, "generation_config/top_logprobs"), "2");
 	}
 
+	# every candidate asked for has to end before a stream is a reply
+	function : TestCandidateCount() ~ Nil {
+		"-- two candidates of a stream"->PrintLine();
+		first := Data("{'candidates':[{'index':0,'content':{'role':'model','parts':[{'text':'a'}]},'finishReason':'STOP'}]}");
+		second := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}");
+		two := AiRequest->New("q");
+		two->GetOptions()->SetCandidateCount(2);
+
+		Reset();
+		PushEvents(first);
+		reply := Got(Gem("test-key")->Stream(two));
+		Check("one of two candidates and a clean end is a failure", <>reply->IsOk());
+		Reset();
+		PushCutEvents(first);
+		reply := Got(Gem("test-key")->Stream(two));
+		Check("and so is one of two and a cut", <>reply->IsOk());
+		Reset();
+		PushEvents(first + Data("[DONE]"));
+		reply := Got(Gem("test-key")->Stream(two));
+		Check("and one of two and the end mark", <>reply->IsOk());
+
+		Reset();
+		PushEvents(first + second);
+		reply := Got(Gem("test-key")->Stream(two));
+		others := reply->GetCandidates();
+		Check("the second answer is kept", reply->IsOk() & others->Size() = 1);
+		if(others->Size() = 1) {
+			Same("with its text", others->Get(0)->GetText(), "b");
+		};
+
+		raw := AiRequest->New("q");
+		raw->GetOptions()->Set("generationConfig", JsonParser->TextToElement(J("{'candidateCount':2}")));
+		Reset();
+		PushEvents(first);
+		reply := Got(Gem("test-key")->Stream(raw));
+		Check("a count set raw is asked for too", <>reply->IsOk());
+	}
+
+	# a continued interaction is sent what the named reply does not hold
+	function : TestContinued() ~ Nil {
+		"-- continuing an earlier reply"->PrintLine();
+		Reset();
+		Push(200, "{'id':'v1_a','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'A1'}]}]}");
+		Push(200, "{'id':'v1_b','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'B1'}]}]}");
+		first := Create(AiRequest->New("qa"), "test-key");
+		second := Create(AiRequest->New("qb"), "test-key");
+		conversation := AiConversation->New();
+		conversation->AddUser("qa");
+		conversation->AddAssistant(first, "gemini-interactions");
+		conversation->AddUser("qb");
+		conversation->AddAssistant(second, "gemini-interactions");
+		conversation->AddUser("qc");
+
+		Reset();
+		Push(200, "{'id':'v1_c','status':'completed'}");
+		Create(AiRequest->New(conversation)->SetPreviousReplyId("v1_a"), "test-key");
+		Same("after the first reply: the second question", At(0, "input/[0]/content/[0]/text"), "qb");
+		Same("its answer", At(0, "input/[1]/content/[0]/text"), "B1");
+		Same("and the third question", At(0, "input/[2]/content/[0]/text"), "qc");
+		Same("and no more", At(0, "input/[3]"), "<none>");
+
+		Reset();
+		Push(200, "{'id':'v1_c','status':'completed'}");
+		Create(AiRequest->New(conversation)->SetPreviousReplyId("v1_b"), "test-key");
+		Same("after the last reply: the new question", At(0, "input/[0]/content/[0]/text"), "qc");
+		Same("alone", At(0, "input/[1]"), "<none>");
+
+		Reset();
+		Push(200, "{'id':'v1_c','status':'completed'}");
+		Create(AiRequest->New(conversation)->SetPreviousReplyId("v1_elsewhere"), "test-key");
+		Same("an id the history does not hold: all of it, from the start", At(0, "input/[0]/content/[0]/text"), "qa");
+		Same("to the end", At(0, "input/[4]/content/[0]/text"), "qc");
+	}
+
+	# a call that the interaction already answers is not one to run
+	function : TestAnsweredCalls() ~ Nil {
+		"-- calls that hold their result"->PrintLine();
+		call := "{'type':'function_call','id':'c1','name':'f','arguments':{}}";
+		result := "{'type':'function_result','call_id':'c1','name':'f','result':[{'type':'text','text':'done'}]}";
+		output := "{'type':'model_output','content':[{'type':'text','text':'ok'}]}";
+		answered := "{'id':'v1_d','status':'completed','steps':[" + call + "," + result + "," + output + "]}";
+
+		reply := Inter("test-key")->ParseBody(J(answered));
+		Check("whole: nothing to run", reply->IsOk() & Calls(reply) = 0 & <>reply->HasToolCalls());
+		Same("whole: the text", reply->GetText(), "ok");
+		Same("whole: the turn ended", reply->GetStopReason(), "end");
+		Check("whole: no part of the reply is a call to run", PartsOf(reply, AiPart->Kind->TOOL_CALL) = 0);
+		conversation := AiConversation->New();
+		conversation->AddUser("q");
+		conversation->AddAssistant(reply, "gemini-interactions");
+		conversation->AddUser("next");
+		body := Inter("test-key")->BuildBody(AiRequest->New(conversation));
+		Same("sent back with its call", Value(body, "input/[1]/type"), "function_call");
+		Same("and its result", Value(body, "input/[2]/type"), "function_result");
+
+		open := "{'type':'function_call','id':'c2','name':'f','arguments':{}}";
+		reply := Inter("test-key")->ParseBody(J("{'status':'requires_action','steps':[" + call + "," + result + "," + open + "]}"));
+		Check("one of two is left to run", reply->IsOk() & Calls(reply) = 1);
+		if(Calls(reply) = 1) {
+			Same("the one with no result", reply->GetToolCalls()->Get(0)->GetId(), "c2");
+		};
+
+		reply := Inter("test-key")->ParseBody(J("{'status':'incomplete','steps':[" + call + "," + result + "," + open + "]}"));
+		Check("a cut-off one hands over none", Calls(reply) = 0);
+		kept := Raws(reply);
+		Check("and keeps the answered call with its result, not the open one", kept->Has("c1") & kept->Has("function_result") & <>kept->Has("c2"));
+
+		events := Start(0, call) + Start(1, result) + Start(2, "{'type':'model_output'}") + Delta(2, "{'type':'text','text':'ok'}");
+		reply := Interacted(events, "{'id':'i1','status':'completed'}");
+		Check("streamed: nothing to run", reply <> Nil & Calls(reply) = 0);
+
+		Reset();
+		Push(200, answered);
+		reply := StoredInteraction->Get(Keyed("test-key"), "v1_d");
+		Check("stored: nothing to run", reply->IsOk() & Calls(reply) = 0);
+	}
+
+	function : PartsOf(reply : AiReply, kind : AiPart->Kind) ~ Int {
+		count := 0;
+		parts := reply->GetParts();
+		each(i : parts) {
+			if(parts->Get(i)->GetKind() = kind) {
+				count += 1;
+			};
+		};
+		return count;
+	}
+
+	# members beside the answer are kept, a hosted tool's result with them, and thinking that can't be off says so
+	function : TestKeptMembers() ~ Nil {
+		"-- what is kept, and what is refused"->PrintLine();
+		events := Data("{'candidates':[{'content':{'parts':[{'text':'a'}]}}],'serviceTier':'priority'}") +
+			Data("{'candidates':[{'content':{'parts':[{'text':'b'}]},'finishReason':'STOP'}],'modelStatus':{'modelStage':'STABLE'}}");
+		reply := Reply(events);
+		Check("streamed", reply <> Nil);
+		if(reply <> Nil) {
+			Same("the service tier is in the raw reply", Value(reply->GetRaw(), "serviceTier"), "priority");
+			Same("and the model status", Value(reply->GetRaw(), "modelStatus/modelStage"), "STABLE");
+		};
+
+		steps := "[{'type':'url_context_call','id':'u1','arguments':{'urls':['https://a']}}," +
+			"{'type':'url_context_result','call_id':'u1','result':[{'url':'https://a','status':'success'}]}]";
+		reply := Inter("test-key")->ParseBody(J("{'status':'completed','steps':" + steps + "}"));
+		Has("a result that is a list is its JSON text", ResultText(reply), "https://a");
+		reply := Interacted(Start(0, "{'type':'url_context_call','id':'u1','arguments':{'urls':['https://a']}}") +
+			Start(1, "{'type':'url_context_result','call_id':'u1','result':[{'url':'https://a','status':'success'}]}"),
+			"{'id':'i1','status':'completed'}");
+		Has("streamed too", ResultText(reply), "https://a");
+
+		# a hosted tool's arguments and result may come as deltas of their own steps
+		events := Start(0, "{'type':'url_context_call','id':'u1','arguments':{}}") +
+			Delta(0, "{'type':'url_context_call','arguments':{'urls':['https://a']},'signature':'sig-call'}") +
+			Start(1, "{'type':'url_context_result','call_id':'u1'}") +
+			Delta(1, "{'type':'url_context_result','result':[{'url':'https://a','status':'success'}],'signature':'sig-result'}");
+		reply := Interacted(events, "{'id':'i1','status':'completed'}");
+		Check("a result in a delta: a reply", reply <> Nil);
+		Has("its text", ResultText(reply), "https://a");
+		kept := Raws(reply);
+		Check("the signatures are kept to send back", kept->Has("sig-call") & kept->Has("sig-result"));
+		Has("and the arguments", kept, "urls");
+		events := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'url_context_result','result':[]}");
+		Check("a result delta at a step of another kind fails", Interacted(events, "{'id':'i1','status':'completed'}") = Nil);
+
+		off := AiRequest->New("q");
+		off->GetOptions()->SetThinking(false);
+		Reset();
+		reply := Create(off, "test-key");
+		Check("thinking off: nothing is sent", reply->GetKind() = AiStatus->Kind->UNSUPPORTED & Count() = 0);
+		off->GetOptions()->SetLenient(true);
+		Reset();
+		Push(200, "{'status':'completed'}");
+		reply := Create(off, "test-key");
+		Same("a lenient request leaves it out", At(0, "generation_config/thinking_summaries"), "<none>");
+		Check("and is sent", Count() = 1);
+	}
+
+	function : ResultText(reply : AiReply) ~ String {
+		if(reply = Nil) {
+			return "";
+		};
+		parts := reply->GetParts();
+		each(i : parts) {
+			if(parts->Get(i)->GetKind() = AiPart->Kind->TOOL_RESULT) {
+				return parts->Get(i)->GetText();
+			};
+		};
+		return "";
+	}
+
 	function : TestStreamEdges() ~ Nil {
 		"-- the edges of a stream"->PrintLine();
 		done := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
@@ -3543,10 +3736,12 @@ class GeminiHttpTest {
 		Same("which its result answers", At(0, "contents/[2]/parts/[0]/functionResponse/id"), "c1");
 
 		# an error event with nothing to say is one still
-		ends := ["event: error\n\n", "event: error\ndata: [DONE]\n\n", "event: interaction.failed\ndata: {}\n\n"];
+		ends := ["event: error\n\n", "event: error\ndata: [DONE]\n\n", "event: interaction.failed\ndata: {}\n\n",
+			"event: interaction.failed\ndata: [DONE]\n\n", "event: step.delta\ndata: [DONE]\n\n"];
 		each(i : ends) {
 			Reset();
-			PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + ends[i] +
+			PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") +
+				Data("{'event_type':'step.stop','index':0}") + ends[i] +
 				Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 			failed := Got(Inter("test-key")->Stream(AiRequest->New("q")));
 			Check("an interaction's error event with no data: {$i}", <>failed->IsOk());

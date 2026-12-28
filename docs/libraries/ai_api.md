@@ -189,6 +189,10 @@ class AskGemini {
 ```
 
 - **Options.** `GeminiModel` takes `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort` (the thinking level), `thinking`, `thinking_budget`, the penalties, `logprobs`, `candidate_count`, `service_tier`, `tool_choice` and `schema`. `GeminiInteractionModel` takes `max_tokens`, `seed`, `stop`, `effort`, `thinking`, `service_tier`, `tool_choice` and `schema`.
+- **Thinking off.** The Interactions API has levels of thinking and no way to have none, so `SetThinking(false)` on `GeminiInteractionModel` fails the call as `UNSUPPORTED` (a lenient request leaves it out). `SetEffort("low")` keeps the thinking short; `SetThinking(true)` asks for summaries of it.
+- **Continuing an interaction.** With `SetPreviousReplyId`, the turn of the conversation that is that reply, and everything before it, is not sent again: the server holds it. Turns after it are sent, also when you continue from an older reply. A conversation that does not hold the named reply is sent whole.
+- **Calls that have run.** A function call whose result the interaction already holds is a `hosted_call` part with its `tool_result`, not one of `GetToolCalls()`.
+- **Several candidates.** A `GeminiModel` stream with `candidate_count` above 1 succeeds only when every candidate asked for has finished.
 - **Anything else.** `Set(member, json)` writes a member of the request body; an object is merged into the one there. The name is one member, not a path: `Set("generationConfig", config)` for `responseModalities` or `speechConfig`, `Set("safetySettings", list)` for the safety settings.
 - **Parts.** Text, images, audio, video and documents, as bytes, by address or as an uploaded file (`GeminiFile->ToPart()`), and tool results. `GetMedia()` has the images and audio a model made.
 - **Hosted tools.** Google Search, URL context, code execution, file search, computer use, maps and remote MCP servers. `AiHostedTool->Set` writes a member of the tool's entry.
@@ -208,7 +212,7 @@ class AskGemini {
 | `Chat->New(model, key)`, `SendPart` | `AiChat->New(GeminiModel->New(model, key))`, `Send`, `SendParts` |
 | `FunctionType` and callbacks | `AiToolSpec`, `reply->GetToolCalls()`, `chat->AddToolResult`, `chat->Send()` |
 | `GenerationConfig` | `request->GetOptions()` |
-| `Model->EmbedContent` | `GeminiEmbedder->Embed` |
+| `Model->EmbedContent` | `GeminiEmbedder->Embed`: one text or one medium to a vector. One vector for several parts together (an image with its caption), and the task types other than `QUERY` and `DOCUMENT`, are gone |
 | `Interaction`, `InteractionRequest` | `GeminiInteractionModel`, `AiRequest` |
 | `Candidate`, `GetAllText` | `AiReply`, `GetText` |
 | `Nil` and `EndPoint->GetLastError()` | the reply is never `Nil`: `IsOk()`, `GetError()`, `GetKind()` |
