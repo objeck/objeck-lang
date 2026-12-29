@@ -3669,6 +3669,8 @@ class GeminiHttpTest {
 		Check("the second answer is kept", reply->IsOk() & others->Size() = 1);
 		if(others->Size() = 1) {
 			Same("with its text", others->Get(0)->GetText(), "b");
+			Check("and what history needs: its own form and where it was asked", Value(others->Get(0)->GetRaw(), "candidates/[0]/content/parts/[0]/text")->Equals("b")
+				& others->Get(0)->GetEndpoint() <> Nil & others->Get(0)->GetEndpoint()->Equals(reply->GetEndpoint()));
 		};
 
 		raw := AiRequest->New("q");

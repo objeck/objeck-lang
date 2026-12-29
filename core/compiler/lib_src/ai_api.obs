@@ -2004,6 +2004,15 @@ if(value = Nil) {
 			@requested := model;
 			@request_body := request;
 			@response_body := response;
+			# the other answers came from the same call, and a conversation may go on from any of them
+			if(@candidates <> Nil) {
+				each(i : @candidates) {
+					candidate := @candidates->Get(i);
+					if(candidate->GetEndpoint() = Nil) {
+						candidate->SetWire(endpoint, model, Nil, Nil);
+					};
+				};
+			};
 		}
 
 		#~
@@ -14001,6 +14010,8 @@ while(stream->HasNext()) {
 				if(<>another->IsOk() & another->GetKind() <> AiStatus->Kind->REFUSED) {
 					return another;
 				};
+				# the completion with this choice alone, which is what a turn that holds this answer goes back from
+				another->SetRaw(Alone(json, choices->Get(i)));
 				reply->AddCandidate(another);
 			};
 			fault := OpenAIRecords->BodyFault(json);
@@ -14013,6 +14024,24 @@ while(stream->HasNext()) {
 			reply->SetServed(AiJs->Text(json, "model"), AiJs->Text(json, "id"), AiJs->Text(json, "system_fingerprint"));
 			reply->SetRaw(json);
 			return reply;
+		}
+
+		# a completion as the server sent it, with one of its choices
+		function : private : Alone(json : JsonElement, choice : JsonElement) ~ JsonElement {
+			alone := AiJs->Object();
+			names := json->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(name->Equals("choices")) {
+					choices := AiJs->Array();
+					choices->Add(choice);
+					alone->Insert(name, choices);
+				}
+				else {
+					alone->Insert(name, json->Get(name));
+				};
+			};
+			return alone;
 		}
 
 		# one answer of a completion

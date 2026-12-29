@@ -172,6 +172,7 @@ class OpenAiHttpTest {
 		Replays();
 		HeaderNames();
 		Reasoning();
+		FromCandidate();
 		LateRefusal();
 		# the keys of this one stay secrets for the rest of the run, so it is the last
 		ProtocolWords();
@@ -921,6 +922,53 @@ class OpenAiHttpTest {
 		Says("in lower case too", reply->GetText(), "[redacted] [redacted] banana-bread-9 [redacted]");
 		settings := model->GetSettings();
 		Check("and in the settings: {$settings}", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
+	}
+
+	# any choice of a reply can be the turn a conversation goes on from: it holds what that takes, replayed too
+	function : FromCandidate() ~ Nil {
+		"-- Chat: a conversation goes on from any choice"->PrintLine();
+		first := "{'index':0,'message':{'role':'assistant','content':'A'},'finish_reason':'stop'}";
+		called := "{'index':1,'message':{'role':'assistant','content':null,'reasoning_content':'think it over','tool_calls':[{'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]},'finish_reason':'tool_calls'}";
+		spoken := "{'index':2,'message':{'role':'assistant','content':null,'audio':{'id':'audio_2','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}";
+		done := "{'id':'c2','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'Done.'},'finish_reason':'stop'}]}";
+		for(replayed := 0; replayed < 2; replayed += 1;) {
+			model := Chat();
+			request := AiRequest->New("Weather?");
+			request->AddTool(Weather());
+			request->GetOptions()->SetCandidateCount(3);
+			log := AiLog->New();
+			model->SetLog(log);
+			Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{$first},{$called},{$spoken}]}");
+			reply := model->Generate(request);
+			if(replayed = 1) {
+				model->SetLog(AiLog->Load(Saved(log)));
+				reply := model->Generate(request);
+			};
+			others := reply->GetCandidates();
+			Check("{$replayed}: three choices {$reply->GetError()}", reply->IsOk() & others->Size() = 2);
+			if(others->Size() = 2) {
+				conversation := AiConversation->New();
+				conversation->AddUser("Weather?");
+				conversation->AddAssistant(others->Get(0), Chat()->GetName());
+				conversation->AddToolResult("call_1", "get_weather", "sunny", false);
+				next := AiRequest->New(conversation);
+				next->AddTool(Weather());
+				Push(done);
+				Chat()->Generate(next);
+				Says("{$replayed}: a choice's call goes back", At(Mock->Sent(), "messages/1/tool_calls/0/id"), "call_1");
+				Says("{$replayed}: with its reasoning", At(Mock->Sent(), "messages/1/reasoning_content"), "think it over");
+
+				conversation := AiConversation->New();
+				conversation->AddUser("Say hi.");
+				conversation->AddAssistant(others->Get(1), Chat()->GetName());
+				conversation->AddUser("Again.");
+				Push(done);
+				after := Chat()->Generate(AiRequest->New(conversation));
+				sent := after->IsOk() ? At(Mock->Sent(), "messages/1/audio/id") : after->GetError();
+				Says("{$replayed}: a spoken choice goes back by its audio's id", sent, "audio_2");
+			};
+		};
+		File->Delete("openai_http_test_saved.jsonl");
 	}
 
 	# what a compatible server says the model thought goes back with the calls it led to, to that server only

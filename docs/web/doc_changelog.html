@@ -163,7 +163,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li><code>SetSchema</code> asks for the schema without OpenAI's <code>strict</code> form, which the old library set for its structured output: check the reply (<code>GetJson</code>, or <code>StructuredCall</code>, which also asks again).</li>
      <li>A tool call whose arguments are not text fails the reply. In a whole <code>OpenAIChatModel</code> reply, text that holds no JSON object leaves <code>GetArguments()</code> <code>Nil</code> (an agent refuses to run it), as for the other providers; a streamed reply and <code>OpenAIModel</code> fail. So does a custom tool's call that gives no text.</li>
      <li>A reply's response headers are not given (the rate-limit headers among them).</li>
-     <li>A WebSocket goes to the endpoint's address, over <code>ws</code> for <code>http</code>, and cannot pin a certificate. A <code>ResponsesSocket</code> given another endpoint once it is open fails each request.</li>
+     <li>A WebSocket goes to the endpoint's address, over <code>ws</code> for <code>http</code>, and cannot pin a certificate. A <code>ResponsesSocket</code> given another endpoint once it is open fails each request, and so does one whose endpoint's key or headers have changed: the connection was made with the earlier ones.</li>
      <li>A <code>stream_options</code> set on an <code>OpenAIChatModel</code> stands; usage is asked for unless it says <code>include_usage</code>.</li>
      <li>A reply with audio gives its transcript as the text and the sound as media.</li>
      <li><code>OpenAIChatModel</code> refuses a token count that is negative or not whole, as the other models do; it was read as 0.</li>

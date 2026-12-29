@@ -224,7 +224,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     providers; a streamed reply and `OpenAIModel` fail. So does a custom tool's call that gives no text.
   - A reply's response headers are not given (the rate-limit headers among them).
   - A WebSocket goes to the endpoint's address, over `ws` for `http`, and cannot pin a certificate. A
-    `ResponsesSocket` given another endpoint once it is open fails each request.
+    `ResponsesSocket` given another endpoint once it is open fails each request, and so does one whose
+    endpoint's key or headers have changed: the connection was made with the earlier ones.
   - A `stream_options` set on an `OpenAIChatModel` stands; usage is asked for unless it says `include_usage`.
   - A reply with audio gives its transcript as the text and the sound as media.
   - `OpenAIChatModel` refuses a token count that is negative or not whole, as the other models do; it was

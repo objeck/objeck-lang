@@ -501,36 +501,34 @@ if(opened->IsOk()) {
 		@key : String;
 		@busy : Bool;
 		@bound : AiEndpoint;   # where the connection was made
-		@credentials : String;   # and what it was authenticated with, see Credentials
+		@handshake : String;   # and the headers it was made with, the key's included, see Handshake
 
 		New : private(model : String, key : String, socket : API.OpenAI.OpenAISocket, endpoint : AiEndpoint) {
 			Parent(model, key);
 			@key := key;
 			@socket := socket;
 			@bound := endpoint;
-			@credentials := Credentials(socket->GetSent());
+			@handshake := Handshake(socket->GetSent());
 			SetEndpoint(endpoint);
 		}
 
-		# the credentials among the headers a handshake carries: those whose names say they hold one, the key's included
-		method : private : Credentials(headers : Vector<String>) ~ String {
+		# the headers a handshake carries. A server or a gateway may route or bill by any of them, so none may
+		# change under an open connection
+		method : private : Handshake(headers : Vector<String>) ~ String {
 			held := String->New();
 			seen := Vector->New()<String>;
 			for(i := 0; i + 1 < headers->Size(); i += 2;) {
-				# classified as written: the case of a name says where its words are
-				if(AiEndpoint->IsCredentialName(headers->Get(i))) {
-					name := headers->Get(i)->ToLower();
-					value := headers->Get(i + 1);
-					line := "\n{$name}: {$value}";
-					# a header given twice with one value goes out once
-					given := false;
-					each(j : seen) {
-						given := given | seen->Get(j)->Equals(line);
-					};
-					if(<>given) {
-						seen->AddBack(line);
-						held->Append(line);
-					};
+				name := headers->Get(i)->ToLower();
+				value := headers->Get(i + 1);
+				line := "\n{$name}: {$value}";
+				# a header given twice with one value goes out once
+				given := false;
+				each(j : seen) {
+					given := given | seen->Get(j)->Equals(line);
+				};
+				if(<>given) {
+					seen->AddBack(line);
+					held->Append(line);
 				};
 			};
 			return held->ToString();
@@ -582,8 +580,8 @@ if(opened->IsOk()) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "a WebSocket stays where it was opened: open another for another endpoint; nothing was sent");
 			};
 			now := API.OpenAI.OpenAISocket->Carried(@bound);
-			if(<>now->IsOk() | <>Credentials(now->Get()->As(Vector<String>))->Equals(@credentials)) {
-				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key or a credential header has changed since the WebSocket was opened: open another; nothing was sent");
+			if(<>now->IsOk() | <>Handshake(now->Get()->As(Vector<String>))->Equals(@handshake)) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the endpoint's key or a header has changed since the WebSocket was opened: open another; nothing was sent");
 			};
 			if(request->HasBackground()) {
 				if(request->IsBackground()) {

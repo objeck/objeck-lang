@@ -2834,9 +2834,14 @@ class OpenAIFeaturesTest {
 		@messages := Vector->New()<String>;
 		if(opened->IsOk()) {
 			socket := opened->Get();
-			endpoint->AddHeader("X-Trace", "t1");
+			# the handshake carried the headers, so a changed one, credential or not, is not on this connection
+			@messages := Vector->New()<String>;
+			endpoint->AddHeader("X-Workspace", "team-b");
 			moved := socket->Generate("x");
-			Check("a header that is no credential leaves the socket in use", moved->IsOk(), moved->GetError());
+			Check("a socket whose endpoint got another header sends nothing", <>moved->IsOk() &
+				moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
+			endpoint->GetHeaders()->RemoveBack();
+			endpoint->GetHeaders()->RemoveBack();
 			endpoint->AddHeader("Authorization", "Bearer tenant-a-token");
 			moved := socket->Generate("x");
 			Check("and so does the same credential header given twice", moved->IsOk(), moved->GetError());
@@ -2883,7 +2888,8 @@ class OpenAIFeaturesTest {
 			socket := opened->Get();
 			endpoint->GetHeaders()->Set("order-2", 1);
 			moved := socket->Generate("x");
-			Check("a changed idempotency key leaves the socket in use", moved->IsOk(), moved->GetError());
+			Check("a changed idempotency key, a header of the handshake, sends nothing too", <>moved->IsOk() &
+				moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
 			socket->Close();
 		}
 		else {
