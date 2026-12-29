@@ -236,19 +236,22 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A key of fewer than 8 characters is no longer struck from the words of a reply** (`API.AI`). A stand-in
   key for a local server, such as `ollama`, replaced that word wherever an answer used it: in the text, tool
   arguments, the raw reply and a stream's pieces. A key of 8 characters or more is struck from them as before.
-  The same holds for a credential given as a header, `Bearer test` as much as `test`. Errors (a reply that
-  failed, and a service's answer or a downloaded line that reports an `error`), the secrets in an address and
-  what an `AiLog` keeps are masked as before, a short key included, so a log of such a run holds `[redacted]`
-  where the reply said the word.
+  The same holds for a credential given as a header, `Bearer test` as much as `test`, and for the words of a
+  refusal or of a reply that failed. Error text (a failed reply's error, and a service's answer or a
+  downloaded line that reports an `error`), the secrets in an address and what an `AiLog` keeps are masked as
+  before, a short key included; a replay of the log puts the word back in the reply.
 - **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
   sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer,
-  and log record. A credential is a hosted tool's token, a header given with `AiHostedTool->AddHeader` (8
-  characters or more, under any name but a usual one), and a value written by hand under a name whose last
+  and log record. A credential is a hosted tool's token, and a value given with `AiHostedTool->AddHeader` or
+  written by hand under a name whose last
   word is a credential's (`db_password`, `github_token`, `client_secret`, `my_api_key`, `session_cookie`,
   `Authorization`, `X-Auth`, `X-Figma-Token`, `Ocp-Apim-Subscription-Key`), and under `authorization_header`,
-  `cookie_value`, `cookie_string` and the like. What is only guessed to be a secret, a hosted tool's header
-  under a name of your own or a parameter of a tool's address taken for one by part of its name, is never
-  struck from a tool call's arguments as your program gets them, a replay's included. `metadata`, messages and a tool's arguments
+  `cookie_value`, `cookie_string` and the like, each pair also written as one word (`x-clientkey`,
+  `cookievalue`). What is only guessed to be a secret, a hosted tool's header
+  of 8 characters or more under a name of your own or a parameter of an address taken for one by part of
+  its name, is masked in errors, kept bodies and logs only: it never changes the reply's text, stream
+  pieces, refusals, raw form or tool arguments, a replay's included. A key of fewer than 8 characters stays
+  in an answer's words, a refusal's too. `metadata`, messages and a tool's arguments
   are not looked through; give a secret there to `Redactor->Add` to hide it. The log goes by the same names:
   one that only mentions a credential (`authorization_status`, `cookie_policy`, `max_tokens`) is no longer
   masked for it. Only what the program hands over as a key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,

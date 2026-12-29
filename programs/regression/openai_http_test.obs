@@ -162,6 +162,7 @@ class OpenAiHttpTest {
 		# the keys of this one stay secrets for the rest of the run, so it is the last
 		ProtocolWords();
 		Guesses();
+		StandInKey();
 		HeaderNames();
 		Reasoning();
 		LateRefusal();
@@ -359,11 +360,12 @@ class OpenAiHttpTest {
 	}
 
 	# what a call sends as a credential is hidden in that call's outputs: the reply, its pieces, the kept bodies, an
-	# error, the saved log and its replay. What it does not send as one is left as it is, and so is a later call
+	# error, the saved log and its replay. What it does not send as one is left as it is, and so is a later call.
+	# c is under a name that does not say it is a credential: a guess, hidden from the records and errors alone
 	function : PerCall() ~ Nil {
 		"-- what a call sends as a credential is hidden, from that call alone"->PrintLine();
 		echoed := "h=call-only-header-aaaa c=call-only-custom-bbbb v=call-only-value-cccc w=routing-east-1 o=order-1042";
-		hidden := "h=[redacted] c=[redacted] v=[redacted] w=routing-east-1 o=order-1042";
+		hidden := "h=[redacted] c=call-only-custom-bbbb v=[redacted] w=routing-east-1 o=order-1042";
 		path := "openai_http_test_call.jsonl";
 		File->Delete(path);
 		log := AiLog->New();
@@ -658,10 +660,11 @@ class OpenAiHttpTest {
 		return JsonElement->New(text);
 	}
 
-	# a value only guessed to be a secret is struck from words and from what a log keeps, and never from what a
-	# tool is given. A key, and a value under a name that says it is a credential, are struck from both
+	# a value only guessed to be a secret is masked in logs and error text, and nowhere else: not in the words of
+	# a reply, its pieces, its refusal, its own form or a tool's arguments. A key, and a value under a name that
+	# says it is a credential, are struck from all of them
 	function : Guesses() ~ Nil {
-		"-- a guess never changes a tool's arguments"->PrintLine();
+		"-- a guess changes no answer"->PrintLine();
 		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse?sort_key=janedoe01&sig=signature-ssss");
 		server->AddHeader("X-Workspace", "production-eu");
 		server->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
@@ -671,7 +674,7 @@ class OpenAiHttpTest {
 		item := "{'type':'function_call','id':'fc_1','call_id':'call_1','name':'deploy','status':'completed','arguments':'{$given}'}";
 		said := "production-eu janedoe01 vendor-value-rrrr signature-ssss test-key";
 		output := Message(said) + "," + item;
-		hidden := "[redacted] [redacted] [redacted] [redacted] [redacted]";
+		shown := "production-eu janedoe01 [redacted] [redacted] [redacted]";
 		kept := ["production-eu", "janedoe01", "[redacted]", "[redacted]", "[redacted]"];
 
 		path := "openai_http_test_guess.jsonl";
@@ -680,14 +683,19 @@ class OpenAiHttpTest {
 		model->SetLog(log);
 		Push(Response("[{$output}]"));
 		reply := model->Generate(request);
-		Says("the words", reply->GetText(), hidden);
+		Says("the words", reply->GetText(), shown);
+		Says("the words of its own form", At(reply->GetRaw(), "output/0/content/0/text"), shown);
 		Given("a whole reply", reply->GetToolCalls(), kept);
 		Says("its own form", At(reply->GetRaw(), "output/1/arguments"), Arguments(kept));
 		Check("saved", log->Save(path));
+		written := FileReader->ReadFile(path) ?? "";
+		Check("a log holds no guess", written->Size() > 0 & <>written->Has("production-eu") & <>written->Has("janedoe01"));
 		again := AiLog->Load(path);
 		model->SetLog(again);
 		reply := model->Generate(request);
 		Check("a replay: {$reply->GetError()}", reply->IsOk());
+		Says("a replay: the words", reply->GetText(), shown);
+		Says("a replay: the words of its own form", At(reply->GetRaw(), "output/0/content/0/text"), shown);
 		Given("a replay", reply->GetToolCalls(), kept);
 		File->Delete(path);
 
@@ -701,7 +709,7 @@ class OpenAiHttpTest {
 			asked := AiRequest->New(conversation);
 			asked->AddHostedTool(server);
 			if(pass = 0) {
-				Push(Response("[{$item}]"));
+				Push(Response("[{$output}]"));
 				done := Message("done");
 				Push(Response("[{$done}]"));
 			};
@@ -717,17 +725,57 @@ class OpenAiHttpTest {
 		};
 		File->Delete(path);
 
-		PushEvents(Event("response.completed", "'response':" + Response("[{$output}]")));
-		stream := Responses()->Stream(request);
-		while(stream->HasNext()) {
-			piece := stream->Next();
-			if(piece->GetKind() = AiPart->Kind->TOOL_CALL) {
-				calls := Vector->New()<AiToolCall>;
-				calls->AddBack(piece->GetCall());
-				Given("a streamed piece", calls, kept);
+		events := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'production-eu janedoe01 '");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'vendor-value-rrrr signature-ssss test-key'");
+		message := Message(said);
+		events += Event("response.output_item.done", "'output_index':0,'item':{$message}");
+		events += Event("response.completed", "'response':" + Response("[{$output}]"));
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		for(pass := 0; pass < 2; pass += 1;) {
+			if(pass = 0) {
+				PushEvents(events);
+			};
+			stream := model->Stream(request);
+			pieces := "";
+			while(stream->HasNext()) {
+				piece := stream->Next();
+				if(piece->GetKind() = AiPart->Kind->TEXT) {
+					pieces += piece->GetText();
+				};
+				if(piece->GetKind() = AiPart->Kind->TOOL_CALL) {
+					calls := Vector->New()<AiToolCall>;
+					calls->AddBack(piece->GetCall());
+					Given("pass {$pass}: a streamed piece", calls, kept);
+				};
+			};
+			Says("pass {$pass}: its pieces", pieces, shown);
+			Says("pass {$pass}: its reply", stream->GetReply()->GetText(), shown);
+			Given("pass {$pass}: a streamed reply", stream->GetReply()->GetToolCalls(), kept);
+			if(pass = 0) {
+				log->Save(path);
+				model->SetLog(AiLog->Load(path));
 			};
 		};
-		Given("a streamed reply", stream->GetReply()->GetToolCalls(), kept);
+		File->Delete(path);
+
+		# a refusal is an answer too
+		refusal := "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'refusal','refusal':'Not {$said}.'}]}";
+		Push(Response("[{$refusal}]"));
+		reply := Responses()->Generate(request);
+		Check("refused", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("the words of a refusal", reply->GetText(), "Not {$shown}.");
+		PushEvents(Event("response.completed", "'response':" + Response("[{$refusal}]")));
+		reply := Read(Responses()->Stream(request));
+		Says("a refusal's pieces", @pieces, "Not {$shown}.");
+		Says("and its reply", reply->GetText(), "Not {$shown}.");
+
+		# an error's text masks them
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no workspace {$said}'}}"));
+		reply := Responses()->Generate(request);
+		Says("an error's text", reply->GetError(), "HTTP 400, no workspace [redacted] [redacted] [redacted] [redacted] [redacted]");
 
 		# the same of a parameter of the endpoint's own address
 		port := Mock->GetPort();
@@ -736,9 +784,67 @@ class OpenAiHttpTest {
 		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'tool_calls','message':{'role':'assistant','content':'{$said}','tool_calls':[{'id':'call_1','type':'function','function':{'name':'deploy','arguments':'{$given}'}}]}}]}");
 		reply := chat->Generate(AiRequest->New("Deploy."));
 		Says("an endpoint's parameter: words", reply->IsOk() ? reply->GetText() : reply->GetError(),
-			"production-eu [redacted] vendor-value-rrrr signature-ssss [redacted]");
+			"production-eu janedoe01 vendor-value-rrrr signature-ssss [redacted]");
 		sent := ["production-eu", "janedoe01", "vendor-value-rrrr", "signature-ssss", "[redacted]"];
 		Given("an endpoint's parameter: arguments", reply->GetToolCalls(), sent);
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no author janedoe01'}}"));
+		reply := chat->Generate(AiRequest->New("Deploy."));
+		Says("an endpoint's parameter: an error", reply->GetError(), "HTTP 400, no author [redacted]");
+	}
+
+	# a key of fewer than 8 characters is a stand-in: it stays in the words of an answer, a refusal's too
+	function : StandInKey() ~ Nil {
+		"-- a stand-in key stays in a refusal's words"->PrintLine();
+		port := Mock->GetPort();
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}/v1")->AddHeader("Authorization", "Bearer test");
+		said := "I can not run that test";
+		refusal := "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'refusal','refusal':'{$said}'}]}";
+		model := Responses();
+		model->SetEndpoint(endpoint);
+		Push(Response("[{$refusal}]"));
+		reply := model->Generate("run it");
+		Check("refused {$reply->GetError()}", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("whole", reply->GetText(), said);
+		events := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.refusal.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'{$said}'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$refusal}");
+		PushEvents(events + Event("response.completed", "'response':" + Response("[{$refusal}]")));
+		reply := Read(model->Stream("run it"));
+		Says("streamed pieces", @pieces, said);
+		Says("and the reply", reply->GetText(), said);
+
+		chat := Chat();
+		chat->SetEndpoint(endpoint);
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'stop','message':{'role':'assistant','content':null,'refusal':'{$said}'}}]}");
+		reply := chat->Generate("run it");
+		Says("Chat", reply->GetText(), said);
+		PushEvents(Chunk("{'role':'assistant','refusal':'{$said}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+		reply := Read(chat->Stream("run it"));
+		Says("Chat, streamed", reply->GetText(), said);
+		Says("Chat's pieces", @pieces, said);
+
+		# and in a replay
+		path := "openai_http_test_standin.jsonl";
+		log := AiLog->New();
+		recorded := Responses();
+		recorded->SetEndpoint(endpoint);
+		recorded->SetLog(log);
+		Push(Response("[{$refusal}]"));
+		reply := recorded->Generate("run it");
+		Check("saved", log->Save(path));
+		recorded->SetLog(AiLog->Load(path));
+		reply := recorded->Generate("run it");
+		Says("a replayed refusal", reply->IsOk() ? "answered" : reply->GetText(), said);
+		File->Delete(path);
+
+		# a reply cut short keeps the word too, and the error text masks it
+		cut := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		cut += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'a test'");
+		PushEvents(cut + "event: error\ndata: {'type':'error','message':'bad test','code':'server_error'}\n\n");
+		reply := Read(model->Stream("run it"));
+		Says("a failed stream's pieces", @pieces, "a test");
+		error := reply->GetError() ?? "";
+		Check("and its error: {$error}", <>reply->IsOk() & error->Has("bad [redacted]"));
 	}
 
 	function : Arguments(values : String[]) ~ String {
@@ -764,17 +870,42 @@ class OpenAiHttpTest {
 		endpoint := Endpoint()->AddHeader("X-Session-Name", "onboarding")->AddHeader("X-Token-Policy", "strict-mode");
 		endpoint->AddHeader("X-Auth", "auth-value-0001")->AddHeader("x-authtoken", "authtok-0002");
 		endpoint->AddHeader("X-Functions-Key", "func-value-0003")->AddHeader("X-RapidAPI-Key", "rapid-value-0004");
-		endpoint->AddHeader("X-Auth-Key", "authkey-value-0005");
+		endpoint->AddHeader("X-Auth-Key", "authkey-value-0005")->AddHeader("X-ClientKey", "client-value-0006");
 		model := Responses();
 		model->SetEndpoint(endpoint);
-		Push(Response("[" + Message("onboarding strict-mode auth-value-0001 authtok-0002 func-value-0003 rapid-value-0004 authkey-value-0005") + "]"));
+		Push(Response("[" + Message("onboarding strict-mode auth-value-0001 authtok-0002 func-value-0003 rapid-value-0004 authkey-value-0005 client-value-0006") + "]"));
 		reply := model->Generate("x");
-		Says("routing values stay, credentials go", reply->GetText(), "onboarding strict-mode [redacted] [redacted] [redacted] [redacted] [redacted]");
+		Says("routing values stay, credentials go", reply->GetText(), "onboarding strict-mode [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]");
 		settings := model->GetSettings();
 		Check("routing headers are settings: {$settings}", settings->Has("onboarding") & settings->Has("strict-mode"));
 		Check("and no credential is", <>settings->Has("-value-") & <>settings->Has("authtok-"));
 		Check("by name", AiEndpoint->IsCredentialName("X-Auth") & AiEndpoint->IsCredentialName("X-Session-Token")
 			& <>AiEndpoint->IsCredentialName("X-Session-Name") & <>AiEndpoint->IsCredentialName("X-Author"));
+
+		# a header's name has no case, so a pair written as one word says what the two words say
+		joined := ["x-clientkey", "X-APPKEY", "x-masterkey", "x-functionskey", "x-privatekey", "x-subscriptionkey",
+			"ocp-apim-subscriptionkey", "x-rapidapikey", "x-secretkey", "x-accesskey", "x-authkey", "x-myclientkey",
+			"cookievalue", "cookiestring", "cookieheader", "setcookievalue", "authorizationheader",
+			"authorizationvalue", "proxyauthorizationstring"];
+		each(i : joined) {
+			Check("a credential: " + joined[i], AiEndpoint->IsCredentialName(joined[i]));
+		};
+		# a word that only ends in the letters of one is none
+		others := ["monkey", "x-turkey", "sort_key", "sortkey", "x-hotkey", "x-donkey", "partitionkey",
+			"primary_key", "idempotency-key", "Idempotency-Key", "cachekey", "x-keyvalue", "cookiepolicy",
+			"headervalue", "clientkeyboard", "keyclient"];
+		each(i : others) {
+			Check("no credential: " + others[i], <>AiEndpoint->IsCredentialName(others[i]));
+		};
+		endpoint := Endpoint()->AddHeader("x-clientkey", "client-value-0007")->AddHeader("x-appkey", "app-value-0008");
+		endpoint->AddHeader("x-monkey", "banana-bread-9")->AddHeader("x-cookievalue", "cookie-value-0010");
+		model := Responses();
+		model->SetEndpoint(endpoint);
+		Push(Response("[" + Message("client-value-0007 app-value-0008 banana-bread-9 cookie-value-0010") + "]"));
+		reply := model->Generate("x");
+		Says("in lower case too", reply->GetText(), "[redacted] [redacted] banana-bread-9 [redacted]");
+		settings := model->GetSettings();
+		Check("and in the settings: {$settings}", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
 	}
 
 	# what a compatible server says the model thought goes back with the calls it led to, to that server only

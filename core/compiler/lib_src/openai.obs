@@ -517,8 +517,9 @@ if(opened->IsOk()) {
 			held := String->New();
 			seen := Vector->New()<String>;
 			for(i := 0; i + 1 < headers->Size(); i += 2;) {
-				name := headers->Get(i)->ToLower();
-				if(AiEndpoint->IsCredentialName(name)) {
+				# classified as written: the case of a name says where its words are
+				if(AiEndpoint->IsCredentialName(headers->Get(i))) {
+					name := headers->Get(i)->ToLower();
 					value := headers->Get(i + 1);
 					line := "\n{$name}: {$value}";
 					# a header given twice with one value goes out once

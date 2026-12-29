@@ -850,9 +850,9 @@ class GeminiHttpTest {
 		Runtime->Exit(0);
 	}
 
-	# a value only guessed to be a secret is struck from the words, not from what a tool is given
+	# a value only guessed to be a secret changes no answer
 	function : TestGuesses() ~ Nil {
-		"-- a guess never changes a tool's arguments"->PrintLine();
+		"-- a guess changes no answer"->PrintLine();
 		answer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'production-eu'},{'functionCall':{'name':'deploy','args':{'workspace':'production-eu','t':'vendor-value-rrrr'}}}]},'finishReason':'STOP'}],'modelVersion':'m'}";
 		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
 		server->AddHeader("X-Workspace", "production-eu");
@@ -875,7 +875,7 @@ class GeminiHttpTest {
 			Check("{$streamed}: a call {$reply->GetError()}", reply->IsOk() & calls->Size() = 1);
 			if(calls->Size() = 1) {
 				given := calls->Get(0)->GetArguments()->ToString();
-				Same("{$streamed}: the words", reply->GetText(), "[redacted]");
+				Same("{$streamed}: the words", reply->GetText(), "production-eu");
 				Has("{$streamed}: the guess stays", given, "production-eu");
 				Check("{$streamed}: the credential does not: {$given}", given->Find("vendor-value-rrrr") < 0);
 			};

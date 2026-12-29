@@ -2089,15 +2089,19 @@ class OpenAIFeaturesTest {
 		Check("a late poll does not hold Wait past its time", elapsed >= 1.35 & elapsed < 1.9, "{$elapsed} s");
 		Check("and the last reply seen is handed back", waited->IsOk() & Same(waited->GetRawStopReason(), "queued"), waited->GetError());
 		System.Concurrency.Thread->Sleep(3000);
+		before := @requests->Size();
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_hang", 100, 500);
 		elapsed := timer->GetElapsedTime();
 		Check("nor does a late first answer", elapsed < 0.95 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		Check("which was asked for, and waited for", elapsed >= 0.45 & @requests->Size() = before + 1, "{$elapsed} s");
 		System.Concurrency.Thread->Sleep(3500);
+		before := @requests->Size();
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_trickle", 100, 600);
 		elapsed := timer->GetElapsedTime();
 		Check("nor one that comes a byte at a time", elapsed < 1.1 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
+		Check("which was waited for too", elapsed >= 0.55, "{$elapsed} s");
 		System.Concurrency.Thread->Sleep(3500);
 		before := @requests->Size();
 		waited := StoredResponse->Wait(Endpoint(), "resp_q", 100, 0);
@@ -2838,6 +2842,26 @@ class OpenAIFeaturesTest {
 			Check("a responses socket opens for the header change", false, opened->GetError());
 		};
 
+		# a client key is one however its header is written
+		spellings := ["X-ClientKey", "x-clientkey"];
+		each(i : spellings) {
+			spelling := spellings[i];
+			endpoint := Endpoint("test-key")->AddHeader(spelling, "tenant-a-key-01");
+			opened := ResponsesSocket->Open(endpoint, "m");
+			@messages := Vector->New()<String>;
+			if(opened->IsOk()) {
+				socket := opened->Get();
+				endpoint->GetHeaders()->Set("tenant-b-key-01", 1);
+				moved := socket->Generate("x");
+				Check("{$spelling}: a socket whose client key was changed sends nothing", <>moved->IsOk() &
+					moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
+				socket->Close();
+			}
+			else {
+				Check("{$spelling}: a responses socket opens", false, opened->GetError());
+			};
+		};
+
 		endpoint := Endpoint("test-key")->AddHeader("Idempotency-Key", "order-1");
 		opened := ResponsesSocket->Open(endpoint, "m");
 		@messages := Vector->New()<String>;
@@ -2852,7 +2876,7 @@ class OpenAIFeaturesTest {
 			Check("a responses socket opens for the idempotency key", false, opened->GetError());
 		};
 
-		# what is only guessed to be a secret is struck from the words, not from what a tool is given
+		# what is only guessed to be a secret changes no answer
 		socket := Socket("m-ws-guess");
 		if(socket <> Nil) {
 			server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
@@ -2863,7 +2887,7 @@ class OpenAIFeaturesTest {
 			Check("a socket reply with a call", guessed->IsOk() & calls->Size() = 1, guessed->GetError());
 			if(calls->Size() = 1) {
 				given := calls->Get(0)->GetArguments()->ToString();
-				Check("the words are struck of a guess", Same(guessed->GetText(), "[redacted]"), guessed->GetText());
+				Check("a guess leaves the words", Same(guessed->GetText(), "production-eu"), guessed->GetText());
 				Check("its arguments of a certain secret alone", given->Has("production-eu") & <>given->Has("vendor-value-rrrr"), given);
 			};
 			socket->Close();

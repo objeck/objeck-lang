@@ -333,7 +333,7 @@
 			"description": "A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only by a model that supports \"hosted_tools\".",
 			"functions": {
 				"AddHeader": {
-					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential, or one of 8 characters or more under a name of your own, is also taken out of the reply, the errors and the record of each call that sends the tool, and of no other call: Redactor->Add hides it everywhere. A request with a header under any name but Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, User-Agent and Idempotency-Key goes over plain http to this machine only, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
+					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential is also taken out of the reply, the errors and the record of each call that sends the tool, and of no other call. One of 8 characters or more under a name of your own is only guessed to be one: it is taken out of the errors, the kept bodies and the log, and never out of the reply's text, pieces, raw form or tool arguments. Redactor->Add hides a value from logs and errors everywhere. A request with a header under any name but Accept, Accept-Encoding, Accept-Language, Cache-Control, Content-Type, User-Agent and Idempotency-Key goes over plain http to this machine only, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
 				},
 				"CodeExecution": {
 					"descriptions": ["**Running code on the provider's machines**\n\n```function : CodeExecution() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
@@ -36674,6 +36674,7 @@
 		"GetWidth": ["System.ML.Rag.RagBertEmbedder"],
 		"Given": ["API.AI.AiStream"],
 		"Guessed": ["API.AI.AiReply", "API.AI.AiRest"],
+		"Guesses": ["API.AI.ScriptedModel"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandTool": ["API.AI.AiModel"],
 		"HandleReserved": ["API.MCP.McpService"],
@@ -36714,6 +36715,7 @@
 		"Keep": ["API.AI.AiChat", "API.Agent.AgentResult"],
 		"KeepPartial": ["API.AI.AiReply"],
 		"Keeps": ["API.AI.AiStream"],
+		"Kept": ["API.AI.ScriptedModel"],
 		"KeptIn": ["API.AI.StructuredCall"],
 		"Label": ["API.AI.OpenAIChatModel"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
@@ -36842,8 +36844,6 @@
 		"SizedBy": ["API.AI.AiEmbedder"],
 		"Source": ["API.AI.OpenAIModel"],
 		"Spans": ["API.AI.Redactor"],
-		"Spare": ["API.AI.AiReply"],
-		"Spared": ["API.AI.ScriptedModel"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
@@ -36870,12 +36870,12 @@
 		"Typed": ["API.AI.AiModel"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
-		"Unmask": ["API.AI.AiReply", "API.AI.AiToolCall"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AiRest", "API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel", "API.AI.OpenAIModel"],
 		"UsesSessions": ["API.MCP.McpService"],
 		"Values": ["API.AI.AiOptions"],
 		"Versioned": ["API.AI.AiLog"],
+		"Visible": ["API.AI.ScriptedModel"],
 		"Waits": ["API.AI.AiStream"],
 		"Walk": ["API.LocalModels.ModelCache"],
 		"WholeTable": ["API.AI.OpenAIChatModel"],
