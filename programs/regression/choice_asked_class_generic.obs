@@ -1,0 +1,4626 @@
+#~~
+# A '?:' or a '??' with a generic class among its values, given where a class
+# is asked for: each value is given to that class as if it stood there alone
+# (choice_asked_class.obs has the same for plain classes).
+#
+# Instances of generic classes and values of type parameters were left out of
+# that rule, and the choice stayed of its first value's class with the second
+# converted to it:
+#  - with 'Child<T> from Plain', 'x : Plain := no ? Child->New()<String> :
+#    Plain->New()' and 'x : Plain := nilChild ?? plain' ended with "Invalid
+#    object cast: 'Plain' to 'Child<System.String>'"
+#  - 'x : Plain := c ? other : child', two children of Plain one of which is
+#    generic, was refused ("Invalid cast between classes"), and so were two
+#    instances of one generic class ('c ? childOfString : childOfInt') and a
+#    Box<IntRef> beside a Vector<String> for a Base
+#  - 'return child' and 'return c ? child : plain' as a Plain were refused,
+#    "Generic to concrete size mismatch", where the assignment is accepted
+#  - a value stored to an element of an array of a generic class,
+#    'row[0] := plain' for a 'Child[]<String>', was not held to the type
+#    arguments: a Child<IntRef> was stored there
+# (bad_choice_type_parameter.obs: 'x : T := c ? t : plain' gave a Plain as a T.)
+#
+# Each case is a method reached through '?->', which gives 0 when a cast in it
+# fails; one that runs to its end leaves the object it was given in a field. A
+# case passes when it fails exactly if a cast written in the value taken fails
+# or the object is no value of the class asked for, and otherwise gives that
+# very object (or Nil): every object in the test is its own.
+# Generated: values (a plain class and its child, an instance of a generic
+# child of the plain class, another instance of it, an interface or the parent
+# holding one, values of a type parameter with a bound and of one without, a
+# written cast to the generic class or to the type parameter that holds or not,
+# a call, a chain, Box<IntRef>, Box<String>, Vector<String>, String, IntRef,
+# Nil) under '?:' and '??' in every operand position, one to three deep, by the
+# class asked for (the plain class, its interface, Base, the generic instance,
+# the type parameters, Compare, a library container) and where (a declared
+# variable, an assignment, a field, an element, an argument, a return).
+# Inferred: no class is asked for, and the value is of its first value's class.
+~~#
+
+use Collection;
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+class Plain implements Named {
+	New() {}
+	method : public : Label() ~ String { return "plain"; }
+}
+class Other from Plain {
+	New() { Parent(); }
+}
+class Child<T> from Plain {
+	New() { Parent(); }
+}
+class Box<T> {
+	New() {}
+}
+class Holder {
+	@child : Child<String>;
+	New(child : Child<String>) { @child := child; }
+	method : public : Self() ~ Holder { return @self; }
+	method : public : GetChildS() ~ Child<String> { return @child; }
+}
+class M<T : Plain, U> {
+	@yes : Bool; @no : Bool;
+	@plain : Plain;
+	@other : Other;
+	@plainC : Plain;
+	@plainO : Plain;
+	@childS : Child<String>;
+	@childS2 : Child<String>;
+	@childI : Child<IntRef>;
+	@namedC : Named;
+	@callChildS : Child<String>;
+	@hChildS : Child<String>;
+	@boxI : Box<IntRef>;
+	@boxI2 : Box<IntRef>;
+	@boxS : Box<String>;
+	@t : T;
+	@t2 : T;
+	@u : U;
+	@str : String;
+	@intref : IntRef;
+	@vec : Vector<String>;
+	@vec2 : Vector<String>;
+	@nilChildS : Child<String>; @nilPlain : Plain; @nilT : T; @nilBoxI : Box<IntRef>; @nilU : U; @nilVec : Vector<String>; @h : Holder;
+	@fBase : Base;
+	@fBoxI : Box<IntRef>;
+	@fChildS : Child<String>;
+	@fCompare : Compare;
+	@fNamed : Named;
+	@fOther : Other;
+	@fPlain : Plain;
+	@fString : String;
+	@fT : T;
+	@fU : U;
+	@fVecS : Vector<String>;
+	@aBase : Base[];
+	@aBoxI : Box[]<IntRef>;
+	@aChildS : Child[]<String>;
+	@aCompare : Compare[];
+	@aNamed : Named[];
+	@aOther : Other[];
+	@aPlain : Plain[];
+	@aString : String[];
+	@aVecS : Vector[]<String>;
+	@got : Base; @objs : Base[];
+	New(t : T, t2 : T, u : U) {
+		@yes := true; @no := false;
+		@t := t; @t2 := t2; @u := u;
+		@plain := Plain->New();
+		@other := Other->New();
+		@plainC := Child->New()<String>;
+		@plainO := Other->New();
+		@childS := Child->New()<String>;
+		@childS2 := Child->New()<String>;
+		@childI := Child->New()<IntRef>;
+		@namedC := Child->New()<String>;
+		@callChildS := Child->New()<String>;
+		@hChildS := Child->New()<String>;
+		@boxI := Box->New()<IntRef>;
+		@boxI2 := Box->New()<IntRef>;
+		@boxS := Box->New()<String>;
+		@str := "text";
+		@intref := IntRef->New(3);
+		@vec := Vector->New()<String>;
+		@vec2 := Vector->New()<String>;
+		@aBase := Base->New[1];
+		@aBoxI := Box->New[1]<IntRef>;
+		@aChildS := Child->New[1]<String>;
+		@aCompare := Compare->New[1];
+		@aNamed := Named->New[1];
+		@aOther := Other->New[1];
+		@aPlain := Plain->New[1];
+		@aString := String->New[1];
+		@aVecS := Vector->New[1]<String>;
+		@h := Holder->New(@hChildS);
+		@objs := Base->New[20];
+		@objs[0] := @plain;
+		@objs[1] := @other;
+		@objs[2] := @plainC;
+		@objs[3] := @plainO;
+		@objs[4] := @childS;
+		@objs[5] := @childS2;
+		@objs[6] := @childI;
+		@objs[7] := @namedC;
+		@objs[8] := @callChildS;
+		@objs[9] := @hChildS;
+		@objs[10] := @boxI;
+		@objs[11] := @boxI2;
+		@objs[12] := @boxS;
+		@objs[13] := @t;
+		@objs[14] := @t2;
+		@objs[15] := @u;
+		@objs[16] := @str;
+		@objs[17] := @intref;
+		@objs[18] := @vec;
+		@objs[19] := @vec2;
+	}
+	method : public : Is(n : Int) ~ Bool {
+		if(n < 0) {
+			return @got = Nil;
+		};
+		return @got = @objs[n];
+	}
+	method : GetChildS() ~ Child<String> { return @callChildS; }
+	method : GetPlainC() ~ Plain { return @plainC; }
+	method : GetPlain() ~ Plain { return @plain; }
+	method : GetPlainO() ~ Plain { return @plainO; }
+	method : GetNilPlain() ~ Plain { return @nilPlain; }
+	method : TakeBase(v : Base) ~ Int { @got := v; return 1; }
+	method : TakeBoxI(v : Box<IntRef>) ~ Int { @got := v; return 1; }
+	method : TakeChildS(v : Child<String>) ~ Int { @got := v; return 1; }
+	method : TakeCompare(v : Compare) ~ Int { @got := v; return 1; }
+	method : TakeNamed(v : Named) ~ Int { @got := v; return 1; }
+	method : TakeOther(v : Other) ~ Int { @got := v; return 1; }
+	method : TakePlain(v : Plain) ~ Int { @got := v; return 1; }
+	method : TakeString(v : String) ~ Int { @got := v; return 1; }
+	method : TakeT(v : T) ~ Int { @got := v; return 1; }
+	method : TakeU(v : U) ~ Int { @got := v; return 1; }
+	method : TakeVecS(v : Vector<String>) ~ Int { @got := v; return 1; }
+	method : public : ReviewConditional() ~ Int {
+		x : Plain := @no ? @childS : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : ReviewCoalesce() ~ Int {
+		x : Plain := @nilChildS ?? @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : ReviewConditionalFirst() ~ Int {
+		x : Plain := @yes ? @childS : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : GenericAndPlainSiblings() ~ Int {
+		x : Plain := @yes ? @other : @childS;
+		@got := x;
+		return 1;
+	}
+	method : public : GenericAndPlainSiblingsSecond_r() ~ Named {
+		return @no ? @other : @childS;
+	}
+	method : public : GenericAndPlainSiblingsSecond() ~ Int {
+		@got := GenericAndPlainSiblingsSecond_r();
+		return 1;
+	}
+	method : public : TwoInstancesAsParent() ~ Int {
+		x : Plain := @no ? @childS : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : TwoInstancesCoalesce() ~ Int {
+		@fBase := @nilChildS ?? @childI;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : ContainersAsBase() ~ Int {
+		x : Base := @no ? @boxI : @vec;
+		@got := x;
+		return 1;
+	}
+	method : public : ReturnGenericAsParent_r() ~ Plain {
+		return @yes ? @childS : @plain;
+	}
+	method : public : ReturnGenericAsParent() ~ Int {
+		@got := ReturnGenericAsParent_r();
+		return 1;
+	}
+	method : public : ElementHeldToTypeArguments() ~ Int {
+		@aChildS[0] := @nilPlain ?? @childI;
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : ElementOfTheInstance() ~ Int {
+		@aChildS[0] := @nilPlain ?? @plainC;
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : ParameterValueAsBound() ~ Int {
+		x : Plain := @yes ? @t : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : ParameterValueAsBoundSecond() ~ Int {
+		return TakePlain(@nilT ?? @plain);
+	}
+	method : public : UnboundedParameterAsBase() ~ Int {
+		x : Base := @no ? @u : @childS;
+		@got := x;
+		return 1;
+	}
+	method : public : CastToInstanceChecked() ~ Int {
+		x : Plain := @yes ? @plain->As(Child<String>) : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : InferredFirstIsGeneric() ~ Int {
+		x := @no ? @childS : @plainC;
+		@got := x;
+		return 1;
+	}
+	method : public : InferredFirstIsGenericFails() ~ Int {
+		x := @no ? @childS : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M0() ~ Int {
+		return TakePlain(@no ? @plain : @namedC);
+	}
+	method : public : M1() ~ Int {
+		x : Plain;
+		x := @yes ? @other : @childS2;
+		@got := x;
+		return 1;
+	}
+	method : public : M2() ~ Int {
+		return TakePlain(@other ?? @childS2);
+	}
+	method : public : M3() ~ Int {
+		@fPlain := @other ?? @namedC;
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M4() ~ Int {
+		@fPlain := @other ?? GetChildS();
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M5() ~ Int {
+		@fPlain := @yes ? @other : @h->Self()->GetChildS();
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M6() ~ Int {
+		@aPlain[0] := @other ?? @plainC->As(Child<String>);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M7() ~ Int {
+		x : Plain := @other ?? @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M8() ~ Int {
+		x : Plain;
+		x := @no ? @plainO : @namedC;
+		@got := x;
+		return 1;
+	}
+	method : public : M9() ~ Int {
+		return TakePlain(@plainO ?? @namedC);
+	}
+	method : public : M10_r() ~ Plain {
+		return @yes ? @childS : @namedC;
+	}
+	method : public : M10() ~ Int {
+		@got := M10_r();
+		return 1;
+	}
+	method : public : M11() ~ Int {
+		x : Plain;
+		x := @no ? @childS : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M12() ~ Int {
+		x : Plain := @no ? @childS : @plainO->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M13() ~ Int {
+		return TakePlain(@childS2 ?? @other);
+	}
+	method : public : M14() ~ Int {
+		@aPlain[0] := @yes ? @childS2 : @plain->As(Other);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M15() ~ Int {
+		@fPlain := @childS2 ?? @plain->As(Other);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M16() ~ Int {
+		x : Plain;
+		x := @childI ?? @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M17() ~ Int {
+		x : Plain := @no ? @childI : @plainC;
+		@got := x;
+		return 1;
+	}
+	method : public : M18_r() ~ Plain {
+		return @childI ?? @childS2;
+	}
+	method : public : M18() ~ Int {
+		@got := M18_r();
+		return 1;
+	}
+	method : public : M19() ~ Int {
+		x : Plain;
+		x := @childI ?? @nilChildS;
+		@got := x;
+		return 1;
+	}
+	method : public : M20() ~ Int {
+		x : Plain := @no ? @childI : @namedC;
+		@got := x;
+		return 1;
+	}
+	method : public : M21_r() ~ Plain {
+		return @childI ?? @namedC;
+	}
+	method : public : M21() ~ Int {
+		@got := M21_r();
+		return 1;
+	}
+	method : public : M22() ~ Int {
+		x : Plain;
+		x := @yes ? @childI : @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M23() ~ Int {
+		@fPlain := @yes ? @childI : @plain->As(Child<String>);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M24_r() ~ Plain {
+		return @nilChildS ?? @plain;
+	}
+	method : public : M24() ~ Int {
+		@got := M24_r();
+		return 1;
+	}
+	method : public : M25() ~ Int {
+		return TakePlain(@no ? @nilChildS : @plain->As(Other));
+	}
+	method : public : M26_r() ~ Plain {
+		return @no ? Nil : @childI;
+	}
+	method : public : M26() ~ Int {
+		@got := M26_r();
+		return 1;
+	}
+	method : public : M27() ~ Int {
+		x : Plain := @namedC ?? @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M28() ~ Int {
+		@aPlain[0] := @namedC ?? @childS;
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M29() ~ Int {
+		@aPlain[0] := @no ? @namedC : @childS2;
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M30() ~ Int {
+		x : Plain;
+		x := @namedC ?? @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M31() ~ Int {
+		return TakePlain(@yes ? GetChildS() : @other);
+	}
+	method : public : M32_r() ~ Plain {
+		return @no ? GetChildS() : @plain->As(Other);
+	}
+	method : public : M32() ~ Int {
+		@got := M32_r();
+		return 1;
+	}
+	method : public : M33() ~ Int {
+		@aPlain[0] := GetChildS() ?? @plain->As(Other);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M34() ~ Int {
+		return TakePlain(@no ? GetChildS() : @plainO->As(T));
+	}
+	method : public : M35() ~ Int {
+		x : Plain := @h->Self()->GetChildS() ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M36_r() ~ Plain {
+		return @yes ? @plainC->As(Child<String>) : @plainC;
+	}
+	method : public : M36() ~ Int {
+		@got := M36_r();
+		return 1;
+	}
+	method : public : M37_r() ~ Plain {
+		return @plainC->As(Child<String>) ?? @namedC;
+	}
+	method : public : M37() ~ Int {
+		@got := M37_r();
+		return 1;
+	}
+	method : public : M38() ~ Int {
+		@aPlain[0] := @no ? @plain->As(Child<String>) : @plain;
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M39() ~ Int {
+		@fPlain := @plain->As(Child<String>) ?? @other;
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M40_r() ~ Plain {
+		return @yes ? @plain->As(Child<String>) : @nilChildS;
+	}
+	method : public : M40() ~ Int {
+		@got := M40_r();
+		return 1;
+	}
+	method : public : M41() ~ Int {
+		x : Plain := @plain->As(Child<String>) ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M42() ~ Int {
+		@fPlain := @plain->As(Child<String>) ?? @plain->As(Other);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M43() ~ Int {
+		@fPlain := @yes ? @plain->As(Other) : @childS2;
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M44_r() ~ Plain {
+		return @plain->As(Other) ?? @childS2;
+	}
+	method : public : M44() ~ Int {
+		@got := M44_r();
+		return 1;
+	}
+	method : public : M45() ~ Int {
+		@fPlain := @yes ? @plain->As(Other) : @childI;
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M46() ~ Int {
+		x : Plain;
+		x := @plain->As(Other) ?? @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M47() ~ Int {
+		return TakePlain(@yes ? @plain->As(Other) : @nilChildS);
+	}
+	method : public : M48() ~ Int {
+		return TakePlain(@plain->As(Other) ?? @nilChildS);
+	}
+	method : public : M49() ~ Int {
+		x : Plain := @yes ? @plain->As(Other) : GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M50() ~ Int {
+		x : Plain := @plain->As(Other) ?? GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M51() ~ Int {
+		x : Plain;
+		x := @plain->As(Other) ?? GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M52() ~ Int {
+		x : Plain := @yes ? @plain->As(Other) : @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M53() ~ Int {
+		return TakePlain(@plain->As(Other) ?? @h->Self()->GetChildS());
+	}
+	method : public : M54() ~ Int {
+		x : Plain;
+		x := @no ? @plain->As(Other) : @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M55_r() ~ Plain {
+		return @plain->As(Other) ?? @plain->As(Child<String>);
+	}
+	method : public : M55() ~ Int {
+		@got := M55_r();
+		return 1;
+	}
+	method : public : M56() ~ Int {
+		@fPlain := @yes ? @plainO->As(T) : @namedC;
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M57() ~ Int {
+		@aPlain[0] := @plain->As(T) ?? @plain->As(Other);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M58() ~ Int {
+		@aPlain[0] := @no ? @plain->As(T) : @plain->As(T);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M59() ~ Int {
+		@aNamed[0] := @other ?? GetChildS();
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M60() ~ Int {
+		@aNamed[0] := @yes ? @other : @h->Self()->GetChildS();
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M61() ~ Int {
+		@aNamed[0] := @other ?? @h->Self()->GetChildS();
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M62() ~ Int {
+		x : Named := @yes ? @other : @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M63() ~ Int {
+		@fNamed := @no ? @other : @plain->As(Child<String>);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M64() ~ Int {
+		x : Named;
+		x := @no ? @childS : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M65() ~ Int {
+		return TakeNamed(@yes ? @childS2 : @other);
+	}
+	method : public : M66() ~ Int {
+		x : Named;
+		x := @yes ? @childS2 : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M67() ~ Int {
+		x : Named;
+		x := @childS2 ?? @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M68() ~ Int {
+		@fNamed := @no ? @childI : @plain;
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M69() ~ Int {
+		return TakeNamed(@childI ?? @other);
+	}
+	method : public : M70() ~ Int {
+		@aNamed[0] := @yes ? @childI : @childS;
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M71() ~ Int {
+		x : Named;
+		x := @childI ?? @childS2;
+		@got := x;
+		return 1;
+	}
+	method : public : M72() ~ Int {
+		@fNamed := @childI ?? @nilChildS;
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M73_r() ~ Named {
+		return @childI ?? @plain->As(Child<String>);
+	}
+	method : public : M73() ~ Int {
+		@got := M73_r();
+		return 1;
+	}
+	method : public : M74() ~ Int {
+		x : Named := @nilChildS ?? @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M75() ~ Int {
+		@fNamed := @no ? @nilChildS : @childI;
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M76() ~ Int {
+		x : Named;
+		x := @nilChildS ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M77() ~ Int {
+		return TakeNamed(@nilChildS ?? @t);
+	}
+	method : public : M78_r() ~ Named {
+		return @no ? GetChildS() : @plain;
+	}
+	method : public : M78() ~ Int {
+		@got := M78_r();
+		return 1;
+	}
+	method : public : M79() ~ Int {
+		return TakeNamed(@yes ? GetChildS() : @other);
+	}
+	method : public : M80_r() ~ Named {
+		return GetChildS() ?? @childI;
+	}
+	method : public : M80() ~ Int {
+		@got := M80_r();
+		return 1;
+	}
+	method : public : M81_r() ~ Named {
+		return @no ? @h->Self()->GetChildS() : @plainO;
+	}
+	method : public : M81() ~ Int {
+		@got := M81_r();
+		return 1;
+	}
+	method : public : M82_r() ~ Named {
+		return @no ? @h->Self()->GetChildS() : @plain->As(Other);
+	}
+	method : public : M82() ~ Int {
+		@got := M82_r();
+		return 1;
+	}
+	method : public : M83() ~ Int {
+		x : Named := @plainC->As(Child<String>) ?? @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M84() ~ Int {
+		@fNamed := @plainC->As(Child<String>) ?? @plain->As(Other);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M85() ~ Int {
+		x : Named := @yes ? @plain->As(Child<String>) : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M86() ~ Int {
+		return TakeNamed(@yes ? @plain->As(Child<String>) : @other);
+	}
+	method : public : M87_r() ~ Named {
+		return @plain->As(Child<String>) ?? @other;
+	}
+	method : public : M87() ~ Int {
+		@got := M87_r();
+		return 1;
+	}
+	method : public : M88() ~ Int {
+		@fNamed := @yes ? @plain->As(Child<String>) : @plain->As(Other);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M89() ~ Int {
+		@fNamed := @plain->As(Child<String>) ?? @plain->As(Other);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M90() ~ Int {
+		x : Named := @no ? @plain->As(Child<String>) : @t2;
+		@got := x;
+		return 1;
+	}
+	method : public : M91() ~ Int {
+		@aNamed[0] := @plain->As(Other) ?? @childS;
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M92() ~ Int {
+		return TakeNamed(@plain->As(Other) ?? @childS2);
+	}
+	method : public : M93() ~ Int {
+		x : Named := @plain->As(Other) ?? @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M94() ~ Int {
+		x : Named;
+		x := @yes ? @plain->As(Other) : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M95() ~ Int {
+		@aNamed[0] := @plain->As(Other) ?? @childI;
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M96_r() ~ Named {
+		return @yes ? @plain->As(Other) : @nilChildS;
+	}
+	method : public : M96() ~ Int {
+		@got := M96_r();
+		return 1;
+	}
+	method : public : M97() ~ Int {
+		x : Named := @yes ? @plain->As(Other) : GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M98_r() ~ Named {
+		return @plain->As(Other) ?? GetChildS();
+	}
+	method : public : M98() ~ Int {
+		@got := M98_r();
+		return 1;
+	}
+	method : public : M99() ~ Int {
+		return TakeNamed(@yes ? @plain->As(Other) : @h->Self()->GetChildS());
+	}
+	method : public : M100() ~ Int {
+		x : Named;
+		x := @plain->As(Other) ?? @plainC->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M101() ~ Int {
+		x : Named := @plain->As(Other) ?? @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M102() ~ Int {
+		@aNamed[0] := @yes ? @plain->As(T) : @other;
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M103() ~ Int {
+		x : Base := @no ? @other : @childS2;
+		@got := x;
+		return 1;
+	}
+	method : public : M104() ~ Int {
+		x : Base;
+		x := @other ?? @childS2;
+		@got := x;
+		return 1;
+	}
+	method : public : M105_r() ~ Base {
+		return @yes ? @other : @childI;
+	}
+	method : public : M105() ~ Int {
+		@got := M105_r();
+		return 1;
+	}
+	method : public : M106() ~ Int {
+		@fBase := @other ?? GetChildS();
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M107() ~ Int {
+		x : Base := @other ?? @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M108() ~ Int {
+		x : Base;
+		x := @yes ? @other : @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M109_r() ~ Base {
+		return @yes ? @childS : @plain->As(T);
+	}
+	method : public : M109() ~ Int {
+		@got := M109_r();
+		return 1;
+	}
+	method : public : M110() ~ Int {
+		x : Base := @no ? @childS2 : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M111() ~ Int {
+		x : Base;
+		x := @no ? @childS2 : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M112() ~ Int {
+		@fBase := @no ? @childS2 : @t2;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M113() ~ Int {
+		return TakeBase(@childI ?? GetChildS());
+	}
+	method : public : M114() ~ Int {
+		x : Base := @no ? @childI : @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M115() ~ Int {
+		return TakeBase(@childI ?? @plainC->As(Child<String>));
+	}
+	method : public : M116() ~ Int {
+		x : Base;
+		x := @yes ? @childI : @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M117() ~ Int {
+		@aBase[0] := @childI ?? @plain->As(Child<String>);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M118() ~ Int {
+		return TakeBase(@no ? @childI : @plain->As(Other));
+	}
+	method : public : M119() ~ Int {
+		x : Base;
+		x := @nilChildS ?? @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M120_r() ~ Base {
+		return @nilChildS ?? @namedC;
+	}
+	method : public : M120() ~ Int {
+		@got := M120_r();
+		return 1;
+	}
+	method : public : M121_r() ~ Base {
+		return @nilChildS ?? @plain->As(Child<String>);
+	}
+	method : public : M121() ~ Int {
+		@got := M121_r();
+		return 1;
+	}
+	method : public : M122() ~ Int {
+		x : Base;
+		x := @nilChildS ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M123() ~ Int {
+		@aBase[0] := @nilChildS ?? @plainO->As(T);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M124() ~ Int {
+		return TakeBase(@yes ? GetChildS() : @other);
+	}
+	method : public : M125_r() ~ Base {
+		return GetChildS() ?? @plainC;
+	}
+	method : public : M125() ~ Int {
+		@got := M125_r();
+		return 1;
+	}
+	method : public : M126() ~ Int {
+		@aBase[0] := @no ? GetChildS() : @plain->As(Other);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M127() ~ Int {
+		@fBase := @no ? GetChildS() : @t2;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M128() ~ Int {
+		@aBase[0] := @no ? GetChildS() : @plainO->As(T);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M129_r() ~ Base {
+		return @no ? GetChildS() : @plain->As(T);
+	}
+	method : public : M129() ~ Int {
+		@got := M129_r();
+		return 1;
+	}
+	method : public : M130() ~ Int {
+		x : Base := @h->Self()->GetChildS() ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M131_r() ~ Base {
+		return @no ? @plainC->As(Child<String>) : @plain->As(Other);
+	}
+	method : public : M131() ~ Int {
+		@got := M131_r();
+		return 1;
+	}
+	method : public : M132() ~ Int {
+		@fBase := @plainC->As(Child<String>) ?? @plain->As(Other);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M133() ~ Int {
+		@aBase[0] := @plain->As(Child<String>) ?? @other;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M134() ~ Int {
+		@aBase[0] := @no ? @plain->As(Child<String>) : @childI;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M135() ~ Int {
+		@fBase := @plain->As(Child<String>) ?? @childI;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M136() ~ Int {
+		@fBase := @no ? @plain->As(Child<String>) : @plain->As(Other);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M137() ~ Int {
+		@aBase[0] := @plain->As(Child<String>) ?? @plain->As(Other);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M138() ~ Int {
+		return TakeBase(@no ? @plain->As(Child<String>) : @t);
+	}
+	method : public : M139() ~ Int {
+		x : Base := @plain->As(Other) ?? @childS;
+		@got := x;
+		return 1;
+	}
+	method : public : M140_r() ~ Base {
+		return @plain->As(Other) ?? @childS;
+	}
+	method : public : M140() ~ Int {
+		@got := M140_r();
+		return 1;
+	}
+	method : public : M141() ~ Int {
+		x : Base := @plain->As(Other) ?? @childS2;
+		@got := x;
+		return 1;
+	}
+	method : public : M142() ~ Int {
+		return TakeBase(@plain->As(Other) ?? @childS2);
+	}
+	method : public : M143() ~ Int {
+		x : Base;
+		x := @yes ? @plain->As(Other) : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M144() ~ Int {
+		@aBase[0] := @yes ? @plain->As(Other) : @nilChildS;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M145() ~ Int {
+		@fBase := @yes ? @plain->As(Other) : GetChildS();
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M146() ~ Int {
+		x : Base := @yes ? @plain->As(Other) : @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M147() ~ Int {
+		return TakeBase(@yes ? @plain->As(Other) : @h->Self()->GetChildS());
+	}
+	method : public : M148() ~ Int {
+		x : Base;
+		x := @plain->As(Other) ?? @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M149() ~ Int {
+		@fBase := @plain->As(Other) ?? @plainC->As(Child<String>);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M150() ~ Int {
+		@aChildS[0] := @plain ?? @plain;
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M151() ~ Int {
+		x : Child<String> := @plainC ?? @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M152() ~ Int {
+		@aChildS[0] := @no ? @plainO : @childI;
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M153() ~ Int {
+		@fChildS := @plainO ?? @namedC;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M154() ~ Int {
+		x : Child<String>;
+		x := @plainO ?? @t2;
+		@got := x;
+		return 1;
+	}
+	method : public : M155() ~ Int {
+		return TakeChildS(@no ? @childS : @childS2);
+	}
+	method : public : M156() ~ Int {
+		@fChildS := @no ? @childS : @plainC->As(Child<String>);
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M157() ~ Int {
+		@aChildS[0] := @yes ? @childS2 : GetChildS();
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M158() ~ Int {
+		x : Child<String>;
+		x := @yes ? @nilChildS : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M159() ~ Int {
+		x : Child<String>;
+		x := @nilPlain ?? @nilT;
+		@got := x;
+		return 1;
+	}
+	method : public : M160() ~ Int {
+		x : Child<String> := @yes ? Nil : @plain->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M161_r() ~ Child<String> {
+		return @namedC ?? @namedC;
+	}
+	method : public : M161() ~ Int {
+		@got := M161_r();
+		return 1;
+	}
+	method : public : M162() ~ Int {
+		@aChildS[0] := @namedC ?? GetChildS();
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M163() ~ Int {
+		@fChildS := @namedC ?? @nilT;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M164() ~ Int {
+		x : Child<String> := GetChildS() ?? @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M165() ~ Int {
+		return TakeChildS(@yes ? @h->Self()->GetChildS() : @plain);
+	}
+	method : public : M166() ~ Int {
+		x : Child<String>;
+		x := @h->Self()->GetChildS() ?? @childS;
+		@got := x;
+		return 1;
+	}
+	method : public : M167_r() ~ Child<String> {
+		return @yes ? @h->Self()->GetChildS() : @childS2;
+	}
+	method : public : M167() ~ Int {
+		@got := M167_r();
+		return 1;
+	}
+	method : public : M168_r() ~ Child<String> {
+		return @h->Self()->GetChildS() ?? @childS2;
+	}
+	method : public : M168() ~ Int {
+		@got := M168_r();
+		return 1;
+	}
+	method : public : M169() ~ Int {
+		x : Child<String> := @no ? @plainC->As(Child<String>) : @nilChildS;
+		@got := x;
+		return 1;
+	}
+	method : public : M170() ~ Int {
+		@fChildS := @plainC->As(Child<String>) ?? @nilChildS;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M171() ~ Int {
+		@aChildS[0] := @plainC->As(Child<String>) ?? Nil;
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M172() ~ Int {
+		return TakeChildS(@plainC->As(Child<String>) ?? @plain->As(Child<String>));
+	}
+	method : public : M173() ~ Int {
+		return TakeChildS(@plainC->As(Child<String>) ?? @plain->As(T));
+	}
+	method : public : M174() ~ Int {
+		x : Child<String> := @plain->As(Child<String>) ?? @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M175() ~ Int {
+		return TakeChildS(@plain->As(Child<String>) ?? GetChildS());
+	}
+	method : public : M176() ~ Int {
+		return TakeChildS(@no ? @plain->As(Child<String>) : @plain->As(Child<String>));
+	}
+	method : public : M177_r() ~ Child<String> {
+		return @plain->As(Child<String>) ?? @plainO->As(T);
+	}
+	method : public : M177() ~ Int {
+		@got := M177_r();
+		return 1;
+	}
+	method : public : M178() ~ Int {
+		@aChildS[0] := @no ? @t : @plainC->As(Child<String>);
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M179() ~ Int {
+		x : Child<String>;
+		x := @yes ? @plainO->As(T) : @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M180() ~ Int {
+		@fChildS := @no ? @plainO->As(T) : @nilChildS;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M181() ~ Int {
+		x : Child<String>;
+		x := @no ? @plainO->As(T) : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M182_r() ~ Child<String> {
+		return @no ? @plainO->As(T) : @plainC->As(Child<String>);
+	}
+	method : public : M182() ~ Int {
+		@got := M182_r();
+		return 1;
+	}
+	method : public : M183() ~ Int {
+		x : Child<String> := @no ? @plainO->As(T) : @plainO->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M184_r() ~ Child<String> {
+		return @no ? @plainO->As(T) : @plain->As(T);
+	}
+	method : public : M184() ~ Int {
+		@got := M184_r();
+		return 1;
+	}
+	method : public : M185() ~ Int {
+		x : Child<String> := @no ? @plain->As(T) : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M186() ~ Int {
+		@fChildS := @yes ? @plain->As(T) : @plain;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M187() ~ Int {
+		x : Child<String> := @no ? @plain->As(T) : @plainC;
+		@got := x;
+		return 1;
+	}
+	method : public : M188() ~ Int {
+		x : Child<String>;
+		x := @yes ? @plain->As(T) : @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M189() ~ Int {
+		@fChildS := @yes ? @plain->As(T) : @childS2;
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M190_r() ~ Child<String> {
+		return @yes ? @plain->As(T) : @nilPlain;
+	}
+	method : public : M190() ~ Int {
+		@got := M190_r();
+		return 1;
+	}
+	method : public : M191_r() ~ Child<String> {
+		return @no ? @plain->As(T) : @namedC;
+	}
+	method : public : M191() ~ Int {
+		@got := M191_r();
+		return 1;
+	}
+	method : public : M192() ~ Int {
+		x : Child<String>;
+		x := @no ? @plain->As(T) : GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M193() ~ Int {
+		@fChildS := @no ? @plain->As(T) : @plainC->As(Child<String>);
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M194() ~ Int {
+		@fOther := @plain ?? @plainO;
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M195() ~ Int {
+		x : Other;
+		x := @plain ?? @namedC;
+		@got := x;
+		return 1;
+	}
+	method : public : M196() ~ Int {
+		x : Other := @other ?? @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M197() ~ Int {
+		return TakeOther(@other ?? @plain);
+	}
+	method : public : M198_r() ~ Other {
+		return @other ?? @other;
+	}
+	method : public : M198() ~ Int {
+		@got := M198_r();
+		return 1;
+	}
+	method : public : M199_r() ~ Other {
+		return @yes ? @other : Nil;
+	}
+	method : public : M199() ~ Int {
+		@got := M199_r();
+		return 1;
+	}
+	method : public : M200() ~ Int {
+		x : Other;
+		x := @other ?? Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M201() ~ Int {
+		x : Other := @other ?? @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M202() ~ Int {
+		@aOther[0] := @other ?? @plain->As(Other);
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M203_r() ~ Other {
+		return @plainC ?? @plainO;
+	}
+	method : public : M203() ~ Int {
+		@got := M203_r();
+		return 1;
+	}
+	method : public : M204() ~ Int {
+		@aOther[0] := @plainC ?? @namedC;
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M205() ~ Int {
+		x : Other;
+		x := @plainO ?? @nilChildS;
+		@got := x;
+		return 1;
+	}
+	method : public : M206() ~ Int {
+		@fOther := @plainO ?? @nilPlain;
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M207() ~ Int {
+		@aOther[0] := @yes ? @plainO : @t2;
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M208() ~ Int {
+		x : Other := @nilPlain ?? @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M209_r() ~ Other {
+		return @nilPlain ?? @plainO;
+	}
+	method : public : M209() ~ Int {
+		@got := M209_r();
+		return 1;
+	}
+	method : public : M210() ~ Int {
+		x : Other := @yes ? Nil : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M211() ~ Int {
+		return TakeOther(@yes ? Nil : @plain->As(Other));
+	}
+	method : public : M212_r() ~ Other {
+		return @no ? Nil : @plainO->As(T);
+	}
+	method : public : M212() ~ Int {
+		@got := M212_r();
+		return 1;
+	}
+	method : public : M213() ~ Int {
+		x : Other;
+		x := @no ? Nil : @plain->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M214() ~ Int {
+		@aOther[0] := @no ? @namedC : @plain->As(Child<String>);
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M215() ~ Int {
+		return TakeOther(@plain->As(Other) ?? @plain->As(T));
+	}
+	method : public : M216() ~ Int {
+		x : Other := @yes ? @plainO->As(T) : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M217() ~ Int {
+		x : Other := @no ? @plainO->As(T) : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M218() ~ Int {
+		@fOther := @yes ? @plainO->As(T) : @plainC;
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M219() ~ Int {
+		x : Other;
+		x := @no ? @plainO->As(T) : @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M220() ~ Int {
+		x : Other;
+		x := @yes ? @plainO->As(T) : @namedC;
+		@got := x;
+		return 1;
+	}
+	method : public : M221_r() ~ Other {
+		return @yes ? @plainO->As(T) : @plain->As(Other);
+	}
+	method : public : M221() ~ Int {
+		@got := M221_r();
+		return 1;
+	}
+	method : public : M222() ~ Int {
+		@aOther[0] := @plainO->As(T) ?? @nilT;
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M223() ~ Int {
+		x : Other := @yes ? @plain->As(T) : @plain;
+		@got := x;
+		return 1;
+	}
+	method : public : M224_r() ~ Other {
+		return @yes ? @plain->As(T) : @plainC;
+	}
+	method : public : M224() ~ Int {
+		@got := M224_r();
+		return 1;
+	}
+	method : public : M225() ~ Int {
+		@fOther := @no ? @plain->As(T) : @nilPlain;
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M226() ~ Int {
+		x : Other;
+		x := @yes ? @plain->As(T) : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M227() ~ Int {
+		x : Other := @no ? @plain->As(T) : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M228() ~ Int {
+		@fOther := @no ? @plain->As(T) : @plain->As(Other);
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M229_r() ~ Other {
+		return @yes ? @plain->As(T) : @plainO->As(T);
+	}
+	method : public : M229() ~ Int {
+		@got := M229_r();
+		return 1;
+	}
+	method : public : M230() ~ Int {
+		@fT := @no ? Nil : @t;
+		@got := @fT;
+		return 1;
+	}
+	method : public : M231_r() ~ T {
+		return @no ? Nil : @nilT;
+	}
+	method : public : M231() ~ Int {
+		@got := M231_r();
+		return 1;
+	}
+	method : public : M232() ~ Int {
+		@fT := @t ?? @t2;
+		@got := @fT;
+		return 1;
+	}
+	method : public : M233_r() ~ T {
+		return @t ?? @plain->As(T);
+	}
+	method : public : M233() ~ Int {
+		@got := M233_r();
+		return 1;
+	}
+	method : public : M234() ~ Int {
+		x : T := @t2 ?? Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M235() ~ Int {
+		x : T;
+		x := @no ? @t2 : @plainO->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M236_r() ~ T {
+		return @no ? @t2 : @plain->As(T);
+	}
+	method : public : M236() ~ Int {
+		@got := M236_r();
+		return 1;
+	}
+	method : public : M237() ~ Int {
+		x : T;
+		x := @plainO->As(T) ?? @t;
+		@got := x;
+		return 1;
+	}
+	method : public : M238() ~ Int {
+		return TakeT(@plainO->As(T) ?? @t2);
+	}
+	method : public : M239() ~ Int {
+		return TakeT(@no ? @plainO->As(T) : @nilT);
+	}
+	method : public : M240() ~ Int {
+		x : T := @yes ? @plain->As(T) : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M241() ~ Int {
+		x : T := @no ? @plain->As(T) : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M242_r() ~ T {
+		return @plain->As(T) ?? Nil;
+	}
+	method : public : M242() ~ Int {
+		@got := M242_r();
+		return 1;
+	}
+	method : public : M243() ~ Int {
+		x : T := @plain->As(T) ?? @t2;
+		@got := x;
+		return 1;
+	}
+	method : public : M244() ~ Int {
+		x : T;
+		x := @yes ? @plain->As(T) : @t2;
+		@got := x;
+		return 1;
+	}
+	method : public : M245() ~ Int {
+		x : T;
+		x := @plain->As(T) ?? @t2;
+		@got := x;
+		return 1;
+	}
+	method : public : M246() ~ Int {
+		@fT := @plain->As(T) ?? @plainO->As(T);
+		@got := @fT;
+		return 1;
+	}
+	method : public : M247() ~ Int {
+		return TakeT(@no ? @plain->As(T) : @plain->As(T));
+	}
+	method : public : M248() ~ Int {
+		return TakeT(@plain->As(T) ?? @plain->As(T));
+	}
+	method : public : M249() ~ Int {
+		x := @other ?? @nilPlain;
+		@got := x;
+		return 1;
+	}
+	method : public : M250() ~ Int {
+		x := @childI ?? @nilPlain;
+		@got := x;
+		return 1;
+	}
+	method : public : M251() ~ Int {
+		x := @no ? @childI : @plain->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M252() ~ Int {
+		x := @yes ? @nilPlain : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M253() ~ Int {
+		x := @no ? @nilPlain : @namedC;
+		@got := x;
+		return 1;
+	}
+	method : public : M254() ~ Int {
+		x := @no ? @nilPlain : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M255() ~ Int {
+		x := @no ? Nil : @childI;
+		@got := x;
+		return 1;
+	}
+	method : public : M256() ~ Int {
+		x := @no ? @namedC : @nilChildS;
+		@got := x;
+		return 1;
+	}
+	method : public : M257() ~ Int {
+		x := @no ? @namedC : @plain->As(Child<String>);
+		@got := x;
+		return 1;
+	}
+	method : public : M258() ~ Int {
+		x := @yes ? GetChildS() : @plainO->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M259() ~ Int {
+		x := @no ? @h->Self()->GetChildS() : @childS;
+		@got := x;
+		return 1;
+	}
+	method : public : M260() ~ Int {
+		x := @yes ? @plain->As(Child<String>) : @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M261() ~ Int {
+		x := @no ? @plain->As(Other) : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M262() ~ Int {
+		x := @plain->As(Other) ?? @plainO->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M263() ~ Int {
+		x := @no ? @nilT : @plain->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M264() ~ Int {
+		x := @yes ? @plainO->As(T) : @plain->As(T);
+		@got := x;
+		return 1;
+	}
+	method : public : M265() ~ Int {
+		@aPlain[0] := @nilChildS ?? @namedC ?? (@t2 ?? @plain) ?? (@yes ? (@nilChildS ?? @t2) : (@yes ? @plain->As(Other) : @plain->As(Child<String>)));
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M266() ~ Int {
+		x : Named := @t2 ?? @plain->As(Child<String>) ?? (@childI ?? GetChildS());
+		@got := x;
+		return 1;
+	}
+	method : public : M267() ~ Int {
+		x := (@no ? @other : @plain) ?? (@no ? @plain->As(Other) : @plain->As(T)) ?? (@no ? (@nilPlain ?? @plainO) : (@plainC ?? @childS2));
+		@got := x;
+		return 1;
+	}
+	method : public : M268() ~ Int {
+		x : Child<String>;
+		x := ((@yes ? @namedC : @other) ?? @plainC) ?? (@yes ? (@t ?? @h->Self()->GetChildS()) : (@no ? @h->Self()->GetChildS() : @other));
+		@got := x;
+		return 1;
+	}
+	method : public : M269() ~ Int {
+		x : Plain := (@yes ? (@yes ? @childS : @plainO->As(T)) : (@yes ? @plainC : @namedC)) ?? (@no ? (@no ? @nilChildS : @plain->As(Other)) : @plainO);
+		@got := x;
+		return 1;
+	}
+	method : public : M270() ~ Int {
+		x := @yes ? (@plainO ?? @plain->As(Child<String>)) : (@no ? @other : @h->Self()->GetChildS());
+		@got := x;
+		return 1;
+	}
+	method : public : M271() ~ Int {
+		@fNamed := @yes ? (@yes ? @plain->As(Other) : @h->Self()->GetChildS()) : (@childI ?? GetChildS());
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M272() ~ Int {
+		@aBase[0] := (@yes ? @plain->As(Child<String>) : @nilPlain) ?? @plain->As(Other);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M273_r() ~ Child<String> {
+		return @yes ? ((@no ? @namedC : Nil) ?? (@no ? @childI : @plain->As(Child<String>))) : @t;
+	}
+	method : public : M273() ~ Int {
+		@got := M273_r();
+		return 1;
+	}
+	method : public : M274() ~ Int {
+		x : Child<String> := @no ? (@no ? @plainO : @plainC) : (@childS ?? @childI);
+		@got := x;
+		return 1;
+	}
+	method : public : M275() ~ Int {
+		x := (@no ? @plain : @plain->As(Other)) ?? (@yes ? @plainO->As(T) : @plainC);
+		@got := x;
+		return 1;
+	}
+	method : public : M276() ~ Int {
+		x : Plain := @plain->As(Child<String>) ?? (@childS ?? @other);
+		@got := x;
+		return 1;
+	}
+	method : public : M277_r() ~ Plain {
+		return @no ? (@nilT ?? (@childI ?? @plainC->As(Child<String>))) : (@yes ? (@other ?? @plain->As(Other)) : @plainO->As(T));
+	}
+	method : public : M277() ~ Int {
+		@got := M277_r();
+		return 1;
+	}
+	method : public : M278() ~ Int {
+		x : Child<String> := (@yes ? Nil : @plainC) ?? (@other ?? @plain->As(Child<String>)) ?? (@no ? (@childI ?? @nilChildS) : (@t2 ?? @t));
+		@got := x;
+		return 1;
+	}
+	method : public : M279() ~ Int {
+		x : Plain := @no ? (@no ? @t2 : @namedC) : (@no ? @childI : @namedC);
+		@got := x;
+		return 1;
+	}
+	method : public : M280() ~ Int {
+		return TakePlain(@yes ? (@no ? @plain->As(Other) : @namedC) : (@childS2 ?? @t2));
+	}
+	method : public : M281() ~ Int {
+		@fPlain := (@namedC ?? @plain->As(Other)) ?? (@no ? @plain : @plain->As(Other)) ?? ((GetChildS() ?? @plain->As(T)) ?? (@yes ? @other : @h->Self()->GetChildS()));
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M282() ~ Int {
+		x : Plain;
+		x := @yes ? ((@yes ? @other : @plainC) ?? (@yes ? @plainO : @childI)) : (@childS2 ?? @namedC ?? (@plain->As(Child<String>) ?? @childI));
+		@got := x;
+		return 1;
+	}
+	method : public : M283() ~ Int {
+		@aOther[0] := @yes ? (@no ? @plain : @nilChildS) : (@plainC ?? @nilT);
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M284() ~ Int {
+		@fPlain := (@plain->As(Child<String>) ?? @childI ?? (@plain->As(Other) ?? @namedC)) ?? ((@no ? @childI : @nilT) ?? @childI);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M285() ~ Int {
+		x : Plain;
+		x := @no ? (@no ? (@plainO ?? @plain->As(Child<String>)) : (@t2 ?? @t)) : (@plain->As(Child<String>) ?? (@t2 ?? @plain->As(T)));
+		@got := x;
+		return 1;
+	}
+	method : public : M286() ~ Int {
+		x : Plain := @other ?? (@no ? @childS2 : @plain->As(T));
+		@got := x;
+		return 1;
+	}
+	method : public : M287() ~ Int {
+		@aNamed[0] := @no ? (@no ? @plain->As(Other) : @other) : (@h->Self()->GetChildS() ?? @t2);
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M288() ~ Int {
+		@fPlain := @plainC ?? @plain ?? (@plainC->As(Child<String>) ?? @childI);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M289() ~ Int {
+		@fChildS := GetChildS() ?? (@no ? @childS2 : Nil);
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M290() ~ Int {
+		x := (@yes ? (@namedC ?? @namedC) : (@yes ? @plainC->As(Child<String>) : @plain->As(Other))) ?? (@nilT ?? (@yes ? @t : @childI));
+		@got := x;
+		return 1;
+	}
+	method : public : M291() ~ Int {
+		x : Other := (@yes ? @nilPlain : @plain->As(T)) ?? @plainO;
+		@got := x;
+		return 1;
+	}
+	method : public : M292() ~ Int {
+		return TakePlain((@no ? Nil : @childI) ?? (@no ? @childS : @other));
+	}
+	method : public : M293() ~ Int {
+		x : Other;
+		x := @plainC ?? (@yes ? @other : @nilChildS);
+		@got := x;
+		return 1;
+	}
+	method : public : M294() ~ Int {
+		@aPlain[0] := @no ? (@plain ?? @plainO) : (@plain->As(Other) ?? @childS2);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M295() ~ Int {
+		@fNamed := @no ? (@nilPlain ?? @t) : (@h->Self()->GetChildS() ?? @childI);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M296_r() ~ Child<String> {
+		return @no ? Nil : Nil;
+	}
+	method : public : M296() ~ Int {
+		@got := M296_r();
+		return 1;
+	}
+	method : public : M297() ~ Int {
+		return TakePlain(@plain->As(Child<String>) ?? (@nilChildS ?? @childI));
+	}
+	method : public : M298() ~ Int {
+		@fOther := (@nilPlain ?? @plainO->As(T)) ?? @other;
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M299() ~ Int {
+		return TakeBase(@no ? (@no ? Nil : @plain->As(Other)) : (@plain->As(Child<String>) ?? @plainC));
+	}
+	method : public : M300() ~ Int {
+		x : Other := @no ? (@no ? (@nilPlain ?? @nilPlain) : (@no ? @plainC : @plainC)) : (@childI ?? @other ?? @childI);
+		@got := x;
+		return 1;
+	}
+	method : public : M301() ~ Int {
+		x := @childI ?? @nilPlain ?? (@childI ?? @plainO);
+		@got := x;
+		return 1;
+	}
+	method : public : M302() ~ Int {
+		x := @yes ? (@plainC ?? @plainC->As(Child<String>)) : (@other ?? @childI);
+		@got := x;
+		return 1;
+	}
+	method : public : M303() ~ Int {
+		x : Plain := @plain->As(Child<String>) ?? @nilChildS ?? (@plain->As(Other) ?? @plainC->As(Child<String>));
+		@got := x;
+		return 1;
+	}
+	method : public : M304() ~ Int {
+		return TakeNamed(@yes ? (@no ? @plain->As(Other) : @childS) : (@plainC->As(Child<String>) ?? Nil));
+	}
+	method : public : M305() ~ Int {
+		@fNamed := @no ? (@other ?? @namedC) : (@yes ? @plain->As(Child<String>) : @childS2);
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M306() ~ Int {
+		x : Named;
+		x := @no ? (@childS ?? @childI) : (@yes ? @plain->As(T) : @plainO);
+		@got := x;
+		return 1;
+	}
+	method : public : M307() ~ Int {
+		@aPlain[0] := @yes ? @childI : ((@yes ? @plain->As(Other) : Nil) ?? (@yes ? @childI : @plainC));
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M308() ~ Int {
+		x := @yes ? (@plain->As(Child<String>) ?? GetChildS()) : (@plainC->As(Child<String>) ?? @plain->As(Child<String>));
+		@got := x;
+		return 1;
+	}
+	method : public : M309() ~ Int {
+		@aOther[0] := @yes ? ((@no ? @namedC : @childS) ?? @h->Self()->GetChildS()) : (@yes ? (@plain->As(Other) ?? @nilChildS) : (GetChildS() ?? @childS2));
+		@got := @aOther[0];
+		return 1;
+	}
+	method : public : M310() ~ Int {
+		@fPlain := (@yes ? @plain->As(Child<String>) : @childI) ?? (@h->Self()->GetChildS() ?? @nilChildS);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M311() ~ Int {
+		@fOther := @yes ? @plain->As(T) : (@nilPlain ?? @plain->As(T));
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M312() ~ Int {
+		x : Base := (@no ? @childI : @nilPlain) ?? (@childS ?? @other);
+		@got := x;
+		return 1;
+	}
+	method : public : M313() ~ Int {
+		@aBase[0] := (@no ? @plainC->As(Child<String>) : @t2) ?? @t;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M314_r() ~ Named {
+		return (@yes ? @other : @plain->As(Other)) ?? (@no ? @plain->As(Child<String>) : @plainO->As(T));
+	}
+	method : public : M314() ~ Int {
+		@got := M314_r();
+		return 1;
+	}
+	method : public : M315() ~ Int {
+		@aChildS[0] := @yes ? @nilPlain : (@no ? (@yes ? @plain->As(T) : Nil) : (@no ? @plainC->As(Child<String>) : @childI));
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M316() ~ Int {
+		return TakeBase(@plainO ?? (@no ? Nil : @namedC) ?? (@no ? (@no ? @nilChildS : @plainO->As(T)) : (@other ?? @plainO->As(T))));
+	}
+	method : public : M317() ~ Int {
+		x : Named;
+		x := @no ? (@no ? (@plain->As(T) ?? @plain->As(Child<String>)) : (GetChildS() ?? @plain)) : (@yes ? (@no ? @plain->As(Child<String>) : @plainO->As(T)) : (@h->Self()->GetChildS() ?? @plain->As(T)));
+		@got := x;
+		return 1;
+	}
+	method : public : M318() ~ Int {
+		x : Base;
+		x := @no ? (@no ? @childS2 : @other) : (@plainC ?? @nilPlain);
+		@got := x;
+		return 1;
+	}
+	method : public : M319() ~ Int {
+		x : Child<String>;
+		x := @no ? (@no ? (@plainC ?? GetChildS()) : (@nilChildS ?? @h->Self()->GetChildS())) : (@no ? (GetChildS() ?? @namedC) : (@no ? @childI : @plain->As(T)));
+		@got := x;
+		return 1;
+	}
+	method : public : M320() ~ Int {
+		@aChildS[0] := @no ? (@childS2 ?? @h->Self()->GetChildS()) : GetChildS();
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M321() ~ Int {
+		x : Child<String> := (@yes ? @plainC->As(Child<String>) : @h->Self()->GetChildS()) ?? GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M322() ~ Int {
+		return TakeNamed((@yes ? (@nilT ?? @plain->As(T)) : (@h->Self()->GetChildS() ?? @plainC)) ?? ((@childI ?? @namedC) ?? (@yes ? Nil : @childS)));
+	}
+	method : public : M323() ~ Int {
+		x : Named;
+		x := @plain->As(Other) ?? @t2 ?? (@no ? @plainC->As(Child<String>) : @namedC);
+		@got := x;
+		return 1;
+	}
+	method : public : M324_r() ~ Base {
+		return (@yes ? @h->Self()->GetChildS() : @childS2) ?? (@no ? @plainO : @namedC);
+	}
+	method : public : M324() ~ Int {
+		@got := M324_r();
+		return 1;
+	}
+	method : public : M325() ~ Int {
+		@fChildS := @yes ? (@plainO ?? @plain->As(Child<String>)) : (@plain->As(Other) ?? @namedC);
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M326() ~ Int {
+		@aNamed[0] := @no ? ((@no ? @plain->As(Other) : @other) ?? (@t2 ?? @childI)) : ((@plain->As(Other) ?? @plain->As(Child<String>)) ?? (@yes ? @plain->As(Other) : @nilPlain));
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M327() ~ Int {
+		x : Named := @no ? (@childS2 ?? @nilChildS) : @plain->As(Other);
+		@got := x;
+		return 1;
+	}
+	method : public : M328() ~ Int {
+		@fBase := @yes ? (@nilT ?? @plain->As(Child<String>)) : (@no ? @childI : @childS2);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M329_r() ~ Plain {
+		return @h->Self()->GetChildS() ?? @h->Self()->GetChildS() ?? (@t2 ?? @plain);
+	}
+	method : public : M329() ~ Int {
+		@got := M329_r();
+		return 1;
+	}
+	method : public : M330() ~ Int {
+		return TakeChildS(@no ? (@no ? @plain->As(Child<String>) : @namedC) : (@nilPlain ?? @plainC->As(Child<String>)));
+	}
+	method : public : M331() ~ Int {
+		@fOther := (@yes ? (@yes ? @namedC : @plain->As(Child<String>)) : (@yes ? @nilChildS : @h->Self()->GetChildS())) ?? (@yes ? (@no ? @other : @plainC) : (@yes ? @nilChildS : @nilPlain));
+		@got := @fOther;
+		return 1;
+	}
+	method : public : M332() ~ Int {
+		@fT := @plainO->As(T) ?? Nil ?? @t2;
+		@got := @fT;
+		return 1;
+	}
+	method : public : M333() ~ Int {
+		x : Named := @plain->As(Other) ?? @childS2 ?? (@plain->As(Child<String>) ?? @plainO);
+		@got := x;
+		return 1;
+	}
+	method : public : M334() ~ Int {
+		x : Child<String>;
+		x := (@childS2 ?? @childS2) ?? @h->Self()->GetChildS();
+		@got := x;
+		return 1;
+	}
+	method : public : M335() ~ Int {
+		x : Base;
+		x := ((@plain->As(Other) ?? Nil) ?? @plainO->As(T)) ?? (@plainO->As(T) ?? (@childI ?? @nilChildS));
+		@got := x;
+		return 1;
+	}
+	method : public : M336() ~ Int {
+		x : Other;
+		x := (@nilPlain ?? @h->Self()->GetChildS()) ?? (@other ?? @childI);
+		@got := x;
+		return 1;
+	}
+	method : public : M337() ~ Int {
+		x := @yes ? ((@no ? @plainO->As(T) : @plainO->As(T)) ?? (@plain->As(T) ?? @t2)) : @nilT;
+		@got := x;
+		return 1;
+	}
+	method : public : M338() ~ Int {
+		return TakeBase(@no ? @nilT : (@plain->As(Other) ?? @childI ?? (@other ?? @plain->As(Other))));
+	}
+	method : public : M339_r() ~ Plain {
+		return (@yes ? @plainC->As(Child<String>) : @namedC) ?? (@childS2 ?? Nil);
+	}
+	method : public : M339() ~ Int {
+		@got := M339_r();
+		return 1;
+	}
+	method : public : M340() ~ Int {
+		x : Child<String>;
+		x := @yes ? (@namedC ?? @childI) : (@plainC->As(Child<String>) ?? @childI);
+		@got := x;
+		return 1;
+	}
+	method : public : M341() ~ Int {
+		return TakePlain(@childS ?? (@no ? (@plainC->As(Child<String>) ?? @other) : @t2));
+	}
+	method : public : M342() ~ Int {
+		x := (@no ? @plain->As(T) : @plain->As(T)) ?? (@nilT ?? Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M343() ~ Int {
+		@fBase := (@plain->As(Other) ?? @plain->As(Child<String>)) ?? (GetChildS() ?? @namedC);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M344() ~ Int {
+		@aPlain[0] := @plain->As(Other) ?? @childS ?? (@nilChildS ?? @h->Self()->GetChildS());
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M345() ~ Int {
+		@fBase := @no ? (@yes ? @nilChildS : @other) : (@no ? Nil : @plainO);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M346() ~ Int {
+		@aChildS[0] := (@no ? (@namedC ?? @plain->As(T)) : (@t2 ?? @h->Self()->GetChildS())) ?? ((@t ?? @plainC->As(Child<String>)) ?? (@other ?? @childS));
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M347() ~ Int {
+		x := (@no ? @namedC : @plain->As(T)) ?? (@plain->As(Other) ?? @nilPlain);
+		@got := x;
+		return 1;
+	}
+	method : public : M348_r() ~ Base {
+		return @no ? @childS : (@no ? (@other ?? @nilChildS) : (@nilPlain ?? @h->Self()->GetChildS()));
+	}
+	method : public : M348() ~ Int {
+		@got := M348_r();
+		return 1;
+	}
+	method : public : M349() ~ Int {
+		x : Base := @yes ? (@childI ?? @other) : (@no ? @namedC : Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M350_r() ~ Child<String> {
+		return @no ? @nilPlain : (@namedC ?? @plainO->As(T));
+	}
+	method : public : M350() ~ Int {
+		@got := M350_r();
+		return 1;
+	}
+	method : public : M351() ~ Int {
+		return TakeNamed(@no ? (@childS2 ?? @plain) : (@t2 ?? @plain->As(Other)));
+	}
+	method : public : M352() ~ Int {
+		return TakePlain(@yes ? @other : (@no ? GetChildS() : (@yes ? @plain->As(T) : @namedC)));
+	}
+	method : public : M353() ~ Int {
+		@fPlain := @no ? @plainO : (@no ? (@yes ? @plain->As(Child<String>) : @plain) : @t);
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M354() ~ Int {
+		@aNamed[0] := @no ? (@yes ? (@h->Self()->GetChildS() ?? @t2) : (@no ? @nilPlain : @nilT)) : @plain->As(Other);
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M355() ~ Int {
+		return TakeNamed((@plain->As(Child<String>) ?? @plain ?? (@no ? @nilPlain : @plain->As(Other))) ?? ((@childI ?? Nil) ?? (@yes ? @plainO->As(T) : @nilPlain)));
+	}
+	method : public : M356() ~ Int {
+		return TakeBase((@yes ? @childS : @plainO->As(T)) ?? (@yes ? @other : @plain->As(Other)));
+	}
+	method : public : M357() ~ Int {
+		x : Named := @yes ? ((@childI ?? @plainO->As(T)) ?? (@plain ?? @plain->As(Child<String>))) : (@yes ? (@childS ?? @nilChildS) : (GetChildS() ?? @plainO));
+		@got := x;
+		return 1;
+	}
+	method : public : M358_r() ~ Base {
+		return (@plain->As(Child<String>) ?? @h->Self()->GetChildS()) ?? @plain->As(Other);
+	}
+	method : public : M358() ~ Int {
+		@got := M358_r();
+		return 1;
+	}
+	method : public : M359() ~ Int {
+		x : Other;
+		x := @yes ? (@plainO ?? @t) : (@childS2 ?? @plain->As(T));
+		@got := x;
+		return 1;
+	}
+	method : public : M360() ~ Int {
+		@fPlain := GetChildS() ?? @other ?? (@namedC ?? @h->Self()->GetChildS());
+		@got := @fPlain;
+		return 1;
+	}
+	method : public : M361() ~ Int {
+		@aChildS[0] := (@yes ? @plain : (@other ?? @plainC->As(Child<String>))) ?? (@yes ? (@nilPlain ?? @nilPlain) : @plainO->As(T));
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M362() ~ Int {
+		x := ((@plainO ?? @namedC) ?? (@plain ?? @h->Self()->GetChildS())) ?? ((@yes ? @other : @childS) ?? (@childS2 ?? @plainO));
+		@got := x;
+		return 1;
+	}
+	method : public : M363_r() ~ Base {
+		return @nilPlain ?? (@no ? (@no ? @plain->As(T) : @plainC->As(Child<String>)) : (@plain->As(Child<String>) ?? @plain->As(Other)));
+	}
+	method : public : M363() ~ Int {
+		@got := M363_r();
+		return 1;
+	}
+	method : public : M364() ~ Int {
+		@fBase := @yes ? (@childI ?? @childS2) : (@plainO ?? GetChildS());
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M365() ~ Int {
+		@aNamed[0] := @no ? (@t2 ?? @plain) : (@h->Self()->GetChildS() ?? @other);
+		@got := @aNamed[0];
+		return 1;
+	}
+	method : public : M366() ~ Int {
+		x : Base;
+		x := @no ? @childS2 : ((@yes ? @plainO->As(T) : @nilChildS) ?? (@no ? @plainO : @namedC));
+		@got := x;
+		return 1;
+	}
+	method : public : M367() ~ Int {
+		x : Base := @no ? (@yes ? (@childS ?? @other) : (@yes ? @plain->As(T) : @namedC)) : ((@plain->As(T) ?? @plainO->As(T)) ?? @other);
+		@got := x;
+		return 1;
+	}
+	method : public : M368_r() ~ Plain {
+		return @no ? (@no ? @childS2 : @nilPlain) : (@plain->As(Child<String>) ?? Nil);
+	}
+	method : public : M368() ~ Int {
+		@got := M368_r();
+		return 1;
+	}
+	method : public : M369() ~ Int {
+		x := @childS ?? @namedC ?? (@childS ?? @h->Self()->GetChildS());
+		@got := x;
+		return 1;
+	}
+	method : public : M370() ~ Int {
+		@aPlain[0] := @no ? ((@no ? @other : @h->Self()->GetChildS()) ?? @plainC) : (@yes ? (@plainO->As(T) ?? @namedC) : (@no ? @namedC : @h->Self()->GetChildS()));
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M371() ~ Int {
+		x := (@no ? (@yes ? @childS : @plainC->As(Child<String>)) : (@h->Self()->GetChildS() ?? @h->Self()->GetChildS())) ?? (@h->Self()->GetChildS() ?? @plain->As(Child<String>) ?? (@plain->As(Child<String>) ?? @plain->As(Child<String>)));
+		@got := x;
+		return 1;
+	}
+	method : public : M372() ~ Int {
+		x : Base := ((@yes ? @plain->As(Child<String>) : @namedC) ?? (@yes ? @plain : @childS2)) ?? (GetChildS() ?? (@other ?? @plainO));
+		@got := x;
+		return 1;
+	}
+	method : public : M373() ~ Int {
+		x := @other ?? (@plain ?? @t2);
+		@got := x;
+		return 1;
+	}
+	method : public : M374_r() ~ Named {
+		return (@childS ?? @childI ?? @plain->As(Other)) ?? (GetChildS() ?? Nil ?? (@plain->As(T) ?? @h->Self()->GetChildS()));
+	}
+	method : public : M374() ~ Int {
+		@got := M374_r();
+		return 1;
+	}
+	method : public : M375() ~ Int {
+		return TakePlain((@plain->As(Other) ?? (@nilChildS ?? @nilT)) ?? (@yes ? (@plainO->As(T) ?? @plain) : (@plainC->As(Child<String>) ?? @plainO)));
+	}
+	method : public : M376() ~ Int {
+		x : Plain;
+		x := @no ? ((@no ? @plain->As(Other) : @childS2) ?? (@childI ?? @childI)) : ((@t ?? @plainO) ?? (@t2 ?? @other));
+		@got := x;
+		return 1;
+	}
+	method : public : M377() ~ Int {
+		return TakeChildS((@plain->As(Child<String>) ?? @h->Self()->GetChildS()) ?? @plainO);
+	}
+	method : public : M378() ~ Int {
+		x : Plain := (@no ? (@t ?? @t2) : (@other ?? @childI)) ?? ((@no ? @plain : @plainO) ?? (@plain ?? @h->Self()->GetChildS()));
+		@got := x;
+		return 1;
+	}
+	method : public : M379_r() ~ Named {
+		return (@yes ? Nil : @plainC->As(Child<String>)) ?? (@plain->As(Other) ?? @plain->As(T));
+	}
+	method : public : M379() ~ Int {
+		@got := M379_r();
+		return 1;
+	}
+	method : public : M380() ~ Int {
+		@aPlain[0] := @no ? (@plainC ?? Nil) : (@childI ?? @childS);
+		@got := @aPlain[0];
+		return 1;
+	}
+	method : public : M381() ~ Int {
+		@fNamed := (@yes ? (@plainO->As(T) ?? @other) : (@t2 ?? @childS2)) ?? (@yes ? (@plainC->As(Child<String>) ?? @other) : (@t2 ?? @plainO->As(T)));
+		@got := @fNamed;
+		return 1;
+	}
+	method : public : M382() ~ Int {
+		x : Plain;
+		x := (GetChildS() ?? @namedC) ?? (@plain->As(Other) ?? @childS);
+		@got := x;
+		return 1;
+	}
+	method : public : M383() ~ Int {
+		x : Named;
+		x := @no ? ((@plainC->As(Child<String>) ?? @plainC) ?? (@no ? @other : @plain->As(Other))) : ((@t2 ?? @childI) ?? (@yes ? @childI : @nilChildS));
+		@got := x;
+		return 1;
+	}
+	method : public : M384() ~ Int {
+		@fChildS := @h->Self()->GetChildS() ?? @childS2 ?? (@nilPlain ?? GetChildS());
+		@got := @fChildS;
+		return 1;
+	}
+	method : public : M385() ~ Int {
+		x : Plain;
+		x := @nilPlain ?? @h->Self()->GetChildS() ?? (@nilChildS ?? @childS) ?? (GetChildS() ?? (@no ? GetChildS() : @childI));
+		@got := x;
+		return 1;
+	}
+	method : public : M386_r() ~ Other {
+		return (@plainO ?? @plainO->As(T)) ?? (@yes ? @childS : @plain->As(Child<String>));
+	}
+	method : public : M386() ~ Int {
+		@got := M386_r();
+		return 1;
+	}
+	method : public : M387() ~ Int {
+		@aBase[0] := (@no ? (@childI ?? @plainC) : (@no ? @nilChildS : @plainC)) ?? (@yes ? (GetChildS() ?? Nil) : (@childI ?? @nilT));
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M388_r() ~ Named {
+		return @plain->As(Other) ?? (@childS ?? @namedC);
+	}
+	method : public : M388() ~ Int {
+		@got := M388_r();
+		return 1;
+	}
+	method : public : M389() ~ Int {
+		@aBase[0] := (@no ? @t : @plain->As(Child<String>)) ?? (@childS2 ?? @plain->As(Other));
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M390() ~ Int {
+		x : Child<String>;
+		x := @no ? (@no ? (@namedC ?? @plain->As(Other)) : (@yes ? @plainC : @plain)) : ((@plain->As(Child<String>) ?? @t) ?? (@plain->As(Other) ?? @plain->As(Child<String>)));
+		@got := x;
+		return 1;
+	}
+	method : public : M391() ~ Int {
+		@aChildS[0] := (@yes ? (@no ? @nilPlain : @nilT) : (@no ? @childI : @plain->As(Other))) ?? (@yes ? (GetChildS() ?? @nilPlain) : @nilT);
+		@got := @aChildS[0];
+		return 1;
+	}
+	method : public : M392_r() ~ Plain {
+		return @no ? (@no ? GetChildS() : @nilChildS) : (@no ? @plainC : @plain->As(T));
+	}
+	method : public : M392() ~ Int {
+		@got := M392_r();
+		return 1;
+	}
+	method : public : M393_r() ~ Plain {
+		return (GetChildS() ?? @plain ?? (@yes ? @nilPlain : @nilT)) ?? ((@no ? @childS : @h->Self()->GetChildS()) ?? (@t ?? @namedC));
+	}
+	method : public : M393() ~ Int {
+		@got := M393_r();
+		return 1;
+	}
+	method : public : M394() ~ Int {
+		x : Base;
+		x := @yes ? @plain->As(Child<String>) : (@plain->As(Other) ?? @nilPlain);
+		@got := x;
+		return 1;
+	}
+	method : public : M395_r() ~ Other {
+		return @yes ? (@yes ? @plain->As(T) : @plain->As(Other)) : (@no ? @plainO : @plainC->As(Child<String>));
+	}
+	method : public : M395() ~ Int {
+		@got := M395_r();
+		return 1;
+	}
+	method : public : M396() ~ Int {
+		x : Box<IntRef> := @boxI ?? @boxI2;
+		@got := x;
+		return 1;
+	}
+	method : public : M397() ~ Int {
+		@fBoxI := @boxI ?? @boxI2;
+		@got := @fBoxI;
+		return 1;
+	}
+	method : public : M398() ~ Int {
+		x : Box<IntRef>;
+		x := @no ? @boxI2 : @boxI2;
+		@got := x;
+		return 1;
+	}
+	method : public : M399() ~ Int {
+		x : Box<IntRef> := @no ? @boxI2 : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M400() ~ Int {
+		@fBoxI := @no ? @boxI2 : Nil;
+		@got := @fBoxI;
+		return 1;
+	}
+	method : public : M401_r() ~ Box<IntRef> {
+		return @boxI2 ?? Nil;
+	}
+	method : public : M401() ~ Int {
+		@got := M401_r();
+		return 1;
+	}
+	method : public : M402() ~ Int {
+		return TakeBoxI(@no ? @nilBoxI : @boxI);
+	}
+	method : public : M403() ~ Int {
+		return TakeBoxI(@nilBoxI ?? @boxI);
+	}
+	method : public : M404() ~ Int {
+		x : Box<IntRef>;
+		x := @nilBoxI ?? @boxI2;
+		@got := x;
+		return 1;
+	}
+	method : public : M405() ~ Int {
+		@aBoxI[0] := @nilBoxI ?? @nilBoxI;
+		@got := @aBoxI[0];
+		return 1;
+	}
+	method : public : M406() ~ Int {
+		@aBoxI[0] := @no ? Nil : @boxI2;
+		@got := @aBoxI[0];
+		return 1;
+	}
+	method : public : M407_r() ~ Box<IntRef> {
+		return @no ? Nil : @nilBoxI;
+	}
+	method : public : M407() ~ Int {
+		@got := M407_r();
+		return 1;
+	}
+	method : public : M408() ~ Int {
+		x : Base := @boxI ?? @boxS;
+		@got := x;
+		return 1;
+	}
+	method : public : M409() ~ Int {
+		x : Base;
+		x := @no ? @boxI : @boxS;
+		@got := x;
+		return 1;
+	}
+	method : public : M410() ~ Int {
+		x : Base;
+		x := @boxI ?? @boxS;
+		@got := x;
+		return 1;
+	}
+	method : public : M411() ~ Int {
+		@aBase[0] := @yes ? @boxI2 : @boxS;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M412() ~ Int {
+		x : Base;
+		x := @boxI2 ?? @boxS;
+		@got := x;
+		return 1;
+	}
+	method : public : M413_r() ~ Base {
+		return @boxI2 ?? Nil;
+	}
+	method : public : M413() ~ Int {
+		@got := M413_r();
+		return 1;
+	}
+	method : public : M414() ~ Int {
+		x : Base := @boxS ?? @boxI;
+		@got := x;
+		return 1;
+	}
+	method : public : M415() ~ Int {
+		return TakeBase(@yes ? @boxS : @boxI);
+	}
+	method : public : M416() ~ Int {
+		@fBase := @boxS ?? @boxI;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M417() ~ Int {
+		x : Base := @yes ? @boxS : @boxI2;
+		@got := x;
+		return 1;
+	}
+	method : public : M418() ~ Int {
+		@fBase := @no ? @boxS : @boxI2;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M419() ~ Int {
+		@fBase := @boxS ?? @boxI2;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M420_r() ~ Base {
+		return @no ? @boxS : @boxS;
+	}
+	method : public : M420() ~ Int {
+		@got := M420_r();
+		return 1;
+	}
+	method : public : M421() ~ Int {
+		x : Base;
+		x := @no ? @boxS : @nilBoxI;
+		@got := x;
+		return 1;
+	}
+	method : public : M422_r() ~ Base {
+		return @boxS ?? @nilBoxI;
+	}
+	method : public : M422() ~ Int {
+		@got := M422_r();
+		return 1;
+	}
+	method : public : M423() ~ Int {
+		return TakeBase(@nilBoxI ?? @boxI2);
+	}
+	method : public : M424() ~ Int {
+		x : Base := @yes ? @nilBoxI : @boxS;
+		@got := x;
+		return 1;
+	}
+	method : public : M425() ~ Int {
+		@fBase := @yes ? @nilBoxI : @boxS;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M426() ~ Int {
+		@aBase[0] := @nilBoxI ?? @boxS;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M427_r() ~ Base {
+		return @no ? Nil : @boxI2;
+	}
+	method : public : M427() ~ Int {
+		@got := M427_r();
+		return 1;
+	}
+	method : public : M428() ~ Int {
+		x := @yes ? @boxS : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M429() ~ Int {
+		x := @yes ? @nilBoxI : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M430() ~ Int {
+		@aBoxI[0] := @yes ? (@yes ? @nilBoxI : Nil) : Nil;
+		@got := @aBoxI[0];
+		return 1;
+	}
+	method : public : M431() ~ Int {
+		x := (@boxI ?? @nilBoxI) ?? (@no ? Nil : @boxI);
+		@got := x;
+		return 1;
+	}
+	method : public : M432() ~ Int {
+		@fBoxI := (@no ? @boxI2 : @boxI) ?? (@boxI2 ?? Nil);
+		@got := @fBoxI;
+		return 1;
+	}
+	method : public : M433() ~ Int {
+		@fBase := @no ? (@yes ? @boxI : @boxS) : (@nilBoxI ?? @boxI2);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M434() ~ Int {
+		return TakeBoxI((@yes ? Nil : @boxI) ?? (@boxI ?? Nil));
+	}
+	method : public : M435() ~ Int {
+		return TakeBase(((@boxS ?? @nilBoxI) ?? (@nilBoxI ?? @nilBoxI)) ?? (@yes ? (@boxI ?? @boxI) : (@boxI ?? @boxS)));
+	}
+	method : public : M436() ~ Int {
+		x : Box<IntRef>;
+		x := @yes ? @boxI2 : (@no ? @boxI2 : @boxI);
+		@got := x;
+		return 1;
+	}
+	method : public : M437() ~ Int {
+		x : Base;
+		x := (@no ? Nil : @boxS) ?? (@nilBoxI ?? @boxS);
+		@got := x;
+		return 1;
+	}
+	method : public : M438() ~ Int {
+		@aBase[0] := @no ? (@no ? (@boxI ?? @boxS) : (@boxI ?? @boxI)) : (@yes ? (@no ? @nilBoxI : @boxS) : (@boxI ?? @boxS));
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M439() ~ Int {
+		return TakeBase((@boxI ?? @nilBoxI) ?? (@yes ? @boxI2 : @boxS));
+	}
+	method : public : M440_r() ~ Box<IntRef> {
+		return @no ? (@yes ? @boxI2 : @boxI) : (@boxI2 ?? @boxI2);
+	}
+	method : public : M440() ~ Int {
+		@got := M440_r();
+		return 1;
+	}
+	method : public : M441() ~ Int {
+		x : Base := (@yes ? @boxS : @boxI) ?? (@boxI2 ?? @boxI2);
+		@got := x;
+		return 1;
+	}
+	method : public : M442() ~ Int {
+		@aBase[0] := @yes ? (@no ? @boxI : @boxI) : (@yes ? @boxS : @boxI);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M443() ~ Int {
+		@fBase := @yes ? (@no ? (@nilBoxI ?? @boxI2) : (@no ? @boxI2 : @nilBoxI)) : ((@boxI ?? @nilBoxI) ?? (@no ? @boxS : @boxI));
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M444() ~ Int {
+		x : Box<IntRef> := @no ? (@yes ? Nil : @boxI2) : (@boxI ?? Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M445_r() ~ Base {
+		return @yes ? @nilBoxI : (@nilBoxI ?? Nil);
+	}
+	method : public : M445() ~ Int {
+		@got := M445_r();
+		return 1;
+	}
+	method : public : M446() ~ Int {
+		x : Base := @nilBoxI ?? (@no ? @boxS : @nilBoxI);
+		@got := x;
+		return 1;
+	}
+	method : public : M447_r() ~ Base {
+		return (@no ? (@nilBoxI ?? @boxS) : (@no ? @boxI : @nilBoxI)) ?? @boxS;
+	}
+	method : public : M447() ~ Int {
+		@got := M447_r();
+		return 1;
+	}
+	method : public : M448() ~ Int {
+		x : Base;
+		x := @boxI2 ?? (@yes ? @boxI : @boxS);
+		@got := x;
+		return 1;
+	}
+	method : public : M449() ~ Int {
+		@aCompare[0] := @no ? @str : @str;
+		@got := @aCompare[0];
+		return 1;
+	}
+	method : public : M450() ~ Int {
+		@fCompare := @str ?? @intref;
+		@got := @fCompare;
+		return 1;
+	}
+	method : public : M451() ~ Int {
+		x : Compare := @str ?? Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M452() ~ Int {
+		x : Compare;
+		x := @no ? @str : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M453() ~ Int {
+		return TakeCompare(@str ?? Nil);
+	}
+	method : public : M454_r() ~ Compare {
+		return @intref ?? @str;
+	}
+	method : public : M454() ~ Int {
+		@got := M454_r();
+		return 1;
+	}
+	method : public : M455() ~ Int {
+		x : Compare;
+		x := @intref ?? Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M456() ~ Int {
+		@fCompare := @yes ? Nil : @str;
+		@got := @fCompare;
+		return 1;
+	}
+	method : public : M457() ~ Int {
+		return TakeCompare(@yes ? Nil : @intref);
+	}
+	method : public : M458() ~ Int {
+		x : Compare := @no ? Nil : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M459_r() ~ Compare {
+		return @no ? Nil : Nil;
+	}
+	method : public : M459() ~ Int {
+		@got := M459_r();
+		return 1;
+	}
+	method : public : M460() ~ Int {
+		x : Base;
+		x := @no ? @str : @nilU;
+		@got := x;
+		return 1;
+	}
+	method : public : M461() ~ Int {
+		x : Base;
+		x := @str ?? @nilU;
+		@got := x;
+		return 1;
+	}
+	method : public : M462_r() ~ Base {
+		return @str ?? Nil;
+	}
+	method : public : M462() ~ Int {
+		@got := M462_r();
+		return 1;
+	}
+	method : public : M463() ~ Int {
+		x : Base := @intref ?? @u;
+		@got := x;
+		return 1;
+	}
+	method : public : M464() ~ Int {
+		@fBase := @yes ? @intref : @u;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M465() ~ Int {
+		x : Base;
+		x := @intref ?? @u;
+		@got := x;
+		return 1;
+	}
+	method : public : M466() ~ Int {
+		x : Base := @yes ? @u : @str;
+		@got := x;
+		return 1;
+	}
+	method : public : M467() ~ Int {
+		@fBase := @no ? @u : @str;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M468() ~ Int {
+		@fBase := @u ?? @str;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M469() ~ Int {
+		x : Base := @yes ? @u : @intref;
+		@got := x;
+		return 1;
+	}
+	method : public : M470() ~ Int {
+		x : Base;
+		x := @yes ? @u : @intref;
+		@got := x;
+		return 1;
+	}
+	method : public : M471() ~ Int {
+		@fBase := @u ?? @intref;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M472() ~ Int {
+		x : Base := @nilU ?? @str;
+		@got := x;
+		return 1;
+	}
+	method : public : M473() ~ Int {
+		@aBase[0] := @yes ? @nilU : @str;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M474() ~ Int {
+		return TakeBase(@no ? @nilU : @intref);
+	}
+	method : public : M475() ~ Int {
+		@aBase[0] := @nilU ?? @intref;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M476_r() ~ Base {
+		return @no ? Nil : @nilU;
+	}
+	method : public : M476() ~ Int {
+		@got := M476_r();
+		return 1;
+	}
+	method : public : M477() ~ Int {
+		x : U;
+		x := @yes ? @u : @u;
+		@got := x;
+		return 1;
+	}
+	method : public : M478() ~ Int {
+		@fU := @u ?? @u;
+		@got := @fU;
+		return 1;
+	}
+	method : public : M479() ~ Int {
+		x : U := @u ?? @nilU;
+		@got := x;
+		return 1;
+	}
+	method : public : M480() ~ Int {
+		x : U;
+		x := @u ?? @nilU;
+		@got := x;
+		return 1;
+	}
+	method : public : M481_r() ~ U {
+		return @u ?? Nil;
+	}
+	method : public : M481() ~ Int {
+		@got := M481_r();
+		return 1;
+	}
+	method : public : M482() ~ Int {
+		return TakeU(@nilU ?? @u);
+	}
+	method : public : M483_r() ~ U {
+		return @yes ? @nilU : Nil;
+	}
+	method : public : M483() ~ Int {
+		@got := M483_r();
+		return 1;
+	}
+	method : public : M484() ~ Int {
+		@fU := @no ? Nil : @u;
+		@got := @fU;
+		return 1;
+	}
+	method : public : M485() ~ Int {
+		x : U := @no ? Nil : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M486() ~ Int {
+		return TakeU(@yes ? Nil : Nil);
+	}
+	method : public : M487_r() ~ String {
+		return @no ? @str : @str;
+	}
+	method : public : M487() ~ Int {
+		@got := M487_r();
+		return 1;
+	}
+	method : public : M488() ~ Int {
+		@aString[0] := @str ?? @str;
+		@got := @aString[0];
+		return 1;
+	}
+	method : public : M489() ~ Int {
+		x : String := @yes ? @str : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M490() ~ Int {
+		x : String := @str ?? Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M491() ~ Int {
+		x : String;
+		x := @yes ? @str : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M492() ~ Int {
+		return TakeString(@str ?? Nil);
+	}
+	method : public : M493() ~ Int {
+		@aString[0] := @yes ? Nil : @str;
+		@got := @aString[0];
+		return 1;
+	}
+	method : public : M494() ~ Int {
+		x := @no ? @str : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M495() ~ Int {
+		x := @yes ? @u : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M496() ~ Int {
+		x := @yes ? Nil : @intref;
+		@got := x;
+		return 1;
+	}
+	method : public : M497_r() ~ Base {
+		return @u ?? (@str ?? @intref);
+	}
+	method : public : M497() ~ Int {
+		@got := M497_r();
+		return 1;
+	}
+	method : public : M498() ~ Int {
+		@fCompare := @yes ? (@intref ?? Nil ?? (@intref ?? Nil)) : (@str ?? (@no ? @intref : @str));
+		@got := @fCompare;
+		return 1;
+	}
+	method : public : M499() ~ Int {
+		x : Compare := @str ?? (@yes ? (@yes ? @str : Nil) : (@no ? Nil : @str));
+		@got := x;
+		return 1;
+	}
+	method : public : M500() ~ Int {
+		@aBase[0] := @no ? @u : (@yes ? @str : (@u ?? @str));
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M501() ~ Int {
+		return TakeBase(@no ? ((@no ? @str : @nilU) ?? (@yes ? @nilU : @nilU)) : (@str ?? Nil ?? (@intref ?? @u)));
+	}
+	method : public : M502() ~ Int {
+		x : Base;
+		x := @nilU ?? (@no ? @str : @u);
+		@got := x;
+		return 1;
+	}
+	method : public : M503() ~ Int {
+		return TakeU((@yes ? Nil : @nilU) ?? (@no ? @u : @u));
+	}
+	method : public : M504() ~ Int {
+		@fBase := @yes ? (@yes ? (@intref ?? @u) : @u) : (@yes ? (@nilU ?? Nil) : (@u ?? @str));
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M505() ~ Int {
+		x : Base := @yes ? (@yes ? Nil : @u) : (@no ? @u : @str);
+		@got := x;
+		return 1;
+	}
+	method : public : M506() ~ Int {
+		return TakeCompare(@no ? (@str ?? @str) : (@intref ?? Nil));
+	}
+	method : public : M507() ~ Int {
+		@aCompare[0] := @yes ? (@str ?? @str) : @str;
+		@got := @aCompare[0];
+		return 1;
+	}
+	method : public : M508() ~ Int {
+		x : Base;
+		x := @yes ? @str : (@yes ? @nilU : Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M509() ~ Int {
+		x : Base := @no ? (@yes ? @nilU : @intref) : (@str ?? @str);
+		@got := x;
+		return 1;
+	}
+	method : public : M510() ~ Int {
+		x := @str ?? @str ?? (@no ? Nil : @str);
+		@got := x;
+		return 1;
+	}
+	method : public : M511() ~ Int {
+		@fBase := @no ? (@yes ? (@intref ?? @intref) : (@no ? Nil : @u)) : ((@no ? @intref : @u) ?? (@str ?? @intref));
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M512() ~ Int {
+		x : U := @nilU ?? @nilU ?? (@u ?? Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M513_r() ~ Base {
+		return @intref ?? (@nilU ?? @str);
+	}
+	method : public : M513() ~ Int {
+		@got := M513_r();
+		return 1;
+	}
+	method : public : M514() ~ Int {
+		@aBase[0] := @yes ? (@str ?? @nilU) : (@u ?? @nilU);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M515() ~ Int {
+		return TakeBase(@no ? (@no ? @intref : Nil) : (@yes ? @nilU : @nilU));
+	}
+	method : public : M516() ~ Int {
+		x := @u ?? @u ?? @u;
+		@got := x;
+		return 1;
+	}
+	method : public : M517() ~ Int {
+		@fVecS := @no ? @vec : @vec;
+		@got := @fVecS;
+		return 1;
+	}
+	method : public : M518() ~ Int {
+		@aVecS[0] := @vec ?? @vec2;
+		@got := @aVecS[0];
+		return 1;
+	}
+	method : public : M519() ~ Int {
+		@aVecS[0] := @yes ? @vec : Nil;
+		@got := @aVecS[0];
+		return 1;
+	}
+	method : public : M520() ~ Int {
+		@fVecS := @vec ?? Nil;
+		@got := @fVecS;
+		return 1;
+	}
+	method : public : M521_r() ~ Vector<String> {
+		return @vec2 ?? @vec2;
+	}
+	method : public : M521() ~ Int {
+		@got := M521_r();
+		return 1;
+	}
+	method : public : M522() ~ Int {
+		x : Vector<String> := @no ? @vec2 : @nilVec;
+		@got := x;
+		return 1;
+	}
+	method : public : M523() ~ Int {
+		x : Vector<String> := @nilVec ?? @vec;
+		@got := x;
+		return 1;
+	}
+	method : public : M524() ~ Int {
+		x : Vector<String>;
+		x := @nilVec ?? @vec2;
+		@got := x;
+		return 1;
+	}
+	method : public : M525() ~ Int {
+		return TakeVecS(@yes ? @nilVec : @nilVec);
+	}
+	method : public : M526() ~ Int {
+		return TakeVecS(@nilVec ?? @nilVec);
+	}
+	method : public : M527_r() ~ Vector<String> {
+		return @yes ? @nilVec : Nil;
+	}
+	method : public : M527() ~ Int {
+		@got := M527_r();
+		return 1;
+	}
+	method : public : M528() ~ Int {
+		x : Vector<String>;
+		x := @no ? Nil : @nilVec;
+		@got := x;
+		return 1;
+	}
+	method : public : M529() ~ Int {
+		x : Base := @vec ?? @vec2;
+		@got := x;
+		return 1;
+	}
+	method : public : M530_r() ~ Base {
+		return @no ? @vec : @nilVec;
+	}
+	method : public : M530() ~ Int {
+		@got := M530_r();
+		return 1;
+	}
+	method : public : M531() ~ Int {
+		@aBase[0] := @vec ?? @nilVec;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M532() ~ Int {
+		x : Base := @no ? @vec : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M533_r() ~ Base {
+		return @no ? @vec2 : @vec;
+	}
+	method : public : M533() ~ Int {
+		@got := M533_r();
+		return 1;
+	}
+	method : public : M534() ~ Int {
+		@aBase[0] := @no ? @vec2 : @nilVec;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M535() ~ Int {
+		x : Base;
+		x := @no ? @vec2 : Nil;
+		@got := x;
+		return 1;
+	}
+	method : public : M536_r() ~ Base {
+		return @nilVec ?? @vec;
+	}
+	method : public : M536() ~ Int {
+		@got := M536_r();
+		return 1;
+	}
+	method : public : M537() ~ Int {
+		return TakeBase(@yes ? @nilVec : @nilVec);
+	}
+	method : public : M538() ~ Int {
+		@fBase := @nilVec ?? @nilVec;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M539() ~ Int {
+		return TakeBase(@nilVec ?? Nil);
+	}
+	method : public : M540() ~ Int {
+		@fBase := @no ? Nil : @vec2;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M541() ~ Int {
+		x := @yes ? @nilVec : @vec2;
+		@got := x;
+		return 1;
+	}
+	method : public : M542() ~ Int {
+		@fBase := (@nilVec ?? Nil) ?? @vec;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M543_r() ~ Vector<String> {
+		return @vec ?? Nil ?? (@vec2 ?? Nil);
+	}
+	method : public : M543() ~ Int {
+		@got := M543_r();
+		return 1;
+	}
+	method : public : M544() ~ Int {
+		@aBase[0] := (@vec2 ?? @vec) ?? (@yes ? @vec2 : @vec2);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M545_r() ~ Base {
+		return @yes ? @nilVec : (@yes ? @nilVec : @nilVec);
+	}
+	method : public : M545() ~ Int {
+		@got := M545_r();
+		return 1;
+	}
+	method : public : M546() ~ Int {
+		@aVecS[0] := (@vec2 ?? @vec2) ?? (@vec ?? Nil);
+		@got := @aVecS[0];
+		return 1;
+	}
+	method : public : M547() ~ Int {
+		return TakeVecS(@nilVec ?? @vec ?? (@yes ? @vec2 : @nilVec));
+	}
+	method : public : M548() ~ Int {
+		x : Vector<String>;
+		x := ((@no ? @nilVec : @nilVec) ?? (@no ? @vec : @vec)) ?? @vec2;
+		@got := x;
+		return 1;
+	}
+	method : public : M549() ~ Int {
+		x : Base;
+		x := @yes ? (@no ? @vec : @nilVec) : (@no ? @nilVec : @vec);
+		@got := x;
+		return 1;
+	}
+	method : public : M550_r() ~ Base {
+		return @vec ?? @nilVec ?? (@no ? Nil : @vec);
+	}
+	method : public : M550() ~ Int {
+		@got := M550_r();
+		return 1;
+	}
+	method : public : M551() ~ Int {
+		return TakeBase(@no ? (@vec2 ?? @vec) : @nilVec);
+	}
+	method : public : M552() ~ Int {
+		x := @nilVec ?? Nil ?? @vec ?? @vec;
+		@got := x;
+		return 1;
+	}
+	method : public : M553() ~ Int {
+		x : Base := @no ? (@no ? (@yes ? @vec : @vec2) : (@no ? @vec2 : @vec2)) : (@vec ?? @vec ?? Nil);
+		@got := x;
+		return 1;
+	}
+	method : public : M554() ~ Int {
+		x : Vector<String> := @no ? ((@no ? Nil : @vec2) ?? (@no ? @vec2 : @vec)) : (@yes ? (@yes ? @vec2 : @vec2) : (@yes ? @vec2 : @vec));
+		@got := x;
+		return 1;
+	}
+	method : public : M555() ~ Int {
+		@fVecS := (@no ? (@yes ? @vec : @vec2) : (@yes ? @vec2 : @vec)) ?? Nil;
+		@got := @fVecS;
+		return 1;
+	}
+	method : public : M556() ~ Int {
+		@aBase[0] := @childS ?? @nilBoxI;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M557() ~ Int {
+		@aBase[0] := @yes ? @childS : @other;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M558() ~ Int {
+		@fBase := @boxI ?? @plain;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M559() ~ Int {
+		x : Base := @boxI ?? @t;
+		@got := x;
+		return 1;
+	}
+	method : public : M560() ~ Int {
+		return TakeBase(@yes ? @vec : @str);
+	}
+	method : public : M561_r() ~ Base {
+		return @vec ?? @u;
+	}
+	method : public : M561() ~ Int {
+		@got := M561_r();
+		return 1;
+	}
+	method : public : M562() ~ Int {
+		x : Base := @no ? @vec : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M563() ~ Int {
+		return TakeBase(@str ?? @childS);
+	}
+	method : public : M564() ~ Int {
+		return TakeBase(@no ? @str : @nilChildS);
+	}
+	method : public : M565() ~ Int {
+		x : Base := @t ?? @vec;
+		@got := x;
+		return 1;
+	}
+	method : public : M566() ~ Int {
+		@fBase := @yes ? @t : @vec;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M567() ~ Int {
+		@fBase := @u ?? @childS;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M568_r() ~ Base {
+		return @u ?? @plain;
+	}
+	method : public : M568() ~ Int {
+		@got := M568_r();
+		return 1;
+	}
+	method : public : M569() ~ Int {
+		return TakeBase(@u ?? @other);
+	}
+	method : public : M570_r() ~ Base {
+		return @yes ? @nilChildS : @boxI;
+	}
+	method : public : M570() ~ Int {
+		@got := M570_r();
+		return 1;
+	}
+	method : public : M571() ~ Int {
+		@aBase[0] := @nilChildS ?? @t;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M572() ~ Int {
+		x : Base := @yes ? @nilChildS : @u;
+		@got := x;
+		return 1;
+	}
+	method : public : M573() ~ Int {
+		@aBase[0] := @no ? @nilChildS : @u;
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M574() ~ Int {
+		x : Base;
+		x := @yes ? @nilBoxI : @t;
+		@got := x;
+		return 1;
+	}
+	method : public : M575() ~ Int {
+		x : Base;
+		x := @nilBoxI ?? @t;
+		@got := x;
+		return 1;
+	}
+	method : public : M576() ~ Int {
+		@fBase := @no ? @nilBoxI : @nilChildS;
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M577() ~ Int {
+		x : Base;
+		x := @nilBoxI ?? @nilChildS;
+		@got := x;
+		return 1;
+	}
+	method : public : M578() ~ Int {
+		x : Base;
+		x := @no ? @nilBoxI : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M579_r() ~ Base {
+		return @no ? @other : @childS;
+	}
+	method : public : M579() ~ Int {
+		@got := M579_r();
+		return 1;
+	}
+	method : public : M580() ~ Int {
+		@aBase[0] := @yes ? (@t ?? Nil) : (@other ?? @vec);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M581() ~ Int {
+		x := (@no ? @nilBoxI : @nilBoxI) ?? (@nilBoxI ?? @nilBoxI);
+		@got := x;
+		return 1;
+	}
+	method : public : M582() ~ Int {
+		x : Base;
+		x := ((@no ? Nil : @childS) ?? (@nilBoxI ?? @vec)) ?? ((@str ?? @childS) ?? (@nilChildS ?? @nilChildS));
+		@got := x;
+		return 1;
+	}
+	method : public : M583() ~ Int {
+		@fBase := @yes ? (@u ?? @plain) : (@plain ?? @u);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M584() ~ Int {
+		@fBase := @no ? (@boxI ?? @u) : (@childS ?? @nilBoxI);
+		@got := @fBase;
+		return 1;
+	}
+	method : public : M585() ~ Int {
+		@aBase[0] := @vec ?? (@nilChildS ?? Nil);
+		@got := @aBase[0];
+		return 1;
+	}
+	method : public : M586() ~ Int {
+		x : Base := @yes ? (@str ?? @other) : (@yes ? @u : @u);
+		@got := x;
+		return 1;
+	}
+	method : public : M587_r() ~ Base {
+		return (@yes ? (@vec ?? @vec) : (@no ? @vec : @nilBoxI)) ?? (@no ? @nilBoxI : (@yes ? @vec : @u));
+	}
+	method : public : M587() ~ Int {
+		@got := M587_r();
+		return 1;
+	}
+	method : public : M588() ~ Int {
+		x := @yes ? (@yes ? @plain : @childS) : @other;
+		@got := x;
+		return 1;
+	}
+	method : public : M589() ~ Int {
+		x := @yes ? (@t ?? @t) : (@yes ? @t : @t);
+		@got := x;
+		return 1;
+	}
+	method : public : M590() ~ Int {
+		x : Base;
+		x := @no ? (@yes ? (@u ?? @str) : (@yes ? @other : @vec)) : (@yes ? (@yes ? @u : @nilBoxI) : (@plain ?? @nilChildS));
+		@got := x;
+		return 1;
+	}
+	method : public : M591_r() ~ Base {
+		return (@yes ? @nilChildS : @nilBoxI) ?? (@boxI ?? @t);
+	}
+	method : public : M591() ~ Int {
+		@got := M591_r();
+		return 1;
+	}
+	method : public : M592() ~ Int {
+		return TakeBase(@nilBoxI ?? @nilChildS ?? @t);
+	}
+	method : public : M593() ~ Int {
+		x : Base := (@nilBoxI ?? @other) ?? (@nilBoxI ?? @vec);
+		@got := x;
+		return 1;
+	}
+	method : public : M594() ~ Int {
+		return TakeBase(@no ? (@boxI ?? @str) : (@yes ? @vec : @t));
+	}
+}
+
+class ChoiceAskedClassGeneric {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		m := M->New(Other->New(), Other->New(), "u")<Other, String>;
+		r : Int;
+		r := m?->ReviewConditional();
+		Show("ReviewConditional", r, 1, m->Is(0), "Plain := @no ? @childS : @plain");
+		r := m?->ReviewCoalesce();
+		Show("ReviewCoalesce", r, 1, m->Is(0), "Plain := @nilChildS ?? @plain");
+		r := m?->ReviewConditionalFirst();
+		Show("ReviewConditionalFirst", r, 1, m->Is(4), "Plain := @yes ? @childS : @plain");
+		r := m?->GenericAndPlainSiblings();
+		Show("GenericAndPlainSiblings", r, 1, m->Is(1), "Plain := @yes ? @other : @childS");
+		r := m?->GenericAndPlainSiblingsSecond();
+		Show("GenericAndPlainSiblingsSecond", r, 1, m->Is(4), "Named := @no ? @other : @childS");
+		r := m?->TwoInstancesAsParent();
+		Show("TwoInstancesAsParent", r, 1, m->Is(6), "Plain := @no ? @childS : @childI");
+		r := m?->TwoInstancesCoalesce();
+		Show("TwoInstancesCoalesce", r, 1, m->Is(6), "Base := @nilChildS ?? @childI");
+		r := m?->ContainersAsBase();
+		Show("ContainersAsBase", r, 1, m->Is(18), "Base := @no ? @boxI : @vec");
+		r := m?->ReturnGenericAsParent();
+		Show("ReturnGenericAsParent", r, 1, m->Is(4), "Plain := @yes ? @childS : @plain");
+		r := m?->ElementHeldToTypeArguments();
+		Show("ElementHeldToTypeArguments", r, 0, m->Is(-1), "Child<String> := @nilPlain ?? @childI");
+		r := m?->ElementOfTheInstance();
+		Show("ElementOfTheInstance", r, 1, m->Is(2), "Child<String> := @nilPlain ?? @plainC");
+		r := m?->ParameterValueAsBound();
+		Show("ParameterValueAsBound", r, 1, m->Is(13), "Plain := @yes ? @t : @plain");
+		r := m?->ParameterValueAsBoundSecond();
+		Show("ParameterValueAsBoundSecond", r, 1, m->Is(0), "Plain := @nilT ?? @plain");
+		r := m?->UnboundedParameterAsBase();
+		Show("UnboundedParameterAsBase", r, 1, m->Is(4), "Base := @no ? @u : @childS");
+		r := m?->CastToInstanceChecked();
+		Show("CastToInstanceChecked", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Child<String>) : @plain");
+		r := m?->InferredFirstIsGeneric();
+		Show("InferredFirstIsGeneric", r, 1, m->Is(2), "@no ? @childS : @plainC");
+		r := m?->InferredFirstIsGenericFails();
+		Show("InferredFirstIsGenericFails", r, 0, m->Is(-1), "@no ? @childS : @plain");
+		r := m?->M0();
+		Show("M0", r, 1, m->Is(7), "Plain := @no ? @plain : @namedC");
+		r := m?->M1();
+		Show("M1", r, 1, m->Is(1), "Plain := @yes ? @other : @childS2");
+		r := m?->M2();
+		Show("M2", r, 1, m->Is(1), "Plain := @other ?? @childS2");
+		r := m?->M3();
+		Show("M3", r, 1, m->Is(1), "Plain := @other ?? @namedC");
+		r := m?->M4();
+		Show("M4", r, 1, m->Is(1), "Plain := @other ?? GetChildS()");
+		r := m?->M5();
+		Show("M5", r, 1, m->Is(1), "Plain := @yes ? @other : @h->Self()->GetChildS()");
+		r := m?->M6();
+		Show("M6", r, 1, m->Is(1), "Plain := @other ?? @plainC->As(Child<String>)");
+		r := m?->M7();
+		Show("M7", r, 1, m->Is(1), "Plain := @other ?? @plain->As(Child<String>)");
+		r := m?->M8();
+		Show("M8", r, 1, m->Is(7), "Plain := @no ? @plainO : @namedC");
+		r := m?->M9();
+		Show("M9", r, 1, m->Is(3), "Plain := @plainO ?? @namedC");
+		r := m?->M10();
+		Show("M10", r, 1, m->Is(4), "Plain := @yes ? @childS : @namedC");
+		r := m?->M11();
+		Show("M11", r, 0, m->Is(-1), "Plain := @no ? @childS : @plain->As(Other)");
+		r := m?->M12();
+		Show("M12", r, 1, m->Is(3), "Plain := @no ? @childS : @plainO->As(T)");
+		r := m?->M13();
+		Show("M13", r, 1, m->Is(5), "Plain := @childS2 ?? @other");
+		r := m?->M14();
+		Show("M14", r, 1, m->Is(5), "Plain := @yes ? @childS2 : @plain->As(Other)");
+		r := m?->M15();
+		Show("M15", r, 1, m->Is(5), "Plain := @childS2 ?? @plain->As(Other)");
+		r := m?->M16();
+		Show("M16", r, 1, m->Is(6), "Plain := @childI ?? @other");
+		r := m?->M17();
+		Show("M17", r, 1, m->Is(2), "Plain := @no ? @childI : @plainC");
+		r := m?->M18();
+		Show("M18", r, 1, m->Is(6), "Plain := @childI ?? @childS2");
+		r := m?->M19();
+		Show("M19", r, 1, m->Is(6), "Plain := @childI ?? @nilChildS");
+		r := m?->M20();
+		Show("M20", r, 1, m->Is(7), "Plain := @no ? @childI : @namedC");
+		r := m?->M21();
+		Show("M21", r, 1, m->Is(6), "Plain := @childI ?? @namedC");
+		r := m?->M22();
+		Show("M22", r, 1, m->Is(6), "Plain := @yes ? @childI : @h->Self()->GetChildS()");
+		r := m?->M23();
+		Show("M23", r, 1, m->Is(6), "Plain := @yes ? @childI : @plain->As(Child<String>)");
+		r := m?->M24();
+		Show("M24", r, 1, m->Is(0), "Plain := @nilChildS ?? @plain");
+		r := m?->M25();
+		Show("M25", r, 0, m->Is(-1), "Plain := @no ? @nilChildS : @plain->As(Other)");
+		r := m?->M26();
+		Show("M26", r, 1, m->Is(6), "Plain := @no ? Nil : @childI");
+		r := m?->M27();
+		Show("M27", r, 1, m->Is(7), "Plain := @namedC ?? @other");
+		r := m?->M28();
+		Show("M28", r, 1, m->Is(7), "Plain := @namedC ?? @childS");
+		r := m?->M29();
+		Show("M29", r, 1, m->Is(5), "Plain := @no ? @namedC : @childS2");
+		r := m?->M30();
+		Show("M30", r, 1, m->Is(7), "Plain := @namedC ?? @plain->As(Child<String>)");
+		r := m?->M31();
+		Show("M31", r, 1, m->Is(8), "Plain := @yes ? GetChildS() : @other");
+		r := m?->M32();
+		Show("M32", r, 0, m->Is(-1), "Plain := @no ? GetChildS() : @plain->As(Other)");
+		r := m?->M33();
+		Show("M33", r, 1, m->Is(8), "Plain := GetChildS() ?? @plain->As(Other)");
+		r := m?->M34();
+		Show("M34", r, 1, m->Is(3), "Plain := @no ? GetChildS() : @plainO->As(T)");
+		r := m?->M35();
+		Show("M35", r, 1, m->Is(9), "Plain := @h->Self()->GetChildS() ?? @plain->As(Other)");
+		r := m?->M36();
+		Show("M36", r, 1, m->Is(2), "Plain := @yes ? @plainC->As(Child<String>) : @plainC");
+		r := m?->M37();
+		Show("M37", r, 1, m->Is(2), "Plain := @plainC->As(Child<String>) ?? @namedC");
+		r := m?->M38();
+		Show("M38", r, 1, m->Is(0), "Plain := @no ? @plain->As(Child<String>) : @plain");
+		r := m?->M39();
+		Show("M39", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? @other");
+		r := m?->M40();
+		Show("M40", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Child<String>) : @nilChildS");
+		r := m?->M41();
+		Show("M41", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M42();
+		Show("M42", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M43();
+		Show("M43", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Other) : @childS2");
+		r := m?->M44();
+		Show("M44", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @childS2");
+		r := m?->M45();
+		Show("M45", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Other) : @childI");
+		r := m?->M46();
+		Show("M46", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @childI");
+		r := m?->M47();
+		Show("M47", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Other) : @nilChildS");
+		r := m?->M48();
+		Show("M48", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @nilChildS");
+		r := m?->M49();
+		Show("M49", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Other) : GetChildS()");
+		r := m?->M50();
+		Show("M50", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? GetChildS()");
+		r := m?->M51();
+		Show("M51", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? GetChildS()");
+		r := m?->M52();
+		Show("M52", r, 0, m->Is(-1), "Plain := @yes ? @plain->As(Other) : @h->Self()->GetChildS()");
+		r := m?->M53();
+		Show("M53", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @h->Self()->GetChildS()");
+		r := m?->M54();
+		Show("M54", r, 0, m->Is(-1), "Plain := @no ? @plain->As(Other) : @plain->As(Child<String>)");
+		r := m?->M55();
+		Show("M55", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @plain->As(Child<String>)");
+		r := m?->M56();
+		Show("M56", r, 1, m->Is(3), "Plain := @yes ? @plainO->As(T) : @namedC");
+		r := m?->M57();
+		Show("M57", r, 0, m->Is(-1), "Plain := @plain->As(T) ?? @plain->As(Other)");
+		r := m?->M58();
+		Show("M58", r, 0, m->Is(-1), "Plain := @no ? @plain->As(T) : @plain->As(T)");
+		r := m?->M59();
+		Show("M59", r, 1, m->Is(1), "Named := @other ?? GetChildS()");
+		r := m?->M60();
+		Show("M60", r, 1, m->Is(1), "Named := @yes ? @other : @h->Self()->GetChildS()");
+		r := m?->M61();
+		Show("M61", r, 1, m->Is(1), "Named := @other ?? @h->Self()->GetChildS()");
+		r := m?->M62();
+		Show("M62", r, 1, m->Is(1), "Named := @yes ? @other : @plain->As(Child<String>)");
+		r := m?->M63();
+		Show("M63", r, 0, m->Is(-1), "Named := @no ? @other : @plain->As(Child<String>)");
+		r := m?->M64();
+		Show("M64", r, 1, m->Is(1), "Named := @no ? @childS : @other");
+		r := m?->M65();
+		Show("M65", r, 1, m->Is(5), "Named := @yes ? @childS2 : @other");
+		r := m?->M66();
+		Show("M66", r, 1, m->Is(5), "Named := @yes ? @childS2 : @childI");
+		r := m?->M67();
+		Show("M67", r, 1, m->Is(5), "Named := @childS2 ?? @childI");
+		r := m?->M68();
+		Show("M68", r, 1, m->Is(0), "Named := @no ? @childI : @plain");
+		r := m?->M69();
+		Show("M69", r, 1, m->Is(6), "Named := @childI ?? @other");
+		r := m?->M70();
+		Show("M70", r, 1, m->Is(6), "Named := @yes ? @childI : @childS");
+		r := m?->M71();
+		Show("M71", r, 1, m->Is(6), "Named := @childI ?? @childS2");
+		r := m?->M72();
+		Show("M72", r, 1, m->Is(6), "Named := @childI ?? @nilChildS");
+		r := m?->M73();
+		Show("M73", r, 1, m->Is(6), "Named := @childI ?? @plain->As(Child<String>)");
+		r := m?->M74();
+		Show("M74", r, 1, m->Is(1), "Named := @nilChildS ?? @other");
+		r := m?->M75();
+		Show("M75", r, 1, m->Is(6), "Named := @no ? @nilChildS : @childI");
+		r := m?->M76();
+		Show("M76", r, 0, m->Is(-1), "Named := @nilChildS ?? @plain->As(Other)");
+		r := m?->M77();
+		Show("M77", r, 1, m->Is(13), "Named := @nilChildS ?? @t");
+		r := m?->M78();
+		Show("M78", r, 1, m->Is(0), "Named := @no ? GetChildS() : @plain");
+		r := m?->M79();
+		Show("M79", r, 1, m->Is(8), "Named := @yes ? GetChildS() : @other");
+		r := m?->M80();
+		Show("M80", r, 1, m->Is(8), "Named := GetChildS() ?? @childI");
+		r := m?->M81();
+		Show("M81", r, 1, m->Is(3), "Named := @no ? @h->Self()->GetChildS() : @plainO");
+		r := m?->M82();
+		Show("M82", r, 0, m->Is(-1), "Named := @no ? @h->Self()->GetChildS() : @plain->As(Other)");
+		r := m?->M83();
+		Show("M83", r, 1, m->Is(2), "Named := @plainC->As(Child<String>) ?? @other");
+		r := m?->M84();
+		Show("M84", r, 1, m->Is(2), "Named := @plainC->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M85();
+		Show("M85", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Child<String>) : @other");
+		r := m?->M86();
+		Show("M86", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Child<String>) : @other");
+		r := m?->M87();
+		Show("M87", r, 0, m->Is(-1), "Named := @plain->As(Child<String>) ?? @other");
+		r := m?->M88();
+		Show("M88", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Child<String>) : @plain->As(Other)");
+		r := m?->M89();
+		Show("M89", r, 0, m->Is(-1), "Named := @plain->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M90();
+		Show("M90", r, 1, m->Is(14), "Named := @no ? @plain->As(Child<String>) : @t2");
+		r := m?->M91();
+		Show("M91", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @childS");
+		r := m?->M92();
+		Show("M92", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @childS2");
+		r := m?->M93();
+		Show("M93", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @childI");
+		r := m?->M94();
+		Show("M94", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Other) : @childI");
+		r := m?->M95();
+		Show("M95", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @childI");
+		r := m?->M96();
+		Show("M96", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Other) : @nilChildS");
+		r := m?->M97();
+		Show("M97", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Other) : GetChildS()");
+		r := m?->M98();
+		Show("M98", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? GetChildS()");
+		r := m?->M99();
+		Show("M99", r, 0, m->Is(-1), "Named := @yes ? @plain->As(Other) : @h->Self()->GetChildS()");
+		r := m?->M100();
+		Show("M100", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @plainC->As(Child<String>)");
+		r := m?->M101();
+		Show("M101", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @plain->As(Child<String>)");
+		r := m?->M102();
+		Show("M102", r, 0, m->Is(-1), "Named := @yes ? @plain->As(T) : @other");
+		r := m?->M103();
+		Show("M103", r, 1, m->Is(5), "Base := @no ? @other : @childS2");
+		r := m?->M104();
+		Show("M104", r, 1, m->Is(1), "Base := @other ?? @childS2");
+		r := m?->M105();
+		Show("M105", r, 1, m->Is(1), "Base := @yes ? @other : @childI");
+		r := m?->M106();
+		Show("M106", r, 1, m->Is(1), "Base := @other ?? GetChildS()");
+		r := m?->M107();
+		Show("M107", r, 1, m->Is(1), "Base := @other ?? @h->Self()->GetChildS()");
+		r := m?->M108();
+		Show("M108", r, 1, m->Is(1), "Base := @yes ? @other : @plain->As(Child<String>)");
+		r := m?->M109();
+		Show("M109", r, 1, m->Is(4), "Base := @yes ? @childS : @plain->As(T)");
+		r := m?->M110();
+		Show("M110", r, 0, m->Is(-1), "Base := @no ? @childS2 : @plain->As(Other)");
+		r := m?->M111();
+		Show("M111", r, 0, m->Is(-1), "Base := @no ? @childS2 : @plain->As(Other)");
+		r := m?->M112();
+		Show("M112", r, 1, m->Is(14), "Base := @no ? @childS2 : @t2");
+		r := m?->M113();
+		Show("M113", r, 1, m->Is(6), "Base := @childI ?? GetChildS()");
+		r := m?->M114();
+		Show("M114", r, 1, m->Is(9), "Base := @no ? @childI : @h->Self()->GetChildS()");
+		r := m?->M115();
+		Show("M115", r, 1, m->Is(6), "Base := @childI ?? @plainC->As(Child<String>)");
+		r := m?->M116();
+		Show("M116", r, 1, m->Is(6), "Base := @yes ? @childI : @plain->As(Child<String>)");
+		r := m?->M117();
+		Show("M117", r, 1, m->Is(6), "Base := @childI ?? @plain->As(Child<String>)");
+		r := m?->M118();
+		Show("M118", r, 0, m->Is(-1), "Base := @no ? @childI : @plain->As(Other)");
+		r := m?->M119();
+		Show("M119", r, 1, m->Is(3), "Base := @nilChildS ?? @plainO");
+		r := m?->M120();
+		Show("M120", r, 1, m->Is(7), "Base := @nilChildS ?? @namedC");
+		r := m?->M121();
+		Show("M121", r, 0, m->Is(-1), "Base := @nilChildS ?? @plain->As(Child<String>)");
+		r := m?->M122();
+		Show("M122", r, 0, m->Is(-1), "Base := @nilChildS ?? @plain->As(Other)");
+		r := m?->M123();
+		Show("M123", r, 1, m->Is(3), "Base := @nilChildS ?? @plainO->As(T)");
+		r := m?->M124();
+		Show("M124", r, 1, m->Is(8), "Base := @yes ? GetChildS() : @other");
+		r := m?->M125();
+		Show("M125", r, 1, m->Is(8), "Base := GetChildS() ?? @plainC");
+		r := m?->M126();
+		Show("M126", r, 0, m->Is(-1), "Base := @no ? GetChildS() : @plain->As(Other)");
+		r := m?->M127();
+		Show("M127", r, 1, m->Is(14), "Base := @no ? GetChildS() : @t2");
+		r := m?->M128();
+		Show("M128", r, 1, m->Is(3), "Base := @no ? GetChildS() : @plainO->As(T)");
+		r := m?->M129();
+		Show("M129", r, 0, m->Is(-1), "Base := @no ? GetChildS() : @plain->As(T)");
+		r := m?->M130();
+		Show("M130", r, 1, m->Is(9), "Base := @h->Self()->GetChildS() ?? @plain->As(Other)");
+		r := m?->M131();
+		Show("M131", r, 0, m->Is(-1), "Base := @no ? @plainC->As(Child<String>) : @plain->As(Other)");
+		r := m?->M132();
+		Show("M132", r, 1, m->Is(2), "Base := @plainC->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M133();
+		Show("M133", r, 0, m->Is(-1), "Base := @plain->As(Child<String>) ?? @other");
+		r := m?->M134();
+		Show("M134", r, 1, m->Is(6), "Base := @no ? @plain->As(Child<String>) : @childI");
+		r := m?->M135();
+		Show("M135", r, 0, m->Is(-1), "Base := @plain->As(Child<String>) ?? @childI");
+		r := m?->M136();
+		Show("M136", r, 0, m->Is(-1), "Base := @no ? @plain->As(Child<String>) : @plain->As(Other)");
+		r := m?->M137();
+		Show("M137", r, 0, m->Is(-1), "Base := @plain->As(Child<String>) ?? @plain->As(Other)");
+		r := m?->M138();
+		Show("M138", r, 1, m->Is(13), "Base := @no ? @plain->As(Child<String>) : @t");
+		r := m?->M139();
+		Show("M139", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @childS");
+		r := m?->M140();
+		Show("M140", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @childS");
+		r := m?->M141();
+		Show("M141", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @childS2");
+		r := m?->M142();
+		Show("M142", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @childS2");
+		r := m?->M143();
+		Show("M143", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Other) : @childI");
+		r := m?->M144();
+		Show("M144", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Other) : @nilChildS");
+		r := m?->M145();
+		Show("M145", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Other) : GetChildS()");
+		r := m?->M146();
+		Show("M146", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Other) : @h->Self()->GetChildS()");
+		r := m?->M147();
+		Show("M147", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Other) : @h->Self()->GetChildS()");
+		r := m?->M148();
+		Show("M148", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @h->Self()->GetChildS()");
+		r := m?->M149();
+		Show("M149", r, 0, m->Is(-1), "Base := @plain->As(Other) ?? @plainC->As(Child<String>)");
+		r := m?->M150();
+		Show("M150", r, 0, m->Is(-1), "Child<String> := @plain ?? @plain");
+		r := m?->M151();
+		Show("M151", r, 1, m->Is(2), "Child<String> := @plainC ?? @plain->As(Child<String>)");
+		r := m?->M152();
+		Show("M152", r, 0, m->Is(-1), "Child<String> := @no ? @plainO : @childI");
+		r := m?->M153();
+		Show("M153", r, 0, m->Is(-1), "Child<String> := @plainO ?? @namedC");
+		r := m?->M154();
+		Show("M154", r, 0, m->Is(-1), "Child<String> := @plainO ?? @t2");
+		r := m?->M155();
+		Show("M155", r, 1, m->Is(5), "Child<String> := @no ? @childS : @childS2");
+		r := m?->M156();
+		Show("M156", r, 1, m->Is(2), "Child<String> := @no ? @childS : @plainC->As(Child<String>)");
+		r := m?->M157();
+		Show("M157", r, 1, m->Is(5), "Child<String> := @yes ? @childS2 : GetChildS()");
+		r := m?->M158();
+		Show("M158", r, 1, m->Is(-1), "Child<String> := @yes ? @nilChildS : Nil");
+		r := m?->M159();
+		Show("M159", r, 1, m->Is(-1), "Child<String> := @nilPlain ?? @nilT");
+		r := m?->M160();
+		Show("M160", r, 1, m->Is(-1), "Child<String> := @yes ? Nil : @plain->As(T)");
+		r := m?->M161();
+		Show("M161", r, 1, m->Is(7), "Child<String> := @namedC ?? @namedC");
+		r := m?->M162();
+		Show("M162", r, 1, m->Is(7), "Child<String> := @namedC ?? GetChildS()");
+		r := m?->M163();
+		Show("M163", r, 1, m->Is(7), "Child<String> := @namedC ?? @nilT");
+		r := m?->M164();
+		Show("M164", r, 1, m->Is(8), "Child<String> := GetChildS() ?? @plain->As(Child<String>)");
+		r := m?->M165();
+		Show("M165", r, 1, m->Is(9), "Child<String> := @yes ? @h->Self()->GetChildS() : @plain");
+		r := m?->M166();
+		Show("M166", r, 1, m->Is(9), "Child<String> := @h->Self()->GetChildS() ?? @childS");
+		r := m?->M167();
+		Show("M167", r, 1, m->Is(9), "Child<String> := @yes ? @h->Self()->GetChildS() : @childS2");
+		r := m?->M168();
+		Show("M168", r, 1, m->Is(9), "Child<String> := @h->Self()->GetChildS() ?? @childS2");
+		r := m?->M169();
+		Show("M169", r, 1, m->Is(-1), "Child<String> := @no ? @plainC->As(Child<String>) : @nilChildS");
+		r := m?->M170();
+		Show("M170", r, 1, m->Is(2), "Child<String> := @plainC->As(Child<String>) ?? @nilChildS");
+		r := m?->M171();
+		Show("M171", r, 1, m->Is(2), "Child<String> := @plainC->As(Child<String>) ?? Nil");
+		r := m?->M172();
+		Show("M172", r, 1, m->Is(2), "Child<String> := @plainC->As(Child<String>) ?? @plain->As(Child<String>)");
+		r := m?->M173();
+		Show("M173", r, 1, m->Is(2), "Child<String> := @plainC->As(Child<String>) ?? @plain->As(T)");
+		r := m?->M174();
+		Show("M174", r, 0, m->Is(-1), "Child<String> := @plain->As(Child<String>) ?? @plainO");
+		r := m?->M175();
+		Show("M175", r, 0, m->Is(-1), "Child<String> := @plain->As(Child<String>) ?? GetChildS()");
+		r := m?->M176();
+		Show("M176", r, 0, m->Is(-1), "Child<String> := @no ? @plain->As(Child<String>) : @plain->As(Child<String>)");
+		r := m?->M177();
+		Show("M177", r, 0, m->Is(-1), "Child<String> := @plain->As(Child<String>) ?? @plainO->As(T)");
+		r := m?->M178();
+		Show("M178", r, 1, m->Is(2), "Child<String> := @no ? @t : @plainC->As(Child<String>)");
+		r := m?->M179();
+		Show("M179", r, 0, m->Is(-1), "Child<String> := @yes ? @plainO->As(T) : @plainO");
+		r := m?->M180();
+		Show("M180", r, 1, m->Is(-1), "Child<String> := @no ? @plainO->As(T) : @nilChildS");
+		r := m?->M181();
+		Show("M181", r, 1, m->Is(-1), "Child<String> := @no ? @plainO->As(T) : Nil");
+		r := m?->M182();
+		Show("M182", r, 1, m->Is(2), "Child<String> := @no ? @plainO->As(T) : @plainC->As(Child<String>)");
+		r := m?->M183();
+		Show("M183", r, 0, m->Is(-1), "Child<String> := @no ? @plainO->As(T) : @plainO->As(T)");
+		r := m?->M184();
+		Show("M184", r, 0, m->Is(-1), "Child<String> := @no ? @plainO->As(T) : @plain->As(T)");
+		r := m?->M185();
+		Show("M185", r, 0, m->Is(-1), "Child<String> := @no ? @plain->As(T) : @plain");
+		r := m?->M186();
+		Show("M186", r, 0, m->Is(-1), "Child<String> := @yes ? @plain->As(T) : @plain");
+		r := m?->M187();
+		Show("M187", r, 1, m->Is(2), "Child<String> := @no ? @plain->As(T) : @plainC");
+		r := m?->M188();
+		Show("M188", r, 0, m->Is(-1), "Child<String> := @yes ? @plain->As(T) : @plainO");
+		r := m?->M189();
+		Show("M189", r, 0, m->Is(-1), "Child<String> := @yes ? @plain->As(T) : @childS2");
+		r := m?->M190();
+		Show("M190", r, 0, m->Is(-1), "Child<String> := @yes ? @plain->As(T) : @nilPlain");
+		r := m?->M191();
+		Show("M191", r, 1, m->Is(7), "Child<String> := @no ? @plain->As(T) : @namedC");
+		r := m?->M192();
+		Show("M192", r, 1, m->Is(8), "Child<String> := @no ? @plain->As(T) : GetChildS()");
+		r := m?->M193();
+		Show("M193", r, 1, m->Is(2), "Child<String> := @no ? @plain->As(T) : @plainC->As(Child<String>)");
+		r := m?->M194();
+		Show("M194", r, 0, m->Is(-1), "Other := @plain ?? @plainO");
+		r := m?->M195();
+		Show("M195", r, 0, m->Is(-1), "Other := @plain ?? @namedC");
+		r := m?->M196();
+		Show("M196", r, 1, m->Is(1), "Other := @other ?? @plain");
+		r := m?->M197();
+		Show("M197", r, 1, m->Is(1), "Other := @other ?? @plain");
+		r := m?->M198();
+		Show("M198", r, 1, m->Is(1), "Other := @other ?? @other");
+		r := m?->M199();
+		Show("M199", r, 1, m->Is(1), "Other := @yes ? @other : Nil");
+		r := m?->M200();
+		Show("M200", r, 1, m->Is(1), "Other := @other ?? Nil");
+		r := m?->M201();
+		Show("M201", r, 1, m->Is(1), "Other := @other ?? @plain->As(Other)");
+		r := m?->M202();
+		Show("M202", r, 1, m->Is(1), "Other := @other ?? @plain->As(Other)");
+		r := m?->M203();
+		Show("M203", r, 0, m->Is(-1), "Other := @plainC ?? @plainO");
+		r := m?->M204();
+		Show("M204", r, 0, m->Is(-1), "Other := @plainC ?? @namedC");
+		r := m?->M205();
+		Show("M205", r, 1, m->Is(3), "Other := @plainO ?? @nilChildS");
+		r := m?->M206();
+		Show("M206", r, 1, m->Is(3), "Other := @plainO ?? @nilPlain");
+		r := m?->M207();
+		Show("M207", r, 1, m->Is(3), "Other := @yes ? @plainO : @t2");
+		r := m?->M208();
+		Show("M208", r, 0, m->Is(-1), "Other := @nilPlain ?? @plain");
+		r := m?->M209();
+		Show("M209", r, 1, m->Is(3), "Other := @nilPlain ?? @plainO");
+		r := m?->M210();
+		Show("M210", r, 1, m->Is(-1), "Other := @yes ? Nil : @other");
+		r := m?->M211();
+		Show("M211", r, 1, m->Is(-1), "Other := @yes ? Nil : @plain->As(Other)");
+		r := m?->M212();
+		Show("M212", r, 1, m->Is(3), "Other := @no ? Nil : @plainO->As(T)");
+		r := m?->M213();
+		Show("M213", r, 0, m->Is(-1), "Other := @no ? Nil : @plain->As(T)");
+		r := m?->M214();
+		Show("M214", r, 0, m->Is(-1), "Other := @no ? @namedC : @plain->As(Child<String>)");
+		r := m?->M215();
+		Show("M215", r, 0, m->Is(-1), "Other := @plain->As(Other) ?? @plain->As(T)");
+		r := m?->M216();
+		Show("M216", r, 1, m->Is(3), "Other := @yes ? @plainO->As(T) : @plain");
+		r := m?->M217();
+		Show("M217", r, 1, m->Is(1), "Other := @no ? @plainO->As(T) : @other");
+		r := m?->M218();
+		Show("M218", r, 1, m->Is(3), "Other := @yes ? @plainO->As(T) : @plainC");
+		r := m?->M219();
+		Show("M219", r, 1, m->Is(3), "Other := @no ? @plainO->As(T) : @plainO");
+		r := m?->M220();
+		Show("M220", r, 1, m->Is(3), "Other := @yes ? @plainO->As(T) : @namedC");
+		r := m?->M221();
+		Show("M221", r, 1, m->Is(3), "Other := @yes ? @plainO->As(T) : @plain->As(Other)");
+		r := m?->M222();
+		Show("M222", r, 1, m->Is(3), "Other := @plainO->As(T) ?? @nilT");
+		r := m?->M223();
+		Show("M223", r, 0, m->Is(-1), "Other := @yes ? @plain->As(T) : @plain");
+		r := m?->M224();
+		Show("M224", r, 0, m->Is(-1), "Other := @yes ? @plain->As(T) : @plainC");
+		r := m?->M225();
+		Show("M225", r, 1, m->Is(-1), "Other := @no ? @plain->As(T) : @nilPlain");
+		r := m?->M226();
+		Show("M226", r, 0, m->Is(-1), "Other := @yes ? @plain->As(T) : Nil");
+		r := m?->M227();
+		Show("M227", r, 0, m->Is(-1), "Other := @no ? @plain->As(T) : @plain->As(Other)");
+		r := m?->M228();
+		Show("M228", r, 0, m->Is(-1), "Other := @no ? @plain->As(T) : @plain->As(Other)");
+		r := m?->M229();
+		Show("M229", r, 0, m->Is(-1), "Other := @yes ? @plain->As(T) : @plainO->As(T)");
+		r := m?->M230();
+		Show("M230", r, 1, m->Is(13), "T := @no ? Nil : @t");
+		r := m?->M231();
+		Show("M231", r, 1, m->Is(-1), "T := @no ? Nil : @nilT");
+		r := m?->M232();
+		Show("M232", r, 1, m->Is(13), "T := @t ?? @t2");
+		r := m?->M233();
+		Show("M233", r, 1, m->Is(13), "T := @t ?? @plain->As(T)");
+		r := m?->M234();
+		Show("M234", r, 1, m->Is(14), "T := @t2 ?? Nil");
+		r := m?->M235();
+		Show("M235", r, 1, m->Is(3), "T := @no ? @t2 : @plainO->As(T)");
+		r := m?->M236();
+		Show("M236", r, 0, m->Is(-1), "T := @no ? @t2 : @plain->As(T)");
+		r := m?->M237();
+		Show("M237", r, 1, m->Is(3), "T := @plainO->As(T) ?? @t");
+		r := m?->M238();
+		Show("M238", r, 1, m->Is(3), "T := @plainO->As(T) ?? @t2");
+		r := m?->M239();
+		Show("M239", r, 1, m->Is(-1), "T := @no ? @plainO->As(T) : @nilT");
+		r := m?->M240();
+		Show("M240", r, 0, m->Is(-1), "T := @yes ? @plain->As(T) : Nil");
+		r := m?->M241();
+		Show("M241", r, 1, m->Is(-1), "T := @no ? @plain->As(T) : Nil");
+		r := m?->M242();
+		Show("M242", r, 0, m->Is(-1), "T := @plain->As(T) ?? Nil");
+		r := m?->M243();
+		Show("M243", r, 0, m->Is(-1), "T := @plain->As(T) ?? @t2");
+		r := m?->M244();
+		Show("M244", r, 0, m->Is(-1), "T := @yes ? @plain->As(T) : @t2");
+		r := m?->M245();
+		Show("M245", r, 0, m->Is(-1), "T := @plain->As(T) ?? @t2");
+		r := m?->M246();
+		Show("M246", r, 0, m->Is(-1), "T := @plain->As(T) ?? @plainO->As(T)");
+		r := m?->M247();
+		Show("M247", r, 0, m->Is(-1), "T := @no ? @plain->As(T) : @plain->As(T)");
+		r := m?->M248();
+		Show("M248", r, 0, m->Is(-1), "T := @plain->As(T) ?? @plain->As(T)");
+		r := m?->M249();
+		Show("M249", r, 1, m->Is(1), "@other ?? @nilPlain");
+		r := m?->M250();
+		Show("M250", r, 1, m->Is(6), "@childI ?? @nilPlain");
+		r := m?->M251();
+		Show("M251", r, 0, m->Is(-1), "@no ? @childI : @plain->As(T)");
+		r := m?->M252();
+		Show("M252", r, 1, m->Is(-1), "@yes ? @nilPlain : @childI");
+		r := m?->M253();
+		Show("M253", r, 1, m->Is(7), "@no ? @nilPlain : @namedC");
+		r := m?->M254();
+		Show("M254", r, 0, m->Is(-1), "@no ? @nilPlain : @plain->As(Other)");
+		r := m?->M255();
+		Show("M255", r, 1, m->Is(6), "@no ? Nil : @childI");
+		r := m?->M256();
+		Show("M256", r, 1, m->Is(-1), "@no ? @namedC : @nilChildS");
+		r := m?->M257();
+		Show("M257", r, 0, m->Is(-1), "@no ? @namedC : @plain->As(Child<String>)");
+		r := m?->M258();
+		Show("M258", r, 1, m->Is(8), "@yes ? GetChildS() : @plainO->As(T)");
+		r := m?->M259();
+		Show("M259", r, 1, m->Is(4), "@no ? @h->Self()->GetChildS() : @childS");
+		r := m?->M260();
+		Show("M260", r, 0, m->Is(-1), "@yes ? @plain->As(Child<String>) : @plainO");
+		r := m?->M261();
+		Show("M261", r, 1, m->Is(-1), "@no ? @plain->As(Other) : Nil");
+		r := m?->M262();
+		Show("M262", r, 0, m->Is(-1), "@plain->As(Other) ?? @plainO->As(T)");
+		r := m?->M263();
+		Show("M263", r, 0, m->Is(-1), "@no ? @nilT : @plain->As(T)");
+		r := m?->M264();
+		Show("M264", r, 1, m->Is(3), "@yes ? @plainO->As(T) : @plain->As(T)");
+		r := m?->M265();
+		Show("M265", r, 1, m->Is(7), "Plain := @nilChildS ?? @namedC ?? (@t2 ?? @plain) ?? (@yes ? (@nilChildS ?? @t2) : (@yes ? @plain->As(Other) : @plain->As(Child<String>)))");
+		r := m?->M266();
+		Show("M266", r, 1, m->Is(14), "Named := @t2 ?? @plain->As(Child<String>) ?? (@childI ?? GetChildS())");
+		r := m?->M267();
+		Show("M267", r, 0, m->Is(-1), "(@no ? @other : @plain) ?? (@no ? @plain->As(Other) : @plain->As(T)) ?? (@no ? (@nilPlain ?? @plainO) : (@plainC ?? @childS2))");
+		r := m?->M268();
+		Show("M268", r, 1, m->Is(7), "Child<String> := ((@yes ? @namedC : @other) ?? @plainC) ?? (@yes ? (@t ?? @h->Self()->GetChildS()) : (@no ? @h->Self()->GetChildS() : @other))");
+		r := m?->M269();
+		Show("M269", r, 1, m->Is(4), "Plain := (@yes ? (@yes ? @childS : @plainO->As(T)) : (@yes ? @plainC : @namedC)) ?? (@no ? (@no ? @nilChildS : @plain->As(Other)) : @plainO)");
+		r := m?->M270();
+		Show("M270", r, 1, m->Is(3), "@yes ? (@plainO ?? @plain->As(Child<String>)) : (@no ? @other : @h->Self()->GetChildS())");
+		r := m?->M271();
+		Show("M271", r, 0, m->Is(-1), "Named := @yes ? (@yes ? @plain->As(Other) : @h->Self()->GetChildS()) : (@childI ?? GetChildS())");
+		r := m?->M272();
+		Show("M272", r, 0, m->Is(-1), "Base := (@yes ? @plain->As(Child<String>) : @nilPlain) ?? @plain->As(Other)");
+		r := m?->M273();
+		Show("M273", r, 0, m->Is(-1), "Child<String> := @yes ? ((@no ? @namedC : Nil) ?? (@no ? @childI : @plain->As(Child<String>))) : @t");
+		r := m?->M274();
+		Show("M274", r, 1, m->Is(4), "Child<String> := @no ? (@no ? @plainO : @plainC) : (@childS ?? @childI)");
+		r := m?->M275();
+		Show("M275", r, 0, m->Is(-1), "(@no ? @plain : @plain->As(Other)) ?? (@yes ? @plainO->As(T) : @plainC)");
+		r := m?->M276();
+		Show("M276", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? (@childS ?? @other)");
+		r := m?->M277();
+		Show("M277", r, 1, m->Is(1), "Plain := @no ? (@nilT ?? (@childI ?? @plainC->As(Child<String>))) : (@yes ? (@other ?? @plain->As(Other)) : @plainO->As(T))");
+		r := m?->M278();
+		Show("M278", r, 0, m->Is(-1), "Child<String> := (@yes ? Nil : @plainC) ?? (@other ?? @plain->As(Child<String>)) ?? (@no ? (@childI ?? @nilChildS) : (@t2 ?? @t))");
+		r := m?->M279();
+		Show("M279", r, 1, m->Is(7), "Plain := @no ? (@no ? @t2 : @namedC) : (@no ? @childI : @namedC)");
+		r := m?->M280();
+		Show("M280", r, 1, m->Is(7), "Plain := @yes ? (@no ? @plain->As(Other) : @namedC) : (@childS2 ?? @t2)");
+		r := m?->M281();
+		Show("M281", r, 1, m->Is(7), "Plain := (@namedC ?? @plain->As(Other)) ?? (@no ? @plain : @plain->As(Other)) ?? ((GetChildS() ?? @plain->As(T)) ?? (@yes ? @other : @h->Self()->GetChildS()))");
+		r := m?->M282();
+		Show("M282", r, 1, m->Is(1), "Plain := @yes ? ((@yes ? @other : @plainC) ?? (@yes ? @plainO : @childI)) : (@childS2 ?? @namedC ?? (@plain->As(Child<String>) ?? @childI))");
+		r := m?->M283();
+		Show("M283", r, 1, m->Is(-1), "Other := @yes ? (@no ? @plain : @nilChildS) : (@plainC ?? @nilT)");
+		r := m?->M284();
+		Show("M284", r, 0, m->Is(-1), "Plain := (@plain->As(Child<String>) ?? @childI ?? (@plain->As(Other) ?? @namedC)) ?? ((@no ? @childI : @nilT) ?? @childI)");
+		r := m?->M285();
+		Show("M285", r, 0, m->Is(-1), "Plain := @no ? (@no ? (@plainO ?? @plain->As(Child<String>)) : (@t2 ?? @t)) : (@plain->As(Child<String>) ?? (@t2 ?? @plain->As(T)))");
+		r := m?->M286();
+		Show("M286", r, 1, m->Is(1), "Plain := @other ?? (@no ? @childS2 : @plain->As(T))");
+		r := m?->M287();
+		Show("M287", r, 1, m->Is(9), "Named := @no ? (@no ? @plain->As(Other) : @other) : (@h->Self()->GetChildS() ?? @t2)");
+		r := m?->M288();
+		Show("M288", r, 1, m->Is(2), "Plain := @plainC ?? @plain ?? (@plainC->As(Child<String>) ?? @childI)");
+		r := m?->M289();
+		Show("M289", r, 1, m->Is(8), "Child<String> := GetChildS() ?? (@no ? @childS2 : Nil)");
+		r := m?->M290();
+		Show("M290", r, 1, m->Is(7), "(@yes ? (@namedC ?? @namedC) : (@yes ? @plainC->As(Child<String>) : @plain->As(Other))) ?? (@nilT ?? (@yes ? @t : @childI))");
+		r := m?->M291();
+		Show("M291", r, 1, m->Is(3), "Other := (@yes ? @nilPlain : @plain->As(T)) ?? @plainO");
+		r := m?->M292();
+		Show("M292", r, 1, m->Is(6), "Plain := (@no ? Nil : @childI) ?? (@no ? @childS : @other)");
+		r := m?->M293();
+		Show("M293", r, 0, m->Is(-1), "Other := @plainC ?? (@yes ? @other : @nilChildS)");
+		r := m?->M294();
+		Show("M294", r, 0, m->Is(-1), "Plain := @no ? (@plain ?? @plainO) : (@plain->As(Other) ?? @childS2)");
+		r := m?->M295();
+		Show("M295", r, 1, m->Is(9), "Named := @no ? (@nilPlain ?? @t) : (@h->Self()->GetChildS() ?? @childI)");
+		r := m?->M296();
+		Show("M296", r, 1, m->Is(-1), "Child<String> := @no ? Nil : Nil");
+		r := m?->M297();
+		Show("M297", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? (@nilChildS ?? @childI)");
+		r := m?->M298();
+		Show("M298", r, 1, m->Is(3), "Other := (@nilPlain ?? @plainO->As(T)) ?? @other");
+		r := m?->M299();
+		Show("M299", r, 0, m->Is(-1), "Base := @no ? (@no ? Nil : @plain->As(Other)) : (@plain->As(Child<String>) ?? @plainC)");
+		r := m?->M300();
+		Show("M300", r, 0, m->Is(-1), "Other := @no ? (@no ? (@nilPlain ?? @nilPlain) : (@no ? @plainC : @plainC)) : (@childI ?? @other ?? @childI)");
+		r := m?->M301();
+		Show("M301", r, 1, m->Is(6), "@childI ?? @nilPlain ?? (@childI ?? @plainO)");
+		r := m?->M302();
+		Show("M302", r, 1, m->Is(2), "@yes ? (@plainC ?? @plainC->As(Child<String>)) : (@other ?? @childI)");
+		r := m?->M303();
+		Show("M303", r, 0, m->Is(-1), "Plain := @plain->As(Child<String>) ?? @nilChildS ?? (@plain->As(Other) ?? @plainC->As(Child<String>))");
+		r := m?->M304();
+		Show("M304", r, 1, m->Is(4), "Named := @yes ? (@no ? @plain->As(Other) : @childS) : (@plainC->As(Child<String>) ?? Nil)");
+		r := m?->M305();
+		Show("M305", r, 0, m->Is(-1), "Named := @no ? (@other ?? @namedC) : (@yes ? @plain->As(Child<String>) : @childS2)");
+		r := m?->M306();
+		Show("M306", r, 0, m->Is(-1), "Named := @no ? (@childS ?? @childI) : (@yes ? @plain->As(T) : @plainO)");
+		r := m?->M307();
+		Show("M307", r, 1, m->Is(6), "Plain := @yes ? @childI : ((@yes ? @plain->As(Other) : Nil) ?? (@yes ? @childI : @plainC))");
+		r := m?->M308();
+		Show("M308", r, 0, m->Is(-1), "@yes ? (@plain->As(Child<String>) ?? GetChildS()) : (@plainC->As(Child<String>) ?? @plain->As(Child<String>))");
+		r := m?->M309();
+		Show("M309", r, 0, m->Is(-1), "Other := @yes ? ((@no ? @namedC : @childS) ?? @h->Self()->GetChildS()) : (@yes ? (@plain->As(Other) ?? @nilChildS) : (GetChildS() ?? @childS2))");
+		r := m?->M310();
+		Show("M310", r, 0, m->Is(-1), "Plain := (@yes ? @plain->As(Child<String>) : @childI) ?? (@h->Self()->GetChildS() ?? @nilChildS)");
+		r := m?->M311();
+		Show("M311", r, 0, m->Is(-1), "Other := @yes ? @plain->As(T) : (@nilPlain ?? @plain->As(T))");
+		r := m?->M312();
+		Show("M312", r, 1, m->Is(4), "Base := (@no ? @childI : @nilPlain) ?? (@childS ?? @other)");
+		r := m?->M313();
+		Show("M313", r, 1, m->Is(14), "Base := (@no ? @plainC->As(Child<String>) : @t2) ?? @t");
+		r := m?->M314();
+		Show("M314", r, 1, m->Is(1), "Named := (@yes ? @other : @plain->As(Other)) ?? (@no ? @plain->As(Child<String>) : @plainO->As(T))");
+		r := m?->M315();
+		Show("M315", r, 1, m->Is(-1), "Child<String> := @yes ? @nilPlain : (@no ? (@yes ? @plain->As(T) : Nil) : (@no ? @plainC->As(Child<String>) : @childI))");
+		r := m?->M316();
+		Show("M316", r, 1, m->Is(3), "Base := @plainO ?? (@no ? Nil : @namedC) ?? (@no ? (@no ? @nilChildS : @plainO->As(T)) : (@other ?? @plainO->As(T)))");
+		r := m?->M317();
+		Show("M317", r, 1, m->Is(3), "Named := @no ? (@no ? (@plain->As(T) ?? @plain->As(Child<String>)) : (GetChildS() ?? @plain)) : (@yes ? (@no ? @plain->As(Child<String>) : @plainO->As(T)) : (@h->Self()->GetChildS() ?? @plain->As(T)))");
+		r := m?->M318();
+		Show("M318", r, 1, m->Is(2), "Base := @no ? (@no ? @childS2 : @other) : (@plainC ?? @nilPlain)");
+		r := m?->M319();
+		Show("M319", r, 0, m->Is(-1), "Child<String> := @no ? (@no ? (@plainC ?? GetChildS()) : (@nilChildS ?? @h->Self()->GetChildS())) : (@no ? (GetChildS() ?? @namedC) : (@no ? @childI : @plain->As(T)))");
+		r := m?->M320();
+		Show("M320", r, 1, m->Is(8), "Child<String> := @no ? (@childS2 ?? @h->Self()->GetChildS()) : GetChildS()");
+		r := m?->M321();
+		Show("M321", r, 1, m->Is(2), "Child<String> := (@yes ? @plainC->As(Child<String>) : @h->Self()->GetChildS()) ?? GetChildS()");
+		r := m?->M322();
+		Show("M322", r, 0, m->Is(-1), "Named := (@yes ? (@nilT ?? @plain->As(T)) : (@h->Self()->GetChildS() ?? @plainC)) ?? ((@childI ?? @namedC) ?? (@yes ? Nil : @childS))");
+		r := m?->M323();
+		Show("M323", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @t2 ?? (@no ? @plainC->As(Child<String>) : @namedC)");
+		r := m?->M324();
+		Show("M324", r, 1, m->Is(9), "Base := (@yes ? @h->Self()->GetChildS() : @childS2) ?? (@no ? @plainO : @namedC)");
+		r := m?->M325();
+		Show("M325", r, 0, m->Is(-1), "Child<String> := @yes ? (@plainO ?? @plain->As(Child<String>)) : (@plain->As(Other) ?? @namedC)");
+		r := m?->M326();
+		Show("M326", r, 0, m->Is(-1), "Named := @no ? ((@no ? @plain->As(Other) : @other) ?? (@t2 ?? @childI)) : ((@plain->As(Other) ?? @plain->As(Child<String>)) ?? (@yes ? @plain->As(Other) : @nilPlain))");
+		r := m?->M327();
+		Show("M327", r, 0, m->Is(-1), "Named := @no ? (@childS2 ?? @nilChildS) : @plain->As(Other)");
+		r := m?->M328();
+		Show("M328", r, 0, m->Is(-1), "Base := @yes ? (@nilT ?? @plain->As(Child<String>)) : (@no ? @childI : @childS2)");
+		r := m?->M329();
+		Show("M329", r, 1, m->Is(9), "Plain := @h->Self()->GetChildS() ?? @h->Self()->GetChildS() ?? (@t2 ?? @plain)");
+		r := m?->M330();
+		Show("M330", r, 1, m->Is(2), "Child<String> := @no ? (@no ? @plain->As(Child<String>) : @namedC) : (@nilPlain ?? @plainC->As(Child<String>))");
+		r := m?->M331();
+		Show("M331", r, 0, m->Is(-1), "Other := (@yes ? (@yes ? @namedC : @plain->As(Child<String>)) : (@yes ? @nilChildS : @h->Self()->GetChildS())) ?? (@yes ? (@no ? @other : @plainC) : (@yes ? @nilChildS : @nilPlain))");
+		r := m?->M332();
+		Show("M332", r, 1, m->Is(3), "T := @plainO->As(T) ?? Nil ?? @t2");
+		r := m?->M333();
+		Show("M333", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? @childS2 ?? (@plain->As(Child<String>) ?? @plainO)");
+		r := m?->M334();
+		Show("M334", r, 1, m->Is(5), "Child<String> := (@childS2 ?? @childS2) ?? @h->Self()->GetChildS()");
+		r := m?->M335();
+		Show("M335", r, 0, m->Is(-1), "Base := ((@plain->As(Other) ?? Nil) ?? @plainO->As(T)) ?? (@plainO->As(T) ?? (@childI ?? @nilChildS))");
+		r := m?->M336();
+		Show("M336", r, 0, m->Is(-1), "Other := (@nilPlain ?? @h->Self()->GetChildS()) ?? (@other ?? @childI)");
+		r := m?->M337();
+		Show("M337", r, 1, m->Is(3), "@yes ? ((@no ? @plainO->As(T) : @plainO->As(T)) ?? (@plain->As(T) ?? @t2)) : @nilT");
+		r := m?->M338();
+		Show("M338", r, 0, m->Is(-1), "Base := @no ? @nilT : (@plain->As(Other) ?? @childI ?? (@other ?? @plain->As(Other)))");
+		r := m?->M339();
+		Show("M339", r, 1, m->Is(2), "Plain := (@yes ? @plainC->As(Child<String>) : @namedC) ?? (@childS2 ?? Nil)");
+		r := m?->M340();
+		Show("M340", r, 1, m->Is(7), "Child<String> := @yes ? (@namedC ?? @childI) : (@plainC->As(Child<String>) ?? @childI)");
+		r := m?->M341();
+		Show("M341", r, 1, m->Is(4), "Plain := @childS ?? (@no ? (@plainC->As(Child<String>) ?? @other) : @t2)");
+		r := m?->M342();
+		Show("M342", r, 0, m->Is(-1), "(@no ? @plain->As(T) : @plain->As(T)) ?? (@nilT ?? Nil)");
+		r := m?->M343();
+		Show("M343", r, 0, m->Is(-1), "Base := (@plain->As(Other) ?? @plain->As(Child<String>)) ?? (GetChildS() ?? @namedC)");
+		r := m?->M344();
+		Show("M344", r, 0, m->Is(-1), "Plain := @plain->As(Other) ?? @childS ?? (@nilChildS ?? @h->Self()->GetChildS())");
+		r := m?->M345();
+		Show("M345", r, 1, m->Is(3), "Base := @no ? (@yes ? @nilChildS : @other) : (@no ? Nil : @plainO)");
+		r := m?->M346();
+		Show("M346", r, 0, m->Is(-1), "Child<String> := (@no ? (@namedC ?? @plain->As(T)) : (@t2 ?? @h->Self()->GetChildS())) ?? ((@t ?? @plainC->As(Child<String>)) ?? (@other ?? @childS))");
+		r := m?->M347();
+		Show("M347", r, 0, m->Is(-1), "(@no ? @namedC : @plain->As(T)) ?? (@plain->As(Other) ?? @nilPlain)");
+		r := m?->M348();
+		Show("M348", r, 1, m->Is(9), "Base := @no ? @childS : (@no ? (@other ?? @nilChildS) : (@nilPlain ?? @h->Self()->GetChildS()))");
+		r := m?->M349();
+		Show("M349", r, 1, m->Is(6), "Base := @yes ? (@childI ?? @other) : (@no ? @namedC : Nil)");
+		r := m?->M350();
+		Show("M350", r, 1, m->Is(7), "Child<String> := @no ? @nilPlain : (@namedC ?? @plainO->As(T))");
+		r := m?->M351();
+		Show("M351", r, 1, m->Is(14), "Named := @no ? (@childS2 ?? @plain) : (@t2 ?? @plain->As(Other))");
+		r := m?->M352();
+		Show("M352", r, 1, m->Is(1), "Plain := @yes ? @other : (@no ? GetChildS() : (@yes ? @plain->As(T) : @namedC))");
+		r := m?->M353();
+		Show("M353", r, 1, m->Is(13), "Plain := @no ? @plainO : (@no ? (@yes ? @plain->As(Child<String>) : @plain) : @t)");
+		r := m?->M354();
+		Show("M354", r, 0, m->Is(-1), "Named := @no ? (@yes ? (@h->Self()->GetChildS() ?? @t2) : (@no ? @nilPlain : @nilT)) : @plain->As(Other)");
+		r := m?->M355();
+		Show("M355", r, 0, m->Is(-1), "Named := (@plain->As(Child<String>) ?? @plain ?? (@no ? @nilPlain : @plain->As(Other))) ?? ((@childI ?? Nil) ?? (@yes ? @plainO->As(T) : @nilPlain))");
+		r := m?->M356();
+		Show("M356", r, 1, m->Is(4), "Base := (@yes ? @childS : @plainO->As(T)) ?? (@yes ? @other : @plain->As(Other))");
+		r := m?->M357();
+		Show("M357", r, 1, m->Is(6), "Named := @yes ? ((@childI ?? @plainO->As(T)) ?? (@plain ?? @plain->As(Child<String>))) : (@yes ? (@childS ?? @nilChildS) : (GetChildS() ?? @plainO))");
+		r := m?->M358();
+		Show("M358", r, 0, m->Is(-1), "Base := (@plain->As(Child<String>) ?? @h->Self()->GetChildS()) ?? @plain->As(Other)");
+		r := m?->M359();
+		Show("M359", r, 1, m->Is(3), "Other := @yes ? (@plainO ?? @t) : (@childS2 ?? @plain->As(T))");
+		r := m?->M360();
+		Show("M360", r, 1, m->Is(8), "Plain := GetChildS() ?? @other ?? (@namedC ?? @h->Self()->GetChildS())");
+		r := m?->M361();
+		Show("M361", r, 0, m->Is(-1), "Child<String> := (@yes ? @plain : (@other ?? @plainC->As(Child<String>))) ?? (@yes ? (@nilPlain ?? @nilPlain) : @plainO->As(T))");
+		r := m?->M362();
+		Show("M362", r, 1, m->Is(3), "((@plainO ?? @namedC) ?? (@plain ?? @h->Self()->GetChildS())) ?? ((@yes ? @other : @childS) ?? (@childS2 ?? @plainO))");
+		r := m?->M363();
+		Show("M363", r, 0, m->Is(-1), "Base := @nilPlain ?? (@no ? (@no ? @plain->As(T) : @plainC->As(Child<String>)) : (@plain->As(Child<String>) ?? @plain->As(Other)))");
+		r := m?->M364();
+		Show("M364", r, 1, m->Is(6), "Base := @yes ? (@childI ?? @childS2) : (@plainO ?? GetChildS())");
+		r := m?->M365();
+		Show("M365", r, 1, m->Is(9), "Named := @no ? (@t2 ?? @plain) : (@h->Self()->GetChildS() ?? @other)");
+		r := m?->M366();
+		Show("M366", r, 1, m->Is(3), "Base := @no ? @childS2 : ((@yes ? @plainO->As(T) : @nilChildS) ?? (@no ? @plainO : @namedC))");
+		r := m?->M367();
+		Show("M367", r, 0, m->Is(-1), "Base := @no ? (@yes ? (@childS ?? @other) : (@yes ? @plain->As(T) : @namedC)) : ((@plain->As(T) ?? @plainO->As(T)) ?? @other)");
+		r := m?->M368();
+		Show("M368", r, 0, m->Is(-1), "Plain := @no ? (@no ? @childS2 : @nilPlain) : (@plain->As(Child<String>) ?? Nil)");
+		r := m?->M369();
+		Show("M369", r, 1, m->Is(4), "@childS ?? @namedC ?? (@childS ?? @h->Self()->GetChildS())");
+		r := m?->M370();
+		Show("M370", r, 1, m->Is(3), "Plain := @no ? ((@no ? @other : @h->Self()->GetChildS()) ?? @plainC) : (@yes ? (@plainO->As(T) ?? @namedC) : (@no ? @namedC : @h->Self()->GetChildS()))");
+		r := m?->M371();
+		Show("M371", r, 1, m->Is(9), "(@no ? (@yes ? @childS : @plainC->As(Child<String>)) : (@h->Self()->GetChildS() ?? @h->Self()->GetChildS())) ?? (@h->Self()->GetChildS() ?? @plain->As(Child<String>) ?? (@plain->As(Child<String>) ?? @plain->As(Child<String>)))");
+		r := m?->M372();
+		Show("M372", r, 0, m->Is(-1), "Base := ((@yes ? @plain->As(Child<String>) : @namedC) ?? (@yes ? @plain : @childS2)) ?? (GetChildS() ?? (@other ?? @plainO))");
+		r := m?->M373();
+		Show("M373", r, 1, m->Is(1), "@other ?? (@plain ?? @t2)");
+		r := m?->M374();
+		Show("M374", r, 1, m->Is(4), "Named := (@childS ?? @childI ?? @plain->As(Other)) ?? (GetChildS() ?? Nil ?? (@plain->As(T) ?? @h->Self()->GetChildS()))");
+		r := m?->M375();
+		Show("M375", r, 0, m->Is(-1), "Plain := (@plain->As(Other) ?? (@nilChildS ?? @nilT)) ?? (@yes ? (@plainO->As(T) ?? @plain) : (@plainC->As(Child<String>) ?? @plainO))");
+		r := m?->M376();
+		Show("M376", r, 1, m->Is(13), "Plain := @no ? ((@no ? @plain->As(Other) : @childS2) ?? (@childI ?? @childI)) : ((@t ?? @plainO) ?? (@t2 ?? @other))");
+		r := m?->M377();
+		Show("M377", r, 0, m->Is(-1), "Child<String> := (@plain->As(Child<String>) ?? @h->Self()->GetChildS()) ?? @plainO");
+		r := m?->M378();
+		Show("M378", r, 1, m->Is(1), "Plain := (@no ? (@t ?? @t2) : (@other ?? @childI)) ?? ((@no ? @plain : @plainO) ?? (@plain ?? @h->Self()->GetChildS()))");
+		r := m?->M379();
+		Show("M379", r, 0, m->Is(-1), "Named := (@yes ? Nil : @plainC->As(Child<String>)) ?? (@plain->As(Other) ?? @plain->As(T))");
+		r := m?->M380();
+		Show("M380", r, 1, m->Is(6), "Plain := @no ? (@plainC ?? Nil) : (@childI ?? @childS)");
+		r := m?->M381();
+		Show("M381", r, 1, m->Is(3), "Named := (@yes ? (@plainO->As(T) ?? @other) : (@t2 ?? @childS2)) ?? (@yes ? (@plainC->As(Child<String>) ?? @other) : (@t2 ?? @plainO->As(T)))");
+		r := m?->M382();
+		Show("M382", r, 1, m->Is(8), "Plain := (GetChildS() ?? @namedC) ?? (@plain->As(Other) ?? @childS)");
+		r := m?->M383();
+		Show("M383", r, 1, m->Is(14), "Named := @no ? ((@plainC->As(Child<String>) ?? @plainC) ?? (@no ? @other : @plain->As(Other))) : ((@t2 ?? @childI) ?? (@yes ? @childI : @nilChildS))");
+		r := m?->M384();
+		Show("M384", r, 1, m->Is(9), "Child<String> := @h->Self()->GetChildS() ?? @childS2 ?? (@nilPlain ?? GetChildS())");
+		r := m?->M385();
+		Show("M385", r, 1, m->Is(9), "Plain := @nilPlain ?? @h->Self()->GetChildS() ?? (@nilChildS ?? @childS) ?? (GetChildS() ?? (@no ? GetChildS() : @childI))");
+		r := m?->M386();
+		Show("M386", r, 1, m->Is(3), "Other := (@plainO ?? @plainO->As(T)) ?? (@yes ? @childS : @plain->As(Child<String>))");
+		r := m?->M387();
+		Show("M387", r, 1, m->Is(2), "Base := (@no ? (@childI ?? @plainC) : (@no ? @nilChildS : @plainC)) ?? (@yes ? (GetChildS() ?? Nil) : (@childI ?? @nilT))");
+		r := m?->M388();
+		Show("M388", r, 0, m->Is(-1), "Named := @plain->As(Other) ?? (@childS ?? @namedC)");
+		r := m?->M389();
+		Show("M389", r, 0, m->Is(-1), "Base := (@no ? @t : @plain->As(Child<String>)) ?? (@childS2 ?? @plain->As(Other))");
+		r := m?->M390();
+		Show("M390", r, 0, m->Is(-1), "Child<String> := @no ? (@no ? (@namedC ?? @plain->As(Other)) : (@yes ? @plainC : @plain)) : ((@plain->As(Child<String>) ?? @t) ?? (@plain->As(Other) ?? @plain->As(Child<String>)))");
+		r := m?->M391();
+		Show("M391", r, 1, m->Is(8), "Child<String> := (@yes ? (@no ? @nilPlain : @nilT) : (@no ? @childI : @plain->As(Other))) ?? (@yes ? (GetChildS() ?? @nilPlain) : @nilT)");
+		r := m?->M392();
+		Show("M392", r, 0, m->Is(-1), "Plain := @no ? (@no ? GetChildS() : @nilChildS) : (@no ? @plainC : @plain->As(T))");
+		r := m?->M393();
+		Show("M393", r, 1, m->Is(8), "Plain := (GetChildS() ?? @plain ?? (@yes ? @nilPlain : @nilT)) ?? ((@no ? @childS : @h->Self()->GetChildS()) ?? (@t ?? @namedC))");
+		r := m?->M394();
+		Show("M394", r, 0, m->Is(-1), "Base := @yes ? @plain->As(Child<String>) : (@plain->As(Other) ?? @nilPlain)");
+		r := m?->M395();
+		Show("M395", r, 0, m->Is(-1), "Other := @yes ? (@yes ? @plain->As(T) : @plain->As(Other)) : (@no ? @plainO : @plainC->As(Child<String>))");
+		r := m?->M396();
+		Show("M396", r, 1, m->Is(10), "Box<IntRef> := @boxI ?? @boxI2");
+		r := m?->M397();
+		Show("M397", r, 1, m->Is(10), "Box<IntRef> := @boxI ?? @boxI2");
+		r := m?->M398();
+		Show("M398", r, 1, m->Is(11), "Box<IntRef> := @no ? @boxI2 : @boxI2");
+		r := m?->M399();
+		Show("M399", r, 1, m->Is(-1), "Box<IntRef> := @no ? @boxI2 : Nil");
+		r := m?->M400();
+		Show("M400", r, 1, m->Is(-1), "Box<IntRef> := @no ? @boxI2 : Nil");
+		r := m?->M401();
+		Show("M401", r, 1, m->Is(11), "Box<IntRef> := @boxI2 ?? Nil");
+		r := m?->M402();
+		Show("M402", r, 1, m->Is(10), "Box<IntRef> := @no ? @nilBoxI : @boxI");
+		r := m?->M403();
+		Show("M403", r, 1, m->Is(10), "Box<IntRef> := @nilBoxI ?? @boxI");
+		r := m?->M404();
+		Show("M404", r, 1, m->Is(11), "Box<IntRef> := @nilBoxI ?? @boxI2");
+		r := m?->M405();
+		Show("M405", r, 1, m->Is(-1), "Box<IntRef> := @nilBoxI ?? @nilBoxI");
+		r := m?->M406();
+		Show("M406", r, 1, m->Is(11), "Box<IntRef> := @no ? Nil : @boxI2");
+		r := m?->M407();
+		Show("M407", r, 1, m->Is(-1), "Box<IntRef> := @no ? Nil : @nilBoxI");
+		r := m?->M408();
+		Show("M408", r, 1, m->Is(10), "Base := @boxI ?? @boxS");
+		r := m?->M409();
+		Show("M409", r, 1, m->Is(12), "Base := @no ? @boxI : @boxS");
+		r := m?->M410();
+		Show("M410", r, 1, m->Is(10), "Base := @boxI ?? @boxS");
+		r := m?->M411();
+		Show("M411", r, 1, m->Is(11), "Base := @yes ? @boxI2 : @boxS");
+		r := m?->M412();
+		Show("M412", r, 1, m->Is(11), "Base := @boxI2 ?? @boxS");
+		r := m?->M413();
+		Show("M413", r, 1, m->Is(11), "Base := @boxI2 ?? Nil");
+		r := m?->M414();
+		Show("M414", r, 1, m->Is(12), "Base := @boxS ?? @boxI");
+		r := m?->M415();
+		Show("M415", r, 1, m->Is(12), "Base := @yes ? @boxS : @boxI");
+		r := m?->M416();
+		Show("M416", r, 1, m->Is(12), "Base := @boxS ?? @boxI");
+		r := m?->M417();
+		Show("M417", r, 1, m->Is(12), "Base := @yes ? @boxS : @boxI2");
+		r := m?->M418();
+		Show("M418", r, 1, m->Is(11), "Base := @no ? @boxS : @boxI2");
+		r := m?->M419();
+		Show("M419", r, 1, m->Is(12), "Base := @boxS ?? @boxI2");
+		r := m?->M420();
+		Show("M420", r, 1, m->Is(12), "Base := @no ? @boxS : @boxS");
+		r := m?->M421();
+		Show("M421", r, 1, m->Is(-1), "Base := @no ? @boxS : @nilBoxI");
+		r := m?->M422();
+		Show("M422", r, 1, m->Is(12), "Base := @boxS ?? @nilBoxI");
+		r := m?->M423();
+		Show("M423", r, 1, m->Is(11), "Base := @nilBoxI ?? @boxI2");
+		r := m?->M424();
+		Show("M424", r, 1, m->Is(-1), "Base := @yes ? @nilBoxI : @boxS");
+		r := m?->M425();
+		Show("M425", r, 1, m->Is(-1), "Base := @yes ? @nilBoxI : @boxS");
+		r := m?->M426();
+		Show("M426", r, 1, m->Is(12), "Base := @nilBoxI ?? @boxS");
+		r := m?->M427();
+		Show("M427", r, 1, m->Is(11), "Base := @no ? Nil : @boxI2");
+		r := m?->M428();
+		Show("M428", r, 1, m->Is(12), "@yes ? @boxS : Nil");
+		r := m?->M429();
+		Show("M429", r, 1, m->Is(-1), "@yes ? @nilBoxI : Nil");
+		r := m?->M430();
+		Show("M430", r, 1, m->Is(-1), "Box<IntRef> := @yes ? (@yes ? @nilBoxI : Nil) : Nil");
+		r := m?->M431();
+		Show("M431", r, 1, m->Is(10), "(@boxI ?? @nilBoxI) ?? (@no ? Nil : @boxI)");
+		r := m?->M432();
+		Show("M432", r, 1, m->Is(10), "Box<IntRef> := (@no ? @boxI2 : @boxI) ?? (@boxI2 ?? Nil)");
+		r := m?->M433();
+		Show("M433", r, 1, m->Is(11), "Base := @no ? (@yes ? @boxI : @boxS) : (@nilBoxI ?? @boxI2)");
+		r := m?->M434();
+		Show("M434", r, 1, m->Is(10), "Box<IntRef> := (@yes ? Nil : @boxI) ?? (@boxI ?? Nil)");
+		r := m?->M435();
+		Show("M435", r, 1, m->Is(12), "Base := ((@boxS ?? @nilBoxI) ?? (@nilBoxI ?? @nilBoxI)) ?? (@yes ? (@boxI ?? @boxI) : (@boxI ?? @boxS))");
+		r := m?->M436();
+		Show("M436", r, 1, m->Is(11), "Box<IntRef> := @yes ? @boxI2 : (@no ? @boxI2 : @boxI)");
+		r := m?->M437();
+		Show("M437", r, 1, m->Is(12), "Base := (@no ? Nil : @boxS) ?? (@nilBoxI ?? @boxS)");
+		r := m?->M438();
+		Show("M438", r, 1, m->Is(12), "Base := @no ? (@no ? (@boxI ?? @boxS) : (@boxI ?? @boxI)) : (@yes ? (@no ? @nilBoxI : @boxS) : (@boxI ?? @boxS))");
+		r := m?->M439();
+		Show("M439", r, 1, m->Is(10), "Base := (@boxI ?? @nilBoxI) ?? (@yes ? @boxI2 : @boxS)");
+		r := m?->M440();
+		Show("M440", r, 1, m->Is(11), "Box<IntRef> := @no ? (@yes ? @boxI2 : @boxI) : (@boxI2 ?? @boxI2)");
+		r := m?->M441();
+		Show("M441", r, 1, m->Is(12), "Base := (@yes ? @boxS : @boxI) ?? (@boxI2 ?? @boxI2)");
+		r := m?->M442();
+		Show("M442", r, 1, m->Is(10), "Base := @yes ? (@no ? @boxI : @boxI) : (@yes ? @boxS : @boxI)");
+		r := m?->M443();
+		Show("M443", r, 1, m->Is(-1), "Base := @yes ? (@no ? (@nilBoxI ?? @boxI2) : (@no ? @boxI2 : @nilBoxI)) : ((@boxI ?? @nilBoxI) ?? (@no ? @boxS : @boxI))");
+		r := m?->M444();
+		Show("M444", r, 1, m->Is(10), "Box<IntRef> := @no ? (@yes ? Nil : @boxI2) : (@boxI ?? Nil)");
+		r := m?->M445();
+		Show("M445", r, 1, m->Is(-1), "Base := @yes ? @nilBoxI : (@nilBoxI ?? Nil)");
+		r := m?->M446();
+		Show("M446", r, 1, m->Is(-1), "Base := @nilBoxI ?? (@no ? @boxS : @nilBoxI)");
+		r := m?->M447();
+		Show("M447", r, 1, m->Is(12), "Base := (@no ? (@nilBoxI ?? @boxS) : (@no ? @boxI : @nilBoxI)) ?? @boxS");
+		r := m?->M448();
+		Show("M448", r, 1, m->Is(11), "Base := @boxI2 ?? (@yes ? @boxI : @boxS)");
+		r := m?->M449();
+		Show("M449", r, 1, m->Is(16), "Compare := @no ? @str : @str");
+		r := m?->M450();
+		Show("M450", r, 1, m->Is(16), "Compare := @str ?? @intref");
+		r := m?->M451();
+		Show("M451", r, 1, m->Is(16), "Compare := @str ?? Nil");
+		r := m?->M452();
+		Show("M452", r, 1, m->Is(-1), "Compare := @no ? @str : Nil");
+		r := m?->M453();
+		Show("M453", r, 1, m->Is(16), "Compare := @str ?? Nil");
+		r := m?->M454();
+		Show("M454", r, 1, m->Is(17), "Compare := @intref ?? @str");
+		r := m?->M455();
+		Show("M455", r, 1, m->Is(17), "Compare := @intref ?? Nil");
+		r := m?->M456();
+		Show("M456", r, 1, m->Is(-1), "Compare := @yes ? Nil : @str");
+		r := m?->M457();
+		Show("M457", r, 1, m->Is(-1), "Compare := @yes ? Nil : @intref");
+		r := m?->M458();
+		Show("M458", r, 1, m->Is(-1), "Compare := @no ? Nil : Nil");
+		r := m?->M459();
+		Show("M459", r, 1, m->Is(-1), "Compare := @no ? Nil : Nil");
+		r := m?->M460();
+		Show("M460", r, 1, m->Is(-1), "Base := @no ? @str : @nilU");
+		r := m?->M461();
+		Show("M461", r, 1, m->Is(16), "Base := @str ?? @nilU");
+		r := m?->M462();
+		Show("M462", r, 1, m->Is(16), "Base := @str ?? Nil");
+		r := m?->M463();
+		Show("M463", r, 1, m->Is(17), "Base := @intref ?? @u");
+		r := m?->M464();
+		Show("M464", r, 1, m->Is(17), "Base := @yes ? @intref : @u");
+		r := m?->M465();
+		Show("M465", r, 1, m->Is(17), "Base := @intref ?? @u");
+		r := m?->M466();
+		Show("M466", r, 1, m->Is(15), "Base := @yes ? @u : @str");
+		r := m?->M467();
+		Show("M467", r, 1, m->Is(16), "Base := @no ? @u : @str");
+		r := m?->M468();
+		Show("M468", r, 1, m->Is(15), "Base := @u ?? @str");
+		r := m?->M469();
+		Show("M469", r, 1, m->Is(15), "Base := @yes ? @u : @intref");
+		r := m?->M470();
+		Show("M470", r, 1, m->Is(15), "Base := @yes ? @u : @intref");
+		r := m?->M471();
+		Show("M471", r, 1, m->Is(15), "Base := @u ?? @intref");
+		r := m?->M472();
+		Show("M472", r, 1, m->Is(16), "Base := @nilU ?? @str");
+		r := m?->M473();
+		Show("M473", r, 1, m->Is(-1), "Base := @yes ? @nilU : @str");
+		r := m?->M474();
+		Show("M474", r, 1, m->Is(17), "Base := @no ? @nilU : @intref");
+		r := m?->M475();
+		Show("M475", r, 1, m->Is(17), "Base := @nilU ?? @intref");
+		r := m?->M476();
+		Show("M476", r, 1, m->Is(-1), "Base := @no ? Nil : @nilU");
+		r := m?->M477();
+		Show("M477", r, 1, m->Is(15), "U := @yes ? @u : @u");
+		r := m?->M478();
+		Show("M478", r, 1, m->Is(15), "U := @u ?? @u");
+		r := m?->M479();
+		Show("M479", r, 1, m->Is(15), "U := @u ?? @nilU");
+		r := m?->M480();
+		Show("M480", r, 1, m->Is(15), "U := @u ?? @nilU");
+		r := m?->M481();
+		Show("M481", r, 1, m->Is(15), "U := @u ?? Nil");
+		r := m?->M482();
+		Show("M482", r, 1, m->Is(15), "U := @nilU ?? @u");
+		r := m?->M483();
+		Show("M483", r, 1, m->Is(-1), "U := @yes ? @nilU : Nil");
+		r := m?->M484();
+		Show("M484", r, 1, m->Is(15), "U := @no ? Nil : @u");
+		r := m?->M485();
+		Show("M485", r, 1, m->Is(-1), "U := @no ? Nil : Nil");
+		r := m?->M486();
+		Show("M486", r, 1, m->Is(-1), "U := @yes ? Nil : Nil");
+		r := m?->M487();
+		Show("M487", r, 1, m->Is(16), "String := @no ? @str : @str");
+		r := m?->M488();
+		Show("M488", r, 1, m->Is(16), "String := @str ?? @str");
+		r := m?->M489();
+		Show("M489", r, 1, m->Is(16), "String := @yes ? @str : Nil");
+		r := m?->M490();
+		Show("M490", r, 1, m->Is(16), "String := @str ?? Nil");
+		r := m?->M491();
+		Show("M491", r, 1, m->Is(16), "String := @yes ? @str : Nil");
+		r := m?->M492();
+		Show("M492", r, 1, m->Is(16), "String := @str ?? Nil");
+		r := m?->M493();
+		Show("M493", r, 1, m->Is(-1), "String := @yes ? Nil : @str");
+		r := m?->M494();
+		Show("M494", r, 1, m->Is(-1), "@no ? @str : Nil");
+		r := m?->M495();
+		Show("M495", r, 1, m->Is(15), "@yes ? @u : Nil");
+		r := m?->M496();
+		Show("M496", r, 1, m->Is(-1), "@yes ? Nil : @intref");
+		r := m?->M497();
+		Show("M497", r, 1, m->Is(15), "Base := @u ?? (@str ?? @intref)");
+		r := m?->M498();
+		Show("M498", r, 1, m->Is(17), "Compare := @yes ? (@intref ?? Nil ?? (@intref ?? Nil)) : (@str ?? (@no ? @intref : @str))");
+		r := m?->M499();
+		Show("M499", r, 1, m->Is(16), "Compare := @str ?? (@yes ? (@yes ? @str : Nil) : (@no ? Nil : @str))");
+		r := m?->M500();
+		Show("M500", r, 1, m->Is(16), "Base := @no ? @u : (@yes ? @str : (@u ?? @str))");
+		r := m?->M501();
+		Show("M501", r, 1, m->Is(16), "Base := @no ? ((@no ? @str : @nilU) ?? (@yes ? @nilU : @nilU)) : (@str ?? Nil ?? (@intref ?? @u))");
+		r := m?->M502();
+		Show("M502", r, 1, m->Is(15), "Base := @nilU ?? (@no ? @str : @u)");
+		r := m?->M503();
+		Show("M503", r, 1, m->Is(15), "U := (@yes ? Nil : @nilU) ?? (@no ? @u : @u)");
+		r := m?->M504();
+		Show("M504", r, 1, m->Is(17), "Base := @yes ? (@yes ? (@intref ?? @u) : @u) : (@yes ? (@nilU ?? Nil) : (@u ?? @str))");
+		r := m?->M505();
+		Show("M505", r, 1, m->Is(-1), "Base := @yes ? (@yes ? Nil : @u) : (@no ? @u : @str)");
+		r := m?->M506();
+		Show("M506", r, 1, m->Is(17), "Compare := @no ? (@str ?? @str) : (@intref ?? Nil)");
+		r := m?->M507();
+		Show("M507", r, 1, m->Is(16), "Compare := @yes ? (@str ?? @str) : @str");
+		r := m?->M508();
+		Show("M508", r, 1, m->Is(16), "Base := @yes ? @str : (@yes ? @nilU : Nil)");
+		r := m?->M509();
+		Show("M509", r, 1, m->Is(16), "Base := @no ? (@yes ? @nilU : @intref) : (@str ?? @str)");
+		r := m?->M510();
+		Show("M510", r, 1, m->Is(16), "@str ?? @str ?? (@no ? Nil : @str)");
+		r := m?->M511();
+		Show("M511", r, 1, m->Is(15), "Base := @no ? (@yes ? (@intref ?? @intref) : (@no ? Nil : @u)) : ((@no ? @intref : @u) ?? (@str ?? @intref))");
+		r := m?->M512();
+		Show("M512", r, 1, m->Is(15), "U := @nilU ?? @nilU ?? (@u ?? Nil)");
+		r := m?->M513();
+		Show("M513", r, 1, m->Is(17), "Base := @intref ?? (@nilU ?? @str)");
+		r := m?->M514();
+		Show("M514", r, 1, m->Is(16), "Base := @yes ? (@str ?? @nilU) : (@u ?? @nilU)");
+		r := m?->M515();
+		Show("M515", r, 1, m->Is(-1), "Base := @no ? (@no ? @intref : Nil) : (@yes ? @nilU : @nilU)");
+		r := m?->M516();
+		Show("M516", r, 1, m->Is(15), "@u ?? @u ?? @u");
+		r := m?->M517();
+		Show("M517", r, 1, m->Is(18), "Vector<String> := @no ? @vec : @vec");
+		r := m?->M518();
+		Show("M518", r, 1, m->Is(18), "Vector<String> := @vec ?? @vec2");
+		r := m?->M519();
+		Show("M519", r, 1, m->Is(18), "Vector<String> := @yes ? @vec : Nil");
+		r := m?->M520();
+		Show("M520", r, 1, m->Is(18), "Vector<String> := @vec ?? Nil");
+		r := m?->M521();
+		Show("M521", r, 1, m->Is(19), "Vector<String> := @vec2 ?? @vec2");
+		r := m?->M522();
+		Show("M522", r, 1, m->Is(-1), "Vector<String> := @no ? @vec2 : @nilVec");
+		r := m?->M523();
+		Show("M523", r, 1, m->Is(18), "Vector<String> := @nilVec ?? @vec");
+		r := m?->M524();
+		Show("M524", r, 1, m->Is(19), "Vector<String> := @nilVec ?? @vec2");
+		r := m?->M525();
+		Show("M525", r, 1, m->Is(-1), "Vector<String> := @yes ? @nilVec : @nilVec");
+		r := m?->M526();
+		Show("M526", r, 1, m->Is(-1), "Vector<String> := @nilVec ?? @nilVec");
+		r := m?->M527();
+		Show("M527", r, 1, m->Is(-1), "Vector<String> := @yes ? @nilVec : Nil");
+		r := m?->M528();
+		Show("M528", r, 1, m->Is(-1), "Vector<String> := @no ? Nil : @nilVec");
+		r := m?->M529();
+		Show("M529", r, 1, m->Is(18), "Base := @vec ?? @vec2");
+		r := m?->M530();
+		Show("M530", r, 1, m->Is(-1), "Base := @no ? @vec : @nilVec");
+		r := m?->M531();
+		Show("M531", r, 1, m->Is(18), "Base := @vec ?? @nilVec");
+		r := m?->M532();
+		Show("M532", r, 1, m->Is(-1), "Base := @no ? @vec : Nil");
+		r := m?->M533();
+		Show("M533", r, 1, m->Is(18), "Base := @no ? @vec2 : @vec");
+		r := m?->M534();
+		Show("M534", r, 1, m->Is(-1), "Base := @no ? @vec2 : @nilVec");
+		r := m?->M535();
+		Show("M535", r, 1, m->Is(-1), "Base := @no ? @vec2 : Nil");
+		r := m?->M536();
+		Show("M536", r, 1, m->Is(18), "Base := @nilVec ?? @vec");
+		r := m?->M537();
+		Show("M537", r, 1, m->Is(-1), "Base := @yes ? @nilVec : @nilVec");
+		r := m?->M538();
+		Show("M538", r, 1, m->Is(-1), "Base := @nilVec ?? @nilVec");
+		r := m?->M539();
+		Show("M539", r, 1, m->Is(-1), "Base := @nilVec ?? Nil");
+		r := m?->M540();
+		Show("M540", r, 1, m->Is(19), "Base := @no ? Nil : @vec2");
+		r := m?->M541();
+		Show("M541", r, 1, m->Is(-1), "@yes ? @nilVec : @vec2");
+		r := m?->M542();
+		Show("M542", r, 1, m->Is(18), "Base := (@nilVec ?? Nil) ?? @vec");
+		r := m?->M543();
+		Show("M543", r, 1, m->Is(18), "Vector<String> := @vec ?? Nil ?? (@vec2 ?? Nil)");
+		r := m?->M544();
+		Show("M544", r, 1, m->Is(19), "Base := (@vec2 ?? @vec) ?? (@yes ? @vec2 : @vec2)");
+		r := m?->M545();
+		Show("M545", r, 1, m->Is(-1), "Base := @yes ? @nilVec : (@yes ? @nilVec : @nilVec)");
+		r := m?->M546();
+		Show("M546", r, 1, m->Is(19), "Vector<String> := (@vec2 ?? @vec2) ?? (@vec ?? Nil)");
+		r := m?->M547();
+		Show("M547", r, 1, m->Is(18), "Vector<String> := @nilVec ?? @vec ?? (@yes ? @vec2 : @nilVec)");
+		r := m?->M548();
+		Show("M548", r, 1, m->Is(18), "Vector<String> := ((@no ? @nilVec : @nilVec) ?? (@no ? @vec : @vec)) ?? @vec2");
+		r := m?->M549();
+		Show("M549", r, 1, m->Is(-1), "Base := @yes ? (@no ? @vec : @nilVec) : (@no ? @nilVec : @vec)");
+		r := m?->M550();
+		Show("M550", r, 1, m->Is(18), "Base := @vec ?? @nilVec ?? (@no ? Nil : @vec)");
+		r := m?->M551();
+		Show("M551", r, 1, m->Is(-1), "Base := @no ? (@vec2 ?? @vec) : @nilVec");
+		r := m?->M552();
+		Show("M552", r, 1, m->Is(18), "@nilVec ?? Nil ?? @vec ?? @vec");
+		r := m?->M553();
+		Show("M553", r, 1, m->Is(18), "Base := @no ? (@no ? (@yes ? @vec : @vec2) : (@no ? @vec2 : @vec2)) : (@vec ?? @vec ?? Nil)");
+		r := m?->M554();
+		Show("M554", r, 1, m->Is(19), "Vector<String> := @no ? ((@no ? Nil : @vec2) ?? (@no ? @vec2 : @vec)) : (@yes ? (@yes ? @vec2 : @vec2) : (@yes ? @vec2 : @vec))");
+		r := m?->M555();
+		Show("M555", r, 1, m->Is(19), "Vector<String> := (@no ? (@yes ? @vec : @vec2) : (@yes ? @vec2 : @vec)) ?? Nil");
+		r := m?->M556();
+		Show("M556", r, 1, m->Is(4), "Base := @childS ?? @nilBoxI");
+		r := m?->M557();
+		Show("M557", r, 1, m->Is(4), "Base := @yes ? @childS : @other");
+		r := m?->M558();
+		Show("M558", r, 1, m->Is(10), "Base := @boxI ?? @plain");
+		r := m?->M559();
+		Show("M559", r, 1, m->Is(10), "Base := @boxI ?? @t");
+		r := m?->M560();
+		Show("M560", r, 1, m->Is(18), "Base := @yes ? @vec : @str");
+		r := m?->M561();
+		Show("M561", r, 1, m->Is(18), "Base := @vec ?? @u");
+		r := m?->M562();
+		Show("M562", r, 1, m->Is(1), "Base := @no ? @vec : @other");
+		r := m?->M563();
+		Show("M563", r, 1, m->Is(16), "Base := @str ?? @childS");
+		r := m?->M564();
+		Show("M564", r, 1, m->Is(-1), "Base := @no ? @str : @nilChildS");
+		r := m?->M565();
+		Show("M565", r, 1, m->Is(13), "Base := @t ?? @vec");
+		r := m?->M566();
+		Show("M566", r, 1, m->Is(13), "Base := @yes ? @t : @vec");
+		r := m?->M567();
+		Show("M567", r, 1, m->Is(15), "Base := @u ?? @childS");
+		r := m?->M568();
+		Show("M568", r, 1, m->Is(15), "Base := @u ?? @plain");
+		r := m?->M569();
+		Show("M569", r, 1, m->Is(15), "Base := @u ?? @other");
+		r := m?->M570();
+		Show("M570", r, 1, m->Is(-1), "Base := @yes ? @nilChildS : @boxI");
+		r := m?->M571();
+		Show("M571", r, 1, m->Is(13), "Base := @nilChildS ?? @t");
+		r := m?->M572();
+		Show("M572", r, 1, m->Is(-1), "Base := @yes ? @nilChildS : @u");
+		r := m?->M573();
+		Show("M573", r, 1, m->Is(15), "Base := @no ? @nilChildS : @u");
+		r := m?->M574();
+		Show("M574", r, 1, m->Is(-1), "Base := @yes ? @nilBoxI : @t");
+		r := m?->M575();
+		Show("M575", r, 1, m->Is(13), "Base := @nilBoxI ?? @t");
+		r := m?->M576();
+		Show("M576", r, 1, m->Is(-1), "Base := @no ? @nilBoxI : @nilChildS");
+		r := m?->M577();
+		Show("M577", r, 1, m->Is(-1), "Base := @nilBoxI ?? @nilChildS");
+		r := m?->M578();
+		Show("M578", r, 1, m->Is(1), "Base := @no ? @nilBoxI : @other");
+		r := m?->M579();
+		Show("M579", r, 1, m->Is(4), "Base := @no ? @other : @childS");
+		r := m?->M580();
+		Show("M580", r, 1, m->Is(13), "Base := @yes ? (@t ?? Nil) : (@other ?? @vec)");
+		r := m?->M581();
+		Show("M581", r, 1, m->Is(-1), "(@no ? @nilBoxI : @nilBoxI) ?? (@nilBoxI ?? @nilBoxI)");
+		r := m?->M582();
+		Show("M582", r, 1, m->Is(4), "Base := ((@no ? Nil : @childS) ?? (@nilBoxI ?? @vec)) ?? ((@str ?? @childS) ?? (@nilChildS ?? @nilChildS))");
+		r := m?->M583();
+		Show("M583", r, 1, m->Is(15), "Base := @yes ? (@u ?? @plain) : (@plain ?? @u)");
+		r := m?->M584();
+		Show("M584", r, 1, m->Is(4), "Base := @no ? (@boxI ?? @u) : (@childS ?? @nilBoxI)");
+		r := m?->M585();
+		Show("M585", r, 1, m->Is(18), "Base := @vec ?? (@nilChildS ?? Nil)");
+		r := m?->M586();
+		Show("M586", r, 1, m->Is(16), "Base := @yes ? (@str ?? @other) : (@yes ? @u : @u)");
+		r := m?->M587();
+		Show("M587", r, 1, m->Is(18), "Base := (@yes ? (@vec ?? @vec) : (@no ? @vec : @nilBoxI)) ?? (@no ? @nilBoxI : (@yes ? @vec : @u))");
+		r := m?->M588();
+		Show("M588", r, 1, m->Is(0), "@yes ? (@yes ? @plain : @childS) : @other");
+		r := m?->M589();
+		Show("M589", r, 1, m->Is(13), "@yes ? (@t ?? @t) : (@yes ? @t : @t)");
+		r := m?->M590();
+		Show("M590", r, 1, m->Is(15), "Base := @no ? (@yes ? (@u ?? @str) : (@yes ? @other : @vec)) : (@yes ? (@yes ? @u : @nilBoxI) : (@plain ?? @nilChildS))");
+		r := m?->M591();
+		Show("M591", r, 1, m->Is(10), "Base := (@yes ? @nilChildS : @nilBoxI) ?? (@boxI ?? @t)");
+		r := m?->M592();
+		Show("M592", r, 1, m->Is(13), "Base := @nilBoxI ?? @nilChildS ?? @t");
+		r := m?->M593();
+		Show("M593", r, 1, m->Is(1), "Base := (@nilBoxI ?? @other) ?? (@nilBoxI ?? @vec)");
+		r := m?->M594();
+		Show("M594", r, 1, m->Is(18), "Base := @no ? (@boxI ?? @str) : (@yes ? @vec : @t)");
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# want 1: the case ran to its end and gave the object expected; want 0: a cast in it failed
+	function : Show(name : String, got : Int, want : Int, same : Bool, value : String) ~ Nil {
+		if((want = 0 & got = 0) | (want = 1 & got = 1 & same)) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: {$value}: ran to its end {$got} (wanted {$want}), the object expected {$same}"->PrintLine();
+		};
+	}
+}

@@ -991,7 +991,9 @@ std::vector<std::wstring> alt_error_method_names;
   std::unordered_map<Expression*, Choice> choices;
   std::vector<Expression*> pending_choices;
   std::unordered_map<Expression*, bool> choice_answers;   // (ChoiceKeyConverts)
-  std::wstring choice_answers_for;
+  Type* choice_answers_for = nullptr;
+  // false while an argument is given to its parameter: the class asked for is written in the callee
+  bool asked_declared_here = true;
   Expression* ChoiceOf(Expression* expression);
   Expression* ChoiceFor(Type* asked, Expression* expression);
   Expression* ReceiverChoice(Type* asked, const Choice &choice);
@@ -1005,11 +1007,14 @@ std::vector<std::wstring> alt_error_method_names;
   bool TypeFitsAsked(Type* type, Type* asked);
   bool ChoiceFits(Type* asked, Expression* expression, Type* type);
   bool ChoiceChanges(Expression* expression);
-  bool TypeConvertsToAsked(Type* type, Type* asked);
+  void ForgetChoice(Expression* key);
+  bool SameInstance(Type* first, Type* second);
+  bool CanGive(Type* to, Expression* value, const int depth);
+  void GiveValue(Type* to, Expression* value, const int depth);
+  bool ReturnedAsAnotherClass(Type* returned, Type* declared);
   bool ChoiceConverts(Type* asked, Expression* expression, Type* type);
   void ApplyChoice(Type* asked, Expression* expression, const int depth);
   void WidenChoice(Type* asked, Expression* expression, const int depth);
-  bool UnrelatedClasses(Type* first_type, Type* second_type);
   void NoteChoice(Expression* key, Expression* first, Expression* first_key, Type* first_type, Expression* second, Type* second_type, const int depth);
   void FlushPendingChoices(size_t mark, const int depth);
 

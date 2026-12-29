@@ -105,6 +105,9 @@ namespace frontend {
     std::multimap<Key, Diagnostic> errors;
     std::multimap<Key, Diagnostic> warnings;
     std::map<std::wstring, int> file_places;
+    // a trial: what is raised is counted and not kept (BeginTrial)
+    int trial_depth = 0;
+    size_t trial_errors = 0;
 
     Key MakeKey(const std::wstring& file, int line) {
       const int next_place = static_cast<int>(file_places.size());
@@ -136,6 +139,10 @@ namespace frontend {
 #ifdef _DEBUG
       GetLogger() << L"\tError: " << file << L":(" << line << L',' << pos << L"): " << message << std::endl;
 #endif
+      if(trial_depth > 0) {
+        ++trial_errors;
+        return;
+      }
       errors.insert(std::make_pair(MakeKey(file, line), Diagnostic(DIAG_ERROR, file, line, pos, message)));
     }
 
@@ -144,6 +151,10 @@ namespace frontend {
 #ifdef _DEBUG
       GetLogger() << L"\tError: " << message << std::endl;
 #endif
+      if(trial_depth > 0) {
+        ++trial_errors;
+        return;
+      }
       errors.insert(std::make_pair(MakeKey(file, 1), Diagnostic(DIAG_ERROR, file, 1, 1, message)));
     }
 
@@ -151,6 +162,9 @@ namespace frontend {
 #ifdef _DEBUG
       GetLogger() << L"\tWarning: " << file << L":(" << line << L',' << pos << L"): " << message << std::endl;
 #endif
+      if(trial_depth > 0) {
+        return;
+      }
       warnings.insert(std::make_pair(MakeKey(file, line), Diagnostic(DIAG_WARNING, file, line, pos, message)));
     }
 
@@ -158,8 +172,25 @@ namespace frontend {
       return !errors.empty();
     }
 
+    // (with the errors of a trial under way, so that code that asks whether a step raised one is answered)
     size_t ErrorCount() const {
-      return errors.size();
+      return errors.size() + trial_errors;
+    }
+
+    // A trial asks whether a step would be refused, without refusing it: between BeginTrial and EndTrial
+    // errors are counted (ErrorCount) and warnings dropped, and none is reported. Trials nest.
+    void BeginTrial() {
+      ++trial_depth;
+    }
+
+    void EndTrial() {
+      if(--trial_depth == 0) {
+        trial_errors = 0;
+      }
+    }
+
+    bool InTrial() const {
+      return trial_depth > 0;
     }
 
     bool HasWarnings() const {

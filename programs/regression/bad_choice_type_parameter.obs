@@ -1,0 +1,41 @@
+# EXPECT_COMPILE_ERROR: Invalid cast between generic: 'T' and class/enum 'Plain'
+#~~
+# A '?:' given where a type parameter is asked for, with a value that is not
+# of the parameter. 'x : T := plain' is refused for a 'T : Plain': a Plain is
+# not the caller's T. Inside a '?:' or after a '??' the same value was
+# accepted and not checked, and 'x : T := c ? t : plain' gave a Plain to a
+# holder of Other. Each value is held to the parameter as it is alone;
+# 'plain->As(T)' says it where it is meant, and is checked when it runs
+# (choice_asked_class_generic.obs).
+~~#
+
+class Plain {
+	New() {}
+}
+
+class Other from Plain {
+	New() { Parent(); }
+	method : public : Only() ~ Int { return 7; }
+}
+
+class Holder<T : Plain> {
+	@t : T;
+	@plain : Plain;
+
+	New(t : T) {
+		@t := t;
+		@plain := Plain->New();
+	}
+
+	method : public : Pick(first : Bool) ~ T {
+		x : T := first ? @t : @plain;
+		return x;
+	}
+}
+
+class BadChoiceTypeParameter {
+	function : Main(args : String[]) ~ Nil {
+		holder := Holder->New(Other->New())<Other>;
+		holder->Pick(args->Size() > 5)->Only()->PrintLine();
+	}
+}

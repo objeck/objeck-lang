@@ -274,6 +274,9 @@ void ContextAnalyzer::ProcessError(ParseNode* node, const std::wstring &msg)
 void ContextAnalyzer::ProcessPrimaryError(ParseNode* node, const std::wstring &msg)
 {
   ProcessError(node, msg);
+  if(diagnostics.InTrial()) {
+    return;
+  }
   primary_error_lines.insert(node->GetFileName() + L':' + std::to_wstring(node->GetLineNumber()));
 }
 
@@ -5502,8 +5505,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
 #endif
 
   method_call->SetOtherwiseIntrinsic(true);
-  choices.erase(method_call);
-  choice_answers.clear();
+  ForgetChoice(method_call);
 
   // Analyze the default argument
   const std::vector<Expression*>& args = method_call->GetCallingParameters()->GetExpressions();
@@ -5664,6 +5666,25 @@ Expression* ContextAnalyzer::ChoiceOf(Expression* expression)
   return nullptr;
 }
 
+// A choice that is analyzed again is noted again: its values are first put back as they were before they
+// were converted, or the second note would take the conversion for what was written ('GetNil()->As(Kid<String>)
+// ?? plain' as a Plain kept the conversion of the Plain to Kid<String>).
+void ContextAnalyzer::ForgetChoice(Expression* key)
+{
+  auto found = choices.find(key);
+  if(found != choices.end()) {
+    const Choice choice = found->second;
+    if(choice.converted || choice.second_given) {
+      choice.second_was.Restore(ChoiceConversionNode(choice.second));
+    }
+    if(choice.first && choice.first_given) {
+      choice.first_was.Restore(ChoiceConversionNode(choice.first));
+    }
+    choices.erase(found);
+  }
+  choice_answers.clear();
+}
+
 // The choice an expression is when a class is asked for: one whose every value can be given to that class.
 // Another is one value, of the class it has (its first value's), converted as a whole: '@animal ?? @dog' for
 // a Dog, whose receiver is no Dog, and 'c ? animal : cat' for a Dog, where no Cat is one.
@@ -5707,7 +5728,10 @@ Expression* ContextAnalyzer::ChoiceConversionNode(Expression* value)
   return value;
 }
 
-// whether a value of 'type' is a value of the class asked for as it stands
+// Whether a value of 'type' is a value of the class asked for as it stands, with nothing to convert or
+// check: of the class, of a child of it or of a class that implements it, or Nil. An instance of a generic
+// class is one of a plain class its class comes from ('Child<String>' of 'Plain'), and of the same class
+// with the same type arguments; a value of a type parameter is one of that parameter.
 bool ContextAnalyzer::TypeFitsAsked(Type* type, Type* asked)
 {
   if(!type || !asked) {
@@ -5716,18 +5740,109 @@ bool ContextAnalyzer::TypeFitsAsked(Type* type, Type* asked)
   if(type->GetType() == NIL_TYPE) {
     return true;
   }
-  if(type->GetType() != CLASS_TYPE || type->HasGenerics()) {
-    return false;
-  }
-  // (a type parameter with a bound has the bound's name)
-  Type* plain = !type->GetClassGeneric().empty() || !type->GetMethodGeneric().empty() ?
-    TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName()) : TypeFactory::Instance()->MakeType(type);
-  Type* wanted = TypeFactory::Instance()->MakeType(asked);
-  if(!TypeParameterName(plain).empty() || !ResolveClassEnumType(plain) || !ResolveClassEnumType(wanted)) {
+  if(type->GetType() != CLASS_TYPE || asked->GetType() != CLASS_TYPE || type->GetDimension() != 0) {
     return false;
   }
 
-  return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, asked);
+  const std::wstring parameter = TypeParameterName(type);
+  const std::wstring asked_parameter = TypeParameterName(asked, asked_declared_here);
+  if(!asked_parameter.empty()) {
+    return parameter == asked_parameter && !type->HasGenerics() && !asked->HasGenerics();
+  }
+
+  Type* plain = TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName());
+  Type* wanted = TypeFactory::Instance()->MakeType(CLASS_TYPE, asked->GetName());
+  if(!ResolveClassEnumType(wanted) || HasProgramOrLibraryEnum(wanted->GetName())) {
+    return false;
+  }
+  // a value of a type parameter is one of its bound's class, and with no bound a Base
+  if(!parameter.empty()) {
+    if(asked->HasGenerics()) {
+      return false;
+    }
+    if(current_class->GetGenericClass(type->GetName()) || !ResolveClassEnumType(plain)) {
+      return wanted->GetName() == L"System.Base";
+    }
+    return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, wanted);
+  }
+  if(!ResolveClassEnumType(plain) || HasProgramOrLibraryEnum(plain->GetName())) {
+    return false;
+  }
+  if(asked->HasGenerics()) {
+    // (an element that is assigned is asked for as the array's type)
+    Type* one = TypeFactory::Instance()->MakeType(asked);
+    one->SetDimension(0);
+    return SameInstance(type, one);
+  }
+
+  return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, wanted);
+}
+
+// whether two types are one class with the same type arguments
+bool ContextAnalyzer::SameInstance(Type* first, Type* second)
+{
+  if(!first || !second || first->GetType() != second->GetType() || first->GetDimension() != second->GetDimension()) {
+    return false;
+  }
+  if(first->GetType() != CLASS_TYPE) {
+    return first->GetType() != FUNC_TYPE;
+  }
+  if(TypeParameterName(first) != TypeParameterName(second)) {
+    return false;
+  }
+  if(TypeParameterName(first).empty()) {
+    Type* left = TypeFactory::Instance()->MakeType(CLASS_TYPE, first->GetName());
+    Type* right = TypeFactory::Instance()->MakeType(CLASS_TYPE, second->GetName());
+    if(!ResolveClassEnumType(left) || !ResolveClassEnumType(right) || left->GetName() != right->GetName()) {
+      return false;
+    }
+  }
+  const std::vector<Type*> first_arguments = first->GetGenerics();
+  const std::vector<Type*> second_arguments = second->GetGenerics();
+  if(first_arguments.size() != second_arguments.size()) {
+    return false;
+  }
+  for(size_t i = 0; i < first_arguments.size(); ++i) {
+    if(!SameInstance(first_arguments[i], second_arguments[i])) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// Whether a value can be given to a class as it would be if it stood alone ('x : Dog := value'): the
+// conversion is tried, and what it raises and sets is taken back.
+bool ContextAnalyzer::CanGive(Type* to, Expression* value, const int depth)
+{
+  Expression* node = ChoiceConversionNode(value);
+  CastTargets was;
+  was.Save(node);
+  const size_t errors_before = diagnostics.ErrorCount();
+  struct Trial {
+    DiagnosticSink &sink;
+    Trial(DiagnosticSink &s) : sink(s) { sink.BeginTrial(); }
+    ~Trial() { sink.EndTrial(); }
+  };
+  bool given;
+  {
+    Trial trial(diagnostics);
+    GiveValue(to, value, depth);
+    given = diagnostics.ErrorCount() == errors_before;
+  }
+  was.Restore(node);
+
+  return given;
+}
+
+// a value given to a class, as an assignment gives it: held to the type parameters of the place, and converted
+void ContextAnalyzer::GiveValue(Type* to, Expression* value, const int depth)
+{
+  const size_t errors_before = diagnostics.ErrorCount();
+  CheckTypeParameters(to, value, depth, asked_declared_here);
+  if(diagnostics.ErrorCount() == errors_before) {
+    AnalyzeClassCast(to, ChoiceConversionNode(value), depth);
+  }
 }
 
 // The class of a value of a choice, as the choice noted it. A value that is a choice itself may have been
@@ -5764,29 +5879,6 @@ bool ContextAnalyzer::ChoiceKeyFits(Type* asked, Expression* key)
     ChoiceFits(asked, choice.second, choice.second_type);
 }
 
-// whether a value of 'type' that is no value of the class asked for can be converted to it: two classes
-// one of which is the other's parent, or an interface on either side
-bool ContextAnalyzer::TypeConvertsToAsked(Type* type, Type* asked)
-{
-  if(!type || !asked || type->GetType() != CLASS_TYPE || type->HasGenerics() || type->GetDimension() != 0 || !TypeParameterName(type).empty()) {
-    return false;
-  }
-
-  Type* from = TypeFactory::Instance()->MakeType(type);
-  Type* to = TypeFactory::Instance()->MakeType(asked);
-  if(!ResolveClassEnumType(from) || !ResolveClassEnumType(to) || HasProgramOrLibraryEnum(from->GetName()) || HasProgramOrLibraryEnum(to->GetName())) {
-    return false;
-  }
-  Class* classes[2] = { SearchProgramClasses(from->GetName()), SearchProgramClasses(to->GetName()) };
-  LibraryClass* lib_classes[2] = { classes[0] ? nullptr : SearchLibraryClasses(from->GetName(), program->GetLibUses(current_class->GetFileName())),
-                                   classes[1] ? nullptr : SearchLibraryClasses(to->GetName(), program->GetLibUses(current_class->GetFileName())) };
-  if((!classes[0] && !lib_classes[0]) || (!classes[1] && !lib_classes[1])) {
-    return false;
-  }
-
-  return !UnrelatedClasses(type, asked);
-}
-
 // whether a value can be given to the class asked for: as it stands, or converted and checked when the program runs
 bool ContextAnalyzer::ChoiceConverts(Type* asked, Expression* expression, Type* type)
 {
@@ -5800,15 +5892,15 @@ bool ContextAnalyzer::ChoiceConverts(Type* asked, Expression* expression, Type* 
 
   type = expression ? ChoiceValueType(expression, type) : type;
   return (TypeFitsAsked(type, asked) && (!expression || !type || type->GetType() == NIL_TYPE || IsScalar(expression))) ||
-    (expression && IsScalar(expression) && TypeConvertsToAsked(type, asked));
+    (expression && type && type->GetType() == CLASS_TYPE && IsScalar(expression) && CanGive(asked, expression, 0));
 }
 
 // whether every value of a choice can (the answers are kept while the choices and the class asked for stay as they are)
 bool ContextAnalyzer::ChoiceKeyConverts(Type* asked, Expression* key)
 {
-  if(choice_answers_for != asked->GetName()) {
+  if(choice_answers_for != asked) {
     choice_answers.clear();
-    choice_answers_for = asked->GetName();
+    choice_answers_for = asked;
   }
   auto found = choice_answers.find(key);
   if(found != choice_answers.end()) {
@@ -5889,11 +5981,11 @@ void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int dep
 
   // a value that is not one of the class asked for is converted to it
   if(choice.first && !ChoiceFor(asked, choice.first) && !TypeFitsAsked(ChoiceValueType(choice.first, choice.first_type), asked)) {
-    AnalyzeClassCast(asked, ChoiceConversionNode(choice.first), depth + 1);
+    GiveValue(asked, choice.first, depth + 1);
     choices[key].first_given = true;
   }
   if(!ChoiceFor(asked, choice.second) && !TypeFitsAsked(ChoiceValueType(choice.second, choice.second_type), asked)) {
-    AnalyzeClassCast(asked, ChoiceConversionNode(choice.second), depth + 1);
+    GiveValue(asked, choice.second, depth + 1);
     choices[key].second_given = true;
   }
 
@@ -5902,41 +5994,12 @@ void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int dep
 
 void ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int depth)
 {
-  if(!asked || asked->GetType() != CLASS_TYPE || asked->HasGenerics() || !TypeParameterName(asked).empty() || !ChoiceFor(asked, expression)) {
+  if(!asked || asked->GetType() != CLASS_TYPE || !ChoiceFor(asked, expression)) {
     return;
   }
   if(ChoiceConverts(asked, expression, nullptr) && (ChoiceChanges(expression) || !ChoiceFits(asked, expression, nullptr))) {
     ApplyChoice(asked, expression, depth);
   }
-}
-
-// whether two types are of classes neither of which is a parent of, or implemented by, the other: their
-// conversion is refused
-bool ContextAnalyzer::UnrelatedClasses(Type* first_type, Type* second_type)
-{
-  if(!first_type || !second_type || first_type->GetType() != CLASS_TYPE || second_type->GetType() != CLASS_TYPE ||
-     first_type->HasGenerics() || second_type->HasGenerics() || !TypeParameterName(first_type).empty() || !TypeParameterName(second_type).empty()) {
-    return false;
-  }
-
-  Type* first = TypeFactory::Instance()->MakeType(first_type);
-  Type* second = TypeFactory::Instance()->MakeType(second_type);
-  if(!ResolveClassEnumType(first) || !ResolveClassEnumType(second) || first->GetName() == second->GetName() ||
-     HasProgramOrLibraryEnum(first->GetName()) || HasProgramOrLibraryEnum(second->GetName())) {
-    return false;
-  }
-
-  Class* classes[2] = { SearchProgramClasses(first->GetName()), SearchProgramClasses(second->GetName()) };
-  LibraryClass* lib_classes[2] = { classes[0] ? nullptr : SearchLibraryClasses(first->GetName(), program->GetLibUses(current_class->GetFileName())),
-                                   classes[1] ? nullptr : SearchLibraryClasses(second->GetName(), program->GetLibUses(current_class->GetFileName())) };
-  for(int i = 0; i < 2; ++i) {
-    // (a value of an interface is converted to any class, and checked when the program runs)
-    if((!classes[i] && !lib_classes[i]) || (classes[i] && classes[i]->IsInterface()) || (lib_classes[i] && lib_classes[i]->IsInterface())) {
-      return false;
-    }
-  }
-
-  return !ConditionalTakesSecondType(first_type, second_type) && !ConditionalTakesSecondType(second_type, first_type);
 }
 
 /****************************
@@ -5962,18 +6025,15 @@ void ContextAnalyzer::NoteChoice(Expression* key, Expression* first, Expression*
   choice.second_was.Save(ChoiceConversionNode(second));
 
   if(choice.converted) {
-    if(UnrelatedClasses(first_type, second_type)) {
+    // a second value that cannot be of the first's class ('c ? cat : dog', 'c ? childOfString : childOfInt')
+    // is refused, unless a place asks for a class both are values of: the refusal waits (FlushPendingChoices)
+    if(!CanGive(first_type, second, depth)) {
       choice.converted = false;
       choice.pending = true;
       pending_choices.push_back(key);
     }
     else {
-      const size_t errors_before = diagnostics.ErrorCount();
-      AnalyzeClassCast(first_type, ChoiceConversionNode(second), depth);
-      if(diagnostics.ErrorCount() != errors_before) {
-        choices.erase(key);
-        return;
-      }
+      GiveValue(first_type, second, depth);
     }
   }
   choices[key] = choice;
@@ -5996,7 +6056,7 @@ void ContextAnalyzer::FlushPendingChoices(size_t mark, const int depth)
     choices.erase(found);
     choice_answers.clear();
     const size_t errors_before = diagnostics.ErrorCount();
-    AnalyzeClassCast(choice.first_type, ChoiceConversionNode(choice.second), depth);
+    GiveValue(choice.first_type, choice.second, depth);
     if(diagnostics.ErrorCount() == errors_before) {
       // (never taken for accepted without a conversion)
       ProcessError(key, L"Invalid cast between classes: '" + FormatTypeString(choice.first_type->GetName()) + L"' and '" +
@@ -6048,7 +6108,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     return IsScalar(branch) ? 0 : branch_type->GetDimension();
   };
 
-  choices.erase(conditional);
+  ForgetChoice(conditional);
   choice_answers.clear();
   if(if_type && else_type) {
     bool choice_noted = false;
@@ -12262,7 +12322,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
     for(size_t i = 0; i < matches.size(); ++i) {
       if(matches[i]->IsUnbound() && matches[i]->FitsArguments()) {
         ProcessPrimaryError(static_cast<Expression*>(method_call), generic_errors[matches[i]->GetMethod()]);
-        unbound_reported_node = static_cast<Expression*>(method_call);
+        unbound_reported_node = diagnostics.InTrial() ? unbound_reported_node : static_cast<Expression*>(method_call);
         break;
       }
     }
@@ -12293,8 +12353,13 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
       Type* left = SubstituteAlong(method_parms[j + offset]->GetEntry()->GetType(),
                                    ResolveGenericParam(method_parms[j + offset]->GetEntry()->GetType(), method_call, klass, nullptr, false),
                                    method_call->GetMethodGenericBindings());
+      // (a choice among the arguments is asked for the callee's parameter type: what a type parameter left
+      // in it is called is read as the callee's)
+      asked_declared_here = false;
       CheckTypeParameters(left, expr_params[j], depth + 1, false);
-      UnboxedArgument(method_call, j, expr_params[j], left, AnalyzeRightCast(left, expression, IsScalar(expression), depth + 1));
+      Expression* given = AnalyzeRightCast(left, expression, IsScalar(expression), depth + 1);
+      asked_declared_here = true;
+      UnboxedArgument(method_call, j, expr_params[j], left, given);
     }
   }
   else if(!generic_error.empty() && matches.empty()) {
@@ -13014,7 +13079,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
     for(size_t i = 0; i < matches.size(); ++i) {
       if(matches[i]->IsUnbound() && matches[i]->FitsArguments()) {
         ProcessPrimaryError(static_cast<Expression*>(method_call), generic_errors[matches[i]->GetLibraryMethod()]);
-        unbound_reported_node = static_cast<Expression*>(method_call);
+        unbound_reported_node = diagnostics.InTrial() ? unbound_reported_node : static_cast<Expression*>(method_call);
         break;
       }
     }
@@ -13040,8 +13105,13 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
       // map generic to concrete type, if needed
       Type* left = SubstituteAlong(method_parms[j + offset], ResolveGenericParam(method_parms[j + offset], method_call, nullptr, klass, false),
                                    method_call->GetMethodGenericBindings());
+      // (a choice among the arguments is asked for the callee's parameter type: what a type parameter left
+      // in it is called is read as the callee's)
+      asked_declared_here = false;
       CheckTypeParameters(left, expr_params[j], depth + 1, false);
-      UnboxedArgument(method_call, j, expr_params[j], left, AnalyzeRightCast(left, expression, IsScalar(expression), depth + 1));
+      Expression* given = AnalyzeRightCast(left, expression, IsScalar(expression), depth + 1);
+      asked_declared_here = true;
+      UnboxedArgument(method_call, j, expr_params[j], left, given);
     }
 
     // public/private check
@@ -15893,7 +15963,12 @@ void ContextAnalyzer::AnalyzeReturn(Return* rtrn, const int depth)
       }
     }
 
-    ValidateConcrete(expression->GetEvalType(), mthd_type, expression, depth);
+    // (what is returned as another class, 'return vector' as a Base or 'return child' of a 'Child<T> from
+    // Plain' as a Plain, has no type arguments to hold to the method's: it was refused, "Generic to
+    // concrete size mismatch", where an assignment and an argument are accepted)
+    if(!ReturnedAsAnotherClass(expression->GetEvalType(), mthd_type)) {
+      ValidateConcrete(expression->GetEvalType(), mthd_type, expression, depth);
+    }
 
     if(mthd_type->GetType() == CLASS_TYPE && !ResolveClassEnumType(mthd_type)) {
        ProcessError(rtrn, L"Undefined class or enum: '" + FormatTypeString(mthd_type->GetName()) + L"'\n\tIf generic ensure concrete types are properly defined.");
@@ -15904,6 +15979,18 @@ void ContextAnalyzer::AnalyzeReturn(Return* rtrn, const int depth)
   }
 
   in_return = false;
+}
+
+bool ContextAnalyzer::ReturnedAsAnotherClass(Type* returned, Type* declared)
+{
+  if(!returned || !declared || returned->GetType() != CLASS_TYPE || declared->GetType() != CLASS_TYPE || declared->HasGenerics() ||
+     !returned->HasGenerics() || !TypeParameterName(declared).empty() || !TypeParameterName(returned).empty()) {
+    return false;
+  }
+
+  Type* from = TypeFactory::Instance()->MakeType(CLASS_TYPE, returned->GetName());
+  Type* to = TypeFactory::Instance()->MakeType(CLASS_TYPE, declared->GetName());
+  return ResolveClassEnumType(from) && ResolveClassEnumType(to) && from->GetName() != to->GetName();
 }
 
 void ContextAnalyzer::ValidateConcrete(Type* cls_type, Type* concrete_type, ParseNode* node, const int depth, Class* scope)
@@ -18821,6 +18908,12 @@ void ContextAnalyzer::CheckTypeParameters(Type* left, Expression* expression, co
     return;
   }
 
+  // each value of a choice that is given to the class asked for is held to it where it is given (GiveValue)
+  if(left->GetType() == CLASS_TYPE && declared_here == asked_declared_here &&
+     ChoiceFor(left, expression)) {
+    return;
+  }
+
   Expression* last = expression;
   while(last->GetMethodCall()) {
     last = last->GetMethodCall();
@@ -19033,7 +19126,14 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
   // the type the cast names, before a type parameter is taken as its bound: the
   // emitter records the type arguments it gives a generic class beside the cast
   // (IntermediateEmitter::CastTypeTerm)
-  Type* const whole_left = left;
+  // (one value stored to an element, 'row[0] := plain' for a 'Child[]<String>', is held to the element's type:
+  // kept with the array's dimension, the type arguments were left out of the check, and a Child<IntRef>
+  // was stored there)
+  Type* whole_left = left;
+  if(left && left->GetDimension() > 0 && left->HasGenerics() && expression && IsScalar(expression)) {
+    whole_left = TypeFactory::Instance()->MakeType(left);
+    whole_left->SetDimension(0);
+  }
 
   if(left && right) {
     if(current_class->HasGenerics() || left->HasGenerics() || right->HasGenerics()) {

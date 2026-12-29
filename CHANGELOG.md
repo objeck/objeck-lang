@@ -1095,6 +1095,34 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
+- **Compiler: a `?:` or a `??` with a generic class among its values follows the same rule.** Instances of
+  generic classes and values of type parameters were left out of the rule below, and such a choice stayed
+  of its first value's class with the second converted to it. With a `Child<T> from Plain`,
+  `x : Plain := no ? Child->New()<String> : Plain->New();` and `x : Plain := nilChild ?? plain;` ended the
+  program, "Invalid object cast: 'Plain' to 'Child<System.String>'" (2026.12.0 refused both lines, as it
+  refused `x : Plain := child;`). Each value is now given to the class asked for as it would be alone,
+  whatever it is: an instance of a generic class is a value of a plain class its class comes from and of
+  the same class with the same type arguments, and a value of a type parameter is one of its bound's
+  class. So `x : Plain := c ? other : child;` (two children of `Plain`, one generic),
+  `x : Plain := c ? childOfString : childOfInt;` and `b : Base := c ? box : vector;` are accepted, where
+  they were "Invalid cast between classes" or "Incompatible generic type arguments"; with no class asked
+  for that both are values of they are refused as before.
+  Four things come with it. **A program that compiled is refused:** in a `Holder<T : Plain>`,
+  `x : T := c ? @t : @plain;`, `x := c ? @t : @plain;` and `x : T := @t ?? @plain;` gave a `Plain` to a
+  holder of `Other` unchecked, and a method of `Other` then ran on it; they are "Invalid cast between
+  generic: 'T' and class/enum 'Plain'", as `x : T := @plain;` already was in this release (2026.12.0
+  accepted all four). `x : Other := c ? other : @t;` is refused the same way, as `x : Other := @t;` is.
+  Write the cast where it is meant, `@plain->As(T)`, which is checked when the program runs.
+  `return child;` and `return c ? child : plain;` from a method that returns `Plain` were "Generic to
+  concrete size mismatch", and so was `return vector;` as a `Base`, where the assignment is accepted;
+  they are accepted (2026.12.0 refused them too). A value stored to an element of an array of a generic
+  class was not held to the type arguments: `row[0] := plain;` for a `Child[]<String>` stored a
+  `Child<IntRef>`; it ends at the conversion now, as `x : Child<String> := plain;` does. And a choice that
+  the compiler analyzes a second time kept the conversion made the first time. In the other direction,
+  `x : Dog := c ? @animal->As(T) : Nil;` was refused ("Type parameter 'T' is not a 'Dog'") where
+  `x : Dog := @animal->As(T);` is accepted; it is accepted, and checked when the program runs. Tests:
+  `choice_asked_class_generic.obs`, 612 cases drawn from a generated matrix of 20,304, each checking which
+  object comes out, and `bad_choice_type_parameter.obs`.
 - **Compiler: each value of a `?:` or a `??` is given to the class asked for as if it stood there alone.**
   With a `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second value was
   taken: "Invalid object cast: 'Dog' to 'Puppy'". A `?:` is of its first value's class and the second is
