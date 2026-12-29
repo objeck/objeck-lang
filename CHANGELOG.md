@@ -1102,6 +1102,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   or a `Base`). `p : Puppy := no ? pup : dog;` still compiles and is checked when it runs; a call of a
   method only `Puppy` has on such a conditional, `(c ? pup : dog)->Small()`, is now refused, where it
   compiled and failed when `dog` was taken. Also in 2026.12.0.
+- **Compiler: a cast written on a branch of a `?:` runs.** A branch that was also converted to the
+  conditional's class lost its own cast: with a `raw : Named` that holds a `Cat`,
+  `c ? raw : raw->As(Dog)` gave the `Cat` where the cast should end the program ("Invalid object cast:
+  'Cat' to 'Dog'"). The conversion to the interface took the place of the cast. The cast is kept on
+  either branch, also on the receiver of a call (`raw->As(Dog)->Self()`), in parentheses, on a call's
+  result, in a nested `?:`, and beside a value of a type parameter. A `?:` of a class and a value of a
+  type parameter whose bound the class fits, `c ? dog : m` with an `M : Named`, is a `Named`; it was a
+  `Dog`, and any other `Named` given for the `M` ended the program.
 - **Compiler: two enum values converted to numbers can be compared.** `m1->As(Int) < m2->As(Int)` (and
   `>`, `<=`, `>=`, and with `As(Float)`) was "Invalid mathematical operation", where `+` and a comparison
   with a number compiled. Also in 2026.12.0.

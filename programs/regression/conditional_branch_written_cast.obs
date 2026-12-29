@@ -1,0 +1,219 @@
+#~~
+# A cast written on a branch of a '?:' runs, whatever the conditional's class.
+#
+# A branch has one cast target. Where the other branch is of an interface or a
+# parent, the branch is converted to that, and the conversion took the place of
+# the cast written on it: 'first ? raw->As(Dog) : raw' with a Named 'raw' that
+# holds a Cat gave the Cat. The same on the second branch, 'c ? raw : raw->As(Dog)',
+# and with a type parameter for the other branch.
+#
+# Each case is a method reached through '?->', which gives Nil when the cast in
+# it fails. Three calls a case: a Cat through the cast's branch (refused), a Cat
+# through the other branch, a Dog through the cast's branch.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+class Animal implements Named {
+	New() {}
+	method : public : Label() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+	method : public : Self() ~ Dog { return @self; }
+	method : public : Bark() ~ Int { return 7; }
+}
+
+class Cat from Animal {
+	New() { Parent(); }
+}
+
+class Box<T : Named> {
+	@v : T;
+	@named : Named;
+	New(v : T, named : Named) { @v := v; @named := named; }
+	method : public : ParamSecond(first : Bool) ~ Named {
+		x := first ? @named->As(Dog) : @v;
+		return x;
+	}
+	method : public : ParamFirst(first : Bool) ~ Named {
+		x : Named := first ? @v : @named->As(Dog);
+		return x;
+	}
+}
+
+class Cases {
+	@named : Named;
+	@animal : Animal;
+	@base : Base;
+	@text : Base;
+
+	New(animal : Animal) {
+		@text := animal->TypeOf(Dog) ? "text"->As(Base) : animal->As(Base);
+		@named := animal;
+		@animal := animal;
+		@base := animal;
+	}
+
+	method : GetNamed() ~ Named { return @named; }
+	method : GetAnimal() ~ Animal { return @animal; }
+	method : Take(named : Named) ~ Named { return named; }
+	method : TakeAnimal(animal : Animal) ~ Animal { return animal; }
+	method : Generic<M : Named>(first : Bool, m : M) ~ Named {
+		x := first ? @named->As(Dog) : m;
+		return x;
+	}
+
+	method : GenericFirst<M : Named>(first : Bool, m : M) ~ Named {
+		x : Named := first ? m : @named->As(Dog);
+		return x;
+	}
+	method : public : MethodParamFirst(first : Bool) ~ Named {
+		return GenericFirst(first, @animal);
+	}
+	method : public : InterfaceSecond(first : Bool) ~ Named {
+		return first ? @named->As(Dog) : @named;
+	}
+	method : public : ParentSecond(first : Bool) ~ Animal {
+		return first ? @animal->As(Dog) : @animal;
+	}
+	method : public : BaseSecond(first : Bool) ~ Base {
+		return first ? @base->As(Dog) : @base;
+	}
+	# the cast on the receiver of a call, and in parentheses
+	method : public : ReceiverCast(first : Bool) ~ Named {
+		return first ? @named->As(Dog)->Self() : @named;
+	}
+	method : public : ReceiverCastSecond(second : Bool) ~ Named {
+		return second ? @named : @named->As(Dog)->Self();
+	}
+	method : public : Parenthesised(first : Bool) ~ Named {
+		return first ? (@named->As(Dog)) : @named;
+	}
+	# a cast to an interface beside a Base
+	method : public : InterfaceCast(first : Bool) ~ Base {
+		return first ? @text->As(Named) : @text;
+	}
+	# a library's class for the cast
+	method : public : LibrarySecond(first : Bool) ~ Base {
+		return first ? @text->As(String) : @text;
+	}
+	method : public : LibraryFirst(second : Bool) ~ Base {
+		return second ? @text : @text->As(String);
+	}
+	method : public : CallInterfaceSecond(first : Bool) ~ Named {
+		return first ? GetNamed()->As(Dog) : @named;
+	}
+	method : public : CallParentSecond(first : Bool) ~ Animal {
+		return first ? GetAnimal()->As(Dog) : @animal;
+	}
+	method : public : LocalInterface(first : Bool) ~ Named {
+		x : Named := first ? @named->As(Dog) : @named;
+		return x;
+	}
+	method : public : InferredInterface(first : Bool) ~ Named {
+		x := first ? @named->As(Dog) : @named;
+		return x;
+	}
+	method : public : InferredParent(first : Bool) ~ Animal {
+		x := first ? @animal->As(Dog) : @animal;
+		return x;
+	}
+	method : public : NestedFirst(first : Bool) ~ Named {
+		return first ? (first ? @named->As(Dog) : @named) : @named;
+	}
+	method : public : NestedSecond(first : Bool) ~ Named {
+		return first ? @named->As(Dog) : (first ? @named : @named);
+	}
+	method : public : NestedInner(first : Bool) ~ Named {
+		return first ? (first ? @named->As(Dog) : @named->As(Dog)) : @named;
+	}
+	method : public : NestedParent(first : Bool) ~ Animal {
+		return first ? (first ? @animal->As(Dog) : @animal) : @animal;
+	}
+	method : public : Argument(first : Bool) ~ Named {
+		return Take(first ? @named->As(Dog) : @named);
+	}
+	method : public : ArgumentParent(first : Bool) ~ Animal {
+		return TakeAnimal(first ? @animal->As(Dog) : @animal);
+	}
+	method : public : CallOn(first : Bool) ~ String {
+		return (first ? @named->As(Dog) : @named)->Label();
+	}
+	method : public : CallOnParent(first : Bool) ~ String {
+		return (first ? @animal->As(Dog) : @animal)->Label();
+	}
+	method : public : MethodParam(first : Bool) ~ Named {
+		return Generic(first, @animal);
+	}
+	# the cast on the second branch, the first of the interface: first = false fails
+	method : public : SecondCastInterface(second : Bool) ~ Named {
+		return second ? @named : @named->As(Dog);
+	}
+	method : public : SecondCastParent(second : Bool) ~ Animal {
+		return second ? @animal : @animal->As(Dog);
+	}
+	method : public : SecondCastCall(second : Bool) ~ Named {
+		return second ? @named : GetNamed()->As(Dog);
+	}
+}
+
+class ConditionalBranchWrittenCast {
+	@pass : static : Int;
+	@fail : static : Int;
+	function : Main(args : String[]) ~ Nil {
+		cat := Cases->New(Cat->New());
+		dog := Cases->New(Dog->New());
+		box := Box->New(Cat->New(), Cat->New())<Cat>;
+
+		Check("InterfaceSecond", cat?->InterfaceSecond(true) = Nil, cat?->InterfaceSecond(false) <> Nil, dog?->InterfaceSecond(true) <> Nil);
+		Check("ParentSecond", cat?->ParentSecond(true) = Nil, cat?->ParentSecond(false) <> Nil, dog?->ParentSecond(true) <> Nil);
+		Check("BaseSecond", cat?->BaseSecond(true) = Nil, cat?->BaseSecond(false) <> Nil, dog?->BaseSecond(true) <> Nil);
+		Check("ReceiverCast", cat?->ReceiverCast(true) = Nil, cat?->ReceiverCast(false) <> Nil, dog?->ReceiverCast(true) <> Nil);
+		Check("ReceiverCastSecond", cat?->ReceiverCastSecond(false) = Nil, cat?->ReceiverCastSecond(true) <> Nil, dog?->ReceiverCastSecond(false) <> Nil);
+		Check("Parenthesised", cat?->Parenthesised(true) = Nil, cat?->Parenthesised(false) <> Nil, dog?->Parenthesised(true) <> Nil);
+		Check("InterfaceCast", dog?->InterfaceCast(true) = Nil, dog?->InterfaceCast(false) <> Nil, cat?->InterfaceCast(true) <> Nil);
+		Check("LibrarySecond", cat?->LibrarySecond(true) = Nil, cat?->LibrarySecond(false) <> Nil, dog?->LibrarySecond(true) <> Nil);
+		Check("LibraryFirst", cat?->LibraryFirst(false) = Nil, cat?->LibraryFirst(true) <> Nil, dog?->LibraryFirst(false) <> Nil);
+		Check("CallInterfaceSecond", cat?->CallInterfaceSecond(true) = Nil, cat?->CallInterfaceSecond(false) <> Nil, dog?->CallInterfaceSecond(true) <> Nil);
+		Check("CallParentSecond", cat?->CallParentSecond(true) = Nil, cat?->CallParentSecond(false) <> Nil, dog?->CallParentSecond(true) <> Nil);
+		Check("LocalInterface", cat?->LocalInterface(true) = Nil, cat?->LocalInterface(false) <> Nil, dog?->LocalInterface(true) <> Nil);
+		Check("InferredInterface", cat?->InferredInterface(true) = Nil, cat?->InferredInterface(false) <> Nil, dog?->InferredInterface(true) <> Nil);
+		Check("InferredParent", cat?->InferredParent(true) = Nil, cat?->InferredParent(false) <> Nil, dog?->InferredParent(true) <> Nil);
+		Check("NestedFirst", cat?->NestedFirst(true) = Nil, cat?->NestedFirst(false) <> Nil, dog?->NestedFirst(true) <> Nil);
+		Check("NestedSecond", cat?->NestedSecond(true) = Nil, cat?->NestedSecond(false) <> Nil, dog?->NestedSecond(true) <> Nil);
+		Check("NestedInner", cat?->NestedInner(true) = Nil, cat?->NestedInner(false) <> Nil, dog?->NestedInner(true) <> Nil);
+		Check("NestedParent", cat?->NestedParent(true) = Nil, cat?->NestedParent(false) <> Nil, dog?->NestedParent(true) <> Nil);
+		Check("Argument", cat?->Argument(true) = Nil, cat?->Argument(false) <> Nil, dog?->Argument(true) <> Nil);
+		Check("ArgumentParent", cat?->ArgumentParent(true) = Nil, cat?->ArgumentParent(false) <> Nil, dog?->ArgumentParent(true) <> Nil);
+		Check("CallOn", cat?->CallOn(true) = Nil, cat?->CallOn(false) <> Nil, dog?->CallOn(true) <> Nil);
+		Check("CallOnParent", cat?->CallOnParent(true) = Nil, cat?->CallOnParent(false) <> Nil, dog?->CallOnParent(true) <> Nil);
+		Check("MethodParam", cat?->MethodParam(true) = Nil, cat?->MethodParam(false) <> Nil, dog?->MethodParam(true) <> Nil);
+		Check("SecondCastInterface", cat?->SecondCastInterface(false) = Nil, cat?->SecondCastInterface(true) <> Nil, dog?->SecondCastInterface(false) <> Nil);
+		Check("SecondCastParent", cat?->SecondCastParent(false) = Nil, cat?->SecondCastParent(true) <> Nil, dog?->SecondCastParent(false) <> Nil);
+		Check("SecondCastCall", cat?->SecondCastCall(false) = Nil, cat?->SecondCastCall(true) <> Nil, dog?->SecondCastCall(false) <> Nil);
+		Check("ParamSecond", box?->ParamSecond(true) = Nil, box?->ParamSecond(false) <> Nil, true);
+		Check("ParamFirst", box?->ParamFirst(false) = Nil, box?->ParamFirst(true) <> Nil, true);
+
+		Check("MethodParamFirst", cat?->MethodParamFirst(false) = Nil, cat?->MethodParamFirst(true) <> Nil, dog?->MethodParamFirst(false) <> Nil);
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Check(name : String, refused : Bool, rest : Bool, fits : Bool) ~ Nil {
+		if(refused & rest & fits) { @pass += 1; }
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: cast refused {$refused}, other branch {$rest}, a Dog {$fits}"->PrintLine();
+		};
+	}
+}

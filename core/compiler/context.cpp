@@ -5571,6 +5571,37 @@ bool ContextAnalyzer::ConditionalTakesSecondType(Type* if_type, Type* else_type)
 }
 
 /****************************
+ * Converts one branch of a '?:' to the conditional's class, which is of a parent
+ * of the branch's class or an interface it implements: a conversion that cannot
+ * fail. A branch has one cast target, and the conversion took it from the cast
+ * written on the branch: 'first ? raw->As(Dog) : raw' with a Named 'raw' was left
+ * with a cast to Named, and a Cat came through the first branch. The written
+ * cast's target stays.
+ ****************************/
+void ContextAnalyzer::AnalyzeConditionalBranchCast(Type* to_type, Type* branch_type, Expression* branch, const int depth)
+{
+  // a type parameter with a bound is converted to as its bound, the name its type has
+  Type* converted_to = to_type;
+  if(to_type && to_type->GetType() == CLASS_TYPE && (!to_type->GetClassGeneric().empty() || !to_type->GetMethodGeneric().empty())) {
+    converted_to = TypeFactory::Instance()->MakeType(CLASS_TYPE, to_type->GetName());
+  }
+
+  // the target the branch has is a written cast's, its own or its receiver's ('raw->As(Dog)->Self()'):
+  // an unwritten conversion is given by what takes the value, and that is this conditional
+  Class* to_class = branch->GetToClass();
+  LibraryClass* to_lib_class = branch->GetToLibraryClass();
+  Type* to_whole = branch->GetToType();
+  const bool keeps_written = (to_class || to_lib_class) && ConditionalTakesSecondType(branch_type, converted_to);
+
+  AnalyzeClassCast(to_type, branch, depth);
+  if(keeps_written) {
+    branch->SetToClass(to_class);
+    branch->SetToLibraryClass(to_lib_class);
+    branch->SetToType(to_whole);
+  }
+}
+
+/****************************
  * Analyzes a ternary
  * conditional
  ****************************/
@@ -5634,11 +5665,19 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
       // taken ("Invalid object cast: 'Dog' to 'Puppy'"), also where a Dog was asked for,
       // 'x : Dog := no ? pup : dog'.
       else if(ConditionalTakesSecondType(if_type, else_type)) {
-        AnalyzeClassCast(else_type, if_conditional, depth + 1);
+        AnalyzeConditionalBranchCast(else_type, if_type, if_conditional, depth + 1);
         result_type = else_type;
       }
+      // The second branch is of a type parameter, and the first of a class that fits its bound,
+      // 'first ? dog : m' with an M of Named: the value is a Named. Typed a Dog, any other Named
+      // given for the M ended the program when the second branch was taken.
+      else if(TypeParameterName(if_type).empty() && (!else_type->GetClassGeneric().empty() || !else_type->GetMethodGeneric().empty()) &&
+              ConditionalTakesSecondType(if_type, TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName()))) {
+        result_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName());
+        AnalyzeConditionalBranchCast(result_type, if_type, if_conditional, depth + 1);
+      }
       else {
-        AnalyzeClassCast(if_type, else_conditional, depth + 1);
+        AnalyzeConditionalBranchCast(if_type, else_type, else_conditional, depth + 1);
       }
     }
     // two functions: what the calls through the value pass and take

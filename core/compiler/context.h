@@ -939,6 +939,7 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsEnumExpression(Expression* expression);
   bool IsNumberConversion(Expression* expression);
   bool ConditionalTakesSecondType(Type* if_type, Type* else_type);
+  void AnalyzeConditionalBranchCast(Type* to_type, Type* branch_type, Expression* branch, const int depth);
 
   // returns true if expression is of integer or enum type
   bool IsIntegerExpression(Expression* expression);
