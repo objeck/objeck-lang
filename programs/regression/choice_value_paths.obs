@@ -1,0 +1,252 @@
+#~~
+# A '?:' or a '??' given to a class through every way a value goes somewhere:
+# a call through a value behaves as a call by name.
+#
+# With 'Puppy from Dog', 'Take(no ? pup : dog)' for a 'Take(d : Dog)' gives the
+# Dog (choice_asked_class.obs). The same value ended the program, "Invalid
+# object cast: 'Dog' to 'Puppy'", where nothing gave it to the class asked for:
+#  - an argument of a function value or a lambda, 'f(no ? pup : dog)' for an
+#    'f : (Dog) ~ Dog', also one held in a field or passed on
+#  - an element of an array literal, 'a : Dog[] := [no ? pup : dog]'
+#  - an operand of '=' or '<>', '(no ? pup : dog) = dog', which uses no class
+#  - under a cast written on the whole, '(no ? pup : dog)->As(Animal)'
+# And a cast written on the receiver of '??' made the default a value of the
+# cast's class: 'x := maybe->As(Dog) ?? fallback' for a fallback that is a Cat
+# ended there, where 2026.12.0 gave the Cat. The cast is checked on the
+# receiver alone; the whole is of the cast's class where the default is of it
+# too, and of the variable's class otherwise.
+#
+# Each case is a method reached through '?->', which gives 0 when a cast in it
+# fails, and leaves the object it was given in a field: the case passes when
+# that is the very object expected.
+~~#
+
+use Collection;
+
+class Animal { New() {} method : public : Name() ~ String { return "animal"; } }
+class Dog from Animal { New() { Parent(); } method : public : Bark() ~ Int { return 1; } }
+class Puppy from Dog { New() { Parent(); } }
+class Cat from Animal { New() { Parent(); } }
+interface Taker { method : virtual : public : TakeIt(d : Dog) ~ Dog; }
+class Impl implements Taker { New() {} method : public : TakeIt(d : Dog) ~ Dog { return d; } }
+class Keeper {
+	@d : Dog;
+	New(d : Dog) { @d := d; }
+	method : public : Get() ~ Dog { return @d; }
+}
+class SubKeeper from Keeper {
+	New(no : Bool, pup : Puppy, dog : Dog) { Parent(no ? pup : dog); }
+}
+class SubKeeper2 from Keeper {
+	New(none : Puppy, dog : Dog) { Parent(none ?? dog); }
+}
+class M {
+	@no : Bool; @pup : Puppy; @dog : Dog; @none : Puppy; @got : Base; @maybe : Animal; @cat : Animal; @adog : Animal;
+	@f : (Dog) ~ Dog; @sd : static : Dog;
+	New() { @pup := Puppy->New(); @dog := Dog->New(); @cat := Cat->New(); @adog := Dog->New(); @f := SKeep(Dog) ~ Dog; }
+	method : public : Clear() ~ Nil { @got := Nil; }
+	method : public : GotDog() ~ Bool { return @got = @dog; }
+	method : public : GotCat() ~ Bool { return @got = @cat; }
+	method : public : GotADog() ~ Bool { return @got = @adog; }
+	method : Take(d : Dog) ~ Int { @got := d; return 1; }
+	method : TakeDef(n : Int, d : Dog) ~ Int { @got := d; return 1; }
+	function : SKeep(d : Dog) ~ Dog { return d; }
+	function : SKeep2(a : Dog, d : Dog) ~ Dog { return d; }
+	function : Apply(f : (Dog) ~ Dog, d : Dog) ~ Dog { return f(d); }
+	function : STake(m : M, d : Dog) ~ Int { m->Put(d); return 1; }
+	method : public : Put(b : Base) ~ Nil { @got := b; }
+	method : public : Named() ~ Int { return Take(@no ? @pup : @dog); }
+	method : public : SelfCall() ~ Int { return @self->Take(@no ? @pup : @dog); }
+	method : public : SelfCoal() ~ Int { return @self->Take(@none ?? @dog); }
+	method : public : Static() ~ Int { return M->STake(@self, @no ? @pup : @dog); }
+	method : public : FuncValue() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; @got := f(@no ? @pup : @dog); return 1; }
+	method : public : FuncValueCoal() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; @got := f(@none ?? @dog); return 1; }
+	method : public : Lambda() ~ Int { f := \(Dog) ~ Dog : (d) => d; @got := f(@no ? @pup : @dog); return 1; }
+	method : public : LambdaTyped() ~ Int { f : (Dog) ~ Dog := \(Dog) ~ Dog : (d) => d; @got := f(@none ?? @dog); return 1; }
+	method : public : LambdaReturn() ~ Int { f := \(Bool, Puppy, Dog) ~ Dog : (no, pup, dog) => no ? pup : dog; @got := f(@no, @pup, @dog); return 1; }
+	method : public : LambdaReturnCoal() ~ Int { f := \(Puppy, Dog) ~ Dog : (none, dog) => none ?? dog; @got := f(@none, @dog); return 1; }
+	method : public : NewArg() ~ Int { k := Keeper->New(@no ? @pup : @dog); @got := k->Get(); return 1; }
+	method : public : NewArgCoal() ~ Int { k := Keeper->New(@none ?? @dog); @got := k->Get(); return 1; }
+	method : public : ParentArg() ~ Int { k := SubKeeper->New(@no, @pup, @dog); @got := k->Get(); return 1; }
+	method : public : ParentArgCoal() ~ Int { k := SubKeeper2->New(@none, @dog); @got := k->Get(); return 1; }
+	method : public : VectorAdd() ~ Int { v := Vector->New()<Dog>; v->AddBack(@no ? @pup : @dog); @got := v->Get(0); return 1; }
+	method : public : VectorAddCoal() ~ Int { v := Vector->New()<Dog>; v->AddBack(@none ?? @dog); @got := v->Get(0); return 1; }
+	method : public : MapInsert() ~ Int { m := Map->New()<String, Dog>; m->Insert("a", @no ? @pup : @dog); @got := m->Find("a"); return 1; }
+	method : public : ArrayLit() ~ Int { a : Dog[] := [@no ? @pup : @dog, @none ?? @dog]; @got := a[0]; return a[1] = @dog ? 1 : 2; }
+	method : public : ArrayElem() ~ Int { a := Dog->New[2]; a[0] := @no ? @pup : @dog; @got := a[0]; return 1; }
+	method : public : Cond() ~ Int { if((@no ? @pup : @dog) = @dog) { @got := @dog; return 1; }; return 2; }
+	method : public : CondCoal() ~ Int { if((@none ?? @dog) <> Nil) { @got := @dog; return 1; }; return 2; }
+	method : public : ChainArg() ~ Int { k := Keeper->New(@dog); @got := @dog; return k->Get()->Bark() + Take(@no ? @pup : @dog) - 1; }
+	method : public : SecondArg() ~ Int { return TakeDef(3, @none ?? @dog); }
+	method : public : RecvCastFallback() ~ Int { x := @maybe->As(Dog) ?? @cat; @got := x; return 1; }
+	method : public : RecvCastFallbackDog() ~ Int { x := @maybe->As(Dog) ?? @dog; @got := x; return x->Bark(); }
+	method : public : RecvCastChecked() ~ Int { x := @cat->As(Dog) ?? @cat; @got := x; return 1; }
+	method : public : RecvCastTaken() ~ Int { x := @adog->As(Dog) ?? @cat; @got := x; return 1; }
+	method : public : FieldFunc() ~ Int { @got := @f(@no ? @pup : @dog); return 1; }
+	method : public : TwoArgs() ~ Int { f : (Dog, Dog) ~ Dog := SKeep2(Dog, Dog) ~ Dog; @got := f(@none ?? @dog, @no ? @pup : @dog); return 1; }
+	method : public : PassFunc() ~ Int { @got := Apply(SKeep(Dog) ~ Dog, @no ? @pup : @dog); return 1; }
+	method : public : LambdaArg() ~ Int { @got := Apply(\(Dog) ~ Dog : (d) => d, @none ?? @dog); return 1; }
+	method : public : Iface() ~ Int { t : Taker := Impl->New(); @got := t->TakeIt(@no ? @pup : @dog); return 1; }
+	method : public : CastWhole() ~ Int { a := (@no ? @pup : @dog)->As(Animal); @got := a; return 1; }
+	method : public : CastWholeCoal() ~ Int { a := (@none ?? @dog)->As(Animal); @got := a; return 1; }
+	method : public : StaticField() ~ Int { @sd := @no ? @pup : @dog; @got := @sd; return 1; }
+	method : public : NestedFunc() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; @got := f(f(@no ? @pup : @dog)); return 1; }
+	method : public : FuncNarrow() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; a : Animal := @dog; @got := f(@no ? @pup : a); return 1; }
+	method : public : NeqOperand() ~ Int { @got := @dog; return (@none ?? @dog) <> (@no ? @pup : @dog) ? 2 : 1; }
+	method : public : VecLit() ~ Int { v : Vector<Dog> := [@no ? @pup : @dog]; @got := v->Get(0); return 1; }
+	method : public : SelectCond() ~ Int { x : Dog := @no ? @pup : @dog; if(x = (@no ? @pup : @dog)) { @got := x; return 1; }; return 2; }
+	method : public : WhileCond() ~ Int { n := 0; while((@none ?? @dog) = @dog & n < 1) { n += 1; }; @got := @dog; return n; }
+}
+
+class ChoiceValuePaths {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		m := M->New();
+		r : Int;
+		m->Clear();
+		r := m?->Named();
+		Show("Named", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->SelfCall();
+		Show("SelfCall", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->SelfCoal();
+		Show("SelfCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->Static();
+		Show("Static", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->FuncValue();
+		Show("FuncValue", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->FuncValueCoal();
+		Show("FuncValueCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->Lambda();
+		Show("Lambda", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->LambdaTyped();
+		Show("LambdaTyped", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->LambdaReturn();
+		Show("LambdaReturn", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->LambdaReturnCoal();
+		Show("LambdaReturnCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->NewArg();
+		Show("NewArg", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->NewArgCoal();
+		Show("NewArgCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->ParentArg();
+		Show("ParentArg", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->ParentArgCoal();
+		Show("ParentArgCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->VectorAdd();
+		Show("VectorAdd", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->VectorAddCoal();
+		Show("VectorAddCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->MapInsert();
+		Show("MapInsert", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->ArrayLit();
+		Show("ArrayLit", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->ArrayElem();
+		Show("ArrayElem", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->Cond();
+		Show("Cond", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->CondCoal();
+		Show("CondCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->ChainArg();
+		Show("ChainArg", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->SecondArg();
+		Show("SecondArg", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->RecvCastFallback();
+		Show("RecvCastFallback", r, 1, m->GotCat());
+		m->Clear();
+		r := m?->RecvCastFallbackDog();
+		Show("RecvCastFallbackDog", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->RecvCastChecked();
+		Show("RecvCastChecked", r, 0, m->GotDog());
+		m->Clear();
+		r := m?->RecvCastTaken();
+		Show("RecvCastTaken", r, 1, m->GotADog());
+		m->Clear();
+		r := m?->FieldFunc();
+		Show("FieldFunc", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->TwoArgs();
+		Show("TwoArgs", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->PassFunc();
+		Show("PassFunc", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->LambdaArg();
+		Show("LambdaArg", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->Iface();
+		Show("Iface", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->CastWhole();
+		Show("CastWhole", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->CastWholeCoal();
+		Show("CastWholeCoal", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->StaticField();
+		Show("StaticField", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->NestedFunc();
+		Show("NestedFunc", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->FuncNarrow();
+		Show("FuncNarrow", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->NeqOperand();
+		Show("NeqOperand", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->VecLit();
+		Show("VecLit", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->SelectCond();
+		Show("SelectCond", r, 1, m->GotDog());
+		m->Clear();
+		r := m?->WhileCond();
+		Show("WhileCond", r, 1, m->GotDog());
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# want 1: the case ran to its end and gave the object expected; want 0: a cast in it failed
+	function : Show(name : String, got : Int, want : Int, same : Bool) ~ Nil {
+		if((want = 0 & got = 0) | (want = 1 & got = 1 & same)) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: ran to its end {$got} (wanted {$want}), the object expected {$same}"->PrintLine();
+		};
+	}
+}

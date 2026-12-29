@@ -5522,16 +5522,24 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     recv_type = TypeFactory::Instance()->MakeType(recv_type);
     recv_type->SetDimension(0);
   }
-  // 'named->As(Dog) ?? pup': the receiver is what its cast makes of it. The cast was dropped, unchecked and
-  // without its type: the value was a Named, and a Cat came through.
+  Type* default_type = GetExpressionType(default_expr, depth + 1);
+  // 'named->As(Dog) ?? pup': the receiver is what its cast makes of it, and the cast is checked before the
+  // test (it was dropped, unchecked: a Cat came through). The whole is of the cast's class where the default
+  // is of it too. With another default, 'maybe->As(Dog) ?? fallback' for a fallback that is an Animal, it is
+  // of the variable's class as it was, and the default is not converted to the cast's: only a place that
+  // asks for a class holds the default to it.
+  Type* receiver_as = nullptr;
   if(expression == method_call && method_call->GetVariable() && recv_type && recv_type->GetType() == CLASS_TYPE && recv_type->GetDimension() == 0) {
     Variable* receiver = method_call->GetVariable();
     Type* written = receiver->GetCastType();
     if(written && written->GetType() == CLASS_TYPE && written->GetDimension() == 0 && (receiver->GetToClass() || receiver->GetToLibraryClass())) {
-      recv_type = TypeFactory::Instance()->MakeType(written);
+      receiver_as = TypeFactory::Instance()->MakeType(written);
+      if(default_type && (default_type->GetType() == NIL_TYPE || (IsScalar(default_expr) && TypeFitsAsked(default_type, receiver_as)))) {
+        recv_type = receiver_as;
+        receiver_as = nullptr;
+      }
     }
   }
-  Type* default_type = GetExpressionType(default_expr, depth + 1);
   // the receiver, when it is a '?:' or a '??' itself: 'a ?? b ?? c', '(c ? a : b) ?? d'
   Expression* receiver_choice = expression != method_call && !expression->GetCastType() && expression->GetMethodCall() == method_call &&
     choices.find(expression) != choices.end() ? expression : nullptr;
@@ -5569,6 +5577,11 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       ProcessError(static_cast<Expression*>(method_call), L"'Otherwise()' type mismatch between receiver and default");
     }
 
+    if(receiver_as && choices.find(method_call) != choices.end()) {
+      choices[method_call].receiver_as = receiver_as;
+      choice_answers.clear();
+    }
+
     // set eval type from receiver (or default if receiver is Nil)
     if(recv_type->GetType() == NIL_TYPE && default_type->GetType() != NIL_TYPE) {
       method_call->SetEvalType(default_type, false);
@@ -5577,6 +5590,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       method_call->SetEvalType(recv_type, false);
     }
     CheckConversion(method_call);
+    AskChoiceForCast(method_call, depth);
     AnalyzeLinkCast(method_call, depth + 1);
     current_method->SetAndOr(true);
 
@@ -5666,6 +5680,28 @@ Expression* ContextAnalyzer::ChoiceOf(Expression* expression)
   return nullptr;
 }
 
+// A choice in a place that uses no class of its value (an operand of '=' or '<>'): each value is taken as
+// it is, a Base. Only where the choice converts one class to another; two Strings stay Strings.
+void ContextAnalyzer::AskChoiceForNoClass(Expression* expression, const int depth)
+{
+  if(expression && !expression->GetCastType() && ChoiceOf(expression) && ChoiceChanges(expression)) {
+    WidenChoice(TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.Base"), expression, depth + 1);
+  }
+}
+
+// A cast written on a whole '?:' or '??', '(no ? pup : dog)->As(Animal)', asks for its class: each value is
+// given to it, where the Dog was first converted to Puppy and ended there.
+void ContextAnalyzer::AskChoiceForCast(Expression* node, const int depth)
+{
+  Type* cast_type = node ? node->GetCastType() : nullptr;
+  if(!cast_type || cast_type->GetType() != CLASS_TYPE || cast_type->GetDimension() != 0 || choices.find(node) == choices.end()) {
+    return;
+  }
+  if(ChoiceKeyConverts(cast_type, node)) {
+    ApplyChoiceKey(cast_type, node, depth + 1);
+  }
+}
+
 // A choice that is analyzed again is noted again: its values are first put back as they were before they
 // were converted, or the second note would take the conversion for what was written ('GetNil()->As(Kid<String>)
 // ?? plain' as a Plain kept the conversion of the Plain to Kid<String>).
@@ -5701,7 +5737,7 @@ Type* ContextAnalyzer::ReceiverType(const Choice &choice)
     return choice.first_key->GetEvalType();
   }
 
-  return choice.first_type;
+  return choice.receiver_as ? choice.receiver_as : choice.first_type;
 }
 
 // the choice that is the receiver of a '??' ('a ?? b ?? c', '(c ? a : b) ?? d'), when the class asked for
@@ -14038,6 +14074,11 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
     for(size_t i = 0; i < passed_params.size() && i < func_params.size(); ++i) {
       // (the function's type is written in this method: its type parameters are this method's)
       CheckTypeParameters(func_params[i], passed_params[i], depth + 1);
+      // A '?:' or a '??' among the arguments is given to the parameter's class, as in a call by name: with
+      // 'f : (Dog) ~ Int', 'f(no ? pup : dog)' kept the conversion of the Dog to Puppy, and ended there.
+      if(func_params[i]->GetType() == CLASS_TYPE && func_params[i]->GetDimension() == 0) {
+        WidenChoice(func_params[i], passed_params[i], depth + 1);
+      }
       Expression* last = passed_params[i];
       while(last->GetMethodCall()) {
         last = last->GetMethodCall();
@@ -14655,6 +14696,7 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
       ProcessError(expression, L"Class '" + FormatTypeString(PlainClassWithArguments(cast_type)) + L"' takes no type arguments");
     }
     ResolveClassEnumType(cast_type);
+    AskChoiceForCast(expression, depth);
     // the class it names is held to its parameters, as a declaration is:
     // 'b->As(Tagged<Dog>)' for a 'Tagged<T : Named>' and a Dog that is not
     ValidateNestedConcrete(cast_type, expression, nullptr);
@@ -16734,6 +16776,10 @@ PARSER_NO_INLINE void ContextAnalyzer::AnalyzeCalculationOperands(CalculatedExpr
 
   case EQL_EXPR:
   case NEQL_EXPR:
+    // Two objects are compared as they are: an operand that is a '?:' or a '??' needs no class, and the
+    // conversion of its second value to its first's ended '(no ? pup : dog) = dog' at the Dog.
+    AskChoiceForNoClass(left, depth);
+    AskChoiceForNoClass(right, depth);
     if(IsBooleanExpression(left) && !IsBooleanExpression(right)) {
       ProcessError(expression, L"Invalid mathematical operation");
     }
@@ -18470,6 +18516,31 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
   Class* to_class = expression->GetToClass();
   LibraryClass* to_lib_class = expression->GetToLibraryClass();
   Type* to_type = expression->GetToType();
+  // An element of a literal that is a '?:' or a '??' is given to the class of the array asked for, where
+  // each of its values is of that class: 'a : Dog[] := [no ? pup : dog]' kept the conversion of the Dog to
+  // Puppy, and ended there.
+  if(left && left->GetType() == CLASS_TYPE && expression->GetExpressionType() == STAT_ARY_EXPR && !expression->GetCastType() &&
+     !expression->GetMethodCall() && !static_cast<StaticArray*>(expression)->GetIndices() && left->GetDimension() == 1 &&
+     !IsRowTypeName(left->GetName()) && static_cast<StaticArray*>(expression)->GetDimension() == 1 &&
+     static_cast<StaticArray*>(expression)->GetDynamicEntry() && static_cast<StaticArray*>(expression)->GetElements()) {
+    Type* one = TypeFactory::Instance()->MakeType(left);
+    one->SetDimension(0);
+    const std::vector<Expression*> elements = static_cast<StaticArray*>(expression)->GetElements()->GetExpressions();
+    bool widened = false;
+    for(size_t i = 0; i < elements.size(); ++i) {
+      if(elements[i]->GetExpressionType() != STAT_ARY_EXPR && ChoiceFor(one, elements[i]) && ChoiceFits(one, elements[i], nullptr)) {
+        WidenChoice(one, elements[i], depth + 1);
+        widened = true;
+      }
+    }
+    // (the literal is an array of its own: of the class asked for, now that an element is of it)
+    if(widened && expression->GetEvalType() && expression->GetEvalType()->GetDimension() == left->GetDimension()) {
+      expression->SetEvalType(TypeFactory::Instance()->MakeType(left), false);
+      if(static_cast<StaticArray*>(expression)->GetDynamicEntry()) {
+        static_cast<StaticArray*>(expression)->GetDynamicEntry()->SetType(TypeFactory::Instance()->MakeType(left));
+      }
+    }
+  }
   const size_t errors_before = diagnostics.ErrorCount();
   AnalyzeClassCast(left, expression, depth);
   expression->SetToClass(to_class);

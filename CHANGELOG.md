@@ -1095,6 +1095,23 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
+- **Compiler: a `?:` or a `??` is given to the class asked for through a value as through a name, and a
+  cast on the receiver of `??` no longer converts the default.** Two things. First, the rule below (each
+  value is given to the class asked for as if it stood there alone) was applied where an assignment, a
+  `return` or a call by name asks for a class, and not in the other places a value goes. With a
+  `Puppy from Dog` and `f : (Dog) ~ Int`, `f(no ? pup : dog)` ended the program, "Invalid object cast:
+  'Dog' to 'Puppy'", where `Take(no ? pup : dog)` works; so did a lambda, a function held in a field or
+  passed on, an element of an array literal (`a : Dog[] := [no ? pup : dog];`), an operand of `=` or `<>`
+  (`if((no ? pup : dog) = dog)`, which uses no class at all), and a cast written on the whole
+  (`(no ? pup : dog)->As(Animal)`). All behave as the call by name now (all ended the same way in
+  2026.12.0). Second, a correction to the receiver cast described below: `x := maybe->As(Dog) ?? fallback;`
+  with a `fallback : Animal` that holds a `Cat` gave the `Cat` in 2026.12.0, and an earlier change in this
+  release converted the fallback to `Dog` and ended the program there. The cast is checked on the receiver
+  alone. The whole is of the cast's class where the default is of it too (`named->As(Dog) ?? pup` is a
+  `Dog`), and of the variable's class otherwise, as in 2026.12.0; only a place that asks for a class holds
+  the default to it (`d : Dog := maybe->As(Dog) ?? fallback;` checks the fallback, as it did). What stays
+  different from 2026.12.0: an object that is not of the cast's class ends at the cast, where the cast was
+  not checked at all. Test: `choice_value_paths.obs`, 41 cases.
 - **Compiler: a `?:` or a `??` with a generic class among its values follows the same rule.** Instances of
   generic classes and values of type parameters were left out of the rule below, and such a choice stayed
   of its first value's class with the second converted to it. With a `Child<T> from Plain`,
@@ -1121,7 +1138,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   the compiler analyzes a second time kept the conversion made the first time. In the other direction,
   `x : Dog := c ? @animal->As(T) : Nil;` was refused ("Type parameter 'T' is not a 'Dog'") where
   `x : Dog := @animal->As(T);` is accepted; it is accepted, and checked when the program runs. Tests:
-  `choice_asked_class_generic.obs`, 612 cases drawn from a generated matrix of 20,304, each checking which
+  `choice_asked_class_generic.obs`, 643 cases drawn from a generated matrix of 20,304, each checking which
   object comes out, and `bad_choice_type_parameter.obs`.
 - **Compiler: each value of a `?:` or a `??` is given to the class asked for as if it stood there alone.**
   With a `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second value was
@@ -1147,7 +1164,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `n : Named := none ?? holder->Self()->Get();` ended with "Invalid object cast: 'Holder' to 'Named'".
   And it replaced a cast written before a call, so in `no ? dog : animal->As(Puppy)->Me()` the call ran
   on a value that is no `Puppy`. A program that relied on any of the three stops at the cast now. All in
-  2026.12.0 too. Test: `choice_asked_class.obs`, 738 cases drawn from a generated matrix of 27,653; each
+  2026.12.0 too. Test: `choice_asked_class.obs`, 745 cases drawn from a generated matrix of 27,653; each
   checks which object comes out.
 - **Compiler: a cast written on a value is checked whatever conversion follows it.** A value has one
   class to be cast to, and a conversion that followed a written cast took its place. With a

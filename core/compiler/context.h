@@ -979,6 +979,7 @@ std::vector<std::wstring> alt_error_method_names;
     Expression* first;   // (a '??' has its receiver here, which is no expression of its own: nullptr)
     Expression* first_key; // the receiver of a '??' that is a choice itself, or nullptr
     Type* first_type;
+    Type* receiver_as = nullptr; // the class a cast written on the receiver of a '??' makes it, where the whole is not of it
     Expression* second;
     Type* second_type;
     bool converted;      // the second value was converted to the first's class
@@ -1008,6 +1009,8 @@ std::vector<std::wstring> alt_error_method_names;
   bool ChoiceFits(Type* asked, Expression* expression, Type* type);
   bool ChoiceChanges(Expression* expression);
   void ForgetChoice(Expression* key);
+  void AskChoiceForNoClass(Expression* expression, const int depth);
+  void AskChoiceForCast(Expression* node, const int depth);
   bool SameInstance(Type* first, Type* second);
   bool CanGive(Type* to, Expression* value, const int depth);
   void GiveValue(Type* to, Expression* value, const int depth);
