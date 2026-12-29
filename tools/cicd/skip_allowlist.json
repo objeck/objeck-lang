@@ -70,6 +70,17 @@
    "reason": "no OpenGL core context available on this platform"
   },
   {
+   "test": "file_time_unreadable",
+   "class": "skip_allowed",
+   "platforms": [
+    "windows-*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "symbolic links cannot be created here"
+  },
+  {
    "test": "http_thread_reap",
    "class": "skip_allowed",
    "platforms": [

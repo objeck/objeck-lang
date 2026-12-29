@@ -1,3 +1,4 @@
+# SKIP_ALLOWED: symbolic links cannot be created here
 #~
 A file time that cannot be read is Nil, and the program goes on. File->ModifiedTime,
 File->CreateTime and File->AccessedTime ended the VM ("Runtime error calling system
@@ -33,12 +34,16 @@ class FileTimeUnreadable {
 		Missing("{$dir}/not_there.txt");
 		Present("{$dir}/there.txt");
 		Epoch("{$dir}/epoch.txt");
-		DanglingLink(dir);
+		linked := DanglingLink(dir);
 		Seeks("{$dir}/seek.txt");
 
 		Directory->Delete(dir);
 
 		if(@failures = 0) {
+			# Windows makes a link only with a privilege: then the rest has passed and this has not run
+			if(<>linked) {
+				"SKIP: symbolic links cannot be created here"->PrintLine();
+			};
 			"PASS: unreadable file times are Nil; Seek is relative"->PrintLine();
 		}
 		else {
@@ -113,42 +118,44 @@ class FileTimeUnreadable {
 		File->Delete(path);
 	}
 
-	# a link whose target is gone. Windows needs a privilege to make one, so where the link
-	# cannot be made there is nothing to check; and where it can, Windows reports the link's
-	# own times, so there the calls only have to return
-	function : DanglingLink(dir : String) ~ Nil {
+	# a link gives its target's times, and none once the target is gone. Windows needs a
+	# privilege to make one; false where no link could be made
+	function : DanglingLink(dir : String) ~ Bool {
+		windows := Runtime->GetPlatform()->Has("Windows");
 		target := "{$dir}/target.txt";
 		link := "{$dir}/link.txt";
 		Write(target, "target");
-		if(Runtime->GetPlatform()->Has("Windows")) {
+		# a time the link itself cannot have: it is made now
+		SetModified(target, 172800);
+		if(windows) {
 			Runtime->Command("cmd /c mklink \"{$dir}\\link.txt\" target.txt >NUL 2>&1");
 		}
 		else {
 			Runtime->Command("ln -s target.txt '{$link}'");
 		};
 
-		if(File->Exists(link)) {
-			Check("link: a time while the target is there", File->ModifiedTime(link, true) <> Nil);
+		if(<>File->Exists(link)) {
 			File->Delete(target);
-			if(Runtime->GetPlatform()->Has("Windows")) {
-				File->ModifiedTime(link, true);
-				File->CreateTime(link, true);
-				File->AccessedTime(link, true);
-			}
-			else {
-				AllNil("dangling link", link);
-			};
-			File->Delete(link);
-			if(Runtime->GetPlatform()->Has("Windows")) {
-				Runtime->Command("cmd /c del \"{$dir}\\link.txt\" >NUL 2>&1");
-			}
-			else {
-				Runtime->Command("rm -f '{$link}'");
-			};
+			return false;
+		};
+
+		followed := File->ModifiedTime(link, true);
+		Check("link: a time while the target is there", followed <> Nil);
+		if(followed <> Nil) {
+			Check("link: it is the target's", followed->GetUnixTime() = 172800);
+		};
+		Check("link: a creation time too", File->CreateTime(link, true) <> Nil);
+		Check("link: and an access time", File->AccessedTime(link, true) <> Nil);
+		File->Delete(target);
+		AllNil("dangling link", link);
+		File->Delete(link);
+		if(windows) {
+			Runtime->Command("cmd /c del \"{$dir}\\link.txt\" >NUL 2>&1");
 		}
 		else {
-			File->Delete(target);
+			Runtime->Command("rm -f '{$link}'");
 		};
+		return true;
 	}
 
 	function : Seeks(path : String) ~ Nil {

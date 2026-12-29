@@ -194,6 +194,7 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 | A gateway that puts a credential of its own in a `response.failed` reply (an upstream token the program never gave) has it in `GetResponseBody()` of a recorded call: only known credentials are struck from the live body | An application that prints the body prints it | Do not print the body of a failed call where others can read it |
 | A log compares a Chat Completions turn by its raw completion and provider, not by the endpoint it came from, which decides whether `reasoning_content` is sent back | A replayed tool continuation whose earlier reply was rebuilt with `ParseBody` can answer from the log where a live call would send other reasoning | Build the conversation from live or replayed replies |
+| With `ep` `tensorrt` on a build that also has CUDA, what TensorRT cannot take of a graph runs on CUDA, and a `LocalTextModel` records `tensorrt` alone (`onnx.cpp`) | A log does not say the run was mixed, and a strict replay takes it for one on TensorRT | Name `cuda` where the log must be exact |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)
 
@@ -232,6 +233,7 @@ goes on. Remove an entry in the change that fixes it.
 | No test has a text decoder with `GroupQueryAttention`: the tiny one is a vision-language model's. The flag that runs such a graph without its cache on DirectML is read the same way for both | A change that kept the cache for a text model alone would pass the tests | None needed |
 | `ModelStore` does not hold `generation_config.json`, `genai_config.json`, `processor_config.json`, a chat template file or a vision-language model's graphs to the lock file when they are in a locked folder but not locked | A file added or changed by hand is read unchecked | Lock every file the model reads |
 | When CoreML cannot open a graph and `ep` names no provider, the native library opens it on the cpu with the session's settings but without its `free_dimension.*` overrides (`onnx.cpp`) | A dimension the caller fixed is left open; needs a CoreML open that fails | Name `ep` |
+| Of scores that tie at the `top_k` cut only `k` tokens are kept, those of the lower ids, where `transformers` keeps every token tied with the last (`phi3_sampling.h`; no released version had `top_k`) | A tied token past `k` is never drawn, so a seeded reply can differ from what `transformers` draws | Raise `top_k` |
 
 ## Segmentation and pose (`API.LocalModels`)
 

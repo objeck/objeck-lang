@@ -1730,19 +1730,23 @@ class LocalModelsAiModel {
 			generator->Close();
 		};
 
-		# an empty ep names no provider: the log says the one that ran (not on DirectML, which a
-		# runner may lack)
-		if(<>OnnxRuntime->GetDefaultProvider()->Equals("dml")) {
-			config := Map->New()<String, String>;
-			config->Insert("ep", "");
-			model := LocalTextModel->New("data/decoder", config);
-			plain := LocalTextModel->New("data/decoder");
-			one := JsonParser->TextToElement(model->GetSettings())->Get("ep");
-			none_named := JsonParser->TextToElement(plain->GetSettings())->Get("ep");
-			Same("an empty ep is as none", one = Nil ? "none" : one->GetString(), none_named = Nil ? "none" : none_named->GetString());
-			model->Close();
-			plain->Close();
+		# an empty ep names no provider: the log says the one that ran. Both must open and reply, so
+		# that two that failed cannot agree
+		config := Map->New()<String, String>;
+		config->Insert("ep", "");
+		model := LocalTextModel->New("data/decoder", config);
+		plain := LocalTextModel->New("data/decoder");
+		Report("an empty ep opens", model->IsOpen() & plain->IsOpen());
+		Answers("an empty ep replies", model->Generate(Text("H")), "ello, world!");
+		Answers("as none does", plain->Generate(Text("H")), "ello, world!");
+		one := JsonParser->TextToElement(model->GetSettings())->Get("ep");
+		none_named := JsonParser->TextToElement(plain->GetSettings())->Get("ep");
+		Report("an empty ep: a provider is named", one <> Nil & none_named <> Nil);
+		if(one <> Nil & none_named <> Nil) {
+			Same("an empty ep is as none", one->GetString(), none_named->GetString());
 		};
+		model->Close();
+		plain->Close();
 
 		# a switch of ONNX Runtime's written another way would not be applied: the model does not open
 		switched := Cpu(Nil);

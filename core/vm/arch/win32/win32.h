@@ -174,9 +174,25 @@ class File {
     return buf.st_size;
   }
 
+  // The times are those of the file a path names, as POSIX stat gives them. _wstat64 reports a
+  // symbolic link's own, also when its target is gone, so a link is resolved first; one that
+  // leads nowhere fails
+  static int StatTarget(const wchar_t* name, struct _stat64& buf) {
+    std::error_code error_code;
+    if(std::filesystem::is_symlink(name, error_code)) {
+      const std::filesystem::path target = std::filesystem::canonical(name, error_code);
+      if(error_code) {
+        return -1;
+      }
+      return _wstat64(target.c_str(), &buf);
+    }
+
+    return _wstat64(name, &buf);
+  }
+
   static time_t FileCreatedTime(const wchar_t* name) {
     struct _stat64 buf;
-    if(_wstat64(name, &buf)) {
+    if(StatTarget(name, buf)) {
       return -1;
     }
 
@@ -185,7 +201,7 @@ class File {
 
   static time_t FileModifiedTime(const wchar_t* name) {
     struct _stat64 buf;
-    if(_wstat64(name, &buf)) {
+    if(StatTarget(name, buf)) {
       return -1;
     }
 
@@ -194,7 +210,7 @@ class File {
 
   static time_t FileAccessedTime(const wchar_t* name) {
     struct _stat64 buf;
-    if(_wstat64(name, &buf)) {
+    if(StatTarget(name, buf)) {
       return -1;
     }
 
