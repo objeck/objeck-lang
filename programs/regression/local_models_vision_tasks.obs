@@ -940,6 +940,11 @@ class LocalModelsVisionTasks {
 		Report("a face embedder opens on the CPU", face->IsOpen());
 		face->Close();
 
+		# an ep with nothing in it, as an unset variable gives, names no provider
+		blank := ImageClassifier->New("data/vision", With(Unset("rank9_means", "softmax.json"), "ep", ""));
+		Report("an empty ep still opens on the CPU", blank->IsOpen() & blank->Classify(Bytes("red"), 1) <> Nil);
+		blank->Close();
+
 		# never where a provider was named, or a setting of the session
 		asked := ImageClassifier->New("data/vision", With(Unset("rank9_means", "softmax.json"), "ep", "dml"));
 		Report("a provider that was asked for is not replaced", <>asked->IsOpen());

@@ -48,8 +48,11 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 
 		#~
 		Sets the most tokens the reply may have, the stop token included. Without it, the reply
-		may run until the model's context is full, or, with the folder's default options, until the
-		prompt and the reply together reach the folder's max_length.
+		may run until the model's context is full, or, with the folder's default options, as long as
+		the folder's max_length allows: that is the prompt and the reply together. A prompt that is
+		max_length tokens or more is not refused; the reply may then have max_length tokens. A
+		max_length of 20, which is what transformers writes where none was set, is read as
+		transformers reads it, as the length of the reply.
 		@param max_tokens 1 or more
 		@return self
 		~#
@@ -72,6 +75,24 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		# the limit on the prompt and the reply together: none once max_tokens says how long a reply may be
 		method : public : GetMaxLength() ~ Int {
 			return @has_max_tokens ? 0 : @max_length;
+		}
+
+		#~
+		@hidden
+		~#
+		# The most tokens max_length leaves the reply to a prompt of 'count', or 0 for no limit. It is
+		# the prompt and the reply together where it holds the prompt. Where it does not, it is the
+		# reply's, so that no prompt is refused for it; and so is 20, the value transformers writes
+		# where none was set and then reads as the length of the reply
+		method : public : GetRoom(count : Int) ~ Int {
+			max_length := GetMaxLength();
+			if(max_length < 1) {
+				return 0;
+			};
+			if(count < max_length & max_length <> 20) {
+				return max_length - count;
+			};
+			return max_length;
 		}
 
 		#~
@@ -1714,13 +1735,10 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			limit := context - count;
-			max_length := settings->GetMaxLength();
-			if(max_length > 0 & max_length < context) {
-				if(count >= max_length) {
-					@error := "the prompt is {$count} tokens and the folder's max_length, the prompt and the reply together, is {$max_length}: set max_tokens to say how long the reply may be";
-					return Nil;
-				};
-				limit := max_length - count;
+			# the folder's own limit, which is no reason to refuse a prompt the context holds
+			room := settings->GetRoom(count);
+			if(room > 0 & room < limit) {
+				limit := room;
 			};
 			max_tokens := settings->GetMaxTokens();
 			if(max_tokens > 0 & max_tokens < limit) {
@@ -1830,8 +1848,9 @@ reply->GetText()->PrintLine();
 		# the settings that are a session's, without the generator's own
 		function : private : SessionOptions(config : Map<String, String>, vision : Bool) ~ Map<String, String> {
 			options := Map->New()<String, String>;
-			if(config <> Nil) {
-				pairs := config->GetKeyValues()<Pair<String, String>>;
+			given := ModelFolder->Given(config);
+			if(given <> Nil) {
+				pairs := given->GetKeyValues()<Pair<String, String>>;
 				each(pair in pairs) {
 					key := pair->GetFirst();
 					ours := key->Equals("model") | (vision & (key->Equals("description") | key->Equals("kv_cache")));

@@ -41,7 +41,7 @@ bundle API.AI {
 
 	A reply stops with "end" at a stop token or a stop string and "length" at max_tokens or a full
 	context. GetRawStopReason says which: stop_token, stop_string, max_tokens, max_length (the
-	folder's, over the prompt and the reply) or context_length.
+	folder's: see TextOptions->SetMaxTokens) or context_length.
 	GetRaw is a JSON object with the seed of the draws, whether the KV cache was used, and the stop
 	string when one ended the reply.
 
@@ -89,7 +89,7 @@ reply->GetText()->PrintLine();
 		@described : Map<String, String>;
 		# the vision and embedding graphs of a model that takes pictures, named from its folder
 		@picture_graphs : Vector<String>;
-		@picture_retries : Vector<String>;
+		@apart : Map<String, String>;   # the picture graphs that ran elsewhere than the decoder, and where
 		@seen : Map<String, String>;
 		@snapshot : JsonElement;
 		@stale : String;             # why the files can't say which model this is, or Nil
@@ -199,21 +199,31 @@ reply->GetText()->PrintLine();
 				# a log says which provider ran, also when none was named
 				# a graph the build's own provider could not open ran on the cpu
 				retried := @generator->GetRetriedGraphs();
-				decoder_retried := false;
-				@picture_retries := Vector->New()<String>;
-				each(i : retried) {
-					if(retried->Get(i)->Equals("decoder")) {
-						decoder_retried := true;
-					}
-					else {
-						@picture_retries->AddBack(retried->Get(i));
-					};
-				};
 				if(@provider = Nil) {
-					@provider := decoder_retried ? "cpu" : fallback;
+					@provider := Among(retried, "decoder") ? "cpu" : fallback;
+				};
+				# a graph is only retried where no provider was named, so the others ran on the build's own
+				@apart := Map->New()<String, String>;
+				if(retried->Size() > 0 & @generator->GetPictureGraphs()->Size() > 0) {
+					roles := ["vision", "embedding"];
+					each(i : roles) {
+						ran := Among(retried, roles[i]) ? "cpu" : fallback;
+						if(<>Short(ran)->Equals(Short(@provider))) {
+							@apart->Insert(roles[i], ran);
+						};
+					};
 				};
 				Settle();
 			};
+		}
+
+		function : private : Among(names : Vector<String>, name : String) ~ Bool {
+			each(i : names) {
+				if(names->Get(i)->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# whether a setting is a provider's own. An empty "ModelCacheDirectory" only turns a cache off
@@ -398,10 +408,14 @@ reply->GetText()->PrintLine();
 				if(@provider <> Nil) {
 					settings->Insert("ep", @provider);
 					# a picture graph that ran elsewhere than the decoder
-					if(@picture_retries <> Nil & <>Short(@provider)->Equals("cpu")) {
-						each(i : @picture_retries) {
-							graph_name := @picture_retries->Get(i);
-							settings->Insert("ep_{$graph_name}", "cpu");
+					if(@apart <> Nil) {
+						roles := ["vision", "embedding"];
+						each(i : roles) {
+							ran := @apart->Find(roles[i]);
+							if(ran <> Nil) {
+								graph_name := roles[i];
+								settings->Insert("ep_{$graph_name}", ran);
+							};
 						};
 					};
 				};
@@ -1462,9 +1476,11 @@ reply->GetText()->PrintLine();
 			else if(@max_tokens > 0 & generated->GetOutputTokens() >= @max_tokens) {
 				raw := "max_tokens";
 			}
-			else if(@options->GetMaxLength() > 0 &
-					generated->GetInputTokens() + generated->GetOutputTokens() >= @options->GetMaxLength()) {
-				raw := "max_length";
+			else {
+				room := @options->GetRoom(generated->GetInputTokens());
+				if(room > 0 & generated->GetOutputTokens() >= room) {
+					raw := "max_length";
+				};
 			};
 			reply->SetRawStopReason(raw);
 

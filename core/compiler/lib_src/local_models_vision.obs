@@ -661,8 +661,9 @@ class OneBox implements DetectionDecoder {
 			};
 
 			options := Map->New()<String, String>;
-			if(config <> Nil) {
-				pairs := config->GetKeyValues()<Pair<String, String>>;
+			given := ModelFolder->Given(config);
+			if(given <> Nil) {
+				pairs := given->GetKeyValues()<Pair<String, String>>;
 				each(pair in pairs) {
 					if(<>pair->GetFirst()->Equals("model") & <>pair->GetFirst()->Equals("description")) {
 						options->Insert(pair->GetFirst(), pair->GetSecond());

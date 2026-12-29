@@ -81,6 +81,28 @@ class LocalModelsAiModel {
 		Says("{$name}: reason", reply->GetError(), part);
 	}
 
+	# a prompt of 'count' tokens
+	function : Run(count : Int) ~ String {
+		text := "";
+		each(i : count) {
+			text->Append("a");
+		};
+		return text;
+	}
+
+	# a reply cut by a limit: the tokens of the prompt and of the reply, and the limit's name
+	function : Lasts(name : String, reply : AiReply, input : Int, output : Int, limit : String) ~ Nil {
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		given := reply->GetInputTokens();
+		written := reply->GetOutputTokens();
+		raw := reply->GetRawStopReason();
+		Same(name, "{$given} {$written} {$raw}", "{$input} {$output} {$limit}");
+	}
+
 	function : Cpu(model : String) ~ Map<String, String> {
 		config := Map->New()<String, String>;
 		config->Insert("ep", "cpu");
@@ -617,7 +639,14 @@ class LocalModelsAiModel {
 		Report("ends the reply", reply->GetStopReason()->Equals("length") & reply->GetRawStopReason()->Equals("max_length"));
 		Report("the prompt counted in it", reply->GetInputTokens() = 1 & reply->GetOutputTokens() = 5);
 		Report("and the settings say it", model->GetSettings()->Has("\"max_length\":6"));
-		Fails("a prompt that fills it", model->Generate(Text("Hello!")), AiStatus->Kind->CONFIG, "max_length");
+		# a prompt it cannot hold is answered, as long as the context can hold it
+		long := model->Generate(Text("Hello!"));
+		limited := Text("Hello!");
+		limited->GetOptions()->SetMaxTokens(6);
+		same := model->Generate(limited);
+		Report("a prompt that fills it is answered", long->IsOk() & long->GetInputTokens() = 6);
+		Report("max_length the reply's then", long->IsOk() & long->GetText()->Equals(same->GetText())
+			& long->GetOutputTokens() = same->GetOutputTokens() & long->GetStopReason()->Equals(same->GetStopReason()));
 		request := Text("H");
 		request->GetOptions()->SetMaxTokens(8);
 		Answers("a request's max_tokens instead", model->Generate(request), "ello, wo");
@@ -632,6 +661,36 @@ class LocalModelsAiModel {
 		written := generator->Complete("H", generator->GetDefaultOptions());
 		Report("and with a copy of its options", written <> Nil & written->GetText()->Equals("ello,"));
 		generator->Close();
+
+		# a decoder that is never stopped, to see how long a reply may be: the context is 64
+		Write("{$folder}/tokenizer_config.json", "{}");
+		endless := "{\"do_sample\": false, \"eos_token_id\": [200], \"max_length\": ";
+		Write(file, "{$endless}6}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("together with a prompt it holds", model->Generate(Text("H")), 1, 5, "max_length");
+		Lasts("the last prompt it holds", model->Generate(Text("Hello")), 5, 1, "max_length");
+		Lasts("the reply's for a prompt it fills", model->Generate(Text("Hello!")), 6, 6, "max_length");
+		Lasts("and for a longer one", model->Generate(Text(Run(20))), 20, 6, "max_length");
+		Lasts("within the context", model->Generate(Text(Run(60))), 60, 4, "context_length");
+		limited := Text(Run(20));
+		limited->GetOptions()->SetMaxTokens(2);
+		Lasts("the caller's limit is the limit", model->Generate(limited), 20, 2, "max_tokens");
+		model->Close();
+		generator := TextGenerator->New(folder);
+		written := generator->Complete(Run(20), Nil);
+		Report("the generator answers it too", written <> Nil & written->GetOutputTokens() = 6);
+		generator->Close();
+
+		# 20 is what transformers itself writes for none set, and it takes it for the reply's length
+		Write(file, "{$endless}20}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("a max_length of 20 is the reply's", model->Generate(Text("H")), 1, 20, "max_length");
+		model->Close();
+		Write(file, "{$endless}21}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("and 21 the two together", model->Generate(Text("H")), 1, 20, "max_length");
+		model->Close();
+		Write("{$folder}/tokenizer_config.json", "{\"eos_token\": \"<|im_end|>\"}");
 
 		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6, \"max_new_tokens\": 8}");
 		model := LocalTextModel->New(folder, Cpu(Nil));
@@ -2619,22 +2678,46 @@ class LocalModelsAiModel {
 		ran := settings->Get("ep");
 		Same("and the cpu is named as what ran", ran = Nil ? "none" : ran->GetString(), "cpu");
 		model->Close();
+
+		# an ep with nothing in it, as an unset variable gives, names no provider
+		names := ["ep", "EP"];
+		each(i : names) {
+			blank := Map->New()<String, String>;
+			blank->Insert(names[i], "");
+			model := LocalTextModel->New(folder, blank);
+			error := model->GetError();
+			Report("an empty {$(names[i])} opens it too: {$error}", model->IsOpen());
+			settings := JsonParser->TextToElement(model->GetSettings());
+			ran := settings->Get("ep");
+			Same("an empty {$(names[i])}: the cpu is named", ran = Nil ? "none" : ran->GetString(), "cpu");
+			model->Close();
+			generator := TextGenerator->New(folder, blank);
+			Report("an empty {$(names[i])}: the generator opens", generator->IsOpen());
+			generator->Close();
+		};
+		Discard(folder);
+
+		# a decoder on the cpu and the picture graphs on the build's own provider: each is said
+		folder := Pictured("local_models_test_ai_rank9_decoder", "decoder_model_merged.onnx", "rank9_decoder");
+		model := LocalTextModel->New(folder);
+		error := model->GetError();
+		Report("a picture model whose decoder is on the cpu opens: {$error}", model->IsOpen());
+		settings := JsonParser->TextToElement(model->GetSettings());
+		ran := settings->Get("ep");
+		Same("its decoder is named", ran = Nil ? "none" : ran->GetString(), "cpu");
+		keys := ["ep_vision", "ep_embedding"];
+		each(i : keys) {
+			ran := settings->Get(keys[i]);
+			Same("and {$(keys[i])}", ran = Nil ? "none" : ran->GetString(), own);
+		};
+		model->Close();
 		Discard(folder);
 
 		names := ["rank9_vision", "rank9_embed"];
 		graphs := ["vision_encoder.onnx", "embed_tokens.onnx"];
 		keys := ["ep_vision", "ep_embedding"];
 		each(i : names) {
-			folder := "local_models_test_ai_{$(names[i])}_{$(Runtime->GetProcessId())}";
-			Directory->CreatePath("{$folder}/onnx");
-			files := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
-				"chat_template.jinja", "preprocessor_config.json", "processor_config.json", "onnx/vision_encoder.onnx",
-				"onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
-			each(j : files) {
-				File->Copy("data/vlm/idefics3/{$(files[j])}", "{$folder}/{$(files[j])}");
-			};
-			File->Delete("{$folder}/onnx/{$(graphs[i])}");
-			File->Copy("data/vlm/{$(names[i])}.onnx", "{$folder}/onnx/{$(graphs[i])}");
+			folder := Pictured("local_models_test_ai_{$(names[i])}", graphs[i], names[i]);
 			model := LocalTextModel->New(folder);
 			error := model->GetError();
 			Report("{$(names[i])}: opens: {$error}", model->IsOpen());
@@ -2647,8 +2730,27 @@ class LocalModelsAiModel {
 			};
 			Report("{$(names[i])}: and no other", <>settings->Has(keys[1 - i]));
 			model->Close();
-			Directory->Delete(folder);
+			Discard(folder);
 		};
+	}
+
+	# a copy of data/vlm/idefics3 with one graph replaced by a fixture of data/vlm
+	function : Pictured(name : String, graph : String, fixture : String) ~ String {
+		folder := "{$name}_{$(Runtime->GetProcessId())}";
+		Directory->CreatePath("{$folder}/onnx");
+		files := PicturedFiles();
+		each(i : files) {
+			File->Copy("data/vlm/idefics3/{$(files[i])}", "{$folder}/{$(files[i])}");
+		};
+		File->Delete("{$folder}/onnx/{$graph}");
+		File->Copy("data/vlm/{$fixture}.onnx", "{$folder}/onnx/{$graph}");
+		return folder;
+	}
+
+	function : PicturedFiles() ~ String[] {
+		return ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "preprocessor_config.json", "processor_config.json", "onnx/vision_encoder.onnx",
+			"onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
 	}
 
 	# the model in memory is the one that is named, wherever the program goes and whatever is done to

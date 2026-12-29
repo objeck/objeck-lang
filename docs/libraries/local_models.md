@@ -243,7 +243,7 @@ if(rows <> Nil) {
 
 A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT, SegFormer and ViTPose; for another, describe the input. A description that says how to `resize` stands in for a processor that is not read (another type, `do_pad`, a `longest_edge`), never for one with a value that is wrong. `image_mean` and `image_std` are each three numbers, or one for all three channels.
 
-Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU.
+Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU. An `ep` that is an empty string, as an unset environment variable gives, is the same as none; that holds for every class of this library.
 
 ### A model description
 
@@ -828,7 +828,7 @@ generator := TextGenerator->New(folder, config);
 
 | Setter | Meaning | A new `TextOptions` |
 |---|---|---|
-| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full; the folder's default options also stop at its `max_length`, prompt and reply together, which `SetMaxTokens` replaces |
+| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full; the folder's default options also stop at its [`max_length`](#the-folders-max_length), which `SetMaxTokens` replaces |
 | `SetTemperature(t)` | 0 is greedy: always the likeliest token | 0 |
 | `SetTopK(k)` | draw from the `k` likeliest; 0 is no limit | 0 |
 | `SetTopP(p)` | draw from the likeliest that together have probability `p` | 1 |
@@ -837,6 +837,18 @@ generator := TextGenerator->New(folder, config);
 | `SetStop(strings)` | the reply ends before any of them; one may hold a special token's text, such as `<\|im_start\|>`, which the reply never shows | none |
 
 The setters return the options, so they chain. A new `TextOptions` is greedy; `GetDefaultOptions` gives what the folder asks for, which for many chat models is sampling (Qwen2.5 asks for temperature 0.7, top-k 20, top-p 0.8 and a penalty of 1.1). For a result you can repeat, set the temperature to 0 or set a seed.
+
+#### The folder's `max_length`
+
+A `max_length` in the folder's sampling defaults counts the prompt and the reply together, as in `transformers`. It is the folder's default, not a limit you set, so it never refuses a prompt that the context holds:
+
+| The prompt | The most tokens of the reply |
+|---|---|
+| under `max_length` | `max_length` less the prompt's tokens |
+| `max_length` tokens or more | `max_length` (`transformers` raises an error here) |
+| any, where `max_length` is 20 | 20: `transformers` writes 20 where none was set, and reads it as the length of the reply |
+
+The context limits the reply in every row, and a `max_length` of the context or more limits nothing. A prompt just under `max_length` gets a short reply that stops with `length`; `SetMaxTokens(n)` (a request's max tokens, for an `AiModel`) replaces the folder's `max_length`, and is kept as given. A prompt that fills the context is refused.
 
 The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder that asks for something else, such as `min_p` while sampling or `no_repeat_ngram_size`, does not open.
 
@@ -882,7 +894,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
 | the context length | `config.json`, else `genai_config.json`; less for a vision-language model with wide embeddings, [as below](#pictures-in-a-conversation) |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
-| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy. For the sampling, a key `generation_config.json` names is its own, `null` included; when it does not name `do_sample`, the search fills the `do_sample`, `temperature`, `top_k`, `top_p` and `repetition_penalty` it leaves out. A `null` or missing setting is the default of transformers and of ONNX Runtime GenAI: `top_k` 50, `top_p` 1, `temperature` 1 and no penalty (`top_k` 0 is no limit). A folder that does not sample keeps its `top_k` and `top_p`, 50 and 1 when it names none, for a call that sets a temperature: with `top_k` 1, as in Microsoft's Phi-3 ONNX folders, such a call stays greedy until it sets `top_k` too. A new `TextOptions` has no `top_k` limit. Beside a `generation_config.json` with no `max_new_tokens` and no `max_length`, the search's length limit is taken, and its `stop_strings` when the first has none. A `max_length` above the context limits nothing |
+| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy. For the sampling, a key `generation_config.json` names is its own, `null` included; when it does not name `do_sample`, the search fills the `do_sample`, `temperature`, `top_k`, `top_p` and `repetition_penalty` it leaves out. A `null` or missing setting is the default of transformers and of ONNX Runtime GenAI: `top_k` 50, `top_p` 1, `temperature` 1 and no penalty (`top_k` 0 is no limit). A folder that does not sample keeps its `top_k` and `top_p`, 50 and 1 when it names none, for a call that sets a temperature: with `top_k` 1, as in Microsoft's Phi-3 ONNX folders, such a call stays greedy until it sets `top_k` too. A new `TextOptions` has no `top_k` limit. Beside a `generation_config.json` with no `max_new_tokens` and no `max_length`, the search's length limit is taken, and its `stop_strings` when the first has none. A `max_length` of the context or more limits nothing (see [the folder's `max_length`](#the-folders-max_length)) |
 
 A fact that is needed and missing, or a file that is damaged, fails the open with the reason. So does `do_sample` with a `temperature` under 0.000001, where no draw is made. So does a generation setting that would change the reply and is not applied here, named in the reason: `min_new_tokens`, `min_length` above 1, beam search (`num_beams`, `num_beam_groups`, `num_return_sequences` above 1), `no_repeat_ngram_size`, banned, forced or biased tokens (`bad_words_ids`, `suppress_tokens`, `sequence_bias`, `forced_eos_token_id` and the like), `penalty_alpha`, `guidance_scale`, `max_time`, `token_healing` true, and, with `do_sample`, `min_p`, `typical_p` and the other cutoffs (without `do_sample` the folder opens, and a call that sets a temperature is refused). A value that says nothing (`num_beams` 1, `min_length` 0, an empty list) is let be. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
 

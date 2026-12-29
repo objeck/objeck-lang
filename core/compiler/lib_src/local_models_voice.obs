@@ -189,7 +189,8 @@ bundle API.LocalModels {
 					};
 					if(name->Equals("ep")) {
 						lower := value->ToLower();
-						if(<>lower->Equals("cpu")) {
+						# one that holds nothing names no provider
+						if(lower->Size() > 0 & <>lower->Equals("cpu")) {
 							@error := "speech output runs on the CPU only, not on '{$value}'";
 							return Nil;
 						};

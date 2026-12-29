@@ -346,6 +346,23 @@ class LocalModelsEmbedder {
 		Check("asking for the CPU is not a fallback", <>cpu->IsCpuFallback());
 		cpu->Close();
 
+		# DirectML cannot build rank9_bert.onnx: with no provider asked for it opens on the CPU,
+		# and an ep with nothing in it asks for none (on a build whose own is the CPU it just opens)
+		own := API.Onnx.OnnxRuntime->GetDefaultProvider()->ToLower();
+		directml := own->Has("dml") | own->Has("directml");
+		blank := Map->New()<String, String>;
+		blank->Insert("ep", "");
+		configs := [Nil->As(Map<String, String>), blank];
+		names := ["no settings", "an empty ep"];
+		each(i : configs) {
+			fallen := BertEmbedder->New("data/bert/rank9_bert.onnx", @tokenizer, 8, configs[i]);
+			Check("{$names[i]}: a model DirectML cannot build opens", fallen->IsOpen());
+			if(directml) {
+				Check("{$names[i]}: and says it fell back to the CPU", fallen->IsCpuFallback());
+			};
+			fallen->Close();
+		};
+
 		empty := embedder->Embed(String->New[0]);
 		dims := empty->Size();
 		Check("no texts give a 0 x 8 matrix", dims[0] = 0 & dims[1] = 8);

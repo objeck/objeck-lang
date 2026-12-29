@@ -365,6 +365,19 @@ class LocalModelsTextClassifier {
 		Check("options: a named model with a session option opens", chosen->IsOpen() & <>chosen->IsCpuFallback());
 		chosen->Close();
 
+		# DirectML cannot build rank9.onnx: an ep with nothing in it asks for no provider, so the
+		# CPU is tried (on a build whose own provider is the CPU the model just opens)
+		options := Map->New()<String, String>;
+		options->Insert("model", "rank9.onnx");
+		options->Insert("ep", "");
+		fallen := TextClassifier->New("data/bert/classifier/distilbert_cased", options);
+		Check("options: an empty ep still opens on the CPU", fallen->IsOpen() & fallen->Classify(["good"]) <> Nil);
+		own := API.Onnx.OnnxRuntime->GetDefaultProvider()->ToLower();
+		if(own->Has("dml") | own->Has("directml")) {
+			Check("options: and says it fell back", fallen->IsCpuFallback());
+		};
+		fallen->Close();
+
 		# a BPE tokenizer.json beside a working model: refused by name, not misread
 		folder := "text_classifier_bpe_{$Runtime->GetProcessId()}";
 		Directory->Create(folder);

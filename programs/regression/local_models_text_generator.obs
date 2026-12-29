@@ -584,11 +584,28 @@ class LocalModelsTextGenerator {
 		generator := TextGenerator->New(folder, Cpu(model));
 		Report("{$name}: does not open", <>generator->IsOpen());
 		Says("{$name}: says why", generator->GetError(), part);
+		Report("{$name}: keeps no session", <>generator->HoldsDecoder());
 		Report("{$name}: gives nothing", generator->Complete("H", Nil) = Nil);
 		generator->Close();
 	}
 
 	function : BadGraphs() ~ Nil {
+		# a decoder named with "model" is opened before the folder's settings are read: one of
+		# those being unusable still leaves no session behind
+		folder := "local_models_test_beams_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "model.onnx"];
+		each(i : all) {
+			File->Copy("data/decoder/{$all[i]}", "{$folder}/{$all[i]}");
+		};
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"num_beams\": 4}");
+		NotOpened(folder, "model.onnx", "num_beams", "beams it does not do, after the decoder");
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		File->Delete("{$folder}/generation_config.json");
+		Directory->Delete(folder);
+
 		NotOpened("data/decoder", "bad_input.onnx", "num_logits_to_keep", "an input the generator cannot feed");
 		NotOpened("data/decoder", "bad_no_present.onnx", "present.1.value", "a cache that does not come out");
 		NotOpened("data/decoder", "bad_no_logits.onnx", "logits", "no logits");

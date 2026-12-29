@@ -632,6 +632,10 @@ class LocalModelsVoice {
 		kept := With("ep", "cpu");
 		Report("ep=cpu is what there is", kept->IsOpen());
 		kept->Close();
+		# an ep with nothing in it, as an unset variable gives, names no provider
+		blank := With("ep", "");
+		Report("an empty ep is as none", blank->IsOpen());
+		blank->Close();
 
 		Write("{$@folder}/config.json", Config("whisper"));
 		NotOpened("another kind of model", VoiceSynthesizer->New(@folder), "whisper");

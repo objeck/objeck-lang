@@ -924,6 +924,11 @@ def fallbacks():
     unloadable(os.path.join("idefics3", "onnx", "embed_tokens.onnx"), "rank9_embed.onnx")
     unloadable(os.path.join("idefics3", "onnx", "decoder_model_merged.onnx"), "rank9_decoder.onnx")
     unloadable(os.path.join("..", "decoder", "model.onnx"), "rank9_text.onnx")
+    # for local_models_embedder.obs and local_models_text_classifier.obs
+    bert = os.path.join("..", "bert")
+    unloadable(os.path.join(bert, "tiny_bert.onnx"), os.path.join(bert, "rank9_bert.onnx"))
+    one = os.path.join(bert, "classifier", "distilbert_cased")
+    unloadable(os.path.join(one, "model.onnx"), os.path.join(one, "rank9.onnx"))
 
 
 def main():

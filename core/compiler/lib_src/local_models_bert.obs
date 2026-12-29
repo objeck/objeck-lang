@@ -166,6 +166,7 @@ embedder->Close();
 				return;
 			};
 
+			config := ModelFolder->Given(config);
 			if(config = Nil) {
 				@session := Session->New(model_path);
 				# The build's own provider -- DirectML on Windows, CoreML on macOS -- can fail
@@ -1158,6 +1159,7 @@ classifier->Close();
 				return;
 			};
 
+			options := ModelFolder->Given(options);
 			model_file : String;
 			session_options : Map<String, String>;
 			if(options <> Nil) {
@@ -1773,6 +1775,32 @@ classifier->Close();
 
 		method : public : GetError() ~ String {
 			return @error;
+		}
+
+		# A caller's settings without an "ep" that holds nothing, as an unset variable gives: that
+		# names no provider, so it is as if left out. Nil where nothing else is there, since a model
+		# opened with no settings goes on to the CPU
+		function : public : Given(config : Map<String, String>) ~ Map<String, String> {
+			if(config = Nil) {
+				return Nil;
+			};
+			given := Map->New()<String, String>;
+			pairs := config->GetKeyValues()<Pair<String, String>>;
+			each(pair in pairs) {
+				key := pair->GetFirst();
+				value := pair->GetSecond();
+				blank := false;
+				if(value <> Nil) {
+					blank := value->Size() = 0 & key->ToLower()->Equals("ep");
+				};
+				if(<>blank) {
+					given->Insert(key, value);
+				};
+			};
+			if(given->Size() = 0) {
+				return Nil;
+			};
+			return given;
 		}
 
 		method : public : Exists() ~ Bool {
