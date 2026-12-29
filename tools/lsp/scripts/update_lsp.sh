@@ -54,22 +54,31 @@ echo " Objeck LSP - Update"
 echo "========================================"
 echo ""
 
+# copy the files that exist: a pattern that matches none is not an error (a tree has
+# .so or .dylib files, not both, and may have no .pem or .ini), a failed copy still is
+copy_if_any() {
+    local dest="$1" f
+    shift
+    for f in "$@"; do
+        if [ -f "$f" ]; then cp "$f" "$dest"; fi
+    done
+}
+
 # update runtime
 echo "[1/3] Updating runtime from $OBJECK_DIR..."
 cp "$OBJECK_DIR/bin/obr" "$LSP_HOME/bin/"
 chmod +x "$LSP_HOME/bin/obr"
 [ -f "$OBJECK_DIR/bin/obd" ] && cp "$OBJECK_DIR/bin/obd" "$LSP_HOME/bin/" && chmod +x "$LSP_HOME/bin/obd"
 cp "$OBJECK_DIR"/lib/*.obl "$LSP_HOME/lib/"
-cp "$OBJECK_DIR"/lib/*.pem "$LSP_HOME/lib/" 2>/dev/null
-cp "$OBJECK_DIR"/lib/*.ini "$LSP_HOME/lib/" 2>/dev/null
+copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.pem
+copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.ini
 echo "   Done."
 
 # update native libraries (includes libobjk_diags which has the compiler)
 echo "[2/3] Updating native libraries from $OBJECK_DIR..."
 if [ -d "$OBJECK_DIR/lib/native" ]; then
     mkdir -p "$LSP_HOME/lib/native"
-    cp "$OBJECK_DIR"/lib/native/*.so "$LSP_HOME/lib/native/" 2>/dev/null
-    cp "$OBJECK_DIR"/lib/native/*.dylib "$LSP_HOME/lib/native/" 2>/dev/null
+    copy_if_any "$LSP_HOME/lib/native/" "$OBJECK_DIR"/lib/native/*.so "$OBJECK_DIR"/lib/native/*.dylib
     echo "   Done."
 else
     echo "   Skipped (no native directory found)."
