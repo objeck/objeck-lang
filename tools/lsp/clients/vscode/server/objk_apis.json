@@ -1332,6 +1332,44 @@
 				}
 			}
 		},
+		"API.AI.LocalTextModel": {
+			"description": "A text model in a folder on this machine, such as Phi-3 Mini or Qwen2.5 in ONNX form, as an AiModel: Generate, Stream, AiChat, StructuredCall, AiLog and API.Agent use it as they use a provider's model. It runs through ONNX Runtime with API.LocalModels' TextGenerator; nothing is sent anywhere. Compile with -lib ai_api_local (the alias",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Closes the model. A stream that is still open can be read to its end.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Exchange": {
+					"descriptions": ["**Runs the model for one request**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetContextLength": {
+					"descriptions": ["**Gets the most tokens of a prompt and its reply together**\n\n```method : public : GetContextLength() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Says why the model did not open. Why a call failed is on the reply the call returned.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Which files those are is settled when the model opens. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the model opened, the identity says so and the recorded or replayed call fails. A file changed later is not looked at again.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it; a model that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with TextGenerator's settings: \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider. An option of a provider's with the cpu, which takes none, stops the open.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"SetChatTemplate": {
+					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, see TextGenerator->SetChatTemplate**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ LocalTextModel```\n\n\n\nmax_tokens: Int\n\nreturn: LocalTextModel"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ LocalTextModel```\n\n\n\ntemperature: Float\n\nreturn: LocalTextModel"]
+				}
+			}
+		},
 		"API.AI.OllamaEmbedder": {
 			"description": "Ollama's embeddings (POST /api/embed), of a local server at http://localhost:11434 unless SetEndpoint says otherwise. It takes texts, images and audio given as their bytes (for a model that embeds them), \"dimensions\" and \"truncate\" (without it the server cuts a long input). A key is sent as for OllamaModel: the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.",
 			"functions": {
@@ -4465,7 +4503,7 @@
 			}
 		},
 		"API.LocalModels.TextGenerator": {
-			"description": "A text or vision-language model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nA vision-language model has three graphs: a vision graph, an embedding graph and a decoder that takes inputs_embeds. AcceptsImages is then true, and a chat can have pictures (ChatPrompt's AddImage). Also read from the folder:\n\n| what | from | |---|---| | the three graphs | objeck_model.json's \"graphs\" ({\"vision\", \"embedding\", \"decoder\"}), else genai_config.json, else onnx/vision_encoder.onnx, onnx/embed_tokens.onnx and onnx/decoder_model_merged.onnx | | how a picture is prepared | image_processor_type of preprocessor_config.json or processor_config.json: Phi3VImageProcessor (Phi-3 Vision) or Idefics3ImageProcessor (SmolVLM) | | its sizes, tokens, mean and deviation | the same files, genai_config.json, config.json and the tokenizer |\n\nThe pictures' features replace the embeddings of the image tokens. Where DirectML cannot keep the decoder's KV cache (a graph with GroupQueryAttention), the whole sequence is run for every token, which the reply's IsKvCacheUsed reports. That goes for text models too, except one whose folder asks for a KV cache written in place (genai_config.json's past_present_share_buffer), as Microsoft's Phi-3 ONNX folders do: it is run that way, and keeps its cache.",
+			"description": "A text or vision-language model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy; the search's length limit and stop strings also fill in for a generation_config.json that has none |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nA vision-language model has three graphs: a vision graph, an embedding graph and a decoder that takes inputs_embeds. AcceptsImages is then true, and a chat can have pictures (ChatPrompt's AddImage). Also read from the folder:\n\n| what | from | |---|---| | the three graphs | objeck_model.json's \"graphs\" ({\"vision\", \"embedding\", \"decoder\"}), else genai_config.json, else onnx/vision_encoder.onnx, onnx/embed_tokens.onnx and onnx/decoder_model_merged.onnx | | how a picture is prepared | image_processor_type of preprocessor_config.json or processor_config.json: Phi3VImageProcessor (Phi-3 Vision) or Idefics3ImageProcessor (SmolVLM) | | its sizes, tokens, mean and deviation | the same files, genai_config.json, config.json and the tokenizer |\n\nThe pictures' features replace the embeddings of the image tokens. Where DirectML cannot keep the decoder's KV cache (a graph with GroupQueryAttention), the whole sequence is run for every token, which the reply's IsKvCacheUsed reports. That goes for text models too, except one whose folder asks for a KV cache written in place (genai_config.json's past_present_share_buffer), as Microsoft's Phi-3 ONNX folders do: it is run that way, and keeps its cache.",
 			"functions": {
 				"AcceptsImages": {
 					"descriptions": ["**Whether the model takes pictures (ChatPrompt's AddImage).**\n\n```method : public : AcceptsImages() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -4483,10 +4521,13 @@
 					"descriptions": ["****\n\n```method : public : GetContextLength() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetDefaultOptions": {
-					"descriptions": ["**The options the model's folder asks for, a copy to change. With do_sample false, or no such file, they are greedy.**\n\n```method : public : GetDefaultOptions() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
+					"descriptions": ["**The options the model's folder asks for, a copy to change. With do_sample false, or no such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them; top_k is 50 when the folder names none.**\n\n```method : public : GetDefaultOptions() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
 				},
 				"GetError": {
 					"descriptions": ["**Why the model did not open, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetGraphPath": {
+					"descriptions": ["**The graph that was opened, for a program that records which model it ran.**\n\n```method : public : GetGraphPath() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetStopTokenIds": {
 					"descriptions": ["****\n\n```method : public : GetStopTokenIds() ~ Int[]```\n\n\n\nreturn: Int[]"]
@@ -4494,17 +4535,26 @@
 				"GetTokenizer": {
 					"descriptions": ["****\n\n```method : public : GetTokenizer() ~ TextTokenizer```\n\n\n\nreturn: TextTokenizer"]
 				},
+				"HasChatTemplate": {
+					"descriptions": ["**Whether Chat can be used: the folder has a chat template that can be run, or one was given with SetChatTemplate.**\n\n```method : public : HasChatTemplate() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"IsOpen": {
 					"descriptions": ["**Whether the model opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
 					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token; a text model is refused with it. A \"model\" that names a decoder taking input_ids, in a folder with vision graphs, opens that text model, and no vision file is looked for. With no session option, a graph that does not open on the default provider is opened on the CPU.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
+				"RenderChat": {
+					"descriptions": ["**What the chat template writes for a conversation: the prompt Chat and Stream give the model, with the start of the reply. No tokens are made and the model does not run.**\n\n```method : public : RenderChat(chat:ChatPrompt) ~ String```\n\n\n\nchat: ChatPrompt\n\nreturn: String"]
+				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, for a model whose template is missing or cannot be run. The folder's special tokens are given to it.**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
 				},
 				"Stream": {
 					"descriptions": ["**Answers a conversation a piece at a time. Chat gives the same text.**\n\n```method : public : Stream(chat:ChatPrompt, options:TextOptions) ~ TextStream```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextStream"]
+				},
+				"StreamCompletion": {
+					"descriptions": ["**Continues a text a piece at a time. Complete gives the same text.**\n\n```method : public : StreamCompletion(prompt:String, options:TextOptions) ~ TextStream```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nreturn: TextStream", "**Continues a text, choosing whether the tokens the tokenizer puts around a text (a start token, for many models) are added.**\n\n```method : public : StreamCompletion(prompt:String, options:TextOptions, special_tokens:Bool) ~ TextStream```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nspecial_tokens: Bool\n\nreturn: TextStream"]
 				}
 			}
 		},
@@ -4559,7 +4609,7 @@
 					"descriptions": ["****\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full, or, with the folder's default options, until the prompt and the reply together reach the folder's max_length.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
 				},
 				"SetRepetitionPenalty": {
 					"descriptions": ["**Sets the repetition penalty: the score of a token already in the prompt or the reply is divided by it (a negative score is multiplied)**\n\n```method : public : SetRepetitionPenalty(penalty:Float) ~ TextOptions```\n\n\n\npenalty: Float\n\nreturn: TextOptions"]
@@ -4568,13 +4618,13 @@
 					"descriptions": ["**Sets the seed of the draws. The same seed, model, provider and prompt give the same reply. Without it, each call draws its own, which TextReply gives.**\n\n```method : public : SetSeed(seed:Int) ~ TextOptions```\n\n\n\nseed: Int\n\nreturn: TextOptions"]
 				},
 				"SetStop": {
-					"descriptions": ["**Sets strings at which the reply ends. The one reached is not part of the text.**\n\n```method : public : SetStop(stop:String[]) ~ TextOptions```\n\n\n\nstop: String[]\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets strings at which the reply ends. The one reached is not part of the text. One may hold the text of a special token, as \"<|im_start|>\", which the reply's text never shows.**\n\n```method : public : SetStop(stop:String[]) ~ TextOptions```\n\n\n\nstop: String[]\n\nreturn: TextOptions"]
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ TextOptions```\n\n\n\ntemperature: Float\n\nreturn: TextOptions"]
 				},
 				"SetTopK": {
-					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at the cut, those with the lower ids**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
 				},
 				"SetTopP": {
 					"descriptions": ["**Sets nucleus sampling: a draw is made from the likeliest tokens that together have this share of the probability**\n\n```method : public : SetTopP(top_p:Float) ~ TextOptions```\n\n\n\ntop_p: Float\n\nreturn: TextOptions"]
@@ -4621,6 +4671,9 @@
 				},
 				"GetError": {
 					"descriptions": ["**Why the stream ended early.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetPrompt": {
+					"descriptions": ["**What the model was given, as text: see TextReply's GetPrompt. It is known before the first piece, so a program can look at what a chat template wrote before the model runs.**\n\n```method : public : GetPrompt() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetReply": {
 					"descriptions": ["**The whole reply, once the stream has reached its end.**\n\n```method : public : GetReply() ~ TextReply```\n\n\n\nreturn: TextReply"]
@@ -30989,6 +31042,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"LocalTextModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api_local.obl"
+			}
+		],
 		"OllamaEmbedder": [
 			{
 				"bundle": "API.AI",
@@ -38374,6 +38433,7 @@
 		"AddResult": ["API.Agent.AgentStep"],
 		"AddStep": ["API.Agent.AgentResult"],
 		"Adopt": ["API.AI.AiRequest"],
+		"Advance": ["API.LocalModels.TextStream"],
 		"AnnotationTable": ["API.OpenAI.Responses.ResponseStream"],
 		"Answer": ["API.AI.AiLog"],
 		"AnswerEmbed": ["API.AI.AiLog"],
@@ -38403,6 +38463,7 @@
 		"DropLock": ["System.AI.Hub.HubClient"],
 		"Effective": ["API.AI.AiModel"],
 		"EndSession": ["API.MCP.McpService"],
+		"Ends": ["API.AI.AiPart"],
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorBody": ["API.OpenAI.EndPoint"],
 		"Errs": ["API.AI.AiLog"],
@@ -38421,6 +38482,7 @@
 		"GetFirstLookDone": ["API.Agent.Agent"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
+		"GetMaxLength": ["API.LocalModels.TextOptions"],
 		"GetPartial": ["API.AI.AiReply"],
 		"GetProblem": ["API.LocalModels.ChatPrompt"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
@@ -38432,6 +38494,7 @@
 		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
 		"GetShortestEdge": ["API.LocalModels.ImagePreprocessor"],
+		"GetSince": ["API.AI.AiRequest"],
 		"GetSource": ["API.AI.AiReply"],
 		"GetThread": ["API.AI.AiStream"],
 		"GetTrace": ["API.Agent.Agent"],
@@ -38447,6 +38510,7 @@
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
 		"HoldsDecoder": ["API.LocalModels.TextGenerator"],
+		"HoldsSpecial": ["API.LocalModels.TextTokenizer"],
 		"Input": ["API.LocalModels.ImagePreprocessor"],
 		"InputFrom": ["API.OpenCV.Image"],
 		"Into": ["API.AI.AiHostedTool"],
@@ -38454,6 +38518,7 @@
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
 		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
 		"IsContent": ["API.AI.AiPart"],
+		"IsEnd": ["API.AI.AiPart"],
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
 		"IsExpired": ["API.Agent.AgentCancel"],
@@ -38488,6 +38553,7 @@
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"LinkCredentials": ["Web.HTTP.KeyGuard"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
+		"LoadChatTemplate": ["API.LocalModels.TextGenerator"],
 		"LoadOnWhite": ["API.OpenCV.Image"],
 		"Locations": ["API.LocalModels.ModelStore"],
 		"LockBusy": ["System.AI.Hub.HubClient"],
@@ -38597,6 +38663,8 @@
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetItem": ["API.AI.AiMessage"],
 		"SetLastReply": ["API.OpenAI.EndPoint"],
+		"SetMaxLength": ["API.LocalModels.TextOptions"],
+		"SetNoDraw": ["API.LocalModels.TextOptions"],
 		"SetParent": ["API.Agent.AgentScope"],
 		"SetParts": ["API.AI.AiMessage"],
 		"SetProblem": ["API.AI.AiMessage"],
@@ -38612,6 +38680,7 @@
 		"Settings": ["API.AI.AiLog", "API.LocalModels.ImagePreprocessor"],
 		"Settle": ["API.AI.AiLog"],
 		"ShapeTable": ["API.MCP.McpClient"],
+		"Since": ["API.AI.AiRequest"],
 		"Sized": ["API.AI.AiEmbedder"],
 		"SizedBy": ["API.AI.AiEmbedder"],
 		"Spans": ["API.AI.Redactor"],
@@ -38630,6 +38699,7 @@
 		"Succeed": ["API.AI.StructuredOutcome"],
 		"Take": ["API.AI.AiOptions"],
 		"TakeLock": ["System.AI.Hub.HubClient"],
+		"TakePiece": ["API.LocalModels.TextStream"],
 		"TakeStep": ["API.Agent.AgentScope"],
 		"TakeToolCall": ["API.Agent.AgentScope"],
 		"ToArray": ["API.OpenAI.EndPoint"],
@@ -38638,11 +38708,13 @@
 		"Transmit": ["API.OpenAI.EndPoint"],
 		"TrimIncompleteUtf8": ["Web.HTTP.KeyGuard"],
 		"Truncate": ["API.AI.AiConversation"],
+		"Uncached": ["API.LocalModels.TextGenerator"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
 		"Unsaid": ["API.LocalModels.DetectionDecoder"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel"],
+		"UseChatTemplate": ["API.LocalModels.TextGenerator"],
 		"UsesSessions": ["API.MCP.McpService"],
 		"Values": ["API.AI.AiOptions"],
 		"Versioned": ["API.AI.AiLog"],
@@ -38653,6 +38725,7 @@
 		"With": ["API.AI.AiRequest"],
 		"WithOptions": ["API.AI.AiLog"],
 		"Without": ["Web.HTTP.KeyGuard"],
-		"WorkerChild": ["API.Agent.AgentScope"]
+		"WorkerChild": ["API.Agent.AgentScope"],
+		"WrittenText": ["API.LocalModels.PoseEstimator"]
 	}
 }
