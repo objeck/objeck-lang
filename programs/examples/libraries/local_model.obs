@@ -1,0 +1,56 @@
+#~
+# compile: obc -src local_model.obs -lib @ai_api_local
+# run:     obr local_model.obe <model folder> [graph in the folder, such as onnx/model_q4.onnx]
+# needs:   a text model in ONNX form on this machine, such as Qwen2.5 or Phi-3 Mini; no key
+~#
+
+use API.AI;
+use Collection;
+
+class LocalModel {
+  function : Main(args : String[]) ~ Nil {
+    if(args->Size() < 1) {
+      "usage: local_model <model folder> [graph in the folder]"->ErrorLine();
+      return;
+    };
+    config := Map->New()<String, String>;
+    if(args->Size() > 1) {
+      config->Insert("model", args[1]);
+    };
+    config->Insert("ep", "cpu");
+
+    model := LocalTextModel->New(args[0], config);
+    if(<>model->IsOpen()) {
+      model->GetError()->ErrorLine();
+      return;
+    };
+    leaving { model->Close(); };
+
+    # an AiModel like any other: a chat keeps the history
+    chat := AiChat->New(model);
+    chat->SetSystem("Answer in one short sentence.");
+    chat->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetMaxTokens(80));
+
+    reply := chat->Send("Why is the sky blue?");
+    if(<>reply->IsOk()) {
+      reply->GetError()->ErrorLine();
+      return;
+    };
+    reply->GetText()->PrintLine();
+
+    # the next reply, a piece at a time as the model writes it
+    stream := chat->Stream("And why is it red at sunset?");
+    while(stream->HasNext()) {
+      stream->Next()->GetText()->Print();
+    };
+    ""->PrintLine();
+
+    last := stream->GetReply();
+    stream->Close();
+    if(<>last->IsOk()) {
+      last->GetError()->ErrorLine();
+      return;
+    };
+    "stopped: {$(last->GetStopReason())}, {$(last->GetInputTokens())} tokens read, {$(last->GetOutputTokens())} written"->PrintLine();
+  }
+}

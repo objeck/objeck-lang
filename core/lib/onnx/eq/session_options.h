@@ -116,6 +116,28 @@ static void refuse_option(const std::string& key, const std::string& value, cons
               << BytesToUnicode(value) << L"': " << BytesToUnicode(wanted) << L". No session was created. <<<" << std::endl;
 }
 
+// ONNX Runtime's session config entries that are switches: it compares each with "1" (or "0")
+// and takes any other value, "true" among them, as if the entry were not there.
+static bool is_switch(const std::string& entry) {
+   static const char* const SWITCHES[] = {
+      "ep.context_embed_mode", "ep.context_enable", "ep.share_ep_contexts", "ep.stop_share_ep_contexts",
+      "mlas.enable_gemm_fastmath_arm64_bfloat16", "optimization.enable_gelu_approximation",
+      "session.allow_released_opsets_only", "session.disable_aot_function_inlining",
+      "session.disable_cpu_ep_fallback", "session.disable_double_qdq_remover", "session.disable_model_compile",
+      "session.disable_prepacking", "session.disable_quant_qdq", "session.enable_quant_qdq_cleanup",
+      "session.force_spinning_stop", "session.inter_op.allow_spinning", "session.intra_op.allow_spinning",
+      "session.qdqisint8allowed", "session.set_denormal_as_zero", "session.strict_shape_type_inference",
+      "session.use_device_allocator_for_initializers", "session.use_env_allocators",
+      "session.use_ort_model_bytes_directly", "session.use_ort_model_bytes_for_initializers"
+   };
+   for(size_t i = 0; i < sizeof(SWITCHES) / sizeof(SWITCHES[0]); ++i) {
+      if(entry == SWITCHES[i]) {
+         return true;
+      }
+   }
+   return false;
+}
+
 // Moves the session-level keys out of the option map into tuning. False, after saying why,
 // when one of them has a value it does not understand: the session is then refused rather
 // than opened with an option quietly dropped.
@@ -134,6 +156,10 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
       if(folded.compare(0, prefix_size, PREFIX) == 0) {
          if(key.size() == prefix_size) {
             refuse_option(key, value, "name the ONNX Runtime key after session_config., for example session_config.session.disable_prepacking");
+            return false;
+         }
+         if(is_switch(key.substr(prefix_size)) && value != "0" && value != "1") {
+            refuse_option(key, value, "\"0\" or \"1\", which is all ONNX Runtime reads for this switch");
             return false;
          }
          tuning.config_entries.push_back(std::make_pair(key.substr(prefix_size), value));

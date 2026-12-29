@@ -227,6 +227,17 @@
    "reason": "libobjk_crypto is not deployed"
   },
   {
+   "test": "local_models_ai_model",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx is not deployed"
+  },
+  {
    "test": "local_models_embedder",
    "class": "skip_allowed",
    "platforms": [

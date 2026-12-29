@@ -33,11 +33,23 @@ The tokenizer is byte-level with no merges: a byte's id is the byte, then <|endo
 256, <|im_start|> 257 and <|im_end|> 258, the end token. The model's vocabulary has one id
 more, as a real model's is often larger than its tokenizer's.
 
+slow.onnx is model.onnx with work added to every step, so that a step takes long enough for a
+deadline to pass while it runs.
+
+part_nan.onnx is model.onnx but for the N row, where the end token has a score and nothing else does.
+part_inf.onnx is model.onnx but for the N row, which says "ok" and then has +Inf as the end token's
+score, so that a generation breaks after some of its text.
+
+external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
+as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
+
     python gen_tiny_decoder.py      # needs the onnx package (and numpy)
 """
 
 import json
 import os
+import shutil
+import tempfile
 
 import numpy as np
 import onnx
@@ -54,6 +66,9 @@ HEADS = 2
 SIZE = 4
 LAYERS = 2
 CONTEXT = 64
+# of slow.onnx: the side of the matrices it multiplies, and how many times, for each step
+SLOW_SIDE = 1024
+SLOW_PRODUCTS = 12
 WRONG = ord("!")
 
 SUM = -2
@@ -89,8 +104,11 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4):
+          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False):
     rows, second, of_token = script()
+    if part_inf:
+        rows = rows.copy()
+        rows[7, :2] = [ord("o"), ord("k")]
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
     heads = "heads" if open_shape else HEADS
@@ -223,7 +241,21 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
     node("Mul", ["behind_hot", "nine"], "behind_logits")
     node("Add", ["token_logits", "behind_logits"], "scored")
     node("Equal", ["token", "nan_mode"], "is_nan")
-    node("Where", ["is_nan", "nan", "scored"], "row_logits")
+    if part_nan:
+        # the stop token keeps its score, so there is a number to take among the ones that are not
+        node("Equal", ["all_ids", "end"], "is_end")
+        node("Not", ["is_end"], "not_end")
+        node("And", ["is_nan", "not_end"], "nan_here")
+        values.append(constant("end", END))
+        node("Where", ["nan_here", "nan", "scored"], "row_logits")
+    elif part_inf:
+        node("Equal", ["all_ids", "end"], "is_end")
+        node("And", ["is_nan", "is_end"], "inf_here")
+        values.append(constant("end", END))
+        values.append(constant("inf", float("inf"), np.float32))
+        node("Where", ["inf_here", "inf", "scored"], "row_logits")
+    else:
+        node("Where", ["is_nan", "nan", "scored"], "row_logits")
 
     if last_only:
         node("Unsqueeze", ["row_logits", "axes02"], "columns")
@@ -247,7 +279,25 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
             node("Expand", ["flat", "long_shape"], "logits_float")
         else:
             node("Identity", ["by_position"], "logits_float")
-    node("Cast", ["logits_float"], logits_name, to=element)
+    said = "logits_float"
+    if slow:
+        # work no step can skip, so that each takes long enough to measure: products of a matrix that
+        # is made from the ids, all 1/side so that they stay the same size, added to the logits as 0
+        values.extend([constant("square", [SLOW_SIDE, SLOW_SIDE]), constant("nothing", 0.0, np.float32),
+                       constant("share", 1.0 / SLOW_SIDE, np.float32), constant("below", -1.0, np.float32)])
+        node("Cast", [row_ids], "slow_ids", to=TensorProto.FLOAT)
+        node("ReduceMax", ["slow_ids"], "slow_id", keepdims=0)
+        node("Mul", ["slow_id", "nothing"], "slow_zero")
+        node("Add", ["slow_zero", "share"], "slow_value")
+        node("Expand", ["slow_value", "square"], "matrix")
+        product = "matrix"
+        for index in range(SLOW_PRODUCTS):
+            product = node("MatMul", [product, "matrix"], f"product.{index}")
+        node("ReduceMax", [product], "peak", keepdims=0)
+        node("Less", ["peak", "below"], "never")
+        node("Cast", ["never"], "never_float", to=TensorProto.FLOAT)
+        said = node("Add", ["logits_float", "never_float"], "logits_slow")
+    node("Cast", [said], logits_name, to=element)
 
     outputs = [helper.make_tensor_value_info(logits_name, element, [1, "n", VOCABULARY])]
     for index, name in enumerate(names):
@@ -329,10 +379,21 @@ def main():
         "bad_long_logits": {"long_logits": True},
         "bad_batch": {"batch": 2},
         "bad_present_rank": {"present_rank": 3},
+        "slow": {"slow": True},
+        "part_nan": {"part_nan": True},
+        "part_inf": {"part_inf": True},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")
+
+    # written elsewhere, since onnx appends to a file of weights that is already there
+    with tempfile.TemporaryDirectory() as folder:
+        os.mkdir(os.path.join(folder, ".weights"))
+        onnx.save_model(graph(), os.path.join(folder, "external.onnx"), save_as_external_data=True,
+                        all_tensors_to_one_file=True, location=".weights/external.bin", size_threshold=1024)
+        shutil.copyfile(os.path.join(folder, "external.onnx"), os.path.join(HERE, "external.onnx"))
+        shutil.copyfile(os.path.join(folder, ".weights", "external.bin"), os.path.join(HERE, "external.bin"))
 
 
 if __name__ == "__main__":

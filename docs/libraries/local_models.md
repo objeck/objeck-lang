@@ -816,7 +816,10 @@ generator := TextGenerator->New(folder, config);
 | `Stream(chat, options)` | the same as `Chat`, a piece at a time |
 | `GetDefaultOptions()` | the options the folder asks for, a copy to change |
 | `SetChatTemplate(source)` | a template of your own, for a folder that has none or one that cannot run |
-| `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()` | what was read from the folder |
+| `RenderChat(chat)` | what the template writes for a conversation, the prompt `Chat` gives the model, without running it |
+| `StreamCompletion(text, options)` | the same as `Complete`, a piece at a time |
+| `HasChatTemplate()` | whether the folder gave a template that runs, so that `Chat` can answer |
+| `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()`, `GetGraphPath()` | what was read from the folder |
 | `GetError()` | why the model did not open, or the last call returned `Nil` |
 
 `options` may be `Nil` for the folder's defaults.
@@ -825,17 +828,17 @@ generator := TextGenerator->New(folder, config);
 
 | Setter | Meaning | A new `TextOptions` |
 |---|---|---|
-| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full |
+| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full; the folder's default options also stop at its `max_length`, prompt and reply together, which `SetMaxTokens` replaces |
 | `SetTemperature(t)` | 0 is greedy: always the likeliest token | 0 |
 | `SetTopK(k)` | draw from the `k` likeliest; 0 is no limit | 0 |
 | `SetTopP(p)` | draw from the likeliest that together have probability `p` | 1 |
 | `SetRepetitionPenalty(r)` | the score of a token already in the prompt or reply is divided by `r` | 1 |
 | `SetSeed(n)` | the same seed gives the same draws | drawn for each call |
-| `SetStop(strings)` | the reply ends before any of them | none |
+| `SetStop(strings)` | the reply ends before any of them; one may hold a special token's text, such as `<\|im_start\|>`, which the reply never shows | none |
 
 The setters return the options, so they chain. A new `TextOptions` is greedy; `GetDefaultOptions` gives what the folder asks for, which for many chat models is sampling (Qwen2.5 asks for temperature 0.7, top-k 20, top-p 0.8 and a penalty of 1.1). For a result you can repeat, set the temperature to 0 or set a seed.
 
-The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder's other sampling settings, such as `min_p` or `no_repeat_ngram_size`, are not applied.
+The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder that asks for something else, such as `min_p` while sampling or `no_repeat_ngram_size`, does not open.
 
 ### The reply, and what to report
 
@@ -844,7 +847,7 @@ The order of the sampling steps is that of Hugging Face's `transformers`: repeti
 | `GetText()` | the text, without the stop token or stop string |
 | `GetPrompt()` | what the model was given, as the template wrote it |
 | `GetInputTokens()`, `GetOutputTokens()`, `GetTokenIds()` | the counts and the ids written |
-| `GetStopReason()` | `end` (a stop token or stop string) or `length` (max tokens or a full context) |
+| `GetStopReason()` | `end` (a stop token or stop string) or `length` (max tokens, the folder's `max_length` or a full context) |
 | `GetStopString()` | the stop string that ended it, or `Nil` |
 | `GetSeed()` | the seed of the draws, set or drawn |
 | `IsKvCacheUsed()` | false when the graph has no KV cache and ran the whole sequence for each token |
@@ -866,7 +869,7 @@ if(stream <> Nil) {
 };
 ```
 
-The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that a later token could still change, or that may be the start of a stop string, is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended.
+The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that a later token could still change, or that may be the start of a stop string, is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended, and `GetPrompt()` what the model was given, from the start.
 
 A model can have token ids its tokenizer has no text for. A reply that writes one fails, naming the id.
 
@@ -879,13 +882,14 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
 | the context length | `config.json`, else `genai_config.json`; less for a vision-language model with wide embeddings, [as below](#pictures-in-a-conversation) |
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
-| default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
+| default options | `generation_config.json` (its sampling, `max_new_tokens`, `max_length` and `stop_strings`), else the `search` part of `genai_config.json`, else greedy. For the sampling, a key `generation_config.json` names is its own, `null` included; when it does not name `do_sample`, the search fills the `do_sample`, `temperature`, `top_k`, `top_p` and `repetition_penalty` it leaves out. A `null` or missing setting is the default of transformers and of ONNX Runtime GenAI: `top_k` 50, `top_p` 1, `temperature` 1 and no penalty (`top_k` 0 is no limit). A folder that does not sample keeps its `top_k` and `top_p`, 50 and 1 when it names none, for a call that sets a temperature: with `top_k` 1, as in Microsoft's Phi-3 ONNX folders, such a call stays greedy until it sets `top_k` too. A new `TextOptions` has no `top_k` limit. Beside a `generation_config.json` with no `max_new_tokens` and no `max_length`, the search's length limit is taken, and its `stop_strings` when the first has none. A `max_length` above the context limits nothing |
 
-A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
+A fact that is needed and missing, or a file that is damaged, fails the open with the reason. So does `do_sample` with a `temperature` under 0.000001, where no draw is made. So does a generation setting that would change the reply and is not applied here, named in the reason: `min_new_tokens`, `min_length` above 1, beam search (`num_beams`, `num_beam_groups`, `num_return_sequences` above 1), `no_repeat_ngram_size`, banned, forced or biased tokens (`bad_words_ids`, `suppress_tokens`, `sequence_bias`, `forced_eos_token_id` and the like), `penalty_alpha`, `guidance_scale`, `max_time`, `token_healing` true, and, with `do_sample`, `min_p`, `typical_p` and the other cutoffs (without `do_sample` the folder opens, and a call that sets a temperature is refused). A value that says nothing (`num_beams` 1, `min_length` 0, an empty list) is let be. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
 - **In-place KV buffers, and Phi-3 on DirectML.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, has a graph built to read and write its KV cache in one buffer. `TextGenerator` runs it that way on the CPU and on DirectML, by opening its session with `kv_share_buffer` set to the context length (see [the session's settings](onnx.md)). On DirectML that is what lets these graphs keep their KV cache: with a cache that grows they write wrong text and report nothing (next bullet). There the buffer is fixed at the context length, 1.6 GB of GPU memory for each reply or open stream of Phi-3 Mini 4k, and the prompt is run a token at a time. Put a smaller number in `kv_share_buffer` yourself to use less: a prompt and reply that would pass it fail with the two numbers, and `GetContextLength()` still says the folder's. Use the folder made for the provider: Microsoft's DirectML folder on `dml`, its CPU folder on `cpu`. Phi-3 Mini 4k wrote 245 tokens a second on an RTX 4090 this way. On the CPU the buffer grows with the reply, and `kv_share_buffer` `0` gives the cache that grows instead. On DirectML a `0` runs such a graph without a KV cache. DirectML also needs every length of the graph fixed. Microsoft's folders name their dimensions as onnxruntime-genai does and are fixed without more; for a graph that names one otherwise, the attention mask's for instance, the generator does not open and the error names the setting to add, such as `free_dimension.mask_length` set to the context length. The folder's word is about the decoder `genai_config.json` names (a folder that names none turns nothing on): a different graph chosen with the `model` option is run as it would be in any folder, without the buffer unless you set `kv_share_buffer` yourself. The named decoder is recognised however its path is written (`./model.onnx`, a full path, and on Windows any case). On another provider the setting does nothing. A vision-language model's decoder takes embeddings, which are not run this way: its folder's word is not read, and a `kv_share_buffer` of your own is refused.
 - **DirectML and GroupQueryAttention.** With ONNX Runtime 1.22.1, a graph that uses the `GroupQueryAttention` operator, as Microsoft's Phi-3 ONNX folders do, gives wrong output on DirectML, without an error, when its KV cache grows. Unless its cache is written in place (the bullet above, for text models), such a graph is run there without the cache: the whole sequence for each token, so a long reply slows down as it grows. `IsKvCacheUsed()` is false. Set `ep` to `cpu` to keep the cache.
+- **CoreML compiles the graph at each open.** `TextGenerator` turns off the cache of compiled models that other ONNX sessions keep on disk: it is keyed by the graph's path, so a replaced `model.onnx` would run what was compiled from the earlier one. A `ModelCacheDirectory` of your own in the settings is used, with that fault: clear it when the model's files change, or a model replaced at the same path can run what was compiled from the earlier one while a log names the new file.
 - **One thread per generator.** Its tokenizer caches what it has merged.
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
@@ -976,6 +980,67 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 - **Choose the export for the device.** Microsoft's `cpu-int4` Phi-3 Vision export runs on the CPU only: on DirectML its decoder fails with an ONNX Runtime error. Open it with `ep` set to `cpu`, or use the `directml-int4` export.
 - **It replaces `Phi3VisionSession`** of `API.Onnx`, which still works in 2026.12.1 and is deprecated. The replies are not identical: the old class resizes pictures differently from the model's publisher, and this one follows the publisher.
 
+## A local model as an `AiModel`
+
+`LocalTextModel` (`API.AI`) is a model folder behind the same calls as [a provider's model](ai_api.md): `Generate`, `Stream`, `AiChat`, `StructuredCall`, `AiLog` and [`Agent`](agent.md). Nothing is sent anywhere and no key is needed. It is in a library of its own, `ai_api_local`, so that a program that only calls providers does not link ONNX Runtime. The program is [`local_model.obs`](../../programs/examples/libraries/local_model.obs):
+
+```ruby
+use API.AI;
+
+class Ask {
+  function : Main(args : String[]) ~ Nil {
+    model := LocalTextModel->New(args[0]);   # the model folder
+    if(<>model->IsOpen()) {
+      model->GetError()->ErrorLine();
+      return;
+    };
+    leaving { model->Close(); };
+
+    chat := AiChat->New(model);
+    chat->SetSystem("Answer in one short sentence.");
+    chat->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetMaxTokens(80));
+
+    reply := chat->Send("Why is the sky blue?");
+    text := reply->IsOk() ? reply->GetText() : reply->GetError();
+    text->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src ask.obs -lib "@ai_api_local"
+$ obr ask.obe models/qwen2.5-0.5b-instruct
+```
+
+`LocalTextModel->New(folder, config)` takes `TextGenerator`'s settings, such as `model`, `ep` and `intra_op_threads`. `SetMaxTokens` and `SetTemperature` set values for every call, and `SetChatTemplate` a template of your own. `Close()` frees the model; a stream that is open can still be read.
+
+A setting that would not be applied stops the open: ONNX Runtime's cpu provider takes no options, so with `ep` `cpu` (or a build whose default is the cpu) only the session's own settings are taken (`intra_op_threads`, `inter_op_threads`, `graph_optimization`, `execution_mode`, `mem_pattern`, `cpu_mem_arena` and `session_config.` entries). A switch among those entries, such as `session_config.session.disable_prepacking`, takes `"0"` or `"1"` and no other value; ONNX Runtime passes over a key it does not know, so a misspelled one does nothing. On macOS with no `ep`, a graph that CoreML cannot open is opened on the cpu, with those settings, and `GetSettings` says `cpu`. A session that fails for a provider you named, or with a provider's options, is not tried again without them; an empty `ModelCacheDirectory` is not such an option, as it only turns a cache off.
+
+| It takes | |
+|---|---|
+| options | `max_tokens`, `temperature`, `top_p`, `top_k` (at most that many candidates: of equal scores at the cut, the lower token ids), `seed`, `stop`, and the repetition penalty as `Set("repetition_penalty", value)` |
+| conversations | a system prompt, user and assistant turns, text parts (a message with parts is sent as its parts, not as its `GetText()`) |
+| completions | `AiRequest->Completion(text)`, which needs no chat template; with `SetRaw(true)`, without the start token the tokenizer puts in front of a text |
+| replies | whole and streamed, with the same text, stop reason and token counts |
+
+An option that is not set is the folder's own, as for `TextGenerator`. A reply stops with `end` at a stop token or stop string, and with `length` at `max_tokens`, the folder's `max_length` or a full context; `GetRawStopReason()` is `stop_token`, `stop_string`, `max_tokens`, `max_length` or `context_length`. `GetRaw()` holds the seed of the draws, whether the KV cache was used, and the stop string that ended the reply.
+
+What it can't do fails, and the model is not run:
+
+- **Tools.** A model folder does not say how a tool call is read back, so a request with tools, or a conversation with tool calls or results, fails as `UNSUPPORTED`. An `Agent` with no tools runs; one with tools fails.
+- **Schemas** are not sent to the model: `SetSchema` fails as `UNSUPPORTED`. `StructuredCall`, which puts the schema into the system prompt and checks the answer, works, and so does `reply->GetJson()` with a lenient request.
+- **Images, audio and documents**, and every option not in the table above. `SetLenient(true)` leaves out options only.
+- **A conversation that the chat template does not write whole.** Every turn's words reach the model, or the call fails. The template is run twice, on the conversation and on the same one with a number in place of each message; the prompt sent has to be the second with each message's words put back where its number stands. The words may be as they are (with or without the spaces and new lines around them), as JSON writes them (`tojson`, with or without `ensure_ascii`), or, for an earlier answer, without the reasoning before its `</think>` (one that starts its line, or the only one of an answer that opens with `<think>`). A system prompt set to `""` is an empty system turn, as a provider is sent it; only an unset one is left out. So a template fails that leaves a turn out, cuts it, changes it (capitals, HTML escapes, new lines replaced, reasoning marked some other way), or writes other text around a turn depending on what it says. Use a completion, or `TextGenerator`, which checks none of this.
+- **`top_p` or `top_k` at a temperature of 0**, or one under 0.000001, which counts as 0, whether that is the folder's own, the model's or the request's: the likeliest token is always taken, so they would do nothing (`top_k` 1 and `top_p` 1 say the same, and are accepted). That is `UNSUPPORTED`. Set a temperature above 0, or `SetLenient(true)` to leave them out; `GetDropped()` on the reply names them.
+
+A generation that breaks is a `PROTOCOL` failure, never a short reply that looks finished; a score from the graph that is NaN or +Inf breaks it. A deadline (`SetDeadlineMs`, which `Agent` sets) is looked at before and after each token, so a reply whose last token is made too late is a `TIMEOUT`; one that has its last token is done, however late its stream is read, and closing it keeps the reply when that token was also its last piece of text. With a log, the time counts from the call: reading an earlier stream to its end and identifying the model are part of it (an `Agent` with a log identifies the model before the time of its first call starts). Time spent waiting for another call's token counts too. A token that is being made is not interrupted, the first of which reads the whole prompt.
+
+One model can be shared by several threads; their tokens are written one at a time.
+
+**Which model answered.** `GetSettings()`, which an `AiLog` records, identifies the model by the SHA-256 of the graph, of the files the graph names as holding its weights, and of the tokenizer and configuration files; a snapshot that `ModelStore` fetched has its repository and commit too. The execution provider, the session's other settings and whether an endpoint is set are recorded beside it. Which files the model is made of is settled when it opens, so changing the current folder afterwards does no harm. They are read once, the first time a call is recorded or replayed (some seconds for a model of a few GB), and if one had changed by then since the model opened, that call fails. That is told by each file's size and bytes, not its time; of a file over 16 MiB, the open looks at 64 blocks spread over it. Files changed after that first reading are not looked at again: the log goes on naming what the model opened, which is what answers. A replay does not run the model, and a model opened on other files does not replay it. `SetChatTemplate` reads the folder's special tokens again; if their files have changed since the open, it returns false, keeps the template it had, and recorded and replayed calls fail from then on.
+
+**What a log holds of a reply.** `GetResponseBody()`, kept while a log records, holds the text, the stop reason and the seed, but no token ids: a log takes [keys](ai_api.md) out of the text, and the ids would spell them out again. A replay of a call whose reply held a key succeeds, with the text as the log holds it: a `[REDACTED:...]` mark where the key was.
+
 ## Main classes
 
 | Class | What you do with it |
@@ -996,10 +1061,11 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 | `TextNormalizer` | write English numbers, dates, money and the like as they are read |
 | `VoiceSynthesizer`, `VoiceReply`, `VoiceInfo` | speak English text with a voice model on this machine |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
+| `LocalTextModel` (`API.AI`, library `ai_api_local`) | use a model folder as an `AiModel` |
 
 ## More
 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs), [`local_models_voice.obs`](../../core/compiler/lib_src/local_models_voice.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs), [`local_models_voice.obs`](../../core/compiler/lib_src/local_models_voice.obs), [`ai_api_local.obs`](../../core/compiler/lib_src/ai_api_local.obs)

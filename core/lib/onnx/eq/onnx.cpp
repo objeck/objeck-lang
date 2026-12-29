@@ -400,17 +400,19 @@ extern "C" {
             }
          }
          else if(ep == "qnn") {
-            if(provider_options.find("backend_type") == provider_options.end()) {
+            // backend_path names the backend itself, and QNN refuses the two together
+            if(provider_options.find("backend_type") == provider_options.end() &&
+               provider_options.find("backend_path") == provider_options.end()) {
                provider_options["backend_type"] = "gpu";
             }
             if(provider_options.find("qnn_context_cache_enable") == provider_options.end()) {
                provider_options["qnn_context_cache_enable"] = "1";
                const std::string qnn_dir = qnn_cache_dir();
-               provider_options["qnn_context_cache_path"] = qnn_dir;
-               provider_options["profiling_level"] = "off";
-               provider_options["ep.context_enable"] = "1";
-               provider_options["ep.context_file_path"] = qnn_dir + "/model_ctx.onnx";
-               provider_options["ep.context_embed_mode"] = "1";
+               provider_options.emplace("qnn_context_cache_path", qnn_dir);
+               provider_options.emplace("profiling_level", "off");
+               provider_options.emplace("ep.context_enable", "1");
+               provider_options.emplace("ep.context_file_path", qnn_dir + "/model_ctx.onnx");
+               provider_options.emplace("ep.context_embed_mode", "1");
             }
             session_options.AppendExecutionProvider("QNN", provider_options);
          }
@@ -483,8 +485,14 @@ extern "C" {
          // Users can override with their own path or pass an empty string to
          // disable. Note (per the ORT header): the cache key hashes the model
          // path — replacing a model file in place requires clearing the cache.
+         // TextGenerator passes the empty string for that reason.
+         // An empty one is not handed to CoreML.
          auto cache_opt = provider_options.find("ModelCacheDirectory");
-         if(cache_opt == provider_options.end()) {
+         const bool no_cache = cache_opt != provider_options.end() && cache_opt->second.empty();
+         if(no_cache) {
+            provider_options.erase(cache_opt);
+         }
+         if(!no_cache && provider_options.find("ModelCacheDirectory") == provider_options.end()) {
             const char* home = getenv("HOME");
             if(home) {
                const std::string cache_dir = std::string(home) + "/Library/Caches/objeck-onnx";
@@ -495,14 +503,13 @@ extern "C" {
                }
             }
          }
-         else if(cache_opt->second.empty()) {
-            provider_options.erase(cache_opt);
-         }
 
          // Try CoreML first, fall back to CPU if it fails
          // (CoreML EP has issues with models using external data files).
          // The fallback is the macOS default and is announced; a caller that NAMED
-         // ep=coreml asked for CoreML specifically and gets the error instead.
+         // ep=coreml asked for CoreML specifically and gets the error instead. (A caller
+         // that must not lose CoreML's options names it: LocalTextModel does.)
+         // The session's own settings hold for the second try as for the first.
          const Ort::Session* session = nullptr;
          try {
             if(ep == "coreml") session_options.AppendExecutionProvider("CoreML", provider_options);
@@ -517,6 +524,7 @@ extern "C" {
             Ort::SessionOptions cpu_options;
             cpu_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             cpu_options.SetExecutionMode(ExecutionMode::ORT_PARALLEL);
+            apply_session_options(cpu_options, tuning_options);
             session = new Ort::Session(*ort_env, model_path.c_str(), cpu_options);
          }
 #else

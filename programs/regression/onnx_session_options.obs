@@ -170,6 +170,11 @@ class OnnxSessionOptions {
 		Refuses("mem_pattern", "2");
 		Refuses("cpu_mem_arena", "maybe");
 		Refuses("session_config.", "1");
+		# ONNX Runtime reads a switch as "1" or "0" and takes anything else as not set
+		Accepts("session_config.session.disable_prepacking", "0");
+		Refuses("session_config.session.disable_prepacking", "true");
+		Refuses("session_config.session.set_denormal_as_zero", "on");
+		Refuses("session_config.session.intra_op.allow_spinning", "false");
 
 		# the refusals did not poison the library
 		Report("and the default session still opens afterwards", Close(Answer(config), @expected));

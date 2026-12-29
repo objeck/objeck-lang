@@ -100,6 +100,9 @@ $OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/l
 # A model folder's object detector as Query.Structured.Vision's Detector. A library of its own,
 # after query_vision and local_models, so query_vision does not link the local models
 $OBC -src lib_src/query_vision_local.obs -tar lib -lib gen_collect,models,opencv,onnx,cipher,json,net,regex,csv,xml,misc,query,query_vision,nlp,ai_hub,local_models -opt s3 -dest ../lib/query_vision_local.obl
+# A text model on this machine as an AiModel (API.AI's LocalTextModel). After ai_api and local_models; its own library,
+# so that ai_api links no ONNX Runtime
+$OBC -src lib_src/ai_api_local.obs -lib gen_collect,ai_api,llm_util,regex,net,json,cipher,misc,local_models,models,opencv,onnx,nlp,ai_hub -tar lib -opt s3 -dest ../lib/ai_api_local.obl
 # Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline over an AiEmbedder and an AiModel. After ai_api
 $OBC -src lib_src/rag.obs -lib gen_collect,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/rag.obl
 # Adapters that make AiEmbedders of the models that run on this machine, BERT and CLIP. After every library it links

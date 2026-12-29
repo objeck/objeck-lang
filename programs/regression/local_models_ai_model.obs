@@ -1,0 +1,2553 @@
+# TIMEOUT: 300
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# LocalTextModel: a model on this machine as an AiModel of API.AI, on the tiny decoder of
+# data/decoder (gen_tiny_decoder.py there says what each first byte makes the model write).
+#
+# What must fail comes first: what a local model has no way to use (tools, schemas, media,
+# options it has no setting for, a system prompt the chat template drops), a model that did
+# not open or is closed, and a generation that breaks, which must not read as a success.
+# Then whole and streamed replies, stop reasons, usage, the options, a log that replays
+# without running the model, an agent, and several threads on one model.
+#
+# EXTRA_LIBS: @ai_api_local,agent
+~#
+
+use API.AI;
+use API.Agent;
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use Data.JSON;
+use System.Concurrency;
+use System.IO.Filesystem;
+
+class LocalModelsAiModel {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	# the template of the fixture: every message, written out
+	function : Template() ~ String {
+		return "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}";
+	}
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	# a call that worked, with this text
+	function : Answers(name : String, reply : AiReply, text : String) ~ Nil {
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		Same(name, reply->GetText(), text);
+	}
+
+	# a call that failed, of this kind and saying this; a failure is never a finished reply
+	function : Fails(name : String, reply : AiReply, kind : AiStatus->Kind, part : String) ~ Nil {
+		Report("{$name}: fails", <>reply->IsOk());
+		Report("{$name}: kind {$(reply->GetKindName())}", reply->GetKind() = kind);
+		Report("{$name}: stop reason", reply->GetStopReason()->Equals("error"));
+		Says("{$name}: reason", reply->GetError(), part);
+	}
+
+	function : Cpu(model : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(model <> Nil) {
+			config->Insert("model", model);
+		};
+		return config;
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Open() ~ LocalTextModel {
+		model := LocalTextModel->New("data/decoder", Cpu(Nil));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			"FAIL: the tiny decoder did not open: {$error}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		return model;
+	}
+
+	# a completion: the text goes to the decoder as it is, so its first byte picks the script
+	function : Text(prompt : String) ~ AiRequest {
+		return AiRequest->Completion(prompt);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/decoder/model.onnx")) {
+			"FAIL: data/decoder/model.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		model := Open();
+		Refusals(model);
+		Templates();
+		History();
+		Words();
+		Raw();
+		Spaces();
+		Unapplied();
+		Limit();
+		Numbers();
+		Greedy(model);
+		Unopened();
+		Broken(model);
+		Replies(model);
+		Streaming(model);
+		Options(model);
+		Conversations(model);
+		Deadline(model);
+		LateStep();
+		LockWait();
+		Elapsed();
+		FolderStops();
+		FolderLength();
+		FolderGaps();
+		FolderControls();
+		FolderTopK();
+		FolderLimits();
+		Caps();
+		Table();
+		Asked();
+		EmptySystem();
+		SettingsKept();
+		SpecialStops();
+		Named();
+		StopCopied();
+		Covered();
+		Closed();
+		Reread();
+		Strangers();
+		Large();
+		Strict();
+		Agents(model);
+		Threads(model);
+		Recording();
+		Identity();
+		Replays();
+		Moved();
+		Configured();
+		Redacted();
+		model->Close();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	# ------------------------------------------------------------------------------------
+	# what a local model can't use fails, and nothing is generated
+	# ------------------------------------------------------------------------------------
+	function : Refusals(model : LocalTextModel) ~ Nil {
+		tool := AiToolSpec->New("clock", "The time", JsonElement->New(JsonElement->JsonType->OBJECT));
+		Fails("tools", model->Generate(AiRequest->New("H")->AddTool(tool)), AiStatus->Kind->UNSUPPORTED, "tools");
+		stream := model->Stream(AiRequest->New("H")->AddTool(tool));
+		Report("tools: a stream gives nothing", <>stream->HasNext());
+		Fails("tools, streamed", stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "tools");
+		stream->Close();
+
+		conversation := AiConversation->New();
+		conversation->AddUser("H");
+		conversation->AddAssistant(AiReply->Ask("1", "clock", "{}"), "scripted");
+		Fails("a tool call in the conversation", model->Generate(AiRequest->New(conversation)),
+			AiStatus->Kind->UNSUPPORTED, "tool calls");
+		conversation->AddToolResult("1", "clock", "noon", false);
+		Fails("a tool result", model->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "tool");
+
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("H"));
+		parts->AddBack(AiPart->Image("image/png", [1, 2, 3]->As(Byte[])));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		Fails("an image", model->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "image");
+
+		request := Text("H");
+		request->SetSuffix("end");
+		Fails("a completion's suffix", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "suffix");
+		request := Text("H");
+		request->GetConversation()->SetSystem("Be brief.");
+		Fails("a system prompt on a completion", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "system prompt");
+
+		Fails("a kept reply", model->Generate(Text("H")->SetStore(true)), AiStatus->Kind->UNSUPPORTED, "store");
+		Fails("a previous reply", model->Generate(Text("H")->SetPreviousReplyId("r1")), AiStatus->Kind->UNSUPPORTED,
+			"previous_reply_id");
+
+		names := ["effort", "thinking", "frequency_penalty", "presence_penalty", "logprobs", "candidate_count",
+			"set:min_p", "schema", "tool_choice", "parallel_tool_calls", "service_tier", "verbosity", "thinking_budget"];
+		each(i : names) {
+			request := Text("H");
+			options := request->GetOptions();
+			select(i) {
+				label 0 { options->SetEffort("low"); }
+				label 1 { options->SetThinking(false); }
+				label 2 { options->SetFrequencyPenalty(0.5); }
+				label 3 { options->SetPresencePenalty(0.5); }
+				label 4 { options->SetLogprobs(0); }
+				label 5 { options->SetCandidateCount(2); }
+				label 6 { options->Set("min_p", JsonElement->New(0.1)); }
+				label 7 { options->SetSchema("fact", JsonElement->New(JsonElement->JsonType->OBJECT)); }
+				label 8 { options->SetToolChoice(AiOptions->ToolChoice->NONE); }
+				label 9 { options->SetParallelToolCalls(false); }
+				label 10 { options->SetServiceTier("flex"); }
+				label 11 { options->SetVerbosity("low"); }
+				label 12 { options->SetThinkingBudget(10); }
+			};
+			Fails(names[i], model->Generate(request), AiStatus->Kind->UNSUPPORTED, names[i]);
+		};
+
+		request := Text("H");
+		request->GetOptions()->SetEffort("low")->SetLenient(true);
+		reply := model->Generate(request);
+		Answers("lenient leaves an option out", reply, "ello, world!");
+		Report("and says which", reply->GetDropped()->Size() = 1 & reply->GetDropped()->Get(0)->Equals("effort"));
+
+		# a schema the model can't be held to is still checked. "S" writes a digit of the sum of what
+		# it read, then others: stopping at the second leaves one digit, which is JSON
+		types := ["integer", "string"];
+		each(i : types) {
+			request := Text("S");
+			schema := JsonParser->TextToElement("{\"type\": \"{$(types[i])}\"}");
+			request->GetOptions()->SetStop(["4"])->SetSchema("value", schema)->SetLenient(true);
+			reply := model->Generate(request);
+			Answers("the digit, asked as {$(types[i])}", reply, "3");
+			json := reply->GetJson();
+			if(i = 0) {
+				Report("a number fits integer", json <> Nil);
+			}
+			else {
+				Report("a number does not fit string", json = Nil);
+				Says("by the schema", reply->GetJsonError(), "does not fit the schema");
+			};
+		};
+
+		# the folder is greedy: top_p and top_k alone would do nothing
+		request := Text("H");
+		request->GetOptions()->SetTopP(0.5);
+		Fails("top_p on a greedy default", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_p");
+		request := Text("H");
+		request->GetOptions()->SetTopP(1.0);
+		Answers("top_p 1 asks for nothing", model->Generate(request), "ello, world!");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(-1.0);
+		Fails("a bad temperature", model->Generate(request), AiStatus->Kind->CONFIG, "temperature");
+		request := Text("H");
+		request->GetOptions()->Set("repetition_penalty", JsonElement->New("much"));
+		Fails("a repetition penalty that is no number", model->Generate(request), AiStatus->Kind->CONFIG, "not a number");
+		request := Text("H");
+		request->GetOptions()->Set("repetition_penalty", JsonElement->New(0.0));
+		Fails("a repetition penalty of 0", model->Generate(request), AiStatus->Kind->CONFIG, "repetition penalty");
+
+		endpoint := Open();
+		endpoint->SetEndpoint(AiEndpoint->New("http://localhost:1"));
+		Fails("an endpoint", endpoint->Generate(Text("H")), AiStatus->Kind->CONFIG, "endpoint");
+		endpoint->Close();
+
+		Fails("a prompt that fills the context", model->Generate(Text(Run('L', 64))), AiStatus->Kind->CONFIG, "context");
+		Fails("an empty prompt", model->Generate(Text("")), AiStatus->Kind->CONFIG, "no tokens");
+	}
+
+	function : Run(c : Char, count : Int) ~ String {
+		out := String->New();
+		for(i := 0; i < count; i += 1;) {
+			out->Append(c);
+		};
+		return out;
+	}
+
+	# a template that leaves out what it was given must not answer as if it had read it
+	function : Templates() ~ Nil {
+		model := Open();
+		Report("a template of the caller's is taken", model->SetChatTemplate(
+			"{% for m in messages %}{% if m.role == 'user' %}{{ m.content }}{% endif %}{% endfor %}"));
+		request := AiRequest->New("H");
+		request->GetConversation()->SetSystem("Answer in French.");
+		Fails("a system prompt the template drops", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "system prompt");
+		stream := model->Stream(request);
+		Report("streamed, it gives nothing", <>stream->HasNext());
+		Fails("streamed", stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "system prompt");
+		stream->Close();
+
+		# StructuredCall puts its schema in the system prompt
+		asked := StructuredCall->New(model, JsonParser->TextToElement("{\"type\": \"integer\"}"))->Ask("H");
+		Report("a structured call does not lose its schema", <>asked->IsOk());
+		Says("it is refused for the system prompt", asked->GetError(), "does not write the system prompt");
+
+		Answers("with nothing to drop it answers", model->Generate("H"), "ello, world!");
+
+		model->SetChatTemplate("{{ messages[0].content }}");
+		conversation := AiConversation->New();
+		conversation->AddUser("H");
+		conversation->AddAssistant(AiReply->Say("fine"), "scripted");
+		conversation->AddUser("unseen");
+		Fails("turns the template drops", model->Generate(AiRequest->New(conversation)),
+			AiStatus->Kind->UNSUPPORTED, "an assistant message");
+
+		model->SetChatTemplate("{{ raise_exception('roles must alternate') }}");
+		Fails("a template that refuses", model->Generate("H"), AiStatus->Kind->CONFIG, "roles must alternate");
+		Report("a bad template is refused", <>model->SetChatTemplate("{% include 'x' %}"));
+		model->Close();
+
+		# a folder with no template takes completions only
+		folder := Scratch("local_models_test_ai_plain", ["model.onnx", "tokenizer.json", "tokenizer_config.json",
+			"config.json", "generation_config.json"]);
+		plain := LocalTextModel->New(folder, Cpu(Nil));
+		Report("a folder with no template opens", plain->IsOpen());
+		Fails("no template", plain->Generate("H"), AiStatus->Kind->UNSUPPORTED, "no chat template");
+		Answers("a completion needs none", plain->Generate(Text("H")), "ello, world!");
+		plain->Close();
+		Discard(folder);
+	}
+
+	# the prompt a recorded reply was made from
+	function : Prompted(reply : AiReply) ~ String {
+		body := reply->GetRequestBody();
+		if(body = Nil) {
+			return "no request was kept";
+		};
+		return JsonParser->TextToElement(body)->Get("prompt")->GetString();
+	}
+
+	# a system prompt, a user turn, an answer and another user turn
+	function : Turns(system : String, first : String, answer : String, last : String) ~ AiRequest {
+		conversation := AiConversation->New();
+		if(system <> Nil) {
+			conversation->SetSystem(system);
+		};
+		conversation->AddUser(first);
+		conversation->AddAssistant(AiReply->Say(answer), "scripted");
+		conversation->AddUser(last);
+		request := AiRequest->New(conversation);
+		request->GetOptions()->SetMaxTokens(2);
+		return request;
+	}
+
+	function : Loses(model : LocalTextModel, name : String, template : String, request : AiRequest, what : String) ~ Nil {
+		Report("{$name}: the template is taken", model->SetChatTemplate(template));
+		Fails(name, model->Generate(request), AiStatus->Kind->UNSUPPORTED, what);
+	}
+
+	function : Keeps(model : LocalTextModel, name : String, template : String, request : AiRequest) ~ Nil {
+		Report("{$name}: the template is taken", model->SetChatTemplate(template));
+		reply := model->Generate(request);
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+		}
+		else {
+			Report(name, true);
+		};
+	}
+
+	# a template that leaves out an earlier turn, or the system prompt, must not answer
+	function : History() ~ Nil {
+		model := Open();
+		turns := Turns(Nil, "H remember Ada", "I will", "H remember Ada");
+		Loses(model, "only the last message", "{{ messages[-1].content }}", turns, "a user message");
+		Loses(model, "only the last two", "{% for m in messages[-2:] %}{{ m.content }}{% endfor %}", turns, "a user message");
+		Loses(model, "no assistant turns",
+			"{% for m in messages %}{% if m.role != 'assistant' %}{{ m.content }}\n{% endif %}{% endfor %}", turns, "an assistant message");
+		Loses(model, "no earlier user turns",
+			"{% for m in messages %}{% if m.role != 'user' or loop.last %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "I will", "H"), "a user message");
+		Loses(model, "no system, which the user quotes",
+			"{% for m in messages %}{% if m.role != 'system' %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "H Be brief.", "I will", "go on"), "the system prompt");
+
+		# templates that write everything, in ways of their own
+		Keeps(model, "the system prompt at the start of the last message",
+			"{% for m in messages %}{% if m.role != 'system' %}{% if loop.last and messages[0].role == 'system' %}H {{ messages[0].content }}\n{% endif %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "H", "I will", "go on"));
+		Keeps(model, "reasoning left out of an earlier answer",
+			"{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1] | trim }}{% else %}{{ m.content | trim }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "  H  ", "<think>hm</think> fine", "go on"));
+		# a closing tag that an answer only speaks of is not the end of its reasoning
+		cutting := "{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1] | trim }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}";
+		Loses(model, "an answer cut at a tag it quotes", "H {$cutting}",
+			Turns(Nil, "go", "Use </think> to close it.", "go on"), "an assistant message");
+		Loses(model, "and after its reasoning", "H {$cutting}",
+			Turns(Nil, "go", "<think>hm</think> Use </think> to close it.", "go on"), "an assistant message");
+		Keeps(model, "reasoning that was not opened, its end on a line of its own", "H {$cutting}",
+			Turns(Nil, "go", "hm\n</think>\n\nfine", "go on"));
+		Keeps(model, "an empty answer, which is nothing to write",
+			"{% for m in messages %}{% if m.content %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "", "go on"));
+		model->Close();
+	}
+
+	# what a template does to the words themselves, and what it decides by them
+	function : Words() ~ Nil {
+		model := Open();
+		Loses(model, "a turn skipped for what it says, whose words come again",
+			"{% for m in messages %}{% if not (loop.first and m.content == 'H') %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "I will", "H"), "a user message");
+		Loses(model, "an answer cut short",
+			"{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content[:2] }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "H", "I will", "go on"), "an assistant message");
+		Loses(model, "words put in capitals", "{% for m in messages %}H {{ m.content | upper }}\n{% endfor %}",
+			Turns(Nil, "hello", "I will", "go on"), "a user message");
+
+		# written whole, in ways templates do
+		Keeps(model, "as JSON writes them", "H {% for m in messages %}{{ m.content | tojson }}\n{% endfor %}",
+			Turns(Nil, "first line\nsecond \"quoted\" \\ line", "a\tb", "go on"));
+		Keeps(model, "as JSON writes them, the letters escaped",
+			"H {% for m in messages %}{{ m.content | tojson(ensure_ascii=true) }}\n{% endfor %}",
+			Turns(Nil, "caf{$(Coded(233))}\n{$(Coded(28450))}", "a\tb", "go on"));
+		Keeps(model, "the system prompt put into the first user turn",
+			"H {% for m in messages %}{% if m.role == 'user' and loop.index0 == 1 %}{{ messages[0].content + '\n\n' + m.content }}\n{% elif m.role != 'system' %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "go", "I will", "go on"));
+		Keeps(model, "a turn written twice", "H {% for m in messages %}{{ m.content }} ({{ m.content }})\n{% endfor %}",
+			Turns(Nil, "go", "I will", "go on"));
+		Keeps(model, "reasoning left out, and the new lines around the answer",
+			"H {% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1].lstrip('\n') }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "go", "<think>\nhm\n</think>\n\nfine\n", "go on"));
+		model->Close();
+	}
+
+	# a raw completion is the tokens of the text and no others
+	function : Raw() ~ Nil {
+		folder := Scratch("local_models_test_ai_raw", Files());
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile("{$folder}/tokenizer.json");
+		start := "{\"SpecialToken\": {\"id\": \"<|endoftext|>\", \"type_id\": 0}}";
+		text := "{\"Sequence\": {\"id\": \"A\", \"type_id\": 0}}";
+		processor := "\"post_processor\": {\"type\": \"TemplateProcessing\", \"single\": [{$start}, {$text}], \"pair\": [{$start}, {$text}], \"special_tokens\": {\"<|endoftext|>\": {\"id\": \"<|endoftext|>\", \"ids\": [256], \"tokens\": [\"<|endoftext|>\"]}}}";
+		Write("{$folder}/tokenizer.json", tokenizer->Clone()->ReplaceAll("\"post_processor\":null", processor));
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("the model with a start token opens: {$error}", false);
+			return;
+		};
+		reply := model->Generate(Text("H"));
+		Report("a completion has the tokenizer's start token", reply->IsOk() & reply->GetInputTokens() = 2);
+		request := Text("H");
+		request->SetRaw(true);
+		reply := model->Generate(request);
+		Report("a raw one has the text alone", reply->IsOk() & reply->GetInputTokens() = 1);
+		Report("a text that brings its own has one", model->Generate(AiRequest->Completion("<|endoftext|>H")
+			->SetRaw(true))->GetInputTokens() = 2);
+		model->Close();
+		Discard(folder);
+	}
+
+	function : Coded(code : Int) ~ String {
+		text := String->New();
+		text->Append(code->As(Char));
+		return text;
+	}
+
+	# white space that is not ASCII is a message's own: written as it is, or trimmed by the template
+	function : Spaces() ~ Nil {
+		# an ideographic space and a non-breaking one, on text that JSON would write with escapes
+		text := "{$(Coded(12288))}a\n\"b\"{$(Coded(160))}";
+		model := Open();
+		# one turn: the decoder's context is 64 tokens
+		turns := AiRequest->New(text);
+		turns->GetOptions()->SetMaxTokens(2);
+		Keeps(model, "spaces of other scripts, written as they are", Template(), turns);
+		Keeps(model, "trimmed by the filter", "{% for m in messages %}{{ m.content | trim }}\n{% endfor %}", turns);
+		Keeps(model, "stripped by the method", "{% for m in messages %}{{ m.content.strip() }}\n{% endfor %}", turns);
+		Keeps(model, "stripped on the left only", "{% for m in messages %}{{ m.content.lstrip() }}\n{% endfor %}", turns);
+		Keeps(model, "stripped on the right only", "{% for m in messages %}{{ m.content.rstrip() }}\n{% endfor %}", turns);
+		model->Close();
+	}
+
+	# the cpu takes no provider options: asked for, they stop the open, and a log claims nothing
+	function : Unapplied() ~ Nil {
+		spellings := ["cpu", "CPUExecutionProvider"];
+		each(i : spellings) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", spellings[i]);
+			config->Insert("device_id", "1");
+			model := LocalTextModel->New("data/decoder", config);
+			Report("{$(spellings[i])} with an option of a provider does not open", <>model->IsOpen());
+			Says("and names it", model->GetError(), "device_id");
+			Report("and has no context", model->GetContextLength() = 0);
+			Fails("nor answers", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "device_id");
+			model->Close();
+		};
+		config := Cpu(Nil);
+		config->Insert("Intra_Op_Threads", "1");
+		config->Insert("graph_optimization", "basic");
+		config->Insert("execution_mode", "sequential");
+		config->Insert("inter_op_threads", "1");
+		config->Insert("mem_pattern", "0");
+		config->Insert("cpu_mem_arena", "0");
+		model := LocalTextModel->New("data/decoder", config);
+		Report("the session's own settings are taken", model->IsOpen());
+		model->Close();
+	}
+
+	# the stream that has given its last token is done: nothing after it can be too late
+	function : Limit() ~ Nil {
+		model := Open();
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		model->SetDeadlineMs(3000);
+		stream := model->Stream(request);
+		Report("the one token comes", stream->HasNext());
+		Same("its text", stream->Next()->GetText(), "e");
+		System.Concurrency.Thread->Sleep(3100);
+		Report("and no more", <>stream->HasNext());
+		reply := stream->GetReply();
+		Report("a reply read slowly past its deadline is whole", reply->IsOk() & reply->GetStopReason()->Equals("length"));
+		stream->Close();
+		model->Close();
+	}
+
+	# a graph whose scores are not numbers but for the stop token
+	function : Numbers() ~ Nil {
+		model := LocalTextModel->New("data/decoder", Cpu("part_nan.onnx"));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("the graph with some scores opens: {$error}", false);
+			return;
+		};
+		Answers("elsewhere it is the decoder", model->Generate(Text("H")), "ello, world!");
+		Fails("some scores not numbers", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "not a number");
+		request := Text("N");
+		request->GetOptions()->SetTemperature(1.0);
+		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "not a number");
+		model->Close();
+
+		# a stop token with a score of +Inf would end an empty reply as if it were finished
+		model := LocalTextModel->New("data/decoder", Cpu("part_inf.onnx"));
+		Answers("beside an infinite score it is the decoder", model->Generate(Text("H")), "ello, world!");
+		Fails("an infinite score", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "+Inf");
+		request := Text("N");
+		request->GetOptions()->SetTemperature(1.0)->SetSeed(1);
+		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "+Inf");
+		# a break after some of the text
+		stream := model->Stream(Text("N"));
+		Same("the text before the break is streamed", Read(stream, IntRef->New(0)), "ok");
+		Fails("and the reply is no finished one", stream->GetReply(), AiStatus->Kind->PROTOCOL, "+Inf");
+		stream->Close();
+		model->Close();
+	}
+
+	# a logged call's time is from when it was made, as its deadline is: reading the stream before it
+	# on the same log is part of both
+	function : Elapsed() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		slow->SetLog(AiLog->New());
+		long := Text("H");
+		long->GetOptions()->SetMaxTokens(6);
+		one := Text("H");
+		one->GetOptions()->SetMaxTokens(1);
+		slow->Generate(one);
+
+		earlier := slow->Stream(long);
+		started := Millis();
+		reply := slow->Generate(one);
+		took := Millis() - started;
+		spent := reply->GetElapsedMs();
+		Report("a logged call's time ({$spent} of {$took} ms)", reply->IsOk() & spent >= took * 3 / 4);
+		earlier->Close();
+
+		earlier := slow->Stream(long);
+		started := Millis();
+		stream := slow->Stream(one);
+		Read(stream, IntRef->New(0));
+		took := Millis() - started;
+		spent := stream->GetReply()->GetElapsedMs();
+		Report("and a logged stream's ({$spent} of {$took} ms)", spent >= took * 3 / 4);
+		stream->Close();
+		earlier->Close();
+		slow->Close();
+	}
+
+	# the folder's max_length is the most tokens of the prompt and the reply together
+	function : FolderLength() ~ Nil {
+		folder := Scratch("local_models_test_ai_length", Files());
+		file := "{$folder}/generation_config.json";
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Text("H"));
+		Answers("the folder's max_length", reply, "ello,");
+		Report("ends the reply", reply->GetStopReason()->Equals("length") & reply->GetRawStopReason()->Equals("max_length"));
+		Report("the prompt counted in it", reply->GetInputTokens() = 1 & reply->GetOutputTokens() = 5);
+		Report("and the settings say it", model->GetSettings()->Has("\"max_length\":6"));
+		Fails("a prompt that fills it", model->Generate(Text("Hello!")), AiStatus->Kind->CONFIG, "max_length");
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(8);
+		Answers("a request's max_tokens instead", model->Generate(request), "ello, wo");
+		request := Text("Hello!");
+		request->GetOptions()->SetMaxTokens(2);
+		Report("also for a longer prompt", model->Generate(request)->IsOk());
+		model->Close();
+
+		generator := TextGenerator->New(folder);
+		written := generator->Complete("H", Nil);
+		Report("the generator stops there too", written <> Nil & written->GetText()->Equals("ello,"));
+		written := generator->Complete("H", generator->GetDefaultOptions());
+		Report("and with a copy of its options", written <> Nil & written->GetText()->Equals("ello,"));
+		generator->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6, \"max_new_tokens\": 8}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("max_new_tokens goes before it", model->Generate(Text("H")), "ello, wo");
+		model->Close();
+
+		# one that the context is under anyway changes nothing, the settings included
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 64}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("a max_length of the whole context", model->Generate(Text("H")), "ello, world!");
+		Report("is not a setting", <>model->GetSettings()->Has("max_length"));
+		model->Close();
+
+		each(vast in ["2147483647", "1000000000000000019884624838656"]) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": {$vast}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Report("a max_length of {$vast} opens", model->IsOpen());
+			if(model->IsOpen()) {
+				Answers("and limits nothing", model->Generate(Text("H")), "ello, world!");
+				Report("and is not a setting", <>model->GetSettings()->Has("max_length"));
+			};
+			model->Close();
+		};
+
+		# as ONNX Runtime GenAI writes it
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"max_length\": 8}}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("genai_config.json's max_length", model->Generate(Text("H")), "ello, w");
+		model->Close();
+		Discard(folder);
+	}
+
+	# genai_config.json's search gives a length limit and stop strings generation_config.json leaves unset
+	function : FolderGaps() ~ Nil {
+		folder := Scratch("local_models_test_ai_gaps", Files());
+		file := "{$folder}/generation_config.json";
+		genai := "{$folder}/genai_config.json";
+		plain := "{\"do_sample\": false, \"eos_token_id\": [258]}";
+
+		Gap(folder, plain, "\"max_length\": 8", "ello, w", "the search's max_length fills the gap");
+		Gap(folder, plain, "\"max_new_tokens\": 3", "ell", "and its max_new_tokens");
+		Gap(folder, plain, "\"stop_strings\": [\"o, \"]", "ell", "and its stop strings");
+		Gap(folder, plain, "\"temperature\": 1.0, \"do_sample\": true, \"top_k\": 2", "ello, world!",
+			"a file that says it does not sample keeps to that");
+
+		# one that does not say takes the search's sampling
+		silent := "\"eos_token_id\": [258]";
+		search := "\"do_sample\": true, \"temperature\": 0.7, \"top_k\": 20, \"top_p\": 0.8, \"repetition_penalty\": 1.5";
+		Draws(folder, silent, search, 0.7, 20, 0.8, 1.5, "the search's sampling fills the gap");
+		Draws(folder, "{$silent}, \"temperature\": 0.5, \"top_k\": 3, \"top_p\": 0.6, \"repetition_penalty\": 1.2", search,
+			0.5, 3, 0.6, 1.2, "what the file names itself stays");
+		Draws(folder, silent, "\"do_sample\": true", 1.0, 50, 1.0, 1.0, "a search that samples and names nothing");
+		Draws(folder, silent, "\"do_sample\": false, \"temperature\": 0.7, \"top_k\": 20", 0.0, 20, 1.0, 1.0,
+			"a search that does not sample");
+		Draws(folder, "{$silent}, \"do_sample\": true", search, 1.0, 50, 1.0, 1.0, "a file that says it samples takes nothing");
+		Draws(folder, "{$silent}, \"do_sample\": false", search, 0.0, 50, 1.0, 1.0, "nor one that says it does not");
+
+		file_of := "{$folder}/generation_config.json";
+		Write(file_of, "{{$silent}}");
+		Write(genai, "{\"search\": {\"do_sample\": true, \"temperature\": 0}}");
+		Refused(folder, "genai_config.json: temperature");
+		Write(genai, "{\"search\": {\"do_sample\": true, \"min_p\": 0.1}}");
+		Refused(folder, "genai_config.json: min_p");
+		Write(genai, "{\"search\": {\"do_sample\": \"yes\"}}");
+		Refused(folder, "genai_config.json: do_sample");
+
+		# what generation_config.json sets stays
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 6}";
+		Gap(folder, own, "\"max_length\": 8", "ello,", "its own max_length stays");
+		Gap(folder, own, "\"max_new_tokens\": 3", "ello,", "and is not replaced by the search's max_new_tokens");
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"max_length\": 64}";
+		Gap(folder, own, "\"max_length\": 8", "ello, world!", "one the context is under is its own too");
+		own := "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": []}";
+		Gap(folder, own, "\"stop_strings\": [\"o, \"]", "ello, world!", "its empty list of stop strings stays");
+		Discard(folder);
+	}
+
+	# the sampling a folder with both files opens with
+	function : Draws(folder : String, generation : String, search : String, temperature : Float, top_k : Int,
+			top_p : Float, penalty : Float, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", "{{$generation}}");
+		Write("{$folder}/genai_config.json", "{\"search\": {{$search}}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		options := generator->GetDefaultOptions();
+		Report("{$name}: temperature {$(options->GetTemperature())}", options->GetTemperature() = temperature);
+		Report("{$name}: top_k {$(options->GetTopK())}", options->GetTopK() = top_k);
+		Report("{$name}: top_p {$(options->GetTopP())}", options->GetTopP() = top_p);
+		Report("{$name}: penalty {$(options->GetRepetitionPenalty())}", options->GetRepetitionPenalty() = penalty);
+		generator->Close();
+	}
+
+	function : Gap(folder : String, generation : String, search : String, text : String, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", generation);
+		Write("{$folder}/genai_config.json", "{\"search\": {{$search}}}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		Answers(name, model->Generate(Text("H")), text);
+		model->Close();
+	}
+
+	# a folder that opens greedy holds a call that turns sampling on to the limits it names: checked by
+	# what is drawn. At this temperature a draw from the whole vocabulary does not write the greedy text
+	function : FolderLimits() ~ Nil {
+		folder := Scratch("local_models_test_ai_limits", Files());
+		file := "{$folder}/generation_config.json";
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Hot());
+		Report("with no limit a hot draw is not the greedy text", reply->IsOk() & <>reply->GetText()->Equals("ello, world!"));
+		model->Close();
+
+		Held(folder, "\"do_sample\": false, \"top_k\": 1", "top_k");
+		Held(folder, "\"do_sample\": false, \"top_p\": 0.000001", "top_p");
+		Held(folder, "\"top_k\": 1", "top_k and no do_sample");
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": false, \"top_k\": 1}}");
+		Drawn(folder, "genai_config.json's top_k");
+		File->Delete("{$folder}/genai_config.json");
+
+		# a limit that is not applied: the folder answers greedily, and cannot be made to draw
+		limits := ["\"min_p\": 0.1", "\"typical_p\": 0.5", "\"epsilon_cutoff\": 0.1", "\"eta_cutoff\": 0.1", "\"top_h\": 0.5"];
+		names := ["min_p", "typical_p", "epsilon_cutoff", "eta_cutoff", "top_h"];
+		each(i : limits) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], {$(limits[i])}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Answers("{$(names[i])}: greedy as the folder asks", model->Generate(Text("H")), "ello, world!");
+			Fails("{$(names[i])}: no draw without it", model->Generate(Hot()), AiStatus->Kind->CONFIG, names[i]);
+			stream := model->Stream(Hot());
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			Fails("{$(names[i])}: nor streamed", stream->GetReply(), AiStatus->Kind->CONFIG, names[i]);
+			stream->Close();
+			model->Close();
+
+			generator := TextGenerator->New(folder, Cpu(Nil));
+			options := generator->GetDefaultOptions()->SetTemperature(100.0);
+			written := generator->Complete("H", options);
+			error := generator->GetError();
+			said := false;
+			if(written = Nil & error <> Nil) {
+				said := error->Has(names[i]);
+			};
+			Report("{$(names[i])}: nor by the generator", said);
+			generator->Close();
+		};
+
+		# one that says nothing limits nothing
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"min_p\": 0.0, \"typical_p\": 1.0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Hot());
+		Report("a limit of nothing lets a call draw", reply->IsOk());
+		model->Close();
+		Discard(folder);
+	}
+
+	function : Hot() ~ AiRequest {
+		request := Text("H");
+		request->GetOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(20);
+		return request;
+	}
+
+	function : Held(folder : String, generation : String, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", "{{$generation}, \"eos_token_id\": [258]}");
+		Drawn(folder, name);
+	}
+
+	# whole and streamed, by the model and by the generator
+	function : Drawn(folder : String, name : String) ~ Nil {
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("{$name}: a call that turns sampling on keeps it", model->Generate(Hot()), "ello, world!");
+		stream := model->Stream(Hot());
+		text := String->New();
+		while(stream->HasNext()) {
+			text->Append(stream->Next()->GetText());
+		};
+		Same("{$name}: streamed", text, "ello, world!");
+		stream->Close();
+		model->Close();
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		options := generator->GetDefaultOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(20);
+		written := generator->Complete("H", options);
+		Same("{$name}: by the generator", written = Nil ? "nothing" : written->GetText(), "ello, world!");
+		generator->Close();
+	}
+
+	# the cap that holds is seen in what is drawn: one seed and temperature give other text under
+	# another cap
+	function : Caps() ~ Nil {
+		folder := Scratch("local_models_test_ai_caps", Files());
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		none := Under(generator, 0);
+		one := Under(generator, 1);
+		three := Under(generator, 3);
+		twenty := Under(generator, 20);
+		fifty := Under(generator, 50);
+		generator->Close();
+		texts := [none, one, three, twenty, fifty];
+		apart := true;
+		for(i := 0; i < texts->Size(); i += 1;) {
+			for(j := i + 1; j < texts->Size(); j += 1;) {
+				if(texts[i]->Equals(texts[j])) {
+					apart := false;
+				};
+			};
+		};
+		Report("each cap draws its own text", apart);
+
+		Cap(folder, "\"do_sample\": false", Nil, fifty, "no top_k");
+		Cap(folder, "\"do_sample\": false, \"top_k\": null", Nil, fifty, "a null top_k");
+		Cap(folder, "\"do_sample\": false, \"top_k\": null", "\"do_sample\": true, \"top_k\": 1", fifty,
+			"a null top_k beside a search's");
+		Cap(folder, "\"top_k\": null", "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 1", fifty,
+			"a null top_k the search turns sampling on for");
+		Cap(folder, Nil, "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", twenty, "the search's top_k");
+		Cap(folder, "\"top_k\": 3", "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", three,
+			"its own top_k before the search's");
+		Cap(folder, "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", "\"top_k\": 3", twenty,
+			"a file that samples before the search");
+		Discard(folder);
+	}
+
+	# what is drawn for "H" at temperature 100 from the 'top_k' likeliest
+	function : Under(generator : TextGenerator, top_k : Int) ~ String {
+		options := TextOptions->New()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12)->SetTopK(top_k);
+		written := generator->Complete("H", options);
+		return written = Nil ? "nothing {$top_k}" : written->GetText();
+	}
+
+	function : Cap(folder : String, generation : String, search : String, text : String, name : String) ~ Nil {
+		File->Delete("{$folder}/genai_config.json");
+		body := "\"eos_token_id\": [258]";
+		if(generation <> Nil) {
+			body := "{$body}, {$generation}";
+		};
+		Write("{$folder}/generation_config.json", "{{$body}}");
+		if(search <> Nil) {
+			Write("{$folder}/genai_config.json", "{\"search\": {{$search}}}");
+		};
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		request := Text("H");
+		request->GetOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12);
+		Answers("{$name}: drawn", model->Generate(request), text);
+		stream := model->Stream(request);
+		streamed := String->New();
+		while(stream->HasNext()) {
+			streamed->Append(stream->Next()->GetText());
+		};
+		Same("{$name}: streamed", streamed, text);
+		stream->Close();
+		model->Close();
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		options := generator->GetDefaultOptions()->SetTemperature(100.0)->SetSeed(7)->SetMaxTokens(12);
+		written := generator->Complete("H", options);
+		Same("{$name}: by the generator", written = Nil ? "nothing" : written->GetText(), text);
+		generator->Close();
+	}
+
+	# The table of the sampling settings. Each of top_k, top_p, temperature and the repetition penalty
+	# is left out, null or a value, in generation_config.json and in genai_config.json's search, with
+	# do_sample said each way in each, and with either file not there. One rule covers it:
+	#   the folder's file is generation_config.json, else the search alone
+	#   a key the file names is its own, null included; one it leaves out is the search's, when the file
+	#     does not name do_sample
+	#   null and left out are the default: top_k 50, top_p 1, temperature 1, penalty 1
+	#   the folder draws when do_sample is true; else its temperature is 0 and its limits wait for a call
+	function : Table() ~ Nil {
+		folder := Scratch("local_models_test_ai_table", Files());
+		# do_sample: 0 left out, 1 true, 2 false, 3 null; the settings: 0 left out, 1 null, 2 a value;
+		# -1 for a file that is not there
+		for(do_main := -1; do_main < 4; do_main += 1;) {
+			for(keys_main := 0; keys_main < 3; keys_main += 1;) {
+				if(do_main >= 0 | keys_main = 0) {
+					Cell(folder, do_main, keys_main, -1, 0);
+					for(do_search := 0; do_search < 4; do_search += 1;) {
+						for(keys_search := 0; keys_search < 3; keys_search += 1;) {
+							Cell(folder, do_main, keys_main, do_search, keys_search);
+						};
+					};
+				};
+			};
+		};
+		Discard(folder);
+	}
+
+	function : Members(first : String, do_sample : Int, keys : Int, values : String) ~ String {
+		body := first->Clone();
+		if(do_sample = 1) {
+			body->Append(", \"do_sample\": true");
+		}
+		else if(do_sample = 2) {
+			body->Append(", \"do_sample\": false");
+		}
+		else if(do_sample = 3) {
+			body->Append(", \"do_sample\": null");
+		};
+		if(keys = 1) {
+			body->Append(", \"top_k\": null, \"top_p\": null, \"temperature\": null, \"repetition_penalty\": null");
+		}
+		else if(keys = 2) {
+			body->Append(values);
+		};
+		return body;
+	}
+
+	function : Files(folder : String, do_main : Int, keys_main : Int, do_search : Int, keys_search : Int) ~ Nil {
+		File->Delete("{$folder}/generation_config.json");
+		File->Delete("{$folder}/genai_config.json");
+		if(do_main >= 0) {
+			body := Members("\"eos_token_id\": [258]", do_main, keys_main,
+				", \"top_k\": 3, \"top_p\": 0.6, \"temperature\": 0.5, \"repetition_penalty\": 1.2");
+			Write("{$folder}/generation_config.json", "{{$body}}");
+		};
+		if(do_search >= 0) {
+			body := Members("\"num_beams\": 1", do_search, keys_search,
+				", \"top_k\": 7, \"top_p\": 0.8, \"temperature\": 0.7, \"repetition_penalty\": 1.5");
+			Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {{$body}}}");
+		};
+	}
+
+	function : Cell(folder : String, do_main : Int, keys_main : Int, do_search : Int, keys_search : Int) ~ Nil {
+		Files(folder, do_main, keys_main, do_search, keys_search);
+		name := "do_sample {$do_main} keys {$keys_main} beside do_sample {$do_search} keys {$keys_search}";
+
+		# the rule
+		alone := do_main < 0;
+		gap := do_main = 0 & do_search >= 0;
+		sampling := alone ? do_search = 1 : (do_main = 1 | (gap & do_search = 1));
+		from_search := alone | (keys_main = 0 & gap);
+		given := from_search ? keys_search = 2 : keys_main = 2;
+		top_k := 50;
+		top_p := 1.0;
+		temperature := 1.0;
+		penalty := 1.0;
+		if(given) {
+			top_k := from_search ? 7 : 3;
+			top_p := from_search ? 0.8 : 0.6;
+			temperature := from_search ? 0.7 : 0.5;
+			penalty := from_search ? 1.5 : 1.2;
+		};
+		if(<>sampling) {
+			temperature := 0.0;
+		};
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		options := generator->GetDefaultOptions();
+		got := "{$(options->GetTemperature())} {$(options->GetTopK())} {$(options->GetTopP())} {$(options->GetRepetitionPenalty())}";
+		Same(name, got, "{$temperature} {$top_k} {$top_p} {$penalty}");
+		generator->Close();
+	}
+
+	# what a call sets goes before the folder's, one setting at a time
+	function : Asked() ~ Nil {
+		folder := Scratch("local_models_test_ai_asked", Files());
+		for(do_main := 1; do_main < 3; do_main += 1;) {
+			for(keys := 0; keys < 3; keys += 1;) {
+				Files(folder, do_main, keys, -1, 0);
+				top_k := keys = 2 ? 3 : 50;
+				top_p := keys = 2 ? 0.6 : 1.0;
+				temperature := do_main = 2 ? 0.0 : (keys = 2 ? 0.5 : 1.0);
+				model := LocalTextModel->New(folder, Cpu(Nil));
+				name := "do_sample {$do_main} keys {$keys}";
+				Sent("{$name}, nothing asked", model, AiOptions->New(), temperature, top_k, top_p);
+				Sent("{$name}, a temperature", model, AiOptions->New()->SetTemperature(0.9), 0.9, top_k, top_p);
+				Sent("{$name}, and a top_k", model, AiOptions->New()->SetTemperature(0.9)->SetTopK(5), 0.9, 5, top_p);
+				Sent("{$name}, and a top_p", model, AiOptions->New()->SetTemperature(0.9)->SetTopP(0.3), 0.9, top_k, 0.3);
+				Sent("{$name}, temperature 0", model, AiOptions->New()->SetTemperature(0.0), 0.0, top_k, top_p);
+				model->Close();
+			};
+		};
+		Discard(folder);
+	}
+
+	function : Sent(name : String, model : LocalTextModel, options : AiOptions, temperature : Float, top_k : Int,
+			top_p : Float) ~ Nil {
+		request := Text("H");
+		request->SetOptions(options->SetMaxTokens(1));
+		model->SetLog(AiLog->New());
+		reply := model->Generate(request);
+		model->SetLog(Nil);
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		sent := JsonParser->TextToElement(reply->GetRequestBody());
+		drawn_at := sent->Get("temperature")->GetFloat();
+		likeliest := sent->Get("top_k")->GetInt();
+		share := sent->Get("top_p")->GetFloat();
+		got := "{$drawn_at} {$likeliest} {$share}";
+		Same(name, got, "{$temperature} {$top_k} {$top_p}");
+	}
+
+	# a folder that samples and names no top_k gets 50, which is the default of transformers and of
+	# ONNX Runtime GenAI
+	function : FolderTopK() ~ Nil {
+		folder := Scratch("local_models_test_ai_top_k", Files());
+		file := "{$folder}/generation_config.json";
+		TopK(folder, "\"do_sample\": true", 50, "a folder that samples and names none");
+		TopK(folder, "\"do_sample\": true, \"top_k\": null", 50, "a null one");
+		TopK(folder, "\"do_sample\": true, \"top_k\": 0", 0, "0 is no limit");
+		TopK(folder, "\"do_sample\": true, \"top_k\": 7", 7, "its own");
+		TopK(folder, "\"do_sample\": false", 50, "a folder that does not sample, for a call that does");
+		TopK(folder, "\"temperature\": 0.5", 50, "one that does not say");
+
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("the settings say it", model->GetSettings()->Has("\"top_k\":50"));
+		model->Close();
+
+		# a temperature no draw is made at, with do_sample: the likeliest token would be taken without saying
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258], \"temperature\": 0.0000005, \"top_k\": 10}");
+		Refused(folder, "generation_config.json: temperature");
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258], \"temperature\": 0}");
+		Refused(folder, "generation_config.json: temperature");
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"temperature\": 0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("one that does not sample opens at 0", model->IsOpen());
+		model->Close();
+
+		File->Delete(file);
+		genai := "{$folder}/genai_config.json";
+		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": true}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("genai_config.json that samples and names none", generator->GetDefaultOptions()->GetTopK() = 50);
+		generator->Close();
+		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": false}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("and one that does not sample", generator->GetDefaultOptions()->GetTopK() = 50);
+		generator->Close();
+		Discard(folder);
+	}
+
+	function : TopK(folder : String, settings : String, top_k : Int, name : String) ~ Nil {
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258], {$settings}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		got := generator->GetDefaultOptions()->GetTopK();
+		Report("{$name} ({$got})", got = top_k);
+		generator->Close();
+	}
+
+	# a system prompt that is set and empty is a turn of its own, as providers are sent it: a template
+	# does not put its own in its place
+	function : EmptySystem() ~ Nil {
+		model := Open();
+		model->SetLog(AiLog->New());
+		Report("a template with a system prompt of its own", model->SetChatTemplate(
+			"{% if messages[0].role != 'system' %}H own words\n{% endif %}{% for m in messages %}H {{ m.role }}: {{ m.content }}\n{% endfor %}"));
+		request := AiRequest->New("go");
+		request->GetOptions()->SetMaxTokens(2);
+		Same("an unset one is left out", Prompted(model->Generate(request)), "H own words\nH user: go\n");
+		request->GetConversation()->SetSystem("");
+		Same("an empty one is a turn", Prompted(model->Generate(request)), "H system: \nH user: go\n");
+		model->Close();
+	}
+
+	# a stop string with a special token in it, which the text leaves out. "K" writes a, <|endoftext|>,
+	# b and the end token, <|im_end|>
+	function : SpecialStops() ~ Nil {
+		model := Open();
+		Stops(model, "K", ["<|endoftext|>"], "a", "<|endoftext|>", 2);
+		Stops(model, "K", ["a<|endoftext|>"], "", "a<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b"], "a", "<|endoftext|>b", 3);
+		Stops(model, "K", ["b", "<|endoftext|>"], "a", "<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b", "b"], "a", "<|endoftext|>b", 3);
+		Stops(model, "K", ["b", "<|endoftext|>b"], "a", "<|endoftext|>b", 3);
+		Stops(model, "K", ["<|endoftext|>c"], "ab", Nil, 4);
+		Stops(model, "K", ["b<|im_end|>"], "a", "b<|im_end|>", 4);
+		Stops(model, "H", ["!<|im_end|>"], "ello, world", "!<|im_end|>", 13);
+		Stops(model, "H", ["<|endoftext|>", "o, "], "ell", "o, ", 6);
+		# one that spells no special token is looked for in the text, as before
+		Stops(model, "K", ["ab"], "", "ab", 3);
+		Stops(model, "K", ["endoftext"], "ab", Nil, 4);
+		model->Close();
+
+		# a tokenizer whose byte tokens are decoded in runs holds the last one until the run ends, which
+		# a special token does: here "K" writes <0x41>, <|endoftext|>, b
+		folder := Scratch("local_models_test_ai_bytes", Files());
+		file := "{$folder}/tokenizer.json";
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile(file);
+		tokenizer := tokenizer->ReplaceAll("\"a\":97", "\"<0x41>\":97");
+		tokenizer := tokenizer->ReplaceAll(
+			"\"decoder\":{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}",
+			"\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{\"type\":\"ByteFallback\"},{\"type\":\"Fuse\"}]}");
+		Write(file, tokenizer);
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("the byte tokens' decoder", model->Generate(Text("K")), "Ab");
+		Stops(model, "K", ["<|endoftext|>"], "A", "<|endoftext|>", 2);
+		Stops(model, "K", ["A<|endoftext|>"], "", "A<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b"], "A", "<|endoftext|>b", 3);
+		Stops(model, "K", ["<|endoftext|>c"], "Ab", Nil, 4);
+		model->Close();
+		Discard(folder);
+
+		# here "a" is a special token too, so two that are not in the text stand at one place in it
+		folder := Scratch("local_models_test_ai_specials", Files());
+		file := "{$folder}/tokenizer.json";
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile(file);
+		tokenizer := tokenizer->ReplaceAll("\"added_tokens\":[",
+			"\"added_tokens\":[{\"id\":97,\"content\":\"a\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true},");
+		Write(file, tokenizer);
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("two special tokens", model->Generate(Text("K")), "b");
+		Stops(model, "K", ["<|endoftext|>b", "a<|endoftext|>b"], "", "a<|endoftext|>b", 3);
+		Stops(model, "K", ["a<|endoftext|>b", "<|endoftext|>b"], "", "a<|endoftext|>b", 3);
+		model->Close();
+		Discard(folder);
+	}
+
+	# whole and streamed: the text, and the stop string that ended it, or Nil when none did
+	function : Stops(model : LocalTextModel, prompt : String, stop : String[], text : String, found : String,
+			tokens : Int) ~ Nil {
+		request := Text(prompt);
+		request->GetOptions()->SetStop(stop);
+		name := "{$prompt} stops at {$(stop[0])}";
+		reply := model->Generate(request);
+		Answers(name, reply, text);
+		Report("{$name}: {$(reply->GetOutputTokens())} tokens of {$tokens}", reply->GetOutputTokens() = tokens);
+		if(found = Nil) {
+			Report("{$name}: ends of itself", reply->GetRawStopReason()->Equals("stop_token"));
+		}
+		else {
+			Report("{$name}: by the stop string", reply->GetRawStopReason()->Equals("stop_string"));
+			raw := reply->GetRaw();
+			which : String;
+			if(raw <> Nil) {
+				if(raw->Has("stop_string")) {
+					which := raw->Get("stop_string")->GetString();
+				};
+			};
+			Same("{$name}: which", which, found);
+		};
+		stream := model->Stream(request);
+		Same("{$name}: streamed", Read(stream, IntRef->New(0)), text);
+		ended := stream->GetReply();
+		Report("{$name}: streamed ends alike", ended->IsOk() & ended->GetText()->Equals(text) &
+			ended->GetRawStopReason()->Equals(reply->GetRawStopReason()) & ended->GetOutputTokens() = reply->GetOutputTokens());
+		raw := ended->GetRaw();
+		which : String;
+		if(raw <> Nil) {
+			if(raw->Has("stop_string")) {
+				which := raw->Get("stop_string")->GetString();
+			};
+		};
+		if(found = Nil) {
+			Report("{$name}: streamed, by no stop string", which = Nil);
+		}
+		else {
+			Same("{$name}: streamed, which", which, found);
+		};
+		stream->Close();
+	}
+
+	# the model is named after its folder, however the path to it is spelled: a log recorded with one
+	# spelling replays with another
+	function : Named() ~ Nil {
+		folder := Scratch("local_models_test_ai_named", Files());
+		Directory->Create("{$folder}/x");
+		log := AiLog->New();
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		model->SetLog(log);
+		written := model->Generate("go");
+		Report("recorded", written->IsOk());
+		recorded := written->GetText();
+		path := "local_models_test_ai_named_{$(Runtime->GetProcessId())}.jsonl";
+		Report("the log is saved", log->Save(path));
+		model->Close();
+
+		spellings := [folder, "./{$folder}/", "{$folder}/.", "{$folder}/x/..", "{$folder}/x/../.",
+			"{$folder}/../{$folder}"]->As(String[]);
+		# "C:name" is the folder in drive C's current one
+		here := File->GetFullName(".");
+		if(here->Size() > 1) {
+			if(here->Get(1) = ':') {
+				drive := here->SubString(2);
+				spelled := String->New[spellings->Size() + 1];
+				each(i : spellings) {
+					spelled[i] := spellings[i];
+				};
+				spelled[spellings->Size()] := "{$drive}{$folder}";
+				spellings := spelled;
+			};
+		};
+		# a volume that ignores case opens the folder however its name is typed
+		upper := folder->ToUpper();
+		if(Directory->Exists(upper)) {
+			spelled := String->New[spellings->Size() + 2];
+			each(i : spellings) {
+				spelled[i] := spellings[i];
+			};
+			spelled[spellings->Size()] := upper;
+			spelled[spellings->Size() + 1] := "./{$upper}/X/..";
+			spellings := spelled;
+		};
+		each(i : spellings) {
+			model := LocalTextModel->New(spellings[i], Cpu(Nil));
+			settings := model->GetSettings();
+			Report("{$(spellings[i])}: named after the folder", settings->Has("\"model\":\"{$folder}\""));
+			model->SetLog(AiLog->Load(path));
+			replayed := model->Generate("go");
+			error := replayed->GetError();
+			Report("{$(spellings[i])}: the log replays: {$error}", replayed->IsOk());
+			Report("{$(spellings[i])}: with the recorded text", replayed->IsOk() & replayed->GetText()->Equals(recorded));
+			model->Close();
+		};
+		# and the graph's name
+		if(File->Exists("{$folder}/MODEL.ONNX")) {
+			model := LocalTextModel->New(folder, Cpu("MODEL.ONNX"));
+			model->SetLog(AiLog->Load(path));
+			replayed := model->Generate("go");
+			error := replayed->GetError();
+			Report("MODEL.ONNX: the log replays: {$error}", replayed->IsOk() & replayed->GetText()->Equals(recorded));
+			model->Close();
+		};
+		File->Delete(path);
+		Discard(folder);
+	}
+
+	# the log says what was asked, whatever the program does to its stop string while the reply streams
+	function : StopCopied() ~ Nil {
+		model := LocalTextModel->New("data/decoder", Cpu(Nil));
+		model->SetLog(AiLog->New());
+		stop := String->New[1];
+		stop[0] := ", w"->Clone();
+		request := Text("H");
+		request->GetOptions()->SetStop(stop);
+		stream := model->Stream(request);
+		stop[0]->Append("!");
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		Report("the reply stops where it was asked to: {$(reply->GetText())}",
+			reply->IsOk() & reply->GetText()->Equals("ello") & reply->GetRawStopReason()->Equals("stop_string"));
+		body := reply->GetRequestBody();
+		Report("the logged stop string is the one asked for: {$body}", body->Has("\"stop\":[\", w\"]"));
+		stream->Close();
+		model->Close();
+	}
+
+	# what the model was opened with is what it says, whatever the program does to its strings after
+	function : SettingsKept() ~ Nil {
+		threads := "1"->Clone();
+		config := Cpu(Nil);
+		config->Insert("intra_op_threads", threads);
+		model := LocalTextModel->New("data/decoder", config);
+		threads->Append("6");
+		settings := model->GetSettings();
+		Report("the settings keep what the open used", settings->Has("\"intra_op_threads\":\"1\""));
+		model->Close();
+
+		# a draw of the folder's own top_k
+		folder := Scratch("local_models_test_ai_draws", Files());
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258], \"do_sample\": true, \"temperature\": 100}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		own := Drawn(generator, -1);
+		Same("a folder that names no top_k draws from 50", own, Drawn(generator, 50));
+		Report("and not from all", <>own->Equals(Drawn(generator, 0)));
+		generator->Close();
+		Discard(folder);
+	}
+
+	function : Drawn(generator : TextGenerator, top_k : Int) ~ String {
+		options := generator->GetDefaultOptions()->SetSeed(1)->SetMaxTokens(30);
+		if(top_k >= 0) {
+			options->SetTopK(top_k);
+		};
+		reply := generator->Complete("L", options);
+		if(reply = Nil) {
+			return "no reply";
+		};
+		return reply->GetText();
+	}
+
+	# a setting that would change the reply and is not applied fails the open, one that says nothing
+	# does not
+	function : FolderControls() ~ Nil {
+		folder := Scratch("local_models_test_ai_controls", Files());
+		changing := ["min_new_tokens=32", "min_length=8", "num_beams=4", "num_beam_groups=2",
+			"num_return_sequences=3", "no_repeat_ngram_size=3", "encoder_no_repeat_ngram_size=2",
+			"encoder_repetition_penalty=1.2", "guidance_scale=1.5", "penalty_alpha=0.6",
+			"bad_words_ids=[[33]]", "force_words_ids=[[33]]", "constraints=[1]", "suppress_tokens=[33]",
+			"begin_suppress_tokens=[258]", "sequence_bias=[[[33], 2.0]]", "forced_bos_token_id=33",
+			"forced_eos_token_id=258", "exponential_decay_length_penalty=[2, 1.1]", "dola_layers=\"low\"",
+			"watermarking_config={\"bias\": 2}", "max_time=1.0", "num_beams=\"4\"", "token_healing=true",
+			"token_healing=\"true\""];
+		each(i : changing) {
+			Controlled(folder, changing[i], false, false);
+		};
+		sampling := ["min_p=0.05", "typical_p=0.9", "epsilon_cutoff=0.1", "eta_cutoff=0.1", "top_h=0.5"];
+		each(i : sampling) {
+			Controlled(folder, sampling[i], true, false);
+			# nothing is drawn, so nothing of the draws is left out
+			Controlled(folder, sampling[i], false, true);
+		};
+		nothing := ["min_new_tokens=0", "min_length=0", "min_length=1", "num_beams=1", "num_beam_groups=1",
+			"num_return_sequences=1", "no_repeat_ngram_size=0", "encoder_no_repeat_ngram_size=0",
+			"encoder_repetition_penalty=1.0", "guidance_scale=1.0", "penalty_alpha=0.0", "bad_words_ids=[]",
+			"suppress_tokens=[]", "begin_suppress_tokens=null", "sequence_bias={}", "forced_eos_token_id=null",
+			"diversity_penalty=0.0", "length_penalty=1.0", "early_stopping=true", "renormalize_logits=true",
+			"remove_invalid_values=true", "use_cache=true", "token_healing=false", "token_healing=null"];
+		each(i : nothing) {
+			Controlled(folder, nothing[i], false, true);
+		};
+		neutral := ["min_p=0.0", "typical_p=1.0", "epsilon_cutoff=0.0", "eta_cutoff=0.0"];
+		each(i : neutral) {
+			Controlled(folder, neutral[i], true, true);
+		};
+
+		# genai_config.json's search, alone and beside a generation_config.json that does not say
+		file := "{$folder}/generation_config.json";
+		File->Delete(file);
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"min_new_tokens\": 32}}");
+		Refused(folder, "genai_config.json: min_new_tokens");
+		Write(file, "{\"eos_token_id\": [258]}");
+		Refused(folder, "genai_config.json: min_new_tokens");
+		Write(file, "{\"eos_token_id\": [258], \"min_new_tokens\": 0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("generation_config.json's own setting stands", model->IsOpen());
+		model->Close();
+		Discard(folder);
+	}
+
+	function : Controlled(folder : String, setting : String, sampled : Bool, opens : Bool) ~ Nil {
+		at := setting->Find('=');
+		name := setting->SubString(at);
+		value := setting->SubString(at + 1, setting->Size() - at - 1);
+		drawn := sampled ? "true" : "false";
+		Write("{$folder}/generation_config.json",
+			"{\"do_sample\": {$drawn}, \"eos_token_id\": [258], \"{$name}\": {$value}}");
+		if(<>opens) {
+			Refused(folder, "generation_config.json: {$name}");
+			return;
+		};
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		error := model->GetError();
+		Report("{$setting} opens: {$error}", model->IsOpen());
+		model->Close();
+	}
+
+	function : Refused(folder : String, part : String) ~ Nil {
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("{$part}: does not open", <>model->IsOpen());
+		Says(part, model->GetError(), part);
+		model->Close();
+	}
+
+	# the folder's stop_strings are its own, as its sampling is: a call's replace them
+	function : FolderStops() ~ Nil {
+		folder := Scratch("local_models_test_ai_stops", Files());
+		file := "{$folder}/generation_config.json";
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": [\"o, \"]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		reply := model->Generate(Text("H"));
+		Answers("the folder's stop string", reply, "ell");
+		Report("ends the reply", reply->GetRawStopReason()->Equals("stop_string"));
+		Report("and the settings say it", model->GetSettings()->Has("\"stop\":[\"o, \"]"));
+		stream := model->Stream(Text("H"));
+		Same("streamed too", Read(stream, IntRef->New(0)), "ell");
+		stream->Close();
+		request := Text("H");
+		request->GetOptions()->SetStop(["wor"]);
+		Answers("a request's stop strings instead", model->Generate(request), "ello, ");
+		model->Close();
+
+		generator := TextGenerator->New(folder);
+		written := generator->Complete("H", Nil);
+		Report("the generator ends there too", written <> Nil & written->GetText()->Equals("ell"));
+		# a copy of the defaults is the caller's to change
+		copy := generator->GetDefaultOptions()->GetStop();
+		copy[0]->Append("!");
+		Same("a changed copy leaves the folder's stop strings", generator->GetDefaultOptions()->GetStop()[0], "o, ");
+		written := generator->Complete("H", Nil);
+		Report("and later calls", written <> Nil & written->GetText()->Equals("ell"));
+		generator->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": \"o, \"}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("one string alone", model->Generate(Text("H")), "ell");
+		model->Close();
+
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": []}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("none in the list is none", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		wrong := ["5", "[5]", "[\"\"]"];
+		each(i : wrong) {
+			Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"stop_strings\": {$(wrong[i])}}");
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			Report("stop_strings {$(wrong[i])} does not open", <>model->IsOpen());
+			model->Close();
+		};
+		Discard(folder);
+	}
+
+	# the caller's deadline is over the whole call: what comes before the model runs counts too, here
+	# an earlier stream on the same log, which is read to its end first
+	function : Covered() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			Report("the slow decoder opens for the log", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		slow->Generate(request);
+		started := Millis();
+		slow->Generate(request);
+		step := Millis() - started;
+
+		slow->SetLog(AiLog->New());
+		long := Text("H");
+		long->GetOptions()->SetMaxTokens(4);
+		earlier := slow->Stream(long);
+		slow->SetDeadlineMs(step * 2);
+		Fails("the wait for the log is the call's time", slow->Generate(request), AiStatus->Kind->TIMEOUT, "deadline");
+		slow->SetDeadlineMs(0);
+		earlier->Close();
+		slow->Close();
+	}
+
+	# a stream that has handed out its last piece is complete: closing it keeps the reply
+	function : Closed() ~ Nil {
+		model := Open();
+		path := "local_models_test_ai_closed_{$(Runtime->GetProcessId())}.jsonl";
+		log := AiLog->New();
+		model->SetLog(log);
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		stream := model->Stream(request);
+		Same("the one piece", stream->Next()->GetText(), "e");
+		stream->Close();
+		reply := stream->GetReply();
+		Report("closed after it, the reply is whole", reply->IsOk() & reply->GetStopReason()->Equals("length"));
+		Report("its log is saved", log->Save(path));
+		saved := AiLog->Load(path);
+		Report("and loaded", saved <> Nil);
+		model->SetLog(saved);
+		Answers("and the log has it so", model->Generate(request), "e");
+		model->SetLog(Nil);
+		File->Delete(path);
+
+		chat := AiChat->New(model);
+		chat->SetOptions(AiOptions->New()->SetMaxTokens(1));
+		stream := chat->Stream("H");
+		stream->Next();
+		stream->Close();
+		Report("a chat keeps the turn", chat->GetConversation()->GetEntries()->Size() = 2);
+		model->Close();
+	}
+
+	# the special tokens a later template takes are the model's: changed since the open, no log can say
+	# which model answered
+	function : Reread() ~ Nil {
+		folder := Scratch("local_models_test_ai_tokens", Files());
+		file := "{$folder}/tokenizer_config.json";
+		Write(file, "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"H\"}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		source := "{{ bos_token }}{{ messages[0].content }}";
+		path := "local_models_test_ai_tokens_{$(Runtime->GetProcessId())}.jsonl";
+		log := AiLog->New();
+		model->SetLog(log);
+		Report("a template is taken", model->SetChatTemplate(source));
+		Answers("recorded with the folder's token", model->Generate("go"), "lo, world!");
+		log->Save(path);
+
+		Write(file, "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"U\"}");
+		model->SetLog(AiLog->New());
+		Report("not once the token files changed", <>model->SetChatTemplate(source));
+		Fails("changed since the open, it is not recorded", model->Generate("go"), AiStatus->Kind->CONFIG, "changed since");
+		model->SetLog(AiLog->Load(path));
+		Fails("nor replayed", model->Generate("go"), AiStatus->Kind->CONFIG, "differ");
+		model->SetLog(Nil);
+		# with the template it had, and the token it was opened with
+		Answers("without a log it still answers", model->Generate("go"), "lo, world!");
+		model->Close();
+		File->Delete(path);
+		Discard(folder);
+	}
+
+	# a file the model does not use, however odd, has no say in whether it opens, and none of the
+	# model's own needs a time: a packaged folder can date every file 0
+	function : Strangers() ~ Nil {
+		folder := Scratch("local_models_test_ai_strangers", Files());
+		Write("{$folder}/notes.txt", "not the model's");
+		Undated("{$folder}/notes.txt");
+		Undated("{$folder}/tokenizer_config.json");
+		Undated("{$folder}/model.onnx");
+		# a link that leads nowhere (on Windows a junction, which needs no right to make)
+		link := "{$folder}/old-model.onnx";
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			target_path := "{$(File->GetFullName(folder))}\\nothing-here"->ReplaceAll("/", "\\");
+			Runtime->Command("mklink /J \"{$link_path}\" \"{$target_path}\" > nul");
+		}
+		else {
+			SymbolicLink->Create(link, "nothing-here");
+		};
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("a folder with odd files opens", model->IsOpen());
+		model->SetLog(AiLog->New());
+		Answers("and answers with a log", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			Runtime->Command("rmdir \"{$link_path}\"");
+		}
+		else {
+			File->Delete(link);
+		};
+		Discard(folder);
+	}
+
+	# sets a file's time to 0
+	function : Undated(path : String) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			full := File->GetFullName(path);
+			Runtime->Command("powershell -NoProfile -Command \"(Get-Item -LiteralPath '{$full}').LastWriteTimeUtc = [DateTime]::new(1970,1,1,0,0,0,[DateTimeKind]::Utc)\"");
+		}
+		else {
+			Runtime->Command("TZ=UTC touch -t 197001010000.00 '{$path}'");
+		};
+	}
+
+	# a file too large to read whole at the open is told by parts of it
+	function : Large() ~ Nil {
+		folder := Scratch("local_models_test_ai_large", Files());
+		file := "{$folder}/model.onnx";
+		graph := System.IO.Filesystem.FileReader->ReadBinaryFile(file);
+		# the graph with 17 MiB in a field (number 100) that a reader of an ONNX graph passes over
+		head := [0xA2, 0x06, 0x80, 0x80, 0xC0, 0x08];
+		padded := Byte->New[graph->Size() + head->Size() + 17 * 1024 * 1024];
+		Runtime->Copy(padded, 0, graph, 0, graph->Size());
+		each(i : head) {
+			padded[graph->Size() + i] := head[i]->As(Byte);
+		};
+		Report("the large graph is written", System.IO.Filesystem.FileWriter->WriteFile(file, padded));
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		model->SetLog(AiLog->New());
+		Answers("a large graph, unchanged", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		padded[padded->Size() - 1] := 1;
+		Report("its end is written", System.IO.Filesystem.FileWriter->WriteFile(file, padded));
+		model->SetLog(AiLog->New());
+		Fails("its end written since the open", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "changed since");
+		model->Close();
+		Discard(folder);
+	}
+
+	# a setting that fails the session must fail the open: no second try without it
+	function : Strict() ~ Nil {
+		# makes ONNX Runtime read the graph as its own format, which an .onnx file is not
+		format := "session_config.session.load_model_format";
+		named := Cpu(Nil);
+		named->Insert(format, "ORT");
+		unnamed := Map->New()<String, String>;
+		unnamed->Insert(format, "ORT");
+		empty := Map->New()<String, String>;
+		empty->Insert("ep", "");
+		empty->Insert(format, "ORT");
+		configs := [named, unnamed, empty];
+		names := ["ep cpu", "no ep", "an empty ep"];
+		each(i : configs) {
+			model := LocalTextModel->New("data/decoder", configs[i]);
+			Report("{$(names[i])}: the setting is not dropped to open the model", <>model->IsOpen());
+			model->Close();
+			generator := TextGenerator->New("data/decoder", configs[i]);
+			Report("{$(names[i])}: nor the generator", <>generator->IsOpen());
+			generator->Close();
+		};
+
+		# an empty ep names no provider: the log says the one that ran (not on DirectML, which a
+		# runner may lack)
+		if(<>OnnxRuntime->GetDefaultProvider()->Equals("dml")) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", "");
+			model := LocalTextModel->New("data/decoder", config);
+			plain := LocalTextModel->New("data/decoder");
+			one := JsonParser->TextToElement(model->GetSettings())->Get("ep");
+			none_named := JsonParser->TextToElement(plain->GetSettings())->Get("ep");
+			Same("an empty ep is as none", one = Nil ? "none" : one->GetString(), none_named = Nil ? "none" : none_named->GetString());
+			model->Close();
+			plain->Close();
+		};
+
+		# a switch of ONNX Runtime's written another way would not be applied: the model does not open
+		switched := Cpu(Nil);
+		switched->Insert("session_config.session.disable_prepacking", "true");
+		unread := LocalTextModel->New("data/decoder", switched);
+		Report("a switch ONNX Runtime would not read does not open", <>unread->IsOpen());
+		unread->Close();
+
+		# an empty cache directory only turns the cache off: a CoreML build still goes on to the cpu
+		if(OnnxRuntime->GetDefaultProvider()->Equals("coreml")) {
+			config := Map->New()<String, String>;
+			config->Insert("ModelCacheDirectory", "");
+			generator := TextGenerator->New("data/decoder", config);
+			Report("with no cache the generator opens", generator->IsOpen());
+			generator->Close();
+
+			# so does every caller but LocalTextModel that names no ep, options of CoreML's or not
+			cache := "local_models_test_ai_coreml_{$(Runtime->GetProcessId())}";
+			cached := Map->New()<String, String>;
+			cached->Insert("ModelCacheDirectory", cache);
+			generator := TextGenerator->New("data/decoder", cached);
+			Report("with a cache of the caller's the generator opens", generator->IsOpen());
+			generator->Close();
+			session := API.Onnx.Session->New("data/decoder/model.onnx", cached);
+			Report("and a session", session->IsOpen());
+			session->Close();
+			# the model does not open without what it was given
+			kept := LocalTextModel->New("data/decoder", cached);
+			Report("a model is not opened without CoreML's options",
+				<>kept->IsOpen() | kept->GetSettings()->Has("\"ep\":\"coreml\""));
+			kept->Close();
+			Directory->Delete(cache);
+			model := LocalTextModel->New("data/decoder", config);
+			Report("and so does the model", model->IsOpen());
+			model->Close();
+		};
+	}
+
+	# a call whose deadline passes while it waits for another's token runs nothing
+	function : LockWait() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			Report("the slow decoder opens again", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		slow->Generate(request);
+		started := Millis();
+		slow->Generate(request);
+		step := Millis() - started;
+
+		slow->SetDeadlineMs(step / 2);
+		asked := Millis();
+		stream := slow->Stream(request);
+		slow->SetDeadlineMs(0);
+		holder := Once->New(slow, request);
+		holder->Execute(Nil);
+		System.Concurrency.Thread->Sleep(step / 4);
+		started := Millis();
+		has := stream->HasNext();
+		waited := Millis() - started;
+		holder->Join();
+		Report("it has nothing", <>has);
+		Fails("it is past its deadline", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		# else the reader came too late to have waited, and the check below says nothing
+		Report("it asked before its deadline", started - asked < step / 2);
+		Report("and waited for the other call's token ({$waited} ms of a {$step} ms step)", waited >= step / 4);
+		most := step * 5 / 4;
+		Report("and it did not run a step of its own (waited {$waited} ms of a {$step} ms step)", waited < most);
+		stream->Close();
+		slow->Close();
+	}
+
+	# at temperature 0, wherever it comes from, top_p and top_k change nothing
+	function : Greedy(model : LocalTextModel) ~ Nil {
+		# the sampler takes the likeliest token under 0.000001, so top_p and top_k do nothing there
+		tiny := Text("R");
+		tiny->GetOptions()->SetTemperature(0.0000001)->SetTopK(5);
+		Fails("top_k at next to no temperature", model->Generate(tiny), AiStatus->Kind->UNSUPPORTED, "top_k");
+		tiny := Text("R");
+		tiny->GetOptions()->SetTemperature(0.0000001)->SetTopP(0.5);
+		Fails("top_p at next to no temperature", model->Generate(tiny), AiStatus->Kind->UNSUPPORTED, "top_p");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopP(0.5);
+		Fails("top_p with temperature 0 asked for", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_p");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopK(5);
+		Fails("top_k with temperature 0 asked for", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_k");
+		zero := Open();
+		zero->SetTemperature(0.0);
+		request := Text("H");
+		request->GetOptions()->SetTopK(5);
+		Fails("top_k with the model's temperature of 0", zero->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_k");
+		zero->SetOptions(AiOptions->New()->SetTopP(0.5));
+		Fails("the model's own top_p too", zero->Generate(Text("H")), AiStatus->Kind->UNSUPPORTED, "top_p");
+		zero->Close();
+
+		request := Text("H");
+		request->GetOptions()->SetTopP(0.5)->SetTopK(5)->SetLenient(true);
+		reply := model->Generate(request);
+		Answers("lenient leaves them out", reply, "ello, world!");
+		Same("and says so", Dropped(reply), "top_k,top_p");
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopP(0.5)->SetEffort("low")->SetLenient(true);
+		reply := model->Generate(request);
+		Answers("with another option the model lacks", reply, "ello, world!");
+		Same("both are named", Dropped(reply), "effort,top_p");
+		stream := model->Stream(request);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		Same("streamed too", Dropped(stream->GetReply()), "effort,top_p");
+		stream->Close();
+
+		# a replayed reply names what the recorded call left out
+		recorder := Open();
+		log := AiLog->New();
+		recorder->SetLog(log);
+		request := Text("H");
+		request->GetOptions()->SetTopP(0.5)->SetEffort("low")->SetLenient(true);
+		Same("recorded", Dropped(recorder->Generate(request)), "effort,top_p");
+		log->Rewind();
+		# a closed model runs nothing, so what answers now is the recording
+		recorder->Close();
+		reply := recorder->Generate(request);
+		Answers("replayed by a closed model", reply, "ello, world!");
+		Same("and says the same", Dropped(reply), "effort,top_p");
+
+		# these say what greedy does
+		request := Text("H");
+		request->GetOptions()->SetTemperature(0.0)->SetTopK(1)->SetTopP(1.0);
+		Answers("top_k 1 and top_p 1 are greedy", model->Generate(request), "ello, world!");
+	}
+
+	# the dropped options, sorted
+	function : Dropped(reply : AiReply) ~ String {
+		dropped := reply->GetDropped();
+		names := Vector->New()<String>;
+		each(i : dropped) {
+			at := 0;
+			while(at < names->Size() & at >= 0) {
+				if(names->Get(at)->Compare(dropped->Get(i)) < 0) {
+					at += 1;
+				}
+				else {
+					break;
+				};
+			};
+			names->Insert(at, dropped->Get(i));
+		};
+		list := String->New();
+		each(i : names) {
+			if(i > 0) {
+				list->Append(',');
+			};
+			list->Append(names->Get(i));
+		};
+		return list;
+	}
+
+	function : Millis() ~ Int {
+		return Runtime->GetProperty("runtime.uptime_ms")->ToInt();
+	}
+
+	# a deadline that passes while the last token is being made: slow.onnx takes long over each
+	function : LateStep() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			error := slow->GetError();
+			Report("the slow decoder opens: {$error}", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		Answers("the slow decoder writes", slow->Generate(request), "e");
+		started := Millis();
+		slow->Generate(request);
+		took := Millis() - started;
+		Report("a step takes long enough to measure ({$took} ms)", took >= 40);
+
+		# a stop string ends the reply in the step that finds it
+		ending := Text("H");
+		ending->GetOptions()->SetStop(["e"]);
+		Answers("the first step ends the reply", slow->Generate(ending), "");
+
+		slow->SetDeadlineMs(took / 4);
+		Fails("a last step past the deadline", slow->Generate(ending), AiStatus->Kind->TIMEOUT, "deadline");
+		stream := slow->Stream(ending);
+		Report("streamed, it has no piece", <>stream->HasNext());
+		Fails("streamed", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		stream->Close();
+		stream := slow->Stream(request);
+		Report("a piece made late is not handed out", <>stream->HasNext());
+		Fails("and its reply", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		stream->Close();
+		slow->Close();
+	}
+
+	function : Unopened() ~ Nil {
+		model := LocalTextModel->New("no/such/folder");
+		Report("a folder that is not there does not open", <>model->IsOpen());
+		Report("and says why", model->GetError() <> Nil);
+		Fails("a model that did not open", model->Generate("H"), AiStatus->Kind->CONFIG, "did not open");
+		stream := model->Stream("H");
+		Report("nor streams", <>stream->HasNext() & <>stream->GetReply()->IsOk());
+		stream->Close();
+		Report("its settings can still be asked", model->GetSettings()->Has("\"local\""));
+		model->Close();
+
+		model := Open();
+		open := model->Stream(Text("H"));
+		open->HasNext();
+		model->Close();
+		Report("a closed model says so", <>model->IsOpen());
+		Fails("a closed model", model->Generate("H"), AiStatus->Kind->CONFIG, "closed");
+		Answers("a stream open at the close is read to its end", open->GetReply(), "ello, world!");
+		open->Close();
+		model->Close();
+	}
+
+	# a generation that breaks is a failure, whole or streamed
+	function : Broken(model : LocalTextModel) ~ Nil {
+		Fails("an id the tokenizer lacks", model->Generate(Text("X")), AiStatus->Kind->PROTOCOL, "token id 259");
+		Fails("logits that are not numbers", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "no logit that is a number");
+		stream := model->Stream(Text("N"));
+		Report("a broken stream has no pieces", <>stream->HasNext());
+		Fails("a broken stream", stream->GetReply(), AiStatus->Kind->PROTOCOL, "no logit that is a number");
+		stream->Close();
+
+		stream := model->Stream(Text("H"));
+		first := stream->Next();
+		stream->Close();
+		Report("a piece came before the close", first <> Nil);
+		Report("a stream closed early has no more", <>stream->HasNext());
+		cut := stream->GetReply();
+		Report("and its reply is a failure", <>cut->IsOk() & cut->GetKind() = AiStatus->Kind->TRANSPORT);
+	}
+
+	function : Replies(model : LocalTextModel) ~ Nil {
+		reply := model->Generate(Text("H"));
+		Answers("a completion", reply, "ello, world!");
+		Report("a stop token ends it", reply->GetStopReason()->Equals("end") & reply->GetRawStopReason()->Equals("stop_token"));
+		Report("usage", reply->GetInputTokens() = 1 & reply->GetOutputTokens() = 13);
+		Same("the model that answered", reply->GetModel(), "decoder");
+		Report("no id is made up", reply->GetId() = Nil & reply->GetToolCalls()->Size() = 0);
+		raw := reply->GetRaw();
+		Report("raw holds the seed and the cache", raw <> Nil & raw->Has("seed") & raw->Has("kv_cache"));
+		Report("no wire text without a log", reply->GetRequestBody() = Nil & reply->GetResponseBody() = Nil);
+
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(5);
+		reply := model->Generate(request);
+		Answers("max_tokens", reply, "ello,");
+		Report("is a cut-off reply", reply->GetStopReason()->Equals("length") & reply->GetRawStopReason()->Equals("max_tokens"));
+		Report("and not JSON", reply->GetJson() = Nil);
+
+		reply := model->Generate(Text("L"));
+		Report("a full context is a cut-off reply", reply->IsOk() & reply->GetStopReason()->Equals("length") &
+			reply->GetRawStopReason()->Equals("context_length") & reply->GetOutputTokens() = 63);
+
+		request := Text("H");
+		request->GetOptions()->SetStop(["wor"]);
+		reply := model->Generate(request);
+		Answers("a stop string", reply, "ello, ");
+		Report("ends the reply", reply->GetStopReason()->Equals("end") & reply->GetRawStopReason()->Equals("stop_string"));
+		Same("and is named", reply->GetRaw()->Get("stop_string")->GetString(), "wor");
+
+		# a chat, against TextGenerator on the same folder
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		chat := ChatPrompt->New();
+		chat->AddSystem("Be brief.");
+		chat->AddUser("hi");
+		wanted := generator->Chat(chat, generator->GetDefaultOptions()->SetMaxTokens(5));
+		request := AiRequest->New("hi");
+		request->GetConversation()->SetSystem("Be brief.");
+		request->GetOptions()->SetMaxTokens(5);
+		reply := model->Generate(request);
+		Answers("a chat is what TextGenerator writes", reply, wanted->GetText());
+		Report("with its usage", reply->GetInputTokens() = wanted->GetInputTokens());
+		generator->Close();
+	}
+
+	function : Read(stream : AiStream, pieces : IntRef) ~ String {
+		text := String->New();
+		while(stream->HasNext()) {
+			part := stream->Next();
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				text->Append(part->GetText());
+				pieces->Set(pieces->Get() + 1);
+			};
+		};
+		return text;
+	}
+
+	function : Streaming(model : LocalTextModel) ~ Nil {
+		prompts := ["H", "U"];
+		each(i : prompts) {
+			whole := model->Generate(Text(prompts[i]));
+			stream := model->Stream(Text(prompts[i]));
+			pieces := IntRef->New(0);
+			text := Read(stream, pieces);
+			reply := stream->GetReply();
+			stream->Close();
+			Report("{$(prompts[i])}: several pieces", pieces->Get() > 3);
+			Same("{$(prompts[i])}: the pieces make the reply's text", text, reply->GetText());
+			Same("{$(prompts[i])}: which is Generate's", reply->GetText(), whole->GetText());
+			Report("{$(prompts[i])}: the same stop and usage", reply->GetStopReason()->Equals(whole->GetStopReason()) &
+				reply->GetOutputTokens() = whole->GetOutputTokens() & reply->GetInputTokens() = whole->GetInputTokens());
+		};
+
+		request := Text("H");
+		request->GetOptions()->SetStop(["o, "]);
+		stream := model->Stream(request);
+		text := Read(stream, IntRef->New(0));
+		ended := stream->GetReply();
+		stream->Close();
+		Same("a stop string is not streamed", text, "ell");
+		Report("and the stream ends well, at it", ended->IsOk() & ended->GetRawStopReason()->Equals("stop_string"));
+	}
+
+	function : Options(model : LocalTextModel) ~ Nil {
+		request := Text("R");
+		request->GetOptions()->SetTemperature(1.0)->SetTopK(2)->SetSeed(1)->SetMaxTokens(40);
+		Answers("a seed gives TextGenerator's draws", model->Generate(request), "xxxxxyxxxxxxyxxxxyxxxyxxxxxxxxyxxxxxyxxx");
+		reply := model->Generate(request);
+		Report("and reports the seed", reply->GetRaw()->Get("seed")->GetInt() = 1);
+
+		request := Text("R");
+		request->GetOptions()->SetTemperature(1.0)->SetTopP(0.5)->SetMaxTokens(8);
+		Answers("top_p keeps the likeliest", model->Generate(request), "xxxxxxxx");
+
+		request := Text("R");
+		request->GetOptions()->SetTemperature(1.0)->SetTopK(2)->SetMaxTokens(20);
+		drawn := model->Generate(request);
+		request->GetOptions()->SetSeed(drawn->GetRaw()->Get("seed")->GetInt());
+		Answers("a drawn seed repeats the reply", model->Generate(request), drawn->GetText());
+
+		request := Text("P");
+		request->GetOptions()->SetMaxTokens(5)->Set("repetition_penalty", JsonElement->New(1.5));
+		Answers("the repetition penalty", model->Generate(request), "abaaa");
+
+		# the model's options, and a request's over them
+		set := Open();
+		set->SetOptions(AiOptions->New()->SetMaxTokens(3));
+		Answers("the model's options", set->Generate(Text("H")), "ell");
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(5);
+		Answers("a request's over them", set->Generate(request), "ello,");
+		set->SetOptions(Nil);
+		# drawn with no seed: low enough that the likeliest token always wins
+		set->SetMaxTokens(2)->SetTemperature(0.1);
+		reply := set->Generate(Text("H"));
+		Answers("the model's setters", reply, "el");
+		request := Text("H");
+		request->GetOptions()->SetTopK(1);
+		Answers("top_k with a temperature of the model's", set->Generate(request), "el");
+		Report("the settings say them", set->GetSettings()->Has("\"max_tokens\":2"));
+		set->Close();
+	}
+
+	function : Conversations(model : LocalTextModel) ~ Nil {
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("h"));
+		parts->AddBack(AiPart->Text("i"));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		request := AiRequest->New(conversation);
+		request->GetOptions()->SetMaxTokens(5);
+		plain := AiRequest->New("hi");
+		plain->GetOptions()->SetMaxTokens(5);
+		want := model->Generate(plain)->GetText();
+		Answers("text parts are the message", model->Generate(request), want);
+		# the answer alone does not tell "hi" from "ih": the prompt does
+		model->SetLog(AiLog->New());
+		parted := model->Generate(request)->GetRequestBody();
+		model->SetLog(AiLog->New());
+		Same("in their order", parted, model->Generate(plain)->GetRequestBody());
+
+		# parts added to a message that has a text are what is sent, as a provider is sent them
+		added := AiRequest->New("draft");
+		added->GetOptions()->SetMaxTokens(5);
+		message := added->GetConversation()->GetEntries()->Get(0);
+		message->AddPart(AiPart->Text("h"));
+		message->AddPart(AiPart->Text("i"));
+		reply := model->Generate(added);
+		Answers("parts added to a message", reply, want);
+		Same("are sent in place of its text", reply->GetRequestBody(), model->Generate(plain)->GetRequestBody());
+		message->AddPart(AiPart->Image("image/png", [1, 2, 3]->As(Byte[])));
+		Fails("an image added to a message", model->Generate(added), AiStatus->Kind->UNSUPPORTED, "image");
+		model->SetLog(Nil);
+
+		recorder := Open();
+		recorder->SetLog(AiLog->New());
+		chat := AiChat->New(recorder);
+		chat->SetOptions(AiOptions->New()->SetMaxTokens(4));
+		first := chat->Send("hi");
+		Report("a chat's first turn", first->IsOk());
+		second := chat->Send("again");
+		Report("its second", second->IsOk());
+		wrote := first->GetText();
+		Same("is given every turn", Prompted(second),
+			"<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n{$wrote}<|im_end|>\n<|im_start|>user\nagain<|im_end|>\n<|im_start|>assistant\n");
+		Report("the history is kept", chat->GetConversation()->Size() = 4);
+		recorder->Close();
+	}
+
+	function : Deadline(model : LocalTextModel) ~ Nil {
+		model->SetDeadlineMs(50);
+		stream := model->Stream(Text("L"));
+		first := stream->Next();
+		Thread->Sleep(120);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream->GetReply();
+		stream->Close();
+		Report("a piece within the deadline", first <> Nil);
+		Fails("past the deadline", reply, AiStatus->Kind->TIMEOUT, "deadline of 50 ms");
+		model->SetDeadlineMs(60000);
+		Answers("within it", model->Generate(Text("H")), "ello, world!");
+		model->SetDeadlineMs(0);
+	}
+
+	function : Agents(model : LocalTextModel) ~ Nil {
+		agent_model := Open();
+		agent_model->SetChatTemplate("{{ messages[-1].content }}");
+		result := Agent->New(agent_model, ToolRegistry->New())->Run("H");
+		Report("an agent runs on a local model", result->IsCompleted());
+		Same("and answers", result->GetText(), "ello, world!");
+
+		agent := Agent->New(agent_model, ToolRegistry->New()->Add(AgentTools->Calculator()));
+		result := agent->Run("H");
+		Report("an agent with tools fails", <>result->IsCompleted());
+		Says("saying why", result->GetError(), "does not support tools");
+		agent_model->Close();
+	}
+
+	function : Threads(model : LocalTextModel) ~ Nil {
+		workers := Vector->New()<Worker>;
+		for(i := 0; i < 4; i += 1;) {
+			worker := Worker->New(model, i % 2 = 0);
+			workers->AddBack(worker);
+			worker->Execute(Nil);
+		};
+		good := 0;
+		each(i : workers) {
+			workers->Get(i)->Join();
+			good += workers->Get(i)->GetGood();
+		};
+		Report("four threads on one model ({$good} of 60)", good = 60);
+	}
+
+	# ------------------------------------------------------------------------------------
+	# a log keeps what was asked and written, and replays without the model
+	# ------------------------------------------------------------------------------------
+	function : Recording() ~ Nil {
+		path := "local_models_test_ai_{$(Runtime->GetProcessId())}.jsonl";
+		model := Open();
+		log := AiLog->New();
+		model->SetLog(log);
+		reply := model->Generate(Text("H"));
+		Says("the log keeps the prompt", reply->GetRequestBody(), "\"prompt\":\"H\"");
+		Says("and the answer", reply->GetResponseBody(), "\"text\":\"ello, world!\"");
+		request := Text("R");
+		request->GetOptions()->SetTemperature(1.0)->SetTopK(2)->SetMaxTokens(12);
+		drawn := model->Generate(request)->GetText();
+		chat := AiChat->New(model);
+		chat->SetOptions(AiOptions->New()->SetMaxTokens(4));
+		turn := chat->Send("hi")->GetText();
+		later := chat->Send("again")->GetText();
+		stream := model->Stream(Text("H"));
+		streamed := Read(stream, IntRef->New(0));
+		live := stream->GetReply();
+		stream->Close();
+		Report("the log is saved", log->Save(path));
+		model->Close();
+
+		# a closed model runs nothing, so what it answers is the log's
+		again := Open();
+		again->Close();
+		loaded := AiLog->Load(path);
+		Report("the log loads", loaded <> Nil);
+		again->SetLog(loaded);
+		Answers("replayed", again->Generate(Text("H")), "ello, world!");
+		Answers("a drawn reply, replayed", again->Generate(request), drawn);
+		chat := AiChat->New(again);
+		chat->SetOptions(AiOptions->New()->SetMaxTokens(4));
+		Answers("a chat's turn, replayed", chat->Send("hi"), turn);
+		Answers("and the next", chat->Send("again"), later);
+		stream := again->Stream(Text("H"));
+		Same("a stream, replayed", Read(stream, IntRef->New(0)), streamed);
+		replayed := stream->GetReply();
+		Report("its reply is a success too", replayed->IsOk() & live->IsOk());
+		if(replayed->IsOk() & live->IsOk()) {
+			Same("with the text", replayed->GetText(), streamed);
+			Same("the stop reason", replayed->GetStopReason(), live->GetStopReason());
+			Same("the raw stop reason", replayed->GetRawStopReason(), live->GetRawStopReason());
+			Report("the seed", replayed->GetRaw() <> Nil & live->GetRaw() <> Nil);
+			if(replayed->GetRaw() <> Nil & live->GetRaw() <> Nil) {
+				Report("is the recorded one", replayed->GetRaw()->Get("seed")->GetInt() = live->GetRaw()->Get("seed")->GetInt());
+			};
+			Report("and the usage", replayed->GetInputTokens() = live->GetInputTokens() &
+				replayed->GetOutputTokens() = live->GetOutputTokens() & live->GetOutputTokens() > 0);
+		};
+		stream->Close();
+		File->Delete(path);
+	}
+
+	# what GetSettings says of the model in a folder, which is closed again
+	function : Settings(folder : String, config : Map<String, String>) ~ JsonElement {
+		model := LocalTextModel->New(folder, config);
+		leaving { model->Close(); };
+		return JsonParser->TextToElement(model->GetSettings());
+	}
+
+	function : Named(folder : String) ~ String {
+		identity := Settings(folder, Cpu(Nil))->Get("identity");
+		return identity = Nil ? "none" : identity->ToString();
+	}
+
+	function : Identity() ~ Nil {
+		files := Files();
+		settings := Settings("data/decoder", Cpu(Nil));
+		hashes := settings->Get("identity")->Get("sha256");
+		Report("a plain folder is named by its files' hashes", hashes <> Nil & hashes->Has("model.onnx") &
+			hashes->Has("tokenizer.json") & hashes->Has("chat_template.jinja"));
+		Report("of 64 characters", hashes->Get("model.onnx")->GetString()->Size() = 64);
+		Report("the settings hold the folder's defaults", settings->Get("defaults") <> Nil);
+		Report("and no path", <>settings->ToString()->Has("data/"));
+		Same("and the provider asked for", settings->Get("ep")->GetString(), "cpu");
+
+		# with no "ep", the settings name the provider ONNX Runtime took
+		unset := LocalTextModel->New("data/decoder");
+		if(unset->IsOpen()) {
+			ep := JsonParser->TextToElement(unset->GetSettings())->Get("ep");
+			# a CoreML build says cpu for a graph CoreML could not open
+			named := ep = Nil ? "none" : ep->GetString();
+			default := OnnxRuntime->GetDefaultProvider();
+			Report("the provider that ran is named: {$named}", named->Equals(default) | default->Equals("coreml") & named->Equals("cpu"));
+		}
+		else {
+			error := unset->GetError();
+			"the default provider did not open the decoder, so its name is not checked: {$error}"->PrintLine();
+		};
+		unset->Close();
+
+		# the same files elsewhere are the same model; a changed one is another
+		copy := Scratch("local_models_test_ai_copy", files);
+		same := Named(copy);
+		twin := Scratch("local_models_test_ai_other", files);
+		Same("the same files are the same model", Named(twin), same);
+		Discard(twin);
+		Write("{$copy}/README.md", "about");
+		File->Copy("data/decoder/half.onnx", "{$copy}/half.onnx");
+		Same("a readme and another graph are not part of it", Named(copy), same);
+		Write("{$copy}/weights.bin", "one");
+		Same("nor is a file that the graph does not name", Named(copy), same);
+		Discard(copy);
+
+		# weights in a file of their own, in a hidden folder
+		outside := External("local_models_test_ai_weights");
+		config := Cpu("external.onnx");
+		named := Settings(outside, config)->Get("identity")->Get("sha256");
+		Report("the weights a graph names are part of it", named->Has(".weights/external.bin") & named->Has("external.onnx"));
+		# the graph names the file once for each tensor in it (three here, 390 in Phi-3's): each
+		# time it is listed it is hashed, and weights run to gigabytes
+		places := ModelStore->Locations("{$outside}/external.onnx");
+		Report("a file of weights is listed once", places->Size() = 1);
+		Discard(outside);
+
+		# a snapshot of the cache with a manifest is named by its repository and commit, and its files
+		root := "local_models_test_ai_hub_{$(Runtime->GetProcessId())}";
+		snapshot := Snapshot(root);
+		model := LocalTextModel->New(snapshot, Cpu(Nil));
+		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
+		Report("a cached snapshot is named by its commit", identity->Has("repo") & identity->Has("commit"));
+		Report("and by its files", identity->Has("sha256"));
+		Same("its repository", identity->Get("repo")->GetString(), "org/tiny");
+		Same("and graph", identity->Get("graph")->GetString(), "model.onnx");
+		reply := model->Generate(Text("H"));
+		Same("and as the model", reply->GetModel(), "org/tiny");
+		model->Close();
+		upper := snapshot->ToUpper();
+		if(Directory->Exists(upper)) {
+			again := LocalTextModel->New(upper, Cpu(Nil));
+			typed := JsonParser->TextToElement(again->GetSettings())->Get("identity");
+			Report("however the case of its path is typed", typed->ToString()->Equals(identity->ToString()));
+			Same("and so is the model", again->Generate(Text("H"))->GetModel(), "org/tiny");
+			again->Close();
+		};
+		Directory->Delete(root);
+	}
+
+	function : Files() ~ String[] {
+		return ["model.onnx", "tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
+			"chat_template.jinja"];
+	}
+
+	# a folder whose graph keeps its weights in .weights/external.bin
+	function : External(name : String) ~ String {
+		folder := Scratch(name, Files());
+		File->Copy("data/decoder/external.onnx", "{$folder}/external.onnx");
+		Directory->Create("{$folder}/.weights");
+		File->Copy("data/decoder/external.bin", "{$folder}/.weights/external.bin");
+		return folder;
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		System.IO.Filesystem.FileWriter->WriteFile(path, text);
+	}
+
+	# the tiny decoder as ModelStore would have fetched it, under 'root'
+	function : Snapshot(root : String) ~ String {
+		commit := "0123456789abcdef0123456789abcdef01234567";
+		repo := "{$root}/models--org--tiny";
+		snapshot := "{$repo}/snapshots/{$commit}";
+		Directory->CreatePath(snapshot);
+		Directory->CreatePath("{$repo}/manifests");
+		files := Files();
+		each(i : files) {
+			File->Copy("data/decoder/{$files[i]}", "{$snapshot}/{$files[i]}");
+		};
+		Write("{$repo}/manifests/{$commit}.json",
+			"{\"version\": 1, \"repo\": \"org/tiny\", \"commit\": \"{$commit}\", \"files\": []}");
+		return snapshot;
+	}
+
+	# a reply recorded from the folder, then asked of it again after 'name' was written in it
+	function : Changed(what : String, folder : String, graph : String, name : String, text : String, bytes : Byte[]) ~ Nil {
+		path := "local_models_test_ai_changed_{$(Runtime->GetProcessId())}.jsonl";
+		model := LocalTextModel->New(folder, Cpu(graph));
+		log := AiLog->New();
+		model->SetLog(log);
+		Answers("{$what}: recorded", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		log->Save(path);
+
+		again := LocalTextModel->New(folder, Cpu(graph));
+		again->SetLog(AiLog->Load(path));
+		Answers("{$what}: unchanged, it replays", again->Generate(Text("H")), "ello, world!");
+		again->Close();
+
+		if(bytes <> Nil) {
+			System.IO.Filesystem.FileWriter->WriteFile("{$folder}/{$name}", bytes);
+		}
+		else {
+			Write("{$folder}/{$name}", text);
+		};
+		changed := LocalTextModel->New(folder, Cpu(graph));
+		changed->SetLog(AiLog->Load(path));
+		Fails("{$what}: changed, it does not", changed->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		changed->Close();
+		File->Delete(path);
+	}
+
+	# a log is not replayed by a model whose files are not the recorded ones
+	function : Replays() ~ Nil {
+		copy := External("local_models_test_ai_replay");
+		# the same numbers but for one byte, so the file is as long as it was
+		weights := System.IO.Filesystem.FileReader->ReadBinaryFile("{$copy}/.weights/external.bin");
+		weights[0] := weights[0] + 1;
+		Changed("weights the graph names, in a hidden folder", copy, "external.onnx", ".weights/external.bin",
+			Nil, weights);
+		Discard(copy);
+
+		root := "local_models_test_ai_cache_{$(Runtime->GetProcessId())}";
+		snapshot := Snapshot(root);
+		Changed("a file of a cached snapshot", snapshot, Nil, "config.json",
+			"{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}", Nil);
+		Directory->Delete(root);
+	}
+
+	# the model in memory is the one that is named, wherever the program goes and whatever is done to
+	# its files after it opened
+	function : Moved() ~ Nil {
+		# a folder given by a relative path, and another of that name where the program goes next
+		home := Directory->GetWorking();
+		here := "local_models_test_ai_here_{$(Runtime->GetProcessId())}";
+		there := "local_models_test_ai_there_{$(Runtime->GetProcessId())}";
+		both := [here, there];
+		files := Files();
+		each(i : both) {
+			Directory->CreatePath("{$(both[i])}/m");
+			each(j : files) {
+				File->Copy("data/decoder/{$(files[j])}", "{$(both[i])}/m/{$(files[j])}");
+			};
+		};
+		Write("{$there}/m/config.json", "{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
+		expected := Named("{$here}/m");
+
+		Directory->SetWorking(here);
+		model := LocalTextModel->New("m", Cpu(Nil));
+		Directory->SetWorking(home);
+		Directory->SetWorking(there);
+		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
+		Directory->SetWorking(home);
+		Same("the folder it opened, not the one of that name now", identity = Nil ? "none" : identity->ToString(), expected);
+		model->Close();
+		each(i : both) {
+			Directory->Delete(both[i]);
+		};
+
+		# a template given later has the special tokens of the folder that was opened
+		each(i : both) {
+			Directory->CreatePath("{$(both[i])}/m");
+			each(j : files) {
+				File->Copy("data/decoder/{$(files[j])}", "{$(both[i])}/m/{$(files[j])}");
+			};
+		};
+		Write("{$here}/m/tokenizer_config.json", "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"H\"}");
+		Write("{$there}/m/tokenizer_config.json", "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"U\"}");
+		Directory->SetWorking(here);
+		model := LocalTextModel->New("m", Cpu(Nil));
+		Directory->SetWorking(home);
+		Directory->SetWorking(there);
+		taken := model->SetChatTemplate("{{ bos_token }}{{ messages[0].content }}");
+		Directory->SetWorking(home);
+		Report("the template is taken from elsewhere", taken);
+		# the script of the folder's start token, at the third position: the prompt is "Hgo"
+		Answers("with the tokens of the folder it opened", model->Generate("go"), "lo, world!");
+		model->Close();
+		each(i : both) {
+			Directory->Delete(both[i]);
+		};
+
+		# a file written over between the opening and the first recorded call
+		copy := Scratch("local_models_test_ai_late", Files());
+		model := LocalTextModel->New(copy, Cpu(Nil));
+		Write("{$copy}/config.json", "{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
+		model->SetLog(AiLog->New());
+		Fails("a changed folder is not recorded", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "changed since");
+		model->SetLog(Nil);
+		Answers("without a log the model still answers", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		Discard(copy);
+
+		# Windows opens a graph whatever the case of the letters it is asked for with
+		copy := Scratch("local_models_test_ai_case", Files());
+		model := LocalTextModel->New(copy, Cpu("MODEL.ONNX"));
+		if(model->IsOpen()) {
+			hashes := JsonParser->TextToElement(model->GetSettings())->Get("identity")->Get("sha256");
+			Report("a graph asked for in capitals is part of the identity, by its own name", hashes->Has("model.onnx"));
+			model->Close();
+			Changed("a graph asked for in capitals", copy, "MODEL.ONNX", "model.onnx", Nil,
+				System.IO.Filesystem.FileReader->ReadBinaryFile("data/decoder/half.onnx"));
+		}
+		else {
+			model->Close();
+			"this system tells MODEL.ONNX from model.onnx"->PrintLine();
+		};
+		Discard(copy);
+	}
+
+	# a key the model writes is taken out of the log, and nothing that decodes back to it is kept.
+	# Last: what is registered with the Redactor stays for the whole run
+	function : Redacted() ~ Nil {
+		path := "local_models_test_redact_{$(Runtime->GetProcessId())}.jsonl";
+		secret := "lo, world";
+		Redactor->Add(secret);
+		model := Open();
+		log := AiLog->New();
+		model->SetLog(log);
+		reply := model->Generate(Text("H"));
+		Answers("the program has the reply as written", reply, "ello, world!");
+		stream := model->Stream(Text("H"));
+		Same("and a stream does", Read(stream, IntRef->New(0)), "ello, world!");
+		stream->Close();
+		Report("the redacted log is saved", log->Save(path));
+		saved := System.IO.Filesystem.FileReader->ReadFile(path);
+		Report("the saved log has no key", saved <> Nil & <>saved->Has(secret));
+		Report("and no token ids", saved <> Nil & <>saved->Has("token_ids") & <>saved->Has("101,"));
+		Report("but the rest of the answer", saved <> Nil & saved->Has("stop_reason") & saved->Has("[REDACTED:"));
+		model->Close();
+
+		again := Open();
+		again->Close();
+		loaded := AiLog->Load(path);
+		again->SetLog(loaded);
+		replayed := again->Generate(Text("H"));
+		# the replay succeeds, with the text as the log holds it: the mark where the key was
+		Report("a replay gives the marked text", replayed->IsOk() & replayed->GetText()->StartsWith("el[REDACTED:")
+			& replayed->GetText()->EndsWith("]!"));
+		File->Delete(path);
+	}
+
+	# a setting of the session, an endpoint, and a setting with no value
+	function : Configured() ~ Nil {
+		path := "local_models_test_ai_config_{$(Runtime->GetProcessId())}.jsonl";
+		one := Cpu(Nil);
+		one->Insert("session_config.session.disable_prepacking", "1");
+		model := LocalTextModel->New("data/decoder", one);
+		log := AiLog->New();
+		model->SetLog(log);
+		Answers("recorded with a session setting", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		log->Save(path);
+
+		again := LocalTextModel->New("data/decoder", one);
+		again->SetLog(AiLog->Load(path));
+		Answers("replayed with it", again->Generate(Text("H")), "ello, world!");
+		again->SetEndpoint(AiEndpoint->Anthropic());
+		again->SetLog(AiLog->Load(path));
+		Fails("not with an endpoint, which a live call refuses", again->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		again->Close();
+
+		two := Cpu(Nil);
+		two->Insert("session_config.session.disable_prepacking", "0");
+		second := LocalTextModel->New("data/decoder", two);
+		second->SetLog(AiLog->Load(path));
+		Fails("not with the setting at another value", second->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		second->Close();
+		File->Delete(path);
+
+		names := ["ep", "intra_op_threads"];
+		each(i : names) {
+			config := Map->New()<String, String>;
+			config->Insert(names[i], Nil);
+			broken := LocalTextModel->New("data/decoder", config);
+			Report("{$(names[i])} with no value does not open", <>broken->IsOpen());
+			Says("and says so", broken->GetError(), "'{$(names[i])}' has no value");
+			broken->Close();
+		};
+	}
+
+	function : Scratch(name : String, files : String[]) ~ String {
+		folder := "{$name}_{$(Runtime->GetProcessId())}";
+		Directory->Create(folder);
+		each(i : files) {
+			File->Copy("data/decoder/{$files[i]}", "{$folder}/{$files[i]}");
+		};
+		return folder;
+	}
+
+	function : Discard(folder : String) ~ Nil {
+		Directory->Delete(folder);
+	}
+}
+
+class Worker from Thread {
+	@model : LocalTextModel;
+	@streams : Bool;
+	@good : Int;
+
+	New(model : LocalTextModel, streams : Bool) {
+		Parent();
+		@model := model;
+		@streams := streams;
+	}
+
+	method : public : GetGood() ~ Int {
+		return @good;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		for(i := 0; i < 15; i += 1;) {
+			request := AiRequest->Completion(i % 2 = 0 ? "H" : "U");
+			text : String;
+			if(@streams) {
+				stream := @model->Stream(request);
+				text := String->New();
+				while(stream->HasNext()) {
+					text->Append(stream->Next()->GetText());
+				};
+				# a reply that broke after its text is not a good one
+				if(<>stream->GetReply()->IsOk()) {
+					text := "a failed reply";
+				};
+				stream->Close();
+			}
+			else {
+				reply := @model->Generate(request);
+				text := reply->IsOk() ? reply->GetText() : "a failed reply";
+			};
+			if(i % 2 = 0) {
+				if(text->Equals("ello, world!")) {
+					@good += 1;
+				};
+			}
+			else {
+				if(text->EndsWith(" ok") & text->StartsWith('e')) {
+					@good += 1;
+				};
+			};
+		};
+	}
+}
+
+class Once from Thread {
+	@model : LocalTextModel;
+	@request : AiRequest;
+
+	New(model : LocalTextModel, request : AiRequest) {
+		Parent();
+		@model := model;
+		@request := request;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@model->Generate(@request);
+	}
+}

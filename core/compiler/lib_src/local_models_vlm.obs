@@ -1030,7 +1030,7 @@ bundle API.LocalModels {
 		# The same, where 'options' also hold what the folder asks for: 'asked' are the
 		# caller's own settings, and with none of those the CPU is tried next
 		function : Start(graph : String, options : Map<String, String>, asked : Map<String, String>) ~ Session {
-			session := Session->New(graph, options);
+			session := Session->New(graph, TextGenerator->Uncached(options));
 			if(<>session->IsOpen() & asked->Size() = 0) {
 				cpu := Map->New()<String, String>;
 				pairs := options->GetKeyValues()<Pair<String, String>>;
@@ -1109,6 +1109,20 @@ bundle API.LocalModels {
 				};
 			};
 			return written;
+		}
+
+		#~
+		@hidden
+		~#
+		# the text Prompt would write for this conversation; no graph is run. Nil with the reason
+		method : public : WrittenText(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ String {
+			written := Place(chat, template, tokenizer, limit);
+			if(written = Nil) {
+				return Nil;
+			};
+			text := written->GetText();
+			written->Close();
+			return text;
 		}
 
 		# what the graphs would be given: "input_ids", "image_positions", then the vision

@@ -30,6 +30,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 	class TextOptions {
 		@max_tokens : Int;
 		@has_max_tokens : Bool;
+		@max_length : Int;           # the folder's, prompt and reply together; 0 for none
 		@temperature : Float;
 		@top_k : Int;
 		@top_p : Float;
@@ -38,6 +39,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		@has_seed : Bool;
 		@stop : String[];
 		@has_stop : Bool;
+		@no_draw : String;           # why the folder these came from cannot be drawn from, or Nil
 
 		New() {
 			@top_p := 1.0;
@@ -46,7 +48,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 
 		#~
 		Sets the most tokens the reply may have, the stop token included. Without it, the reply
-		may run until the model's context is full.
+		may run until the model's context is full, or, with the folder's default options, until the
+		prompt and the reply together reach the folder's max_length.
 		@param max_tokens 1 or more
 		@return self
 		~#
@@ -54,6 +57,28 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			@max_tokens := max_tokens;
 			@has_max_tokens := true;
 			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetMaxLength(max_length : Int) ~ Nil {
+			@max_length := max_length;
+		}
+
+		#~
+		@hidden
+		~#
+		# the limit on the prompt and the reply together: none once max_tokens says how long a reply may be
+		method : public : GetMaxLength() ~ Int {
+			return @has_max_tokens ? 0 : @max_length;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetNoDraw(reason : String) ~ Nil {
+			@no_draw := reason;
 		}
 
 		#~
@@ -67,7 +92,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		}
 
 		#~
-		Sets how many of the likeliest tokens a draw is made from
+		Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at
+		the cut, those with the lower ids
 		@param top_k 0 for no limit
 		@return self
 		~#
@@ -111,7 +137,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		}
 
 		#~
-		Sets strings at which the reply ends. The one reached is not part of the text.
+		Sets strings at which the reply ends. The one reached is not part of the text. One may hold
+		the text of a special token, as "<|im_start|>", which the reply's text never shows.
 		@param stop one or more strings, none of them empty
 		@return self
 		~#
@@ -186,6 +213,8 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			if(@has_max_tokens) {
 				copy->SetMaxTokens(@max_tokens);
 			};
+			copy->SetMaxLength(@max_length);
+			copy->SetNoDraw(@no_draw);
 			copy->SetTemperature(@temperature);
 			copy->SetTopK(@top_k);
 			copy->SetTopP(@top_p);
@@ -198,7 +227,9 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 				if(@stop <> Nil) {
 					stop := String->New[@stop->Size()];
 					each(i : @stop) {
-						stop[i] := @stop[i];
+						if(@stop[i] <> Nil) {
+							stop[i] := @stop[i]->Clone();
+						};
 					};
 				};
 				copy->SetStop(stop);
@@ -216,6 +247,9 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 			};
 			if(<>(@temperature >= 0.0 & @temperature <= 1.0e308)) {
 				return "temperature must be 0 or more, not {$@temperature}";
+			};
+			if(@no_draw <> Nil & @temperature >= 0.000001) {
+				return @no_draw;
 			};
 			if(@top_k < 0) {
 				return "top_k must be 0 (no limit) or more, not {$@top_k}";
@@ -376,6 +410,14 @@ if(stream <> Nil) {
 		@stop_ids : Int[];
 		@stop : String[];
 
+		# for the stop strings with a special token in them, which the text leaves out: each special
+		# token written and where in the text it came. Nil when no stop string has one
+		@marked : Vector<String>;
+		@tokens : Vector<String>;
+		@places : IntVector;
+		@reached : String;           # the one of them that Marked found
+		@kept : Int;                 # the held characters that may yet be the start of one
+
 		@ids : IntVector;
 		@decoder : TokenizerStream;
 		@pending : String;
@@ -398,6 +440,19 @@ if(stream <> Nil) {
 			@limit := limit;
 			@stop_ids := stop_ids;
 			@stop := stop;
+			if(stop <> Nil) {
+				marked := Vector->New()<String>;
+				each(i : stop) {
+					if(tokenizer->HoldsSpecial(stop[i])) {
+						marked->AddBack(stop[i]);
+					};
+				};
+				if(marked->Size() > 0) {
+					@marked := marked;
+					@tokens := Vector->New()<String>;
+					@places := IntVector->New();
+				};
+			};
 			@ids := IntVector->New();
 			@decoder := TokenizerStream->New(tokenizer);
 			@pending := String->New();
@@ -441,6 +496,44 @@ if(stream <> Nil) {
 		}
 
 		#~
+		What the model was given, as text: see TextReply's GetPrompt. It is known before the first
+		piece, so a program can look at what a chat template wrote before the model runs.
+		@return the prompt
+		~#
+		method : public : GetPrompt() ~ String {
+			# a copy: the prompt is what was encoded, whatever the caller does with this one
+			return @prompt->Clone();
+		}
+
+		#~
+		@hidden
+		~#
+		# one token at most, for a caller that has its own clock: false once the stream is over.
+		# TakePiece gives the piece, when there is one
+		method : public : Advance() ~ Bool {
+			if(@closed | @done) {
+				return false;
+			};
+			if(@piece = Nil) {
+				Step();
+			};
+			return <>@done;
+		}
+
+		#~
+		@hidden
+		~#
+		# the piece Advance made, or Nil
+		method : public : TakePiece() ~ String {
+			if(@closed) {
+				return Nil;
+			};
+			piece := @piece;
+			@piece := Nil;
+			return piece;
+		}
+
+		#~
 		Why the stream ended early.
 		@return the reason, or Nil when nothing failed
 		~#
@@ -472,6 +565,11 @@ if(stream <> Nil) {
 				return;
 			};
 			@ids->AddBack(id);
+			if(@marked <> Nil) {
+				if(@tokenizer->IsSpecial(id)) {
+					Mark(id);
+				};
+			};
 
 			each(i : @stop_ids) {
 				if(@stop_ids[i] = id) {
@@ -487,6 +585,15 @@ if(stream <> Nil) {
 				return;
 			};
 			Accept(@decoder->Add(id));
+			if(<>@done & @marked <> Nil) {
+				if(@tokenizer->IsSpecial(id)) {
+					Reach();
+				};
+			};
+			# the last token the limit allows ends the reply now, not when the next one is asked for
+			if(<>@done & @ids->Size() >= @limit) {
+				Finish("length", Nil);
+			};
 		}
 
 		# ends the stream without a reply
@@ -513,6 +620,15 @@ if(stream <> Nil) {
 					found := @stop[i];
 				};
 			};
+			@kept := 0;
+			if(@marked <> Nil) {
+				position := Marked();
+				# at the same place in the text, the one with the special token began first
+				if(position >= 0 & (at < 0 | position <= at)) {
+					at := position;
+					found := @reached;
+				};
+			};
 			if(at >= 0) {
 				Give(at);
 				@pending := String->New();
@@ -522,7 +638,7 @@ if(stream <> Nil) {
 
 			# the longest end of the text that begins a stop string
 			size := @pending->Size();
-			held := 0;
+			held := @kept;
 			each(j : @stop) {
 				stop := @stop[j];
 				length := stop->Size() - 1;
@@ -530,7 +646,7 @@ if(stream <> Nil) {
 					length := size;
 				};
 				while(length > held) {
-					if(Begins(stop, size - length)) {
+					if(Begins(@pending, stop, size - length)) {
 						held := length;
 					}
 					else {
@@ -541,11 +657,120 @@ if(stream <> Nil) {
 			Give(size - held);
 		}
 
-		# whether the held text from 'start' to its end begins 'stop'
-		method : Begins(stop : String, start : Int) ~ Bool {
-			size := @pending->Size();
+		# a special token was written, after the text of the ids before it
+		method : Mark(id : Int) ~ Nil {
+			before := Int->New[@ids->Size() - 1];
+			each(i : before) {
+				before[i] := @ids->Get(i);
+			};
+			@places->AddBack(@tokenizer->Decode(before, true)->Size());
+			@tokens->AddBack(@tokenizer->GetToken(id));
+		}
+
+		# a special token ends the run of byte tokens the decoder may hold a character of: a stop string
+		# that reaches the token ends the reply at it, not at the text that comes after
+		method : Reach() ~ Nil {
+			rest := @decoder->Peek();
+			if(rest->Size() = 0) {
+				return;
+			};
+			held := @pending;
+			@pending := String->New(held);
+			@pending->Append(rest);
+			there := Marked() >= 0;
+			@pending := held;
+			if(there) {
+				Accept(rest);
+			};
+		}
+
+		# looks for the stop strings with a special token in them in the text with those tokens where
+		# the model wrote them. Returns where in the held text the first one found begins, or -1, and
+		# sets @reached to it; sets @kept to the held characters that may yet be the start of one
+		method : Marked() ~ Int {
+			text := String->New(@text);
+			text->Append(@pending);
+			size := text->Size();
+
+			raw := String->New();
+			starts := IntVector->New();      # where each token put in begins in raw
+			lengths := IntVector->New();
+			taken := 0;
+			each(i : @places) {
+				place := @places->Get(i);
+				# one whose text has not come yet, which the decoder held back, waits for it
+				if(place <= size) {
+					if(place > taken) {
+						raw->Append(text->SubString(taken, place - taken));
+						taken := place;
+					};
+					starts->AddBack(raw->Size());
+					lengths->AddBack(@tokens->Get(i)->Size());
+					raw->Append(@tokens->Get(i));
+				};
+			};
+			if(taken < size) {
+				raw->Append(text->SubString(taken, size - taken));
+			};
+
+			given := @text->Size();
+			at := -1;
+			first := -1;
+			held := 0;
+			each(j : @marked) {
+				stop := @marked->Get(j);
+				# the one that began first where the tokens are: several can stand at one place in the text
+				began := raw->Find(stop);
+				if(began >= 0 & (first < 0 | began < first)) {
+					first := began;
+					at := Unmarked(began, starts, lengths) - given;
+					if(at < 0) {
+						at := 0;
+					};
+					@reached := stop;
+				};
+
+				length := stop->Size() - 1;
+				if(length > raw->Size()) {
+					length := raw->Size();
+				};
+				while(length > held) {
+					if(Begins(raw, stop, raw->Size() - length)) {
+						held := length;
+					}
+					else {
+						length -= 1;
+					};
+				};
+			};
+			if(held > 0) {
+				@kept := size - Unmarked(raw->Size() - held, starts, lengths);
+				if(@kept > @pending->Size()) {
+					@kept := @pending->Size();
+				};
+			};
+			return at;
+		}
+
+		# the place in the text of a place in the marked text
+		function : private : Unmarked(position : Int, starts : IntVector, lengths : IntVector) ~ Int {
+			place := position;
+			each(i : starts) {
+				start := starts->Get(i);
+				if(start < position) {
+					inside := position - start;
+					length := lengths->Get(i);
+					place -= inside < length ? inside : length;
+				};
+			};
+			return place;
+		}
+
+		# whether 'text' from 'start' to its end begins 'stop'
+		function : private : Begins(text : String, stop : String, start : Int) ~ Bool {
+			size := text->Size();
 			for(i := start; i < size; i += 1;) {
-				if(@pending->Get(i) <> stop->Get(i - start)) {
+				if(text->Get(i) <> stop->Get(i - start)) {
 					return false;
 				};
 			};
@@ -609,7 +834,7 @@ if(stream <> Nil) {
 	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
 	| context length | config.json, else genai_config.json |
 	| stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token |
-	| sampling defaults | generation_config.json, else genai_config.json's search, else greedy |
+	| sampling defaults, length and stop strings | generation_config.json, else genai_config.json's search, else greedy; the search's length limit and stop strings also fill in for a generation_config.json that has none |
 
 	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
 	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
@@ -672,6 +897,7 @@ reply->GetText()->PrintLine();
 	~#
 	class TextGenerator {
 		@folder : String;
+		@home : String;             # the same, in full
 		@error : String;
 		@open : Bool;
 		@session : Session;
@@ -684,6 +910,7 @@ reply->GetText()->PrintLine();
 		@defaults : TextOptions;
 		@pictures : VisionLanguage;   # Nil for a text model
 		@kv_cache : Bool;
+		@graph : String;
 
 		#~
 		Opens the model of a folder. Test IsOpen before using it.
@@ -730,6 +957,23 @@ reply->GetText()->PrintLine();
 			@folder := folder->Clone();
 			if(<>@folder->EndsWith('/') & <>@folder->EndsWith('\\')) {
 				@folder->Append('/');
+			};
+			# the folder in full, for what is read from it later: the program may change its current one
+			full := File->GetFullName(@folder);
+			@home := full ?? @folder;
+			if(<>@home->EndsWith('/') & <>@home->EndsWith('\\')) {
+				@home->Append('/');
+			};
+
+			# a map built by a program can hold a key with nothing under it
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					if(<>key->Equals("model") & config->Find(key) = Nil) {
+						@error := "the setting '{$key}' has no value";
+						return;
+					};
+				};
 			};
 
 			# the files of the folder that describe the model; each may be absent, none may be bad
@@ -916,10 +1160,10 @@ reply->GetText()->PrintLine();
 
 			# the sampling the model asks for
 			if(generation <> Nil) {
-				@defaults := Defaults(generation, "generation_config.json");
+				@defaults := Defaults(generation, "generation_config.json", Member(genai, "search"));
 			}
 			else {
-				@defaults := Defaults(Member(genai, "search"), "genai_config.json");
+				@defaults := Defaults(Member(genai, "search"), "genai_config.json", Nil);
 			};
 			if(@defaults = Nil) {
 				return;
@@ -953,6 +1197,7 @@ reply->GetText()->PrintLine();
 			@head_size := @head_size < 0 ? 0 : @head_size;
 
 			# the session
+			@graph := graph;
 			options := SessionOptions(config, has_vision);
 			if(has_vision) {
 				if(<>pictures->Open(@folder, graphs[0], graphs[1], options, files[0], genai_model, @tokenizer)) {
@@ -1063,7 +1308,8 @@ reply->GetText()->PrintLine();
 
 		#~
 		The options the model's folder asks for, a copy to change. With do_sample false, or no
-		such file, they are greedy.
+		such file, they are greedy, and hold the folder's top_k and top_p for a temperature set on them;
+		top_k is 50 when the folder names none.
 		@return the options; Nil when the model is not open
 		~#
 		method : public : GetDefaultOptions() ~ TextOptions {
@@ -1098,28 +1344,68 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
+		The graph that was opened, for a program that records which model it ran.
+		@return the path of the .onnx file, or Nil when the model is not open
+		~#
+		method : public : GetGraphPath() ~ String {
+			return @open ? @graph : Nil;
+		}
+
+		#~
+		Whether Chat can be used: the folder has a chat template that can be run, or one was given
+		with SetChatTemplate.
+		@return true when there is one
+		~#
+		method : public : HasChatTemplate() ~ Bool {
+			if(<>@open) {
+				return false;
+			};
+			return @template->IsOpen();
+		}
+
+		#~
 		Uses a chat template of the caller's in place of the folder's, for a model whose template
 		is missing or cannot be run. The folder's special tokens are given to it.
 		@param source the Jinja source
 		@return false when the template is refused (see GetError); the one before is kept
 		~#
 		method : public : SetChatTemplate(source : String) ~ Bool {
-			@error := Nil;
-			if(<>@open) {
-				@error := "the model is not open";
-				return false;
-			};
-			template := ChatTemplate->New(source);
-			if(<>template->IsOpen()) {
-				@error := template->GetError();
-				return false;
-			};
-			if(<>template->LoadSpecialTokens(@folder)) {
-				@error := "the folder's special tokens cannot be read";
+			template := LoadChatTemplate(source);
+			if(template = Nil) {
 				return false;
 			};
 			@template := template;
 			return true;
+		}
+
+		#~
+		@hidden
+		~#
+		# the two halves of SetChatTemplate, for LocalTextModel, which looks at the folder's files
+		# between them: a template with the folder's special tokens, not yet in use
+		method : public : LoadChatTemplate(source : String) ~ ChatTemplate {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			template := ChatTemplate->New(source);
+			if(<>template->IsOpen()) {
+				@error := template->GetError();
+				return Nil;
+			};
+			if(<>template->LoadSpecialTokens(@home)) {
+				@error := "the folder's special tokens cannot be read";
+				return Nil;
+			};
+			return template;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : UseChatTemplate(template : ChatTemplate) ~ Nil {
+			@template := template;
 		}
 
 		#~
@@ -1139,6 +1425,28 @@ reply->GetText()->PrintLine();
 		@return the reply; Nil on failure (see GetError)
 		~#
 		method : public : Complete(prompt : String, options : TextOptions) ~ TextReply {
+			return Drain(StreamCompletion(prompt, options));
+		}
+
+		#~
+		Continues a text a piece at a time. Complete gives the same text.
+		@param prompt the text
+		@param options how to write the reply; Nil for the model's defaults
+		@return the stream, to be closed; Nil on failure (see GetError)
+		~#
+		method : public : StreamCompletion(prompt : String, options : TextOptions) ~ TextStream {
+			return StreamCompletion(prompt, options, true);
+		}
+
+		#~
+		Continues a text, choosing whether the tokens the tokenizer puts around a text (a start token,
+		for many models) are added.
+		@param prompt the text
+		@param options how to write the reply; Nil for the model's defaults
+		@param special_tokens false to give the model the tokens of the text and no others
+		@return the stream, to be closed; Nil on failure (see GetError)
+		~#
+		method : public : StreamCompletion(prompt : String, options : TextOptions, special_tokens : Bool) ~ TextStream {
 			@error := Nil;
 			if(<>@open) {
 				@error := "the model is not open";
@@ -1148,12 +1456,13 @@ reply->GetText()->PrintLine();
 				@error := "no prompt";
 				return Nil;
 			};
-			ids := @tokenizer->Encode(prompt);
+			ids := @tokenizer->Encode(prompt, special_tokens);
 			if(ids = Nil) {
 				@error := @tokenizer->GetError();
 				return Nil;
 			};
-			return Drain(Start(prompt, ids, Nil, options));
+			# the caller's string can change while the reply is being written
+			return Start(prompt->Clone(), ids, Nil, options);
 		}
 
 		#~
@@ -1214,47 +1523,77 @@ reply->GetText()->PrintLine();
 		@return the stream, to be closed; Nil on failure (see GetError)
 		~#
 		method : public : Stream(chat : ChatPrompt, options : TextOptions) ~ TextStream {
-			@error := Nil;
-			if(<>@open) {
-				@error := "the model is not open";
-				return Nil;
-			};
-			if(chat = Nil) {
-				@error := "no conversation";
-				return Nil;
-			};
-			if(<>CanWrite(chat)) {
-				return Nil;
-			};
-			if(@pictures <> Nil) {
-				# a bad option is refused before the pictures are run
-				settings := options;
-				settings := settings ?? @defaults;
-				if(settings->Problem() <> Nil) {
-					@error := settings->Problem();
+			if(@pictures = Nil) {
+				prompt := RenderChat(chat);
+				if(prompt = Nil) {
 					return Nil;
 				};
-				written := @pictures->Prompt(chat, @template, @tokenizer, @context);
+				# the template wrote the special tokens itself
+				ids := @tokenizer->Encode(prompt, false);
+				if(ids = Nil) {
+					@error := @tokenizer->GetError();
+					return Nil;
+				};
+				return Start(prompt, ids, Nil, options);
+			};
+
+			if(<>Takes(chat)) {
+				return Nil;
+			};
+			# a bad option is refused before the pictures are run
+			settings := options;
+			settings := settings ?? @defaults;
+			if(settings->Problem() <> Nil) {
+				@error := settings->Problem();
+				return Nil;
+			};
+			written := @pictures->Prompt(chat, @template, @tokenizer, @context);
+			if(written = Nil) {
+				@error := @pictures->GetError();
+				return Nil;
+			};
+			stream := Start(written->GetText(), written->GetIds(), written, settings);
+			written->Close();
+			return stream;
+		}
+
+		#~
+		What the chat template writes for a conversation: the prompt Chat and Stream give the model,
+		with the start of the reply. No tokens are made and the model does not run.
+		@param chat the messages
+		@return the prompt; Nil on failure (see GetError)
+		~#
+		method : public : RenderChat(chat : ChatPrompt) ~ String {
+			if(<>Takes(chat)) {
+				return Nil;
+			};
+			# a vision-language model's picture processor writes its prompts, pictures or none
+			if(@pictures <> Nil) {
+				written := @pictures->WrittenText(chat, @template, @tokenizer, @context);
 				if(written = Nil) {
 					@error := @pictures->GetError();
-					return Nil;
 				};
-				stream := Start(written->GetText(), written->GetIds(), written, settings);
-				written->Close();
-				return stream;
+				return written;
 			};
 			prompt := @template->Render(chat, true);
 			if(prompt = Nil) {
 				@error := @template->GetError();
-				return Nil;
 			};
-			# the template wrote the special tokens itself
-			ids := @tokenizer->Encode(prompt, false);
-			if(ids = Nil) {
-				@error := @tokenizer->GetError();
-				return Nil;
+			return prompt;
+		}
+
+		# whether the model is open and takes the conversation; the reason is left when not
+		method : Takes(chat : ChatPrompt) ~ Bool {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return false;
 			};
-			return Start(prompt, ids, Nil, options);
+			if(chat = Nil) {
+				@error := "no conversation";
+				return false;
+			};
+			return CanWrite(chat);
 		}
 
 		#~
@@ -1315,6 +1654,14 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			limit := context - count;
+			max_length := settings->GetMaxLength();
+			if(max_length > 0 & max_length < context) {
+				if(count >= max_length) {
+					@error := "the prompt is {$count} tokens and the folder's max_length, the prompt and the reply together, is {$max_length}: set max_tokens to say how long the reply may be";
+					return Nil;
+				};
+				limit := max_length - count;
+			};
 			max_tokens := settings->GetMaxTokens();
 			if(max_tokens > 0 & max_tokens < limit) {
 				limit := max_tokens;
@@ -1520,6 +1867,46 @@ reply->GetText()->PrintLine();
 			return ids & <>embeddings;
 		}
 
+		#~
+		@hidden
+		~#
+		# The settings a session is opened with. CoreML's cache on disk is keyed by the graph's path,
+		# so a replaced model would run what was compiled from the earlier one: off, unless the
+		# caller names a directory
+		function : public : Uncached(options : Map<String, String>) ~ Map<String, String> {
+			if(<>Provider(options)->Has("coreml") | options->Has("ModelCacheDirectory")) {
+				return options;
+			};
+			copy := Map->New()<String, String>;
+			pairs := options->GetKeyValues()<Pair<String, String>>;
+			each(pair in pairs) {
+				copy->Insert(pair->GetFirst(), pair->GetSecond());
+			};
+			copy->Insert("ModelCacheDirectory", "");
+			return copy;
+		}
+
+		# the provider a session is opened with, in lower case: the "ep" setting, else the library's default
+		function : private : Provider(config : Map<String, String>) ~ String {
+			provider : String;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					if(key->ToLower()->Equals("ep")) {
+						provider := config->Find(key);
+					};
+				};
+			};
+			named := false;
+			if(provider <> Nil) {
+				named := provider->Trim()->Size() > 0;
+			};
+			if(<>named) {
+				provider := OnnxRuntime->GetDefaultProvider();
+			};
+			return provider = Nil ? "" : provider->ToLower();
+		}
+
 		function : private : IsRooted(path : String) ~ Bool {
 			return path->StartsWith('/') | path->StartsWith('\\') | path->Has(':');
 		}
@@ -1670,38 +2057,126 @@ reply->GetText()->PrintLine();
 			return value->GetFloat();
 		}
 
-		# the sampling a folder's file asks for; Nil with the reason in @error
-		method : Defaults(element : JsonElement, file : String) ~ TextOptions {
+		# the sampling a folder's file asks for; Nil with the reason in @error. 'search' is that of
+		# genai_config.json beside a generation_config.json: it gives the length limit, the stop strings and
+		# (when that file does not name do_sample) the sampling it leaves out, and is held to the same about
+		# what is not applied. For the sampling, a key the file names is its own, null included, and null or
+		# left out is the default: top_k 50 for any draw, top_p 1, temperature 1 and penalty 1
+		method : Defaults(element : JsonElement, file : String, search : JsonElement) ~ TextOptions {
 			options := TextOptions->New();
+			# the folder's cap on a draw when it names none, also for a call that turns sampling on
+			options->SetTopK(50);
 			if(element = Nil) {
 				return options;
 			};
 
-			penalty := Real(element, file, "repetition_penalty", 1.0);
+			# a file that does not name do_sample has not said how to sample: the search fills what it leaves out
+			draws := search;
+			if(Named(element, "do_sample")) {
+				draws := Nil;
+			};
+			penalty := Asked(element, file, Unnamed(element, draws, "repetition_penalty"), "repetition_penalty", 1.0);
 			options->SetRepetitionPenalty(penalty);
-			max_new := Whole(element, file, "max_new_tokens");
+			lengths := element;
+			lengths_file := file;
+			if(search <> Nil & Member(element, "max_new_tokens") = Nil & Member(element, "max_length") = Nil) {
+				lengths := search;
+				lengths_file := "genai_config.json";
+			};
+			max_new := Whole(lengths, lengths_file, "max_new_tokens");
 			if(max_new > 0) {
 				options->SetMaxTokens(max_new);
 			};
 
-			# the draws' settings are read, and their types checked, also when nothing is drawn
-			temperature := Real(element, file, "temperature", 1.0);
-			top_p := Real(element, file, "top_p", 1.0);
-			top_k := Whole(element, file, "top_k");
-			sample := Member(element, "do_sample");
-			if(sample <> Nil) {
-				if(sample->GetType() = JsonElement->JsonType->TRUE) {
-					options->SetTemperature(temperature);
-					options->SetTopP(top_p);
-					if(top_k > 0) {
-						options->SetTopK(top_k);
+			# the prompt and the reply together; one that the context is under anyway says nothing
+			# one of more digits than are read as a number is above any context
+			max_length := 0;
+			if(<>Vast(Member(lengths, "max_length"))) {
+				max_length := Whole(lengths, lengths_file, "max_length");
+			};
+			if(max_length > 0 & max_length < @context) {
+				options->SetMaxLength(max_length);
+			};
+
+			# one string or a list of them, and an empty list is none
+			stops_file := file;
+			value := Member(element, "stop_strings");
+			if(value = Nil) {
+				value := Member(search, "stop_strings");
+				stops_file := "genai_config.json";
+			};
+			if(value <> Nil) {
+				strings := Vector->New()<String>;
+				if(value->GetType() = JsonElement->JsonType->STRING) {
+					strings->AddBack(value->GetString());
+				}
+				else if(value->GetType() = JsonElement->JsonType->ARRAY) {
+					each(i : value->Size()) {
+						item := value->Get(i);
+						if(item->GetType() <> JsonElement->JsonType->STRING) {
+							@error := "{$stops_file}: stop_strings holds something that is not a string";
+							return Nil;
+						};
+						strings->AddBack(item->GetString());
 					};
 				}
-				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
-					@error := "{$file}: do_sample is not true or false";
+				else {
+					@error := "{$stops_file}: stop_strings is not a string or a list of them";
+					return Nil;
+				};
+
+				if(strings->Size() > 0) {
+					stop := String->New[strings->Size()];
+					each(i : stop) {
+						stop[i] := strings->Get(i);
+					};
+					options->SetStop(stop);
 				};
 			};
 
+			# the draws' settings are read, and their types checked, also when nothing is drawn
+			temperature := Asked(element, file, Unnamed(element, draws, "temperature"), "temperature", 1.0);
+			top_p := Asked(element, file, Unnamed(element, draws, "top_p"), "top_p", 1.0);
+			top_k : Int;
+			capped := Unnamed(element, draws, "top_k");
+			if(Member(capped, "top_k") <> Nil) {
+				top_k := Whole(capped, "genai_config.json", "top_k");
+			}
+			else {
+				top_k := Whole(element, file, "top_k");
+			};
+			drawn := false;
+			sample := Setting(element, draws, "do_sample");
+			if(sample <> Nil) {
+				if(sample->GetType() = JsonElement->JsonType->TRUE) {
+					drawn := true;
+					# under this the likeliest token is taken, and top_p and top_k do nothing
+					if(temperature >= 0.0 & temperature < 0.000001) {
+						source := file;
+						if(Member(element, "temperature") = Nil & Member(draws, "temperature") <> Nil) {
+							source := "genai_config.json";
+						};
+						@error := "{$source}: temperature {$temperature} is too small to draw at with do_sample: give 0.000001 or more, or set do_sample false";
+					};
+					options->SetTemperature(temperature);
+				}
+				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
+					source := file;
+					if(Member(element, "do_sample") = Nil) {
+						source := "genai_config.json";
+					};
+					@error := "{$source}: do_sample is not true or false";
+				};
+			};
+
+			# the limits of a draw hold also for a call that turns sampling on; at temperature 0 they do nothing
+			options->SetTopP(top_p);
+			# 50 is the default of transformers and of ONNX Runtime GenAI; 0 is no limit
+			if(top_k >= 0) {
+				options->SetTopK(top_k);
+			};
+
+			Unapplied(element, file, search, drawn, options);
 			if(@error <> Nil) {
 				return Nil;
 			};
@@ -1711,6 +2186,146 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			return options;
+		}
+
+		# a setting that would change the reply and is not applied fails the open. One that says
+		# nothing is let be (num_beams 1, an empty list). A folder that does not draw may name a limit of a
+		# draw that is not applied: it opens, and a call that would draw is refused
+		method : Unapplied(element : JsonElement, file : String, search : JsonElement, drawn : Bool,
+				options : TextOptions) ~ Nil {
+			# numbers that change nothing up to 0, up to 1, and at 1 alone
+			each(name in ["min_new_tokens", "no_repeat_ngram_size", "encoder_no_repeat_ngram_size", "penalty_alpha"]) {
+				if(Asked(element, file, search, name, 0.0) > 0.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			each(name in ["min_length", "num_beams", "num_beam_groups", "num_return_sequences"]) {
+				if(Asked(element, file, search, name, 1.0) > 1.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			each(name in ["encoder_repetition_penalty", "guidance_scale"]) {
+				if(Asked(element, file, search, name, 1.0) <> 1.0) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			# anything but null and an empty list or object
+			each(name in ["bad_words_ids", "force_words_ids", "constraints", "suppress_tokens",
+					"begin_suppress_tokens", "sequence_bias", "forced_bos_token_id", "forced_eos_token_id",
+					"exponential_decay_length_penalty", "dola_layers", "watermarking_config", "max_time"]) {
+				if(Given(element, search, name)) {
+					LeftOut(element, file, search, name);
+				};
+			};
+			# a switch, off unless the file says otherwise
+			healing := Setting(element, search, "token_healing");
+			if(healing <> Nil) {
+				if(healing->GetType() <> JsonElement->JsonType->FALSE) {
+					LeftOut(element, file, search, "token_healing");
+				};
+			};
+
+			limit : String;
+			each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {
+				if(Asked(element, file, search, name, 0.0) > 0.0) {
+					limit := name;
+				};
+			};
+			if(Asked(element, file, search, "typical_p", 1.0) < 1.0) {
+				limit := "typical_p";
+			};
+			if(Given(element, search, "top_h")) {
+				limit := "top_h";
+			};
+			if(limit <> Nil) {
+				if(drawn) {
+					LeftOut(element, file, search, limit);
+				}
+				else {
+					source := Source(element, file, search, limit);
+					options->SetNoDraw("{$source}: {$limit} limits a draw and is not applied here: take it out to draw with this model");
+				};
+			};
+		}
+
+		# whether an object has a member of this name, a null one included
+		function : private : Named(element : JsonElement, name : String) ~ Bool {
+			if(element = Nil) {
+				return false;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			return element->Get(name) <> Nil;
+		}
+
+		# the search, for a setting the file leaves out; a null the file names keeps the search's value out
+		function : private : Unnamed(element : JsonElement, draws : JsonElement, name : String) ~ JsonElement {
+			return Named(element, name) ? Nil : draws;
+		}
+
+		# a whole number of more digits than Digits reads
+		function : private : Vast(value : JsonElement) ~ Bool {
+			if(value = Nil) {
+				return false;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+			text := value->GetString();
+			if(text = Nil) {
+				return false;
+			};
+			if(text->Size() <= 9) {
+				return false;
+			};
+			each(i : text) {
+				c := text->Get(i);
+				if(c < '0' | c > '9') {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# the file's setting, else the one of genai_config.json's search beside it
+		function : private : Setting(element : JsonElement, search : JsonElement, name : String) ~ JsonElement {
+			value := Member(element, name);
+			if(value = Nil) {
+				value := Member(search, name);
+			};
+			return value;
+		}
+
+		method : Asked(element : JsonElement, file : String, search : JsonElement, name : String, otherwise : Float) ~ Float {
+			if(Member(element, name) = Nil & Member(search, name) <> Nil) {
+				return Real(search, "genai_config.json", name, otherwise);
+			};
+			return Real(element, file, name, otherwise);
+		}
+
+		function : private : Given(element : JsonElement, search : JsonElement, name : String) ~ Bool {
+			value := Setting(element, search, name);
+			if(value = Nil) {
+				return false;
+			};
+			if(value->GetType() = JsonElement->JsonType->ARRAY | value->GetType() = JsonElement->JsonType->OBJECT) {
+				return value->Size() > 0;
+			};
+			return true;
+		}
+
+		# the file that names a setting
+		function : private : Source(element : JsonElement, file : String, search : JsonElement, name : String) ~ String {
+			if(Member(element, name) = Nil & Member(search, name) <> Nil) {
+				return "genai_config.json";
+			};
+			return file;
+		}
+
+		method : LeftOut(element : JsonElement, file : String, search : JsonElement, name : String) ~ Nil {
+			source := Source(element, file, search, name);
+			@error := "{$source}: {$name} would change the reply and is not applied here: take it out to open the model";
 		}
 	}
 }

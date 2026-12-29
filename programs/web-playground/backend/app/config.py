@@ -76,6 +76,7 @@ class Settings(BaseSettings):
         "net_h2", "net_quic", "net_server", "web_server", "odbc", "query_odbc",
         "query_server", "query_vision", "query_vision_local", "sdl2", "sdl_game", "sdl_gl", "plot_sdl", "lame",
         "json_rpc", "json_stream", "rss", "gemini", "ollama", "openai", "mcp", "mcp_agent", "agent_json", "agent", "actor_agents", "rag_adapters",
+        "ai_api_local",
         "inference", "models", "onnx", "opencv", "local_models", "ai_hub", "ml_cnn", "ml_clip", "telemetry",
     }
 

@@ -307,7 +307,23 @@ request->GetConversation()->AddUserParts(parts);
 		@tool_name : String;
 		@parts : Vector<AiPart>;
 		@is_error : Bool;
+		@ends : Bool;                # the last piece of a stream whose whole reply is here
 		@signature : String;
+
+		#~
+		@hidden
+		~#
+		# for a source that knows, as it hands out a piece, that the reply is complete with it
+		method : public : Ends() ~ Nil {
+			@ends := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsEnd() ~ Bool {
+			return @ends;
+		}
 
 		#~
 		What a part holds
@@ -3467,6 +3483,7 @@ reply := model->Generate(request);
 		@suffix : String;
 		@raw_prompt : Bool;
 		@streamed : Bool;
+		@since : Int;                # when the call began, for a model whose deadline covers all of it; else 0
 
 		#~
 		Constructor
@@ -3908,6 +3925,31 @@ reply := model->Generate(request);
 
 		method : Arrives() ~ Nil {
 			@streamed := true;
+		}
+
+		#~
+		@hidden
+		~#
+		# the request a model is handed when time of the call has gone before it, such as a log's: this one
+		# and when the call began, on the runtime's clock in milliseconds
+		method : public : Since(began : Int) ~ AiRequest {
+			copy := With(@options);
+			if(@streamed) {
+				copy->Arrives();
+			};
+			copy->Began(began);
+			return copy;
+		}
+
+		method : public : Began(began : Int) ~ Nil {
+			@since := began;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetSince() ~ Int {
+			return @since;
 		}
 
 		#~
@@ -4644,7 +4686,9 @@ class Echo from AiModel {
 			asked : Vector<String>;
 			name : String;
 			settings : String;
+			began := 0;
 			if(direct) {
+				began := AiJs->Now();
 				# a stream that is still open on the log is read to its end first, so that the log holds the
 				# calls in the order a replay will make them
 				log->Settle();
@@ -4662,12 +4706,17 @@ class Echo from AiModel {
 			if(stream <> Nil) {
 				asks := asks->Streamed();
 			};
+			# the log and what it asks of the model took some of the call's time
+			if(direct & @deadline_ms > 0) {
+				asks := asks->Since(began);
+			};
 			recorded_in : AiLog := Nil;
 			if(direct) {
 				recorded_in := log;
 			};
 
-			started := AiJs->Now();
+			# a logged call is timed from where its deadline begins
+			started := direct ? began : AiJs->Now();
 			reply := Exchange(asks);
 			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
 
@@ -4702,7 +4751,24 @@ class Echo from AiModel {
 			reply->SetElapsedMs(AiJs->Now() - started);
 			reply->Expect(schema);
 			if(dropped->Size() > 0) {
-				reply->SetDropped(dropped);
+				# added to what is there: a model may leave out an option itself, and a replayed reply
+				# already names what the recorded call left out
+				names := Vector->New()<String>;
+				had := reply->GetDropped();
+				each(i : had) {
+					names->AddBack(had->Get(i));
+				};
+				each(i : dropped) {
+					left := dropped->Get(i);
+					there := false;
+					each(j : names) {
+						there := there | names->Get(j)->Equals(left);
+					};
+					if(<>there) {
+						names->AddBack(left);
+					};
+				};
+				reply->SetDropped(names);
 			};
 			if(log <> Nil) {
 				if(<>log->Answer(asked, name, settings, reply)) {
@@ -4937,7 +5003,9 @@ if(<>reply->IsOk()) {
 			piece := @source->Next();
 			if(piece <> Nil) {
 				@pieces->AddBack(piece);
-				return;
+				if(<>piece->IsEnd()) {
+					return;
+				};
 			};
 			Arrived(@source->GetReply());
 		}

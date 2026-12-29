@@ -1,0 +1,1433 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# A text model that runs on this machine, as an AiModel of API.AI: LocalTextModel, over the
+# TextGenerator of API.LocalModels. It is a library of its own so that ai_api does not link
+# ONNX Runtime for a program that only calls providers.
+~~#
+
+use Collection;
+use Data.JSON;
+use System.Concurrency;
+use System.IO.Filesystem;
+use API.LocalModels;
+use API.Onnx;
+
+bundle API.AI {
+	#~
+	A text model in a folder on this machine, such as Phi-3 Mini or Qwen2.5 in ONNX form, as an
+	AiModel: Generate, Stream, AiChat, StructuredCall, AiLog and API.Agent use it as they use a
+	provider's model. It runs through ONNX Runtime with API.LocalModels' TextGenerator; nothing is
+	sent anywhere. Compile with -lib ai_api_local (the alias @ai_api_local names it and everything
+	it needs).
+
+	What it takes: the options max_tokens, temperature, top_p, top_k, seed and stop, the repetition
+	penalty as AiOptions->Set("repetition_penalty", value), text parts, streaming, and completions
+	(AiRequest->Completion, which continues the text as it is written, with no chat template). An
+	option that is not set is the model folder's own (generation_config.json), greedy when it names
+	none.
+
+	What it does not: tools, tool calls or tool results in the conversation (a model folder does not
+	say how a call is to be read back), schemas (AiReply->GetJson and StructuredCall still check the
+	answer), media parts, top_p and top_k at a temperature of 0 or under 0.000001 (where the likeliest
+	token is always taken; top_k 1 and top_p 1 say the same and are accepted), and every other option. Such a call
+	fails with kind UNSUPPORTED and the model is not run; SetLenient(true) leaves out options only.
+
+	Every turn's words reach the model, or the call fails. The chat template is run twice, on the
+	conversation and on the same one with a number in place of each message, and the prompt sent has
+	to be the second with each message's words put back where its number stands: as they are (spaces
+	and new lines around them aside), as JSON writes them, or, for an earlier answer, without the
+	reasoning before its "</think>". A template that leaves a turn out, cuts or changes its words, or
+	writes other text around them depending on what they say, is UNSUPPORTED.
+
+	A reply stops with "end" at a stop token or a stop string and "length" at max_tokens or a full
+	context. GetRawStopReason says which: stop_token, stop_string, max_tokens, max_length (the
+	folder's, over the prompt and the reply) or context_length.
+	GetRaw is a JSON object with the seed of the draws, whether the KV cache was used, and the stop
+	string when one ended the reply.
+
+	One model may be shared by several threads: the runs of its graph are taken one at a time.
+
+	A deadline (SetDeadlineMs, which API.Agent sets) is on the wall clock from the start of the call,
+	and is looked at before and after each token: a reply whose last token is made too late is a
+	TIMEOUT. A token that is being made, the first of which reads the whole prompt, is not
+	interrupted.
+
+```
+model := LocalTextModel->New("models/qwen2.5-0.5b-instruct");
+if(<>model->IsOpen()) {
+  model->GetError()->ErrorLine();
+  return;
+};
+leaving { model->Close(); };
+
+reply := model->Generate("What is 17 times 23?");
+if(<>reply->IsOk()) {
+  reply->GetError()->ErrorLine();
+  return;
+};
+reply->GetText()->PrintLine();
+```
+	~#
+	class LocalTextModel from AiModel {
+		@generator : TextGenerator;
+		@folder : String;
+		@name : String;
+		@provider : String;          # the execution provider asked for, else the default the model opened with
+		@session : JsonElement;      # the other settings of the session, or Nil
+		@refused : String;           # why the model was not opened, for settings that would not have been applied
+		@lock : ThreadMutex;
+		@closed : Bool;
+		@defaults : TextOptions;      # the folder's, and its graph: kept so that a closed model still says which it was
+		# which files the model was made from, settled when it opened: the folder its graph is in (in
+		# full), the graph's name, the folder's name for that place, the files that describe the model,
+		# and the size and time of every file the graph could name
+		@home : String;              # the folder itself, in full
+		@tokens : Map<String, String>;    # what the files of the special tokens held at the open
+		@graph_folder : String;
+		@graph_file : String;
+		@prefix : String;
+		@described : Map<String, String>;
+		@seen : Map<String, String>;
+		@snapshot : JsonElement;
+		@stale : String;             # why the files can't say which model this is, or Nil
+		@identity : JsonElement;
+		@template_hash : String;     # of a template of the caller's
+		@max_tokens : Int;
+		@has_max_tokens : Bool;
+		@temperature : Float;
+		@has_temperature : Bool;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it; a model that did not open fails
+		every call with why.
+		@param folder the model folder, see API.LocalModels.TextGenerator
+		~#
+		New(folder : String) {
+			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "set:repetition_penalty", "parts",
+				"completion", "stream"]);
+			Load(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with TextGenerator's settings: "model" names the graph, relative to
+		the folder; every other entry is a session option, such as "ep" for the execution provider. An
+		option of a provider's with the cpu, which takes none, stops the open.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "set:repetition_penalty", "parts",
+				"completion", "stream"]);
+			Load(folder, config);
+		}
+
+		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
+			@lock := ThreadMutex->New("local-text-model");
+			@folder := folder;
+			@name := NameOf(Stored(Spelled(folder)));
+			settings := Map->New()<String, String>;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					value := config->Find(key);
+					if(value <> Nil) {
+						if(key->ToLower()->Equals("ep")) {
+							@provider := value->ToLower();
+						}
+						else if(<>key->Equals("model")) {
+							settings->Insert(key, value);
+						};
+					};
+				};
+			};
+			names := settings->GetKeys()<String>;
+			if(names->Size() > 0) {
+				# from a Map, so that they are written in one order
+				@session := JsonElement->New(JsonElement->JsonType->OBJECT);
+				each(name in names) {
+					# copied: the program may go on to change its own string
+					@session->Insert(name, settings->Find(name)->Clone());
+				};
+			};
+			if(@provider <> Nil) {
+				if(@provider->Size() = 0) {
+					@provider := Nil;
+				};
+			};
+			fallback := OnnxRuntime->GetDefaultProvider();
+			# a provider's option is one the session has no use for itself; the cpu takes none, and says
+			# so only on stderr
+			option : String;
+			each(name in names) {
+				if(option = Nil & <>OfSession(name)) {
+					option := name;
+				};
+			};
+			if(option <> Nil & Short(@provider ?? fallback)->Equals("cpu")) {
+				@refused := "the cpu execution provider takes no options, so the setting '{$option}' would be ignored: take it out of the settings";
+				@generator := TextGenerator->New("");
+				return;
+			};
+
+			# A CoreML build that is not asked for CoreML runs on the cpu when CoreML cannot open a
+			# graph, without the session's settings and without saying which ran. So each is asked for
+			# by name, and the second keeps the settings
+			# an "ep" with nothing under it is the generator's to refuse
+			unset := false;
+			if(config <> Nil) {
+				unset := config->Has("ep") & config->Find("ep") = Nil;
+			};
+			if(@provider = Nil & fallback->Equals("coreml") & <>unset) {
+				@provider := "coreml";
+				@generator := Opened(folder, config, @provider);
+				if(<>@generator->IsOpen() & <>Asked(config, names)) {
+					@provider := "cpu";
+					@generator := Opened(folder, config, @provider);
+				};
+			}
+			else if(config = Nil) {
+				@generator := TextGenerator->New(folder);
+			}
+			else {
+				@generator := TextGenerator->New(folder, config);
+			};
+			@defaults := @generator->GetDefaultOptions();
+			if(@defaults <> Nil) {
+				# a log says which provider ran, also when none was named
+				if(@provider = Nil) {
+					@provider := fallback;
+				};
+				Settle();
+			};
+		}
+
+		# whether a setting is a provider's own. An empty "ModelCacheDirectory" only turns a cache off
+		function : private : Asked(config : Map<String, String>, names : Vector<String>) ~ Bool {
+			each(name in names) {
+				if(<>OfSession(name) & <>NoCache(config, name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : NoCache(config : Map<String, String>, name : String) ~ Bool {
+			if(<>name->Equals("ModelCacheDirectory")) {
+				return false;
+			};
+			value := config->Find(name);
+			return value <> Nil & value->Size() = 0;
+		}
+
+		method : private : Opened(folder : String, config : Map<String, String>, ep : String) ~ TextGenerator {
+			settings := Map->New()<String, String>;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					# an "ep" that names none, under whatever letters, must not stand beside this one
+					# nor is the cpu given a cache to turn off
+					if(<>key->ToLower()->Equals("ep") & <>(ep->Equals("cpu") & NoCache(config, key))) {
+						settings->Insert(key, config->Find(key));
+					};
+				};
+			};
+			settings->Insert("ep", ep);
+			return TextGenerator->New(folder, settings);
+		}
+
+		# a setting of the session, whichever provider runs it, as the ONNX library tells them apart
+		function : private : OfSession(name : String) ~ Bool {
+			if(name->StartsWith("session_config.")) {
+				return true;
+			};
+			folded := name->ToLower();
+			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
+				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
+				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena");
+		}
+
+		# "CPUExecutionProvider" is "cpu"
+		function : private : Short(ep : String) ~ String {
+			name := ep->ToLower()->Trim();
+			suffix := "executionprovider";
+			if(name->Size() > suffix->Size() & name->EndsWith(suffix)) {
+				return name->SubString(0, name->Size() - suffix->Size());
+			};
+			return name;
+		}
+
+		#~
+		Says whether the model opened and has not been closed
+		@return true when it can answer
+		~#
+		method : public : IsOpen() ~ Bool {
+			return <>@closed & @generator->IsOpen();
+		}
+
+		#~
+		Says why the model did not open. Why a call failed is on the reply the call returned.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			if(@refused <> Nil) {
+				return @refused;
+			};
+			return @generator->IsOpen() ? Nil : @generator->GetError();
+		}
+
+		#~
+		Gets the most tokens of a prompt and its reply together
+		@return the count, 0 when the model did not open
+		~#
+		method : public : GetContextLength() ~ Int {
+			return @generator->GetContextLength();
+		}
+
+		#~
+		Closes the model. A stream that is still open can be read to its end.
+		~#
+		method : public : Close() ~ Nil {
+			critical(@lock) {
+				@generator->Close();
+				@closed := true;
+			};
+		}
+
+		#~
+		Sets the most tokens a reply may use
+		@param max_tokens limit, 1 or more
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ LocalTextModel {
+			@max_tokens := max_tokens;
+			@has_max_tokens := true;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature 0 for greedy, above 0 to draw
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ LocalTextModel {
+			@temperature := temperature;
+			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Uses a chat template of the caller's in place of the folder's, see
+		TextGenerator->SetChatTemplate
+		@param source the Jinja source
+		@return false when the model is not open, the template is refused, or a file of the folder's special
+		 tokens, which the template is given, has changed since the open; the one before is kept
+		~#
+		method : public : SetChatTemplate(source : String) ~ Bool {
+			set := false;
+			critical(@lock) {
+				if(<>Reread()) {
+					template := @generator->LoadChatTemplate(source);
+					# the files again: they may have changed while they were read
+					if(template <> Nil & <>Reread()) {
+						@generator->UseChatTemplate(template);
+						@template_hash := HashText(source);
+						set := true;
+					};
+				};
+			};
+			return set;
+		}
+
+		#~
+		Gets the provider name
+		@return local
+		~#
+		method : public : GetName() ~ String {
+			return "local";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools. "identity" says which
+		model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and
+		of the files that describe the model; for a snapshot that API.LocalModels fetched into its
+		cache, its repository and commit too. Which files those are is settled when the model opens.
+		They are read once, the first time this is asked, which is when a call is recorded or
+		replayed; if one had changed by then since the model opened, the identity says so and the
+		recorded or replayed call fails. A file changed later is not looked at again.
+		@return one line of JSON with the provider, the model, its identity, the execution provider, the
+		session's other settings, the folder's sampling defaults and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			critical(@lock) {
+				settings->Insert("provider", GetName());
+				settings->Insert("model", @name);
+				if(@identity = Nil & @graph_folder <> Nil) {
+					@identity := Identify();
+				};
+				if(@identity <> Nil) {
+					settings->Insert("identity", @identity);
+				};
+				if(@provider <> Nil) {
+					settings->Insert("ep", @provider);
+				};
+				if(@session <> Nil) {
+					settings->Insert("session", @session);
+				};
+				# a live call with an endpoint fails, so a recording made without one is not replayed with one
+				if(GetEndpoint() <> Nil) {
+					settings->Insert("endpoint", JsonElement->New(JsonElement->JsonType->TRUE));
+				};
+				if(@defaults <> Nil) {
+					settings->Insert("defaults", Described(@defaults));
+				};
+				if(@has_max_tokens) {
+					settings->Insert("max_tokens", @max_tokens);
+				};
+				if(@has_temperature) {
+					settings->Insert("temperature", JsonElement->New(@temperature));
+				};
+				if(@template_hash <> Nil) {
+					settings->Insert("chat_template", @template_hash);
+				};
+			};
+			return settings->ToString();
+		}
+
+		#~
+		Runs the model for one request
+		@param request the conversation and the options
+		@return the reply; a failure when the request holds what the model does not take, or the
+		generation failed
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			# with a log, the call began before this: the log was read to its end and the model identified
+			started := request->GetSince();
+			if(started <= 0) {
+				started := Now();
+			};
+			if(GetEndpoint() <> Nil) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "a local model has no endpoint to send to: take SetEndpoint off");
+			};
+			if(@closed) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the local model is closed");
+			};
+			if(@stale <> Nil & (GetLog() <> Nil | request->GetRecorder() <> Nil)) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$@stale}, so a log cannot say which model answered: open the model again, or take the log off");
+			};
+			if(<>@generator->IsOpen()) {
+				why := GetError();
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the local model did not open: {$why}");
+			};
+			unsendable := Unsendable(request);
+			if(unsendable <> Nil) {
+				return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the local model does not support {$unsendable}: nothing was generated");
+			};
+
+			chat : ChatPrompt;
+			if(<>request->IsCompletion()) {
+				chat := Prompt(request->GetConversation());
+			};
+
+			# the options a lenient request leaves out, which only this model knows to do nothing
+			left := Vector->New()<String>;
+			options : TextOptions;
+			stream : TextStream;
+			marked : String;
+			failure : AiReply;
+			critical(@lock) {
+				options := @generator->GetDefaultOptions();
+				if(options = Nil) {
+					failure := AiReply->Failed(AiStatus->Kind->CONFIG, "the local model is closed");
+				}
+				else {
+					failure := Apply(options, Effective(request), left);
+					if(failure = Nil) {
+						if(request->IsCompletion()) {
+							# raw: the text as it is, with none of the tokenizer's own around it
+							stream := @generator->StreamCompletion(request->GetPrompt(), options, <>request->IsRaw());
+						}
+						else if(<>@generator->HasChatTemplate()) {
+							failure := AiReply->Failed(AiStatus->Kind->UNSUPPORTED,
+								"the model folder has no chat template that can be run, so it takes no conversation: send a completion (AiRequest->Completion) or give a template with SetChatTemplate");
+						}
+						else {
+							marked := @generator->RenderChat(Marked(chat));
+							stream := @generator->Stream(chat, options);
+						};
+						if(failure = Nil & stream = Nil) {
+							why := @generator->GetError();
+							why := why ?? "the model could not be started";
+							failure := AiReply->Failed(AiStatus->Kind->CONFIG, why);
+						};
+					};
+				};
+			};
+			if(failure <> Nil) {
+				return failure;
+			};
+
+			# the model would answer without having seen what a template leaves out or changes
+			if(chat <> Nil) {
+				if(marked = Nil) {
+					stream->Close();
+					return AiReply->Failed(AiStatus->Kind->UNSUPPORTED,
+						"the model's chat template refuses this conversation with other words in it, so what it leaves out can't be checked: nothing was generated");
+				};
+				unseen := Unwritten(chat, stream->GetPrompt(), marked);
+				if(unseen <> Nil) {
+					stream->Close();
+					return AiReply->Failed(AiStatus->Kind->UNSUPPORTED,
+						"the model's chat template does not write {$unseen} into the prompt as it is: nothing was generated");
+				};
+			};
+
+			source := LocalSource->New(stream, @lock, options, @name, KeepsWire(request), GetDeadlineMs(), started, left);
+			if(request->IsStreamed()) {
+				return AiReply->Streaming(source);
+			};
+			piece := source->Next();
+			while(piece <> Nil) {
+				piece := source->Next();
+			};
+			reply := source->GetReply();
+			source->Close();
+			return reply;
+		}
+
+		# puts what the call asks for over the folder's defaults; a failure for what can't be done. 'left'
+		# takes the names of the options a lenient request leaves out
+		method : private : Apply(options : TextOptions, given : AiOptions, left : Vector<String>) ~ AiReply {
+			if(@has_max_tokens) {
+				options->SetMaxTokens(@max_tokens);
+			};
+			if(@has_temperature) {
+				options->SetTemperature(@temperature);
+			};
+
+			if(given <> Nil) {
+				if(given->Has("max_tokens")) {
+					options->SetMaxTokens(given->GetMaxTokens());
+				};
+				if(given->Has("temperature")) {
+					options->SetTemperature(given->GetTemperature());
+				};
+
+				# at temperature 0, wherever it comes from, the likeliest token is always taken: top_p and
+				# top_k would do nothing, so they are not taken. top_k 1, and top_p 0 or 1, ask for the same
+				greedy := options->GetTemperature() < 0.000001;
+				idle := Vector->New()<String>;
+				value := given->Get("top_p");
+				if(value <> Nil) {
+					top_p := value->GetFloat();
+					if(greedy & top_p > 0.0 & top_p < 1.0) {
+						idle->AddBack("top_p");
+					}
+					else {
+						options->SetTopP(top_p);
+					};
+				};
+				value := given->Get("top_k");
+				if(value <> Nil) {
+					top_k := value->GetInt();
+					if(greedy & top_k > 1) {
+						idle->AddBack("top_k");
+					}
+					else {
+						options->SetTopK(top_k);
+					};
+				};
+				if(idle->Size() > 0) {
+					if(given->IsLenient()) {
+						each(i : idle) {
+							left->AddBack(idle->Get(i));
+						};
+					}
+					else {
+						list := idle->Get(0);
+						if(idle->Size() > 1) {
+							list := "{$list}, {$(idle->Get(1))}";
+						};
+						return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the local model does not support {$list} at a temperature of 0 (or under 0.000001, which counts as 0), where the likeliest token is always taken (set a temperature above 0 to draw): nothing was generated (AiOptions->SetLenient(true) leaves options out)");
+					};
+				};
+				value := given->Get("seed");
+				if(value <> Nil) {
+					options->SetSeed(value->GetInt());
+				};
+				value := given->Get("stop");
+				if(value <> Nil) {
+					stop := String->New[value->Size()];
+					each(i : stop) {
+						stop[i] := value->Get(i)->GetString()->Clone();
+					};
+					options->SetStop(stop);
+				};
+				value := given->Get("set:repetition_penalty");
+				if(value <> Nil) {
+					if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+						return AiReply->Failed(AiStatus->Kind->CONFIG, "the repetition_penalty is not a number: nothing was generated");
+					};
+					options->SetRepetitionPenalty(value->GetFloat());
+				};
+			};
+
+			problem := options->Problem();
+			if(problem <> Nil) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was generated");
+			};
+			return Nil;
+		}
+
+		# what the request holds that a local model has no way to use, or Nil
+		method : private : Unsendable(request : AiRequest) ~ String {
+			if(request->GetTools()->Size() > 0) {
+				return "tools (a model folder does not say how a tool call is read back)";
+			};
+			conversation := request->GetConversation();
+			if(request->IsCompletion()) {
+				if(request->GetSuffix() <> Nil) {
+					return "a completion's suffix";
+				};
+				if(<>Blank(conversation->GetSystem())) {
+					return "a system prompt on a completion";
+				};
+				return Nil;
+			};
+
+			entries := conversation->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				role := entry->GetRole();
+				if(role->Equals("tool")) {
+					return "tool results";
+				};
+				if(entry->GetToolCalls()->Size() > 0) {
+					return "tool calls in the conversation";
+				};
+				parts := entry->GetParts();
+				each(j : parts) {
+					part := parts->Get(j);
+					kind := part->GetKind();
+					# what another provider's model thought is not part of what was said
+					if(kind <> AiPart->Kind->TEXT & <>(kind = AiPart->Kind->THINKING & role->Equals("assistant"))) {
+						kind_name := part->GetKindName();
+						return "{$kind_name} parts";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# the conversation as the chat template is given it
+		method : private : Prompt(conversation : AiConversation) ~ ChatPrompt {
+			chat := ChatPrompt->New();
+			# set and empty is a turn too, as a provider is sent it: else a template may put its own there
+			system := conversation->GetSystem();
+			if(system <> Nil) {
+				chat->AddSystem(system);
+			};
+			entries := conversation->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				text := entry->GetText();
+				# a message with parts is sent as its parts, as a provider is sent it
+				if(entry->HasParts()) {
+					text := String->New();
+					parts := entry->GetParts();
+					each(j : parts) {
+						part := parts->Get(j);
+						if(part->GetKind() = AiPart->Kind->TEXT & part->GetText() <> Nil) {
+							text->Append(part->GetText());
+						};
+					};
+				};
+				chat->AddMessage(entry->GetRole(), text);
+			};
+			return chat;
+		}
+
+		# Stands for message 'at' in a rendering that shows what the template writes. Digits, so that no
+		# filter changes it, and nothing a message's own words can be taken for
+		function : private : Marker(at : Int) ~ String {
+			return "90817{$(1000000 + at)}71809";
+		}
+
+		# the conversation with a marker for the text of each message that has any
+		method : private : Marked(chat : ChatPrompt) ~ ChatPrompt {
+			marked := ChatPrompt->New();
+			for(i := 0; i < chat->Size(); i += 1;) {
+				content := chat->GetContent(i);
+				if(content->Trim()->Size() > 0) {
+					content := Marker(i);
+				};
+				marked->AddMessage(chat->GetRole(i), content);
+			};
+			return marked;
+		}
+
+		# Nil when 'prompt' is the template's prompt for this conversation with every message's words in
+		# it: 'marked', what it writes with a number in place of each message, with the words put back
+		# where the numbers stand. Else what is not written so, in words
+		method : private : Unwritten(chat : ChatPrompt, prompt : String, marked : String) ~ String {
+			# the places the template gives messages, and the text between them
+			places := IntVector->New();
+			between := Vector->New()<String>;
+			done := 0;
+			at := marked->Find(done, "90817");
+			while(at >= 0) {
+				which := -1;
+				for(i := 0; which < 0 & i < chat->Size(); i += 1;) {
+					if(Matches(marked, at, Marker(i))) {
+						which := i;
+					};
+				};
+				if(which < 0) {
+					at := marked->Find(at + 1, "90817");
+				}
+				else {
+					between->AddBack(Part(marked, done, at));
+					places->AddBack(which);
+					done := at + Marker(which)->Size();
+					at := marked->Find(done, "90817");
+				};
+			};
+			between->AddBack(Part(marked, done, marked->Size()));
+
+			# each message has a place, and the turns have theirs in order; a system prompt's can be anywhere
+			last := -1;
+			for(i := 0; i < chat->Size(); i += 1;) {
+				if(chat->GetContent(i)->Trim()->Size() > 0) {
+					first := -1;
+					each(k : places) {
+						if(first < 0 & places->Get(k) = i) {
+							first := k;
+						};
+					};
+					system := chat->GetRole(i)->Equals("system");
+					if(first < 0 | (<>system & first < last)) {
+						return What(chat->GetRole(i));
+					};
+					if(<>system) {
+						last := first;
+					};
+				};
+			};
+
+			# walk the prompt: the text between two places, the words, the next text
+			ends := IntVector->New();
+			if(Matches(prompt, 0, between->Get(0))) {
+				ends->AddBack(between->Get(0)->Size());
+			};
+			what := "the conversation";
+			each(k : places) {
+				which := places->Get(k);
+				what := What(chat->GetRole(which));
+				if(ends->Size() > 0) {
+					ends := Follow(prompt, ends, Forms(chat->GetRole(which), chat->GetContent(which)), between->Get(k + 1));
+					if(ends->Size() = 0) {
+						return what;
+					};
+				};
+			};
+			each(i : ends) {
+				if(ends->Get(i) = prompt->Size()) {
+					return Nil;
+				};
+			};
+			return what;
+		}
+
+		# where the prompt can be after one of 'forms' and then 'after', from any of 'starts'; white
+		# space around the words is the words'
+		function : private : Follow(prompt : String, starts : IntVector, forms : Vector<String>, after : String) ~ IntVector {
+			ends := IntVector->New();
+			each(i : starts) {
+				start := starts->Get(i);
+				more := true;
+				while(more) {
+					each(j : forms) {
+						form := forms->Get(j);
+						if(Matches(prompt, start, form)) {
+							stop := start + form->Size();
+							trailing := true;
+							while(trailing) {
+								if(Matches(prompt, stop, after)) {
+									Add(ends, stop + after->Size());
+								};
+								trailing := Space(prompt, stop);
+								stop += 1;
+							};
+						};
+					};
+					more := Space(prompt, start);
+					start += 1;
+				};
+			};
+			return ends;
+		}
+
+		# the ways a prompt can hold a message's words: as they are, as JSON writes them (a template's
+		# tojson), and for an answer of the model's, without the reasoning it was written after
+		function : private : Forms(role : String, content : String) ~ Vector<String> {
+			forms := Vector->New()<String>;
+			texts := Vector->New()<String>;
+			texts->AddBack(content);
+			if(role->Equals("assistant")) {
+				end := -1;
+				tags := 0;
+				own_line := false;
+				at := content->Find("</think>");
+				while(at >= 0) {
+					own_line := at = 0;
+					if(at > 0) {
+						own_line := content->Get(at - 1) = '\n';
+					};
+					tags += 1;
+					end := at + 8;
+					at := content->Find(end, "</think>");
+				};
+				# a tag an answer only speaks of ends no reasoning: it has to start its line, or be the only
+				# one of an answer that opens with <think>
+				if(end >= 0 & (own_line | (tags = 1 & content->Trim()->StartsWith("<think>")))) {
+					texts->AddBack(Part(content, end, content->Size()));
+				};
+			};
+
+			# tojson as it is, and with every letter beyond ASCII escaped
+			json := [ChatTemplate->New("{{ messages[0].content | tojson }}"),
+				ChatTemplate->New("{{ messages[0].content | tojson(ensure_ascii=true) }}")];
+			each(i : texts) {
+				both := [texts->Get(i), texts->Get(i)->Trim()];
+				each(j : both) {
+					# as it is too: white space of other scripts is the message's own, and Space knows ASCII's
+					forms->AddBack(both[j]);
+					one := ChatPrompt->New();
+					one->AddMessage("user", both[j]);
+					each(k : json) {
+						written := json[k]->Render(one, false);
+						if(written <> Nil) {
+							if(written->Size() >= 2) {
+								forms->AddBack(Part(written, 1, written->Size() - 1));
+							};
+						};
+					};
+				};
+			};
+			return forms;
+		}
+
+		function : private : What(role : String) ~ String {
+			if(role->Equals("system")) {
+				return "the system prompt";
+			};
+			return role->Equals("user") ? "a user message" : "an assistant message";
+		}
+
+		function : private : Part(text : String, begin : Int, end : Int) ~ String {
+			return end > begin ? text->SubString(begin, end - begin) : "";
+		}
+
+		function : private : Matches(text : String, at : Int, part : String) ~ Bool {
+			if(at + part->Size() > text->Size()) {
+				return false;
+			};
+			each(i : part) {
+				if(text->Get(at + i) <> part->Get(i)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : Space(text : String, at : Int) ~ Bool {
+			if(at >= text->Size()) {
+				return false;
+			};
+			c := text->Get(at);
+			if(c = ' ' | c = '\n' | c = '\r' | c = '\t') {
+				return true;
+			};
+			# of any script: a template may strip one side only, and leaves the other side's where it was
+			one := String->New();
+			one->Append(c);
+			return one->Trim()->Size() = 0;
+		}
+
+		function : private : Add(set : IntVector, value : Int) ~ Nil {
+			each(i : set) {
+				if(set->Get(i) = value) {
+					return;
+				};
+			};
+			set->AddBack(value);
+		}
+
+		function : private : Blank(text : String) ~ Bool {
+			if(text = Nil) {
+				return true;
+			};
+			return text->Size() = 0;
+		}
+
+		function : private : Now() ~ Int {
+			text := Runtime->GetProperty("runtime.uptime_ms");
+			if(text = Nil | text->IsEmpty()) {
+				return 0;
+			};
+			return text->ToInt();
+		}
+
+		function : private : Described(options : TextOptions) ~ JsonElement {
+			json := JsonElement->New(JsonElement->JsonType->OBJECT);
+			json->Insert("temperature", JsonElement->New(options->GetTemperature()));
+			json->Insert("top_k", options->GetTopK());
+			json->Insert("top_p", JsonElement->New(options->GetTopP()));
+			json->Insert("repetition_penalty", JsonElement->New(options->GetRepetitionPenalty()));
+			json->Insert("max_tokens", options->GetMaxTokens());
+			if(options->GetMaxLength() > 0) {
+				json->Insert("max_length", options->GetMaxLength());
+			};
+			# only when there are some, so that a log of a folder without them still answers
+			stop := options->GetStop();
+			if(stop <> Nil) {
+				strings := JsonElement->New(JsonElement->JsonType->ARRAY);
+				each(i : stop) {
+					strings->Add(JsonElement->New(stop[i]));
+				};
+				json->Insert("stop", strings);
+			};
+			return json;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# which model this is
+		# ------------------------------------------------------------------------------------
+
+		# the path to name the folder by: from the root, so that "." and "x/.." name the folder they
+		# lead to. A link keeps its own name, unless ".." has to be followed past it
+		function : private : Spelled(folder : String) ~ String {
+			if(folder = Nil) {
+				return folder;
+			};
+			path := Slashed(folder);
+			segments := path->Split('/');
+			each(i : segments) {
+				if(segments[i]->Equals("..")) {
+					return Full(path);
+				};
+			};
+			drive := false;
+			if(path->Size() > 1) {
+				drive := path->Get(1) = ':';
+			};
+			if(drive) {
+				# "C:name" starts from drive C's current folder
+				rooted := false;
+				if(path->Size() > 2) {
+					rooted := path->Get(2) = '/';
+				};
+				return rooted ? path : Full(path);
+			};
+			if(path->StartsWith('/')) {
+				return path;
+			};
+			current := Full(".");
+			return "{$current}{$path}";
+		}
+
+		# a path with its names as the folders list them: a volume that ignores case opens them however
+		# they are typed. A name that cannot be looked up stays as typed
+		function : private : Stored(path : String) ~ String {
+			if(path = Nil) {
+				return path;
+			};
+			slash := path->FindLast('/');
+			if(slash < 0) {
+				return path;
+			};
+			above := "";
+			if(slash > 0) {
+				above := Stored(path->SubString(slash));
+			};
+			name := path->SubString(slash + 1, path->Size() - slash - 1);
+			if(name->Size() > 0) {
+				lower := name->ToLower();
+				found : String;
+				entries := Directory->List("{$above}/");
+				each(i : entries) {
+					if(entries[i]->Equals(name)) {
+						return "{$above}/{$name}";
+					};
+					if(entries[i]->ToLower()->Equals(lower)) {
+						found := entries[i];
+					};
+				};
+				if(found <> Nil) {
+					name := found;
+				};
+			};
+			return "{$above}/{$name}";
+		}
+
+		# "owner/name" for a folder inside a Hub cache, else the folder's own name
+		function : private : NameOf(folder : String) ~ String {
+			if(folder = Nil) {
+				return "";
+			};
+			path := Slashed(folder);
+			segments := path->Split('/');
+			last := "";
+			each(i : segments) {
+				segment := segments[i];
+				if(segment->StartsWith("models--") & segment->Size() > 8) {
+					repo := segment->SubString(8, segment->Size() - 8);
+					dashes := repo->Find("--");
+					if(dashes > 0) {
+						owner := repo->SubString(dashes);
+						rest := repo->SubString(dashes + 2, repo->Size() - dashes - 2);
+						return "{$owner}/{$rest}";
+					};
+					return repo;
+				};
+				if(segment->Size() > 0 & <>segment->Equals(".") & <>segment->Equals("..")) {
+					last := segment;
+				};
+			};
+			return last;
+		}
+
+		function : private : Slashed(path : String) ~ String {
+			return path->Clone()->ReplaceAll('\\', '/');
+		}
+
+		# SetChatTemplate reads the folder's special tokens again: a file of them that is not the one of
+		# the open leaves no log able to say which model answers from here on
+		method : private : Reread() ~ Bool {
+			changed := false;
+			if(@graph_folder = Nil) {
+				return changed;
+			};
+			names := ["tokenizer_config.json", "special_tokens_map.json"];
+			each(i : names) {
+				if(<>@tokens->Find(names[i])->Equals(Held("{$@home}{$(names[i])}"))) {
+					changed := true;
+					@stale := "'{$(names[i])}' cannot be read as the model opened it: it has changed since it was opened";
+					if(@identity <> Nil) {
+						if(<>@identity->Has("changed")) {
+							@identity->Insert("changed", JsonElement->New(JsonElement->JsonType->TRUE));
+						};
+					};
+				};
+			};
+			return changed;
+		}
+
+		# what a file holds, "none" when it is not there. By its words, not its size and time, which a
+		# change within a second keeps
+		function : private : Held(path : String) ~ String {
+			if(<>File->Exists(path)) {
+				return "none";
+			};
+			digest := Cipher.Hash->SHA256File(path);
+			return digest = Nil ? "unreadable" : digest->ToHexString();
+		}
+
+		# Notes, as the model opens, which files it was made from: the program may change its current
+		# folder afterwards, or the files themselves. Nothing is read here but a cache's manifest
+		method : private : Settle() ~ Nil {
+			folder := Full(@folder);
+			@home := folder;
+			graph := Slashed(@generator->GetGraphPath());
+			slash := graph->FindLast('/');
+			@graph_folder := Full(slash < 0 ? "./" : graph->SubString(slash + 1));
+			@graph_file := slash < 0 ? graph : graph->SubString(slash + 1, graph->Size() - slash - 1);
+			# as its folder lists it: it is named in the identity
+			stored := Stored("{$@graph_folder}{$@graph_file}");
+			@graph_file := stored->SubString(@graph_folder->Size(), stored->Size() - @graph_folder->Size());
+			# names inside the folder are as they are there, others as they are from the graph's folder:
+			# the identity holds no path of this machine
+			@prefix := "";
+			if(@graph_folder->StartsWith(folder)) {
+				@prefix := Part(@graph_folder, folder->Size(), @graph_folder->Size());
+			};
+
+			@seen := Map->New()<String, String>;
+			files := Vector->New()<String>;
+			links := Vector->New()<String>;
+			ModelCache->Walk(@graph_folder, "", files, links);
+			each(file in files) {
+				See("{$@graph_folder}{$file}");
+			};
+			See("{$@graph_folder}{$@graph_file}");
+			@described := Map->New()<String, String>;
+			described := ["tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "config.json",
+				"generation_config.json", "genai_config.json", "chat_template.jinja", "chat_template.json"];
+			each(i : described) {
+				path := "{$folder}{$described[i]}";
+				if(File->Exists(path)) {
+					@described->Insert(described[i], path);
+					See(path);
+				};
+			};
+			# the two a later template reads again, small ones
+			@tokens := Map->New()<String, String>;
+			names := ["tokenizer_config.json", "special_tokens_map.json"];
+			each(i : names) {
+				@tokens->Insert(names[i], Held("{$folder}{$(names[i])}"));
+			};
+			@snapshot := Snapshot(folder, "{$@graph_folder}{$@graph_file}");
+		}
+
+		method : private : See(path : String) ~ Nil {
+			# by the name in lower case: a graph may spell a file's name as Windows will still open it
+			@seen->Insert(path->ToLower(), Stamp(path));
+		}
+
+		# what tells a file from another one at the same place: its size and its bytes, all of them up to
+		# 16 MiB and 64 blocks spread over a larger one. Not its time: File->ModifiedTime ends the VM
+		# for a time of 0 and for a link that leads nowhere
+		function : private : Stamp(path : String) ~ String {
+			size := File->Size(path);
+			if(size <= 0) {
+				return "{$size}";
+			};
+			digest : Byte[];
+			if(size <= 16 * 1024 * 1024) {
+				digest := Cipher.Hash->SHA256File(path);
+			}
+			else {
+				digest := Sampled(path, size);
+			};
+			hex := digest = Nil ? "unreadable" : digest->ToHexString();
+			return "{$size} {$hex}";
+		}
+
+		# the hash of blocks of a file, its first and last among them; Nil when it cannot be read
+		function : private : Sampled(path : String, size : Int) ~ Byte[] {
+			reader := FileReader->New(path);
+			if(<>reader->IsOpen()) {
+				return Nil;
+			};
+			block := 4096;
+			taken := Byte->New[64 * block];
+			position := 0;
+			for(i := 0; i < 64; i += 1;) {
+				at := (size - block) * i / 63;
+				# Seek moves from where the reader is
+				reader->Seek(at - position);
+				read := reader->ReadBuffer(i * block, block, taken);
+				position := read > 0 ? at + read : at;
+			};
+			reader->Close();
+			return Cipher.Hash->SHA256(taken);
+		}
+
+		# a folder's path from the root as it is stored, ending in '/'
+		function : private : Full(folder : String) ~ String {
+			full := File->GetFullName(folder);
+			full := Stored(Slashed(full ?? folder));
+			if(<>full->EndsWith('/')) {
+				full->Append('/');
+			};
+			return full;
+		}
+
+		# the graph, the files it names for its weights, and the files that describe the model, hashed
+		method : private : Identify() ~ JsonElement {
+			hashes := JsonElement->New(JsonElement->JsonType->OBJECT);
+			graph := "{$@graph_folder}{$@graph_file}";
+			Hashed(hashes, "{$@prefix}{$@graph_file}", graph);
+			if(@stale = Nil) {
+				places := ModelStore->Locations(graph);
+				if(places = Nil) {
+					@stale := "the graph cannot be read to see which files hold its weights";
+				}
+				else {
+					each(place in places) {
+						beside := ModelStore->Beside("", place);
+						if(beside = Nil) {
+							@stale := "the graph keeps weights outside its folder";
+						}
+						else {
+							Hashed(hashes, "{$@prefix}{$beside}", "{$@graph_folder}{$beside}");
+						};
+					};
+				};
+			};
+			names := @described->GetKeys()<String>;
+			each(name in names) {
+				Hashed(hashes, name, @described->Find(name));
+			};
+
+			identity := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@snapshot <> Nil) {
+				identity := @snapshot;
+			};
+			identity->Insert("sha256", hashes);
+			if(@stale <> Nil) {
+				identity->Insert("changed", JsonElement->New(JsonElement->JsonType->TRUE));
+			};
+			return identity;
+		}
+
+		# the hash of a file that is still the one that was there when the model opened
+		method : private : Hashed(into : JsonElement, name : String, path : String) ~ Nil {
+			before := @seen->Find(path->ToLower());
+			same := false;
+			if(before <> Nil & File->Exists(path)) {
+				if(before->Equals(Stamp(path))) {
+					digest := Cipher.Hash->SHA256File(path);
+					if(digest <> Nil) {
+						into->Insert(name, digest->ToHexString()->ToLower());
+						same := before->Equals(Stamp(path));
+					};
+				};
+			};
+			if(<>same) {
+				@stale := "'{$name}' cannot be read as the model opened it: it has changed since it was opened, or is behind a link to a folder";
+			};
+		}
+
+		function : private : HashText(text : String) ~ String {
+			digest := Cipher.Hash->SHA256(text->ToByteArray());
+			return digest = Nil ? "unreadable" : digest->ToHexString()->ToLower();
+		}
+
+		# the repository and commit of a snapshot that has an Objeck manifest, else Nil
+		function : private : Snapshot(folder : String, graph : String) ~ JsonElement {
+			at := folder->Find("/snapshots/");
+			if(at < 0) {
+				return Nil;
+			};
+			repo_dir := folder->SubString(at);
+			rest := folder->SubString(at + 11, folder->Size() - at - 11);
+			end := rest->Find('/');
+			if(end < 1) {
+				return Nil;
+			};
+			commit := rest->SubString(end);
+			root := "{$repo_dir}/snapshots/{$commit}/";
+			path := "{$repo_dir}/manifests/{$commit}.json";
+			if(<>graph->StartsWith(root) | <>File->Exists(path)) {
+				return Nil;
+			};
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				return Nil;
+			};
+			manifest := JsonParser->TextToElement(text);
+			if(manifest = Nil) {
+				return Nil;
+			};
+			if(manifest->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			repo := manifest->Get("repo");
+			named := manifest->Get("commit");
+			if(repo = Nil | named = Nil) {
+				return Nil;
+			};
+			if(repo->GetType() <> JsonElement->JsonType->STRING | named->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			if(<>named->GetString()->Equals(commit)) {
+				return Nil;
+			};
+
+			identity := JsonElement->New(JsonElement->JsonType->OBJECT);
+			identity->Insert("repo", repo->GetString());
+			identity->Insert("commit", commit);
+			identity->Insert("graph", graph->SubString(root->Size(), graph->Size() - root->Size()));
+			return identity;
+		}
+	}
+
+	# a local generation as it goes: a token is run when a piece is asked for
+	class : private : LocalSource implements AiSource {
+		@stream : TextStream;
+		@lock : ThreadMutex;
+		@options : TextOptions;
+		@model : String;
+		@max_tokens : Int;          # the limit that was asked for, 0 for none
+		@keep_wire : Bool;
+		@deadline_ms : Int;
+		@started : Int;
+		@left : Vector<String>;     # the options a lenient request left out
+		@over : Bool;
+		@reply : AiReply;
+
+		New(stream : TextStream, lock : ThreadMutex, options : TextOptions, model : String, keep_wire : Bool, deadline_ms : Int,
+				started : Int, left : Vector<String>) {
+			@stream := stream;
+			@lock := lock;
+			@options := options;
+			@model := model;
+			@max_tokens := options->GetMaxTokens();
+			@keep_wire := keep_wire;
+			@deadline_ms := deadline_ms;
+			@started := started;
+			@left := left;
+		}
+
+		method : public : Next() ~ AiPart {
+			while(<>@over) {
+				if(Late()) {
+					return Nil;
+				};
+
+				more := false;
+				piece : String;
+				critical(@lock) {
+					# the wait for another call's token may have used the time up
+					if(<>Past()) {
+						more := @stream->Advance();
+						piece := @stream->TakePiece();
+					};
+				};
+				# the deadline can pass while the token is made or waited for: what came then is too late
+				if(Late()) {
+					return Nil;
+				};
+				if(<>more) {
+					End();
+				};
+				if(piece <> Nil) {
+					if(piece->Size() > 0) {
+						part := AiPart->Text(piece);
+						if(@over) {
+							# the reply is here with its last piece: a stream closed now keeps it
+							part->Ends();
+						};
+						return part;
+					};
+				};
+			};
+			return Nil;
+		}
+
+		method : public : GetReply() ~ AiReply {
+			while(<>@over) {
+				Next();
+			};
+			return @reply;
+		}
+
+		method : public : Close() ~ Nil {
+			if(<>@over) {
+				@over := true;
+				@stream->Close();
+			};
+		}
+
+		function : private : Now() ~ Int {
+			text := Runtime->GetProperty("runtime.uptime_ms");
+			if(text = Nil | text->IsEmpty()) {
+				return 0;
+			};
+			return text->ToInt();
+		}
+
+		method : private : Past() ~ Bool {
+			return @deadline_ms > 0 & Now() - @started >= @deadline_ms;
+		}
+
+		# past the deadline the reply is a TIMEOUT, and true
+		method : private : Late() ~ Bool {
+			if(<>Past()) {
+				return false;
+			};
+			Fail(AiStatus->Kind->TIMEOUT, "the model call passed its deadline of {$@deadline_ms} ms");
+			return true;
+		}
+
+		method : private : Fail(kind : AiStatus->Kind, error : String) ~ Nil {
+			Done(AiReply->Failed(kind, error), Nil);
+		}
+
+		method : private : End() ~ Nil {
+			generated := @stream->GetReply();
+			if(generated = Nil) {
+				why := @stream->GetError();
+				why := why ?? "the generation ended without a reply";
+				Fail(AiStatus->Kind->PROTOCOL, "the generation failed: {$why}");
+				return;
+			};
+
+			reason := generated->GetStopReason();
+			reply := AiReply->New(generated->GetText(), Nil, reason, generated->GetInputTokens(), generated->GetOutputTokens());
+			raw := "context_length";
+			if(generated->GetStopString() <> Nil) {
+				raw := "stop_string";
+			}
+			else if(reason->Equals("end")) {
+				raw := "stop_token";
+			}
+			else if(@max_tokens > 0 & generated->GetOutputTokens() >= @max_tokens) {
+				raw := "max_tokens";
+			}
+			else if(@options->GetMaxLength() > 0 &
+					generated->GetInputTokens() + generated->GetOutputTokens() >= @options->GetMaxLength()) {
+				raw := "max_length";
+			};
+			reply->SetRawStopReason(raw);
+
+			state := JsonElement->New(JsonElement->JsonType->OBJECT);
+			state->Insert("seed", generated->GetSeed());
+			state->Insert("kv_cache", JsonElement->New(generated->IsKvCacheUsed() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
+			if(generated->GetStopString() <> Nil) {
+				state->Insert("stop_string", generated->GetStopString());
+			};
+			reply->SetRaw(state);
+			Done(reply, generated);
+		}
+
+		# the reply, its model and, for a recording, what the model was given and what it wrote
+		method : private : Done(reply : AiReply, generated : TextReply) ~ Nil {
+			@over := true;
+			reply->SetServed(@model, Nil, Nil);
+			if(@left->Size() > 0) {
+				reply->SetDropped(@left);
+			};
+
+			request : String;
+			response : String;
+			if(@keep_wire) {
+				asked := JsonElement->New(JsonElement->JsonType->OBJECT);
+				asked->Insert("model", @model);
+				asked->Insert("prompt", @stream->GetPrompt());
+				asked->Insert("temperature", JsonElement->New(@options->GetTemperature()));
+				asked->Insert("top_k", @options->GetTopK());
+				asked->Insert("top_p", JsonElement->New(@options->GetTopP()));
+				asked->Insert("repetition_penalty", JsonElement->New(@options->GetRepetitionPenalty()));
+				if(@max_tokens > 0) {
+					asked->Insert("max_tokens", @max_tokens);
+				};
+				if(@options->HasSeed()) {
+					asked->Insert("seed", @options->GetSeed());
+				};
+				stop := @options->GetStop();
+				if(stop <> Nil) {
+					list := JsonElement->New(JsonElement->JsonType->ARRAY);
+					each(i : stop) {
+						list->Add(JsonElement->New(stop[i]));
+					};
+					asked->Insert("stop", list);
+				};
+				request := asked->ToString();
+
+				if(generated <> Nil) {
+					written := JsonElement->New(JsonElement->JsonType->OBJECT);
+					# no token ids: a log takes keys out of the text, and the ids would write them again
+					written->Insert("text", generated->GetText());
+					written->Insert("stop_reason", generated->GetStopReason());
+					written->Insert("seed", generated->GetSeed());
+					response := written->ToString();
+				};
+			};
+			reply->SetWire(Nil, @model, request, response);
+			@reply := reply;
+			@stream->Close();
+		}
+	}
+}

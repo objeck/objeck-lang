@@ -214,6 +214,23 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		}
 
 		#~
+		@hidden
+		~#
+		# whether the text has the text of a special token in it
+		method : public : HoldsSpecial(text : String) ~ Bool {
+			keys := @special->GetKeys()<IntRef>;
+			each(i : keys) {
+				token := GetToken(keys->Get(i)->Get());
+				if(token <> Nil) {
+					if(token->Size() > 0 & text->Has(token)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		#~
 		Encodes text, with the tokens the tokenizer's template puts around it (a BOS, for a
 		model that has one), as Hugging Face's encode does.
 		@param text the text
@@ -2011,6 +2028,16 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@window := IntVector->New();
 			@given := 0;
 			return added;
+		}
+
+		#~
+		@hidden
+		~#
+		# what Finish would add, leaving the stream as it is
+		method : public : Peek() ~ String {
+			part := @tokenizer->DecodePart(@window, @first, @after, true);
+			stable := part->GetStable();
+			return stable <= @given ? "" : part->GetText()->SubString(@given, stable - @given);
 		}
 
 		method : Take(part : TokenizerPart) ~ String {

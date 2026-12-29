@@ -106,6 +106,7 @@ class LocalModelsTextGenerator {
 		Chats(generator);
 		StopStrings(generator);
 		Streaming(generator);
+		Kept(generator);
 		Unknown(generator);
 		Sampling(generator);
 		Options(generator);
@@ -134,7 +135,7 @@ class LocalModelsTextGenerator {
 		Report("the stop tokens are generation_config.json's and the tokenizer's, once",
 			stops->Size() = 1 & stops[0] = 258);
 		defaults := generator->GetDefaultOptions();
-		Report("do_sample false is greedy", defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 0 &
+		Report("do_sample false is greedy, with the default cap for a call that draws", defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 50 &
 			defaults->GetTopP() = 1.0 & defaults->GetRepetitionPenalty() = 1.0 & <>defaults->HasSeed() &
 			defaults->GetMaxTokens() = 0);
 
@@ -365,6 +366,25 @@ class LocalModelsTextGenerator {
 		Report("a stream closed early has no more pieces", <>stream->HasNext() & stream->Next() = Nil);
 		Report("and no reply", stream->GetReply() = Nil);
 		generator->SetChatTemplate("{% for m in messages %}{{ m.content }}{% endfor %}");
+	}
+
+	# the prompt of a stream is what was encoded, whatever the caller does with the strings
+	function : Kept(generator : TextGenerator) ~ Nil {
+		prompt := "H"->Clone();
+		stream := generator->StreamCompletion(prompt, Nil);
+		prompt->Append(" and more");
+		Same("the caller's string is not the stream's", stream->GetPrompt(), "H");
+		stream->GetPrompt()->Append(" and more");
+		Same("nor is the one it gives out", stream->GetPrompt(), "H");
+		Pieces(stream);
+		Same("the reply holds what was encoded", stream->GetReply()->GetPrompt(), "H");
+		stream->Close();
+
+		chat := ChatPrompt->New();
+		chat->AddMessage("user", "H");
+		rendered := generator->RenderChat(chat);
+		reply := generator->Chat(chat, Nil);
+		Same("RenderChat writes the prompt Chat gives the model", rendered ?? "none", reply->GetPrompt());
 	}
 
 	# ids the model has and the tokenizer does not fail the reply; a special token is left out
@@ -1184,8 +1204,8 @@ class LocalModelsTextGenerator {
 			Report("its context", generator->GetContextLength() = 48);
 			Report("its stop tokens", generator->GetStopTokenIds()->Size() = 2);
 			defaults := generator->GetDefaultOptions();
-			Report("do_sample false leaves the draws' settings out",
-				defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 0 & defaults->GetMaxTokens() = 0);
+			Report("do_sample false is greedy, and keeps the limits the file names",
+				defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 1 & defaults->GetMaxTokens() = 0);
 			reply := generator->Complete("H", Nil);
 			Same("its stop token ends the reply", reply->GetText(), "ello, world");
 			chat := ChatPrompt->New();

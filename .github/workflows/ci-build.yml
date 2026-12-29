@@ -2118,6 +2118,7 @@ jobs:
           ../../../compiler/lib_src/agent_json.obs \
           ../../../compiler/lib_src/rag.obs \
           ../../../compiler/lib_src/rag_adapters.obs \
+          ../../../compiler/lib_src/ai_api_local.obs \
           ../../../compiler/lib_src/json_rpc.obs \
           ../../../compiler/lib_src/models.obs \
           ../../../compiler/lib_src/opencv.obs \
