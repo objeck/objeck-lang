@@ -15693,9 +15693,13 @@ reply->GetText()->PrintLine();
 			Close();
 			@out->Flush();
 
+			# the response of the event that ended the stream is the body, also when it says the response failed
 			response : String;
+			ended := @events->GetEnded();
+			if(ended <> Nil) {
+				response := ended->ToString();
+			};
 			if(error = Nil & json <> Nil) {
-				response := json->ToString();
 				parsed := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(parsed)) {
 					@reply := @reader->Read(parsed);
@@ -19141,6 +19145,11 @@ reply->GetText()->PrintLine();
 
 		method : public : GetResponse() ~ JsonElement {
 			return @failed ? Nil : @response;
+		}
+
+		# the response of the event that ended the stream, also one that says it failed: the body as it came
+		method : public : GetEnded() ~ JsonElement {
+			return @response;
 		}
 	}
 

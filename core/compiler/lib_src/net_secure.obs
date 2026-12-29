@@ -1941,6 +1941,8 @@ if(client->Connect()) {
 				else {
 					socket := TCPSecureSocket->New(address, port);
 				};
+				# a refusal that was read whole is the answer, however near the time limit it came
+				rejected := false;
 				if(socket->IsOpen()) {
 					if(limits <> Nil) {
 						limits->Apply(socket);
@@ -2054,6 +2056,10 @@ if(client->Connect()) {
 						@status_msg := "WebSocket handshake refused: the reply has too many headers";
 					};
 
+					if(@status_msg <> Nil & status_line <> Nil) {
+						rejected := @status_code <> 101 | header_end;
+					};
+
 					if(@status_msg = Nil) {
 						@socket := socket;
 						# the time limit was for opening
@@ -2074,7 +2080,7 @@ if(client->Connect()) {
 					socket->Close();
 				}
 
-				if(limits <> Nil) {
+				if(limits <> Nil & <>rejected) {
 					if(limits->Remaining() <= 50) {
 						@status_msg := "timed out: the WebSocket was not opened in {$@open_ms} ms";
 					};

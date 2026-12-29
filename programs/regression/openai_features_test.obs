@@ -344,6 +344,10 @@ class MockServer from System.Concurrency.Thread {
 		if(message = Nil) {
 			return;
 		};
+		if(message->Find("m-ws-failed") > -1) {
+			Send(client, OpenAIFeaturesTest->Q("{'type':'response.failed','response':{'id':'resp_wsf','object':'response','created_at':1,'model':'m','status':'failed','error':{'code':'server_error','message':'it broke'},'output':[]}}"));
+			return;
+		};
 		if(message->Find("m-ws-echo") > -1) {
 			auth := request->GetHeader("authorization");
 			key := auth->SubString(7, auth->Size() - 7);
@@ -3003,6 +3007,24 @@ class OpenAIFeaturesTest {
 			again := socket->Generate("Name a color");
 			Check("and a replay hands them back", again->IsOk() & Same(again->GetRequestBody(), sent) & Same(again->GetResponseBody(), came),
 				again->GetError());
+			socket->Close();
+		};
+
+		# a response the server says failed: what it said of it is the body, as a finished one's is
+		socket := Socket("m-ws-failed");
+		if(socket <> Nil) {
+			log := AiLog->New();
+			socket->SetLog(log);
+			live := socket->Generate("Name a color");
+			came := live->GetResponseBody() ?? "<none>";
+			Check("a failed socket response keeps its body", <>live->IsOk() & Has(came, "resp_wsf") & Has(came, "server_error"), came);
+			socket->SetLog(AiLog->Parse(log->ToString()));
+			again := socket->Generate("Name a color");
+			handed := again->GetResponseBody() ?? "<none>";
+			told := again->GetError() ?? "<none>";
+			# an earlier check registers the word "error" as a key, which an error's body is masked of
+			Check("and a replay hands it back", <>again->IsOk() & Has(handed, "resp_wsf") & Has(handed, "it broke") & Same(told, live->GetError()),
+				"{$handed} | {$told}");
 			socket->Close();
 		};
 

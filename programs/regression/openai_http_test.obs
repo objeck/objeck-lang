@@ -175,6 +175,7 @@ class OpenAiHttpTest {
 		FromCandidate();
 		ReplayedBody();
 		LabelledAnswer();
+		FailedBody();
 		LateRefusal();
 		# the keys of this one stay secrets for the rest of the run, so it is the last
 		ProtocolWords();
@@ -963,7 +964,7 @@ class OpenAiHttpTest {
 			model->SetLog(AiLog->Load(Saved(log)));
 			reply := model->Generate("What is on the menu?");
 			Says("case {$i}: a whole answer", reply->IsOk() ? reply->GetText() : reply->GetError(), said[i]);
-			Says("case {$i}: and its body", reply->GetResponseBody() ?? "<none>", live->GetResponseBody() ?? "<none>");
+			Says("case {$i}: and its body", reply->GetResponseBody() ?? "<none>", live->GetResponseBody() ?? "<the live reply had none>");
 
 			log := AiLog->New();
 			model := Chat();
@@ -1014,6 +1015,21 @@ class OpenAiHttpTest {
 		Mock->Push(400, "application/json", Q("{'error':{'message':'bad request, Cookie: session-1a2b3c4d5'}}"));
 		model->Generate("hi");
 		Check("nor one of an error's", <>log->ToString()->Has("session-1a2b3c4d5"));
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# a streamed response the server says failed keeps what it said of it, live and replayed
+	function : FailedBody() ~ Nil {
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		PushEvents("event: response.failed\ndata: {'type':'response.failed','response':{'id':'resp_f1','object':'response','model':'m','status':'failed','error':{'code':'server_error','message':'it broke'},'output':[]}}\n\n");
+		live := Read(model->Stream("hi"));
+		came := live->GetResponseBody() ?? "<none>";
+		Check("a failed stream keeps the response as its body: {$came}", <>live->IsOk() & came->Has("resp_f1") & came->Has("server_error"));
+		model->SetLog(AiLog->Load(Saved(log)));
+		again := Read(model->Stream("hi"));
+		Says("and a replay hands it back", again->GetResponseBody() ?? "<none>", came);
 		File->Delete("openai_http_test_saved.jsonl");
 	}
 
