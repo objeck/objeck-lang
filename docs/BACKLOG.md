@@ -357,6 +357,8 @@ goes on. Remove an entry in the change that fixes it.
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
 | The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
 | The SCRFD layout check takes output groups with more rows than the input has anchors, and reads the first of them (`scrfd_decode.h`) | A padded or miswired export gives detections, or none, where it should be refused | |
+| `Image->Save` over an existing file empties it before writing, as 2026.12.0 did (`opencv.cpp`) | If the disk fills during the save, `Save` returns false and the old picture is gone | Save to a new name, then rename |
+| A detector whose graph yields NaN or infinite numbers is not rejected (`scrfd_decode.h`, `common.h`) | A numerically broken export gives bogus detections or can end the program | Use a working export |
 | The face recognizer's output size is not checked (`common.h`) | A graph that takes the same picture but returns 128 numbers is accepted as a face result | Use a 512-number ArcFace model |
 
 ## Vision: later review
