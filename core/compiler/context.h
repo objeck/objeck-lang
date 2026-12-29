@@ -977,6 +977,7 @@ std::vector<std::wstring> alt_error_method_names;
   // a '?:' or a '??' of two objects (ContextAnalyzer::ChoiceOf), and its values as they were before a conversion
   struct Choice {
     Expression* first;   // (a '??' has its receiver here, which is no expression of its own: nullptr)
+    Expression* first_key; // the receiver of a '??' that is a choice itself, or nullptr
     Type* first_type;
     Expression* second;
     Type* second_type;
@@ -989,8 +990,17 @@ std::vector<std::wstring> alt_error_method_names;
   };
   std::unordered_map<Expression*, Choice> choices;
   std::vector<Expression*> pending_choices;
+  std::unordered_map<Expression*, bool> choice_answers;   // (ChoiceKeyConverts)
+  std::wstring choice_answers_for;
   Expression* ChoiceOf(Expression* expression);
   Expression* ChoiceFor(Type* asked, Expression* expression);
+  Expression* ReceiverChoice(Type* asked, const Choice &choice);
+  Type* ReceiverType(const Choice &choice);
+  Type* ChoiceValueType(Expression* value, Type* noted);
+  bool ChoiceKeyFits(Type* asked, Expression* key);
+  bool ChoiceKeyConverts(Type* asked, Expression* key);
+  bool ChoiceKeyChanges(Expression* key);
+  void ApplyChoiceKey(Type* asked, Expression* key, const int depth);
   Expression* ChoiceConversionNode(Expression* value);
   bool TypeFitsAsked(Type* type, Type* asked);
   bool ChoiceFits(Type* asked, Expression* expression, Type* type);
@@ -1000,7 +1010,7 @@ std::vector<std::wstring> alt_error_method_names;
   void ApplyChoice(Type* asked, Expression* expression, const int depth);
   void WidenChoice(Type* asked, Expression* expression, const int depth);
   bool UnrelatedClasses(Type* first_type, Type* second_type);
-  void NoteChoice(Expression* key, Expression* first, Type* first_type, Expression* second, Type* second_type, const int depth);
+  void NoteChoice(Expression* key, Expression* first, Expression* first_key, Type* first_type, Expression* second, Type* second_type, const int depth);
   void FlushPendingChoices(size_t mark, const int depth);
 
   // returns true if expression is of integer or enum type

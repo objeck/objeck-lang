@@ -4654,6 +4654,10 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
           SymbolEntry* entry = method_call->GetEntry();
           if(variable && method_call->GetCallType() == METHOD_CALL) {
             EmitVariable(variable);
+            // 'named->As(Dog) ?? pup': the receiver's own cast, checked before the Nil test
+            if(method_call->IsOtherwiseIntrinsic() && variable->GetCastType() && variable->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+              EmitClassCast(variable);
+            }
             EmitClassCast(method_call);
           }
           // `@self?->M()`: the receiver is the instance itself. Its entry has no

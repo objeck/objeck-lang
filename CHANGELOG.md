@@ -1104,18 +1104,23 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   class asked for (or of a child of it, a class that implements it, or `Nil`) is not converted at all;
   one of a parent or an interface is converted to the class asked for and checked when the program
   runs, as `x : Dog := animal;` is. A value that is itself a `?:` or a `??` is held to the same rule, to
-  any depth and on either side: `d : Dog := no ? pup : (yes ? dog : Nil);` and
-  `r : Dog := yes ? (no ? pup : dog) : pup;` work. Two classes neither of which is the other's parent
+  any depth and in every position, the left of a `??` included: `d : Dog := no ? pup : (yes ? dog : Nil);`,
+  `r : Dog := yes ? (no ? pup : dog) : pup;`, `d : Dog := nonePup ?? dog ?? backup;` and
+  `d : Dog := (no ? pup : dog) ?? backup;` work. A `?:` or a `??` with a value that can never be of the
+  class asked for (`c ? animal : cat` for a `Dog`) is one value, converted as a whole, as before. Two classes neither of which is the other's parent
   are accepted where a class of both is asked for: `a : Animal := c ? cat : dog;` was "Invalid cast
   between classes: 'Cat' and 'Dog'", and is that still with no such class asked for. With no class
   asked for nothing changes: `x := flag ? pup : held;` and `(flag ? pup : held)->Small()` are a `Puppy`
   as before, and an overload is chosen for a `Puppy` as before.
-  Two defects in what was converted are fixed with it. A conversion of the second value went on the
+  Three defects in what was converted are fixed with it. A cast written on the receiver of a `??` was
+  dropped: `x := named->As(Dog) ?? pup;` was not checked and `x` was a `Named`; it is a `Dog` now, and
+  an object that is no `Dog` ends at the cast. A conversion of the second value went on the
   first part of a chain of calls: `x := no ? pup : holder->Self()->GetDog();` cast the `Holder`, and
   `n : Named := none ?? holder->Self()->Get();` ended with "Invalid object cast: 'Holder' to 'Named'".
   And it replaced a cast written before a call, so in `no ? dog : animal->As(Puppy)->Me()` the call ran
-  on a value that is no `Puppy`. A program that relied on either stops at the cast now. All in
-  2026.12.0 too. Test: `choice_asked_class.obs`, 454 cases drawn from a generated matrix of 18,210.
+  on a value that is no `Puppy`. A program that relied on any of the three stops at the cast now. All in
+  2026.12.0 too. Test: `choice_asked_class.obs`, 738 cases drawn from a generated matrix of 27,653; each
+  checks which object comes out.
 - **Compiler: a cast written on a value is checked whatever conversion follows it.** A value has one
   class to be cast to, and a conversion that followed a written cast took its place. With a
   `raw : Named` that holds a `Cat`, `n : Named := raw->As(Dog);` gave the `Cat` where the cast should end

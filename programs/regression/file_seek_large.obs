@@ -1,3 +1,4 @@
+# SKIP_ALLOWED: the file cannot be marked sparse on this volume
 #~
 File->Seek takes offsets of 2 GiB and more. On Windows the VM cut the offset to 32 bits
 (a C long there) before seeking: an offset of 4 GiB + 5 moved the pointer by 5 and
@@ -34,7 +35,12 @@ class FileSeekLarge {
 		if(Runtime->GetPlatform()->Has("Windows")) {
 			made := FileWriter->New(path);
 			made->Close();
-			Runtime->Command("fsutil sparse setflag \"{$path}\" >NUL 2>&1");
+			# a volume that takes no mark (FAT, some network shares) would store all 5 GiB
+			if(Runtime->Command("fsutil sparse setflag \"{$path}\" >NUL 2>&1") <> 0) {
+				File->Delete(path);
+				"SKIP: the file cannot be marked sparse on this volume, and 5 GiB would be written"->PrintLine();
+				return;
+			};
 		};
 
 		writer := FileWriter->New(path);

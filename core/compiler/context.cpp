@@ -5503,6 +5503,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
 
   method_call->SetOtherwiseIntrinsic(true);
   choices.erase(method_call);
+  choice_answers.clear();
 
   // Analyze the default argument
   const std::vector<Expression*>& args = method_call->GetCallingParameters()->GetExpressions();
@@ -5519,7 +5520,19 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     recv_type = TypeFactory::Instance()->MakeType(recv_type);
     recv_type->SetDimension(0);
   }
+  // 'named->As(Dog) ?? pup': the receiver is what its cast makes of it. The cast was dropped, unchecked and
+  // without its type: the value was a Named, and a Cat came through.
+  if(expression == method_call && method_call->GetVariable() && recv_type && recv_type->GetType() == CLASS_TYPE && recv_type->GetDimension() == 0) {
+    Variable* receiver = method_call->GetVariable();
+    Type* written = receiver->GetCastType();
+    if(written && written->GetType() == CLASS_TYPE && written->GetDimension() == 0 && (receiver->GetToClass() || receiver->GetToLibraryClass())) {
+      recv_type = TypeFactory::Instance()->MakeType(written);
+    }
+  }
   Type* default_type = GetExpressionType(default_expr, depth + 1);
+  // the receiver, when it is a '?:' or a '??' itself: 'a ?? b ?? c', '(c ? a : b) ?? d'
+  Expression* receiver_choice = expression != method_call && !expression->GetCastType() && expression->GetMethodCall() == method_call &&
+    choices.find(expression) != choices.end() ? expression : nullptr;
 
   if(recv_type && default_type) {
     // a function value is two words and is never Nil
@@ -5533,7 +5546,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     else if(recv_type->GetType() == CLASS_TYPE && default_type->GetType() == CLASS_TYPE) {
       // (one object or the other: a choice, see ChoiceOf)
       if(recv_type->GetDimension() == 0 && IsScalar(default_expr)) {
-        NoteChoice(method_call, nullptr, recv_type, default_expr, default_type, depth + 1);
+        NoteChoice(method_call, nullptr, receiver_choice, recv_type, default_expr, default_type, depth + 1);
       }
       else {
         AnalyzeClassCast(recv_type, default_expr, depth + 1);
@@ -5545,7 +5558,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     else if(default_type->GetType() == NIL_TYPE) {
       // expr->Otherwise(Nil): use expr type
       if(recv_type->GetType() == CLASS_TYPE && recv_type->GetDimension() == 0) {
-        NoteChoice(method_call, nullptr, recv_type, default_expr, default_type, depth + 1);
+        NoteChoice(method_call, nullptr, receiver_choice, recv_type, default_expr, default_type, depth + 1);
       }
     }
     else if(recv_type->GetType() != default_type->GetType() &&
@@ -5651,19 +5664,34 @@ Expression* ContextAnalyzer::ChoiceOf(Expression* expression)
   return nullptr;
 }
 
-// The choice an expression is when a class is asked for. A '??' whose receiver is no value of that class
-// ('@animal ?? @dog' for a Dog) is one value, of its receiver's class, converted as a whole.
+// The choice an expression is when a class is asked for: one whose every value can be given to that class.
+// Another is one value, of the class it has (its first value's), converted as a whole: '@animal ?? @dog' for
+// a Dog, whose receiver is no Dog, and 'c ? animal : cat' for a Dog, where no Cat is one.
 Expression* ContextAnalyzer::ChoiceFor(Type* asked, Expression* expression)
 {
   Expression* key = ChoiceOf(expression);
-  if(key) {
-    const Choice &choice = choices[key];
-    if(!choice.first && !TypeFitsAsked(choice.first_type, asked)) {
-      return nullptr;
-    }
+  return key && ChoiceKeyConverts(asked, key) ? key : nullptr;
+}
+
+// the class of the receiver of a '??' (see ChoiceValueType)
+Type* ContextAnalyzer::ReceiverType(const Choice &choice)
+{
+  if(choice.first_key && choices.find(choice.first_key) != choices.end() && choice.first_key->GetEvalType()) {
+    return choice.first_key->GetEvalType();
   }
 
-  return key;
+  return choice.first_type;
+}
+
+// the choice that is the receiver of a '??' ('a ?? b ?? c', '(c ? a : b) ?? d'), when the class asked for
+// reaches into it as it reaches the default
+Expression* ContextAnalyzer::ReceiverChoice(Type* asked, const Choice &choice)
+{
+  if(choice.first_key && choices.find(choice.first_key) != choices.end() && ChoiceKeyConverts(asked, choice.first_key)) {
+    return choice.first_key;
+  }
+
+  return nullptr;
 }
 
 // The node of a value that takes its conversion: the last call of a chain, where an assignment puts it. The
@@ -5702,19 +5730,37 @@ bool ContextAnalyzer::TypeFitsAsked(Type* type, Type* asked)
   return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, asked);
 }
 
+// The class of a value of a choice, as the choice noted it. A value that is a choice itself may have been
+// given to a class since ('a ?? cat' to an Animal): it is of that class now.
+Type* ContextAnalyzer::ChoiceValueType(Expression* value, Type* noted)
+{
+  Expression* key = ChoiceOf(value);
+  return key && key->GetEvalType() ? key->GetEvalType() : noted;
+}
+
+// whether a value is one of the class asked for with nothing converted
 bool ContextAnalyzer::ChoiceFits(Type* asked, Expression* expression, Type* type)
 {
   Expression* key = ChoiceFor(asked, expression);
   if(!key) {
+    type = expression ? ChoiceValueType(expression, type) : type;
     // (a '?:' that is no choice of two objects is no value of a class)
-    if(expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+    if(expression && !ChoiceOf(expression) && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
       return false;
     }
     return TypeFitsAsked(type, asked) && (!expression || !type || type->GetType() == NIL_TYPE || IsScalar(expression));
   }
 
-  const Choice &choice = choices[key];
-  return (choice.first ? ChoiceFits(asked, choice.first, choice.first_type) : TypeFitsAsked(choice.first_type, asked)) &&
+  return ChoiceKeyFits(asked, key);
+}
+
+bool ContextAnalyzer::ChoiceKeyFits(Type* asked, Expression* key)
+{
+  CheckStack(key);
+  const Choice choice = choices[key];
+  Expression* receiver = ReceiverChoice(asked, choice);
+  return (choice.first ? ChoiceFits(asked, choice.first, choice.first_type) :
+          receiver ? ChoiceKeyFits(asked, receiver) : TypeFitsAsked(ReceiverType(choice), asked)) &&
     ChoiceFits(asked, choice.second, choice.second_type);
 }
 
@@ -5741,31 +5787,55 @@ bool ContextAnalyzer::TypeConvertsToAsked(Type* type, Type* asked)
   return !UnrelatedClasses(type, asked);
 }
 
-// whether every value of the choice can be given to the class asked for
+// whether a value can be given to the class asked for: as it stands, or converted and checked when the program runs
 bool ContextAnalyzer::ChoiceConverts(Type* asked, Expression* expression, Type* type)
 {
-  Expression* key = ChoiceFor(asked, expression);
-  if(!key) {
-    if(expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
-      return false;
-    }
-    return ChoiceFits(asked, expression, type) || (expression && IsScalar(expression) && TypeConvertsToAsked(type, asked));
+  Expression* key = ChoiceOf(expression);
+  if(key && ChoiceKeyConverts(asked, key)) {
+    return true;
+  }
+  if(!key && expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+    return false;
   }
 
-  const Choice &choice = choices[key];
-  return (choice.first ? ChoiceConverts(asked, choice.first, choice.first_type) : TypeFitsAsked(choice.first_type, asked)) &&
-    ChoiceConverts(asked, choice.second, choice.second_type);
+  type = expression ? ChoiceValueType(expression, type) : type;
+  return (TypeFitsAsked(type, asked) && (!expression || !type || type->GetType() == NIL_TYPE || IsScalar(expression))) ||
+    (expression && IsScalar(expression) && TypeConvertsToAsked(type, asked));
+}
+
+// whether every value of a choice can (the answers are kept while the choices and the class asked for stay as they are)
+bool ContextAnalyzer::ChoiceKeyConverts(Type* asked, Expression* key)
+{
+  if(choice_answers_for != asked->GetName()) {
+    choice_answers.clear();
+    choice_answers_for = asked->GetName();
+  }
+  auto found = choice_answers.find(key);
+  if(found != choice_answers.end()) {
+    return found->second;
+  }
+
+  CheckStack(key);
+  const Choice choice = choices[key];
+  const bool first = choice.first ? ChoiceConverts(asked, choice.first, choice.first_type) :
+    (choice.first_key && choices.find(choice.first_key) != choices.end() && ChoiceKeyConverts(asked, choice.first_key)) ||
+    TypeFitsAsked(ReceiverType(choice), asked);
+  const bool answer = first && ChoiceConverts(asked, choice.second, choice.second_type);
+  choice_answers[key] = answer;
+  return answer;
 }
 
 // whether taking the choice as the class asked for undoes anything: a conversion between two classes, at any depth
 bool ContextAnalyzer::ChoiceChanges(Expression* expression)
 {
   Expression* key = ChoiceOf(expression);
-  if(!key) {
-    return false;
-  }
+  return key && ChoiceKeyChanges(key);
+}
 
-  const Choice &choice = choices[key];
+bool ContextAnalyzer::ChoiceKeyChanges(Expression* key)
+{
+  CheckStack(key);
+  const Choice choice = choices[key];
   if(choice.pending || choice.first_given || choice.second_given) {
     return true;
   }
@@ -5777,22 +5847,33 @@ bool ContextAnalyzer::ChoiceChanges(Expression* expression)
     }
   }
 
-  return (choice.first && ChoiceChanges(choice.first)) || ChoiceChanges(choice.second);
+  return (choice.first && ChoiceChanges(choice.first)) ||
+    (choice.first_key && choices.find(choice.first_key) != choices.end() && ChoiceKeyChanges(choice.first_key)) ||
+    ChoiceChanges(choice.second);
 }
 
 void ContextAnalyzer::ApplyChoice(Type* asked, Expression* expression, const int depth)
 {
   Expression* key = ChoiceFor(asked, expression);
-  if(!key) {
-    return;
+  if(key) {
+    ApplyChoiceKey(asked, key, depth);
   }
+}
+
+void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int depth)
+{
+  CheckStack(key);
   const Choice choice = choices[key];
+  Expression* receiver = ReceiverChoice(asked, choice);
   // (it stays noted, with nothing converted: a place further out may ask for another class)
   choices[key].converted = false;
   choices[key].pending = false;
 
   if(choice.first) {
     ApplyChoice(asked, choice.first, depth + 1);
+  }
+  else if(receiver) {
+    ApplyChoiceKey(asked, receiver, depth + 1);
   }
   ApplyChoice(asked, choice.second, depth + 1);
 
@@ -5807,11 +5888,11 @@ void ContextAnalyzer::ApplyChoice(Type* asked, Expression* expression, const int
   choices[key].second_given = false;
 
   // a value that is not one of the class asked for is converted to it
-  if(choice.first && !ChoiceFor(asked, choice.first) && !TypeFitsAsked(choice.first_type, asked)) {
+  if(choice.first && !ChoiceFor(asked, choice.first) && !TypeFitsAsked(ChoiceValueType(choice.first, choice.first_type), asked)) {
     AnalyzeClassCast(asked, ChoiceConversionNode(choice.first), depth + 1);
     choices[key].first_given = true;
   }
-  if(!ChoiceFor(asked, choice.second) && !TypeFitsAsked(choice.second_type, asked)) {
+  if(!ChoiceFor(asked, choice.second) && !TypeFitsAsked(ChoiceValueType(choice.second, choice.second_type), asked)) {
     AnalyzeClassCast(asked, ChoiceConversionNode(choice.second), depth + 1);
     choices[key].second_given = true;
   }
@@ -5862,10 +5943,12 @@ bool ContextAnalyzer::UnrelatedClasses(Type* first_type, Type* second_type)
  * Notes a choice of two objects (or of an object and Nil), and converts its
  * second value to the first's class
  ****************************/
-void ContextAnalyzer::NoteChoice(Expression* key, Expression* first, Type* first_type, Expression* second, Type* second_type, const int depth)
+void ContextAnalyzer::NoteChoice(Expression* key, Expression* first, Expression* first_key, Type* first_type, Expression* second, Type* second_type, const int depth)
 {
+  choice_answers.clear();
   Choice choice;
   choice.first = first;
+  choice.first_key = first_key;
   choice.first_type = first_type;
   choice.second = second;
   choice.second_type = second_type;
@@ -5911,6 +5994,7 @@ void ContextAnalyzer::FlushPendingChoices(size_t mark, const int depth)
     }
     const Choice choice = found->second;
     choices.erase(found);
+    choice_answers.clear();
     const size_t errors_before = diagnostics.ErrorCount();
     AnalyzeClassCast(choice.first_type, ChoiceConversionNode(choice.second), depth);
     if(diagnostics.ErrorCount() == errors_before) {
@@ -5965,6 +6049,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
   };
 
   choices.erase(conditional);
+  choice_answers.clear();
   if(if_type && else_type) {
     bool choice_noted = false;
     const size_t choice_errors_before = diagnostics.ErrorCount();
@@ -5985,7 +6070,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
       // The value is of the first branch's class, and the second is converted to it:
       // 'x := flag ? pup : held' is a Puppy, as it always was (see ChoiceOf)
       else {
-        NoteChoice(conditional, if_conditional, if_type, else_conditional, else_type, depth + 1);
+        NoteChoice(conditional, if_conditional, nullptr, if_type, else_conditional, else_type, depth + 1);
         choice_noted = true;
       }
     }
@@ -6006,7 +6091,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     if(!choice_noted && diagnostics.ErrorCount() == choice_errors_before && if_dimension == 0 && value_dimension(else_conditional, else_type) == 0 &&
        (if_type->GetType() == NIL_TYPE || else_type->GetType() == NIL_TYPE) &&
        (if_type->GetType() == NIL_TYPE || if_type->GetType() == CLASS_TYPE) && (else_type->GetType() == NIL_TYPE || else_type->GetType() == CLASS_TYPE)) {
-      NoteChoice(conditional, if_conditional, if_type, else_conditional, else_type, depth + 1);
+      NoteChoice(conditional, if_conditional, nullptr, if_type, else_conditional, else_type, depth + 1);
     }
     // set eval type with the dimension of the value the branches yield. Zeroing it
     // unconditionally typed a conditional over primitive arrays as a scalar, so a
