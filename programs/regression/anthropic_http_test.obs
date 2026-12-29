@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc,agent
+# EXTRA_LIBS: gen_collect,ai_api,llm_util,regex,net,net_server,json,cipher,misc,agent,agent_json
 #~
 AnthropicModel over the wire, against a local HTTPS server that speaks the
 Messages API shape: the headers a request carries (x-api-key, anthropic-version,
@@ -77,6 +77,16 @@ class AnthropicMock from HttpsRequestHandler {
 		if(key->Equals("echo-stream-5Rt8w1")) {
 			echoed := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"refused echo-stream-5Rt8w1\"}}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", echoed->ToByteArray());
+			return false;
+		};
+
+		if(key->Equals("schema-key")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_w\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"chocolate-chip or oatmeal-raisin\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"bake\",\"input\":{\"cookie\":\"chocolate-chip\"}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
+		if(key->Equals("typed-key")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_typed_answer\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"ada\\\"}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
 			return false;
 		};
 
@@ -739,6 +749,8 @@ class AnthropicHttpTest {
 		TestRecordedStream();
 		TestCutAfterStop(key);
 		TestEchoedKeys();
+		TestSchemaWords();
+		TestTypedBodies();
 
 		File->Delete(@cert);
 		File->Delete(key);
@@ -750,6 +762,35 @@ class AnthropicHttpTest {
 		"PASS"->PrintLine();
 		# ServeSecure blocks in accept; end the process after cleanup
 		Runtime->Exit(0);
+	}
+
+	# the words of a tool's schema are no credentials, though a member it describes is named like one
+	function : TestSchemaWords() ~ Nil {
+		"-- a schema is no source of credentials"->PrintLine();
+		takes := "{\"type\":\"object\",\"properties\":{\"cookie\":{\"enum\":[\"chocolate-chip\",\"oatmeal-raisin\"]}}}";
+		request := AiRequest->New("Which one?");
+		request->AddTool(AiToolSpec->New("bake", "Bakes a cookie", JsonParser->TextToElement(takes)));
+		reply := Model("schema-key")->Generate(request);
+		Check("the words are left in the reply", Same(reply->GetText(), "chocolate-chip or oatmeal-raisin"));
+		arguments := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			arguments := reply->GetToolCalls()->Get(0)->GetArguments()->ToString();
+		};
+		Check("and the schema's choice in the call: {$arguments}", Has(arguments, "chocolate-chip"));
+	}
+
+	# a typed question of an agent with a log keeps what went over the wire, as a run does
+	function : TestTypedBodies() ~ Nil {
+		"-- a typed question's record"->PrintLine();
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}");
+		log := AiLog->New();
+		agent := API.Agent.Agent->New(Model("typed-key"), API.Agent.ToolRegistry->New());
+		agent->SetLog(log);
+		value := API.AgentJson.AgentAsk->Value(agent, "Who?", schema);
+		text := log->ToString();
+		Check("the answer", Has(value->ToString(), "ada"));
+		Check("its request is kept", Has(text, "\\\"messages\\\""));
+		Check("and its answer", Has(text, "\\\"msg_typed_answer\\\""));
 	}
 
 	# the server quotes back the key each request sent

@@ -4417,7 +4417,8 @@ result->GetText()->PrintLine();
 					@tape->Asks(@model->GetName(), @model->GetSettings(), @model->PeekOptions());
 				};
 				if(@tape <> Nil & <>@replaying) {
-					@tape->Sent(AgentTool->Request(@conversation, tools));
+					going := AgentTool->Request(@conversation, tools);
+					@tape->Sent(going, @model->SentIn(going));
 				};
 
 				if(@replaying) {
@@ -5405,7 +5406,8 @@ result->GetText()->PrintLine();
 		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
 			@replayed_http_retries := 0;
 			@replayed_refused := false;
-			event := @tape->NextModel(AgentTool->Request(@conversation, tools));
+			going := AgentTool->Request(@conversation, tools);
+			event := @tape->NextModel(going, @model->SentIn(going));
 			if(event = Nil) {
 				@halt := "replay_mismatch";
 				@last_error := Redactor->Scrub(@tape->GetMismatch());

@@ -36800,6 +36800,7 @@
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sends": ["API.AI.AiReply", "API.AI.AiRest"],
 		"Sent": ["API.AI.AiLog", "API.AI.AiRest"],
+		"SentIn": ["API.AI.AiModel"],
 		"SetArguments": ["API.AI.AiToolCall"],
 		"SetArmDelayMs": ["API.Agent.Agent"],
 		"SetAssistant": ["API.AI.AiMessage"],

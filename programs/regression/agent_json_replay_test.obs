@@ -87,6 +87,13 @@ class AgentJsonReplayTest {
     name := Person->Ask(agent, "Who?")->GetName();
     Check("the model's log answers", name->Equals("kept by the model") & live->GetAskedCount() = 0);
     Check("and the agent's log records the call", log->Size() = 1);
+
+    log->Rewind();
+    live := Script("live");
+    agent := Agent->New(live, Nil);
+    agent->SetLog(log);
+    name := Person->Ask(agent, "Who?")->GetName();
+    Check("with the answer the model's log gave", name->Equals("kept by the model") & live->GetAskedCount() = 0);
   }
 
   function : Main(args : String[]) ~ Nil {

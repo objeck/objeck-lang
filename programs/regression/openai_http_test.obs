@@ -155,6 +155,8 @@ class OpenAiHttpTest {
 		Unstruck();
 		Cleartext();
 		PerCall();
+		SchemaWords();
+		NotSent();
 		PerCallService();
 
 		if(@failures > 0) {
@@ -373,7 +375,7 @@ class OpenAiHttpTest {
 		replay->SetLog(again);
 		reply := replay->Generate(Guarded());
 		Check("it replays", reply->IsOk() & again->GetMismatch() = Nil);
-		Sifted("the replayed reply", reply->GetText());
+		Says("the replayed reply", reply->GetText(), hidden);
 		File->Delete(path);
 
 		# in pieces, each value cut in two
@@ -434,6 +436,7 @@ class OpenAiHttpTest {
 		replay->SetLog(again);
 		reply := replay->Generate("is it {$token}?");
 		Check("which replays", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("with the text it had", reply->GetText(), "t=[redacted]");
 		File->Delete(path);
 
 		# and one in an item the program added to the conversation
@@ -462,6 +465,79 @@ class OpenAiHttpTest {
 		reply := Responses()->Generate("x");
 		error := reply->GetError() ?? "";
 		Check("and its error: {$error}", error->Has(later));
+	}
+
+	# a schema says what a tool takes and what an answer holds. Its member names and words are no credentials,
+	# though a member is named like one
+	function : SchemaWords() ~ Nil {
+		"-- a schema is no source of credentials"->PrintLine();
+		takes := Q("{'type':'object','properties':{'cookie':{'enum':['chocolate-chip','oatmeal-raisin']},'token':{'enum':['round-token-a','round-token-b']}},'required':['cookie']}");
+		request := AiRequest->New("Bake.");
+		request->AddTool(AiToolSpec->New("bake", "Bakes a cookie", JsonParser->TextToElement(takes)));
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'function','name':'open','parameters':{'type':'object','properties':{'password':{'enum':['vault-choice-one']}}}}]")));
+		said := "chocolate-chip oatmeal-raisin round-token-a vault-choice-one";
+		call := "{'type':'function_call','id':'fc_1','call_id':'c1','name':'bake','arguments':'{\\'cookie\\':\\'chocolate-chip\\',\\'token\\':\\'round-token-a\\'}','status':'completed'}";
+		Push(Response("[" + Message(said) + "," + call + "]"));
+		reply := Responses()->Generate(request);
+		Says("words of a tool's schema", reply->GetText(), said);
+		arguments := "<none>";
+		calls := reply->GetToolCalls();
+		if(calls->Size() = 1) {
+			arguments := calls->Get(0)->GetArguments()->ToString();
+		};
+		Check("and a call's arguments: {$arguments}", arguments->Has("chocolate-chip") & arguments->Has("round-token-a"));
+
+		answer := Q("{'type':'object','properties':{'secret':{'enum':['open-sesame-word','shut-word-two']}},'required':['secret']}");
+		request := AiRequest->New("Which?");
+		request->GetOptions()->SetSchema("which", JsonParser->TextToElement(answer));
+		said := Q("{'secret':'open-sesame-word'}");
+		Push(Response("[" + Message("{\\'secret\\':\\'open-sesame-word\\'}") + "]"));
+		reply := Responses()->Generate(request);
+		Says("words of an answer's schema", reply->GetText(), said);
+	}
+
+	# a header that another of the tool's settings replaces is not sent, and neither is an item that came before
+	# a reply the server keeps: the call hides neither
+	function : NotSent() ~ Nil {
+		"-- what is not sent is not hidden"->PrintLine();
+		path := "openai_http_test_unsent.jsonl";
+		said := "Deploy to production-eu";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("X-Workspace", "production-eu");
+		server->Set("headers", JsonParser->TextToElement(Q("{'X-Team':'blue-route'}")));
+		request := AiRequest->New("Where to?");
+		request->AddHostedTool(server);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(said) + "]"));
+		reply := model->Generate(request);
+		Says("a header the tool's raw headers replaced", reply->GetText(), said);
+		sent := reply->GetRequestBody() ?? "";
+		Check("which went with the others", sent->Has("blue-route") & <>sent->Has("production-eu"));
+		Check("saved", log->Save(path));
+		replay := Responses();
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		Says("replayed", reply->GetText(), said);
+		File->Delete(path);
+
+		conversation := AiConversation->New();
+		conversation->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_3','approve':true,'api_key':'item-kept-by-server-gggg'}")));
+		Push(Response("[" + Message("approved") + "]"));
+		reply := Responses()->Generate(AiRequest->New(conversation));
+		conversation->AddAssistant(reply, "openai-responses");
+		conversation->AddUser("and now?");
+		request := AiRequest->New(conversation)->SetPreviousReplyId("resp_1");
+		said := "was item-kept-by-server-gggg";
+		Push(Response("[" + Message(said) + "]"));
+		model := Responses();
+		model->SetLog(AiLog->New());
+		reply := model->Generate(request);
+		sent := reply->GetRequestBody() ?? "";
+		Check("an item the server has is not sent again", sent->Has("and now?") & <>sent->Has("mcp_approval_response"));
+		Says("and is not hidden", reply->GetText(), said);
 	}
 
 	# a hosted server with a header the credential rule names, one under a name of the program's own, and, written

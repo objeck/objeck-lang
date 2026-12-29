@@ -4544,6 +4544,14 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 	}
 
 	#~
+	@hidden
+	~#
+	# a model that sends the body BuildBody builds, which is where AiModel reads what a call sends
+	interface AiBodyBuilder {
+		method : virtual : public : BuildBody(request : AiRequest) ~ JsonElement;
+	}
+
+	#~
 	One model, behind the one call every provider answers. A model turns the neutral request into its
 	provider's, sends it and turns the answer back into an AiReply. Generate does what every model
 	shares and calls Exchange, which each model writes. To put a model of your own behind it, derive
@@ -4571,6 +4579,7 @@ class Echo from AiModel {
 		@refuses : Vector<String>;   # of those, what a script was told to refuse
 		@chunk : Int;                # characters of text in one piece of a stream, 0 for all
 		@always_thinks : Bool;       # the API takes the thinking option and has no way to have none
+		@builds : AiBodyBuilder;     # the model itself, when what it sends is what BuildBody builds; else Nil
 		@hand_choice : Bool;         # tool_choice can name or require a tool written in the raw "tools" option
 		@typed_first : Bool;         # one list of tools goes out: a request's own raw list, else its typed tools, else the model's raw
 
@@ -4708,6 +4717,24 @@ class Echo from AiModel {
 		}
 
 		#~
+		@hidden
+		~#
+		# what a call of this model's for 'request' sends as credentials, which a log strikes from the call's
+		# record. The models here read it from the body they send; of a model that sends in its own way, it is
+		# what the request and the model's options hold
+		method : public : SentIn(request : AiRequest) ~ Vector<String> {
+			if(@builds <> Nil) {
+				return AiKeys->Sent(@builds->BuildBody(request), request);
+			};
+			found := AiKeys->Credentials(request);
+			more := AiKeys->Credentials(@options);
+			each(i : more) {
+				found->AddBack(more->Get(i));
+			};
+			return found;
+		}
+
+		#~
 		Sends a request and returns the model's reply
 		@param request the conversation and the tools
 		@return the reply, never Nil: IsOk() says whether the call worked and GetError() why it did not
@@ -4744,9 +4771,11 @@ class Echo from AiModel {
 			name := GetName();
 			settings := log->WithOptions(name, GetSettings(), @options);
 			if(log->IsReplaying()) {
-				return log->Replay(name, settings, request, @options);
+				return log->Replay(name, settings, request, @options, SentIn(request));
 			};
-			asked := log->Ask(request, @options);
+			asked := log->Ask(request, @options, SentIn(request));
+			# the body and the answer are kept for the record, as for a call of the model's own log
+			request->SetRecorder(log);
 			reply := Generate(request);
 			if(<>log->Answer(asked, name, settings, reply)) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "the call was sent and answered, but an agent's run used its log on another thread meanwhile, so the call could not be recorded and its answer is not given: wait for the run");
@@ -5018,11 +5047,11 @@ class Echo from AiModel {
 				name := GetName();
 				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
-					recorded := log->Replay(name, settings, request, @options);
+					recorded := log->Replay(name, settings, request, @options, SentIn(asks));
 					recorded->Expect(schema);
 					return recorded;
 				};
-				asked := log->Ask(request, @options);
+				asked := log->Ask(request, @options, SentIn(asks));
 			};
 
 			if(stream <> Nil) {
@@ -9511,7 +9540,7 @@ model := ScriptedModel->New(script);
 			found := Vector->New()<String>;
 			Configured(body, found);
 			if(request <> Nil) {
-				Carried(request, found);
+				Carried(body, request, found);
 			};
 			return found;
 		}
@@ -9559,7 +9588,7 @@ model := ScriptedModel->New(script);
 					};
 				};
 			};
-			Carried(request, found);
+			Carried(Nil, request, found);
 			Credentials(request->PeekOptions(), found);
 			return found;
 		}
@@ -9588,15 +9617,19 @@ model := ScriptedModel->New(script);
 		}
 
 		# what a request holds that its body does not tell apart: the items the program added to the conversation,
-		# and the headers of a hosted server under a name of the program's own
-		function : private : Carried(request : AiRequest, found : Vector<String>) ~ Nil {
+		# and the headers of a hosted server under a name of the program's own. Only those 'body' holds went: a
+		# serializer leaves out what came before a reply the server keeps, and a tool's raw member replaces its
+		# typed one. 'body' is Nil for a request no body is read from
+		function : private : Carried(body : JsonElement, request : AiRequest, found : Vector<String>) ~ Nil {
 			conversation := request->GetConversation();
 			if(conversation <> Nil) {
 				entries := conversation->GetEntries();
 				each(i : entries) {
 					item := entries->Get(i)->GetItem();
 					if(item <> Nil) {
-						Given(Nil, item, found);
+						if(body = Nil | Holds(body, item)) {
+							Given(Nil, item, found);
+						};
 					};
 				};
 			};
@@ -9607,7 +9640,9 @@ model := ScriptedModel->New(script);
 					name := headers->Get(j);
 					value := headers->Get(j + 1)->Trim();
 					if(<>AiEndpoint->IsSecretName(name) & <>IsPlainHeader(name) & value->Size() >= 8) {
-						Add(value, found);
+						if(body = Nil | HoldsHeader(body, name, value)) {
+							Add(value, found);
+						};
 					};
 				};
 			};
@@ -9623,6 +9658,64 @@ model := ScriptedModel->New(script);
 			return lower->Equals("accept") | lower->Equals("accept-encoding") | lower->Equals("accept-language")
 				| lower->Equals("cache-control") | lower->Equals("content-type") | lower->Equals("user-agent")
 				| lower->Equals("idempotency-key") | lower->Equals("x-idempotency-key");
+		}
+
+		# whether this very element is somewhere in 'json'
+		function : private : Holds(json : JsonElement, element : JsonElement) ~ Bool {
+			if(json = Nil) {
+				return false;
+			};
+			if(json = element) {
+				return true;
+			};
+			if(AiJs->IsObject(json)) {
+				names := json->GetNames();
+				each(i : names) {
+					if(Holds(json->Get(names->Get(i)), element)) {
+						return true;
+					};
+				};
+			};
+			if(AiJs->IsArray(json)) {
+				for(i := 0; i < json->Size(); i += 1;) {
+					if(Holds(json->Get(i), element)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		# whether headers somewhere in 'json' give 'name' this value
+		function : private : HoldsHeader(json : JsonElement, name : String, value : String) ~ Bool {
+			if(json = Nil) {
+				return false;
+			};
+			if(AiJs->IsObject(json)) {
+				headers := json->Get("headers");
+				if(AiJs->IsObject(headers)) {
+					sent := headers->Get(name);
+					if(AiJs->IsString(sent)) {
+						if(sent->GetString()->Trim()->Equals(value)) {
+							return true;
+						};
+					};
+				};
+				names := json->GetNames();
+				each(i : names) {
+					if(HoldsHeader(json->Get(names->Get(i)), name, value)) {
+						return true;
+					};
+				};
+			};
+			if(AiJs->IsArray(json)) {
+				for(i := 0; i < json->Size(); i += 1;) {
+					if(HoldsHeader(json->Get(i), name, value)) {
+						return true;
+					};
+				};
+			};
+			return false;
 		}
 
 		# the credentials of a request body, where a program configures them: every member but the conversation,
@@ -9664,6 +9757,11 @@ model := ScriptedModel->New(script);
 				return;
 			};
 			if(name <> Nil) {
+				# what a tool takes and what an answer holds are described there, not given: nothing in the
+				# description is a credential, whatever its members are called
+				if(Describes(name, value)) {
+					return;
+				};
 				credential := credential | AiLog->IsHeaderName(name);
 			};
 
@@ -9735,6 +9833,18 @@ model := ScriptedModel->New(script);
 					Secret(value->GetString(), found);
 				};
 			};
+		}
+
+		# whether this member is a tool's or an answer's schema, by where it stands and what it holds
+		function : private : Describes(name : String, value : JsonElement) ~ Bool {
+			if(<>AiJs->IsObject(value)) {
+				return false;
+			};
+			place := name->Equals("parameters") | name->Equals("input_schema") | name->Equals("inputSchema")
+				| name->Equals("schema") | name->Equals("format") | name->Equals("parametersJsonSchema")
+				| name->Equals("responseSchema") | name->Equals("responseJsonSchema");
+			return place & (IsSchema(value) | value->Has("properties") | value->Has("anyOf") | value->Has("oneOf")
+				| value->Has("allOf") | value->Has("$ref") | value->Has("$defs"));
 		}
 
 		# whether an object is a JSON Schema: its "type" is one of a schema's, or a list of them, in either case
@@ -10056,7 +10166,7 @@ while(stream->HasNext()) {
 reply := stream->GetReply();
 ```
 	~#
-	class AnthropicModel from AiModel {
+	class AnthropicModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@key : String;
 		@standard : AiEndpoint;
@@ -10073,6 +10183,7 @@ reply := stream->GetReply();
 			Parent(["max_tokens", "temperature", "top_p", "top_k", "stop", "effort", "thinking", "thinking_budget",
 				"service_tier", "tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools",
 				"strict_tools", "stream"]);
+			@builds := @self;
 			@model := model;
 			@key := key;
 			@standard := AiEndpoint->Anthropic();
@@ -10087,6 +10198,7 @@ reply := stream->GetReply();
 			Parent(["max_tokens", "temperature", "top_p", "top_k", "stop", "effort", "thinking", "thinking_budget",
 				"service_tier", "tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools",
 				"strict_tools", "stream"]);
+			@builds := @self;
 			@model := model;
 			@standard := AiEndpoint->Anthropic();
 			@max_tokens := 4096;
@@ -12823,7 +12935,7 @@ while(stream->HasNext()) {
 };
 ```
 	~#
-	class OpenAIChatModel from AiModel {
+	class OpenAIChatModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@key : String;
 		@standard : AiEndpoint;
@@ -12841,6 +12953,7 @@ while(stream->HasNext()) {
 			Parent(["max_tokens", "temperature", "top_p", "seed", "stop", "effort", "verbosity", "frequency_penalty",
 				"presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice", "parallel_tool_calls",
 				"schema", "set", "parts", "strict_tools", "grammar_tools", "store", "stream"]);
+			@builds := @self;
 			@model := model;
 			@hand_choice := true;
 			@typed_first := true;
@@ -12856,6 +12969,7 @@ while(stream->HasNext()) {
 			Parent(["max_tokens", "temperature", "top_p", "seed", "stop", "effort", "verbosity", "frequency_penalty",
 				"presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice", "parallel_tool_calls",
 				"schema", "set", "parts", "strict_tools", "grammar_tools", "store", "stream"]);
+			@builds := @self;
 			@model := model;
 			@hand_choice := true;
 			@typed_first := true;
@@ -13672,7 +13786,7 @@ reply := model->Generate(request);
 reply->GetText()->PrintLine();
 ```
 	~#
-	class OpenAIModel from AiModel {
+	class OpenAIModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@key : String;
 		@standard : AiEndpoint;
@@ -13689,6 +13803,7 @@ reply->GetText()->PrintLine();
 			Parent(["max_tokens", "temperature", "top_p", "effort", "thinking", "verbosity", "logprobs", "service_tier",
 				"tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools", "strict_tools",
 				"grammar_tools", "previous_reply_id", "store", "background", "conversation_id", "stream"]);
+			@builds := @self;
 			@model := model;
 			@hand_choice := true;
 			@key := key;
@@ -13703,6 +13818,7 @@ reply->GetText()->PrintLine();
 			Parent(["max_tokens", "temperature", "top_p", "effort", "thinking", "verbosity", "logprobs", "service_tier",
 				"tool_choice", "parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools", "strict_tools",
 				"grammar_tools", "previous_reply_id", "store", "background", "conversation_id", "stream"]);
+			@builds := @self;
 			@model := model;
 			@hand_choice := true;
 			@standard := AiEndpoint->OpenAI();
@@ -19516,7 +19632,7 @@ while(stream->HasNext()) {
 reply := stream->GetReply();
 ```
 	~#
-	class GeminiModel from AiModel {
+	class GeminiModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@key : String;
 		@standard : AiEndpoint;
@@ -19534,6 +19650,7 @@ reply := stream->GetReply();
 			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "effort", "thinking", "thinking_budget",
 				"frequency_penalty", "presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice",
 				"schema", "set", "parts", "items", "hosted_tools", "cached_content", "stream"]);
+			@builds := @self;
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -19550,6 +19667,7 @@ reply := stream->GetReply();
 			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "effort", "thinking", "thinking_budget",
 				"frequency_penalty", "presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice",
 				"schema", "set", "parts", "items", "hosted_tools", "cached_content", "stream"]);
+			@builds := @self;
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -20761,7 +20879,7 @@ request := AiRequest->New("And the next one?")->SetPreviousReplyId(first->GetId(
 model->Generate(request)->GetText()->PrintLine();
 ```
 	~#
-	class GeminiInteractionModel from AiModel {
+	class GeminiInteractionModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@key : String;
 		@standard : AiEndpoint;
@@ -20776,6 +20894,7 @@ model->Generate(request)->GetText()->PrintLine();
 		New(model : String, key : String) {
 			Parent(["max_tokens", "seed", "stop", "effort", "thinking", "service_tier", "tool_choice", "schema", "set",
 				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"], true);
+			@builds := @self;
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -20791,6 +20910,7 @@ model->Generate(request)->GetText()->PrintLine();
 		New(model : String) {
 			Parent(["max_tokens", "seed", "stop", "effort", "thinking", "service_tier", "tool_choice", "schema", "set",
 				"parts", "items", "hosted_tools", "previous_reply_id", "store", "background", "stream"], true);
+			@builds := @self;
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -24935,7 +25055,7 @@ while(stream->HasNext()) {
 };
 ```
 	~#
-	class OllamaModel from AiModel {
+	class OllamaModel from AiModel implements AiBodyBuilder {
 		@model : String;
 		@standard : AiEndpoint;
 		@max_tokens : Int;
@@ -24953,6 +25073,7 @@ while(stream->HasNext()) {
 		New(model : String) {
 			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "frequency_penalty", "presence_penalty",
 				"logprobs", "thinking", "effort", "schema", "set", "parts", "items", "completion", "stream"]);
+			@builds := @self;
 			@model := model;
 			@standard := AiEndpoint->Ollama();
 			@runner := Map->New()<String, JsonElement>;
@@ -27485,7 +27606,6 @@ if(log->GetMismatch() <> Nil) {
 		@owner : Int;
 		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
 		@call_secrets : Vector<String>;   # what the call being recorded or compared sends as credentials (AiKeys->Credentials)
-		@model_secrets : Vector<String>;  # of those, what the model's own options hold, for an agent's run
 		@version : Int;                  # 3, or 2 for a tape that was loaded
 		@lock : ThreadMutex;             # direct calls come from any thread
 		@running : Bool;                 # an agent's run is on: it writes the model calls
@@ -28056,7 +28176,6 @@ if(log->GetMismatch() <> Nil) {
 			@asked := 0;
 			@mismatch := Nil;
 			@call_secrets := Nil;
-			@model_secrets := Nil;
 			@head := Nil;
 			@held := false;
 			@owner := Thread->GetCurrentId();
@@ -28148,8 +28267,6 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# what the model of an agent's run asks with, taken before each call
 		method : public : Asks(name : String, settings : String, options : AiOptions) ~ Nil {
-			@model_secrets := AiKeys->Credentials(options);
-			@call_secrets := @model_secrets;
 			full := WithOptions(name, settings, options);
 			if(full <> Nil) {
 				Settings(full);
@@ -30291,11 +30408,11 @@ if(log->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : Sent(request : AiRequest) ~ Nil {
+		method : public : Sent(request : AiRequest, sends : Vector<String>) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
-			Asked(request);
+			Asked(request, sends);
 		}
 
 		# 'first' with what is in 'second' added, either of which may be Nil
@@ -30315,8 +30432,8 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		# reads the request that is about to go out, whichever thread asks
-		method : private : Asked(request : AiRequest) ~ Nil {
-			@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
+		method : private : Asked(request : AiRequest, sends : Vector<String>) ~ Nil {
+			@call_secrets := sends;
 			@sent_same := Int->New[1];
 			@sent := Messages(request, @sent_same);
 			@sent_head := Head(request);
@@ -31234,7 +31351,6 @@ if(log->GetMismatch() <> Nil) {
 					@runs += 1;
 					# what an earlier call sent is not this run's
 					@call_secrets := Nil;
-					@model_secrets := Nil;
 				};
 			};
 		}
@@ -31316,10 +31432,10 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# a direct call that is about to go out: the system prompt and the tools, then each message, as a replay
 		# compares them. Read before the model is asked, which is handed the conversation itself
-		method : public : Ask(request : AiRequest, options : AiOptions) ~ Vector<String> {
+		method : public : Ask(request : AiRequest, options : AiOptions, sends : Vector<String>) ~ Vector<String> {
 			asked := Vector->New()<String>;
 			critical(@lock) {
-				@call_secrets := Together(AiKeys->Credentials(request), AiKeys->Credentials(options));
+				@call_secrets := sends;
 				gave_up := @gave_up;
 				head := Head(request);
 				messages := Described(request);
@@ -31405,11 +31521,10 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# the recorded answer to a direct call, never Nil: a failure of the kind CONFIG when the call is not
 		# the one the recording has
-		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions) ~ AiReply {
+		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions, sends : Vector<String>) ~ AiReply {
 			reply : AiReply;
 			critical(@lock) {
-				@model_secrets := AiKeys->Credentials(options);
-				@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
+				@call_secrets := sends;
 				SettingsOf(name, settings);
 				event : JsonElement;
 				why : String;
@@ -31428,7 +31543,7 @@ if(log->GetMismatch() <> Nil) {
 					};
 				}
 				else {
-					event := NextModel(request);
+					event := NextModel(request, sends);
 					if(event <> Nil) {
 						if(event->Has("deep")) {
 							Fail("a text of this call was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
@@ -31458,7 +31573,6 @@ if(log->GetMismatch() <> Nil) {
 			critical(@lock) {
 				# an embedding call sends no credential in its body, and an earlier call's are not its own
 				@call_secrets := Nil;
-				@model_secrets := Nil;
 				gave_up := @gave_up;
 				text := Embedding(request);
 				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
@@ -31597,7 +31711,6 @@ if(log->GetMismatch() <> Nil) {
 			made : AiEmbeddings;
 			critical(@lock) {
 				@call_secrets := Nil;
-				@model_secrets := Nil;
 				SettingsOf(name, settings);
 				asked := Embedding(request);
 				event : JsonElement;
@@ -32069,8 +32182,8 @@ if(log->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : NextModel(request : AiRequest) ~ JsonElement {
-			@call_secrets := Together(AiKeys->Credentials(request), @model_secrets);
+		method : public : NextModel(request : AiRequest, sends : Vector<String>) ~ JsonElement {
+			@call_secrets := sends;
 			@asked += 1;
 			call := @asked;
 			event := Take("model", "the model is asked (call {$call})");

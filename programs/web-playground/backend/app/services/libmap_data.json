@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiEventFeed", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiModels", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "OpenAIModel", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
+    "API.AI": ["AiBodyBuilder", "AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiEventFeed", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiModels", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "OpenAIModel", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_hub": {
