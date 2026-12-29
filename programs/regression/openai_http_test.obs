@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai_api,llm_util,regex,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 # TIMEOUT: 180
 #~
 API.AI's OpenAI models over the wire, against a mock on loopback that speaks OpenAI's shapes: OpenAIModel
@@ -7,9 +7,17 @@ comes back; the custom tools that take text; the factory AiModels; and a replay 
 cut-off and unfinished replies are refused, and what the API cannot say is refused before anything is sent. No
 key and no network beyond loopback are used.
 ~#
-use API.AI;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem, System.IO.Net;
+
+class Lookup implements AgentToolHandler {
+	New() {}
+
+	method : public : Run(arguments : JsonElement) ~ String {
+		return "up";
+	}
+}
 
 class Mock {
 	@port : static : Int;
@@ -159,13 +167,14 @@ class OpenAiHttpTest {
 		NotSent();
 		PerCallService();
 		CallerData();
-		# the keys of this one stay secrets for the rest of the run, so it is the last
-		ProtocolWords();
 		Guesses();
 		StandInKey();
+		Replays();
 		HeaderNames();
 		Reasoning();
 		LateRefusal();
+		# the keys of this one stay secrets for the rest of the run, so it is the last
+		ProtocolWords();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -361,7 +370,8 @@ class OpenAiHttpTest {
 
 	# what a call sends as a credential is hidden in that call's outputs: the reply, its pieces, the kept bodies, an
 	# error, the saved log and its replay. What it does not send as one is left as it is, and so is a later call.
-	# c is under a name that does not say it is a credential: a guess, hidden from the records and errors alone
+	# c is under a name that does not say it is a credential: a guess, hidden from the records of what was asked
+	# and from errors alone
 	function : PerCall() ~ Nil {
 		"-- what a call sends as a credential is hidden, from that call alone"->PrintLine();
 		echoed := "h=call-only-header-aaaa c=call-only-custom-bbbb v=call-only-value-cccc w=routing-east-1 o=order-1042";
@@ -377,8 +387,15 @@ class OpenAiHttpTest {
 		Sifted("the kept request", reply->GetRequestBody());
 		Sifted("the kept answer", reply->GetResponseBody());
 		Check("saved", log->Save(path));
-		saved := System.IO.Filesystem.FileReader->ReadFile(path);
-		Sifted("the saved log", saved);
+		# what the log was asked holds no credential, and its answer is the one the program got, c and all
+		saved := System.IO.Filesystem.FileReader->ReadFile(path) ?? "";
+		Check("the saved log holds no credential", saved->Size() > 0 & <>saved->Has("call-only-header-aaaa")
+			& <>saved->Has("call-only-value-cccc"));
+		lines := saved->Split("\n");
+		event := lines->Size() > 1 ? JsonParser->TextToElement(lines[1]) : Nil;
+		Sifted("the logged request", At(event, "request"));
+		Sifted("the logged tools", At(event, "head"));
+		Says("the logged answer", At(event, "text"), hidden);
 		replay := Responses();
 		again := AiLog->Load(path);
 		replay->SetLog(again);
@@ -688,8 +705,6 @@ class OpenAiHttpTest {
 		Given("a whole reply", reply->GetToolCalls(), kept);
 		Says("its own form", At(reply->GetRaw(), "output/1/arguments"), Arguments(kept));
 		Check("saved", log->Save(path));
-		written := FileReader->ReadFile(path) ?? "";
-		Check("a log holds no guess", written->Size() > 0 & <>written->Has("production-eu") & <>written->Has("janedoe01"));
 		again := AiLog->Load(path);
 		model->SetLog(again);
 		reply := model->Generate(request);
@@ -1008,8 +1023,9 @@ class OpenAiHttpTest {
 		replay := Responses();
 		replay->SetLog(again);
 		reply := replay->Generate(request);
-		Check("it replays: {$reply->GetError()}", reply->IsOk() & again->GetMismatch() = Nil);
-		Says("replayed", reply->GetText(), hidden);
+		# the log holds the key in no place, the answer's status included, so that answer is not handed back
+		Check("the log holds no status that spells the key: {$reply->GetError()}", <>reply->IsOk() &
+			reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetError()->Has("does not keep") & again->GetMismatch() <> Nil);
 		File->Delete(path);
 
 		message := Message(said);
@@ -2044,6 +2060,235 @@ class OpenAiHttpTest {
 		Says("with a log, the words stay", reply->GetText(), "ollama runs");
 		wire := reply->GetResponseBody() ?? "";
 		Check("and the recorded body strikes it as before", wire->Has("[redacted] runs"));
+		recorded->SetLog(AiLog->Load(Saved(log)));
+		reply := recorded->Generate("hi");
+		Says("and in a replay", reply->IsOk() ? reply->GetText() : reply->GetError(), "ollama runs");
+	}
+
+	function : Refused(what : String, reply : AiReply, log : AiLog, secret : String) ~ Nil {
+		error := reply->IsOk() ? "answered: " + reply->GetText() : reply->GetError();
+		Check("{$what} is refused: {$error}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG
+			& error->Has("can't be replayed") & error->Has("does not keep") & <>error->Has(secret) & log->GetMismatch() <> Nil);
+	}
+
+	function : Saved(log : AiLog) ~ String {
+		path := "openai_http_test_saved.jsonl";
+		File->Delete(path);
+		Check("saved", log->Save(path));
+		return path;
+	}
+
+	# a replayed answer is the live one: its text, its tool calls' arguments, its own form, a typed answer and
+	# an agent's run, with a stand-in key however it was given, and with a value only guessed to be a secret
+	function : Replays() ~ Nil {
+		"-- a replay is the answer that was given"->PrintLine();
+		word := ["ollama", "ollama", "ollama", "janedoe01"];
+		how := ["SetKey", "the constructor", "a header", "an address parameter"];
+		each(i : how) {
+			said := "{$word[i]} runs {$word[i]}";
+			message := "{'role':'assistant','content':'{$said}','tool_calls':[{'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'{$word[i]}\\'}'}}]}";
+			request := AiRequest->New("Where does {$word[i]} run?");
+			request->AddTool(Weather());
+
+			log := AiLog->New();
+			model := Stand(i);
+			model->SetLog(log);
+			Push(Completion(message, "tool_calls"));
+			live := model->Generate(request);
+			Heard("{$how[i]}, live", live, said, word[i]);
+			model := Stand(i);
+			model->SetLog(AiLog->Load(Saved(log)));
+			Heard("{$how[i]}, replayed", model->Generate(request), said, word[i]);
+
+			log := AiLog->New();
+			model := Stand(i);
+			model->SetLog(log);
+			events := Chunk("{'role':'assistant','content':'{$said}'}", "null");
+			events += Chunk("{'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'{$word[i]}\\'}'}}]}", "null");
+			PushEvents(events + Chunk("{}", "'tool_calls'") + "data: [DONE]\n\n");
+			reply := Read(model->Stream(request));
+			Says("{$how[i]}, streamed", @pieces, said);
+			model := Stand(i);
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := Read(model->Stream(request));
+			Says("{$how[i]}, a replayed stream", @pieces, said);
+			Says("{$how[i]}, and its reply", reply->GetText(), said);
+		};
+
+		# a typed answer
+		schema := JsonParser->TextToElement(Q("{'type':'object','properties':{'host':{'type':'string'}},'required':['host']}"));
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			model := Stand(0);
+			model->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':'{\\'host\\':\\'ollama\\'}'}", "stop"));
+			};
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			host := outcome->IsOk() ? At(outcome->GetValue(), "host") : outcome->GetError();
+			Says("a typed answer, pass {$pass}", host, "ollama");
+			log := AiLog->Load(Saved(log));
+		};
+
+		# an agent's run
+		registry := ToolRegistry->New();
+		registry->Add(AgentTool->New("lookup", "Looks a host up", Schema(), Lookup->New()->As(AgentToolHandler)));
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			agent := Agent->New(Stand(2), registry);
+			agent->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':'Asking ollama.','tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{\\'city\\':\\'ollama\\'}'}}]}", "tool_calls"));
+				Push(Completion("{'role':'assistant','content':'ollama is running'}", "stop"));
+			};
+			result := agent->Run("Is ollama running?");
+			Says("an agent, pass {$pass}: its answer", result->GetText(), "ollama is running");
+			arguments := "<none>";
+			said := "<none>";
+			steps := result->GetSteps();
+			if(steps->Size() > 0) {
+				results := steps->Get(0)->GetResults();
+				if(results->Size() > 0) {
+					arguments := results->Get(0)->GetArguments();
+				};
+				said := steps->Get(0)->GetReply()->GetText();
+			};
+			Check("an agent, pass {$pass}: its call's arguments: {$arguments}", arguments->Has("\"ollama\""));
+			Says("an agent, pass {$pass}: the step's words", said, "Asking ollama.");
+			log := AiLog->Load(Saved(log));
+		};
+
+		# what a log never holds: a key of 8 characters or more, and a secret the program registered
+		Redactor->Add("registered-secret-0042");
+		log := AiLog->New();
+		model := Stand(0);
+		model->SetEndpoint(Endpoint()->SetKey("eight888"));
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'eight888 and registered-secret-0042 and sk-abcdefghijklmnopqrstu'}", "stop"));
+		live := model->Generate("hi");
+		written := log->ToString();
+		Check("no long key is written", <>written->Has("eight888") & <>written->Has("registered-secret-0042")
+			& <>written->Has("sk-abcdefghijklmnopqrstu"));
+		# a call whose answer a log had to mark is recorded and refuses to replay, so that a replay never hands
+		# back a text that differs from the one given: whole, streamed, typed and in an agent's run
+		marked := ["registered-secret-0042", "sk-abcdefghijklmnopqrstu", "Authorization: Bearer ollama"];
+		each(i : marked) {
+			said := "it is {$marked[i]}";
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{$said}'}", "stop"));
+			live := model->Generate("hi");
+			Says("case {$i}: the live answer", live->GetText(), said);
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			Refused("case {$i}: a whole call", model->Generate("hi"), again, marked[i]);
+			again := AiLog->Load(Saved(log))->SetUnordered(true);
+			model->SetLog(again);
+			Refused("case {$i}: an unordered replay", model->Generate("hi"), again, marked[i]);
+
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			PushEvents(Chunk("{'role':'assistant','content':'{$said}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+			reply := Read(model->Stream("hi"));
+			Says("case {$i}: the live pieces", @pieces, said);
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			reply := Read(model->Stream("hi"));
+			Refused("case {$i}: a stream", reply, again, marked[i]);
+			Says("case {$i}: which hands out nothing", @pieces, "");
+
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{\\'host\\':\\'{$marked[i]}\\'}'}", "stop"));
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			Check("case {$i}: the live typed answer", outcome->IsOk());
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			error := outcome->IsOk() ? At(outcome->GetValue(), "host") : outcome->GetError();
+			Check("case {$i}: a typed answer is refused: {$error}", <>outcome->IsOk() & error->Has("can't be replayed"));
+
+			log := AiLog->New();
+			for(pass := 0; pass < 2; pass += 1;) {
+				agent := Agent->New(Stand(2), registry);
+				agent->SetLog(log);
+				if(pass = 0) {
+					Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{\\'city\\':\\'{$marked[i]}\\'}'}}]}", "tool_calls"));
+					Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+				};
+				result := agent->Run("Look.");
+				if(pass = 0) {
+					Says("case {$i}: the live run", result->GetText(), "done");
+					log := AiLog->Load(Saved(log));
+				}
+				else {
+					why := log->GetMismatch() ?? "<none>";
+					Check("case {$i}: an agent's replay is refused: {$why}", <>result->IsCompleted() & why->Has("can't be replayed")
+						& why->Has("does not keep") & <>why->Has(marked[i]));
+				};
+			};
+		};
+		# a key in the question alone stops nothing
+		log := AiLog->New();
+		model := Stand(0);
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'noted'}", "stop"));
+		live := model->Generate("my key is registered-secret-0042");
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("my key is registered-secret-0042");
+		Says("a key in the question alone replays", reply->IsOk() ? reply->GetText() : reply->GetError(), "noted");
+
+		# and a value only guessed, when the answer does not say it
+		log := AiLog->New();
+		model := Stand(3);
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+		live := model->Generate("hi");
+		written := log->ToString();
+		Check("nor a guess of what was asked", <>written->Has("janedoe01"));
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# a Chat model that was given a stand-in key in one of its ways, or an address with a parameter that may be
+	# a secret
+	function : Stand(how : Int) ~ OpenAIChatModel {
+		port := Mock->GetPort();
+		url := "http://127.0.0.1:{$port}/v1";
+		if(how = 0) {
+			model := OpenAIChatModel->New("m", Nil);
+			model->SetEndpoint(AiEndpoint->New(url)->SetKey("ollama"));
+			return model;
+		};
+		if(how = 1) {
+			model := OpenAIChatModel->New("m", "ollama");
+			model->SetEndpoint(AiEndpoint->New(url));
+			return model;
+		};
+		if(how = 2) {
+			model := OpenAIChatModel->New("m", Nil);
+			model->SetEndpoint(AiEndpoint->New(url)->AddHeader("Authorization", "Bearer ollama"));
+			return model;
+		};
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(AiEndpoint->New(url + "?author=janedoe01")->SetKey("test-key"));
+		return model;
+	}
+
+	function : Heard(what : String, reply : AiReply, said : String, word : String) ~ Nil {
+		if(<>reply->IsOk()) {
+			Says(what, reply->GetError(), said);
+			return;
+		};
+		Says("{$what}: the words", reply->GetText(), said);
+		city := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			city := reply->GetToolCalls()->Get(0)->GetArgument("city");
+		};
+		Says("{$what}: the arguments", city, word);
+		Says("{$what}: its own form", At(reply->GetRaw(), "choices/0/message/content"), said);
 	}
 
 	function : Turns(model : AiModel) ~ String {

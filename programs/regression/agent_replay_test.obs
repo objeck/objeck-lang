@@ -834,6 +834,7 @@ class AgentReplayTest {
     TestRawAndClock();
     TestLate();
     TestDamaged();
+    TestKeyedAnswers(path);
     TestKeptApart();
     TestNestedAndShared();
     TestNoTwoAsOne();
@@ -901,14 +902,19 @@ class AgentReplayTest {
     return registry;
   }
 
+  # a model whose answers hold no key: the keys of these runs are in the prompt and in a tool's result
   function : Script(zone : String) ~ ScriptedModel {
+    return Script(zone, "x\\nplain", "done: \"yes\"\nsecond line");
+  }
+
+  function : Script(zone : String, note : String, said : String) ~ ScriptedModel {
     calls := Vector->New()<AiToolCall>;
     calls->AddBack(AiToolCall->New("c1", "clock", JsonParser->TextToElement("{\"zone\":\"{$zone}\"}")));
-    calls->AddBack(AiToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"x\\nsk-argumentkey0123456789\",\"n\":1.50,\"list\":[true,null,-3]}")));
+    calls->AddBack(AiToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"{$note}\",\"n\":1.50,\"list\":[true,null,-3]}")));
     calls->AddBack(AiToolCall->New("c3", "nothing", JsonParser->TextToElement("{}")));
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->AskAll(calls));
-    script->AddBack(AiReply->Say("done: \"yes\"\nsecond line, key sk-abcdefghijklmnopqrstuvwxyz"));
+    script->AddBack(AiReply->Say(said));
     return ScriptedModel->New(script);
   }
 
@@ -940,6 +946,32 @@ class AgentReplayTest {
     return text;
   }
 
+  # a run whose model's answers hold keys is recorded with none of them, and is not replayed
+  function : TestKeyedAnswers(path : String) ~ Nil {
+    "-- a model's answer that holds a key"->PrintLine();
+    tape := AiLog->New();
+    keyed := Script("UTC", "x\\nsk-argumentkey0123456789", "done, key sk-abcdefghijklmnopqrstuvwxyz");
+    live := NewAgent(keyed, "Tells the time");
+    live->SetLog(tape);
+    first := live->Run(Asked());
+    Check("the recorded run completes", first->GetStopReason()->Equals("completed"));
+    Check("saves", tape->Save(path));
+    saved := FileReader->ReadFile(path);
+    Check("none of the answers' keys is written", saved <> Nil & <>saved->Has("sk-argumentkey") & <>saved->Has("sk-abcdefghij")
+      & saved->Has("[REDACTED:"));
+
+    loaded := AiLog->Load(path);
+    ran := Clock->GetRan();
+    silent := Silent();
+    replay := NewAgent(silent, "Tells the time");
+    replay->SetLog(loaded);
+    second := replay->Run(Asked());
+    why := loaded->GetMismatch() ?? "<none>";
+    Check("its replay stops: {$why}", second->GetStopReason()->Equals("replay_mismatch") & why->Has("does not keep")
+      & why->Has("can't be replayed") & <>why->Has("sk-"));
+    Check("with no tool run and no model asked", Clock->GetRan() = ran & silent->GetAskedCount() = 0);
+  }
+
   function : TestRoundTrip(path : String) ~ Nil {
     "-- record, save, replay"->PrintLine();
     tape := AiLog->New();
@@ -952,8 +984,7 @@ class AgentReplayTest {
     Check("saves", tape->Save(path));
     saved := FileReader->ReadFile(path);
     Check("a key is not written", saved <> Nil & <>saved->Has("sk-abcdefghij") & saved->Has("[REDACTED:"));
-    Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-argumentkey")
-      & <>saved->Has("sk-promptkey"));
+    Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-promptkey"));
 
     loaded := AiLog->Load(path);
     Check("loads", loaded <> Nil & loaded->IsReplaying());
@@ -975,7 +1006,7 @@ class AgentReplayTest {
     Check("no tool runs, nobody is asked", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
     # the recording has keys masked, so the results are compared masked
     Check("the same tool results", Contents(second)->Equals(loaded->MaskedString(Contents(first))));
-    Check("the same answer", second->GetText()->StartsWith("done: \"yes\"\nsecond line, key [REDACTED:"));
+    Check("the same answer", second->GetText()->Equals(first->GetText()));
     Check("the same number of model calls", second->GetModelCalls() = first->GetModelCalls());
 
     # a tape just recorded replays after Rewind()
@@ -1199,7 +1230,8 @@ class AgentReplayTest {
     if(why <> Nil) {
       why->PrintLine();
     };
-    Check("replays although a masked argument no longer fits its schema", why = Nil & tape->IsDone() & second->GetText()->Equals("used"));
+    Check("its answer held a key, so it is not replayed", why <> Nil & why->Has("does not keep")
+      & second->GetStopReason()->Equals("replay_mismatch"));
 
     nothing : String := Nil;
     tape := AiLog->New();
@@ -2379,57 +2411,6 @@ class AgentReplayTest {
     return "{$stop} {$kind}";
   }
 
-  # two runs, recorded and replayed: the second is prompted with the first one's answer, and has a
-  # tool whose schema holds an argument the model sent in the first. Both hold a key
-  function : Carried(written : Bool) ~ String {
-    tape := AiLog->New();
-    stops := "";
-    for(pass := 0; pass < 2; pass += 1;) {
-      script := Vector->New()<AiReply>;
-      script->AddBack(AiReply->Ask("c", "t", "{\"pin\":123456789012}"));
-      script->AddBack(AiReply->Say("the token is sk-abcdefghijklmnopqrst"));
-      script->AddBack(AiReply->Say("done"));
-      registry := ToolRegistry->New();
-      registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
-      agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
-      agent->SetLog(tape);
-      first := agent->Run("go");
-
-      pin : JsonElement;
-      entries := agent->GetConversation()->GetEntries();
-      each(i : entries) {
-        asked := entries->Get(i)->GetToolCalls();
-        if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
-          pin := asked->Get(0)->GetArguments()->Get("pin");
-        };
-      };
-      if(pin = Nil) {
-        return "no argument";
-      };
-      # the value itself, or a number of the program's own that is written the same
-      if(written) {
-        pin := JsonParser->TextToElement(pin->ToString());
-      };
-      schema := JsonElement->New(JsonElement->JsonType->OBJECT);
-      schema->Insert("const", pin);
-      registry->Add(AgentTool->New("u", "Another", schema, Spelled->New()));
-      answer := first->GetText();
-      second := agent->Run("Check this: {$answer}");
-      if(pass = 0) {
-        if(tape->ToString()->Find("123456789012") > -1 | tape->ToString()->Find("abcdefghijklmnopqrst") > -1) {
-          return "a key is kept";
-        };
-        tape->Rewind();
-      }
-      else {
-        first_stop := first->GetStopReason();
-        second_stop := second->GetStopReason();
-        stops := "{$first_stop} {$second_stop}";
-      };
-    };
-    return stops;
-  }
-
   # one run after a call the program itself put in the conversation, recorded with one set of
   # arguments and replayed with another
   function : Seeded(recorded : String, replayed : String) ~ String {
@@ -2562,11 +2543,9 @@ class AgentReplayTest {
       & Schemed("{\"{$one}#2\":1,\"{$two}#2\":2}", "{\"{$one}#2\":1,\"[REDACTED#2]#2\":2}")->Equals("replay_mismatch")
       & Schemed(spelled, "{\"{$one}\":1,\"[REDACTED#0#2]\":2}")->Equals("replay_mismatch")
       & Schemed("{\"{$one}\":1,\"[REDACTED#0#2]\":2}", "{\"{$one}\":1,\"[REDACTED#0#0#2]\":2}")->Equals("replay_mismatch"));
-    # the model's arguments come back from the tape with the names recorded for them, and are
-    # compared again as the tape has them
-    Check("arguments with two names that mask alike replay, and with names that spell a numbered one",
-      Called(alike)->Equals("completed") & Called(spelled)->Equals("completed")
-      & Called("{\"a\":{\"{$one}\":[1],\"{$two}\":{\"[REDACTED#2]\":1,\"{$one}\":2,\"{$two}\":3}}}")->Equals("completed"));
+    # a model's arguments with a key in a name are not handed back from a tape
+    Check("arguments with keys in their names are not replayed",
+      Called(alike)->Equals("replay_mismatch") & Called(spelled)->Equals("replay_mismatch"));
 
     # many objects, of names and values that read as each other's masks. No two are recorded as
     # one: a key's mark is of that key, so the same text with another key, or with the text of a
@@ -3220,20 +3199,14 @@ class AgentReplayTest {
       Recorded("{\"const\":9123456789012}")->Has(":-0e-0915") & Recorded("{\"const\":9123456789012}")->Find("123456789012") < 0);
 
     # in a call's arguments: what the model asked with, and what the program put in the conversation
-    Check("a number that is a key in a call's arguments comes back as a number", Asked("{\"pin\":123456789012}")->Equals("completed number"));
-    Check("and a string that reads as its mask as that string", Asked("{\"pin\":\"#number [REDACTED]\"}")->Equals("completed #number [REDACTED]"));
+    Check("a number that is a key in a call's arguments is not replayed", Asked("{\"pin\":123456789012}")->Equals("replay_mismatch nothing"));
+    Check("and a string that reads as its mask comes back as that string", Asked("{\"pin\":\"#number [REDACTED]\"}")->Equals("completed #number [REDACTED]"));
     Check("in arguments the program gave, a number that is a key is not a string that reads as its mask",
       Seeded("{\"pin\":123456789012}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("replay_mismatch")
       & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
       & Seeded("{\"pin\":123456789012}", "{\"pin\":\"[REDACTED]\"}")->Equals("replay_mismatch"));
     Check("and each replays as itself", Seeded("{\"pin\":123456789012}", "{\"pin\":123456789012}")->Equals("completed")
       & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("completed"));
-    # a replay hands the program the mask where the recording handed it the key, so what the
-    # program then builds from it has to compare as it did: a mask reads as the key it stands for
-    Check("a key the model sent, used in the next prompt and in the next schema, replays", Carried(false)->Equals("completed completed"));
-    Check("a number written out like the one a replay handed back is the program's own, and not the key",
-      Carried(true)->Equals("completed replay_mismatch"));
-
     # a number the program or the model writes as a masked number is written, and is not one
     zero := "{\"const\":-0e-15}";
     Check("a number that is a key is not a number written as its mask",
@@ -3252,7 +3225,7 @@ class AgentReplayTest {
       & Seeded("{\"pin\":-0e-15}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
       & Seeded("{\"pin\":-0e-15}", "{\"pin\":-0e-15}")->Equals("completed"));
     Check("a number the model wrote that way replays, and a key a tool wrote into its arguments",
-      Asked("{\"pin\":-0e-15}")->Equals("completed number") & Asked("{\"pin\":[-0e-15,123456789012]}")->StartsWith("completed")
+      Asked("{\"pin\":-0e-15}")->Equals("completed number") & Asked("{\"pin\":[-0e-15,123456789012]}")->StartsWith("replay_mismatch")
       & Pinned()->Equals("completed number"));
 
     Check("spelling beside a struck value is compared",
@@ -3499,7 +3472,7 @@ class AgentReplayTest {
     agent->SetLog(tape);
     agent->Run("go");
     Check("a number that is a key is masked", tape->ToString()->Find("123456789012") < 0);
-    Check("and the recording still replays", Remarked(tape, Nil)->Equals("completed"));
+    Check("and a recording whose answer held it is not replayed", Remarked(tape, Nil)->Equals("replay_mismatch"));
 
     Check("a version with a fraction", AiLog->Parse("{\"event\":\"tape\",\"version\":1.5}\n") = Nil);
   }

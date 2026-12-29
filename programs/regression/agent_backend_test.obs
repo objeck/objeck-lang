@@ -486,6 +486,7 @@ class AgentBackendTest {
     result := agent->Run("look");
     Check("and a turn that stays paused stops at the step limit", Same(result->GetStopReason(), "budget_steps")
       & result->GetError() <> Nil & result->GetError()->Find("paused") > -1 & model->GetCallCount() = 2);
+    Check("with what the paused turn said so far: " + result->GetText(), Same(result->GetText(), "Let me look.Let me look."));
     # a tool step after the pause: what the paused turn said is still the run's text if it ends without an answer
     calls := Vector->New()<AiToolCall>;
     calls->AddBack(AiToolCall->New("c1", "f", JsonParser->TextToElement("{}")));

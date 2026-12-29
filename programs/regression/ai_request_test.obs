@@ -1385,7 +1385,9 @@ class AiRequestTest {
     replay := AiLog->Parse(text);
     again := Empty();
     again->SetLog(replay);
-    Check("and the call replays", again->Generate("tell me")->IsOk());
+    reply := again->Generate("tell me");
+    Check("and the call, whose answer held it, is not replayed", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG
+      & reply->GetError()->Has("does not keep"));
 
     # the pieces go back to the model in the next turn, and are written as marks there too
     first_turn := AiReply->Say("noted");
@@ -1404,9 +1406,24 @@ class AiRequestTest {
     Check("nor in the conversation of the next turn", <>Has(text, "AAAA") & <>Has(text, "CCCC"));
     again := Empty();
     again->SetLog(AiLog->Parse(text));
-    chat := AiChat->New(again);
-    chat->Send("one");
-    Check("which replays", Same(chat->Send("two")->GetText(), "again"));
+    reply := AiChat->New(again)->Send("one");
+    Check("nor is the turn whose answer held it", <>reply->IsOk() & reply->GetError()->Has("does not keep"));
+
+    # pieces a program puts in a request itself are compared as marks, and the call replays
+    request := AiRequest->New("what is this?");
+    pieces := Parts(AiPart->Text("splitkey-AAAABBBB"));
+    pieces->AddBack(AiPart->Text("CCCCDDDD"));
+    request->GetConversation()->AddUserParts(pieces);
+    model := Script(["a key"]);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(request);
+    text := log->ToString();
+    again := Empty();
+    again->SetLog(AiLog->Parse(text));
+    reply := again->Generate(request);
+    Check("a request's pieces of a key are not written, and it replays", <>Has(text, "AAAA") & <>Has(text, "CCCC")
+      & reply->IsOk() & Same(reply->GetText(), "a key"));
 
     reply := AiReply->Say("media");
     reply->AddPart(AiPart->Audio("audio/wav", Bytes("RIFF{$key}")));

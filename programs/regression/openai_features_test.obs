@@ -1269,6 +1269,12 @@ class OpenAIFeaturesTest {
 			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
 		};
 
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-header") > -1) {
+			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected abc123, id abc123x9\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-header") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"error\":{\"message\":\"Rejected abc123, id abc123x9\"}}");
+		};
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-error") > -1) {
 			return MockReply->New(200, "{\"error\":{\"message\":\"transcription failed\"}}");
 		};
@@ -2486,6 +2492,14 @@ class OpenAIFeaturesTest {
 		# a key that is the very word 'error' is struck from the message and leaves the failure a failure
 		RefusesAudio("striking a key 'error' leaves speech refused, with the message", Spoken("m-said-word", "error"), "Rejected");
 		Refuses("and a transcript too, spelled with an escape", Transcript("m-said-word", "text", "error"), "Rejected");
+		# a short credential given as a header alone, with no key
+		gateway := AiEndpoint->New(@url)->AddHeader("Authorization", "Bearer abc123")->SetRetries(0);
+		plain := Transcription->Transcribe(gateway, "a.wav", "pcm"->ToByteArray(), "m-said-header", "", "text", -1.0);
+		Refuses("an error that quotes a short header credential", plain, "Rejected");
+		Check("which is struck from it, inside a word too", <>Has(plain->GetError(), "abc123"), plain->GetError());
+		spoken := Speech->Speak(gateway, "m-said-header", "Hello", "coral", "mp3", 1.0, "");
+		RefusesAudio("and from speech's", spoken, "Rejected");
+		Check("struck there too", <>Has(spoken->GetError(), "abc123"), spoken->GetError());
 		plain := Transcript("m-said-twice", "text", "q7z");
 		Check("an error with a member twice is no transcript", <>plain->IsOk(), plain->GetError());
 		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());

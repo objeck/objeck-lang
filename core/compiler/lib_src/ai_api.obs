@@ -4298,9 +4298,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		method : public : SetKey(key : String) ~ AiEndpoint {
 			@key := AiKeys->Bare(key);
 			if(@key <> Nil) {
-				Redactor->Add(@key);
+				Redactor->Register(@key);
 				# as it was given too: a text that holds it so is masked as one mark, as a recording has it
-				Redactor->Add(key);
+				Redactor->Register(key);
 			};
 			return @self;
 		}
@@ -4392,7 +4392,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 					return secrets;
 				};
 			};
-			Redactor->Add(value);
+			Redactor->Register(value);
 			longer := Vector->New()<String>;
 			each(i : secrets) {
 				longer->AddBack(secrets->Get(i));
@@ -4760,13 +4760,6 @@ class Echo from AiModel {
 			return found;
 		}
 
-		# what the answer to a call for 'request' keeps of what a log masks, which a replay puts back
-		method : private : KeptIn(request : AiRequest) ~ Vector<String> {
-			guessed := Vector->New()<String>;
-			AiKeys->Credentials(request, guessed);
-			return AiWire->Kept(GetEndpoint(), SentIn(request), guessed);
-		}
-
 		#~
 		Sends a request and returns the model's reply
 		@param request the conversation and the tools
@@ -4804,7 +4797,7 @@ class Echo from AiModel {
 			name := GetName();
 			settings := log->WithOptions(name, GetSettings(), @options);
 			if(log->IsReplaying()) {
-				return log->Replay(name, settings, request, @options, SentIn(request), KeptIn(request));
+				return log->Replay(name, settings, request, @options, SentIn(request));
 			};
 			asked := log->Ask(request, @options, SentIn(request));
 			# the body and the answer are kept for the record, as for a call of the model's own log
@@ -5080,7 +5073,7 @@ class Echo from AiModel {
 				name := GetName();
 				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
-					recorded := log->Replay(name, settings, request, @options, SentIn(asks), KeptIn(asks));
+					recorded := log->Replay(name, settings, request, @options, SentIn(asks));
 					recorded->Expect(schema);
 					return recorded;
 				};
@@ -6560,6 +6553,8 @@ class Lengths from AiEmbedder {
 		@secrets : static : Vector<String>;
 		@short : static : Vector<String>;   # under 8 characters: masked where they stand alone
 		@forms : static : Vector<String>;   # what is constant of each key's base64, see Forms
+		@doubted : static : Vector<String>; # what an answer keeps, a stand-in or only perhaps a secret (Doubt)
+		@doubted_forms : static : Vector<String>; # their base64, as @forms has the keys
 		@lock : static : ThreadMutex;
 
 		#~
@@ -6674,6 +6669,59 @@ class Lengths from AiEmbedder {
 		}
 
 		#~
+		@hidden
+		~#
+		# registers a key the library was handed, or found: a stand-in (AiWire->StandIn: "ollama", "Bearer
+		# test") as one that answers keep, and anything else as Add does
+		function : Register(secret : String) ~ Nil {
+			if(secret <> Nil) {
+				if(AiWire->StandIn(secret)) {
+					Doubt(secret);
+				}
+				else {
+					Add(secret);
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# registers what a live answer's words keep: a stand-in, or a parameter of an address taken for a
+		# secret by part of its name. It is masked as a key is, short or long, except in the answer a log holds
+		# for its replay, which is written as the program got it. What the program gives Add is masked there too
+		function : Doubt(secret : String) ~ Nil {
+			if(secret = Nil) {
+				return;
+			};
+			if(secret->Size() = 0) {
+				return;
+			};
+
+			Init();
+			critical(@lock) {
+				old := @doubted;
+				known := false;
+				next := Vector->New()<String>;
+				if(old <> Nil) {
+					each(i : old) {
+						known := known | old->Get(i)->Equals(secret);
+						next->AddBack(old->Get(i));
+					};
+				};
+				if(<>known) {
+					next->AddBack(secret);
+					if(secret->Size() > 3) {
+						forms := Copied(@doubted_forms);
+						Forms(secret, forms);
+						@doubted_forms := forms;
+					};
+					@doubted := next;
+				};
+			};
+		}
+
+		#~
 		Gets how many keys are registered
 		@return the number of keys
 		~#
@@ -6724,8 +6772,17 @@ class Lengths from AiEmbedder {
 		@hidden
 		~#
 		function : Spans(text : String, more : Vector<String>) ~ Bool[] {
+			return Spans(text, more, false);
+		}
+
+		#~
+		@hidden
+		~#
+		# the same, and with 'answer' of an answer a log holds for its replay: no short key is looked for, and
+		# nothing that is only perhaps a secret
+		function : Spans(text : String, more : Vector<String>, answer : Bool) ~ Bool[] {
 			marks := Bool->New[text->Size()];
-			until := Reaches(text, more);
+			until := Reaches(text, more, answer);
 			if(until <> Nil) {
 				covered := 0;
 				for(i := 0; i < text->Size(); i += 1;) {
@@ -6742,11 +6799,37 @@ class Lengths from AiEmbedder {
 		# Everything is looked for in the text as it is: a key taken out first would hide another
 		# that holds it or runs into it. 'more' is looked for as registered keys are, or Nil
 		function : private : Reaches(text : String, more : Vector<String>) ~ Int[] {
+			return Reaches(text, more, false);
+		}
+
+		function : private : Reaches(text : String, more : Vector<String>, answer : Bool) ~ Int[] {
 			until := Int->New[text->Size()];
 			found := false;
 			secrets := @secrets;
 			brief := @short;
 			forms := @forms;
+			# an answer a log holds is looked through for the program's keys alone
+			doubted := @doubted;
+			if(<>answer & doubted <> Nil) {
+				secrets := Copied(secrets);
+				brief := Copied(brief);
+				forms := Copied(forms);
+				each(i : doubted) {
+					held := doubted->Get(i);
+					if(held->Size() < 8) {
+						brief->AddBack(held);
+					}
+					else {
+						secrets->AddBack(held);
+					};
+				};
+				doubted_forms := @doubted_forms;
+				if(doubted_forms <> Nil) {
+					each(i : doubted_forms) {
+						forms->AddBack(doubted_forms->Get(i));
+					};
+				};
+			};
 			if(more <> Nil) {
 				if(<>more->IsEmpty()) {
 					secrets := Copied(secrets);
@@ -8635,8 +8718,11 @@ model := ScriptedModel->New(script);
 			return sent;
 		}
 
+		#~
+		@hidden
+		~#
 		# a header's value that is a stand-in: fewer than 8 characters, alone or after a scheme ("Bearer test")
-		function : private : StandIn(value : String) ~ Bool {
+		function : StandIn(value : String) ~ Bool {
 			space := value->Find(' ');
 			if(space > 0 & space = value->FindLast(' ')) {
 				scheme := true;
@@ -8678,9 +8764,21 @@ model := ScriptedModel->New(script);
 		# a server may quote the address it was asked at, in an error above all
 		function : private : InAddress(endpoint : AiEndpoint, sent : Vector<String>) ~ Nil {
 			held := UrlSecrets(endpoint->GetUrl(), false, false);
+			Keep(held, UrlSecrets(endpoint->GetUrl(), false, true));
 			each(i : held) {
-				Redactor->Add(held->Get(i));
 				sent->AddBack(held->Get(i));
+			};
+		}
+
+		# registers what an address holds: as a key what a name says is one ('named'), and the rest as doubted
+		function : private : Keep(held : Vector<String>, named : Vector<String>) ~ Nil {
+			each(i : held) {
+				if(Listed(named, held->Get(i))) {
+					Redactor->Register(held->Get(i));
+				}
+				else {
+					Redactor->Doubt(held->Get(i));
+				};
 			};
 		}
 
@@ -8689,10 +8787,7 @@ model := ScriptedModel->New(script);
 		~#
 		# registers what a model's own address holds that is secret, so that it is masked wherever it is written
 		function : Hold(url : String) ~ Nil {
-			held := UrlSecrets(url, false, false);
-			each(i : held) {
-				Redactor->Add(held->Get(i));
-			};
+			Keep(UrlSecrets(url, false, false), UrlSecrets(url, false, true));
 		}
 
 		#~
@@ -8702,10 +8797,7 @@ model := ScriptedModel->New(script);
 		# judged as those of a link in text are (see Web.HTTP.WebCommon->IsLinkSecretName), so that an ordinary
 		# ?keyword= or ?max_tokens= does not make its value a secret
 		function : HoldLink(url : String) ~ Nil {
-			held := UrlSecrets(url, true, false);
-			each(i : held) {
-				Redactor->Add(held->Get(i));
-			};
+			Keep(UrlSecrets(url, true, false), UrlSecrets(url, true, true));
 		}
 
 		#~
@@ -8942,34 +9034,19 @@ model := ScriptedModel->New(script);
 		#~
 		@hidden
 		~#
-		# what a call sends that an answer's words keep: the guesses, and a stand-in of fewer than 8 characters,
-		# among the endpoint's secrets or 'sends'. A log writes a mark for each, and its replay puts them back
-		function : Kept(endpoint : AiEndpoint, sends : Vector<String>, guessed : Vector<String>) ~ Vector<String> {
-			kept := Vector->New()<String>;
+		# those of a call's credentials that no answer's words keep: neither a stand-in nor a guess. A log
+		# masks an answer of these and of no other of the call's
+		function : Handed(sends : Vector<String>, guessed : Vector<String>) ~ Vector<String> {
+			handed := Vector->New()<String>;
 			if(sends <> Nil) {
 				each(i : sends) {
-					if(StandIn(sends->Get(i))) {
-						kept->AddBack(sends->Get(i));
+					value := sends->Get(i);
+					if(<>StandIn(value) & <>Listed(guessed, value)) {
+						handed->AddBack(value);
 					};
 				};
 			};
-			if(endpoint = Nil) {
-				each(i : guessed) {
-					kept->AddBack(guessed->Get(i));
-				};
-				return kept;
-			};
-			secrets := endpoint->GetSecrets();
-			each(i : secrets) {
-				if(StandIn(secrets->Get(i))) {
-					kept->AddBack(secrets->Get(i));
-				};
-			};
-			guesses := Guesses(guessed, endpoint, Nil);
-			each(i : guesses) {
-				kept->AddBack(guesses->Get(i));
-			};
-			return kept;
+			return handed;
 		}
 
 		#~
@@ -9822,11 +9899,9 @@ model := ScriptedModel->New(script);
 				return content;
 			};
 			clean := StruckReply(text);
-			# a good answer that reports an error is masked as an error is, a key of any length
-			if(@key <> Nil) {
-				if(@key->Size() < 8 & ReportsError(clean)) {
-					clean := Struck(clean);
-				};
+			# a good answer that reports an error is masked as an error is: a key or a credential of any length
+			if(ReportsError(clean)) {
+				clean := Struck(clean);
 			};
 			return clean->Equals(text) ? content : clean->ToByteArray();
 		}
@@ -10312,7 +10387,7 @@ model := ScriptedModel->New(script);
 			held := Vector->New()<String>;
 			Secret(value, held);
 			each(i : held) {
-				Redactor->Add(held->Get(i));
+				Redactor->Register(held->Get(i));
 			};
 		}
 
@@ -10354,15 +10429,15 @@ model := ScriptedModel->New(script);
 			# the constructor's key is a secret also when the endpoint's is the one that is sent
 			own := Bare(given);
 			if(own <> Nil) {
-				Redactor->Add(given);
-				Redactor->Add(own);
+				Redactor->Register(given);
+				Redactor->Register(own);
 			};
 			explicit := endpoint->GetKey();
 			if(explicit = Nil) {
 				explicit := own;
 			};
 			if(explicit <> Nil) {
-				Redactor->Add(explicit);
+				Redactor->Register(explicit);
 			};
 			# a header of the endpoint's by the name the key would go in is sent in its place: the key is not sent,
 			# and so is not struck from what comes back
@@ -10405,7 +10480,7 @@ model := ScriptedModel->New(script);
 				};
 			};
 
-			Redactor->Add(value);
+			Redactor->Register(value);
 			return value;
 		}
 
@@ -28015,7 +28090,11 @@ else {
 	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
 	Redactor->Add has to be added for the replay too. What a call sends as a credential in its body, a hosted
 	tool's token or header and a value under a credential's name, is taken out of that call's record in the
-	same way and of no other call's; a replay works it out from the request. The marks are made of the keys: someone who has the
+	same way and of no other call's; a replay works it out from the request. A model's answer is written as
+	the program got it, so a replay gives the same words and tool arguments: a key of fewer than 8
+	characters or a value only guessed to be a secret that an answer says is in the file, where a key of 8
+	characters or more, one given to Redactor->Add and key-shaped text are marked, and a call whose answer
+	was marked can't be replayed. The marks are made of the keys: someone who has the
 	log can try candidates for a short or guessable key against them. A log also holds prompts, replies
 	and tool results in full. Keep the file as private as those; Save() makes it readable by its owner
 	alone.
@@ -28078,6 +28157,7 @@ if(log->GetMismatch() <> Nil) {
 		@links : Int;                    # how often a credential in a link was taken out
 		@named : Int;                    # how often a value was taken out because of the name it sits under
 		@marks : Int;                    # how often a mark was put in place of a value
+		@answer_marks : Int;             # of those, in an answer a replay hands back (MaskedEvent)
 		@plain_links : Bool;             # a kept value is being masked, whose links stay as they are
 		@settings : String;              # what the model says it asks with, masked
 		@settings_alone : Bool;          # the model names no settings: @settings is its provider alone
@@ -28093,6 +28173,8 @@ if(log->GetMismatch() <> Nil) {
 		@owner : Int;
 		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
 		@call_secrets : Vector<String>;   # what the call being recorded or compared sends as credentials (AiKeys->Credentials)
+		@answering : Bool;                # what is being masked is handed back by a replay (MaskedEvent)
+		@answer_secrets : Vector<String>; # those of the call's an answer is masked of (AiWire->Handed)
 		@version : Int;                  # 3, or 2 for a tape that was loaded
 		@lock : ThreadMutex;             # direct calls come from any thread
 		@running : Bool;                 # an agent's run is on: it writes the model calls
@@ -29902,6 +29984,9 @@ if(log->GetMismatch() <> Nil) {
 		# as private as the prompts in it
 		method : private : Mark(run : String) ~ String {
 			@marks += 1;
+			if(@answering) {
+				@answer_marks += 1;
+			};
 			known := @tags->Find(run);
 			if(known <> Nil) {
 				return known;
@@ -29934,7 +30019,7 @@ if(log->GetMismatch() <> Nil) {
 		# replay must find what the log handed it as it was. A stretch that reaches past a mark
 		# on either side takes the mark with it
 		method : private : Taken(text : String) ~ Bool[] {
-			spans := Redactor->Spans(text, @call_secrets);
+			spans := Redactor->Spans(text, @answering ? @answer_secrets : @call_secrets, @answering);
 			if(<>@plain_links) {
 				Linked(text, spans);
 			};
@@ -30109,6 +30194,9 @@ if(log->GetMismatch() <> Nil) {
 					some := some | spans[i];
 				};
 				if(some) {
+					if(@answering) {
+						@answer_marks += 1;
+					};
 					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(written, spans));
 				};
 				# a number that is written as a masked one is, and holds no key: one of the program's
@@ -30342,6 +30430,9 @@ if(log->GetMismatch() <> Nil) {
 					hash := text->HashID();
 					if(want) {
 						unknown[0] := true;
+					};
+					if(@answering) {
+						@answer_marks += 1;
 					};
 					return "[REDACTED] {$length} {$hash}";
 				};
@@ -30997,6 +31088,11 @@ if(log->GetMismatch() <> Nil) {
 			withheld := false;
 			links := @links;
 			named := @named;
+			guessed : Vector<String>;
+			if(answered <> Nil) {
+				guessed := answered->GetGuessed();
+			};
+			@answer_secrets := AiWire->Handed(@call_secrets, guessed);
 			event := AiJs->Object();
 			event->Insert("event", "model");
 			if(@head = Nil | <>@sent_head->Equals(@head)) {
@@ -31014,6 +31110,9 @@ if(log->GetMismatch() <> Nil) {
 			event->Insert("added", added);
 			@seen := @sent;
 
+			# what is masked from here to the failure's members is what a replay hands back
+			answer_marks := @answer_marks;
+			@answering := true;
 			if(reply <> Nil) {
 				event->Insert("text", reply->GetText());
 				# the replayed turn is tagged as this one was, whatever model replays it
@@ -31101,6 +31200,7 @@ if(log->GetMismatch() <> Nil) {
 					event->Insert("partial", list);
 				};
 			};
+			@answering := false;
 
 			# what was left out of a lenient request, also when the call then failed
 			if(answered <> Nil) {
@@ -31151,14 +31251,19 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			gave_up := @gave_up;
-			Masked(answer);
+			MaskedEvent(answer);
 			@gave_up := gave_up;
 			linked := @links <> links;
 			renamed := @named <> named;
 
-			masked := Masked(event);
-			if(withheld | linked | renamed) {
+			masked := MaskedEvent(event);
+			# an answer that had to be marked is not the answer any more: it is not handed back as if it were
+			marked := @answer_marks <> answer_marks;
+			if(withheld | linked | renamed | marked) {
 				masked->Insert("deep", true);
+			};
+			if(marked) {
+				masked->Insert("marked", true);
 			};
 			if(linked) {
 				masked->Insert("link", true);
@@ -31170,7 +31275,7 @@ if(log->GetMismatch() <> Nil) {
 			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
 			# cannot keep apart from another does not make the call one that can't be replayed
 			gave_up := @gave_up;
-			more := Masked(detail);
+			more := MaskedEvent(detail);
 			@gave_up := gave_up;
 			names := more->GetNames();
 			each(i : names) {
@@ -31180,6 +31285,23 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			return masked;
+		}
+
+		# a model call's event with its members masked. What was asked, why a call failed and the record of the
+		# wire are masked of everything that may be a secret. The rest is the answer, which a replay hands back:
+		# it is written as the program got it, masked of keys alone, so that nothing has to be put back
+		method : private : MaskedEvent(event : JsonElement) ~ JsonElement {
+			copy := AiJs->Object();
+			names := event->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				@answering := <>(name->Equals("head") | name->Equals("added") | name->Equals("settings") |
+					name->Equals("failure") | name->Equals("error") | name->Equals("why") | name->Equals("request") |
+					name->Equals("response") | name->Equals("endpoint") | name->Equals("model"));
+				copy->Insert(name, Member(event, name, false, Nil));
+			};
+			@answering := false;
+			return copy;
 		}
 
 		# another answer to the same request. False when its media was withheld
@@ -32036,8 +32158,7 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# the recorded answer to a direct call, never Nil: a failure of the kind CONFIG when the call is not
 		# the one the recording has
-		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions, sends : Vector<String>,
-				kept : Vector<String>) ~ AiReply {
+		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions, sends : Vector<String>) ~ AiReply {
 			reply : AiReply;
 			critical(@lock) {
 				@call_secrets := sends;
@@ -32074,75 +32195,10 @@ if(log->GetMismatch() <> Nil) {
 					reply := AiReply->Failed(AiStatus->Kind->CONFIG, "the replay stopped: {$why}");
 				}
 				else {
-					reply := ReplyOf(Unmasked(event, kept));
+					reply := ReplyOf(event);
 				};
 			};
 			return reply;
-		}
-
-		# a log keeps what may be a secret out of everything it writes. An answer is handed back with what its words
-		# keep (AiWire->Kept) where the log's mark stands, as the call that was recorded gave it. What the log
-		# keeps as a record, the request and the answer as they went, stays masked, and so does an error
-		method : private : Unmasked(event : JsonElement, kept : Vector<String>) ~ JsonElement {
-			if(kept = Nil) {
-				return event;
-			};
-			each(i : kept) {
-				value := kept->Get(i);
-				mark := MaskedString(value);
-				if(<>mark->Equals(value)) {
-					quoted := JsonElement->New(value)->ToString();
-					event := Put(event, Nil, mark, value, quoted->SubString(1, quoted->Size() - 2));
-				};
-			};
-			return event;
-		}
-
-		# 'json', with 'value' for 'mark' in its strings, and 'json' itself when none holds the mark. 'name' is
-		# the member it stands under: the text of the answer's own form and of a call's arguments are JSON
-		method : private : Put(json : JsonElement, name : String, mark : String, value : String, quoted : String) ~ JsonElement {
-			if(json = Nil) {
-				return json;
-			};
-			if(name <> Nil) {
-				if(name->Equals("request") | name->Equals("response") | name->Equals("error") | name->Equals("failure")) {
-					return json;
-				};
-			};
-			if(AiJs->IsObject(json)) {
-				changed := false;
-				made := AiJs->Object();
-				names := json->GetNames();
-				each(i : names) {
-					member := names->Get(i);
-					held := json->Get(member);
-					put := Put(held, member, mark, value, quoted);
-					changed := changed | put <> held;
-					made->Insert(member, put);
-				};
-				return changed ? made : json;
-			};
-			if(AiJs->IsArray(json)) {
-				changed := false;
-				made := AiJs->Array();
-				for(i := 0; i < json->Size(); i += 1;) {
-					held := json->Get(i);
-					put := Put(held, name, mark, value, quoted);
-					changed := changed | put <> held;
-					made->Add(put);
-				};
-				return changed ? made : json;
-			};
-			if(AiJs->IsString(json)) {
-				text := json->GetString();
-				encoded := false;
-				if(name <> Nil) {
-					encoded := name->Equals("raw") | name->Equals("arguments");
-				};
-				back := text->ReplaceAll(mark, encoded ? quoted : value);
-				return back->Equals(text) ? json : JsonElement->New(back);
-			};
-			return json;
 		}
 
 		#~
@@ -32350,6 +32406,9 @@ if(log->GetMismatch() <> Nil) {
 			};
 			if(event->Has("number")) {
 				return "a registered secret is in a number of the reply, which a log does not keep";
+			};
+			if(event->Has("marked")) {
+				return "the reply held a secret or key-shaped text, which a log does not keep";
 			};
 			return Nil;
 		}
