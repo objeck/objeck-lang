@@ -1225,6 +1225,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
+- **Compiler: the default of a `??` is given to the class asked for when the receiver is not of that class
+  as it stands.** With `maybe : Named` (an interface) holding `Nil` and `fallback : Base` holding an object
+  that is a `Readable` and no `Named`, `r : Readable := maybe ?? fallback;` ended with "Invalid object cast":
+  each of the two can be given to a `Readable` alone, by a conversion checked when the program runs, but in
+  the `??` the default was first converted to the receiver's class. The default is now given to the class
+  asked for (a declaration, an assignment, a field, an element, a `return`, a cast on the whole), and the
+  receiver is checked by the place as before. `r : Readable := maybe ?? readableOnly;`, refused before
+  ("Invalid cast between classes"), compiles for the same reason, and
+  `r : Readable := maybe ?? (c ? fallback : readableOnly);`, which 2026.12.0 ran and this release's earlier
+  builds refused, runs again. With no class asked for, or the receiver's own, nothing changes. The first
+  form failed on 2026.12.0 too. Test: `otherwise_default_asked_class.obs`, 23 cases.
 - **Compiler: a cast written on a number is made before a conversion of it to another numeric type.** A
   value has one type to be converted to, and the conversion that an operator, an assignment, an argument or
   a `return` makes took the place of a cast written on the value. With `enum Big := 300 { A, B }`,

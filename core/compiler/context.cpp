@@ -5700,6 +5700,9 @@ void ContextAnalyzer::AskChoiceForCast(Expression* node, const int depth)
   if(ChoiceKeyConverts(cast_type, node)) {
     ApplyChoiceKey(cast_type, node, depth + 1);
   }
+  else {
+    GiveDefaultOfChoiceKey(cast_type, node, depth + 1);
+  }
 }
 
 // A choice that is analyzed again is noted again: its values are first put back as they were before they
@@ -6036,6 +6039,59 @@ void ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int
   if(ChoiceConverts(asked, expression, nullptr) && (ChoiceChanges(expression) || !ChoiceFits(asked, expression, nullptr))) {
     ApplyChoice(asked, expression, depth);
   }
+}
+
+// A '??' whose receiver is not of the class asked for as it stands, and may be an object of it: 'r : Readable
+// := named ?? other' for a receiver of the interface Named. Alone the receiver is given to the class by a
+// conversion that is checked when the program runs, and so is the whole here, which stays of the receiver's
+// class for the place to convert. The default was converted to the receiver's class first, which an object that
+// is a Readable and no Named failed before it reached the place: it is given to the class asked for instead, as
+// it would be alone. Whether the receiver can be converted is for the place to say, as before.
+void ContextAnalyzer::GiveDefaultOfChoice(Type* asked, Expression* expression, const int depth)
+{
+  GiveDefaultOfChoiceKey(asked, ChoiceOf(expression), depth);
+}
+
+void ContextAnalyzer::GiveDefaultOfChoiceKey(Type* asked, Expression* key, const int depth)
+{
+  // (not while a conversion is only tried: what is tried is taken back, and this would stay)
+  if(!asked || asked->GetType() != CLASS_TYPE || !key || diagnostics.InTrial()) {
+    return;
+  }
+  // (an element that is assigned is asked for as the array's type)
+  if(asked->GetDimension() != 0) {
+    asked = TypeFactory::Instance()->MakeType(asked);
+    asked->SetDimension(0);
+  }
+  if(ChoiceKeyConverts(asked, key)) {
+    return;
+  }
+
+  const Choice choice = choices[key];
+  // (a receiver of a type parameter is left as it was: what it may be given to is another rule)
+  if(!TypeParameterName(ReceiverType(choice)).empty() || !TypeParameterName(asked, asked_declared_here).empty()) {
+    return;
+  }
+  if(choice.first || (choice.first_key && choices.find(choice.first_key) != choices.end()) || choice.first_given ||
+     choice.second_type->GetType() != CLASS_TYPE || !ChoiceConverts(asked, choice.second, choice.second_type)) {
+    return;
+  }
+
+  if(choice.converted || choice.second_given) {
+    choice.second_was.Restore(ChoiceConversionNode(choice.second));
+  }
+  // (a default that cannot be of the receiver's class waited for a place that asks for a class: this one)
+  choices[key].converted = false;
+  choices[key].pending = false;
+  choices[key].second_given = false;
+  if(ChoiceFor(asked, choice.second)) {
+    ApplyChoice(asked, choice.second, depth + 1);
+  }
+  else if(!TypeFitsAsked(ChoiceValueType(choice.second, choice.second_type), asked)) {
+    GiveValue(asked, choice.second, depth + 1);
+    choices[key].second_given = true;
+  }
+  choice_answers.clear();
 }
 
 /****************************
@@ -19037,6 +19093,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Expression* expression, const
 {
   // a '?:' or a '??' given where a class is asked for
   WidenChoice(left, expression, depth);
+  GiveDefaultOfChoice(left, expression, depth);
 
   if(expression->GetCastType() && expression->GetEvalType() && (expression->GetCastType()->GetType() != CLASS_TYPE || expression->GetEvalType()->GetType() != CLASS_TYPE)) {
     AnalyzeRightCast(expression->GetCastType(), expression->GetEvalType(), expression, IsScalar(expression), depth + 1);

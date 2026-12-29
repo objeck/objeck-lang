@@ -1,0 +1,159 @@
+#~~
+# The default of a '??' is given to the class asked for when the receiver is
+# not of that class as it stands.
+#
+# 'r : Readable := named ?? other', for a receiver of the interface Named and
+# a default declared a Base: each of the two can be given to a Readable alone,
+# by a conversion that is checked when the program runs. In the '??' the
+# default was first converted to the receiver's class, so an object that is a
+# Readable and no Named ended the program ("Invalid object cast") before it
+# reached the variable. The default is now given to the class asked for, and
+# the receiver is checked by the place as before.
+#
+# A method reached through 'm?->Cn()' gives 0 when a cast inside it fails.
+~~#
+
+interface Readable {
+	method : virtual : public : Read() ~ Int;
+}
+
+interface Named {
+	method : virtual : public : Name() ~ Int;
+}
+
+class ReadableOnly implements Readable {
+	New() {}
+	method : public : Read() ~ Int { return 7; }
+}
+
+class NamedOnly implements Named {
+	New() {}
+	method : public : Name() ~ Int { return 2; }
+}
+
+class Both implements Readable, Named {
+	New() {}
+	method : public : Read() ~ Int { return 9; }
+	method : public : Name() ~ Int { return 1; }
+}
+
+class NamedClass {
+	New() {}
+}
+
+class ReadableNamed from NamedClass implements Readable {
+	New() { Parent(); }
+	method : public : Read() ~ Int { return 5; }
+}
+
+class Maker {
+	@maybe : Named;
+	@fallback : Base;
+	@no : Bool;
+	@yes : Bool;
+	@both : Named;
+	@none_class : NamedClass;
+	@readable_named : NamedClass;
+	@readable_only : ReadableOnly;
+	@named_only : Named;
+	@named_base : Base;
+	@kept : Readable;
+
+	New() {
+		@yes := true;
+		@fallback := ReadableOnly->New();
+		@both := Both->New();
+		@readable_named := ReadableNamed->New();
+		@readable_only := ReadableOnly->New();
+		@named_only := NamedOnly->New();
+		@named_base := NamedOnly->New();
+	}
+
+	# the receiver is Nil: the default is taken, and is a Readable
+	method : public : C1() ~ Int { r : Readable := @maybe ?? @fallback; return r = @fallback ? r->Read() : -1; }
+	method : public : C2() ~ Int { r : Readable; r := @maybe ?? @fallback; return r = @fallback ? r->Read() : -1; }
+	method : public : C3() ~ Int { @kept := @maybe ?? @fallback; return @kept = @fallback ? @kept->Read() : -1; }
+	method : public : C4() ~ Int { a := Readable->New[1]; a[0] := @maybe ?? @fallback; return a[0] = @fallback ? a[0]->Read() : -1; }
+	method : public : C5() ~ Int { return Give()->Read(); }
+	method : public : Give() ~ Readable { return @maybe ?? @fallback; }
+	method : public : C6() ~ Int { return (@maybe ?? @fallback)->As(Readable)->Read(); }
+	method : public : C7() ~ Int { r : Readable := @none_class ?? @fallback; return r = @fallback ? r->Read() : -1; }
+	method : public : C8() ~ Int { r : Readable := @maybe->As(Named) ?? @fallback; return r->Read(); }
+	# a default of a class that is a Readable and can be no Named (refused before)
+	method : public : C9() ~ Int { r : Readable := @maybe ?? @readable_only; return r = @readable_only ? r->Read() : -1; }
+	# a default that is a '?:'
+	method : public : C10() ~ Int { r : Readable := @maybe ?? (@no ? @fallback : @readable_only); return r = @readable_only ? r->Read() : -1; }
+	method : public : C11() ~ Int { r : Readable := @maybe ?? (@yes ? @fallback : @readable_only); return r = @fallback ? r->Read() : -1; }
+
+	# the receiver is an object: it is taken, and checked by the place
+	method : public : C12() ~ Int { r : Readable := @both ?? @fallback; return r = @both ? r->Read() : -1; }
+	method : public : C13() ~ Int { r : Readable := @readable_named ?? @fallback; return r = @readable_named ? r->Read() : -1; }
+	method : public : C14() ~ Int { r : Readable := @both ?? @readable_only; return r->Read(); }
+	# ... and one that is no Readable ends the method
+	method : public : C15() ~ Int { r : Readable := @named_only ?? @fallback; return 1; }
+	method : public : C16() ~ Int { return (@named_only ?? @fallback)->As(Readable)->Read(); }
+
+	# a default that is no Readable ends the method when it is taken
+	method : public : C17() ~ Int { r : Readable := @maybe ?? @named_base; return 1; }
+	# ... and is not looked at when the receiver is taken
+	method : public : C18() ~ Int { r : Readable := @both ?? @named_base; return r->Read(); }
+
+	# with no class asked for, and with the receiver's class asked for, as before
+	method : public : C19() ~ Int { x := @maybe ?? @fallback; return 1; }
+	method : public : C20() ~ Int { n : Named := @maybe ?? @fallback; return 1; }
+	method : public : C21() ~ Int { n : Named := @maybe ?? @named_base; return n = @named_base ? n->Name() : -1; }
+	method : public : C22() ~ Int { n : Named := @both ?? @fallback; return n->Name(); }
+	# the same '??' asked for two classes in turn
+	method : public : C23() ~ Int { r : Readable := @maybe ?? @fallback; n : Named := @both ?? @fallback; return r->Read() + n->Name(); }
+}
+
+class OtherwiseDefaultAskedClass {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		m := Maker->New();
+		r := m?->C1(); Check("declared", r, 7);
+		r := m?->C2(); Check("assigned", r, 7);
+		r := m?->C3(); Check("field", r, 7);
+		r := m?->C4(); Check("element", r, 7);
+		r := m?->C5(); Check("returned", r, 7);
+		r := m?->C6(); Check("cast on the whole", r, 7);
+		r := m?->C7(); Check("receiver of a class", r, 7);
+		r := m?->C8(); Check("receiver with its own cast", r, 7);
+		r := m?->C9(); Check("default of a class that is no Named", r, 7);
+		r := m?->C10(); Check("default a '?:', second taken", r, 7);
+		r := m?->C11(); Check("default a '?:', first taken", r, 7);
+		r := m?->C12(); Check("receiver taken", r, 9);
+		r := m?->C13(); Check("receiver of a class taken", r, 5);
+		r := m?->C14(); Check("receiver taken, default of a class", r, 9);
+		r := m?->C15(); Check("receiver that is no Readable", r, 0);
+		r := m?->C16(); Check("receiver that is no Readable, cast on the whole", r, 0);
+		r := m?->C17(); Check("default that is no Readable", r, 0);
+		r := m?->C18(); Check("default that is no Readable, not taken", r, 9);
+		r := m?->C19(); Check("no class asked for: the receiver's", r, 0);
+		r := m?->C20(); Check("the receiver's class asked for", r, 0);
+		r := m?->C21(); Check("the receiver's class asked for, default a Named", r, 2);
+		r := m?->C22(); Check("the receiver's class asked for, receiver taken", r, 1);
+		r := m?->C23(); Check("two classes in turn", r, 8);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Check(name : String, got : Int, want : Int) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+	}
+}

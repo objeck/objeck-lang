@@ -1018,6 +1018,8 @@ std::vector<std::wstring> alt_error_method_names;
   bool ChoiceConverts(Type* asked, Expression* expression, Type* type);
   void ApplyChoice(Type* asked, Expression* expression, const int depth);
   void WidenChoice(Type* asked, Expression* expression, const int depth);
+  void GiveDefaultOfChoice(Type* asked, Expression* expression, const int depth);
+  void GiveDefaultOfChoiceKey(Type* asked, Expression* key, const int depth);
   void NoteChoice(Expression* key, Expression* first, Expression* first_key, Type* first_type, Expression* second, Type* second_type, const int depth);
   void FlushPendingChoices(size_t mark, const int depth);
 
