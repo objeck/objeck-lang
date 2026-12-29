@@ -772,7 +772,9 @@ class LocalModelsVlm {
 		if(<>generator->IsOpen()) {
 			error := generator->GetError();
 			if(error <> Nil) {
-				refused := error->Has("MatchKernelDefTypes") | error->Has("GroupQueryAttention");
+				# the reason is only on the error stream, so this is allowed for the one build that ships
+				# the later ONNX Runtime; anywhere else a graph that does not open is a failure
+				refused := error->Has("did not open") & OnnxRuntime->GetDefaultProvider()->Equals("coreml");
 			};
 		};
 		generator->Close();
