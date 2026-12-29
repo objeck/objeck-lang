@@ -2878,7 +2878,8 @@ text->PrintLine();
 		Detect all faces in an image.
 		@param image raw image bytes (JPEG/PNG)
 		@param conf_threshold detection confidence threshold [0, 1]
-		@return array of FaceDetection results
+		@return array of FaceDetection results, or Nil when the picture could not be run, such as
+		with a detector that does not give an SCRFD detector's outputs
 
 ```
 session := FaceSession->New("det_10g.onnx");
@@ -2912,7 +2913,8 @@ session->Close();
 		Requires the recognizer model to have been loaded.
 		@param image raw image bytes (JPEG/PNG)
 		@param conf_threshold detection confidence threshold [0, 1]
-		@return array of FaceResult (detection + 512-dim embedding)
+		@return array of FaceResult (detection + 512-dim embedding), or Nil when the picture could not
+		be run, as for Detect
 
 ```
 session := FaceSession->New("det_10g.onnx", "w600k_r50.onnx");

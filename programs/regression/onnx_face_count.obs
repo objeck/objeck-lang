@@ -76,6 +76,14 @@ class OnnxFaceCount {
 		};
 		session->Close();
 
+		# a graph that takes the picture and gives no scores, boxes and landmarks is no SCRFD
+		# detector: that is no result, not a picture with no face
+		wrong := FaceSession->New("data/vision/open.onnx", "data/vision/session_arc.onnx", config);
+		Report("another graph opens", wrong->IsOpen() & wrong->IsRecognizerOpen());
+		Report("another graph: Detect gives no result", wrong->Detect(picture, 0.5) = Nil);
+		Report("another graph: Recognize gives no result", wrong->Recognize(picture, 0.5) = Nil);
+		wrong->Close();
+
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {
 			Runtime->Exit(1);

@@ -3066,8 +3066,16 @@ static std::vector<FaceDet> scrfd_decode(
    geom.pad_x = pp.pad_x;
    geom.pad_y = pp.pad_y;
 
+   bool complete = false;
    std::vector<FaceDet> candidates =
-      scrfd_decode_candidates(tensors, input_w, input_h, conf_threshold, geom);
+      scrfd_decode_candidates(tensors, input_w, input_h, conf_threshold, geom, &complete);
+   // another kind of graph would look like a picture with no face in it
+   if(!complete) {
+      throw std::runtime_error("the detector model is not an SCRFD detector: one gives scores [n,1], boxes [n,4] "
+         "and landmarks [n,10] for each of the strides 8, 16 and 32 of a " + std::to_string(input_w) + "x" +
+         std::to_string(input_h) + " input, 9 outputs; this graph's outputs (" + std::to_string(outs.size()) +
+         ") are not those");
+   }
 
    // NMS
    std::vector<cv::Rect> boxes;

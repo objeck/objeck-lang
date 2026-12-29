@@ -48,13 +48,20 @@ struct ScrfdPreproc {
 // det_10g.onnx emits 9 tensors -- 3x score [N,1], 3x bbox [N,4], 3x kps [N,10]
 // -- grouped by stride (8, 16, 32) with 2 anchors per grid cell. Tensors are
 // matched to strides by row count descending, since stride 8 has the most rows.
+// 'complete', when given, says whether all three strides had their three tensors:
+// without them the outputs are not an SCRFD detector's, and no candidate means
+// nothing about the image.
 inline std::vector<FaceDet> scrfd_decode_candidates(
    const std::vector<ScrfdTensor>& tensors,
    int input_w, int input_h,
    float conf_threshold,
-   const ScrfdPreproc& pp)
+   const ScrfdPreproc& pp,
+   bool* complete = nullptr)
 {
    std::vector<FaceDet> candidates;
+   if(complete) {
+      *complete = false;
+   }
    if(input_w <= 0 || input_h <= 0) {
       return candidates;
    }
@@ -77,6 +84,7 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
    const int strides[3] = {8, 16, 32};
    const int groups = (int)std::min({sc_list.size(), bb_list.size(), kp_list.size(), (size_t)3});
 
+   int decoded = 0;
    for(int si = 0; si < groups; ++si) {
       const int stride  = strides[si];
       const int grid_h  = input_h / stride;
@@ -91,6 +99,8 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
       if(sc_list[si].rows < expected || bb_list[si].rows < expected || kp_list[si].rows < expected) {
          continue;
       }
+
+      ++decoded;
 
       const float* sc = sc_list[si].data;
       const float* bb = bb_list[si].data;
@@ -123,6 +133,10 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
             }
          }
       }
+   }
+
+   if(complete) {
+      *complete = (decoded == 3);
    }
 
    return candidates;

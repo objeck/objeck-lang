@@ -177,6 +177,35 @@ int main() {
       CHECK(scrfd_decode_candidates(tensors, 0, 0, 0.5f, unit).empty(), "zero input size -> no detections");
    }
 
+   // Whether the outputs were an SCRFD detector's is said apart from what was found:
+   // a graph that gives none of them must not read as a picture with no face.
+   {
+      StrideBuffers s8(8), s16(16), s32(32);
+      std::vector<ScrfdTensor> tensors;
+      append(tensors, s8, 8);
+      append(tensors, s16, 16);
+      append(tensors, s32, 32);
+
+      bool complete = false;
+      CHECK(scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, &complete).empty() && complete,
+            "three whole groups and no face is complete");
+
+      std::vector<ScrfdTensor> two(tensors.begin(), tensors.begin() + 6);
+      complete = true;
+      scrfd_decode_candidates(two, INPUT_W, INPUT_H, 0.5f, unit, &complete);
+      CHECK(!complete, "a stride group missing is not complete");
+
+      tensors[1].rows -= 1;
+      complete = true;
+      scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, &complete);
+      CHECK(!complete, "an undersized tensor is not complete");
+
+      const std::vector<ScrfdTensor> other = {{s8.score.data(), 1, 3}};
+      complete = true;
+      scrfd_decode_candidates(other, INPUT_W, INPUT_H, 0.5f, unit, &complete);
+      CHECK(!complete, "another graph's output is not complete");
+   }
+
    if(failures == 0) {
       std::printf("All SCRFD decode tests passed.\n");
       return 0;

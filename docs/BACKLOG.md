@@ -216,6 +216,7 @@ goes on. Remove an entry in the change that fixes it.
 | `Phi3VisionSession` cuts a FP32 pixel value off to FP16 where the new classes round to the nearest (`common.h`) | Pixel values differ from numpy's in the last bit | Use `TextGenerator` |
 | No test has a text decoder with `GroupQueryAttention`: the tiny one is a vision-language model's. The flag that runs such a graph without its cache on DirectML is read the same way for both | A change that kept the cache for a text model alone would pass the tests | None needed |
 | `ModelStore` does not hold `generation_config.json`, `genai_config.json`, `processor_config.json`, a chat template file or a vision-language model's graphs to the lock file when they are in a locked folder but not locked | A file added or changed by hand is read unchecked | Lock every file the model reads |
+| When CoreML cannot open a graph and `ep` names no provider, the native library opens it on the cpu with the session's settings but without its `free_dimension.*` overrides (`onnx.cpp`) | A dimension the caller fixed is left open; needs a CoreML open that fails | Name `ep` |
 
 ## Segmentation and pose (`API.LocalModels`)
 
@@ -335,6 +336,7 @@ goes on. Remove an entry in the change that fixes it.
 | On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
 | The face smoke test `test_face_detector.obs` checks each landmark only to be near its box | A detector that put all five at the box's centre would pass it | `parity_vision.obs` compares the positions |
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
+| The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
 
 ## Vision: later review
 
@@ -392,3 +394,4 @@ goes on. Remove an entry in the change that fixes it.
 | The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
 | The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
 | Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
+| `VoiceAudio->Save` truncates the file it replaces before it writes the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
