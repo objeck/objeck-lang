@@ -667,6 +667,12 @@ static int64_t pick_token(TokenGeneratorState& generator, std::vector<float>& lo
 // The token chosen from a pass's last logits, added to the sequence. An empty result, or why
 // there is none. Both kinds of KV cache end here
 static std::string take_token(TokenGeneratorState& generator, std::vector<float>& logits, int64_t& token) {
+   const auto spoiled = [&logits] {
+      return std::any_of(logits.begin(), logits.end(),
+                         [](float logit) { return std::isnan(logit) || (std::isinf(logit) && logit > 0.0f); });
+   };
+   // the graph's own scores, before Whisper's rules write over the ones they suppress
+   const bool given = spoiled();
    std::string unpicked;
    token = pick_token(generator, logits, unpicked);
    if(token < 0) {
@@ -676,7 +682,8 @@ static std::string take_token(TokenGeneratorState& generator, std::vector<float>
    // means nothing, and a stop token would end an empty reply as if it were finished
    // +Inf is such a score too: it would be taken over every other, so a stop token with it
    // ends an empty reply. -Inf is a token that is masked off
-   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit) || (std::isinf(logit) && logit > 0.0f); })) {
+   // and what is left after the penalty and the rules
+   if(given || spoiled()) {
       return "the model gave a logit that is not a number (NaN or +Inf)";
    }
    generator.tokens.push_back(token);

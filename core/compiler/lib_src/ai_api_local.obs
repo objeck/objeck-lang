@@ -1079,9 +1079,11 @@ reply->GetText()->PrintLine();
 			# as its folder lists it: it is named in the identity
 			stored := Stored("{$@graph_folder}{$@graph_file}");
 			@graph_file := stored->SubString(@graph_folder->Size(), stored->Size() - @graph_folder->Size());
-			# names inside the folder are as they are there, others as they are from the graph's folder:
-			# the identity holds no path of this machine
-			@prefix := "";
+			# names inside the folder are as they are there. A graph from elsewhere, and what is
+			# beside it, are named from its own folder, so that the identity holds no path of this
+			# machine, and after "model:", which no name in the folder begins with: it can't be taken
+			# for a file of the folder that has its name
+			@prefix := "model:";
 			if(@graph_folder->StartsWith(folder)) {
 				@prefix := Part(@graph_folder, folder->Size(), @graph_folder->Size());
 			};
@@ -1127,7 +1129,7 @@ reply->GetText()->PrintLine();
 				# a description the settings name can be anywhere: the identity holds no such path
 				rooted := name->StartsWith('/') | name->Has(':');
 				path := rooted ? name : "{$folder}{$name}";
-				@described->Insert(rooted ? "description" : name, path);
+				@described->Insert(rooted ? "description:" : name, path);
 				See(path);
 			};
 			# the two a later template reads again, small ones

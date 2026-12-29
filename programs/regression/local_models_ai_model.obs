@@ -2433,6 +2433,56 @@ class LocalModelsAiModel {
 		Directory->Delete(folder);
 	}
 
+	# a decoder from outside the folder, of the name the folder's embedding graph has: each is
+	# named apart, so a change to either is seen
+	function : Outside() ~ Nil {
+		folder := Vision("local_models_test_ai_vlm_outer");
+		away := "{$folder}_decoder";
+		Directory->Create(away);
+		File->Copy("data/vlm/phi3v/decoder.onnx", "{$away}/decoder.onnx");
+		File->Copy("{$folder}/embed.onnx", "{$folder}/decoder.onnx");
+		File->Delete("{$folder}/embed.onnx");
+		genai := Data.JSON.JsonParser->FileToText("{$folder}/genai_config.json");
+		Write("{$folder}/genai_config.json", genai->ReplaceAll("\"embed.onnx\"", "\"decoder.onnx\""));
+
+		config := Cpu(File->GetFullName("{$away}/decoder.onnx"));
+		Write("{$away}/named.json",
+			"{\"graphs\": {\"vision\": \"vision.onnx\", \"embedding\": \"decoder.onnx\", \"decoder\": \"onnx/decoder.onnx\"}}");
+		config->Insert("description", File->GetFullName("{$away}/named.json"));
+		log := AiLog->New();
+		model := LocalTextModel->New(folder, config);
+		error := model->GetError();
+		Report("a decoder from outside the folder opens: {$error}", model->IsOpen());
+		model->SetLog(log);
+		reply := model->Generate(Short());
+		error := reply->GetError();
+		Report("and answers: {$error}", reply->IsOk());
+		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
+		if(identity <> Nil) {
+			hashes := identity->Get("sha256");
+			Report("the decoder is named for its place", hashes->Has("model:decoder.onnx"));
+			Report("and the embedding graph for its own", hashes->Has("decoder.onnx"));
+			Report("a description from elsewhere too", hashes->Has("description:"));
+			Report("neither with a path", <>identity->ToString()->Has(folder));
+		}
+		else {
+			Report("it has an identity", false);
+		};
+		model->Close();
+		log->Save("{$folder}.jsonl");
+
+		again := Seen(folder, config);
+		error := again->GetError();
+		Report("unchanged, it replays: {$error}", again->IsOk());
+		File->Delete("{$folder}/decoder.onnx");
+		File->Copy("data/vlm/phi3v/embed_swapped.onnx", "{$folder}/decoder.onnx");
+		Fails("with the embedding graph changed, it does not", Seen(folder, config), AiStatus->Kind->CONFIG, "differ");
+
+		File->Delete("{$folder}.jsonl");
+		Directory->Delete(folder);
+		Directory->Delete(away);
+	}
+
 	# a vision-language folder: its other two graphs, their weights and what says how a picture is
 	# prepared are part of which model answers
 	function : Pictures() ~ Nil {
@@ -2457,6 +2507,8 @@ class LocalModelsAiModel {
 		described := Cpu(Nil);
 		described->Insert("description", "elsewhere.json");
 		Swapped("a description the settings name", "elsewhere.json", Nil, described);
+
+		Outside();
 
 		# the chat fits the context, and the one with a number in place of its words does not
 		folder := Vision("local_models_test_ai_vlm_short");

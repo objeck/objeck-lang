@@ -88,6 +88,7 @@ class OnnxGeneratorWhisperRules {
 		Drawn(session);
 		Timestamps(session);
 		Refusals(session);
+		Spoiled(config);
 
 		session->Close();
 
@@ -183,6 +184,19 @@ class OnnxGeneratorWhisperRules {
 		Report("timestamps not asked for", generator->SetWhisperRules(none, none, 10, 'v', 0, false));
 		Same("leave the scores alone", Run(generator, 'R', 3), "120,120,120");
 		generator->Close();
+	}
+
+	# the graph's own scores are looked at before the rules write over them: after "ok", this
+	# decoder's end token has +Inf, and a rule that suppresses the end token would hide it
+	function : Spoiled(config : Map<String, String>) ~ Nil {
+		none : Int[];
+		session := Session->New("data/decoder/part_inf.onnx", config);
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("the end token is suppressed", generator->SetWhisperRules(Ids(258), none, 10, -1, -1, false));
+		Same("the tokens before the bad score", Run(generator, 'N', 2), "111,107");
+		Says("and then it fails", Run(generator, 'N', 5), "not a number");
+		generator->Close();
+		session->Close();
 	}
 
 	function : Refusals(session : Session) ~ Nil {
