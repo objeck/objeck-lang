@@ -1,0 +1,244 @@
+#~~
+# A cast to a type parameter of the class is checked by whatever route the value
+# comes: a chain of calls of any length, an element, a '?->', a '??', a '?:'.
+#
+# '@v->As(T)' and '@h->Get()->As(T)' in a Kennel<T : Animal> were held to the
+# instance's type argument; 'holder->Self()->Get()->As(T)' was not. The link's
+# cast read T as its bound, and a link that returns the bound got no check: a
+# Kennel<Dog> gave a Cat out as a Dog.
+#
+# Each route is a method reached through '?->', which gives Nil when the cast in
+# it fails: a Cat in a Kennel<Dog> is refused, a Dog passes.
+~~#
+
+class Animal {
+	New() {}
+	method : public : Legs() ~ Int { return 4; }
+	method : public : Me() ~ Animal { return @self; }
+}
+class Dog from Animal {
+	@tag : Int;
+	New() { Parent(); @tag := 7; }
+}
+class Cat from Animal {
+	New() { Parent(); }
+}
+class Holder {
+	@a : Animal;
+	@items : Animal[];
+	New(a : Animal) { @a := a; @items := Animal->New[1]; @items[0] := a; }
+	method : public : Self() ~ Holder { return @self; }
+	method : public : Get() ~ Animal { return @a; }
+	method : public : Items() ~ Animal[] { return @items; }
+}
+class Kennel<T : Animal> {
+	@a : Animal;
+	@h : Holder;
+	@none : Holder;
+	@items : Animal[];
+	New(a : Animal) { @a := a; @h := Holder->New(a); @items := Animal->New[1]; @items[0] := a; }
+	method : One() ~ Animal { return @a; }
+	function : Make() ~ Animal { return Dog->New(); }
+	method : Pass(t : T) ~ T { return t; }
+	method : public : Var() ~ T {
+		x := @a->As(T);
+		return x;
+	}
+	method : public : Call1() ~ T {
+		x := @h->Get()->As(T);
+		return x;
+	}
+	method : public : Call2() ~ T {
+		x := @h->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : Call3() ~ T {
+		x := @h->Self()->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : Ret2() ~ T {
+		h := @h;
+		return h->Self()->Get()->As(T);
+	}
+	method : public : Own() ~ T {
+		x := One()->As(T);
+		return x;
+	}
+	method : public : OwnChain() ~ T {
+		x := One()->Me()->As(T);
+		return x;
+	}
+	method : public : VarChain() ~ T {
+		x := @a->Me()->Me()->As(T);
+		return x;
+	}
+	method : public : Elem() ~ T {
+		x := @items[0]->As(T);
+		return x;
+	}
+	method : public : CallElem() ~ T {
+		x := @h->Items()[0]->As(T);
+		return x;
+	}
+	method : public : ChainElem() ~ T {
+		x := @h->Self()->Items()[0]->As(T);
+		return x;
+	}
+	method : public : Safe() ~ T {
+		x := @h?->Get()->As(T);
+		return x;
+	}
+	method : public : Safe2() ~ T {
+		x := @h?->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : Arg() ~ T { return Pass(@h->Self()->Get()->As(T)); }
+	method : public : Paren() ~ T {
+		x := (@h->Self()->Get())->As(T);
+		return x;
+	}
+	method : public : Mid() ~ T {
+		n := @h->Self()->Get()->As(T)->Legs();
+		x := @a->As(T);
+		return n = 4 ? Nil : x;
+	}
+	method : public : MidOnly() ~ Int { return @h->Self()->Get()->As(T)->Legs(); }
+	method : public : VarMid() ~ Int { return @a->As(T)->Legs(); }
+	method : public : Cond(c : Bool) ~ T {
+		x := c ? @h->Self()->Get()->As(T) : Nil;
+		return x;
+	}
+	method : public : Coalesce() ~ T {
+		x := (@none ?? @h)->Get()->As(T);
+		return x;
+	}
+	method : public : Declared() ~ T {
+		x : T := @h->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : NewChain() ~ T {
+		x := Holder->New(@a)->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : NewOne() ~ T {
+		x := Holder->New(@a)->Get()->As(T);
+		return x;
+	}
+	method : public : FuncValue() ~ T {
+		f := Kennel->Make() ~ Animal;
+		x := f()->As(T);
+		return x;
+	}
+	method : public : ParenVar() ~ T {
+		x := (@a)->As(T);
+		return x;
+	}
+	method : public : ParenMid() ~ Int {
+		return (@a->Me())->As(T)->Legs();
+	}
+	method : public : CoalesceVar() ~ T {
+		none : Animal;
+		x := (none ?? @a)->As(T);
+		return x;
+	}
+	method : public : CoalesceChain() ~ T {
+		none : Animal;
+		x := (none ?? @a)->Me()->Me()->As(T);
+		return x;
+	}
+	method : public : InIf() ~ T {
+		if(@h->Self()->Get()->As(T) <> Nil) {
+			return @a->As(T);
+		};
+		return Nil;
+	}
+	method : public : CondSecond(c : Bool) ~ T {
+		x := c ? Nil : @h->Self()->Get()->As(T);
+		return x;
+	}
+	method : public : CondBoth(c : Bool) ~ T {
+		return c ? @h->Self()->Get()->As(T) : @a->Me()->Me()->As(T);
+	}
+	method : public : Twice() ~ T {
+		x := @h->Self()->Get()->As(Animal);
+		y := x->Me()->As(T);
+		return y;
+	}
+}
+class Pair<K : Animal, V : Animal> {
+	@h : Holder;
+	New(a : Animal) { @h := Holder->New(a); }
+	method : public : Second() ~ V {
+		x := @h->Self()->Get()->As(V);
+		return x;
+	}
+	method : public : First() ~ K {
+		x := @h->Self()->Get()->As(K);
+		return x;
+	}
+}
+class GenericChainCastToParameter {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		bad := Kennel->New(Cat->New())<Dog>;
+		good := Kennel->New(Dog->New())<Dog>;
+		Show("Var", bad?->Var() = Nil, good?->Var() <> Nil);
+		Show("Call1", bad?->Call1() = Nil, good?->Call1() <> Nil);
+		Show("Call2", bad?->Call2() = Nil, good?->Call2() <> Nil);
+		Show("Call3", bad?->Call3() = Nil, good?->Call3() <> Nil);
+		Show("Ret2", bad?->Ret2() = Nil, good?->Ret2() <> Nil);
+		Show("Own", bad?->Own() = Nil, good?->Own() <> Nil);
+		Show("OwnChain", bad?->OwnChain() = Nil, good?->OwnChain() <> Nil);
+		Show("VarChain", bad?->VarChain() = Nil, good?->VarChain() <> Nil);
+		Show("Elem", bad?->Elem() = Nil, good?->Elem() <> Nil);
+		Show("CallElem", bad?->CallElem() = Nil, good?->CallElem() <> Nil);
+		Show("ChainElem", bad?->ChainElem() = Nil, good?->ChainElem() <> Nil);
+		Show("Safe", bad?->Safe() = Nil, good?->Safe() <> Nil);
+		Show("Safe2", bad?->Safe2() = Nil, good?->Safe2() <> Nil);
+		Show("Arg", bad?->Arg() = Nil, good?->Arg() <> Nil);
+		Show("Paren", bad?->Paren() = Nil, good?->Paren() <> Nil);
+		Show("Cond", bad?->Cond(true) = Nil, good?->Cond(true) <> Nil);
+		Show("Coalesce", bad?->Coalesce() = Nil, good?->Coalesce() <> Nil);
+		Show("Declared", bad?->Declared() = Nil, good?->Declared() <> Nil);
+		Show("Twice", bad?->Twice() = Nil, good?->Twice() <> Nil);
+		Show("NewChain", bad?->NewChain() = Nil, good?->NewChain() <> Nil);
+		Show("NewOne", bad?->NewOne() = Nil, good?->NewOne() <> Nil);
+		Show("ParenVar", bad?->ParenVar() = Nil, good?->ParenVar() <> Nil);
+		Show("CoalesceVar", bad?->CoalesceVar() = Nil, good?->CoalesceVar() <> Nil);
+		Show("CoalesceChain", bad?->CoalesceChain() = Nil, good?->CoalesceChain() <> Nil);
+		Show("InIf", bad?->InIf() = Nil, good?->InIf() <> Nil);
+		Show("CondSecond", bad?->CondSecond(false) = Nil, good?->CondSecond(false) <> Nil);
+		Show("CondBoth", bad?->CondBoth(false) = Nil, good?->CondBoth(false) <> Nil);
+		Show("CondBoth first", bad?->CondBoth(true) = Nil, good?->CondBoth(true) <> Nil);
+		p1 := bad?->ParenMid(); p2 := good?->ParenMid();
+		Show("ParenMid", p1 = 0, p2 = 4);
+		pair := Pair->New(Cat->New())<Cat, Dog>;
+		Show("Pair", pair?->Second() = Nil, pair?->First() <> Nil);
+		catk := Kennel->New(Dog->New())<Cat>;
+		Show("FuncValue", catk?->FuncValue() = Nil, good?->FuncValue() <> Nil);
+		m1 := bad?->MidOnly(); m2 := good?->MidOnly();
+		Show("MidOnly", m1 = 0, m2 = 4);
+		v1 := bad?->VarMid(); v2 := good?->VarMid();
+		Show("VarMid", v1 = 0, v2 = 4);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+	function : Show(name : String, refused : Bool, fits : Bool) ~ Nil {
+		if(refused & fits) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: wrong class refused {$refused}, right class passes {$fits}"->PrintLine();
+		};
+	}
+}

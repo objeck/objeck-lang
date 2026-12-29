@@ -1095,28 +1095,33 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
-- **Compiler: a `?:` whose second branch is of a parent of the first's class is of the parent.** With a
-  `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second branch was taken:
-  "Invalid object cast: 'Dog' to 'Puppy'". The conditional was typed as its first branch and the other
-  cast to it. It is a `Dog` (so is one whose second branch is an interface the first's class implements,
-  or a `Base`). `p : Puppy := no ? pup : dog;` still compiles and is checked when it runs; a call of a
-  method only `Puppy` has on such a conditional, `(c ? pup : dog)->Small()`, is now refused, where it
-  compiled and failed when `dog` was taken. Also in 2026.12.0.
+- **Compiler: a `?:` whose second branch is of a parent of the first's class can be given where the
+  parent is asked for.** With a `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the
+  second branch was taken: "Invalid object cast: 'Dog' to 'Puppy'". A conditional is of its first
+  branch's class and the other branch is cast to it. Where a `Dog` is asked for (a declared variable, a
+  field or an element assigned to, an argument of a `Dog` parameter, a `return` from a method that
+  returns `Dog`) the conditional is now taken as a `Dog`, and neither branch is cast. The same holds
+  when the second branch is an interface the first's class implements, a `Base`, or a value of a type
+  parameter whose bound the class fits, and the place asks for that or for a parent of it. Nothing else
+  changes: with no class asked for, `x := flag ? pup : held;` and `(flag ? pup : held)->Small()` are a
+  `Puppy` as before, an overload is chosen for a `Puppy` as before, and `p : Puppy := no ? pup : dog;`
+  is checked when it runs. Also in 2026.12.0.
 - **Compiler: a cast written on a branch of a `?:` runs.** A branch that was also converted to the
   conditional's class lost its own cast: with a `raw : Named` that holds a `Cat`,
   `c ? raw : raw->As(Dog)` gave the `Cat` where the cast should end the program ("Invalid object cast:
   'Cat' to 'Dog'"). The conversion to the interface took the place of the cast. The cast is kept on
   either branch, also on the receiver of a call (`raw->As(Dog)->Self()`), in parentheses, on a call's
-  result, in a nested `?:`, and beside a value of a type parameter. A `?:` of a class and a value of a
-  type parameter whose bound the class fits, `c ? dog : m` with an `M : Named`, is a `Named`; it was a
-  `Dog`, and any other `Named` given for the `M` ended the program.
+  result, in a nested `?:`, and beside a value of a type parameter. Also in 2026.12.0.
 - **Compiler: two enum values converted to numbers can be compared.** `m1->As(Int) < m2->As(Int)` (and
   `>`, `<=`, `>=`, and with `As(Float)`) was "Invalid mathematical operation", where `+` and a comparison
   with a number compiled. Also in 2026.12.0.
 - **Compiler: what a call returns can be cast to a type parameter of the class.**
   `return @v->Get(0)->As(T);` in a generic class was "Undefined class: 'T'", where a variable's cast,
   `@v->As(T)`, compiles. The object is held to the instance's type argument when the cast runs, as
-  the variable's is. Also in 2026.12.0.
+  the variable's is, after a chain of calls of any length (`holder->Self()->Get()->As(T)`), on an element
+  of a call's result, after `?->` and `??`, in parentheses and on a branch of a `?:`. For a type parameter
+  with no bound there is nothing to hold the object to, and the cast of a call's result is refused, as a
+  variable's is: "Invalid cast between generic: 'T' and class/enum 'System.Base'". Also in 2026.12.0.
 - **Compiler: a call on a variable of a library's enum loads.** With
   `kind := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS`, every call on `kind` (`kind->Pow(3)`,
   `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when

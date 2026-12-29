@@ -940,6 +940,17 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsNumberConversion(Expression* expression);
   bool ConditionalTakesSecondType(Type* if_type, Type* else_type);
   void AnalyzeConditionalBranchCast(Type* to_type, Type* branch_type, Expression* branch, const int depth);
+  // what a '?:' whose second branch is of a parent of its first's class is taken back to, where the parent is asked for
+  struct ConditionalWidening {
+    Type* wide_type;
+    Type* if_type;
+    Class* else_to_class;
+    LibraryClass* else_to_lib_class;
+    Type* else_to_type;
+    bool else_to_own_type;
+  };
+  std::unordered_map<Cond*, ConditionalWidening> conditional_widenings;
+  void WidenConditional(Type* expected, Cond* conditional, const int depth);
 
   // returns true if expression is of integer or enum type
   bool IsIntegerExpression(Expression* expression);

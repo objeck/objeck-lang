@@ -10,6 +10,11 @@
 # Each case is a method reached through '?->', which gives Nil when the cast in
 # it fails. Three calls a case: a Cat through the cast's branch (refused), a Cat
 # through the other branch, a Dog through the cast's branch.
+#
+# Where no class is asked for ('x := first ? raw->As(Dog) : raw', a call on the
+# conditional) the conditional is of its first branch's class, a Dog, and the
+# other branch is converted to it: a Cat through the other branch is refused
+# too, as in 2026.12.0. Those four cases say so.
 ~~#
 
 interface Named {
@@ -36,7 +41,7 @@ class Box<T : Named> {
 	@named : Named;
 	New(v : T, named : Named) { @v := v; @named := named; }
 	method : public : ParamSecond(first : Bool) ~ Named {
-		x := first ? @named->As(Dog) : @v;
+		x : Named := first ? @named->As(Dog) : @v;
 		return x;
 	}
 	method : public : ParamFirst(first : Bool) ~ Named {
@@ -63,7 +68,7 @@ class Cases {
 	method : Take(named : Named) ~ Named { return named; }
 	method : TakeAnimal(animal : Animal) ~ Animal { return animal; }
 	method : Generic<M : Named>(first : Bool, m : M) ~ Named {
-		x := first ? @named->As(Dog) : m;
+		x : Named := first ? @named->As(Dog) : m;
 		return x;
 	}
 
@@ -181,16 +186,16 @@ class ConditionalBranchWrittenCast {
 		Check("CallInterfaceSecond", cat?->CallInterfaceSecond(true) = Nil, cat?->CallInterfaceSecond(false) <> Nil, dog?->CallInterfaceSecond(true) <> Nil);
 		Check("CallParentSecond", cat?->CallParentSecond(true) = Nil, cat?->CallParentSecond(false) <> Nil, dog?->CallParentSecond(true) <> Nil);
 		Check("LocalInterface", cat?->LocalInterface(true) = Nil, cat?->LocalInterface(false) <> Nil, dog?->LocalInterface(true) <> Nil);
-		Check("InferredInterface", cat?->InferredInterface(true) = Nil, cat?->InferredInterface(false) <> Nil, dog?->InferredInterface(true) <> Nil);
-		Check("InferredParent", cat?->InferredParent(true) = Nil, cat?->InferredParent(false) <> Nil, dog?->InferredParent(true) <> Nil);
+		Check("InferredInterface", cat?->InferredInterface(true) = Nil, cat?->InferredInterface(false) = Nil, dog?->InferredInterface(true) <> Nil);
+		Check("InferredParent", cat?->InferredParent(true) = Nil, cat?->InferredParent(false) = Nil, dog?->InferredParent(true) <> Nil);
 		Check("NestedFirst", cat?->NestedFirst(true) = Nil, cat?->NestedFirst(false) <> Nil, dog?->NestedFirst(true) <> Nil);
 		Check("NestedSecond", cat?->NestedSecond(true) = Nil, cat?->NestedSecond(false) <> Nil, dog?->NestedSecond(true) <> Nil);
 		Check("NestedInner", cat?->NestedInner(true) = Nil, cat?->NestedInner(false) <> Nil, dog?->NestedInner(true) <> Nil);
 		Check("NestedParent", cat?->NestedParent(true) = Nil, cat?->NestedParent(false) <> Nil, dog?->NestedParent(true) <> Nil);
 		Check("Argument", cat?->Argument(true) = Nil, cat?->Argument(false) <> Nil, dog?->Argument(true) <> Nil);
 		Check("ArgumentParent", cat?->ArgumentParent(true) = Nil, cat?->ArgumentParent(false) <> Nil, dog?->ArgumentParent(true) <> Nil);
-		Check("CallOn", cat?->CallOn(true) = Nil, cat?->CallOn(false) <> Nil, dog?->CallOn(true) <> Nil);
-		Check("CallOnParent", cat?->CallOnParent(true) = Nil, cat?->CallOnParent(false) <> Nil, dog?->CallOnParent(true) <> Nil);
+		Check("CallOn", cat?->CallOn(true) = Nil, cat?->CallOn(false) = Nil, dog?->CallOn(true) <> Nil);
+		Check("CallOnParent", cat?->CallOnParent(true) = Nil, cat?->CallOnParent(false) = Nil, dog?->CallOnParent(true) <> Nil);
 		Check("MethodParam", cat?->MethodParam(true) = Nil, cat?->MethodParam(false) <> Nil, dog?->MethodParam(true) <> Nil);
 		Check("SecondCastInterface", cat?->SecondCastInterface(false) = Nil, cat?->SecondCastInterface(true) <> Nil, dog?->SecondCastInterface(false) <> Nil);
 		Check("SecondCastParent", cat?->SecondCastParent(false) = Nil, cat?->SecondCastParent(true) <> Nil, dog?->SecondCastParent(false) <> Nil);

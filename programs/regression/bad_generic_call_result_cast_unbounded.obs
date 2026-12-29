@@ -1,0 +1,29 @@
+# EXPECT_COMPILE_ERROR: Invalid cast between generic: 'T' and class/enum 'System.Base'
+#~~
+# What a call returns, cast to a type parameter of the class that has no bound.
+# There is no class to check the object against, so an IntRef came out of a
+# Box<String> as a String. Refused, as '@a->As(T)' of a Base variable is, and
+# as the cast after two calls is.
+~~#
+
+class Holder {
+	@a : Base;
+	New(a : Base) { @a := a; }
+	method : public : Get() ~ Base { return @a; }
+}
+
+class Box<T> {
+	@h : Holder;
+	New(a : Base) { @h := Holder->New(a); }
+	method : public : Get() ~ T {
+		value := @h->Get()->As(T);
+		return value;
+	}
+}
+
+class BadGenericCallResultCastUnbounded {
+	function : Main(args : String[]) ~ Nil {
+		box := Box->New(IntRef->New(3))<String>;
+		box->Get()->Size()->PrintLine();
+	}
+}

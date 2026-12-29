@@ -5,6 +5,11 @@
 # The cast of a call's result looked its class up by name, and a type
 # parameter is no class: "Undefined class: 'T'", where a variable's cast,
 # '@b->As(T)', compiles.
+#
+# The parameter has a bound: the object is checked against the instance's
+# type argument (generic_chain_cast_to_parameter.obs). With no bound there is
+# nothing to check it against, and the cast is refused, as a variable's is
+# (bad_generic_call_result_cast_unbounded.obs).
 ~~#
 
 use Collection;
@@ -59,19 +64,6 @@ class Kennel<T : Animal> {
 	}
 }
 
-class Unbounded<T> {
-	@all : Vector<Base>;
-
-	New(t : T) {
-		@all := Vector->New()<Base>;
-		@all->AddBack(t->As(Base));
-	}
-
-	method : public : Returned() ~ T {
-		return @all->Get(0)->As(T);
-	}
-}
-
 class GenericCallResultCastToParameter {
 	function : Main(args : String[]) ~ Nil {
 		fail := 0;
@@ -83,8 +75,6 @@ class GenericCallResultCastToParameter {
 		if(kennel->Own()->Bark() <> 7) { "FAIL: own method"->PrintLine(); fail += 1; };
 		if(kennel->Argument() <> 4) { "FAIL: argument"->PrintLine(); fail += 1; };
 
-		text := Unbounded->New("text")<String>;
-		if(text->Returned()->Size() <> 4) { "FAIL: unbounded"->PrintLine(); fail += 1; };
 
 		if(fail = 0) {
 			"PASSED"->PrintLine();

@@ -5394,6 +5394,12 @@ void ContextAnalyzer::AnalyzeLinkCast(MethodCall* method_call, const int depth)
   else if(link_cast && link_type) {
     CheckParameterCast(link_cast, link_type, method_call);
   }
+  // A link cast to a type parameter of this class, 'holder->Self()->Get()->As(T)': the
+  // parameter reads as its bound, and a link that returns the bound got no check. The
+  // object is held to the instance's type argument, as a variable's cast is.
+  if(link_cast) {
+    CheckCastToParameter(link_cast, method_call);
+  }
 }
 
 /****************************
@@ -5602,6 +5608,49 @@ void ContextAnalyzer::AnalyzeConditionalBranchCast(Type* to_type, Type* branch_t
 }
 
 /****************************
+ * A '?:' given where a class is asked for: a declared variable, a parameter, a
+ * return. The conditional is of its first branch's class, and its second branch
+ * was converted to that. Where the second is of a parent of the first's class and
+ * the place asks for that parent (or one of its parents), the conditional is taken
+ * as the parent: 'x : Dog := no ? pup : dog' with a Puppy from Dog ended the
+ * program when the second branch was taken, "Invalid object cast: 'Dog' to
+ * 'Puppy'". The second branch's conversion is undone and the first is converted,
+ * which cannot fail. With no class asked for the conditional stays as it was.
+ ****************************/
+void ContextAnalyzer::WidenConditional(Type* expected, Cond* conditional, const int depth)
+{
+  auto found = conditional_widenings.find(conditional);
+  // (an element asked for, 'dogs[0] := no ? pup : dog', has its array's dimension)
+  if(found == conditional_widenings.end() || !expected || expected->GetType() != CLASS_TYPE) {
+    return;
+  }
+  const ConditionalWidening widening = found->second;
+
+  // the class asked for is the parent, or a parent of it
+  Type* asked = TypeFactory::Instance()->MakeType(expected);
+  Type* wide = TypeFactory::Instance()->MakeType(widening.wide_type);
+  if(asked->HasGenerics() || !TypeParameterName(asked).empty() || !ResolveClassEnumType(asked) || !ResolveClassEnumType(wide) ||
+     (asked->GetName() != wide->GetName() && !ConditionalTakesSecondType(widening.wide_type, expected))) {
+    return;
+  }
+  conditional_widenings.erase(found);
+
+  Expression* else_conditional = conditional->GetElseExpression();
+  Expression* else_last = else_conditional;
+  while(else_last->GetMethodCall()) {
+    else_last = else_last->GetMethodCall();
+  }
+  else_conditional->SetToClass(widening.else_to_class);
+  else_conditional->SetToLibraryClass(widening.else_to_lib_class);
+  else_conditional->SetToType(widening.else_to_type);
+  else_last->SetToOwnType(widening.else_to_own_type);
+
+  AnalyzeConditionalBranchCast(widening.wide_type, widening.if_type, conditional->GetExpression(), depth + 1);
+  conditional->SetEvalType(widening.wide_type, true);
+  conditional->GetEvalType()->SetDimension(0);
+}
+
+/****************************
  * Analyzes a ternary
  * conditional
  ****************************/
@@ -5645,7 +5694,6 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
   };
 
   if(if_type && else_type) {
-    Type* result_type = if_type;
     const int if_dimension = value_dimension(if_conditional, if_type);
     // an array branch paired with a scalar branch (or arrays of different rank)
     // is a mismatch like any other; checked first because the class-type branch
@@ -5660,24 +5708,40 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
       if(if_dimension > 0) {
         AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(if_type), else_type, else_conditional, depth + 1);
       }
-      // The second branch is of a parent of the first's class, 'no ? pup : dog': the value is a
-      // Dog. Typed as the first branch, the Dog was cast to a Puppy when the second branch was
-      // taken ("Invalid object cast: 'Dog' to 'Puppy'"), also where a Dog was asked for,
-      // 'x : Dog := no ? pup : dog'.
-      else if(ConditionalTakesSecondType(if_type, else_type)) {
-        AnalyzeConditionalBranchCast(else_type, if_type, if_conditional, depth + 1);
-        result_type = else_type;
-      }
-      // The second branch is of a type parameter, and the first of a class that fits its bound,
-      // 'first ? dog : m' with an M of Named: the value is a Named. Typed a Dog, any other Named
-      // given for the M ended the program when the second branch was taken.
-      else if(TypeParameterName(if_type).empty() && (!else_type->GetClassGeneric().empty() || !else_type->GetMethodGeneric().empty()) &&
-              ConditionalTakesSecondType(if_type, TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName()))) {
-        result_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName());
-        AnalyzeConditionalBranchCast(result_type, if_type, if_conditional, depth + 1);
-      }
+      // The value is of the first branch's class, and the second is converted to it:
+      // 'x := flag ? pup : held' is a Puppy, as it always was. Where the second branch is of
+      // a parent of the first's class (or an interface it implements, or the bound of a type
+      // parameter the class fits), a place that asks for that parent takes the conditional as
+      // the parent instead (WidenConditional): what is undone then is noted here.
       else {
+        Type* wide_type = nullptr;
+        if(ConditionalTakesSecondType(if_type, else_type)) {
+          wide_type = else_type;
+        }
+        else if(TypeParameterName(if_type).empty() && (!else_type->GetClassGeneric().empty() || !else_type->GetMethodGeneric().empty()) &&
+                ConditionalTakesSecondType(if_type, TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName()))) {
+          wide_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName());
+        }
+
+        Expression* else_last = else_conditional;
+        while(else_last->GetMethodCall()) {
+          else_last = else_last->GetMethodCall();
+        }
+        ConditionalWidening widening;
+        widening.wide_type = wide_type;
+        widening.if_type = if_type;
+        widening.else_to_class = else_conditional->GetToClass();
+        widening.else_to_lib_class = else_conditional->GetToLibraryClass();
+        widening.else_to_type = else_conditional->GetToType();
+        widening.else_to_own_type = else_last->IsToOwnType();
+
         AnalyzeConditionalBranchCast(if_type, else_type, else_conditional, depth + 1);
+        if(wide_type) {
+          conditional_widenings[conditional] = widening;
+        }
+        else {
+          conditional_widenings.erase(conditional);
+        }
       }
     }
     // two functions: what the calls through the value pass and take
@@ -5700,7 +5764,7 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     // first call's, so 'c ? cols->Get(0)->GetType() : ColumnType->INT' was typed
     // a Col, and returning it as a ColumnType failed "Invalid cast between enum
     // and class". A Nil first branch takes the other branch's type.
-    conditional->SetEvalType(if_type->GetType() == NIL_TYPE ? else_type : result_type, true);
+    conditional->SetEvalType(if_type->GetType() == NIL_TYPE ? else_type : if_type, true);
     conditional->GetEvalType()->SetDimension(if_type->GetType() == NIL_TYPE ? value_dimension(else_conditional, else_type) : if_dimension);
     current_method->SetAndOr(true);
 
@@ -14249,6 +14313,19 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     else {
       AnalyzeRightCast(cast_type, root_type, expression, IsScalar(expression), depth + 1);
     }
+    // What a call returns, cast to a type parameter of the class that has no bound, '@h->Get()->As(T)'
+    // in a Box<T>: there is no class to check the object against, and it was given out as a T
+    // whatever it was. Refused, as it is for a variable and after two calls; a value that is a T
+    // already is not converted.
+    if(diagnostics.ErrorCount() == errors_before && cast_type->GetType() == CLASS_TYPE && cast_type->GetDimension() == 0 &&
+       expression->GetExpressionType() == METHOD_CALL_EXPR && !expression->GetMethodCall() && current_class && IsScalar(expression, false)) {
+      const std::wstring parameter = TypeParameterName(cast_type);
+      Class* declared = parameter.empty() || (current_method && current_method->HasGenericName(parameter)) ? nullptr : current_class->GetGenericClass(parameter);
+      Type* returned = expression->GetEvalType();
+      if(declared && !declared->HasGenericInterface() && returned && returned->GetType() == CLASS_TYPE && TypeParameterName(returned) != parameter) {
+        ProcessError(expression, L"Invalid cast between generic: '" + parameter + L"' and class/enum '" + FormatTypeString(returned->GetName()) + L"'");
+      }
+    }
     // (a value of one of this class's type parameters: checked at run time)
     CheckParameterCast(cast_type, root_type, expression);
     // (and a value cast to one: checked against the instance's type argument)
@@ -18483,6 +18560,11 @@ void ContextAnalyzer::CheckTypeParameters(Type* left, Expression* expression, co
 
 void ContextAnalyzer::AnalyzeClassCast(Type* left, Expression* expression, const int depth)
 {
+  // a '?:' given where a class is asked for
+  if(expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+    WidenConditional(left, static_cast<Cond*>(expression), depth);
+  }
+
   if(expression->GetCastType() && expression->GetEvalType() && (expression->GetCastType()->GetType() != CLASS_TYPE || expression->GetEvalType()->GetType() != CLASS_TYPE)) {
     AnalyzeRightCast(expression->GetCastType(), expression->GetEvalType(), expression, IsScalar(expression), depth + 1);
   }
