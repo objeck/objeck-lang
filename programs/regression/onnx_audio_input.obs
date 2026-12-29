@@ -84,6 +84,7 @@ class OnnxAudioInput {
 		Resampled(encoder);
 		Raw();
 		Window(encoder);
+		Overlapped();
 		Refusals();
 		Closed();
 
@@ -257,6 +258,45 @@ class OnnxAudioInput {
 		audio->Close();
 	}
 
+	# one object's features may be read by several threads at once: a read that is refused on one
+	# takes nothing from a read that succeeds on another
+	function : Overlapped() ~ Nil {
+		audio := AudioInput->New(Read("hi.wav"));
+		workers := PastTheEnd->New[8];
+		each(i : workers) {
+			workers[i] := PastTheEnd->New(audio);
+			workers[i]->Execute(Nil);
+		};
+		each(i : workers) {
+			while(workers[i]->GetCount() = 0) {
+				System.Concurrency.Thread->Sleep(1);
+			};
+		};
+
+		lost := 0;
+		for(i := 0; i < 1000; i += 1;) {
+			features := audio->Features(0, 80);
+			if(features = Nil) {
+				lost += 1;
+			}
+			else if(features->GetCount() <> 240000) {
+				lost += 1;
+			};
+		};
+
+		given := 0;
+		each(i : workers) {
+			workers[i]->Stop();
+		};
+		each(i : workers) {
+			workers[i]->Join();
+			given += workers[i]->GetGiven();
+		};
+		Report("overlapping reads: every valid one gives its features ({$lost} lost of 1000)", lost = 0);
+		Report("overlapping reads: every one past the end is refused", given = 0);
+		audio->Close();
+	}
+
 	function : Refused(name : String, audio : AudioInput, part : String) ~ Nil {
 		Report(name, <>audio->IsOpen());
 		Says("{$name}: why", audio->GetError(), part);
@@ -292,5 +332,41 @@ class OnnxAudioInput {
 		Says("closed: why", audio->GetError(), "not open");
 		audio->Close();
 		Report("closing twice is harmless", <>audio->IsOpen());
+	}
+}
+
+# reads a window past the end of the audio until it is told to stop
+class PastTheEnd from System.Concurrency.Thread {
+	@audio : AudioInput;
+	@stop : Bool;
+	@count : Int;
+	@given : Int;
+
+	New(audio : AudioInput) {
+		Parent();
+		@audio := audio;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		end := @audio->GetSampleCount();
+		# the cap ends the thread if it is never told
+		while(<>@stop & @count < 20000000) {
+			if(@audio->Features(end, 80) <> Nil) {
+				@given += 1;
+			};
+			@count += 1;
+		};
+	}
+
+	method : public : Stop() ~ Nil {
+		@stop := true;
+	}
+
+	method : public : GetCount() ~ Int {
+		return @count;
+	}
+
+	method : public : GetGiven() ~ Int {
+		return @given;
 	}
 }

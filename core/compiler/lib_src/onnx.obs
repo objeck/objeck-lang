@@ -4262,7 +4262,8 @@ session->Close();
 		}
 
 		#~
-		Why the audio was not decoded, or why the last Features call failed.
+		Why the audio was not decoded, or why the last Features call failed. Where threads read at
+		once it is that of whichever call ended last; each call's own result says whether it worked.
 		@return the reason, or Nil
 		~#
 		method : public : GetError() ~ String {
@@ -4343,9 +4344,12 @@ session->Close();
 			critical(lib_lock) { if(@fn_onnx_audio_features = Nil) { @fn_onnx_audio_features := "onnx_audio_features"; }; };
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_audio_features, array_args);
 
-			@error := array_args[1]->As(String);
+			# threads may read at once: this call is judged by what it was given, never by @error,
+			# which another call can set meanwhile
+			error := array_args[1]->As(String);
+			@error := error;
 			values := array_args[0]->As(FloatArrayRef)->Get();
-			if(@error <> Nil | values = Nil) {
+			if(error <> Nil | values = Nil) {
 				return Nil;
 			};
 

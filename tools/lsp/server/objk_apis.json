@@ -6386,7 +6386,7 @@
 					"descriptions": ["**The source's length.**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetError": {
-					"descriptions": ["**Why the audio was not decoded, or why the last Features call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the audio was not decoded, or why the last Features call failed. Where threads read at once it is that of whichever call ended last; each call's own result says whether it worked.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSampleCount": {
 					"descriptions": ["**The samples held, one channel at 16 kHz.**\n\n```method : public : GetSampleCount() ~ Int```\n\n\n\nreturn: Int"]
