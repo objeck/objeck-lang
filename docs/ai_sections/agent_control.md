@@ -53,7 +53,7 @@ With neither route the loop is inside the model until the call returns, and what
 
 | Setter | Ends the run with | Checked |
 |---|---|---|
-| `SetMaxSteps(n)` | `budget_steps` | before a model call, when `n` replies have been had |
+| `SetMaxSteps(n)` | `budget_steps` | before a model call, when `n` replies have been had (a turn a provider paused and the run sent back is one for each part) |
 | `SetMaxModelCalls(n)` | `budget_model_calls` | before a model call (retries count) |
 | `SetMaxToolCalls(n)` | `budget_tool_calls` | before each tool call; the call over the limit is `skipped`. A skipped call is in the transcript (`GetToolCallCount` counts it) but is not a tool call for this limit |
 | `SetMaxTokens(n)` | `budget_tokens` | after each reply, from the tokens the model reports |

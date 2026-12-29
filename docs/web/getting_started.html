@@ -2554,72 +2554,78 @@ restored <span class="t-op">:=</span> deserializer<span class="t-op">-&gt;</span
           AI &amp; ML
          </h4>
          <p>
-          Objeck includes built-in client libraries for OpenAI, Google Gemini, Ollama, ONNX Runtime, and OpenCV — no third-party packages, no pip install. The <code>-lib</code> flag links the required libraries at compile time.
+          Objeck includes one library for models from Anthropic, OpenAI, Google Gemini and Ollama (<code>API.AI</code>), and libraries for ONNX Runtime and OpenCV — no third-party packages, no pip install. The <code>-lib</code> flag links the required libraries at compile time.
          </p>
 
          <p><strong>OpenAI — cloud chat</strong></p>
-         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenAI, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI;
 
 <span class="t-kw">class</span> <span class="t-cls">OpenAIChat</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
-    token <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"openai_api_key.dat"</span>)<span class="t-op">-&gt;</span>Trim();
-    response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-4o-mini"</span>,
-      <span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>, <span class="t-str">"Explain JIT compilation in one sentence."</span>)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;,
-      token);
-    response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-com"># the key comes from OPENAI_API_KEY or openai_api_key.dat</span>
+    model <span class="t-op">:=</span> <span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6-luna"</span>);
+    reply <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<span class="t-str">"Explain JIT compilation in one sentence."</span>);
+    <span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+      reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    }
+    <span class="t-kw">else</span> {
+      reply<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+    };
   }
 }
 </code></pre>
-         <pre class="cmd">&gt; obc -src openai_chat.obs -lib net,net_server,json,cipher,misc,openai
+         <pre class="cmd">&gt; obc -src openai_chat.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 &gt; obr openai_chat</pre>
 
          <p><strong>Gemini — cloud chat with vision</strong></p>
-         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.<span class="t-cls">Google</span>.Gemini, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
 <span class="t-kw">class</span> <span class="t-cls">GeminiChat</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
-    token <span class="t-op">:=</span> <span class="t-cls">EndPoint</span><span class="t-op">-&gt;</span>GetApiKey();   <span class="t-com"># reads gemini_api_key.dat</span>
+    <span class="t-com"># the key comes from GOOGLE_API_KEY, GEMINI_API_KEY or gemini_api_key.dat</span>
+    model <span class="t-op">:=</span> <span class="t-cls">GeminiModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gemini-3.8-flash"</span>);
 
     <span class="t-com"># text</span>
-    content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)<span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What is JIT compilation?"</span>));
-    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-    <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-      candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
-    };
+    model<span class="t-op">-&gt;</span>Generate(<span class="t-str">"What is JIT compilation?"</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 
     <span class="t-com"># image + text</span>
     bytes <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"chart.png"</span>);
-    content <span class="t-op">:=</span> <span class="t-cls">Content</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>)
-      <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">TextPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Summarize this chart."</span>))
-      <span class="t-op">-&gt;</span>AddPart(<span class="t-cls">BinaryPart</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(bytes, <span class="t-str">"image/png"</span>));
-    candidates <span class="t-op">:=</span> <span class="t-cls">Model</span><span class="t-op">-&gt;</span>GenerateContent(<span class="t-str">"models/gemini-3.8-flash"</span>, content, token);
-    <span class="t-kw">if</span>(candidates <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; <span class="t-op">&lt;&gt;</span>candidates<span class="t-op">-&gt;</span>IsEmpty()) {
-      candidates<span class="t-op">-&gt;</span>First()<span class="t-op">-&gt;</span>GetAllText()<span class="t-op">-&gt;</span>PrintLine();
+    chat <span class="t-op">:=</span> <span class="t-cls">AiChat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(model);
+    parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+    parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"Summarize this chart."</span>));
+    parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Image(<span class="t-str">"image/png"</span>, bytes));
+    reply <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>SendParts(parts);
+    <span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+      reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+    }
+    <span class="t-kw">else</span> {
+      reply<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
     };
   }
 }
 </code></pre>
-         <pre class="cmd">&gt; obc -src gemini_chat.obs -lib net,net_server,json,cipher,misc,gemini
+         <pre class="cmd">&gt; obc -src gemini_chat.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 &gt; obr gemini_chat</pre>
 
          <p><strong>Ollama — local models, no API key</strong></p>
-         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Ollama;
+         <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.AI;
 
 <span class="t-kw">class</span> <span class="t-cls">LocalChat</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
     <span class="t-com"># one-shot</span>
-    <span class="t-cls">Completion</span><span class="t-op">-&gt;</span>Generate(<span class="t-str">"llama3.2"</span>, <span class="t-str">"What is 2 + 2?"</span>)<span class="t-op">-&gt;</span>PrintLine();
+    model <span class="t-op">:=</span> <span class="t-cls">OllamaModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"llama3.2"</span>);
+    model<span class="t-op">-&gt;</span>Generate(<span class="t-str">"What is 2 + 2?"</span>)<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 
-    <span class="t-com"># multi-turn (context maintained automatically)</span>
-    chat <span class="t-op">:=</span> <span class="t-cls">Chat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"llama3.2"</span>);
-    r1 <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"My name is Alice."</span>);
-    r2 <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"What is my name?"</span>);
-    r2<span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># "Your name is Alice."</span>
+    <span class="t-com"># multi-turn (the chat keeps the conversation)</span>
+    chat <span class="t-op">:=</span> <span class="t-cls">AiChat</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(model);
+    chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"My name is Alice."</span>);
+    reply <span class="t-op">:=</span> chat<span class="t-op">-&gt;</span>Send(<span class="t-str">"What is my name?"</span>);
+    reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
   }
 }
 </code></pre>
          <pre class="cmd">&gt; ollama pull llama3.2
-&gt; obc -src local_chat.obs -lib net,json,cipher,misc,ollama
+&gt; obc -src local_chat.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 &gt; obr local_chat</pre>
 
          <p><strong>System.ML — linear regression</strong></p>

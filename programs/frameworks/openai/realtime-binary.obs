@@ -1,4 +1,4 @@
-use Collection, API.OpenAI, Game.SDL2, System.IO.Filesystem;
+use Collection, API.AI, API.OpenAI, Game.SDL2, System.IO.Filesystem;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
@@ -18,7 +18,7 @@ class Test {
 
 				FileWriter->WriteFile("input.pcm16", audio_bytes);
 				Mixer->PlayPcm(audio_bytes, rate, format, channels);
-			
+
 
 				api_token_file := args[0];
 				token := FileReader->ReadFile(api_token_file);
@@ -27,22 +27,29 @@ class Test {
 					return;
 				};
 
-				response := Realtime->Respond(audio_bytes, "gpt-realtime-2.1-mini", "marin", token);
-				if(response <> Nil & response->GetFirst() <> Nil & response->GetSecond() <> Nil) {
-					text := response->GetFirst();
+				endpoint := AiEndpoint->OpenAI()->SetKey(token);
+				response := Realtime->Respond(endpoint, audio_bytes, "gpt-realtime-2.1-mini", "marin");
+				if(response->IsOk()) {
+					# the transcript is the reply's text, the speech its media
+					text := response->GetText();
 					text_size := text->Size();
 					"text: size={$text_size}, text='{$text}'"->PrintLine();	
-					
-					audio := response->GetSecond();
-					audio_bytes := audio->Get();
-					audio_bytes_size := audio_bytes->Size();
-					"audio: size={$audio_bytes_size}"->PrintLine();
-					
-					file := "out.pcm16";
-					FileWriter->WriteFile(file, audio_bytes);
 
-					"---\nplaying audio..."->PrintLine();
-					Mixer->PlayPcm(audio_bytes, rate, format, channels);
+					media := response->GetMedia();
+					if(media->Size() > 0) {
+						audio_bytes := media->Get(0)->GetData();
+						audio_bytes_size := audio_bytes->Size();
+						"audio: size={$audio_bytes_size}"->PrintLine();
+
+						file := "out.pcm16";
+						FileWriter->WriteFile(file, audio_bytes);
+
+						"---\nplaying audio..."->PrintLine();
+						Mixer->PlayPcm(audio_bytes, rate, format, channels);
+					};
+				}
+				else {
+					">>> {$(response->GetError())} <<<"->ErrorLine();
 				};
 
 				"Waiting out rate limiting"->PrintLine();

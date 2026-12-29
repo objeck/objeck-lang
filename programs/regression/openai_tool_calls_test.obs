@@ -1,25 +1,22 @@
-# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
-API.OpenAI Chat Completions tool calls over the wire, against a local HTTPS server
-that answers with recorded Chat Completions bodies (no key, no network beyond
-loopback). The server presents a self-signed certificate (openssl on PATH, the
-fixture anthropic_http_test uses); the OpenAI client has no certificate pin, so
-the test turns certificate checking off for its own process with
-OBJECK_TLS_INSECURE_SKIP_VERIFY. Covers the whole round trip McpToolBridge->ToOpenAiJson() needs:
+API.AI's OpenAIChatModel and its tool calls over the wire, against a local HTTPS
+server that answers with recorded Chat Completions bodies (no key, no network
+beyond loopback). The server presents a self-signed certificate (openssl on
+PATH), which the endpoint pins. Covers the whole tool round trip:
 
-  * the request carries the tools array and the messages exactly as given
-  * a 'tool_calls' reply is read into ToolCall (id, name, arguments)
-  * the assistant message is echoed back as received, then a tool result message
+  * the request carries the tools and the messages exactly as given
+  * a 'tool_calls' reply is read into AiToolCall (id, name, arguments)
+  * the assistant turn is sent back, then a tool result message
     ({role:'tool', tool_call_id, content}) answers each call
   * a reply with no tool calls gives an empty vector
-  * a malformed reply is an error (Nil and GetLastError), not a crash
-  * Complete, with text and with an image, reads its reply the way CompleteWithTools does: an
-    HTTP failure is an error whatever its body holds (a gateway's {"message":"Service
-    unavailable"} used to come back as a completion with no choices), and a 2xx body with no
-    'choices' array is not a completion. The failures here are 500, 502 and 401: the HTTPS
-    client retries a 429 or a 503 three times with a doubling delay, seven seconds a call
+  * a malformed reply is a failure that says why, not a crash
+  * an HTTP failure is a failure whatever its body holds (a gateway's
+    {"message":"Service unavailable"} used to come back as a completion with no
+    choices), and a 2xx body with no 'choices' array is not a completion. The
+    model does not retry here (SetRetries(0)), so a 429 or a 503 is answered once
 ~#
-use API.OpenAI, API.OpenAI.Chat;
+use API.AI;
 use Data.JSON;
 use Collection, Web.HTTP.Server;
 
@@ -113,6 +110,7 @@ class OpenAIToolCallsTest {
 	@failures : static : Int;
 	@last_body : static : String;
 	@last_auth : static : String;
+	@cert : static : String;
 
 	# an object nested this deep, as the text of a JSON string
 	function : Nested(depth : Int) ~ String {
@@ -170,23 +168,37 @@ class OpenAIToolCallsTest {
 		return a <> Nil & b <> Nil & a->Equals(b);
 	}
 
+	# the tools array as the wire has it
 	function : Tools() ~ JsonElement {
-		# the shape McpToolBridge->ToOpenAiJson() returns
 		return JsonParser->TextToElement("[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"description\":\"Get the weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}}]");
 	}
 
-	function : UserMessages(text : String) ~ JsonElement {
-		messages := JsonElement->New(JsonElement->JsonType->ARRAY);
-		user := JsonElement->New(JsonElement->JsonType->OBJECT);
-		user->Insert("role", "user");
-		user->Insert("content", text);
-		messages->Add(user);
-		return messages;
+	function : Weather() ~ AiToolSpec {
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+		return AiToolSpec->New("get_weather", "Get the weather", schema);
 	}
 
-	function : Ask(text : String) ~ Completion {
-		EndPoint->SetLastError(Nil);
-		return Completion->CompleteWithTools("test-model", UserMessages(text), Tools(), 64, "test-key");
+	function : Endpoint(port : Int) ~ AiEndpoint {
+		return AiEndpoint->New("https://localhost:{$port}/v1")->SetKey("test-key")->SetCertificate(@cert)->SetRetries(0);
+	}
+
+	function : Model() ~ OpenAIChatModel {
+		model := OpenAIChatModel->New("test-model", Nil);
+		model->SetEndpoint(Endpoint(@port));
+		return model;
+	}
+
+	function : ToolRequest(conversation : AiConversation) ~ AiRequest {
+		request := AiRequest->New(conversation);
+		request->AddTool(Weather());
+		request->GetOptions()->SetMaxTokens(64);
+		return request;
+	}
+
+	function : Ask(text : String) ~ AiReply {
+		conversation := AiConversation->New();
+		conversation->AddUser(text);
+		return Model()->Generate(ToolRequest(conversation));
 	}
 
 	# A self-signed certificate for the test's servers, valid from 2025 rather than
@@ -237,9 +249,7 @@ class OpenAIToolCallsTest {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		# the mock is self-signed and the keys are dummies
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		@cert := cert;
 
 		server := System.Concurrency.Thread->New() {
 			New() { Parent(); }
@@ -258,7 +268,6 @@ class OpenAIToolCallsTest {
 			"  [FAIL] the server never listened"->PrintLine();
 			Runtime->Exit(1);
 		};
-		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
 
 		TestRequest();
 		TestRoundTrip();
@@ -280,17 +289,23 @@ class OpenAIToolCallsTest {
 
 	function : TestRequest() ~ Nil {
 		"-- the request body (offline builder)"->PrintLine();
-		request := Completion->BuildToolRequest("m", UserMessages("hi"), Tools(), 32);
+		model := OpenAIChatModel->New("m", "test-key");
+		ask := AiRequest->New("hi");
+		ask->AddTool(Weather());
+		ask->GetOptions()->SetMaxTokens(32);
+		request := model->BuildBody(ask);
 		Check("model", Same(request->Get("model")->GetString(), "m"));
 		Check("cap is max_completion_tokens", request->Has("max_completion_tokens") & request->Get("max_completion_tokens")->GetInt() = 32 & <>request->Has("max_tokens"));
 		Check("tools are sent as given", Same(request->Get("tools")->ToString(), Tools()->ToString()));
-		request := Completion->BuildToolRequest("m", UserMessages("hi"), Nil, -1);
+		request := model->BuildBody(AiRequest->New("hi"));
 		Check("no tools and no cap are left out", <>request->Has("tools") & <>request->Has("max_completion_tokens"));
-		request := Completion->BuildToolRequest("m", UserMessages("hi"), JsonElement->New(JsonElement->JsonType->ARRAY), -1);
-		Check("an empty tools array is left out", <>request->Has("tools"));
 
 		"-- the tool result message"->PrintLine();
-		result := Completion->ToolResultMessage("call_1", "18C");
+		conversation := AiConversation->New();
+		conversation->AddUser("weather?");
+		conversation->AddToolResult("call_1", "get_weather", "18C", false);
+		messages := model->BuildBody(AiRequest->New(conversation))->Get("messages");
+		result := messages->Get(messages->Size() - 1);
 		Check("role is tool", Same(result->Get("role")->GetString(), "tool"));
 		Check("tool_call_id", Same(result->Get("tool_call_id")->GetString(), "call_1"));
 		Check("content", Same(result->Get("content")->GetString(), "18C"));
@@ -298,11 +313,12 @@ class OpenAIToolCallsTest {
 
 	function : TestRoundTrip() ~ Nil {
 		"-- tool call round trip"->PrintLine();
-		messages := UserMessages("weather in Paris?");
-		completion := Ask("weather in Paris?");
-		Check("a completion comes back", completion <> Nil);
-		if(completion = Nil | completion->GetChoices()->Size() <> 1) {
-			Check("one choice", false);
+		conversation := AiConversation->New();
+		conversation->AddUser("weather in Paris?");
+		reply := Model()->Generate(ToolRequest(conversation));
+		Check("a completion comes back", reply->IsOk());
+		if(<>reply->IsOk()) {
+			reply->GetError()->PrintLine();
 			return;
 		};
 
@@ -313,35 +329,34 @@ class OpenAIToolCallsTest {
 			Check("the model is sent", Same(sent->Get("model")->GetString(), "test-model"));
 			Check("max_completion_tokens is sent", sent->Get("max_completion_tokens")->GetInt() = 64);
 			Check("the tools array arrives exactly", Same(sent->Get("tools")->ToString(), Tools()->ToString()));
-			Check("the messages arrive exactly", Same(sent->Get("messages")->ToString(), messages->ToString()));
+			expected := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"weather in Paris?\"}]");
+			Check("the messages arrive exactly", Same(sent->Get("messages")->ToString(), expected->ToString()));
 		};
 
-		choice := completion->GetChoices()->Get(0);
-		Check("finish reason is tool_calls", Same(choice->GetFinishReason(), "tool_calls"));
-		Check("content null reads as empty", Same(choice->GetMessage()->GetSecond(), ""));
-		calls := choice->GetToolCalls();
+		Check("finish reason is tool_calls", Same(reply->GetRawStopReason(), "tool_calls") & Same(reply->GetStopReason(), "tool_calls"));
+		Check("content null reads as empty", Same(reply->GetText(), ""));
+		calls := reply->GetToolCalls();
 		Check("two tool calls", calls->Size() = 2);
 		if(calls->Size() <> 2) {
 			return;
 		};
 		Check("call 1 id", Same(calls->Get(0)->GetId(), "call_abc123"));
 		Check("call 1 name", Same(calls->Get(0)->GetName(), "get_weather"));
-		Check("call 1 arguments text", Same(calls->Get(0)->GetArguments(), "{\"city\":\"Paris\"}"));
-		args := calls->Get(0)->GetArgumentsJson();
+		args := calls->Get(0)->GetArguments();
 		Check("call 1 arguments parse", args <> Nil & Same(args->Get("city")->GetString(), "Paris"));
 		Check("call 2 id and name", Same(calls->Get(1)->GetId(), "call_def456") & Same(calls->Get(1)->GetName(), "get_time"));
-		Check("call 2 empty object arguments", Same(calls->Get(1)->GetArguments(), "{}"));
+		Check("call 2 empty object arguments", calls->Get(1)->GetArguments() <> Nil & Same(calls->Get(1)->GetArguments()->ToString(), "{}"));
 
-		assistant := choice->GetMessageJson();
+		assistant := reply->GetRaw()->Get("choices")->Get(0)->Get("message");
 		Check("the assistant message is kept as received", assistant <> Nil & assistant->Has("tool_calls") & Same(assistant->Get("role")->GetString(), "assistant"));
 
-		# echo the assistant message and answer every call
-		messages->Add(assistant);
+		# send the assistant turn back and answer every call
+		conversation->AddAssistant(reply, "openai");
 		each(call in calls) {
-			messages->Add(Completion->ToolResultMessage(call->GetId(), "result for {$call->GetName()}"));
+			conversation->AddToolResult(call->GetId(), call->GetName(), "result for {$call->GetName()}", false);
 		};
-		final := Completion->CompleteWithTools("test-model", messages, Tools(), 64, "test-key");
-		Check("the final completion comes back", final <> Nil & final->GetChoices()->Size() = 1);
+		final := Model()->Generate(ToolRequest(conversation));
+		Check("the final completion comes back", final->IsOk());
 
 		sent := JsonParser->TextToElement(@last_body);
 		if(sent <> Nil) {
@@ -353,125 +368,133 @@ class OpenAIToolCallsTest {
 				Check("tool result 2 shape", Same(sent_messages->Get(3)->Get("tool_call_id")->GetString(), "call_def456"));
 			};
 		};
-		if(final <> Nil & final->GetChoices()->Size() = 1) {
-			Check("the final text", Same(final->GetChoices()->Get(0)->GetMessage()->GetSecond(), "The weather is 18C."));
-			Check("no tool calls in the final answer", final->GetChoices()->Get(0)->GetToolCalls()->Size() = 0);
+		if(final->IsOk()) {
+			Check("the final text", Same(final->GetText(), "The weather is 18C."));
+			Check("no tool calls in the final answer", final->GetToolCalls()->Size() = 0);
 		};
 	}
 
 	function : TestNoToolCalls() ~ Nil {
 		"-- a reply with no tool calls"->PrintLine();
-		completion := Ask("m-plain");
-		Check("a completion comes back", completion <> Nil & completion->GetChoices()->Size() = 1);
-		if(completion <> Nil & completion->GetChoices()->Size() = 1) {
-			choice := completion->GetChoices()->Get(0);
-			Check("the tool call vector is empty, not Nil", choice->GetToolCalls() <> Nil & choice->GetToolCalls()->Size() = 0);
-			Check("the text is read", Same(choice->GetMessage()->GetSecond(), "The weather is 18C."));
-			Check("the message JSON is available", choice->GetMessageJson() <> Nil);
+		reply := Ask("m-plain");
+		Check("a completion comes back", reply->IsOk());
+		if(reply->IsOk()) {
+			Check("the tool call vector is empty, not Nil", reply->GetToolCalls() <> Nil & reply->GetToolCalls()->Size() = 0);
+			Check("the text is read", Same(reply->GetText(), "The weather is 18C."));
+			Check("the message JSON is available", reply->GetRaw()->Get("choices")->Get(0)->Get("message") <> Nil);
 		};
 	}
 
-	function : Plain(text : String) ~ Completion {
-		EndPoint->SetLastError(Nil);
-		return Completion->Complete("test-model", Pair->New("user", text)<String, String>, "test-key");
+	function : Plain(text : String) ~ AiReply {
+		return Model()->Generate(text);
 	}
 
-	function : Image(text : String) ~ Completion {
-		EndPoint->SetLastError(Nil);
-		query := API.OpenAI.ImageQuery->New(text, Web.HTTP.Url->New("https://example.com/cat.png"));
-		return Completion->Complete("test-model", Pair->New("user", query)<String, API.OpenAI.ImageQuery>, "test-key");
+	function : Image(text : String) ~ AiReply {
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text(text));
+		parts->AddBack(AiPart->ImageUrl("https://example.com/cat.png"));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		return Model()->Generate(AiRequest->New(conversation));
 	}
 
-	function : FailsWith(name : String, completion : Completion, message : String) ~ Nil {
-		Check("{$name} gives Nil", completion = Nil);
-		Check("{$name} records '{$message}'", Same(EndPoint->GetLastError(), message));
+	function : FailsWith(name : String, reply : AiReply, message : String) ~ Nil {
+		Check("{$name} is a failure", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0);
+		said := reply->GetError() ?? "";
+		found := said->Find(message) > -1;
+		if(<>found) {
+			"  got: {$said}"->PrintLine();
+		};
+		Check("{$name} says '{$message}'", found);
 	}
 
-	# Complete (text and image) goes through the same reply handling as CompleteWithTools
+	# a request with text or an image is read the same way as one that offers tools
 	function : TestPlainComplete() ~ Nil {
-		"-- Complete with text"->PrintLine();
-		completion := Plain("m-plain");
-		Check("a completion comes back", completion <> Nil & completion->GetFirstChoice() <> Nil);
-		if(completion <> Nil & completion->GetFirstChoice() <> Nil) {
-			Check("with its text", Same(completion->GetFirstChoice()->GetMessage()->GetSecond(), "The weather is 18C."));
-		};
+		"-- a request with text"->PrintLine();
+		reply := Plain("m-plain");
+		Check("a completion comes back", reply->IsOk());
+		Check("with its text", Same(reply->GetText(), "The weather is 18C."));
 		sent := JsonParser->TextToElement(@last_body);
 		Check("the request is the text form", sent <> Nil & Same(sent->Get("messages")->Get(0)->Get("content")->GetString(), "m-plain") & Same(@last_auth, "Bearer test-key"));
 
 		FailsWith("a 500 with a message-only body", Plain("m-unavailable"), "Service unavailable");
 		FailsWith("a 502 whose JSON has a 'choices' array", Plain("m-gateway"), "HTTP 502");
 		FailsWith("a 401 with an error object", Plain("m-error"), "Incorrect API key provided");
-		FailsWith("a 200 with no 'choices'", Plain("m-ok-no-choices"), "Unexpected response: no 'choices' array");
-		FailsWith("a 200 whose 'choices' is not an array", Plain("m-ok-choices-text"), "Unexpected response: no 'choices' array");
-		Check("a 200 that is not JSON gives Nil", Plain("m-garbage") = Nil & EndPoint->GetLastError() <> Nil);
+		FailsWith("a 200 with no 'choices'", Plain("m-ok-no-choices"), "the response did not contain a choice");
+		FailsWith("a 200 whose 'choices' is not an array", Plain("m-ok-choices-text"), "the response did not contain a choice");
+		FailsWith("a 200 that is not JSON", Plain("m-garbage"), "not JSON");
 
-		"-- Complete with an image"->PrintLine();
-		completion := Image("m-plain");
-		Check("a completion comes back", completion <> Nil & completion->GetFirstChoice() <> Nil);
+		"-- a request with an image"->PrintLine();
+		reply := Image("m-plain");
+		Check("a completion comes back", reply->IsOk());
 		sent := JsonParser->TextToElement(@last_body);
 		Check("the request is the image form", sent <> Nil & Same(sent->Get("messages")->Get(0)->Get("content")->Get(1)->Get("type")->GetString(), "image_url"));
 		FailsWith("an image request answered 500", Image("m-unavailable"), "Service unavailable");
 		FailsWith("an image request answered 502", Image("m-gateway"), "HTTP 502");
-		FailsWith("an image request answered 200 with no 'choices'", Image("m-ok-no-choices"), "Unexpected response: no 'choices' array");
+		FailsWith("an image request answered 200 with no 'choices'", Image("m-ok-no-choices"), "the response did not contain a choice");
 
-		"-- CompleteWithTools and a 200 that is not a completion"->PrintLine();
-		FailsWith("a tools request answered 200 with no 'choices'", Ask("m-ok-no-choices"), "Unexpected response: no 'choices' array");
+		"-- a request with tools and a 200 that is not a completion"->PrintLine();
+		FailsWith("a tools request answered 200 with no 'choices'", Ask("m-ok-no-choices"), "the response did not contain a choice");
 		FailsWith("a tools request answered 500", Ask("m-unavailable"), "Service unavailable");
 
 		# nothing is listening here
-		EndPoint->SetBaseUrl("https://localhost:1/v1");
-		completion := Plain("x");
-		Check("a refused connection gives Nil", completion = Nil);
-		Check("and says there was no response", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("No response from") > -1);
-		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		model := Model();
+		model->SetEndpoint(Endpoint(1));
+		reply := model->Generate("x");
+		Check("a refused connection is a failure", <>reply->IsOk());
+		Check("and says there was no response", reply->GetKind() = AiStatus->Kind->TRANSPORT & reply->GetError()->Size() > 0);
 	}
 
 	function : TestMalformed() ~ Nil {
 		"-- malformed and error replies"->PrintLine();
-		Check("a non-JSON body gives Nil", Ask("m-garbage") = Nil);
-		Check("with an error recorded", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Size() > 0);
+		reply := Ask("m-garbage");
+		Check("a non-JSON body is a failure", <>reply->IsOk());
+		Check("with an error recorded", reply->GetError()->Size() > 0);
 
-		completion := Ask("m-error");
-		Check("an error object gives Nil", completion = Nil);
-		Check("with the server's message", EndPoint->GetLastError() <> Nil & EndPoint->GetLastError()->Find("Incorrect API key") > -1);
+		reply := Ask("m-error");
+		Check("an error object is a failure", <>reply->IsOk());
+		Check("with the server's message", reply->GetError()->Find("Incorrect API key") > -1);
 
 		# an HTTP failure is an error whatever its body looks like (it used to be a completion with no choices)
-		completion := Ask("m-rate");
-		Check("a 429 with a message-only body gives Nil", completion = Nil);
-		Check("with the provider's message", Same(EndPoint->GetLastError(), "rate limited"));
-		completion := Ask("m-gateway");
-		Check("a 502 whose JSON has no error gives Nil", completion = Nil);
-		Check("with the status code as the message", Same(EndPoint->GetLastError(), "HTTP 502"));
-		completion := Ask("m-nobody");
-		Check("a 503 with no body gives Nil", completion = Nil);
-		Check("with the status code as the message", Same(EndPoint->GetLastError(), "HTTP 503"));
-		completion := Ask("m-limit-error");
-		Check("a 429 with an error object gives Nil", completion = Nil);
-		Check("with that message", Same(EndPoint->GetLastError(), "Rate limit reached for gpt"));
+		FailsWith("a 429 with a message-only body", Ask("m-rate"), "rate limited");
+		FailsWith("a 502 whose JSON has no error", Ask("m-gateway"), "HTTP 502");
+		FailsWith("a 503 with no body", Ask("m-nobody"), "HTTP 503");
+		FailsWith("a 429 with an error object", Ask("m-limit-error"), "Rate limit reached for gpt");
 
-		completion := Ask("m-string-message");
-		Check("a message that is not an object is refused, and nothing crashes (gate 80: a reply that was whole is held to its kinds)", completion = Nil & (EndPoint->GetLastError() ?? "")->Find("not of its kind") > -1);
+		reply := Ask("m-string-message");
+		Check("a message that is not an object is refused, and nothing crashes", <>reply->IsOk() & reply->GetError()->Find("did not contain a message") > -1);
 
 		# a call that cannot be run and answered is an error, not one dropped or read as empty
-		completion := Ask("m-bad-calls");
-		Check("tool calls of the wrong types are an error", completion = Nil & EndPoint->GetLastError() <> Nil);
+		reply := Ask("m-bad-calls");
+		Check("tool calls of the wrong types are an error", <>reply->IsOk() & reply->GetError()->Size() > 0);
 		each(i : 12) {
-			EndPoint->SetLastError(Nil);
 			padded := i < 10 ? "0{$i}" : "{$i}";
-			completion := Ask("m-call-fault-{$padded}");
-			Check("a whole reply with fault {$i} is an error", completion = Nil & EndPoint->GetLastError() <> Nil);
+			reply := Ask("m-call-fault-{$padded}");
+			# 6, 7 and 10 give arguments as text that holds no object (empty, a list, one too deep to read): the call
+			# stands with no arguments, for the program or an agent's schema check to refuse, as for every provider
+			if(i = 6 | i = 7 | i = 10) {
+				held := reply->IsOk() & reply->GetToolCalls()->Size() = 1;
+				if(held) {
+					held := reply->GetToolCalls()->Get(0)->GetArguments() = Nil;
+				};
+				Check("a whole reply with fault {$i} hands out no arguments", held);
+			}
+			else {
+				Check("a whole reply with fault {$i} is an error", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0);
+			};
 		};
 
-		# a reply cut at its limit keeps what arrived of the arguments
-		completion := Ask("m-call-cut");
-		Check("a reply cut at a limit keeps its partial arguments", completion <> Nil & completion->GetChoices()->Get(0)->GetToolCalls()->Size() = 1);
+		# a reply cut at its limit hands out no call: what arrived of its arguments is not to be run
+		reply := Ask("m-call-cut");
+		Check("a reply cut at a limit is read, and hands out no call", reply->IsOk() & Same(reply->GetStopReason(), "length") & reply->GetToolCalls()->Size() = 0);
 
 		# nothing is listening here
-		EndPoint->SetBaseUrl("https://localhost:1/v1");
-		EndPoint->SetLastError(Nil);
-		completion := Completion->CompleteWithTools("test-model", UserMessages("x"), Tools(), 64, "test-key");
-		Check("a refused connection gives Nil", completion = Nil);
-		Check("with an error recorded", EndPoint->GetLastError() <> Nil);
-		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		model := Model();
+		model->SetEndpoint(Endpoint(1));
+		conversation := AiConversation->New();
+		conversation->AddUser("x");
+		reply := model->Generate(ToolRequest(conversation));
+		Check("a refused connection is a failure", <>reply->IsOk());
+		Check("with an error recorded", reply->GetError()->Size() > 0);
 	}
 }

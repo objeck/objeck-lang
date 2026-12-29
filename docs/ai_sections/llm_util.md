@@ -59,7 +59,7 @@ missing required variables: sources, text
 
 | Call | Gives | For |
 |---|---|---|
-| `builder->ToPairs()` | `Vector<Pair<String,String>>`, system first | `API.OpenAI.Chat.Completion->Complete` |
+| `builder->ToPairs()` | `Vector<Pair<String,String>>`, system first | code of your own that takes role and text pairs |
 | `builder->ToJsonMessages(with_system)` | a JSON array of `role` and `content` objects | OpenAI-style APIs and Ollama (`false` leaves the system prompt out, as Anthropic wants it apart) |
 
 A failed template inside the builder adds no turn and is kept in `builder->GetError()`.
@@ -342,7 +342,7 @@ agent := Agent->New(AnthropicModel->New("claude-haiku-4-5", Nil), Nil);
 w := Weather->Ask(agent, "What is the weather in Paris?");   # a Weather, or an Error
 ```
 
-Compile with `-lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json`. `Ask` goes through `StructuredCall` over the agent's model: the schema is put in the system prompt (after the agent's own), the lenient JSON repair is on, an invalid reply is sent back with the problems and the model asks again (two retries), and no valid answer raises an `Error` that says why. It does not run the agent's tool loop and an `AgentScope` does not count it. It also does not use the log given to `Agent->SetLog`: nothing is recorded there, and a replaying log on the agent does not stop the call from reaching the model. To record or replay a typed question, give the log to the model (`model->SetLog(log)`) before making the agent.
+Compile with `-lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json`. `Ask` goes through `StructuredCall` over the agent's model: the schema is put in the system prompt (after the agent's own), the lenient JSON repair is on, an invalid reply is sent back with the problems and the model asks again (two retries), and no valid answer raises an `Error` that says why. It does not run the agent's tool loop and an `AgentScope` does not count it. With a log on the agent (`Agent->SetLog`) the question is recorded there, and a replay answers it without asking the model.
 
 Field types: `Int` (`integer`), `Float` (`number`), `Bool`, `String`, `Char` (one-character string), `Byte` (0 to 255), `JsonElement` (any value), an enum (a string of the item names), another `json` class (an object), `Vector<T>`, `T[]` and `Map<String, T>` of those. The fields are required unless named in `json(a, b)`; an optional field is `anyOf` its type and `null`, and is left unset when it is missing or null. A field type that cannot be derived, a parent class, a generic class, a constructor that needs parameters and no `New()`, a name in `json(...)` that is not a field, or a nested class that is not a `json` class (it may be declared above or below this one), or a class that holds itself, is a compile error with the line. The same derivation is what a `json` class gets as an `@tool` parameter.
 

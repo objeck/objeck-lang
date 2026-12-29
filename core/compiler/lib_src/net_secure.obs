@@ -53,6 +53,7 @@ if(html <> Nil) {
 		@cert_issuer : String;
 		@cert_subject : String;
 		@max_redirects : Int;
+		@same_origin : Bool;
 		@max_retries : Int;
 		@retry_delay_ms : Int;
 		@download_path : String;
@@ -114,6 +115,15 @@ if(html <> Nil) {
 		~#
 		method : public : SetMaxRedirects(max : Int) ~ Nil {
 			@max_redirects := max;
+		}
+
+		#~
+		@hidden
+		~#
+		# follow a redirect only to the origin that answered: one to another is handed back as it came, so that no
+		# request body goes to a server the program did not name. The AI and MCP clients ask for this
+		method : public : SetSameOriginRedirects(same : Bool) ~ Nil {
+			@same_origin := same;
 		}
 
 		#~
@@ -670,7 +680,7 @@ if(html <> Nil) {
 		client := Web.HTTP.HttpsClient->New();
 		client->AddHeader("Authorization", "Bearer mykey");
 		url := Web.HTTP.Url->New("https://api.openai.com/v1/chat/completions");
-		body := "{\"model\":\"gpt-4o\",\"stream\":true,\"messages\":[]}"->ToByteArray();
+		body := "{\"model\":\"gpt-6-luna\",\"stream\":true,\"messages\":[]}"->ToByteArray();
 		stream := client->StreamPost(url, body, "application/json");
 		if(stream <> Nil) {
 		  while(stream->HasNext()) {
@@ -1079,14 +1089,16 @@ if(html <> Nil) {
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "https://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								if(status_code = 301 | status_code = 302 | status_code = 303) {
-									return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
-								}
-								else {
-									return PushPullOperationInner(moved_url, data, content_type, task, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									if(status_code = 301 | status_code = 302 | status_code = 303) {
+										return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									}
+									else {
+										return PushPullOperationInner(moved_url, data, content_type, task, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									};
 								};
 							};
 						};
@@ -1662,10 +1674,12 @@ if(response <> Nil & response->GetCode() = 200) {
 							if(moved_location <> Nil) {
 								moved_url_str := BuildRedirectUrl(address, port, "https://", moved_location);
 								moved_url := Url->New(moved_url_str);
-								@response_headers->Empty();
-								socket->Close();
+								if(<>@same_origin | <>Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url)) {
+									@response_headers->Empty();
+									socket->Close();
 
-								return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+									return PullOperationInner(moved_url, content_type, HttpsClient->Task->GET, pem, redirect_count + 1, strip | Web.HTTP.RedirectCheck->IsCrossOrigin(url, moved_url));
+								};
 							};
 						};
 
@@ -1815,6 +1829,7 @@ if(client->Connect()) {
 		@recv_ms : Int;
 		@ping_limits : RequestLimits;
 		@url : Web.HTTP.Url;
+		@open_ms : Int;   # see SetOpenTimeout
 
 		@status_code : Int;
 		@status_msg : String;
@@ -1868,6 +1883,15 @@ if(client->Connect()) {
 		}
 
 		#~
+		@hidden
+		~#
+		# the longest Connect may take, the connect, the TLS handshake and the upgrade together; with 0 each
+		# waits as the socket does by itself. The lookup of the server's name is not cut short
+		method : public : SetOpenTimeout(ms : Int) ~ Nil {
+			@open_ms := ms > 0 ? ms : 0;
+		}
+
+		#~
 		Opens a connection to a web socket
 		@return true if connected, false otherwise
 
@@ -1905,8 +1929,24 @@ if(client->Connect()) {
 				};
 				# "### address='{$address}', port={$port}, location='{$location}'"->PrintLine();
 
-				socket := TCPSecureSocket->New(address, port);
+				limits : RequestLimits;
+				socket : TCPSecureSocket;
+				if(@open_ms > 0) {
+					limits := RequestLimits->New(@open_ms);
+					limits->SetConnectTimeout(@open_ms);
+					limits->SetDeadline(@open_ms);
+					limits->Begin();
+					socket := limits->SecureConnect(address, port, Nil);
+				}
+				else {
+					socket := TCPSecureSocket->New(address, port);
+				};
+				# a refusal that was read whole is the answer, however near the time limit it came
+				rejected := false;
 				if(socket->IsOpen()) {
+					if(limits <> Nil) {
+						limits->Apply(socket);
+					};
 					@response_headers->Empty();
 
 					oper := "GET ";
@@ -2016,8 +2056,17 @@ if(client->Connect()) {
 						@status_msg := "WebSocket handshake refused: the reply has too many headers";
 					};
 
+					if(@status_msg <> Nil & status_line <> Nil) {
+						rejected := @status_code <> 101 | header_end;
+					};
+
 					if(@status_msg = Nil) {
 						@socket := socket;
+						# the time limit was for opening
+						if(limits <> Nil) {
+							@socket->SetDeadline(0);
+							@socket->SetSendTimeout(0);
+						};
 						@socket->SetRecvTimeout(@recv_ms);
 						@header := Byte->New[2];
 						@pending := Vector->New()<WebSocketPending>;
@@ -2030,6 +2079,12 @@ if(client->Connect()) {
 
 					socket->Close();
 				}
+
+				if(limits <> Nil & <>rejected) {
+					if(limits->Remaining() <= 50) {
+						@status_msg := "timed out: the WebSocket was not opened in {$@open_ms} ms";
+					};
+				};
 			};
 
 			return false;

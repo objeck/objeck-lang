@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 1200
 #~
 The shapes in which a server's error can arrive in a body that was received whole, run through
@@ -759,24 +759,20 @@ class AiErrorShapesTest {
 	}
 
 	function : RunOpenAIChat() ~ Bool {
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
-		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
-			return false;
-		};
-		completion := chat->GetCompletion();
-		return completion <> Nil & <>chat->IsFailed();
+		return RunOpenAI(API.AI.OpenAIChatModel->New("m", "test-key"));
 	}
 
 	function : RunResponses() ~ Bool {
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
-		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
-		if(stream = Nil) {
-			return false;
+		return RunOpenAI(API.AI.OpenAIModel->New("m", "test-key"));
+	}
+
+	function : RunOpenAI(model : API.AI.AiModel) ~ Bool {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert);
+		stream := model->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+		return stream->GetReply()->IsOk();
 	}
 
 	function : RunAnthropic() ~ Bool {
@@ -1041,10 +1037,6 @@ class AiErrorShapesTest {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
-
-		# OpenAI has no certificate pin: its calls skip verification for this self-signed mock
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 
 		server := System.IO.Net.TCPSecureSocketServer->New(@cert, key, "", 0);
 		if(<>server->Listen()) {

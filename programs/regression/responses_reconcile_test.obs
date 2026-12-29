@@ -112,6 +112,7 @@ class StreamEventsStrictTest {
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
+	@openai_error : static : String;
 
 	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
 		dir := "{$cert}.ca";
@@ -201,30 +202,34 @@ class StreamEventsStrictTest {
 
 	# ----- the readers: true when the reply stood
 
-	function : OpenAiResponses() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
-		if(stream = Nil) {
-			return false;
+	# a reply stands when it was read to its end: a success, or one that the provider's content filter or
+	# the model's refusal stopped (that is a failure of kind REFUSED, with the stop reason "filtered")
+	function : Stood(reply : API.AI.AiReply) ~ Bool {
+		@openai_error := "";
+		if(reply->IsOk()) {
+			return true;
 		};
+		@openai_error := reply->GetError();
+		stop := reply->GetStopReason();
+		return reply->GetKind() = API.AI.AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered");
+	}
+
+	function : OpenAiResponses() ~ Bool {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("x");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : OpenAiChat() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := Data.JSON.JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIChatModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		while(chat->HasNext()) {
-			chat->Next();
-		};
-		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : Anthropic() ~ Bool {
@@ -347,7 +352,7 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
@@ -379,19 +384,24 @@ class StreamEventsStrictTest {
 
 	# whether a stream that is given these events (each the text of its data) stands: it is whole, and has not failed
 	function : Stands(events : Vector<String>) ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		stream := API.OpenAI.Responses.ResponseStream->New();
+		body := "";
 		each(i : events) {
 			name := JsonParser->TextToElement(events->Get(i))->Get("type");
-			label_text : String := Nil;
 			if(name <> Nil) {
 				if(name->GetType() = JsonElement->JsonType->STRING) {
-					label_text := name->GetString();
+					body += "event: " + name->GetString() + "\n";
 				};
 			};
-			stream->Feed(label_text, events->Get(i));
+			body += "data: " + events->Get(i) + "\n\n";
 		};
-		return stream->IsDone() & <>stream->IsFailed() & stream->GetResponse() <> Nil;
+		endpoint := API.AI.AiEndpoint->New("http://127.0.0.1:1/v1");
+		model := API.AI.OpenAIModel->New("m", "test-key");
+		model->SetEndpoint(endpoint);
+		stream := model->ParseStream(body);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return Stood(stream->GetReply());
 	}
 
 	# the reply, as the body of a response, for the sample that goes over the network
@@ -412,7 +422,7 @@ class StreamEventsStrictTest {
 		if(got <> want) {
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"  [FAIL] {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
@@ -1096,7 +1106,9 @@ class StreamEventsStrictTest {
 				# a member that is put in says something that the end does not: it is not what was announced. (Null says nothing.)
 				return op = 4;
 			};
-			identity := API.OpenAI.Responses.ResponseStream->IdentityMembers();
+			# the reader's own list (OpenAIResponseEvents->IdentityMembers(), which has no hook): the members that say which item
+			# an item is
+			identity := ["type", "id", "role", "call_id", "name", "server_label", "container_id", "approval_request_id"];
 			is_identity := false;
 			each(i : identity) {
 				if(path->Equals("/kitem/k" + identity[i])) {
@@ -1263,12 +1275,17 @@ class StreamEventsStrictTest {
 	function : Swappable(events : Vector<String>, at : Int) ~ Bool {
 		first := Parse(events->Get(at))->Get("type")->GetString();
 		second := Parse(events->Get(at + 1))->Get("type")->GetString();
+		# nothing may follow the event that ends the response (post_completion_events_test holds the reader to it over
+		# the network, and ParseStream reads the rest of its text the same way)
+		if(second->Equals("response.completed")) {
+			return false;
+		};
 		# a piece of text swapped with the event that says all of it is said before the text is
 		if(first->EndsWith(".delta") & second->EndsWith(".done")) {
 			return false;
 		};
-		if(Numbered(first) & (Numbered(second) | second->Equals("response.completed"))) {
-			return second->Equals("response.completed");
+		if(Numbered(first) & Numbered(second)) {
+			return false;
 		};
 		if(Redundant(first) | Redundant(second)) {
 			return true;
@@ -1289,7 +1306,7 @@ class StreamEventsStrictTest {
 		if(got <> want) {
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"  [FAIL] {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
@@ -1749,7 +1766,7 @@ class StreamEventsStrictTest {
 		events := StreamOf(Item("function_call"));
 		last := events->Size() - 1;
 		response := Parse(events->Get(last))->Get("response");
-		edits := ["model|'other'|false", "model|'m-2024-05-06'|true", "model|'m-2024-5-6'|false", "model|'m-'|false", "usage|{'total_tokens':99}|true", "created_at|2|false", "created_at|1|true", "metadata|{'k':'v'}|true", "extra|[1,2]|true", "object|'thing'|true",
+		edits := ["model|'other'|false", "model|'m-2024-05-06'|true", "model|'m-2024-5-6'|false", "model|'m-'|false", "usage|{'total_tokens':99}|true", "created_at|2|false", "created_at|1|true", "metadata|{'k':'v'}|true", "extra|[1,2]|true", "object|'thing'|false",
 			"id|'resp_other'|false", "status|'failed'|false", "status|'in_progress'|false", "status|'incomplete'|false", "error|{'message':'boom'}|false",
 			"output|[]|false", "output|7|false"];
 		each(e : edits) {
@@ -1860,8 +1877,6 @@ class StreamEventsStrictTest {
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		Announcements();
 		Numbers();

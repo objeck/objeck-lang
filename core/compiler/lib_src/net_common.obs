@@ -3716,8 +3716,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@return true for Authorization, Proxy-Authorization, Cookie and the API-key headers
 		x-api-key, x-goog-api-key and api-key, and for any other name that says its value is a
 		credential: one that holds "key", "token", "secret", "auth", "password", "credential" or
-		"session" (X-Auth-Token, X-Session-Token and the like). API.AI.AiEndpoint->IsCredentialName
-		goes by the same names: a header it keeps out of a recording must not follow a redirect either
+		"session" (X-Auth-Token, X-Session-Token and the like). This is wider than which headers
+		API.AI.AiEndpoint takes for keys (IsCredentialName): leaving one behind costs a redirect only
 		~#
 		function : IsCredential(name : String) ~ Bool {
 			if(name = Nil) {

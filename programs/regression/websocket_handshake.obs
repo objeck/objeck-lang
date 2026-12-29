@@ -581,6 +581,10 @@ class ScriptedServer {
 			else if(path->Equals("/bad-connection")) {
 				client->WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, not-upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
 			}
+			else if(path->Equals("/late-401")) {
+				System.Concurrency.Thread->Sleep(WebSocketHandshakeTest->Delay());
+				client->WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+			}
 			else if(path->Equals("/status-200")) {
 				client->WriteString("HTTP/1.1 200 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
 			}
@@ -865,6 +869,43 @@ class WebSocketHandshakeTest {
 	function : Fail(what : String) ~ Nil {
 		"  FAIL: {$what}"->PrintLine();
 		@failed += 1;
+	}
+
+	@delay : static : Int;
+
+	function : Delay() ~ Int {
+		return @delay;
+	}
+
+	# a rejection that arrives inside the last 50 ms of the time limit is reported as itself, not as a
+	# timeout. How long the server waits is moved until one arrives there: the connection's own time
+	# is in the limit too
+	function : LateRefusal() ~ Nil {
+		@delay := 952;
+		said := "";
+		for(i := 0; i < 12; i += 1;) {
+			ws := Open("/late-401");
+			ws->SetOpenTimeout(1000);
+			timer := System.Time.Timer->New(true);
+			connected := ws->Connect();
+			elapsed := timer->GetElapsedTime();
+			status := ws->GetStatusCode();
+			why := ws->GetStatusMessage() ?? "(no reason)";
+			said := "{$status} {$why} after {$elapsed} s";
+			if(connected | (status = 401 & why->StartsWith("timed out"))) {
+				break;
+			};
+			if(status <> 401) {
+				@delay -= 15;
+			}
+			else if(elapsed < 0.955) {
+				@delay += 6;
+			}
+			else {
+				return;
+			};
+		};
+		Fail("/late-401: a rejection inside the time limit was reported as '{$said}'");
 	}
 
 	function : Open(path : String) ~ WebSocket {
@@ -1660,6 +1701,7 @@ class WebSocketHandshakeTest {
 		Accepted("/case");
 		Accepted("/protocol-ok");
 		Refused("/junk-lines", "a header line that is not a field");
+		LateRefusal();
 
 		Refused("/wrong-accept", "Sec-WebSocket-Accept does not match");
 		Refused("/flipped-accept", "Sec-WebSocket-Accept does not match");

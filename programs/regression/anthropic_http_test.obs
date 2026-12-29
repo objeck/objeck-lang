@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gen_collect,ai_api,llm_util,regex,net,net_server,json,cipher,misc,agent,agent_json
 #~
 AnthropicModel over the wire, against a local HTTPS server that speaks the
 Messages API shape: the headers a request carries (x-api-key, anthropic-version,
@@ -19,8 +19,13 @@ use Collection, System.IO.Filesystem, Web.HTTP.Server;
 
 class AnthropicMock from HttpsRequestHandler {
 	@busy : static : Int;
+	@moves : static : Int;
 
 	New() { Parent(); }
+
+	function : CountMove() ~ Nil { @moves += 1; }
+	function : GetMoves() ~ Int { return @moves; }
+	function : ResetMoves() ~ Nil { @moves := 0; }
 
 	function : CountBusy() ~ Nil { @busy += 1; }
 	function : GetBusy() ~ Int { return @busy; }
@@ -32,6 +37,13 @@ class AnthropicMock from HttpsRequestHandler {
 	}
 
 	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		# Chat Completions of a gateway that needs no credential: it says which it was given
+		if(request->GetPath()->Equals("/v1/chat/completions")) {
+			given := request->GetHeader("authorization");
+			given := given ?? "none";
+			response->SetCodeContent(200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"auth={$given}\"},\"finish_reason\":\"stop\"}]}");
+			return false;
+		};
 		if(<>request->GetPath()->Equals("/v1/messages")) {
 			response->SetCodeContent(404, "not found");
 			return false;
@@ -65,6 +77,35 @@ class AnthropicMock from HttpsRequestHandler {
 		if(key->Equals("echo-stream-5Rt8w1")) {
 			echoed := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"refused echo-stream-5Rt8w1\"}}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", echoed->ToByteArray());
+			return false;
+		};
+
+		if(key->Equals("schema-key")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_w\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"chocolate-chip or oatmeal-raisin\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"bake\",\"input\":{\"cookie\":\"chocolate-chip\"}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
+		if(key->Equals("typed-key")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_typed_answer\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"ada\\\"}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
+		# a reply whose own words are what the key spells
+		if(key->Equals("tool_use")) {
+			if(body->Find("\"stream\"") > -1) {
+				events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_v\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+				events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+				events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a tool_use follows\"}}\n\n";
+				events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+				events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"bake\",\"input\":{}}}\n\n";
+				events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cookie\\\":\\\"tool_use\\\"}\"}}\n\n";
+				events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n";
+				events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}\n\n";
+				events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+				response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_v\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"a tool_use follows\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"bake\",\"input\":{\"cookie\":\"tool_use\"}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
 			return false;
 		};
 
@@ -290,12 +331,64 @@ class AnthropicMock from HttpsRequestHandler {
 		};
 
 		# a turn the server paused, and its end
+		if(key->Equals("pause-forever")) {
+			response->SetCodeContent(200, "{\"id\":\"msg_f\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Still. \"}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# sent on to another server ("moved-away", this one by another name) or to the same one ("moved-near")
+		if(key->Equals("moved-away") | key->Equals("moved-near")) {
+			AnthropicMock->CountMove();
+			if(AnthropicMock->GetMoves() = 1) {
+				target := "/v1/messages";
+				if(key->Equals("moved-away")) {
+					host := request->GetHeader("host");
+					numbered := host->ReplaceAll("localhost", "127.0.0.1");
+					target := "https://{$numbered}/v1/messages";
+				};
+				response->SetHeader("Location", target);
+				response->SetCodeContent(307, "");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_m\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Here.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# a paused turn that goes on to ask for a tool of the program's
+		if(key->Equals("pause-then-tool")) {
+			if(body->Find("srvtoolu_p") > -1) {
+				response->SetCodeContent(200, "{\"id\":\"msg_t\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Noting. \"},{\"type\":\"tool_use\",\"id\":\"toolu_t\",\"name\":\"note\",\"input\":{}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"I found two records. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# the key echoed in two halves, one before the pause and one after it; "pause-halves" stays paused
+		if(key->Equals("pause-split") | key->Equals("pause-halves")) {
+			text := "It is pause-";
+			stop := "pause_turn";
+			block := ",{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}";
+			if(body->Find("srvtoolu_p") > -1) {
+				text := key->SubString(6, key->Size() - 6) + ".";
+				stop := key->Equals("pause-split") ? "end_turn" : "pause_turn";
+				block := "";
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_s\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{$text}\"}{$block}],\"stop_reason\":\"{$stop}\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+		# a turn whose continuation fails
+		if(key->Equals("pause-then-fail")) {
+			if(body->Find("srvtoolu_p") > -1) {
+				response->SetCodeContent(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"no\"}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"I found two records. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
 		if(key->Equals("pause-key")) {
 			if(body->Find("srvtoolu_p") > -1) {
 				response->SetCodeContent(200, "{\"id\":\"msg_q\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Done searching.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 				return false;
 			};
-			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Searching. \"},{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
 			return false;
 		};
 
@@ -670,10 +763,15 @@ class AnthropicHttpTest {
 		TestRefusedAndEmpty();
 		TestRetries();
 		TestThinking();
+		TestRawOptions();
 		TestPausedTurn();
 		TestRecordedStream();
 		TestCutAfterStop(key);
 		TestEchoedKeys();
+		TestSchemaWords();
+		TestTypedBodies();
+		# its key stays a secret for the rest of the run, so it is the last
+		TestProtocolWords();
 
 		File->Delete(@cert);
 		File->Delete(key);
@@ -685,6 +783,95 @@ class AnthropicHttpTest {
 		"PASS"->PrintLine();
 		# ServeSecure blocks in accept; end the process after cleanup
 		Runtime->Exit(0);
+	}
+
+	# the words of a tool's schema are no credentials, though a member it describes is named like one
+	function : TestSchemaWords() ~ Nil {
+		"-- a schema is no source of credentials"->PrintLine();
+		takes := "{\"type\":\"object\",\"properties\":{\"cookie\":{\"enum\":[\"chocolate-chip\",\"oatmeal-raisin\"]}}}";
+		request := AiRequest->New("Which one?");
+		request->AddTool(AiToolSpec->New("bake", "Bakes a cookie", JsonParser->TextToElement(takes)));
+		reply := Model("schema-key")->Generate(request);
+		Check("the words are left in the reply", Same(reply->GetText(), "chocolate-chip or oatmeal-raisin"));
+		arguments := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			arguments := reply->GetToolCalls()->Get(0)->GetArguments()->ToString();
+		};
+		Check("and the schema's choice in the call: {$arguments}", Has(arguments, "chocolate-chip"));
+	}
+
+	# a typed question of an agent with a log keeps what went over the wire, as a run does
+	function : TestTypedBodies() ~ Nil {
+		"-- a typed question's record"->PrintLine();
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}");
+		log := AiLog->New();
+		agent := API.Agent.Agent->New(Model("typed-key"), API.Agent.ToolRegistry->New());
+		agent->SetLog(log);
+		value := API.AgentJson.AgentAsk->Value(agent, "Who?", schema);
+		Check("the answer", Has(value->ToString(), "ada"));
+
+		# what a replay of each recorded reply hands back
+		path := "anthropic_http_test_typed.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		sent := "";
+		answered := "";
+		lines := System.IO.Filesystem.FileReader->ReadFile(path)->Split("\n");
+		each(i : lines) {
+			event := JsonParser->TextToElement(lines[i]);
+			if(event <> Nil) {
+				if(event->Has("request")) {
+					reply := again->ReplyOf(event);
+					request_body := JsonParser->TextToElement(reply->GetRequestBody() ?? "null");
+					response_body := JsonParser->TextToElement(reply->GetResponseBody() ?? "null");
+					sent := At(request_body, "messages");
+					answered := At(response_body, "content");
+				};
+			};
+		};
+		Check("its request holds what was asked: {$sent}", Has(sent, "Who?"));
+		Check("and its answer what was said: {$answered}", Has(answered, "ada"));
+		File->Delete(path);
+	}
+
+	# a member of an object as it is written, or "<none>"
+	function : At(json : JsonElement, name : String) ~ String {
+		if(json = Nil) {
+			return "<none>";
+		};
+		member := json->Get(name);
+		return member = Nil ? "<none>" : member->ToString();
+	}
+
+	# a key that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : TestProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		model := Model("tool_use");
+		model->SetLog(AiLog->New());
+		reply := model->Generate(AiRequest->New("Bake."));
+		Spelled("whole", reply);
+		stream := model->Stream(AiRequest->New("Bake."));
+		pieces := Pieces(stream);
+		reply := stream->GetReply();
+		Check("streamed pieces: {$pieces}", Same(pieces, "a [redacted] follows"));
+		Spelled("streamed", reply);
+	}
+
+	function : Spelled(how : String, reply : AiReply) ~ Nil {
+		error := reply->GetError() ?? "";
+		Check("{$how}: a good answer {$error}", reply->IsOk());
+		Check("{$how}: the text is struck", Same(reply->GetText(), "a [redacted] follows"));
+		Check("{$how}: and it stopped to call", Same(reply->GetStopReason(), "tool_calls"));
+		arguments := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			arguments := reply->GetToolCalls()->Get(0)->GetArguments()->ToString();
+		};
+		Check("{$how}: the call's arguments are struck: {$arguments}", Same(arguments, "{\"cookie\":\"[redacted]\"}"));
+		raw := At(reply->GetRaw(), "content");
+		Check("{$how}: the message as it came keeps its blocks: {$raw}",
+			Has(raw, "\"type\":\"tool_use\"") & Has(raw, "\"cookie\":\"[redacted]\"") & <>Has(raw, "a tool_use"));
+		kept := reply->GetResponseBody();
+		Check("{$how}: and what is kept holds no quoted word", kept <> Nil & <>Has(kept, "a tool_use"));
 	}
 
 	# the server quotes back the key each request sent
@@ -1107,6 +1294,58 @@ class AnthropicHttpTest {
 		Check("a stream is retried the same way", reply->IsOk() & reply->GetAttempts() = 3 & AnthropicMock->GetBusy() = 3);
 	}
 
+	# the model's raw options never take the place of what the request filled
+	function : TestRawOptions() ~ Nil {
+		"-- the model's raw options and the request's tools"->PrintLine();
+		model := AnthropicModel->New("m", "k");
+		options := model->GetOptions();
+		options->Set("tools", JsonParser->TextToElement("[{\"name\":\"raw_one\",\"input_schema\":{\"type\":\"object\"}}]"));
+		options->Set("mcp_servers", JsonParser->TextToElement("[{\"type\":\"url\",\"url\":\"https://raw.example/sse\",\"name\":\"raw_server\"}]"));
+		options->Set("system", JsonElement->New("a raw system prompt"));
+		options->Set("messages", JsonParser->TextToElement("[]"));
+		options->Set("model", JsonElement->New("raw-model"));
+		options->Set("stream", JsonElement->New(JsonElement->JsonType->TRUE));
+		conversation := AiConversation->New();
+		conversation->SetSystem("the system prompt");
+		conversation->AddUser("hello there");
+		request := AiRequest->New(conversation);
+		request->AddTool(AiToolSpec->New("typed_one", "d", JsonParser->TextToElement("{\"type\":\"object\"}")));
+		request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse"));
+		body := model->BuildBody(request)->ToString();
+		Check("typed tools are sent, not the model's raw list", Has(body, "typed_one") & <>Has(body, "raw_one"));
+		Check("and the request's MCP server, not the model's", Has(body, "mcp.example.com") & <>Has(body, "raw.example"));
+		Check("nor do raw options replace the history, the system prompt, the model or the call's shape",
+			Has(body, "hello there") & Has(body, "the system prompt") & <>Has(body, "a raw system prompt") & <>Has(body, "raw-model") & <>Has(body, "\"stream\""));
+		body := model->BuildBody(AiRequest->New("hi"))->ToString();
+		Check("a request with none of its own gets the model's raw lists and system prompt",
+			Has(body, "raw_one") & Has(body, "raw.example") & Has(body, "a raw system prompt"));
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
+		body := model->BuildBody(request)->ToString();
+		Check("a request's own raw list takes its typed tools' place", Has(body, "own_raw") & <>Has(body, "typed_one"));
+
+		# the tool choice goes out with whatever tools do, the model's raw list included
+		model := AnthropicModel->New("m", "k");
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"raw_one\",\"input_schema\":{\"type\":\"object\"}}]"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := model->BuildBody(request)->ToString();
+		Check("no tool may be called, with only the model's raw list", model->Refusal(request) = Nil & Has(body, "raw_one") &
+			Has(body, "\"tool_choice\":{\"type\":\"none\"}"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetParallelToolCalls(false);
+		body := model->BuildBody(request)->ToString();
+		Check("one call at a time is asked for too", Has(body, "\"disable_parallel_tool_use\":true") & Has(body, "\"type\":\"auto\""));
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := AnthropicModel->New("m", "k")->BuildBody(request)->ToString();
+		Check("and with only the request's", Has(body, "own_raw") & Has(body, "\"tool_choice\":{\"type\":\"none\"}"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := AnthropicModel->New("m", "k")->BuildBody(request)->ToString();
+		Check("with no tools at all there is none to choose", <>Has(body, "tool_choice"));
+	}
+
 	function : TestThinking() ~ Nil {
 		"-- thinking and a forced tool"->PrintLine();
 		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
@@ -1129,6 +1368,65 @@ class AnthropicHttpTest {
 		conversation->AddAssistant(reply, "anthropic");
 		reply := model->Generate(request);
 		Check("sent back, it goes on to its end", reply->IsOk() & Same(reply->GetText(), "Done searching."));
+
+		# an agent sends it back itself, and its answer is the whole turn. The mock ends the turn only when the
+		# paused one came back to it
+		result := API.Agent.Agent->New(Model("pause-key"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("an agent goes on with a paused turn", Same(result->GetStopReason(), "completed") & Same(result->GetText(), "Searching. Done searching."));
+		Check("in two steps", result->GetSteps()->Size() = 2);
+
+		agent := API.Agent.Agent->New(Model("pause-forever"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(3);
+		result := agent->Run("search");
+		error := result->GetError() ?? "";
+		Check("a turn that stays paused ends at the step limit", Same(result->GetStopReason(), "budget_steps") & Has(error, "paused"));
+		Check("after that many calls", result->GetSteps()->Size() = 3 & result->GetModelCalls() = 3);
+		Check("with what the turn had said", Same(result->GetText(), "Still. Still. Still. "));
+
+		# over TLS at another address than the provider's, a server may want no credential: the program says so
+		chat := OpenAIChatModel->New("m", Nil);
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0));
+		reply := chat->Generate("hi");
+		Check("with no key and nothing said, nothing is sent, and the message names the way", <>reply->IsOk() &
+			reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "SetKeyless") & reply->GetAttempts() = 0);
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0)->SetKeyless(true));
+		reply := chat->Generate("hi");
+		Check("a chat server over TLS that needs no key is reached, with none", reply->IsOk() & Same(reply->GetText(), "auth=none"));
+		chat := OpenAIChatModel->New("m", "gateway-key-5Kd2");
+		chat->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->SetRetries(0));
+		reply := chat->Generate("hi");
+		Check("and a key that is given is sent", reply->IsOk() & Same(reply->GetText(), "auth=Bearer [redacted]"));
+
+		AnthropicMock->ResetMoves();
+		reply := Model("moved-away")->Generate("hi");
+		Check("over TLS too, a redirect to another server is not followed", <>reply->IsOk() & reply->GetHttpStatus() = 307 & AnthropicMock->GetMoves() = 1);
+		AnthropicMock->ResetMoves();
+		reply := Model("moved-near")->Generate("hi");
+		Check("and one on the same server is", reply->IsOk() & Same(reply->GetText(), "Here.") & AnthropicMock->GetMoves() = 2);
+
+		agent := API.Agent.Agent->New(Model("pause-then-tool"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(2);
+		result := agent->Run("search");
+		Check("a step limit reached by a tool call keeps the paused turn's text", Same(result->GetStopReason(), "budget_steps") &
+			Same(result->GetText(), "I found two records. Noting. "));
+
+		# what the turn had said is kept however the run ends
+		result := API.Agent.Agent->New(Model("pause-then-fail"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("a continuation that fails ends in an error", <>Same(result->GetStopReason(), "completed") & result->GetError() <> Nil);
+		Check("and keeps what was said before it", Same(result->GetText(), "I found two records. "));
+		agent := API.Agent.Agent->New(Model("pause-forever"), API.Agent.ToolRegistry->New());
+		agent->SetBudget(API.Agent.AgentBudget->New()->SetMaxSteps(2));
+		result := agent->Run("search");
+		Check("a budget's step limit keeps it too", Same(result->GetStopReason(), "budget_steps") &
+			Same(result->GetText(), "Still. Still. "));
+
+		# a key sent back in two halves, one each side of the pause, is whole only in the joined answer
+		result := API.Agent.Agent->New(Model("pause-split"), API.Agent.ToolRegistry->New())->Run("search");
+		Check("a key split over a paused turn is struck", Same(result->GetText(), "It is [redacted]."));
+		agent := API.Agent.Agent->New(Model("pause-halves"), API.Agent.ToolRegistry->New());
+		agent->SetMaxSteps(2);
+		result := agent->Run("search");
+		Check("and when the turn stays paused", Same(result->GetText(), "It is [redacted]."));
 	}
 
 	function : TestRecordedStream() ~ Nil {

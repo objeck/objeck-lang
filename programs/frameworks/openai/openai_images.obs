@@ -2,19 +2,20 @@ use API.OpenAI, System.IO.Filesystem;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
-		token := GetApiKey();
-		if(token <> Nil & args->Size() > 0) {
+		if(args->Size() > 0) {
 			command := args[0];
 
+			# the key comes from OPENAI_API_KEY or openai_api_key.dat; a Nil endpoint is OpenAI's own address
 			if(command->Equals("create") & args->Size() = 2) {
 				prompt := args[1];
 				
-				Save(Image->Create(prompt, token));
+				# the Nil is for output options (ImageOptions)
+				Save(Image->Generate(Nil, prompt, Nil));
 			}
 			else if(command->Equals("edit") & args->Size() = 3) {
 				image_content := FileReader->ReadBinaryFile(args[1]);
 				if(image_content <> Nil) {
-					Save(Image->Edit(args[1], image_content, args[2], token));
+					Save(Image->Edit(Nil, args[1], image_content, args[2]));
 				};
 			}
 			else {
@@ -25,14 +26,13 @@ class Test {
 	}
 
 	# the image models answer with the picture itself, as Base64
-	function : Save(image : Image) ~ Nil {
-		if(image = Nil) {
-			error_msg := Image->GetLastError();
-			">>> {$error_msg} <<<"->ErrorLine();
+	function : Save(made : API.AI.AiResult<API.OpenAI.Image>) ~ Nil {
+		if(<>made->IsOk()) {
+			">>> {$(made->GetError())} <<<"->ErrorLine();
 			return;
 		};
 
-		pictures := image->GetBase64Images();
+		pictures := made->Get()->GetBase64Images();
 		if(pictures <> Nil) {
 			each(i : pictures) {
 				if(pictures[i] <> Nil) {
@@ -42,14 +42,5 @@ class Test {
 				};
 			};
 		};
-	}
-
-	function : GetApiKey() ~ String {
-		token := FileReader->ReadFile("openai_api_key.dat");
-		if(token <> Nil) {
-			return token->Trim();
-		};
-
-		return Nil;
 	}
 }

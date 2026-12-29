@@ -2896,9 +2896,9 @@ class LocalModelsAiModel {
 		loaded := AiLog->Load(path);
 		again->SetLog(loaded);
 		replayed := again->Generate(Text("H"));
-		# the replay succeeds, with the text as the log holds it: the mark where the key was
-		Report("a replay gives the marked text", replayed->IsOk() & replayed->GetText()->StartsWith("el[REDACTED:")
-			& replayed->GetText()->EndsWith("]!"));
+		# a replay never hands back a mark in place of what the model said: it stops and says why
+		error := replayed->GetError() ?? "";
+		Report("a replay of a marked answer is refused: {$error}", <>replayed->IsOk() & error->Has("secret or key-shaped text"));
 		File->Delete(path);
 	}
 

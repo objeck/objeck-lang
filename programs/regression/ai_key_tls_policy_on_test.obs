@@ -1,9 +1,8 @@
 # EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
 Control for ai_key_tls_policy_off_test.obs: certificate checking is on at the first TLS connection
-of the process, so the AI client libraries (Anthropic, Gemini and the agent backends; OpenAI has no
-way to pin the fixture's certificate, so it is covered by the other order) hand out their keys. The
-variable turned on later still holds the key back, and clearing it lets the key go again.
+of the process, so the AI client libraries (Anthropic, OpenAI, Gemini and the agent backends) hand out
+their keys. The variable turned on later still holds the key back, and clearing it lets the key go again.
 The https server presents a self-signed certificate for DNS:localhost, pinned with each
 library's SetCertificate where it has one (openssl on PATH makes it). The VM reads
 OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the answer for the
@@ -162,7 +161,21 @@ class AiKeyTlsPolicyOn {
 		Runtime->Exit(0);
 	}
 
-	# the keys each library hands out, or Nil: one entry per library
+	# a service of the OpenAI library at 'url', with a key set on the endpoint
+	function : OpenAiEndpoint(url : String) ~ AiEndpoint {
+		return AiEndpoint->New(url)->SetCertificate(@cert)->SetKey("sk-dummy-openai");
+	}
+
+	function : OpenAiSends() ~ Bool {
+		before := Mock->Keyed();
+		API.OpenAI.Models->List(OpenAiEndpoint("https://localhost:{$@secure_port}/v1"));
+		return Mock->Keyed() > before;
+	}
+
+	# the reason a call of a service with a key gives, or Nil
+	function : OpenAiRefusal() ~ String {
+		return API.OpenAI.Models->List(OpenAiEndpoint("https://localhost:{$@secure_port}/v1"))->GetError();
+	}
 
 	# a call of the gemini library with a key set on the endpoint; true from GeminiSends when the mock saw it
 	function : GeminiEndpoint(key : String) ~ AiEndpoint {
@@ -208,7 +221,7 @@ class AiKeyTlsPolicyOn {
 		conversation->AddUser("hi");
 		AnthropicModel->New("m", "sk-dummy-agent-a")->SetEndpoint(AiEndpoint->New(url)->SetCertificate(@cert))->Generate(AiRequest->New(conversation));
 		GeminiModel->New("m", "sk-dummy-agent-g")->SetEndpoint(AiEndpoint->New(url)->SetCertificate(@cert))->Generate(AiRequest->New(conversation));
-
+		OpenAIChatModel->New("m", "sk-dummy-agent-o")->SetEndpoint(AiEndpoint->New(url)->SetCertificate(@cert))->Generate(AiRequest->New(conversation));
 		return Mock->Keyed() > before;
 	}
 
@@ -241,10 +254,9 @@ class AiKeyTlsPolicyOn {
 		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "");
 		closed := "https://localhost:1/v1";
 
-
-		API.OpenAI.EndPoint->SetBaseUrl(closed);
-		API.OpenAI.EndPoint->SetApiKey(Nil);
-		Check("OpenAI reports no key, not a TLS refusal", API.OpenAI.EndPoint->GetApiKey() = Nil & NotRefusal(API.OpenAI.EndPoint->GetLastError()));
+		models := API.OpenAI.Models->List(AiEndpoint->New(closed));
+		Check("OpenAI reports no key, not a TLS refusal",
+			Has(models->GetError(), "no API key") & NotRefusal(models->GetError()) & models->GetAttempts() = 0);
 
 		listed := API.Google.Gemini.Models->List(AiEndpoint->New(closed));
 		Check("the gemini library reports no key, not a TLS refusal",
@@ -278,8 +290,6 @@ class AiKeyTlsPolicyOn {
 
 		NoKeyNoProbe();
 
-		url := "https://localhost:{$@secure_port}/v1";
-
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "");
 		Run();
 		Finish();
@@ -302,6 +312,7 @@ class AiKeyTlsPolicyOn {
 		Check("an unreachable server is not refused its key", NotRefusal(AnthropicCall("https://localhost:1/v1", "sk-dummy-anthropic")->GetError()));
 
 		Check("Anthropic sends its key", AnthropicSends());
+		Check("OpenAI sends its key", OpenAiSends());
 		Check("the gemini library sends its key", GeminiSends());
 		Check("an agent backend sends its key", AgentSends());
 
@@ -309,12 +320,13 @@ class AiKeyTlsPolicyOn {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		sent := Mock->Keyed();
 		Check("Anthropic refuses while the variable is set", Has(AnthropicRefusal(), "refusing to use an API key") & Mock->Keyed() = sent);
+		Check("OpenAI refuses while the variable is set", Has(OpenAiRefusal(), "refusing to use an API key") & Mock->Keyed() = sent);
 		Check("the gemini library refuses while the variable is set",
 			Has(GeminiRefusal(), "refusing to use an API key") & Mock->Keyed() = sent);
 		sent_before := Mock->Keyed();
 		Check("an agent backend refuses while the variable is set", <>AgentSends() & Mock->Keyed() = sent_before);
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
-		Check("clearing it lets the key go again", AnthropicSends() & GeminiSends() & AgentSends());
+		Check("clearing it lets the key go again", AnthropicSends() & OpenAiSends() & GeminiSends() & AgentSends());
 	}
 }

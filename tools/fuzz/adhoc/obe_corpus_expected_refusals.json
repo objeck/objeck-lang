@@ -233,11 +233,6 @@
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (3,3): Cannot reference private method/function 'function : Bar->Foo() ~ Nil' from this context"
   },
   {
-   "source": "programs/tests/prgm304.obs",
-   "refusal": "Undefined class or interface: 'X'",
-   "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (5,13): Undefined class or interface: 'ParameterType'"
-  },
-  {
    "source": "programs/tests/prgm306.obs",
    "refusal": "Undefined function/method call: 'X'",
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (12,17): Undefined function/method call: 'Search(..)'"

@@ -1,9 +1,11 @@
-use Collection, Data.JSON, API.OpenAI;
+use Data.JSON, API.AI;
 
+# prints the request a tool is offered in; nothing is sent
 class Test {
-	function : Main(args : String[]) ~ Nil {	
-		params := Set->New()<ParameterType>;
-		params->Insert(ParameterType->New("year", ParameterType->Type->INTEGER, "Team year"));
-		FunctionType->New("get_coach", params, ["year"], "Get the coach's name")->ToString()->PrintLine();
+	function : Main(args : String[]) ~ Nil {
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"year\":{\"type\":\"integer\",\"description\":\"Team year\"}},\"required\":[\"year\"]}");
+		request := AiRequest->New("Who coached the team?");
+		request->AddTool(AiToolSpec->New("get_coach", "Get the coach's name", schema));
+		OpenAIModel->New("gpt-6-luna", Nil)->BuildBody(request)->ToString()->PrintLine();
 	}
 }

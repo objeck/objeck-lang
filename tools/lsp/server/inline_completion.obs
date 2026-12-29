@@ -12,7 +12,8 @@ has chosen a provider:
              otherwise: a remote host receives the code too), through API.AI's OllamaModel
   anthropic  Anthropic's API, through API.AI's AnthropicModel; needs
              ANTHROPIC_API_KEY or anthropic_api_key.dat, as the model reads them
-  openai     OpenAI's API, through API.OpenAI; needs openai_api_key.dat
+  openai     OpenAI's API, through API.AI's OpenAIModel; needs OPENAI_API_KEY or
+             openai_api_key.dat, as the model reads them
   gemini     Google's API, through API.AI's GeminiModel; needs GOOGLE_API_KEY,
              GEMINI_API_KEY or gemini_api_key.dat, as the model reads them
 
@@ -57,8 +58,8 @@ bundle LSP {
 			select(GetProvider()) {
 				label "ollama" { return "qwen2.5-coder:1.5b"; }
 				label "anthropic" { return "claude-haiku-4-5"; }
-				label "openai" { return "gpt-4o-mini"; }
-				label "gemini" { return "gemini-2.5-flash"; }
+				label "openai" { return "gpt-6-luna"; }
+				label "gemini" { return "gemini-3.5-flash-lite"; }
 				other { return ""; }
 			};
 
@@ -290,16 +291,17 @@ bundle LSP {
 				}
 
 				label "openai" {
-					key := API.OpenAI.EndPoint->GetApiKey();
-					if(key = Nil) {
+					# no token limit or temperature: a reasoning model refuses a temperature, and its reasoning
+					# would use up a small limit and leave no text
+					asked := API.AI.AiRequest->New(prompt);
+					# ghost text is not worth a second try, and a stuck call keeps the next one waiting
+					openai := API.AI.OpenAIModel->New(model);
+					openai->SetEndpoint(API.AI.AiEndpoint->OpenAI()->SetRetries(0)->SetTimeoutMs(60000));
+					completed := openai->Generate(asked);
+					if(<>completed->IsOk()) {
 						return Nil;
 					};
-					message := Pair->New("user", prompt)<String, String>;
-					response := API.OpenAI.Responses.Response->Respond(model, message, key);
-					if(response = Nil) {
-						return Nil;
-					};
-					return response->GetText();
+					return completed->GetText();
 				}
 
 				label "gemini" {

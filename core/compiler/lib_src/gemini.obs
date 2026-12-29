@@ -965,7 +965,8 @@ else {
 			read := GeminiService->Call(endpoint, "POST", "/{$name}:countTokens", body);
 			made : AiResult<IntRef>;
 			if(<>read->IsOk()) {
-				made := AiResult->New(read->GetKind(), read->GetError())<IntRef>;
+				error := model->StrikeSent(read->GetError(), body, request);
+				made := AiResult->New(read->GetKind(), error)<IntRef>;
 			}
 			else {
 				made := Counted(read->Get());
@@ -1406,7 +1407,14 @@ if(cache->IsOk()) {
 			if(display_name <> Nil) {
 				body->Insert("displayName", JsonElement->New(display_name));
 			};
-			return One(GeminiService->Call(endpoint, "POST", "/cachedContents", body));
+			read := GeminiService->Call(endpoint, "POST", "/cachedContents", body);
+			if(read->IsOk()) {
+				return One(read);
+			};
+			error := model->StrikeSent(read->GetError(), body, request);
+			made := AiResult->New(read->GetKind(), error)<CachedContentItem>;
+			made->SetTransport(read->GetHttpStatus(), read->GetAttempts());
+			return made;
 		}
 
 		#~
@@ -1587,7 +1595,17 @@ while(made->IsOk()) {
 			inlined_json->Insert("requests", requests_json);
 			input_json := GeminiService->NewObject();
 			input_json->Insert("requests", inlined_json);
-			return Submit(endpoint, model, display_name, input_json);
+			sent := Submit(endpoint, model, display_name, input_json);
+			if(sent->IsOk()) {
+				return sent;
+			};
+			error := sent->GetError();
+			each(i : requests) {
+				error := model->StrikeSent(error, input_json, requests->Get(i));
+			};
+			made := AiResult->New(sent->GetKind(), error)<GeminiBatch>;
+			made->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
+			return made;
 		}
 
 		#~
@@ -2949,9 +2967,9 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 				return Failed(success ? AiStatus->Kind->PROTOCOL : AiStatus->Kind->HTTP, reason, code);
 			};
 
-			read := GeminiService->Read(rest, rest->Struck(text), false);
+			read := GeminiService->Read(rest, rest->StruckGood(text), false);
 			if(<>read->IsOk()) {
-				reason := Renamed(Redact(read->GetError(), rest, upload_url), rest, replaced);
+				reason := Renamed(Redact(rest->Struck(read->GetError()), rest, upload_url), rest, replaced);
 				return Failed(read->GetKind(), reason, code);
 			};
 
@@ -3149,6 +3167,12 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 			return Redact(text, rest, upload_url, false);
 		}
 
+		# an error's text is struck of everything the call sent. An accepted reply keeps what is only guessed to
+		# be a secret
+		function : private : Credentialless(text : String, rest : AiRest, accepted : Bool) ~ String {
+			return accepted ? rest->StruckGood(text) : rest->Struck(text);
+		}
+
 		# 'accepted' keeps the addresses a reply is made of, and strikes the upload's own
 		function : private : Redact(text : String, rest : AiRest, upload_url : Url, accepted : Bool) ~ String {
 			if(text = Nil) {
@@ -3161,7 +3185,7 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 			shown := text;
 			level := text;
 			for(depth := 0; depth <= 8; depth += 1;) {
-				clean := rest->Struck(Struck(level, upload_url, accepted));
+				clean := Credentialless(Struck(level, upload_url, accepted), rest, accepted);
 				if(<>clean->Equals(level)) {
 					shown := clean;
 					level := clean;
@@ -3170,7 +3194,7 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 				if(level->Find('%') > -1) {
 					plain := Web.HTTP.Url->DecodePath(level);
 					if(plain <> Nil) {
-						clean := rest->Struck(Struck(plain, upload_url, accepted));
+						clean := Credentialless(Struck(plain, upload_url, accepted), rest, accepted);
 						if(<>clean->Equals(plain)) {
 							shown := clean;
 							level := clean;

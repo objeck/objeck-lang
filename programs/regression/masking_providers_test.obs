@@ -17,6 +17,7 @@ use Collection;
 
 class MaskingProvidersTest {
 	@fails : static : Int;
+	@server : static : System.IO.Net.TCPSocketServer;
 
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(<>ok) {
@@ -72,13 +73,59 @@ class MaskingProvidersTest {
 	function : OpenAi() ~ Nil {
 		"-- OpenAI"->PrintLine();
 		key := "abcdefghijkl";
-		API.OpenAI.EndPoint->SetApiKey(key);
-		API.OpenAI.EndPoint->SetLastError(Message());
-		Masked("OpenAI", API.OpenAI.EndPoint->GetLastError());
-		Read("OpenAI", API.OpenAI.EndPoint->Struck(Document(key), key), key);
-		API.OpenAI.EndPoint->SetLastError(Document(key));
-		err := API.OpenAI.EndPoint->GetLastError();
-		Check("OpenAI: an error that is a document quoting the key", err <> Nil & err->Find(key) < 0);
+		# the words of an error as the services read them
+		read := API.OpenAI.OpenAIRecords->ParseBody("{\"error\":{\"message\":\"{$Message()}\"}}");
+		Masked("OpenAI", read->GetError());
+		endpoint := API.AI.AiEndpoint->OpenAI()->SetKey(key);
+		rest := API.OpenAI.OpenAIService->Rest(endpoint);
+		Read("OpenAI", rest->Struck(Document(key)), key);
+
+		# a service's call that a server answers with a document quoting the key, and with a message that names an address
+		server := System.IO.Net.TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(4)) {
+			Check("OpenAI: the mock listens", false);
+			return;
+		};
+		port := server->GetPort();
+		local := API.AI.AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey(key)->SetRetries(0);
+
+		err := Answered(server, local, Document(key));
+		Check("OpenAI: an error that is a document quoting the key ({$err})", err <> Nil & err->Find(key) < 0 & err->Find("He said") > -1);
+		Masked("OpenAI service", Answered(server, local, "{\"error\":{\"message\":\"{$Message()}\"}}"));
+		server->Close();
+	}
+
+	# the error of a listing the mock answers 401 with 'body'
+	function : Answered(server : System.IO.Net.TCPSocketServer, endpoint : API.AI.AiEndpoint, body : String) ~ String {
+		served := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				values := arg->As(Collection.Vector<String>);
+				MaskingProvidersTest->Serve(values->Get(0));
+			}
+		};
+		@server := server;
+		values := Vector->New()<String>;
+		values->AddBack(body);
+		served->Execute(values);
+		error := API.OpenAI.Models->List(endpoint)->GetError();
+		served->Join();
+		return error;
+	}
+
+	function : Serve(body : String) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			line := client->ReadLine();
+		};
+		size := body->ToByteArray()->Size();
+		client->WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}");
+		client->Flush();
+		client->CloseGracefully();
 	}
 
 	# API.AI keeps its error on the reply, so the text comes as a server's error body

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
+# EXTRA_LIBS: gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A member that an object gives twice (gate 79). The shared JSON parser keeps the last of two members of one name, so a
@@ -123,13 +123,13 @@ class JsonDuplicatesTest {
 		Check("Ollama: a member twice, in a message", <>ollama->ParseBody(Q("{'model':'m','message':{'role':'assistant','content':'A','content':'B'},'done':true}"))->IsOk());
 		Check("Ollama: the same body with no duplicate stands", ollama->ParseCompletion(Q("{'model':'m','response':'A','done':true}"))->IsOk());
 
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		Check("OpenAI: a completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);
-		Check("OpenAI: and the error says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("twice") > -1);
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		Check("OpenAI: an error body with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'error':{'message':'x','message':'y'}}")) = Nil);
-		Check("OpenAI: a nested one", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','choices':[{'index':0,'message':{'role':'assistant','content':'x','content':'y'},'finish_reason':'stop'}]}")) = Nil);
-		Check("OpenAI: a completion with none stands", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','model':'m','created':1,'choices':[{'index':0,'message':{'role':'assistant','content':'x'},'finish_reason':'stop'}]}")) <> Nil);
+		chat := API.AI.OpenAIChatModel->New("m", "k");
+		reply := chat->ParseBody(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}"));
+		Check("OpenAI: a completion with a member twice", <>reply->IsOk());
+		Check("OpenAI: and the error says what is wrong", (reply->GetError() ?? "")->Find("twice") > -1);
+		Check("OpenAI: an error body with a member twice", <>chat->ParseBody(Q("{'error':{'message':'x','message':'y'}}"))->IsOk());
+		Check("OpenAI: a nested one", <>chat->ParseBody(Q("{'id':'a','object':'chat.completion','choices':[{'index':0,'message':{'role':'assistant','content':'x','content':'y'},'finish_reason':'stop'}]}"))->IsOk());
+		Check("OpenAI: a completion with none stands", chat->ParseBody(Q("{'id':'a','object':'chat.completion','model':'m','created':1,'choices':[{'index':0,'message':{'role':'assistant','content':'x'},'finish_reason':'stop'}]}"))->IsOk());
 
 		twice := Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A','text':'B'}]},'finishReason':'STOP'}]}");
 		Check("Gemini: a response with a member twice", <>API.AI.GeminiModel->New("m", "test-key")->ParseBody(twice)->IsOk());

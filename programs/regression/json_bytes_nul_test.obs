@@ -496,19 +496,21 @@ class JsonBytesTest {
 		return model->Generate(API.AI.AiRequest->Completion("hi"))->IsOk();
 	}
 
+	function : OpenAiEndpoint() ~ API.AI.AiEndpoint {
+		return API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert)->SetKey("test-key");
+	}
+
 	function : OpenAiChat(body : Byte[]) ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		return API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") <> Nil;
+		model := API.AI.OpenAIChatModel->New("m", Nil)->SetEndpoint(OpenAiEndpoint());
+		return model->Generate("hi")->IsOk();
 	}
 
 	function : OpenAiTranscribe(body : Byte[]) ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		return API.OpenAI.Audio.Transcription->Transcribe("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", "test-key") <> Nil;
+		return API.OpenAI.Audio.Transcription->Transcribe(OpenAiEndpoint(), "a.wav", "pcm"->ToByteArray(), "gpt-transcribe")->IsOk();
 	}
 
 	function : OpenAiTranscribeJson(body : Byte[]) ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		return API.OpenAI.Audio.Transcription->TranscribeJson("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", Nil, Nil, Nil, "test-key") <> Nil;
+		return API.OpenAI.Audio.Transcription->TranscribeJson(OpenAiEndpoint(), "a.wav", "pcm"->ToByteArray(), "gpt-transcribe", Nil, Nil, Nil)->IsOk();
 	}
 
 	function : Replies() ~ Nil {
@@ -609,12 +611,6 @@ class JsonBytesTest {
 		@tls_port := secure->GetPort();
 		TlsMock->New(secure)->Execute(Nil);
 
-		# the mock is self-signed and the keys are dummies
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		plain_port := @plain_port;
 
 		layouts := Layouts();
 		Parsers(layouts);

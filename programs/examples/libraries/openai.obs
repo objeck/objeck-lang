@@ -1,10 +1,10 @@
 #~
-# compile: obc -src openai.obs -lib openai,net,net_server,json,misc,cipher
+# compile: obc -src openai.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr openai.obe ["your question"]
 # needs:   an API key in OPENAI_API_KEY to send; without one it prints the request
 ~#
 
-use API.OpenAI.Responses;
+use API.AI;
 
 class AskOpenAI {
   function : Main(args : String[]) ~ Nil {
@@ -14,29 +14,37 @@ class AskOpenAI {
       question := args[0];
     };
 
-    # build the request first: it needs no key, so you can look at it
-    request := ResponseRequest->New("gpt-6-luna");
-    # instructions steer every reply; the message is what the user says
-    request->SetInstructions("Answer briefly.");
-    request->AddMessage("user", question);
-    # an upper bound on the reply, which also bounds what it can cost
-    request->SetMaxOutputTokens(200);
+    # with no key given, OPENAI_API_KEY is used
+    model := OpenAIModel->New("gpt-6-luna");
+    # the system prompt steers every reply; the token limit bounds its length, reasoning included
+    conversation := AiConversation->New();
+    conversation->SetSystem("Answer briefly.");
+    conversation->AddUser(question);
+    request := AiRequest->New(conversation);
+    request->GetOptions()->SetMaxTokens(200);
 
-    # the key comes from the environment, so it never sits in the source
+    # without a key, show what would be sent instead of failing
     key := Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
     if(key = Nil | key->Trim()->IsEmpty()) {
       "OPENAI_API_KEY is not set. This is the request that would be sent:"->PrintLine();
-      request->ToJson()->ToString()->PrintLine();
+      model->BuildBody(request)->ToString()->PrintLine();
       return;
     };
 
-    # send and wait for the whole reply; Nil means it failed
-    response := request->Send(key->Trim());
-    if(response = Nil) {
-      "request failed: {$(API.OpenAI.EndPoint->GetLastError())}"->ErrorLine();
-      return;
+    # the reply's text as it arrives
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
     };
-    # the reply's text, joined from its parts
-    response->GetText()->PrintLine();
+    ""->PrintLine();
+
+    # the whole reply, which says whether the call worked
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      "request failed: {$(reply->GetError())}"->ErrorLine();
+    };
   }
 }

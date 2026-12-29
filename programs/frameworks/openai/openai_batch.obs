@@ -15,23 +15,24 @@ use Collection, API.OpenAI, System.IO.Filesystem;
 #   5. Cancel a running batch:
 #        openai_batch cancel <batch_id>
 #
+# The key comes from OPENAI_API_KEY or openai_api_key.dat. A Nil endpoint is OpenAI's own address.
+#
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
-		token := GetApiKey();
-		if(token <> Nil & args->Size() > 0) {
+		if(args->Size() > 0) {
 			command := args[0];
 
 			if(command->Equals("upload") & args->Size() = 2) {
 				filename := args[1];
 				data := FileReader->ReadBinaryFile(filename);
 				if(data <> Nil) {
-					ok := API.OpenAI.File->Create(filename, "batch", data, token);
-					if(ok) {
-						"File uploaded. Use 'list-files' to find the file ID."->PrintLine();
+					file := API.OpenAI.File->Create(Nil, filename, "batch", data);
+					if(file->IsOk()) {
+						"File uploaded: {$(file->Get()->GetId())}"->PrintLine();
 					}
 					else {
-						API.OpenAI.File->GetLastError()->ErrorLine();
+						file->GetError()->ErrorLine();
 					};
 				}
 				else {
@@ -39,8 +40,9 @@ class Test {
 				};
 			}
 			else if(command->Equals("list-files")) {
-				files := API.OpenAI.File->ListFiles(token);
-				if(files <> Nil) {
+				listed := API.OpenAI.File->ListFiles(Nil);
+				if(listed->IsOk()) {
+					files := listed->Get();
 					count := files->Size();
 					"Files ({$count}):"->PrintLine();
 					each(file in files) {
@@ -51,46 +53,49 @@ class Test {
 					};
 				}
 				else {
-					API.OpenAI.File->GetLastError()->ErrorLine();
+					listed->GetError()->ErrorLine();
 				};
 			}
 			else if(command->Equals("create") & args->Size() = 2) {
 				file_id := args[1];
-				job := Batch->Create(file_id, "/v1/chat/completions", token);
-				if(job <> Nil) {
-					"Created batch: {$job->GetId()}"->PrintLine();
-					"Status: {$job->GetStatus()}"->PrintLine();
-					"Input file: {$job->GetInputFileId()}"->PrintLine();
+				created := Batch->Create(Nil, file_id, "/v1/chat/completions");
+				if(created->IsOk()) {
+					job := created->Get();
+					"Created batch: {$(job->GetId())}"->PrintLine();
+					"Status: {$(job->GetStatus())}"->PrintLine();
+					"Input file: {$(job->GetInputFileId())}"->PrintLine();
 				}
 				else {
-					Batch->GetLastError()->ErrorLine();
+					created->GetError()->ErrorLine();
 				};
 			}
 			else if(command->Equals("get") & args->Size() = 2) {
 				batch_id := args[1];
-				job := Batch->Get(batch_id, token);
-				if(job <> Nil) {
-					job->ToString()->PrintLine();
+				got := Batch->Get(Nil, batch_id);
+				if(got->IsOk()) {
+					got->Get()->ToString()->PrintLine();
 				}
 				else {
-					Batch->GetLastError()->ErrorLine();
+					got->GetError()->ErrorLine();
 				};
 			}
 			else if(command->Equals("cancel") & args->Size() = 2) {
 				batch_id := args[1];
-				job := Batch->Cancel(batch_id, token);
-				if(job <> Nil) {
+				cancelled := Batch->Cancel(Nil, batch_id);
+				if(cancelled->IsOk()) {
+					job := cancelled->Get();
 					id := job->GetId();
 					status := job->GetStatus();
 					"Cancelled: {$id}  status={$status}"->PrintLine();
 				}
 				else {
-					Batch->GetLastError()->ErrorLine();
+					cancelled->GetError()->ErrorLine();
 				};
 			}
 			else if(command->Equals("list")) {
-				jobs := Batch->List(token);
-				if(jobs <> Nil) {
+				listed := Batch->List(Nil);
+				if(listed->IsOk()) {
+					jobs := listed->Get();
 					count := jobs->Size();
 					"Batch jobs ({$count}):"->PrintLine();
 					each(job in jobs) {
@@ -101,15 +106,12 @@ class Test {
 					};
 				}
 				else {
-					Batch->GetLastError()->ErrorLine();
+					listed->GetError()->ErrorLine();
 				};
 			}
 			else {
 				Usage();
 			};
-		}
-		else if(token = Nil) {
-			"Error: unable to read openai_api_key.dat"->ErrorLine();
 		}
 		else {
 			Usage();
@@ -123,14 +125,5 @@ class Test {
 		"       openai_batch get <batch_id>"->ErrorLine();
 		"       openai_batch cancel <batch_id>"->ErrorLine();
 		"       openai_batch list"->ErrorLine();
-	}
-
-	function : GetApiKey() ~ String {
-		token := FileReader->ReadFile("openai_api_key.dat");
-		if(token <> Nil) {
-			return token->Trim();
-		};
-
-		return Nil;
 	}
 }

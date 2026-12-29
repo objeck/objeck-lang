@@ -126,6 +126,7 @@ class StreamEventsStrictTest {
 	@plain_port : static : Int;
 	@tls_port : static : Int;
 	@cert : static : String;
+	@openai_error : static : String;
 
 	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
 		dir := "{$cert}.ca";
@@ -215,30 +216,34 @@ class StreamEventsStrictTest {
 
 	# ----- the readers: true when the reply stood
 
-	function : OpenAiResponses() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
-		if(stream = Nil) {
-			return false;
+	# a reply stands when it was read to its end: a success, or one that the provider's content filter or
+	# the model's refusal stopped (that is a failure of kind REFUSED, with the stop reason "filtered")
+	function : Stood(reply : API.AI.AiReply) ~ Bool {
+		@openai_error := "";
+		if(reply->IsOk()) {
+			return true;
 		};
+		@openai_error := reply->GetError();
+		stop := reply->GetStopReason();
+		return reply->GetKind() = API.AI.AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered");
+	}
+
+	function : OpenAiResponses() ~ Bool {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("x");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetResponse() <> Nil & <>stream->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : OpenAiChat() ~ Bool {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-		messages := Data.JSON.JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
-		tools := Data.JSON.JsonParser->TextToElement("[]");
-		chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
-		if(chat = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.OpenAIChatModel->New("m", "test-key")->SetEndpoint(endpoint)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		while(chat->HasNext()) {
-			chat->Next();
-		};
-		return chat->GetCompletion() <> Nil & <>chat->IsFailed();
+		return Stood(stream->GetReply());
 	}
 
 	function : Anthropic() ~ Bool {
@@ -361,7 +366,7 @@ class StreamEventsStrictTest {
 			how := FramingName(framing);
 			said := got ? "stood" : "failed";
 			should := want ? "stand" : "fail";
-			why := API.OpenAI.EndPoint->GetLastError() ?? "";
+			why := @openai_error ?? "";
 			"  [FAIL] {$who}, {$how}: {$name}: the reply {$said}, should {$should} ({$why})"->PrintLine();
 			@failures += 1;
 		};
@@ -838,8 +843,6 @@ class StreamEventsStrictTest {
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		Matrix();
 

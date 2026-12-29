@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
+    "API.AI": ["AiBodyBuilder", "AiChat", "AiCitation", "AiConversation", "AiData", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiEventFeed", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiModels", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiRest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiInteractionModel", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "OpenAIModel", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_api_local": {
@@ -286,12 +286,11 @@
    }
   },
   "openai": {
-   "deps": ["json", "net", "net_server", "cipher", "misc"],
+   "deps": ["ai_api", "llm_util", "regex", "net", "net_server", "json", "cipher", "misc"],
    "bundles": {
-    "API.OpenAI": ["Batch", "BatchJob", "DecisionOutcome", "DecisionRequest", "Embedding", "EndPoint", "File", "FileQuery", "Image", "ImageOptions", "ImageQuery", "LiveSession", "ModelCard", "Models", "Moderation", "ModerationResult", "Realtime", "VectorSearchResult", "VectorStore", "VectorStoreFile"],
+    "API.OpenAI": ["Batch", "BatchJob", "DecisionOutcome", "DecisionRequest", "File", "Image", "ImageOptions", "LiveSession", "ModelCard", "Models", "Moderation", "ModerationResult", "OpenAIRecords", "OpenAIService", "OpenAISocket", "Realtime", "VectorSearchResult", "VectorStore", "VectorStoreFile"],
     "API.OpenAI.Audio": ["Speech", "Transcription"],
-    "API.OpenAI.Chat": ["ChatStream", "Choice", "Completion", "ToolCall"],
-    "API.OpenAI.Responses": ["Annotation", "Content", "ConversationInfo", "Conversations", "Output", "ReasoningEffort", "Response", "ResponseRequest", "ResponseStream", "ResponsesSocket", "TokenUsage", "Tool", "Verbosity"],
+    "API.OpenAI.Responses": ["ConversationInfo", "Conversations", "ResponsesSocket", "StoredResponse"],
     "API.OpenAI.Tuning": ["Checkpoint", "Job", "Tuner"]
    }
   },

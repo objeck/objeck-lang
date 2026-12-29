@@ -823,6 +823,7 @@ class GeminiHttpTest {
 		TestUploadEchoes();
 		TestShortGrants();
 		TestBatch();
+		TestSentInErrors();
 		TestFileSearch();
 		TestWebhooks();
 		TestInteractions();
@@ -850,6 +851,9 @@ class GeminiHttpTest {
 		TestReplayedArguments();
 		TestBrokenOfTwo();
 		TestRecordedOfTwo();
+		# its keys stay secrets for the rest of the run, so it is the last
+		TestProtocolWords();
+		TestGuesses();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -861,6 +865,72 @@ class GeminiHttpTest {
 		"PASS"->PrintLine();
 		# the mock blocks in Accept; end the process after cleanup
 		Runtime->Exit(0);
+	}
+
+	# a value only guessed to be a secret changes no answer
+	function : TestGuesses() ~ Nil {
+		"-- a guess changes no answer"->PrintLine();
+		answer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'production-eu'},{'functionCall':{'name':'deploy','args':{'workspace':'production-eu','t':'vendor-value-rrrr'}}}]},'finishReason':'STOP'}],'modelVersion':'m'}";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("X-Workspace", "production-eu");
+		server->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+		request := AiRequest->New("Deploy.");
+		request->AddHostedTool(server);
+		for(streamed := 0; streamed < 2; streamed += 1;) {
+			Reset();
+			model := Gem("test-key-0001");
+			reply : AiReply;
+			if(streamed = 0) {
+				Push(200, answer);
+				reply := model->Generate(request);
+			}
+			else {
+				PushEvents(Data(answer));
+				reply := Read(model->Stream(request));
+			};
+			calls := reply->GetToolCalls();
+			Check("{$streamed}: a call {$reply->GetError()}", reply->IsOk() & calls->Size() = 1);
+			if(calls->Size() = 1) {
+				given := calls->Get(0)->GetArguments()->ToString();
+				Same("{$streamed}: the words", reply->GetText(), "production-eu");
+				Has("{$streamed}: the guess stays", given, "production-eu");
+				Check("{$streamed}: the credential does not: {$given}", given->Find("vendor-value-rrrr") < 0);
+			};
+		};
+	}
+
+	# a key that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : TestProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		answer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'cut at MAX_TOKENS'}]},'finishReason':'MAX_TOKENS'}],'modelVersion':'m'}";
+		Reset();
+		Push(200, answer);
+		model := Gem("MAX_TOKENS");
+		model->SetLog(AiLog->New());
+		reply := model->Generate(AiRequest->New("How long?"));
+		Check("whole: a good answer", reply->IsOk());
+		Same("its text is struck", reply->GetText(), "cut at [redacted]");
+		Same("and it was cut short", reply->GetStopReason(), "length");
+		raw := reply->GetRaw() <> Nil ? reply->GetRaw()->ToString() : "";
+		Has("the answer as it came keeps its finish reason", raw, "\"finishReason\":\"MAX_TOKENS\"");
+		Check("but not the word in its text: {$raw}", raw->Find("cut at MAX") < 0);
+
+		Reset();
+		PushEvents(Data(answer));
+		reply := Read(model->Stream(AiRequest->New("How long?")));
+		Check("streamed: a good answer", reply->IsOk());
+		Same("its pieces", @pieces, "cut at [redacted]");
+		Same("why it stopped", reply->GetStopReason(), "length");
+
+		# a service's record
+		Reset();
+		Push(200, "{'name':'files/abc','displayName':'still PROCESSING','state':'PROCESSING','mimeType':'text/plain'}");
+		file := FileManager->Get(Keyed("PROCESSING"), "files/abc");
+		Check("a file: {$file->GetError()}", file->IsOk());
+		if(file->IsOk()) {
+			Same("its state", file->Get()->GetState(), "PROCESSING");
+			Same("its name", file->Get()->GetDisplayName(), "still [redacted]");
+		};
 	}
 
 	function : TestModels() ~ Nil {
@@ -2531,6 +2601,48 @@ class GeminiHttpTest {
 		Check("and a step.stop that says nothing of where it is", Interacted(output + Data("{'event_type':'step.stop'}"), "{'status':'completed'}") = Nil);
 	}
 
+	# a count, a cache entry and a batch send a request's hosted tools too, and hide what they sent from an error
+	# that quotes it
+	function : TestSentInErrors() ~ Nil {
+		"-- what a count, a cache and a batch sent, quoted in an error"->PrintLine();
+		header := "gem-custom-header-5511";
+		item := "gem-item-value-7722";
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		conversation->AddItem(JsonParser->TextToElement("{\"role\":\"user\",\"parts\":[{\"text\":\"x\"}],\"api_key\":\"{$item}\"}"));
+		request := AiRequest->New(conversation);
+		request->AddHostedTool(AiHostedTool->McpServer("m", "https://m.example.com/mcp")->AddHeader("X-Subscription", header));
+		refusal := "{'error':{'code':400,'message':'bad {$header} {$item}'}}";
+
+		Reset();
+		Push(400, refusal);
+		counted := Models->CountTokens(Keyed("test-key"), Gem("test-key"), request);
+		error := counted->GetError() ?? "";
+		Check("a count", <>counted->IsOk() & counted->GetHttpStatus() = 400 & error->Has("bad ") & <>error->Has(header) & <>error->Has(item));
+
+		Reset();
+		Push(400, refusal);
+		entry := CachedContent->Create(Keyed("test-key"), Gem("test-key"), request, 600, "manual");
+		error := entry->GetError() ?? "";
+		Check("a cache entry", <>entry->IsOk() & entry->GetHttpStatus() = 400 & error->Has("bad ") & <>error->Has(header) & <>error->Has(item));
+
+		Reset();
+		Push(400, refusal);
+		requests := Vector->New()<AiRequest>;
+		requests->AddBack(AiRequest->New("one"));
+		requests->AddBack(request);
+		batch := GeminiBatch->Create(Keyed("test-key"), Gem("test-key"), "jobs", requests);
+		error := batch->GetError() ?? "";
+		Check("a batch", <>batch->IsOk() & batch->GetHttpStatus() = 400 & error->Has("bad ") & <>error->Has(header) & <>error->Has(item));
+
+		# a later call that sends neither is left as it is written
+		Reset();
+		Push(400, refusal);
+		counted := Models->CountTokens(Keyed("test-key"), Gem("test-key"), AiRequest->New("hi"));
+		error := counted->GetError() ?? "";
+		Check("a later count", error->Has(header) & error->Has(item));
+	}
+
 	function : TestBatch() ~ Nil {
 		"-- batches"->PrintLine();
 		Reset();
@@ -2646,7 +2758,7 @@ class GeminiHttpTest {
 		Push(200, "{'promptFeedback':{'blockReason':'Invalid key a7Z9!q'}}");
 		Generate(AiRequest->New("hi"), "a7Z9!q");
 		failure := @last;
-		Check("and in a block reason", failure <> Nil & failure->Has("[redacted]") & failure->Find("a7Z9!q") < 0);
+		Check("and in a block reason", failure <> Nil & (failure->Has("[redacted]") | failure->Has("[REDACTED]")) & failure->Find("a7Z9!q") < 0);
 
 
 		Reset();
@@ -3151,27 +3263,32 @@ class GeminiHttpTest {
 		content := Gem(secret)->Stream(User("hi"));
 		Check("a part whose thought flag is false is text", content <> Nil & Got(content)->GetText() <> Nil & Got(content)->GetText()->Equals("[redacted]"));
 
-		# a key too short to take out of a reply's words still goes from why the reply ended
+		# a key of fewer than 8 characters is left in a reply that answered, what it says of why it ended included
 		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";
 		Reset();
 		Push(200, refusal);
 		made := Generate(User("q"), "a7Z9!q");
 		message := made <> Nil ? Value(made->GetRaw(), "candidates/[0]/finishMessage") : "";
-		Same("a finish message loses a short key", message, "Rejected credential [redacted]");
+		Same("a finish message keeps a short key", message, "Rejected credential a7Z9!q");
+		Reset();
+		Push(200, "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential " + secret + "'}]}");
+		made := Generate(User("q"), secret);
+		message := made <> Nil ? Value(made->GetRaw(), "candidates/[0]/finishMessage") : "";
+		Same("and loses a key of 8 characters or more", message, "Rejected credential [redacted]");
 
 		Reset();
 		PushEvents(Data(refusal));
 		content := Gem("a7Z9!q")->Stream(User("q"));
 		candidate := content <> Nil ? Got(content) : Nil;
 		message := candidate <> Nil ? Value(candidate->GetRaw(), "candidates/[0]/finishMessage") : "";
-		Same("a streamed one too", message, "Rejected credential [redacted]");
+		Same("a streamed one too", message, "Rejected credential a7Z9!q");
 
 		Reset();
 		Push(200, "{'name':'batches/b11','done':true,'response':{'responsesFile':'files/out11'}}");
 		Push(200, "{'key':'r1','response':{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}}");
 		batch := BatchGet("b11", "a7Z9!q");
 		text := batch <> Nil ? Download(batch, "a7Z9!q") : Nil;
-		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+		Check("and one in downloaded results, which hold no error", text <> Nil & text->Has("a7Z9!q"));
 	}
 
 	# what an interaction stream that loses something must not hand out
@@ -3569,6 +3686,9 @@ class GeminiHttpTest {
 		Check("the second answer is kept", reply->IsOk() & others->Size() = 1);
 		if(others->Size() = 1) {
 			Same("with its text", others->Get(0)->GetText(), "b");
+			Check("and what history needs: its own form and where it was asked", Value(others->Get(0)->GetRaw(), "candidates/[0]/content/parts/[0]/text")->Equals("b")
+				& others->Get(0)->GetEndpoint() <> Nil & others->Get(0)->GetEndpoint()->Equals(reply->GetEndpoint()));
+			Check("and the status of the answer", others->Get(0)->GetHttpStatus() = 200);
 		};
 
 		raw := AiRequest->New("q");
@@ -3791,6 +3911,22 @@ class GeminiHttpTest {
 		Same("the model's other settings are kept", Value(body, "generationConfig/topP"), "0.5");
 		Same("and its other members", Value(body, "labels/team"), "a");
 		Same("with nothing said the model's cache stands", Value(content->BuildBody(AiRequest->New("hi")), "cachedContent"), "cachedContents/model");
+
+		# the tool choice goes out with whatever tools do, raw ones alone included
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		body := content->BuildBody(request);
+		Check("generate-content takes it", content->Refusal(request) = Nil);
+		Same("no tool may be called, with only the model's raw list", Value(body, "toolConfig/functionCallingConfig/mode"), "NONE");
+		body := model->BuildBody(request);
+		Check("an interaction takes it", model->Refusal(request) = Nil);
+		Same("and so of an interaction", Value(body, "generation_config/tool_choice"), "none");
+		request->GetOptions()->Set("tools", Given("[{'googleSearch':{}}]"));
+		Same("with only the request's raw list", Value(Gem("test-key")->BuildBody(request), "toolConfig/functionCallingConfig/mode"), "NONE");
+		Same("of an interaction too", Value(Inter("test-key")->BuildBody(request), "generation_config/tool_choice"), "none");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->NONE);
+		Same("with no tools at all there is none to choose", Value(Gem("test-key")->BuildBody(request), "toolConfig"), "<none>");
 	}
 
 	# every piece a stream hands out, as kind and text

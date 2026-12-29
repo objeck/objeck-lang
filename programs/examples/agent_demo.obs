@@ -14,7 +14,7 @@ environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY) or a key file in
   export ANTHROPIC_API_KEY=...
   obr agent_demo.obe anthropic claude-sonnet-5-5 "What is 17 * 23, and what is the weather in Paris?"
   obr agent_demo.obe openai gpt-6-luna "..."
-  obr agent_demo.obe gemini gemini-2.5-flash "..."
+  obr agent_demo.obe gemini gemini-3.5-flash-lite "..."
   obr agent_demo.obe ollama llama3.2 "..."
 
 The send_email tool only prints; it is marked dangerous, so the loop asks the approver before it runs.

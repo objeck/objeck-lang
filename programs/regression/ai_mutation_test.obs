@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
@@ -7,7 +7,7 @@ every item of a list, and every event of a stream, is also given twice. Then, si
 changes: each whole text reply with its reason for ending taken away is hollowed out node by node, and each
 stream is given two calls, under one id and under two.
 Tool-call replies with the optional ids filled in, and streams that call a tool, are swept the same way.
-Each changed reply is read by the agent backends and the OpenAI, Anthropic, Gemini and Ollama libraries,
+Each changed reply is read by the agent backends and the OpenAI, Anthropic, Gemini and Ollama models,
 and what comes out is held to these rules.
 
 1. A failure gives a reason.
@@ -24,16 +24,13 @@ and what comes out is held to these rules.
 A whole event missing from a stream is not a change of a node, and is not tried here: no protocol here
 numbers its pieces but OpenAI's responses. Any argument to the program prints every difference allowed.
 
-The OpenAI and Ollama libraries' replies, and every stream, come from a loopback server, so they are read as a
-client gets them. The other whole replies are read by the parsers their clients use, with no server. OpenAI's
-public ParseResponse and ParseCompletion are not swept: they read a well-made body that holds nothing, which
-openai_parse_test expects of them.
+The replies of the OpenAI, Anthropic, Gemini and Ollama surfaces, and every stream, come from a loopback
+server, so they are read as a client gets them. The agent backends' whole replies are read by the parsers
+their clients use, with no server.
 ~#
 use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
-# for the classes the generic results hold
-use API.OpenAI.Chat;
 
 # what a reply came to
 class Seen {
@@ -345,9 +342,6 @@ class AiMutationTest {
 			Runtime->Exit(1);
 		};
 
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-
 		secure := TCPSecureSocketServer->New(@cert, key_file, "", 0);
 		if(<>secure->Listen()) {
 			"  [FAIL] the TLS server never listened"->PrintLine();
@@ -355,9 +349,6 @@ class AiMutationTest {
 		};
 		@port := secure->GetPort();
 		Server->New(secure)->Execute(Nil);
-
-		port := @port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 
 		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
 			before := @failures;
@@ -1010,24 +1001,13 @@ class AiMutationTest {
 
 	# a whole reply, read
 	function : Whole(surface : Int, body : String) ~ Seen {
-		API.OpenAI.EndPoint->SetLastError(Nil);
-
 		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
 			Served->Set("application/json", body);
-			response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send("k");
-			if(response = Nil) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
-			};
-			return OfResponse(response);
+			return OfReply(AiChat->New(Responses())->Send("hi"));
 		};
 		if(surface = Surface->OPENAI_CHAT->As(Int)) {
 			Served->Set("application/json", body);
-			message := Pair->New("user", "hi")<String, String>;
-			completion := API.OpenAI.Chat.Completion->Complete("m", message, "k");
-			if(completion = Nil) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
-			};
-			return OfCompletion(completion);
+			return OfReply(AiChat->New(Completions())->Send("hi"));
 		};
 		# the adapter through a conversation; the AnthropicModel surface parses the body alone
 		if(surface = Surface->ANTHROPIC->As(Int)) {
@@ -1082,76 +1062,15 @@ class AiMutationTest {
 		return seen;
 	}
 
-	function : OfResponse(response : API.OpenAI.Responses.Response) ~ Seen {
-		usage := response->GetUsage();
-		input := 0;
-		output := 0;
-		if(usage <> Nil) {
-			input := usage->GetInputTokens();
-			output := usage->GetOutputTokens();
-		};
-		seen := Seen->New(response->GetText(), response->GetStatus(), input, output);
-		# from the reply's JSON: GetFunctionCalls is of Output, a name that does not resolve beside the other libraries
-		items := response->GetJson()->Get("output");
-		if(items <> Nil) {
-			for(i := 0; i < items->Size(); i += 1;) {
-				item := items->Get(i);
-				if(Word(item, "type") <> Nil) {
-					if(Word(item, "type")->Equals("function_call")) {
-						seen->Call(Word(item, "call_id"), Word(item, "name"), Word(item, "arguments"));
-					};
-				};
-			};
-		};
-		return seen;
+	# the two OpenAI models, at the TLS server with its certificate
+	function : Responses() ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert);
+		return OpenAIModel->New("m", "k")->SetEndpoint(endpoint);
 	}
 
-	# a member as text: a string's own, another value's JSON, Nil when it is not there
-	function : Word(json : JsonElement, name : String) ~ String {
-		if(json = Nil) {
-			return Nil;
-		};
-		if(json->GetType() <> JsonElement->JsonType->OBJECT) {
-			return Nil;
-		};
-		member := json->Get(name);
-		if(member = Nil) {
-			return Nil;
-		};
-		if(member->GetType() = JsonElement->JsonType->STRING) {
-			return member->GetString();
-		};
-		return member->ToString();
-	}
-
-	function : OfCompletion(completion : API.OpenAI.Chat.Completion) ~ Seen {
-		text : String;
-		stop : String;
-		choice := completion->GetFirstChoice();
-		if(choice <> Nil) {
-			said := choice->GetMessage();
-			if(said <> Nil) {
-				text := said->GetSecond();
-			};
-			stop := choice->GetFinishReason();
-		};
-		input := 0;
-		output := 0;
-		usage := completion->GetUsage();
-		if(usage <> Nil) {
-			input := usage->GetInputTokens();
-			output := usage->GetOutputTokens();
-		};
-		seen := Seen->New(text, stop, input, output);
-		if(choice <> Nil) {
-			made := choice->GetToolCalls();
-			if(made <> Nil) {
-				each(i : made) {
-					seen->Call(made->Get(i)->GetId(), made->Get(i)->GetName(), made->Get(i)->GetArguments());
-				};
-			};
-		};
-		return seen;
+	function : Completions() ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert);
+		return OpenAIChatModel->New("m", "k")->SetEndpoint(endpoint);
 	}
 
 	function : Claude() ~ AiModel {
@@ -1159,7 +1078,7 @@ class AiMutationTest {
 		return AnthropicModel->New("claude-test", "k")->SetEndpoint(endpoint);
 	}
 
-	# an AiReply of the Anthropic or Ollama adapter, with the provider's own word for why it stopped
+	# an AiReply of a model, with the provider's own word for why it stopped
 	function : OfReply(reply : AiReply) ~ Seen {
 		if(<>reply->IsOk()) {
 			return Seen->New(reply->GetError());
@@ -1189,33 +1108,22 @@ class AiMutationTest {
 
 	# a streamed reply, read to its end
 	function : Streamed(surface : Int, body : String) ~ Seen {
-		API.OpenAI.EndPoint->SetLastError(Nil);
 		type := surface = Surface->STREAM_OLLAMA->As(Int) ? "application/x-ndjson" : "text/event-stream";
 		Served->Set(type, body);
 
 		if(surface = Surface->STREAM_OPENAI_RESPONSES->As(Int)) {
-			stream := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Stream("k");
-			if(stream = Nil) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			stream := Responses()->Stream("hi");
+			while(stream->HasNext()) {
+				stream->Next();
 			};
-			response := stream->GetResponse();
-			if(response = Nil | stream->IsFailed()) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
-			};
-			return OfResponse(response);
+			return OfReply(stream->GetReply());
 		};
 		if(surface = Surface->STREAM_OPENAI_CHAT->As(Int)) {
-			messages := Vector->New()<Pair<String, String>>;
-			messages->AddBack(Pair->New("user", "hi")<String, String>);
-			stream := API.OpenAI.Chat.Completion->Stream("m", messages, "k");
-			if(stream = Nil) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			stream := Completions()->Stream("hi");
+			while(stream->HasNext()) {
+				stream->Next();
 			};
-			completion := stream->GetCompletion();
-			if(stream->IsFailed() | completion = Nil) {
-				return Seen->New(API.OpenAI.EndPoint->GetLastError());
-			};
-			return OfCompletion(completion);
+			return OfReply(stream->GetReply());
 		};
 		if(surface = Surface->STREAM_ANTHROPIC->As(Int)) {
 			stream := Claude()->Stream("hi");

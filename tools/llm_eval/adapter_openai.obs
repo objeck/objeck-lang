@@ -1,18 +1,16 @@
-use System.LLM.Eval, API.OpenAI, API.OpenAI.Responses, Collection;
+use System.LLM.Eval, API.AI;
 
 #~
-Adapter for the OpenAI Responses API. The key comes from OPENAI_API_KEY or openai_api_key.dat in the working directory; it is never printed or stored. The client does not expose token usage, so the report shows n/a for tokens.
+Adapter for the OpenAI Responses API, over API.AI's OpenAIModel. The key comes from OPENAI_API_KEY or openai_api_key.dat, which the model reads for OpenAI's own address; it is never read here, printed or stored.
 Flags: --model NAME (required), --temperature T (omitted from the request by default; some reasoning models reject it)
 ~#
 class OpenAIAdapter implements ModelAdapter {
 	@model : String;
 	@temperature : Float;
-	@key : String;
 
-	New(model : String, temperature : Float, key : String) {
+	New(model : String, temperature : Float) {
 		@model := model;
 		@temperature := temperature;
-		@key := key;
 	}
 
 	method : public : GetName() ~ String {
@@ -20,21 +18,24 @@ class OpenAIAdapter implements ModelAdapter {
 	}
 
 	method : public : Complete(request : ModelRequest) ~ ModelReply {
-		messages := Vector->New()<Pair<String, String>>;
-		if(request->GetSystem() <> Nil & request->GetSystem()->Size() > 0) {
-			messages->AddBack(Pair->New("system", request->GetSystem())<String, String>);
+		conversation := AiConversation->New();
+		conversation->SetSystem(request->GetSystem());
+		conversation->AddUser(request->GetUser());
+		asked := AiRequest->New(conversation);
+		options := asked->GetOptions();
+		options->SetMaxTokens(request->GetMaxTokens());
+		if(@temperature >= 0.0) {
+			options->SetTemperature(@temperature);
 		};
-		messages->AddBack(Pair->New("user", request->GetUser())<String, String>);
 
-		response := Response->Respond(@model, messages, request->GetMaxTokens(), @temperature, -1.0, ReasoningEffort->NA, Verbosity->NA, Nil, Nil, @key);
-		if(response = Nil) {
-			error := API.OpenAI.EndPoint->GetLastError();
-			error := error ?? "the request failed";
+		reply := OpenAIModel->New(@model, Nil)->Generate(asked);
+		if(<>reply->IsOk()) {
+			error := reply->GetError() ?? "the request failed";
 
 			return ModelReply->Failure(EvalText->Clip(error, 300));
 		};
 
-		return ModelReply->New(response->GetText(), -1, -1);
+		return ModelReply->New(reply->GetText(), reply->GetInputTokens(), reply->GetOutputTokens());
 	}
 }
 
@@ -49,22 +50,12 @@ class Provider {
 			return Nil;
 		};
 
-		key := Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
-		if(key = Nil | key->Trim()->Size() = 0) {
-			key := API.OpenAI.EndPoint->GetApiKey();
-		};
-
-		if(key = Nil) {
-			">>> no OpenAI key: set OPENAI_API_KEY or create openai_api_key.dat"->ErrorLine();
-			return Nil;
-		};
-
 		temperature := -1.0;
 		text := EvalArgs->Value(args, "--temperature", Nil);
 		if(text <> Nil) {
 			temperature := text->ToFloat();
 		};
 
-		return OpenAIAdapter->New(model, temperature, key->Trim());
+		return OpenAIAdapter->New(model, temperature);
 	}
 }

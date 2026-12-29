@@ -546,7 +546,7 @@ LIBS = {
     "net_quic": (2, "An HTTP/3 (QUIC) client."),
     "net_server": (2, "An HTTP server framework: routes, static files, an MCP transport and OAuth helpers."),
     "web_server": (2, "A small embedded web server with typed access to the request."),
-    "openai": (3, "OpenAI chat, responses, audio, embeddings, vision and more."),
+    "openai": (3, "OpenAI's own services: speech, realtime, images, files, vector stores, batches, tuning and moderation."),
     "gemini": (3, "Google's own Gemini services: files, context caches, batches, File Search and corpora."),
     "ollama": (3, "Ollama server management: models, speech and Ollama Cloud services."),
     "llm_util": (3, "Prompt templates, token estimates, context windows and JSON Schema validation for model calls."),

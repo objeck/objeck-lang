@@ -592,7 +592,7 @@ graph TB
         G[ml_*.obl] --> H[matrix module · Eigen3]
         I[ollama.obl] --> AI[ai_api.obl]
         AI --> J[HTTP Client]
-        K[openai.obl] --> J
+        K[openai.obl] --> AI
         L[gemini.obl] --> AI
         HUB[ai_hub.obl] --> J
         NO[local_models.obl] --> C

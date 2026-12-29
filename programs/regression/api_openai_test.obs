@@ -1,12 +1,63 @@
-# SKIP_ALLOWED: No OpenAI API key
-# EXTRA_LIBS: openai,net,net_server,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+use API.AI;
 use API.OpenAI;
+use Data.JSON;
+use System.IO.Net;
+
+# a mock on loopback: what was asked is kept, and it is answered with one embedding of two values
+class EmbeddingMock {
+	@port : static : Int;
+	@path : static : String;
+	@auth : static : String;
+	@body : static : String;
+
+	function : GetPort() ~ Int { return @port; }
+	function : SetPort(port : Int) ~ Nil { @port := port; }
+	function : GetPath() ~ String { return @path; }
+	function : GetAuth() ~ String { return @auth; }
+	function : GetBody() ~ String { return @body; }
+
+	function : Serve(client : TCPSocket) ~ Nil {
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		@path := line;
+		length := 0;
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			header := line->Trim();
+			lower := header->ToLower();
+			if(lower->StartsWith("content-length:")) {
+				length := header->SubString(15, header->Size() - 15)->Trim()->ToInt();
+			}
+			else if(lower->StartsWith("authorization:")) {
+				@auth := header->SubString(14, header->Size() - 14)->Trim();
+			};
+			line := client->ReadLine();
+		};
+		if(length > 0) {
+			buffer := Byte->New[length];
+			total := 0;
+			read := 1;
+			while(total < length & read > 0) {
+				read := client->ReadBuffer(total, length - total, buffer);
+				total += read;
+			};
+			@body := String->New(buffer);
+		};
+
+		content := "{\"object\":\"list\",\"model\":\"text-embedding-3-small\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.5,0.25]}],\"usage\":{\"prompt_tokens\":2,\"total_tokens\":2}}";
+		size := content->Size();
+		client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$content}");
+		client->Flush();
+	}
+}
 
 class ApiOpenaiTest {
 	function : Main(args : String[]) ~ Nil {
 		pass := true;
-
-		# --- Offline tests ---
 
 		# Model constants
 		if(<>Models->GPT_4O()->Equals("gpt-4o")) {
@@ -24,38 +75,94 @@ class ApiOpenaiTest {
 			pass := false;
 		};
 
-		# Base URL
-		EndPoint->SetBaseUrl("https://custom.api.com/v1");
-		if(<>EndPoint->GetBaseUrl()->Equals("https://custom.api.com/v1")) {
-			"  FAIL: SetBaseUrl/GetBaseUrl"->PrintLine();
+		# Base URL: an endpoint holds its own, and a service given Nil goes to the real one
+		if(<>AiEndpoint->New("https://custom.api.com/v1")->GetUrl()->Equals("https://custom.api.com/v1")) {
+			"  FAIL: AiEndpoint->New/GetUrl"->PrintLine();
 			pass := false;
 		};
-		EndPoint->SetBaseUrl("https://api.openai.com/v1");
+		if(<>AiEndpoint->OpenAI()->GetUrl()->Equals("https://api.openai.com/v1")) {
+			"  FAIL: AiEndpoint->OpenAI"->PrintLine();
+			pass := false;
+		};
+		if(<>OpenAIService->Endpoint(Nil)->GetUrl()->Equals("https://api.openai.com/v1")) {
+			"  FAIL: a service's Nil endpoint"->PrintLine();
+			pass := false;
+		};
 
-		# --- Online tests (skip if no API key) ---
-		token := EndPoint->GetApiKey();
-		if(token = Nil | token->IsEmpty()) {
-			"SKIP: No OpenAI API key"->PrintLine();
-		}
-		else {
-			# Embedding test
-			embedding := Embedding->Create("Hello world", Models->TEXT_EMBEDDING_3_SMALL(), token);
-			if(embedding = Nil | embedding->Size() = 0) {
-				"  FAIL: Embedding Create returned empty"->PrintLine();
-				pass := false;
-			}
-			else {
-				size := embedding->Size();
-				"  Embedding OK: {$size} dimensions"->PrintLine();
-			};
+		# Embedding, against the mock
+		if(<>Embeds()) {
+			pass := false;
 		};
 
 		if(pass) {
 			"PASS: OpenAI API tests"->PrintLine();
+			Runtime->Exit(0);
 		}
 		else {
 			"FAIL: OpenAI API tests"->PrintLine();
 			Runtime->Exit(1);
 		};
+	}
+
+	function : Embeds() ~ Bool {
+		served := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSocketServer->New("127.0.0.1", 0);
+				if(<>server->Listen(4)) {
+					return;
+				};
+				EmbeddingMock->SetPort(server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil) {
+						EmbeddingMock->Serve(client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		served->Execute(Nil);
+		waited := 0;
+		while(EmbeddingMock->GetPort() = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		port := EmbeddingMock->GetPort();
+		if(port = 0) {
+			"  FAIL: the mock did not start"->PrintLine();
+			return false;
+		};
+
+		embedder := OpenAIEmbedder->New(Models->TEXT_EMBEDDING_3_SMALL(), Nil);
+		embedder->SetEndpoint(AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key"));
+		made := embedder->Embed(AiEmbedRequest->New()->AddText("Hello world"));
+		if(<>made->IsOk()) {
+			error := made->GetError();
+			"  FAIL: Embed failed: {$error}"->PrintLine();
+			return false;
+		};
+		if(made->GetSize() <> 1 | made->GetDimension() <> 2) {
+			"  FAIL: Embed did not return the one vector of two dimensions"->PrintLine();
+			return false;
+		};
+
+		ok := true;
+		path := EmbeddingMock->GetPath() ?? "";
+		if(<>path->StartsWith("POST /v1/embeddings ")) {
+			"  FAIL: the embedding request went to '{$path}'"->PrintLine();
+			ok := false;
+		};
+		auth := EmbeddingMock->GetAuth() ?? "";
+		if(<>auth->Equals("Bearer test-key")) {
+			"  FAIL: the embedding request did not carry the endpoint's key"->PrintLine();
+			ok := false;
+		};
+		body := EmbeddingMock->GetBody() ?? "";
+		if(body->Find("\"model\":\"text-embedding-3-small\"") < 0 | body->Find("\"input\":[\"Hello world\"]") < 0) {
+			"  FAIL: the embedding request was '{$body}'"->PrintLine();
+			ok := false;
+		};
+		return ok;
 	}
 }

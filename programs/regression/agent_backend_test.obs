@@ -30,7 +30,7 @@ class Replay from AiModel {
     @requests := Vector->New()<JsonElement>;
     @anthropic := AnthropicModel->New("claude-sonnet-5-5", "test-key");
     @openai := OpenAIChatModel->New("gpt-5", "test-key");
-    @gemini := GeminiModel->New("gemini-2.5-flash", "test-key");
+    @gemini := GeminiModel->New("gemini-3.5-flash-lite", "test-key");
     @ollama := OllamaModel->New("llama3.2");
   }
 
@@ -465,14 +465,95 @@ class AgentBackendTest {
     Reasons(anthropic, body, "stop_reason", "- tool_use end_turn stop_sequence", "1|tool_calls");
     Reasons(anthropic, body, "stop_reason", "pause_turn", "refused");
     paused := "{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"}],\"stop_reason\":\"pause_turn\"}";
-    # the reply is one to send back for the model to go on; an agent's run does not take it for its answer
+    # the reply is one to send back for the model to go on, which an agent does by itself
     reply := anthropic->ParseBody(paused);
     Check("anthropic: a paused turn with no call is a reply that stopped for another reason", reply->IsOk()
       & Same(reply->GetStopReason(), "other") & Same(reply->GetRawStopReason(), "pause_turn"));
     script := Vector->New()<AiReply>;
     script->AddBack(reply);
+    script->AddBack(AiReply->New(" Found it.", Nil, "end", 0, 0));
+    model := ScriptedModel->New(script);
+    result := Agent->New(model, ToolRegistry->New())->Run("look");
+    Check("an agent goes on with it, and its answer is the whole turn", Same(result->GetStopReason(), "completed")
+      & Same(result->GetText(), "Let me look. Found it.") & model->GetCallCount() = 2);
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(reply);
+    script->AddBack(reply);
+    model := ScriptedModel->New(script);
+    agent := Agent->New(model, ToolRegistry->New());
+    agent->SetMaxSteps(2);
+    result := agent->Run("look");
+    Check("and a turn that stays paused stops at the step limit", Same(result->GetStopReason(), "budget_steps")
+      & result->GetError() <> Nil & result->GetError()->Find("paused") > -1 & model->GetCallCount() = 2);
+    Check("with what the paused turn said so far: " + result->GetText(), Same(result->GetText(), "Let me look.Let me look."));
+    # a tool step after the pause: what the paused turn said is still the run's text if it ends without an answer
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "f", JsonParser->TextToElement("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
     result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
-    Check("and an agent does not take it for a finished answer", Same(result->GetStopReason(), "error") & result->GetError() <> Nil & result->GetError()->Find("paused") > -1);
+    Check("a paused turn's text is kept when the model then fails after a tool step", Same(result->GetStopReason(), "error")
+      & Same(result->GetText(), "Let me look. Looking."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New(" Never asked for.", Nil, "end", 0, 0));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetBudget(AgentBudget->New()->SetMaxModelCalls(2));
+    result := agent->Run("look");
+    Check("and when the model calls run out there", Same(result->GetStopReason(), "budget_model_calls")
+      & Same(result->GetText(), "Let me look. Looking."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New(" Found it.", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("an answer after the tool step is the answer alone", Same(result->GetStopReason(), "completed")
+      & Same(result->GetText(), " Found it."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(AiReply->New("", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("even an empty one", Same(result->GetStopReason(), "completed") & Same(result->GetText(), ""));
+    # the run failed with words of its own to show: what stood before them stands too
+    cuts := ["length", "filtered"];
+    each(i : cuts) {
+      cut := cuts[i];
+      script := Vector->New()<AiReply>;
+      script->AddBack(reply);
+      script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+      script->AddBack(AiReply->New(" I found", Nil, cut, 0, 0));
+      result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+      Check("a reply stopped for {$cut} after a tool step follows what was said", Same(result->GetStopReason(), "error")
+        & Same(result->GetText(), "Let me look. Looking. I found"));
+    };
+    # a turn paused in its hosted tools before it said anything is a paused turn still: what it says next is
+    # kept when the run ends at the tool step
+    silent := anthropic->ParseBody("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"s1\",\"name\":\"web_search\",\"input\":{}}],\"stop_reason\":\"pause_turn\"}");
+    script := Vector->New()<AiReply>;
+    script->AddBack(silent);
+    script->AddBack(AiReply->New("I found two records.", calls, "tool_calls", 0, 0));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(2);
+    result := agent->Run("look");
+    Check("a silent pause's continuation keeps its words at the step limit", silent->IsOk()
+      & Same(result->GetStopReason(), "budget_steps") & Same(result->GetText(), "I found two records."));
+    # paused again after the tool step: both stretches are kept, by an error and by the step limit
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    script->AddBack(AiReply->New(" Looking.", calls, "tool_calls", 0, 0));
+    script->AddBack(reply);
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("a second pause's text does not push out the first", Same(result->GetStopReason(), "error")
+      & Same(result->GetText(), "Let me look. Looking.Let me look."));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(3);
+    result := agent->Run("look");
+    Check("nor at the step limit", Same(result->GetStopReason(), "budget_steps")
+      & Same(result->GetText(), "Let me look. Looking.Let me look."));
     Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
     Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
     Reasons(anthropic, body, "stop_reason", "something_new", "refused");
@@ -624,10 +705,10 @@ class AgentBackendTest {
 
     "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
     reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
-    # the Anthropic, Gemini and Ollama adapters read strictly: such a reply is not one
+    # every adapter reads strictly: such a reply is not one
     Check("Anthropic refuses it", <>reply->IsOk() & reply->GetError()->Find("token count") > -1);
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":-500,\"completion_tokens\":-7}}");
-    Check("OpenAI", Counts(reply, 0, 0));
+    Check("OpenAI refuses it", <>reply->IsOk() & reply->GetError()->Find("whole number") > -1);
     reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"usageMetadata\":{\"promptTokenCount\":-500,\"candidatesTokenCount\":-7}}");
     Check("Gemini refuses it", <>reply->IsOk() & reply->GetError()->ToLower()->Find("count") > -1);
     reply := ollama->ParseBody("{\"message\":{\"content\":\"a\"},\"prompt_eval_count\":-500,\"eval_count\":-7}");
@@ -730,11 +811,11 @@ class AgentBackendTest {
     backend := OpenAIChatModel->New("gpt-5", "k");
     Check("the name", Same(backend->GetName(), "openai"));
 
-    reply := backend->ParseBody("{\"id\":\"chatcmpl-123\",\"object\":\"chat.completion\",\"created\":1677652288,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello there, how may I assist you today?\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":12,\"total_tokens\":21}}");
+    reply := backend->ParseBody("{\"id\":\"chatcmpl-123\",\"object\":\"chat.completion\",\"created\":1677652288,\"model\":\"gpt-6-luna\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello there, how may I assist you today?\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":12,\"total_tokens\":21}}");
     Check("plain reply", reply->IsOk() & Same(reply->GetText(), "Hello there, how may I assist you today?") & <>reply->HasToolCalls());
     Check("stop is end, with token counts", Same(reply->GetStopReason(), "end") & reply->GetInputTokens() = 9 & reply->GetOutputTokens() = 12);
 
-    reply := backend->ParseBody("{\"id\":\"chatcmpl-abc123\",\"object\":\"chat.completion\",\"created\":1699896916,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_abc123\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\n\\\"location\\\": \\\"Boston, MA\\\"\\n}\"}},{\"id\":\"call_def456\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\\"location\\\":\\\"Oslo\\\",\\\"unit\\\":\\\"celsius\\\"}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":82,\"completion_tokens\":17,\"total_tokens\":99}}");
+    reply := backend->ParseBody("{\"id\":\"chatcmpl-abc123\",\"object\":\"chat.completion\",\"created\":1699896916,\"model\":\"gpt-6-luna\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_abc123\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\n\\\"location\\\": \\\"Boston, MA\\\"\\n}\"}},{\"id\":\"call_def456\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\\"location\\\":\\\"Oslo\\\",\\\"unit\\\":\\\"celsius\\\"}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":82,\"completion_tokens\":17,\"total_tokens\":99}}");
     Check("tool calls", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
     Check("null content is empty text", Same(reply->GetText(), ""));
     calls := reply->GetToolCalls();
@@ -789,7 +870,7 @@ class AgentBackendTest {
 
   function : TestGeminiParse() ~ Nil {
     "-- Gemini: responses"->PrintLine();
-    backend := GeminiModel->New("models/gemini-2.5-flash", "k");
+    backend := GeminiModel->New("models/gemini-3.5-flash-lite", "k");
     Check("the name", Same(backend->GetName(), "gemini"));
 
     reply := backend->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello! \"},{\"text\":\"How can I help?\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":9,\"totalTokenCount\":13}}");
@@ -820,7 +901,7 @@ class AgentBackendTest {
 
   function : TestGeminiRequest() ~ Nil {
     "-- Gemini: request"->PrintLine();
-    backend := GeminiModel->New("gemini-2.5-flash", "k");
+    backend := GeminiModel->New("gemini-3.5-flash-lite", "k");
     request := backend->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("the system prompt is systemInstruction", Same(Str(request, "systemInstruction.parts.0.text"), "You are a weather bot.") & Dig(request, "contents")->Size() = 5);
     Check("user turn", Same(Str(request, "contents.0.role"), "user") & Same(Str(request, "contents.0.parts.0.text"), "Weather in Paris and Rome?"));

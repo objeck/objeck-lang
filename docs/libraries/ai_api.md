@@ -75,13 +75,12 @@ The request has more in it than some provider models send today. A call that ask
 | Model | Class | Needs | Sends |
 |---|---|---|---|
 | Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, images, documents, function and hosted tools, thinking, JSON schema, streaming ([below](#claude)) |
-| OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
+| OpenAI | `OpenAIModel->New(model, Nil)` | `OPENAI_API_KEY` | text, images, documents, function, custom and hosted tools, reasoning, JSON schema, stored responses, streaming ([below](#openai)) |
+| OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, images, audio, documents, function and custom tools, JSON schema, streaming ([below](#openai)) |
 | Gemini | `GeminiModel->New(model, Nil)`, `GeminiInteractionModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, media, function and hosted tools, thinking, JSON schema, streaming ([below](#gemini)) |
 | Ollama | `OllamaModel->New(model)` | a local server | text, images, function tools, raw completion, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the penalties, `logprobs`, thinking, `effort`, JSON schema, `Set`, streaming ([Ollama](ollama.md)) |
 | A model on this machine | `LocalTextModel->New(folder)`, with `-lib @ai_api_local` | a model folder | text, completions, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the repetition penalty, streaming; no tools ([local models](local_models.md#a-local-model-as-an-aimodel)) |
 | Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
-
-Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI model yet. For those, use [the `openai` library](openai.md) for now.
 
 `model->Supports("seed")` answers for one name before you ask. The names are those of the options (`max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort`, `thinking`, `thinking_budget`, `verbosity`, `frequency_penalty`, `presence_penalty`, `logprobs`, `candidate_count`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, and `set` for anything given with `Set`), and `parts`, `items` (entries added with `AddItem`), `hosted_tools`, `strict_tools`, `grammar_tools`, `previous_reply_id`, `store`, `background`, `conversation_id`, `cached_content`, `completion` and `stream`.
 
@@ -122,7 +121,7 @@ class AskClaude {
 - **Hosted tools.** Web search, URL context (web fetch), code execution, computer use and remote MCP servers. `AiHostedTool->Set` writes a member of the tool's entry, `"type"` included, for another version of a tool. Computer use asks for the toolset `computer_toolset_20260801`, which takes no screen size; `Set("type", "computer_20251124")` asks for the older tool, which does.
 - **Thinking.** `SetThinking(true)` asks for adaptive thinking. `GetThinking()` reads it, and a reply added back to the conversation carries its signature, so a tool loop with thinking on is accepted.
 - **Tokens.** `GetInputTokens()` counts the whole prompt, what was read from and written to the cache included; `GetCacheReadTokens()` and `GetCacheWriteTokens()` say how much of it that was. A usage with a count that is not a whole number fails the reply.
-- **Cut off, refused, paused.** A reply that was cut off, refused or paused hands you no tool call to run. `GetStopReason()` is `other` for a paused turn (`GetRawStopReason()` is `pause_turn`, a long turn of hosted tools): add the reply with `conversation->AddAssistant(reply, "anthropic")` and send the conversation again for the model to go on.
+- **Cut off, refused, paused.** A reply that was cut off, refused or paused hands you no tool call to run. `GetStopReason()` is `other` for a paused turn (`GetRawStopReason()` is `pause_turn`, a long turn of hosted tools): add the reply with `conversation->AddAssistant(reply, "anthropic")` and send the conversation again for the model to go on. An `Agent` does this by itself, counting each time as a step.
 - **The whole message.** `GetRaw()` is the message as the API gave it: `stop_details`, `usage`, `container` and the rest.
 - **API version.** Requests name `2023-06-01`. An endpoint header replaces it: `AiEndpoint->Anthropic()->AddHeader("anthropic-version", "2026-10-21")`. Version `2026-10-21` refuses `temperature`, `top_p` and `top_k`.
 - **Long thinking.** A call that is not streamed waits 10 minutes for the answer (less when the model has a shorter deadline, but at least 30 seconds); a streamed one waits 30 seconds for each read, which the server's pings keep alive. `AiEndpoint->SetTimeoutMs` sets both.
@@ -218,6 +217,94 @@ class AskGemini {
 | `Candidate`, `GetAllText` | `AiReply`, `GetText` |
 | `Nil` and `EndPoint->GetLastError()` | the reply is never `Nil`: `IsOk()`, `GetError()`, `GetKind()` |
 
+## OpenAI
+
+`OpenAIModel` speaks the Responses API, the one OpenAI's own features are in. `OpenAIChatModel` speaks Chat Completions, which compatible servers (vLLM, llama.cpp, LM Studio and others) speak too. Both send whole and streamed requests. What OpenAI does beside running a model (speech, images, files, batches, tuning) is in [the `openai` library](openai.md).
+
+```ruby
+use API.AI;
+
+class AskOpenAI {
+  function : Main(args : String[]) ~ Nil {
+    # Nil for the key: OPENAI_API_KEY, else openai_api_key.dat
+    model := OpenAIModel->New("gpt-6-luna", Nil);
+    request := AiRequest->New("What changed in the news today?");
+    request->AddHostedTool(AiHostedTool->WebSearch());
+
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
+    };
+    ""->PrintLine();
+
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      reply->GetError()->ErrorLine();
+      return;
+    };
+
+    # ask a follow-up of the response the server kept: only the new question goes out
+    conversation := request->GetConversation();
+    conversation->AddAssistant(reply, model->GetName());
+    conversation->AddUser("Say more about the first one.");
+    next := AiRequest->New(conversation);
+    next->SetPreviousReplyId(reply->GetId());
+    model->Generate(next)->GetText()->PrintLine();
+  }
+}
+```
+
+| | `OpenAIModel` (`openai-responses`) | `OpenAIChatModel` (`openai`) |
+|---|---|---|
+| Parts | text, images, documents, uploaded files | text, images, wav and mp3 audio, documents, uploaded files |
+| Tools | function, custom (text input), hosted | function, custom (text input) |
+| Options | `max_tokens`, `temperature`, `top_p`, `effort`, `thinking`, `verbosity`, `logprobs`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, `set` | the same without `thinking`, with `seed`, `stop`, the penalties and `candidate_count` |
+| Server state | previous reply, conversation, store, background | store |
+
+- **Turns.** A reply added back to the conversation goes out as the items it came as, reasoning included, so a tool loop with a reasoning model is accepted. Another provider's turn is sent as its text and calls. `OpenAIChatModel` sends a compatible server's `reasoning_content` back with the tool calls it led to, to the address that gave it.
+- **Reasoning.** `SetThinking(true)` asks for summaries, which `GetThinking()` reads; `SetThinking(false)` turns reasoning off. `SetEffort` sets how hard the model thinks.
+- **Hosted tools.** Web search, code execution, file search, computer use (the API takes no screen size) and MCP servers, which are called without approval unless the tool is `Set("require_approval", ...)`. Add OpenAI's other tools, such as image generation, with `options->Set("tools", array)`: they are added to the request's own. URL context and maps are refused.
+- **A call you answer yourself.** Computer use, shell, patch and MCP approval requests stop the reply with the reason `other` and are hosted calls. Answer with `conversation->AddItem(json)` and send again.
+- **Stored and background work.** `SetPreviousReplyId`, `SetConversationId`, `SetStore` and `SetBackground` are `AiRequest`'s. A queued background reply is a success whose stop reason is `other`; get its result with `API.OpenAI.Responses.StoredResponse->Wait`.
+- **Over a WebSocket.** `API.OpenAI.Responses.ResponsesSocket` is an `OpenAIModel` that keeps one connection, for long tool loops. It keeps the key and headers it was opened with: after a change to either on the endpoint it refuses to send, so open another.
+- **Custom tools.** `AiToolSpec->SetTextInput()` makes a tool take free text, and `SetGrammar("lark", ...)` or `SetGrammar("regex", ...)` text of that shape. Read it with `call->GetInput()`; a handler also finds it as the argument `input`.
+- **Compatible servers.** Point the model at one with `SetEndpoint(AiEndpoint->New(url)->SetKey(key))`. The environment's key is used for `https://api.openai.com` only. Current OpenAI models refuse function tools on Chat Completions unless reasoning is `none`: use `OpenAIModel` for OpenAI itself.
+
+### Picking a model by name
+
+`AiModels->Open` takes `provider:model`, for a program that is told at run time which to use: `openai`, `openai-chat`, `anthropic`, `gemini`, `gemini-interactions` or `ollama`, and `replay:path` for a saved [log](#keys-addresses-and-records). `AiModels->OpenEmbedder` does the same for embedders. An unknown name gives `Nil`.
+
+```ruby
+model := AiModels->Open("ollama:qwen3:8b");
+if(model <> Nil) {
+  model->Generate("Name one prime above 100.")->GetText()->PrintLine();
+};
+```
+
+### Moving from the `openai` library's model calls
+
+| Was | Write now (`API.AI`) |
+|---|---|
+| `-lib openai,net,net_server,json,cipher,misc` | `-lib @ai_api` |
+| `ResponseRequest->New(model, text)->Send(token)` | `OpenAIModel->New(model, token)->Generate(text)` |
+| `ResponseRequest->Stream`, `ResponseStream` | `OpenAIModel->Stream(request)`, `AiStream` |
+| `Response->Respond(model, message, token)` | `OpenAIModel->New(model, token)->Generate(text)`, or an `AiConversation` for roles |
+| `SetInstructions`, `SetMaxOutputTokens`, `AddMessage` | `conversation->SetSystem`, `options->SetMaxTokens`, `conversation->AddUser` |
+| `SetPreviousResponseId`, `SetConversation`, `SetStore`, `SetBackground` | `request->SetPreviousReplyId`, `SetConversationId`, `SetStore`, `SetBackground` |
+| `AddTool(Tool)`, `AddWebSearch`, `AddFileSearch`, `AddMcp` | `request->AddTool(spec)`, `AddHostedTool(AiHostedTool->...)` |
+| `response->GetFunctionCalls()`, `AddFunctionOutput(id, text)` | `reply->GetToolCalls()`, `conversation->AddToolResult(id, name, text, is_error)` |
+| `ResponseRequest->AddFile`, `AddImage` | `AiPart->FileRef`, `Image`, `ImageUrl`, `Document` in `AddUserParts` |
+| `Chat.Completion->Complete`, `CompleteWithTools`, `ChatStream` | `OpenAIChatModel->Generate`, `Stream` |
+| `Embedding->Create` | `OpenAIEmbedder` ([Embeddings](#embeddings)) |
+| `Response->Retrieve`, `Cancel`, `Delete`, `Wait` | `API.OpenAI.Responses.StoredResponse` (`-lib openai`) |
+| `ResponsesSocket->Open(token)` | `ResponsesSocket->Open(endpoint, model)`, then `Generate` or `Stream` |
+| `EndPoint->SetApiKey`, `SetBaseUrl`, `SetCertificate`, `SetTimeout` | `AiEndpoint->...->SetKey`, `AiEndpoint->New(url)`, `SetCertificate`, `SetTimeoutMs` |
+| `EndPoint->GetLastError()` | `reply->GetError()`, `GetKind()`, `GetHttpStatus()` |
+| `McpToolBridge->ToOpenAiJson()`, `GetFunctions()` | `GetTools()` with `AiToolSpec->New`, then `Run`; or `McpAgentTools` for an agent |
+
 ## Errors
 
 Every call returns a reply, never `Nil`. `IsOk()` says whether it worked; `GetError()` says why not, with keys taken out; `GetKind()` and `GetKindName()` give the kind:
@@ -293,7 +380,7 @@ An [agent](agent.md) does this loop for you, with limits and your approval.
 
 ## Streaming
 
-`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. `OllamaModel` hands out the text and thinking as each line arrives, and the Gemini models as each event arrives; their calls and media come once the whole reply has been read. The OpenAI model refuses a stream as `UNSUPPORTED`.
+`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. `OllamaModel` hands out the text and thinking as each line arrives, and the Gemini models as each event arrives; their calls and media come once the whole reply has been read. The OpenAI models hand out text and reasoning as they arrive, and calls once the reply is whole.
 
 A recorded stream replays with the same text, in pieces that need not be cut at the same places. A stream that failed replays the text it had handed out and then the failure.
 
@@ -459,8 +546,14 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 ## Keys, addresses and records
 
 - Where requests go, the key, a certificate, extra headers, timeouts and retries are an `AiEndpoint`: `model->SetEndpoint(AiEndpoint->New(url)->SetKey(key))`. A key from the environment or a key file is used only at the provider's own address. See [asking a model without an agent](agent.md#ask-a-model-without-an-agent).
-- What a request is given under a name that says it holds a credential (`Set("api_key", ...)`, `client_secret` inside a value), an MCP server's token, and an MCP header value of 8 characters or more are masked like keys, also where a server sends them back.
-- `model->SetLog(log)` records each call, and a replay of the saved log answers with no key and no network. Every part of a request is compared, so a changed request does not get another's answer (a credential inside a URL is the [known exception](../BACKLOG.md#ai-models-apiai)). Keys are masked; media you send is recorded as its size and a salted digest, not its bytes, and media a model sends back is kept so it can be replayed. [More on record and replay](../AI.md#record-and-replay).
+- **Each call hides what it sent.** The key, the endpoint's credential headers and what the request sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer, and log record: a hosted tool's token, and a value given with `AiHostedTool->AddHeader` or written by hand under a name whose last word is a credential's (`Set("api_key", ...)`, `db_password` or `client_secret` inside a value, `authorization`, `session_cookie`, `X-Figma-Token`). That last word is `auth`, `oauth`, `bearer`, `passwd`, `cookie` or `credential...`; or ends in `token`, `secret`, `password`, `authorization` or `apikey`; or is `key` after `api`, `secret`, `private`, `access`, `subscription`, `auth`, `functions`, `app`, `client` or `master`; or is `header`, `value` or `string` after `authorization` or `cookie` (`cookie_value`); or ends in one of those pairs written as one word, since a header's name has no case (`x-clientkey`, `cookievalue`). So `authorization_status`, `token_count`, `session_name` and `max_tokens` are not such names. The log goes by the same names, and so does which of an endpoint's headers are credentials (`AiEndpoint->IsCredentialName`). `metadata`, messages and a tool's arguments are not looked through. Give a secret under another name to `Redactor->Add`, or a header to `AddHeader`.
+- **A guess never changes an answer.** A hosted tool's header of 8 characters or more under a name of your own (`X-Workspace`), and a parameter of an address taken for a credential by part of its name (`?sort_key=`), may be nothing secret. They are masked in errors, in the kept request and answer, and in what a log records of the request; they are left in the reply's text, stream pieces, refusals, raw form and tool arguments.
+- Only what goes on the wire counts: a header or an item the model leaves out of the request is not hidden. A tool's or an answer's schema holds no credentials, whatever its properties are called (`cookie`, `token`).
+- A call that does not send a value leaves it as it is: a later prompt or reply that repeats a hosted tool's password is not changed. What you hand over as a key stays hidden for the life of the program: a model's key, `AiEndpoint->SetKey` and its credential headers, `AiHostedTool->SetAuthorization`, `Redactor->Add`, and what an address holds that is secret.
+- An answer is read as it came, and what is made of it is struck, so a key that spells a word the answer is read by (`completed`, `assistant`) changes the reply's text and never whether the reply is good.
+- A secret a server sends back is struck from the words of a reply when it is 8 characters or more. A shorter one, a stand-in such as `ollama` for a local server, is left in the answer's words, a refusal's too; errors and logs mask it as they mask any key.
+- A hosted tool's token or header goes over plain `http` to this machine only, and so does a hosted tool's header under any name but `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`, `Content-Type`, `User-Agent` and `Idempotency-Key`.
+- `model->SetLog(log)` records each call, and a replay of the saved log answers with no key and no network. Every part of a request is compared, so a changed request does not get another's answer (a credential inside a URL is the [known exception](../BACKLOG.md#ai-models-apiai)). Keys are masked. The answer, and the body it came in, are written as your program got them, so a replay gives the same words and tool arguments: a key of fewer than 8 characters or a guessed value that an answer says is in the file. A key of 8 characters or more, one given to `Redactor->Add`, and text shaped like a key are marked in an answer too, and that call can't be replayed: the replay stops and says why. A label alone (a line `Cookie: ...`, a member named `password`) marks nothing in an answer. Media you send is recorded as its size and a salted digest, not its bytes, and media a model sends back is kept so it can be replayed. [More on record and replay](../AI.md#record-and-replay).
 - Test your own code with `ScriptedModel`: `GetLastRequest()` shows what was asked, `SetUnsupported(name)` makes it refuse something, and `SetChunkSize(n)` sets the size of its stream pieces.
 
 ## Main classes
@@ -468,6 +561,7 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 | Class | What you do with it |
 |---|---|
 | `AiModel` | ask: `Generate`, `Stream`, `Supports`, `SetOptions`, `SetEndpoint`, `SetLog` |
+| `AiModels` | open a model or an embedder by name |
 | `AiRequest`, `AiOptions` | say what to ask and how |
 | `AiReply` | read the answer or the error |
 | `AiConversation`, `AiMessage`, `AiPart` | the messages and replies and what is in them |

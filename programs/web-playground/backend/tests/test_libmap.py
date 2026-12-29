@@ -180,7 +180,7 @@ def test_manual_override_cannot_unlock_a_blocked_library():
     ("API.OpenCV", "API.OpenCV isn't available"),
     ("API.Onnx", "API.Onnx isn't available"),
     ("API.OpenAI", "API.OpenAI isn't available"),
-    ("API.OpenAI.Chat", "API.OpenAI.Chat isn't available"),
+    ("API.OpenAI.Responses", "API.OpenAI.Responses isn't available"),
     ("API.Google.Gemini", "API.Google.Gemini isn't available"),
     ("API.Ollama", "API.Ollama isn't available"),
     ("System.IO.Net", "System.IO.Net isn't available"),

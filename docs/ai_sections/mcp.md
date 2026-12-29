@@ -209,7 +209,7 @@ The runtime has no process with pipes (`Runtime->Command` and `CommandOutput` ru
 
 ### Giving a server's tools to Claude, OpenAI and Gemini
 
-`McpToolBridge` lists a connected server's tools and turns them into what each AI client takes:
+`McpToolBridge` lists a connected server's tools, for a model to be offered, and runs the calls it makes:
 
 ```ruby
 use API.MCP, Collection, Data.JSON;
@@ -240,9 +240,13 @@ class HttpTour {
     client := McpClient->Http(url);
     client->Initialize("http-client", "1.0");
 
-    # the server's tools as the AI clients take them
+    # the server's tools: a name, a description and an input schema each
     bridge := McpToolBridge->New(client);
-    "OpenAI:    {$bridge->ToOpenAiJson()->ToString()}"->PrintLine();
+    tools := bridge->GetTools();
+    each(i : tools) {
+      tool := tools->Get(i);
+      "{$(tool->GetName())}: {$(tool->GetInputSchema()->ToString())}"->PrintLine();
+    };
     answer := bridge->Run("add", JsonParser->TextToElement("{\"a\":40,\"b\":2}"));
     "a model asked for add(40, 2): {$answer}"->PrintLine();
 
@@ -258,7 +262,7 @@ class HttpTour {
 ```
 
 ```
-OpenAI:    [{"function":{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},"type":"function"}]
+add: {"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}
 a model asked for add(40, 2): 42
 ```
 
@@ -294,11 +298,9 @@ a model asked for add(40, 2): 42
 
 * **Gemini.** As with Claude: give `GeminiModel->New(model)` or `GeminiInteractionModel->New(model)` one `AiToolSpec` for each tool of `GetTools()`, and answer its calls with `bridge->Run`.
 
-* **OpenAI.** `ToOpenAiJson()` is the `tools` array of function definitions, `ToFunctionType(tool)` builds the `FunctionType` the OpenAI classes take, and `Run` answers a call the model asked for. For Chat Completions, `Completion->CompleteWithTools(model, messages, bridge->ToOpenAiJson(), max_tokens, token)` sends the tools array and `Choice->GetToolCalls()` returns the calls to pass to `Run` (the loop is in [AI.md](../AI.md#openai)). The functions in `GetFunctions()` are the `Func2Ref<JsonElement, JsonElement>` the OpenAI conversation's `AddFunction` wraps (pass `pair->GetSecond()->Get()`).
+* **OpenAI.** As with Claude: give `OpenAIModel->New(model)` or `OpenAIChatModel->New(model)` one `AiToolSpec` for each tool of `GetTools()`, and answer its calls with `bridge->Run`.
 
-A function from `GetFunctions()` returns `{"result": text}`, or `{"error": text}` when the tool failed or the call could not be made. `ToFunctionType` maps `string`, `number`, `integer`, `boolean` and `object` properties and an `array` property to its item type as an array; a property with another or no `type` becomes a string.
-
-On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through `Chat->SendReply` (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went into `Tool->New` unchanged. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through `Completion->CompleteWithTools`, `Choice->GetToolCalls`, `Choice->GetMessageJson` and `Completion->ToolResultMessage`. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless `reasoning_effort` is `none`; this library has no Responses API client. The Gemini hand-off was not run live. The repository's tests never call the live APIs; these runs were manual.
+On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through `Chat->SendReply` (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went into `Tool->New` unchanged. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through the Chat Completions calls of the `openai` library of that time. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless `reasoning_effort` is `none`. `OpenAIModel` and `OpenAIChatModel` have not been run live. The Gemini hand-off was not run live. The repository's tests never call the live APIs; these runs were manual.
 
 ### A function is a tool: `@tool`
 
@@ -467,7 +469,7 @@ The agent reads the hints. A tool whose `destructiveHint` is true needs the appr
 | `McpCall` | what a handler receives: the arguments, `IsCancelled`, `ReportProgress` |
 | `McpToolResult`, `McpContents`, `McpPromptResult` | what a handler returns |
 | `McpClient` | `Initialize`, `Ping`, `ListTools`, `CallTool`, `Cancel`, `ListResources`, `ListResourceTemplates`, `ReadResource`, `ListPrompts`, `GetPrompt`, `Close`, `GetError`, `GetErrorCode` |
-| `McpToolBridge` | `GetTools`, `ToOpenAiJson`, `ToFunctionType`, `GetFunctions`, `Run` |
+| `McpToolBridge` | `GetTools`, `Run` |
 | `McpToolSpec` | declare a tool from its types: `Add`, `AddOptional`, `ReadOnly`, `Destructive`, `Idempotent`, `OpenWorld`, `Returns`, `GetSchema`, `ToTool`, `AddTo`; `SchemaFor`, `Known`, `Same` |
 | `McpStubGenerator` | `Generate(server, version, tools, class)`: the source of a typed client (the `mcp_stubs` tool is a command line around it) |
 | `McpAgentTools` (library `mcp_agent`) | `FromSpec`, `FromTool`, `FromClient`, `AddAll`: agent tools from a declared function or a server |

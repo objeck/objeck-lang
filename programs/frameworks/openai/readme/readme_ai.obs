@@ -1,4 +1,4 @@
-use API.OpenAI.Responses, Data.JSON;
+use API.AI, Data.JSON;
 
 class ReadmeBuilder {
 	@config_json : JsonElement;
@@ -128,22 +128,24 @@ class ReadmeBuilder {
 		return @merged_markdown;
 	}
 
-	# one turn; naming the previous response carries the conversation on
+	# one turn; naming the previous reply carries the conversation on
 	method : Send(message : String) ~ String {
-		request := ResponseRequest->New(@model, message);
-		request->SetInstructions("You can format information into HTML or markdown");
+		conversation := AiConversation->New();
+		conversation->SetSystem("You can format information into HTML or markdown");
+		conversation->AddUser(message);
+		request := AiRequest->New(conversation);
 		if(@previous_id <> Nil) {
-			request->SetPreviousResponseId(@previous_id);
+			request->SetPreviousReplyId(@previous_id);
 		};
 
-		response := request->Send(@token);
-		if(response = Nil) {
-			Response->GetLastError()->ErrorLine();
+		reply := OpenAIModel->New(@model, @token)->Generate(request);
+		if(<>reply->IsOk()) {
+			reply->GetError()->ErrorLine();
 			return Nil;
 		};
 
-		@previous_id := response->GetId();
-		return response->GetText();
+		@previous_id := reply->GetId();
+		return reply->GetText();
 	}
 
 	method : GetApiKey(filename : String) ~ String {

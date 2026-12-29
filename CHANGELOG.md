@@ -34,7 +34,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - The key from `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` goes to `https://api.anthropic.com` only.
   - `GetInputTokens()` counts the whole prompt, what was read from and written to the cache included.
   - A budget for thinking is sent as asked: current models refuse it, so use `SetThinking(true)` for them.
-  - A paused, refused or cut-off reply hands over no tool call, and an agent ends a paused turn with an error.
+  - A paused, refused or cut-off reply hands over no tool call. An agent goes on with a paused turn by itself
+    (below).
   - A tool block of a stream with no input fails the reply.
   - A stream that skips a content block number, or that reports an error after `message_stop`, fails.
 
@@ -70,8 +71,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   What behaves differently:
   - The system prompt of a completion or a chat is sent as the API has it; `Chat`'s preload call and the
     file-path form of an image are gone (read the file and give the bytes).
-  - A key, of any length, is struck from the whole of an answer, a placeholder such as `ollama` included;
-    the old library struck keys of 8 characters or more, from errors.
+  - A key of 8 characters or more is struck from the whole of an answer (the old library struck it from
+    errors only). A shorter one, a placeholder such as `ollama`, is struck from errors and logs.
   - A tool call whose arguments are not an object has `GetArguments()` `Nil` and an agent refuses to run it,
     as for the other providers.
   - A logprob's `bytes` and a tool call's `index` are only in `reply->GetRaw()`.
@@ -158,7 +159,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     `https://generativelanguage.googleapis.com` only.
   - `GetOutputTokens()` counts the thoughts, and `GetInputTokens()` the tool results put into the prompt.
   - A reply whose token count is negative, a fraction or text is a failure; `GeminiModel` read it as 0.
-  - A key a server echoes is struck from the reply as for every provider, a short one too, also when it
+  - A key a server echoes is struck from the reply as for every provider (one of 8 characters or more), also when it
     arrives split across pieces of a stream; such a reply is no longer refused.
   - A refused, filtered or cut-off reply hands over no tool call, and none is sent back with the turn.
   - An `AiStream` closed before the body ended is a failed reply, and a chat does not keep the turn.
@@ -174,6 +175,112 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Guide: docs/libraries/gemini.md and docs/libraries/ai_api.md#gemini; example `gemini.obs`. Entries further
   down that name the `gemini` library's content, chat or interaction readers describe checks that moved to
   `GeminiModel` and `GeminiInteractionModel`.
+- **`API.OpenAI` no longer asks models anything; an OpenAI model is `OpenAIModel` or `OpenAIChatModel` in
+  `ai_api` (`API.AI`).** `OpenAIModel` speaks the Responses API, `OpenAIChatModel` Chat Completions (which
+  compatible servers speak), whole and streamed. The library `openai` keeps what is OpenAI's own: speech,
+  realtime and live sessions, images, files, vector stores, batches, tuning, moderation, models, decision
+  requests, conversations, stored responses and the Responses WebSocket, and links `ai_api`. A `-lib` list
+  that names `openai` is now `openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc`; a program that
+  only asks models needs `@ai_api` alone. Nothing old is kept beside the new names.
+
+  | Before (`API.OpenAI`) | Now |
+  |---|---|
+  | `ResponseRequest->New(model, text)->Send(token)`, `Response->Respond(model, message, token)` | `OpenAIModel->New(model, token)->Generate(text)` or `Generate(request)`, an `AiReply` |
+  | `ResponseRequest->Stream`, `ResponseStream` | `model->Stream`, an `AiStream`; each piece is an `AiPart`, `GetReply()` the whole |
+  | `SetInstructions`, `SetMaxOutputTokens`, `AddMessage` | `AiConversation->SetSystem`, `AiOptions->SetMaxTokens`, `AiConversation->AddUser` |
+  | `SetPreviousResponseId`, `SetConversation`, `SetStore`, `SetBackground` | `AiRequest->SetPreviousReplyId`, `SetConversationId`, `SetStore`, `SetBackground` |
+  | `AddTool(Tool)`, `AddWebSearch`, `AddFileSearch`, `AddMcp` | `request->AddTool(AiToolSpec)`, `AddHostedTool(AiHostedTool)` |
+  | `GetFunctionCalls()`, `AddFunctionOutput(id, text)` | `reply->GetToolCalls()`, `conversation->AddToolResult(id, name, text, is_error)` |
+  | `ImageQuery`, `AddFile`, `AddImage` | `AiPart->Image`, `ImageUrl`, `Document`, `FileRef` in `AiConversation->AddUserParts` |
+  | `Chat.Completion->Complete`, `CompleteWithTools`, `ChatStream` | `OpenAIChatModel->Generate`, `Stream` |
+  | `Embedding->Create` | `OpenAIEmbedder->Embed` |
+  | `Response->Retrieve`, `Cancel`, `Delete`, `Wait` | `API.OpenAI.Responses.StoredResponse` |
+  | `ResponsesSocket->Open(token)`, `Send(request)` | `ResponsesSocket->Open(endpoint, model)`, an `OpenAIModel`: `Generate`, `Stream` |
+  | a service call with a last `token` argument that returns `Nil` on an error | the same call with an `AiEndpoint` first (`Nil` for OpenAI's own) that returns `AiResult<T>`, `AiStatus` or `AiReply` |
+  | `EndPoint->SetApiKey`, `SetBaseUrl`, `SetCertificate`, `SetTimeout`, `SetRetries` | `AiEndpoint`: `SetKey`, `New(url)`, `SetCertificate`, `SetTimeoutMs`, `SetRetries` |
+  | `EndPoint->GetLastError()` | `GetError()`, `GetKind()`, `GetHttpStatus()` of what the call returned |
+  | `TokenUsage` | `reply->GetInputTokens()`, `GetOutputTokens()`, `GetCacheReadTokens()`, `GetReasoningTokens()`; `GetRaw()` |
+  | `McpToolBridge->ToOpenAiJson()`, `ToFunctionType`, `GetFunctions()` | `GetTools()` with `AiToolSpec->New`, then `Run`; or `McpAgentTools` for an agent |
+
+  Also gone: `Audio.Transcription->Translate`, the older `Image->Create` and `Edit` forms and `Image->Size`
+  (use `Generate` and `Edit` with `ImageOptions`), and `Speech->Speak` with a speed and no options.
+
+  What behaves differently:
+  - The key from `OPENAI_API_KEY` or `openai_api_key.dat` goes to `https://api.openai.com` only.
+  - A response that failed or was cancelled is a failed reply, `StoredResponse->Retrieve` included. A
+    background response that is queued or in progress is a success with the stop reason `other`.
+  - A refused or filtered reply is a `REFUSED` failure, and a refused or cut-off one hands over no tool call.
+  - A list is read to its end (`has_more`); one that says there is more and gives no way to it is an error.
+  - A value out of range (a transcription temperature, a speech speed, an image count or compression, a
+    negative chunk or search size) fails with `CONFIG` and nothing is sent.
+  - `File->LoadOrCreate` uploads nothing when the files cannot be listed, and `LoadByName` with no match is a
+    failure. A fine-tuning checkpoint's `GetId` and `GetJobId` were each the other's.
+  - A server's echo of a key of 8 characters or more is struck from successful replies too (not from a
+    downloaded file).
+  - A request is retried as `AiEndpoint->SetRetries` says (3 by default), waiting what `Retry-After` says up
+    to a minute. `SetMaxRetryDelay` and `GetRetryAfter` have no successor.
+  - `SetSchema` asks for the schema without OpenAI's `strict` form, which the old library set for its
+    structured output: check the reply (`GetJson`, or `StructuredCall`, which also asks again).
+  - A tool call whose arguments are not text fails the reply. In a whole `OpenAIChatModel` reply, text that
+    holds no JSON object leaves `GetArguments()` `Nil` (an agent refuses to run it), as for the other
+    providers; a streamed reply and `OpenAIModel` fail. So does a custom tool's call that gives no text.
+  - A reply's response headers are not given (the rate-limit headers among them).
+  - A WebSocket goes to the endpoint's address, over `ws` for `http`, and cannot pin a certificate. A
+    `ResponsesSocket` given another endpoint once it is open fails each request, and so does one whose
+    endpoint's key or headers have changed: the connection was made with the earlier ones.
+  - A `stream_options` set on an `OpenAIChatModel` stands; usage is asked for unless it says `include_usage`.
+  - A reply with audio gives its transcript as the text and the sound as media.
+  - `OpenAIChatModel` refuses a token count that is negative or not whole, as the other models do; it was
+    read as 0.
+
+  Guide: docs/libraries/openai.md and docs/libraries/ai_api.md#openai; example `openai.obs`; test
+  `openai_http_test`. Entries further down that name the `openai` library's chat, responses or stream classes
+  describe checks that moved to `OpenAIModel` and `OpenAIChatModel`.
+- **A key of fewer than 8 characters is no longer struck from the words of a reply** (`API.AI`). A stand-in
+  key for a local server, such as `ollama`, replaced that word wherever an answer used it: in the text, tool
+  arguments, the raw reply and a stream's pieces. A key of 8 characters or more is struck from them as before.
+  The same holds for a credential given as a header, `Bearer test` as much as `test`, and for the words of a
+  refusal or of a reply that failed. Error text (a failed reply's error, and a service's answer or a
+  downloaded line that reports an `error`, a short header credential included) and the secrets in an address
+  are masked as before, and so is what an `AiLog` keeps of what was asked. The answer a log keeps for its
+  replay, with the body it came in, is written as the program got it, so a replay gives the same words and
+  tool arguments. A call whose answer had to be marked (a key of 8 characters or more, or key-shaped text)
+  can't be replayed: the replay stops and says why, as it does for a credential in a link. A label alone
+  marks nothing in an answer: a line such as `Cookie: chocolate chip`, or a member named `password`, is the
+  model's own words, and so is a short plain word after `Bearer`.
+- **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
+  sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer,
+  and log record. A credential is a hosted tool's token, and a value given with `AiHostedTool->AddHeader` or
+  written by hand under a name whose last
+  word is a credential's (`db_password`, `github_token`, `client_secret`, `my_api_key`, `session_cookie`,
+  `Authorization`, `X-Auth`, `X-Figma-Token`, `Ocp-Apim-Subscription-Key`), and under `authorization_header`,
+  `cookie_value`, `cookie_string` and the like, each pair also written as one word (`x-clientkey`,
+  `cookievalue`). What is only guessed to be a secret, a hosted tool's header
+  of 8 characters or more under a name of your own or a parameter of an address taken for one by part of
+  its name, is masked in errors, kept bodies and a log's record of what was asked only: it never changes the
+  reply's text, stream pieces, refusals, raw form or tool arguments, a replay's included. A key of fewer than 8 characters stays
+  in an answer's words, a refusal's too. `metadata`, messages and a tool's arguments
+  are not looked through; give a secret there to `Redactor->Add` to hide it. The log goes by the same names:
+  one that only mentions a credential (`authorization_status`, `cookie_policy`, `max_tokens`) is no longer
+  masked for it. Only what the program hands over as a key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,
+  `AiHostedTool->SetAuthorization`, `Redactor->Add`, and what an address holds that is secret. So a hosted
+  tool's password that a later call repeats is left as written there; give it to `Redactor->Add` to hide it
+  everywhere.
+- **`OpenAIChatModel` sends a compatible server's reasoning back with its tool calls** (`API.AI`). A reply's
+  `reasoning_content` goes with the calls it led to when the reply is added back to the conversation, to the
+  address that gave it and no other.
+- **A refusal that comes with the finished response alone is handed out by the stream** (`API.AI`,
+  `OpenAIModel`), as a piece of text.
+- **A hosted tool's header under a name of your own goes over plain `http` to this machine only** (`API.AI`).
+  Any name but `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`,
+  `Content-Type`, `User-Agent` and `Idempotency-Key` may hold a credential. Use `https`, or set
+  `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1` for testing.
+- **An agent goes on with a turn Claude paused** (`pause_turn`, a long turn of hosted tools) instead of
+  ending with an error: the conversation goes back with the paused turn, and the answer is the whole turn's
+  text. Each time counts as a step, so a turn that stays paused ends with `budget_steps`, and the run's budget
+  applies. A run that ends some other way with the turn still paused keeps what it had said.
+- **A key file's first line is the key, as documented** (`API.AI`, every provider). A file that started with a
+  blank line gave the next line that said something, which could be a key kept there after it was retired.
 - **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
   `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
@@ -293,13 +400,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     the default port. For any other address (a gateway, a compatible server, a proxy, another port) pass the
     key to the model or set it with `AiEndpoint->SetKey`; with none, and no credential header of the
     program's, `AnthropicModel`, `OpenAIChatModel` and `GeminiModel` fail with kind `CONFIG`, nothing is
-    sent, and the message says so. `OllamaModel` is the exception: an Ollama server may want no key, so
+    sent, and the message says so. For a server there that wants no key, say so with
+    `AiEndpoint->SetKeyless(true)`. `OllamaModel` is the exception: an Ollama server may want no key, so
     with none it still sends the request, without one, to whatever address it was given. At the provider's
     own address no key is looked up when the endpoint has a header of the program's that carries the
     provider's authentication (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`); any other header,
     `Idempotency-Key` among them, leaves the lookup as it is and does not stand for a key there. A program that pointed `OpenAIChatModel` at
-    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. The older `API.OpenAI`
-    library is unchanged for now; `API.Anthropic` is gone and `API.Google.Gemini` asks models no more (above).
+    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. `API.Anthropic` is gone and
+    `API.Google.Gemini` asks models no more (above).
   - **Every provider model accepts an `http://` address,** not only Ollama's. Over `http` no key is looked up
     in the environment or a key file, none is required, and a key the program gives is sent only to this
     machine (`localhost`, an address of `127.0.0.0/8` written in full, `::1`; a name that only starts with
@@ -311,6 +419,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     not a fixed three. As before, a billing refusal is not retried, and any other status, a 500 among them,
     is the answer at once. `GetAttempts()` counts those requests; a redirect the HTTP client follows inside
     one is not counted.
+  - **A server's `Retry-After` is kept to** (every provider): a 429 or a 503 that gives seconds or an HTTP
+    date is asked again after that long, up to a minute; one that asks for longer is the answer at once rather
+    than being asked too soon. Without the header the waits are 1, 2, 4 seconds and so on.
   - **An answer the provider withheld is not a success.** Anthropic's `refusal` stop reason, OpenAI's
     `content_filter` finish reason or refusal message and a Gemini candidate stopped for safety give a reply
     whose `IsOk()` is false and whose kind is `REFUSED`; its stop reason is still `filtered` and the text
@@ -320,18 +431,28 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - **A time limit of the transport is `TIMEOUT`,** not `TRANSPORT`: the connect or a read that waits past
     `AiEndpoint->SetTimeoutMs`. The message says which and how long.
   - **A key the server quotes back is taken out of a good answer too,** not only out of an error: the
-    reply's text, its tool calls' arguments and the provider's own form of it. A key of one to three
+    reply's text, its tool calls' arguments and the provider's own form of it. The answer is read as it
+    came and struck afterwards, so a key that spells a word of the protocol (`completed`, `assistant`)
+    changes the text and never the reading of the answer. A key of one to three
     characters is taken out only where it stands as a word of its own. The text and the arguments are
     struck again once they are put together, so a key sent in two text blocks or parts does not come back
     whole.
-  - **A credential given with `AiEndpoint->AddHeader` is a key.** A header whose name holds `key`, `token`,
-    `secret`, `auth`, `password`, `credential` or `session`, or is `Cookie`, is registered for redaction,
+  - **A credential given with `AiEndpoint->AddHeader` is a key.** A header whose name's last word says it
+    holds one (`Authorization`, `X-Auth`, `x-api-key`, `X-Auth-Token`, `x-functions-key`, `Cookie`; see
+    `AiEndpoint->IsCredentialName`, and not `X-Session-Name` or `X-Session-Id`) is registered for redaction,
     taken out of answers, and sent over `http` only to this machine unless
     `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. It is left out of a model's settings; every other extra header
     is in them with its value, so a recording made through one deployment header does not replay through
     another. Over `https`, at an address that is not the provider's own, such a header stands for the
     key when there is none (a gateway that takes its own credential no longer fails with "no API key"), and a header named as one the model would
     send (`Authorization`, `x-api-key`, `x-goog-api-key`) is sent in its place.
+  - **A redirect does not send a model call, a service call or an MCP message on to another server.** The
+    request holds the prompt and files, and may hold a hosted tool's credential, which a 307 or 308 used to
+    post again to whatever address it named. Such a reply is now a failure with the status (`HTTP 307: ...
+    redirected the request and it was not sent on`): set the endpoint to the new address. A redirect within
+    the same scheme, host and port is followed for a whole call as before; a stream and a service call
+    (files, batches and so on) follow none. `HttpClient` and `HttpsClient` used by themselves follow
+    redirects as before.
   - **A header whose name says it is a credential does not follow a redirect to another origin,** in
     `HttpClient` and `HttpsClient` and so in every library on them: besides `Authorization`,
     `Proxy-Authorization`, `Cookie`, `x-api-key`, `x-goog-api-key` and `api-key`, any name that holds `key`,
@@ -734,11 +855,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   secret, so `?keyword=dog` there no longer takes "dog" out of later replies; a model's own address is struck
   as before. Test: `ai_log_test`, `ai_request_test`.
 - **A replay does not hand back a reply that the log changed** (`AiLog`). A value the reply held under a
-  name that says it is a credential (`token`, `session_token`, `password`, `authorization` and the like), and a
-  link's credential that was only in the reply's wire body, id, serving model or fingerprint, replayed as a
-  `[REDACTED:...]` mark. Such a call now fails to replay and says why. The same value in what was sent does
-  not stop a replay. The `token` of a log probability is no credential: it was recorded as a mark, and is
-  now kept. Nor is a paging cursor: the value of `page_token`, `next_page_token`, `sync_token` or
+  name that says it is a credential (`token`, `session_token`, `password`, `authorization` and the like) was
+  replaced by a `[REDACTED:...]` mark, and replayed as one: an answer is no longer masked for its names, or
+  for a labelled line such as `Cookie: ...`, so it replays as it was. A link's credential that was only in
+  the reply's wire body, id, serving model or fingerprint replayed as a mark too: such a call now fails to
+  replay and says why. The same value in what was sent does not stop a replay. The `token` of a log
+  probability is no credential: it was recorded as a mark, and is now kept. Nor is a paging cursor: the value of `page_token`, `next_page_token`, `sync_token` or
   `continuation_token`, in any case and with or without `_` and `-`, is saved as written, unless it is a
   registered key or shaped like one, and then the call can't be replayed. A recording made before this
   change with one of these names in what the program sends (a prompt, a tool's schema) no longer replays: record it again.
@@ -768,7 +890,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   spelled with JSON escapes. The whole value of an `Authorization`, `Proxy-Authorization`, `Cookie`,
   `Set-Cookie`, `X-Api-Key` or `Api-Key` header line is masked whatever its scheme (only `Bearer` was), and
   in a tape so is the whole value, a number too, of a JSON member named for a credential (`token`,
-  `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). A key cut into
+  `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). These two rules are
+  for what was asked and for errors, not for a model's answer. A key cut into
   pieces that are written in different values can't be found. `Redactor->Scrub("Authorization: Bearer x")`
   now gives `Authorization: [REDACTED]`.
 - **A tape is saved for its owner alone, in one step, and never through a link.** `AiLog->Save` wrote
@@ -814,11 +937,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   New: `AiChat` (one conversation kept for you), `AiStream` (`model->Stream`),
   `AiEmbedder` with `AiEmbedRequest` and `AiEmbeddings`, and `AiModel->Supports`. `AiLog` records and compares
   every new field and records embedding calls; logs written before still replay.
-  `AnthropicModel` sends them (above). The other three provider models do not yet: they send what they did,
-  plus `max_tokens`, `temperature` and, for OpenAI, `effort` from `AiOptions`, and a request that asks for
-  anything else fails with `UNSUPPORTED` and sends nothing. A model of your own takes only what its constructor names
-  (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
+  The provider models send what their APIs take (see the breaking changes above and the library page); a
+  request that asks for anything else fails with `UNSUPPORTED` and sends nothing. A model of your own takes
+  only what its constructor names (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
+
+- **A model picked by name, and tools that take text** (`API.AI`). `AiModels->Open("openai:gpt-6-luna")`,
+  with `openai`, `openai-chat`, `anthropic`, `gemini`, `gemini-interactions`, `ollama` and `replay:path`, and
+  `AiModels->OpenEmbedder`. `AiToolSpec->SetTextInput()` makes a tool take free text (`SetGrammar` implies
+  it): a call of it is made with `AiToolCall->FromText`, says `IsTextInput()`, and gives the text from
+  `GetInput()`. The OpenAI models send it as a custom tool. When a stored reply is continued by its id
+  without offering the tool again, give the result with the call: `AiConversation->AddToolResult(call,
+  content, is_error)`.
 
 - **Pictures and faces with a model folder** (`API.LocalModels`, library `local_models`). `ImageClassifier`,
   `ImageEmbedder`, `ObjectDetector`, `FaceDetector` and `FaceEmbedder` read what a model takes from its
@@ -1022,7 +1152,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   four agent backends say which provider, model, address, token limit and temperature they ask with
   (`GetSettings()`), a tape records it with each model call, and a replay with another model or setting
   stops with `replay_mismatch` and names both. `SetCheckSettings(false)` turns that off.
-- **Record and replay for agents** (`AiLog`, `Agent->SetLog`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
+- **Record and replay for agents** (`AiLog`, `Agent->SetLog`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where. A typed question asked of the agent (`Weather->Ask(agent, prompt)`) is recorded and replayed with its runs.
 - **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
 - **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
 - **Let Cord, the tennis example, chooses a shot by what the ball should do.** Topspin is the attacking ball and goes away from the other player, or passes at an angle or down the line when they are at the net; slice slows the point and buys time to get back; flat goes for the winner, harder and lower over the net, and misses more; a lob goes over a player at the net. The computer chooses the same way, and the in-game guide says what each shot is for. The game also has a knockout tournament of eight, and tessellation shaders for the players and the net on a 4.1 context, with a plain path without them.

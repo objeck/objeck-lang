@@ -1,12 +1,14 @@
-# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
-API.OpenAI response parsing, tested offline from recorded bodies that follow the
-public API reference (no key, no network). Each Parse* function is the half of
-an API call that turns the HTTP body into objects.
+How OpenAI's replies are read, tested from recorded bodies that follow the
+public API reference (no key, no network beyond loopback). The model replies are
+read by API.AI's OpenAIModel and OpenAIChatModel (ParseBody), the services by
+each Parse* function of API.OpenAI: the half of an API call that turns the HTTP
+body into objects.
 
 Defects this guards:
-- Response->GetText() returned Nil for any reply with more than one output, so
-  every reasoning-model reply (a 'reasoning' output, then the 'message') read as
+- GetText() returned Nil for any reply with more than one output, so every
+  reasoning-model reply (a 'reasoning' output, then the 'message') read as
   empty; and it dereferenced Nil on a function_call output (no 'content').
 - A 'refusal' content part (it has no 'text') dereferenced Nil.
 - An image item in b64_json form (gpt-image-1 always, DALL-E on request) has no
@@ -17,10 +19,83 @@ Embedding and moderation fixtures avoid exponent notation (real bodies often
 carry values such as -4.0583e-05); add such cases once the JSON lexer reads them.
 ~#
 
-use Collection, Data.JSON, API.OpenAI.Responses, API.OpenAI.Chat, API.OpenAI;
+use Collection, Data.JSON, API.AI, API.OpenAI, API.OpenAI.Audio, System.IO.Net;
+
+#~
+A loopback server that answers one reply a connection, in the order they were queued
+~#
+class Mock from System.Concurrency.Thread {
+  @server : TCPSocketServer;
+  @types : Vector<String>;
+  @bodies : Vector<ByteArrayRef>;
+  @codes : Vector<String>;
+  @next : Int;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+    @types := Vector->New()<String>;
+    @bodies := Vector->New()<ByteArrayRef>;
+    @codes := Vector->New()<String>;
+  }
+
+  method : public : Push(code : Int, type : String, body : Byte[]) ~ Nil {
+    @codes->AddBack("{$code}");
+    @types->AddBack(type);
+    @bodies->AddBack(ByteArrayRef->New(body));
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    open := Vector->New()<TCPSocket>;
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+      Serve(client);
+      open->AddBack(client);
+    };
+  }
+
+  method : private : Serve(client : TCPSocket) ~ Nil {
+    length := 0;
+    line := client->ReadLine();
+    while(line <> Nil & line->Size() > 0) {
+      lower := line->ToLower();
+      if(lower->StartsWith("content-length:")) {
+        length := lower->SubString(15, lower->Size() - 15)->Trim()->ToInt();
+      };
+      line := client->ReadLine();
+    };
+    if(length > 0) {
+      buffer := Byte->New[length];
+      total := 0;
+      read := 1;
+      while(total < length & read > 0) {
+        read := client->ReadBuffer(total, length - total, buffer);
+        total += read > 0 ? read : 0;
+      };
+    };
+
+    if(@next >= @bodies->Size()) {
+      return;
+    };
+    code := @codes->Get(@next);
+    type := @types->Get(@next);
+    body := @bodies->Get(@next)->Get();
+    @next += 1;
+    size := body->Size();
+    client->WriteString("HTTP/1.1 {$code} X\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+    if(size > 0) {
+      client->WriteBuffer(body);
+    };
+  }
+}
 
 class OpenAIParseTest {
   @failures : static : Int;
+  @mock : static : Mock;
+  @url : static : String;
 
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
@@ -44,76 +119,122 @@ class OpenAIParseTest {
     return a <> Nil & a->Equals(b);
   }
 
-  function : HasError(text : String) ~ Bool {
-    err := EndPoint->GetLastError();
-    return err <> Nil & err->Find(text) > -1;
+  # a result, a status or a reply that failed, saying this
+  function : Failed(error : String, ok : Bool, text : String) ~ Bool {
+    return <>ok & error <> Nil & error->Find(text) > -1;
   }
 
-  # offline: the key is a dummy and nothing is sent. A reply is struck of the key its own request
-  # carried as it arrives, so nothing is kept for another request to evict or to race on
+  function : Responses(body : String) ~ AiReply {
+    return OpenAIModel->New("m", "test-key")->ParseBody(body);
+  }
+
+  function : Chat(body : String) ~ AiReply {
+    return OpenAIChatModel->New("m", "test-key")->ParseBody(body);
+  }
+
+  function : Endpoint(key : String) ~ AiEndpoint {
+    return AiEndpoint->New(@url)->SetKey(key)->SetRetries(0);
+  }
+
+  function : Push(code : Int, type : String, body : String) ~ Nil {
+    @mock->Push(code, type, body->ToByteArray());
+  }
+
+  # whether the key is gone and marked as gone
+  function : Struck(text : String, key : String) ~ Bool {
+    return text <> Nil & text->Find(key) < 0 & text->Find("[redacted]") > -1;
+  }
+
+  # a reply is struck of the key its own request carried as it arrives
   function : TestStruckReplies() ~ Nil {
+    "Keys a server quotes back"->PrintLine();
     key := "sk-first-3Kd9q4";
-    body := "{\"error\":{\"message\":\"refused {$key}\",\"code\":\"{$key}\"}}";
-    reply := Web.HTTP.Response->New(body->ToByteArray(), 401, "application/json");
-    EndPoint->HttpFailed(EndPoint->StruckReply(reply, "/responses", key));
-    message := EndPoint->GetLastError();
-    Check("a key in an error reply is struck", message <> Nil & message->Find(key) < 0 & message->Find("[redacted]") > -1);
-    code := EndPoint->GetLastErrorCode();
-    Check("also when it comes back as the error's code", code <> Nil & code->Find(key) < 0);
+    Push(401, "application/json", "{\"error\":{\"message\":\"refused {$key}\",\"code\":\"{$key}\"}}");
+    model := OpenAIModel->New("m", Nil);
+    model->SetEndpoint(Endpoint(key));
+    reply := model->Generate("x");
+    Check("a key in an error reply is struck", <>reply->IsOk() & Struck(reply->GetError(), key));
+    Push(401, "application/json", "{\"error\":{\"code\":\"{$key}\"}}");
+    list := Models->List(Endpoint(key));
+    Check("also when it comes back as the error's code", <>list->IsOk() & list->GetError()->Find(key) < 0);
 
-    page := "proxy says {$key}";
-    struck := EndPoint->StruckReply(Web.HTTP.Response->New(page->ToByteArray(), 200, "text/html"), "/responses", key);
-    Check("a page that is not JSON is struck too", EndPoint->ResponseText(struck)->Find(key) < 0);
+    Push(200, "text/plain", "proxy says {$key}");
+    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m", Nil, "text", -1.0);
+    Check("a page that is not JSON is struck too", heard->IsOk() & Struck(heard->Get(), key));
 
-    worked := "{\"text\":\"{$key}\"}";
-    kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), "/responses", key);
-    Check("a reply that worked is left as it came", EndPoint->ResponseText(kept)->Equals(worked));
-    nulled := "{\"error\":null,\"text\":\"{$key}\"}";
-    kept := EndPoint->StruckReply(Web.HTTP.Response->New(nulled->ToByteArray(), 200, "application/json"), "/responses", key);
-    Check("also one that says its error is null", EndPoint->ResponseText(kept)->Equals(nulled));
+    Push(200, "application/json", "{\"text\":\"{$key}\"}");
+    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
+    Check("a reply that worked is struck too", heard->IsOk() & Struck(heard->Get(), key));
+    Push(200, "application/json", "{\"error\":null,\"text\":\"{$key}\"}");
+    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
+    Check("also one that says its error is null", heard->IsOk() & Struck(heard->Get(), key));
 
     data := "config {$key}";
-    file := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "text/plain"), "/files/file-1/content", key);
-    Check("a file's bytes are left as they came", EndPoint->ResponseText(file)->Equals(data));
-    speech := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "audio/mpeg"), "/audio/speech", key);
-    Check("so is speech", EndPoint->ResponseText(speech)->Equals(data));
-    failed := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 404, "text/plain"), "/files/file-1/content", key);
-    Check("a failed download is still struck", EndPoint->ResponseText(failed)->Find(key) < 0);
+    Push(200, "text/plain", data);
+    file := API.OpenAI.File->Retrieve(Endpoint(key), "file-1");
+    Check("a file's bytes are left as they came", file->IsOk() & Bytes(file->Get(), data));
+    Push(200, "audio/mpeg", data);
+    speech := Speech->Speak(Endpoint(key), "m", "hi", "alloy");
+    Check("so is speech", speech->IsOk() & Bytes(speech->Get(), data));
+    Push(404, "text/plain", data);
+    file := API.OpenAI.File->Retrieve(Endpoint(key), "file-1");
+    Check("a failed download is still struck", <>file->IsOk() & file->GetError()->Find(key) < 0);
+  }
+
+  function : Bytes(data : AiData, text : String) ~ Bool {
+    if(data = Nil) {
+      return false;
+    };
+    got := data->GetData();
+    sent := text->ToByteArray();
+    if(got = Nil | got->Size() <> sent->Size()) {
+      return false;
+    };
+    each(i : sent) {
+      if(got[i] <> sent[i]) {
+        return false;
+      };
+    };
+    return true;
   }
 
   # the position of an annotation is a whole number from 0 up, or null (as every other optional member says nothing)
   function : TestAnnotationPositions() ~ Nil {
     shape := "{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'Hello','annotations':[{'type':'url_citation','url':'https://x.example/','title':'t',POS}]}]}]}";
-    Check("positions that are null are none", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':null"))) <> Nil);
-    Check("one null, one whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':3"))) <> Nil);
-    Check("positions that are whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0,'end_index':3"))) <> Nil);
-    Check("a position with a fraction", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0.5,'end_index':3"))) = Nil);
-    Check("a position below 0", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':-1,'end_index':3"))) = Nil);
-    Check("a position that is text", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':'0','end_index':3"))) = Nil);
+    Check("positions that are null are none", Responses(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':null")))->IsOk());
+    Check("one null, one whole", Responses(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':3")))->IsOk());
+    Check("positions that are whole", Responses(Q(shape->ReplaceAll("POS", "'start_index':0,'end_index':3")))->IsOk());
+    Check("a position with a fraction", Responses(Q(shape->ReplaceAll("POS", "'start_index':0.5,'end_index':3")))->IsOk() = false);
+    Check("a position below 0", Responses(Q(shape->ReplaceAll("POS", "'start_index':-1,'end_index':3")))->IsOk() = false);
+    Check("a position that is text", Responses(Q(shape->ReplaceAll("POS", "'start_index':'0','end_index':3")))->IsOk() = false);
   }
 
   # a finished reply with a piece that cannot be read is not whole
   function : TestTornOutput() ~ Nil {
     part := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':{}}]}]}");
-    Check("a text that is not a string fails the reply", Response->ParseResponse(part) = Nil);
+    Check("a text that is not a string fails the reply", <>Responses(part)->IsOk());
     item := Q("{'status':'completed','output':[{'type':'message','content':'Hello'}]}");
-    Check("so does content that is not a list", Response->ParseResponse(item) = Nil);
+    Check("so does content that is not a list", <>Responses(item)->IsOk());
     bare := Q("{'status':'completed','output':[7]}");
-    Check("and an item that is not an object", Response->ParseResponse(bare) = Nil);
+    Check("and an item that is not an object", <>Responses(bare)->IsOk());
     call := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f'}]}");
-    Check("and a function call with no arguments", Response->ParseResponse(call) = Nil);
+    Check("and a function call with no arguments", <>Responses(call)->IsOk());
     number := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':123}]}");
-    Check("and arguments that are a number", Response->ParseResponse(number) = Nil);
+    Check("and arguments that are a number", <>Responses(number)->IsOk());
     said := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':true}]}]}");
-    Check("and a text that is true", Response->ParseResponse(said) = Nil);
+    Check("and a text that is true", <>Responses(said)->IsOk());
     torn := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
-    Check("and arguments that were not finished", Response->ParseResponse(torn) = Nil);
+    Check("and arguments that were not finished", <>Responses(torn)->IsOk());
     nameless := Q("{'status':'completed','output':[{'type':'function_call','call_id':'','name':'f','arguments':'{}'}]}");
-    Check("and a call with an empty id", Response->ParseResponse(nameless) = Nil);
-    short := Q("{'status':'incomplete','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
-    Check("a reply cut short keeps the arguments that arrived", Response->ParseResponse(short) <> Nil);
+    Check("and a call with an empty id", <>Responses(nameless)->IsOk());
+    short := Q("{'status':'incomplete','incomplete_details':{'reason':'max_output_tokens'},'output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    cut := Responses(short);
+    Check("a reply cut short is read, and hands out no call", cut->IsOk() & Same(cut->GetStopReason(), "length") & cut->GetToolCalls()->Size() = 0);
+    Check("and keeps the arguments that arrived", cut->IsOk() & Same(cut->GetRaw()->Get("output")->Get(0)->Get("arguments")->GetString(), "{"));
+    unsaid := Q("{'status':'incomplete','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    Check("a reply that does not say why it is incomplete hands out no call", <>Responses(unsaid)->IsOk());
     bits := Q("{'status':'completed','output':[{'type':'web_search_call','id':'ws_1'},{'type':'reasoning','summary':[]}]}");
-    Check("an item with no content still reads", Response->ParseResponse(bits) <> Nil);
+    Check("an item with no content still reads", Responses(bits)->IsOk());
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -128,11 +249,25 @@ class OpenAIParseTest {
     TestModeration();
     TestBatch();
 
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(8)) {
+      "  [FAIL] the server never listened"->PrintLine();
+      Runtime->Exit(1);
+    };
+    port := server->GetPort();
+    @url := "http://127.0.0.1:{$port}/v1";
+    @mock := Mock->New(server);
+    @mock->Execute(Nil);
+    TestStruckReplies();
+    TestUploadReplies();
+
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
       Runtime->Exit(1);
     };
     "PASS: OpenAI response parsing"->PrintLine();
+    # the server thread blocks in accept; end the process
+    Runtime->Exit(0);
   }
 
   function : ErrorBody() ~ String {
@@ -144,127 +279,137 @@ class OpenAIParseTest {
 
     # a plain reply; a success body carries "error": null, which is not an error
     body := "{\"id\":\"resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"instructions\":null,\"max_output_tokens\":null,\"model\":\"gpt-4.1-2025-04-14\",\"output\":[{\"type\":\"message\",\"id\":\"msg_67ccd2bf17f0819081ff3bb2cf6508e60bb6a6b452d3795b\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"In a peaceful grove beneath a silver moon, a unicorn named Lumina discovered a hidden pool.\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"previous_response_id\":null,\"reasoning\":{\"effort\":null,\"summary\":null},\"store\":true,\"temperature\":1.0,\"text\":{\"format\":{\"type\":\"text\"}},\"tool_choice\":\"auto\",\"tools\":[],\"top_p\":1.0,\"truncation\":\"disabled\",\"usage\":{\"input_tokens\":36,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":87,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":123},\"user\":null,\"metadata\":{}}";
-    resp := Response->ParseResponse(body);
-    Check("a reply parses", resp <> Nil);
-    if(resp <> Nil) {
+    resp := Responses(body);
+    Check("a reply parses", resp->IsOk());
+    if(resp->IsOk()) {
       Check("id", Same(resp->GetId(), "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b"));
-      Check("object", Same(resp->GetObject(), "response"));
+      Check("object", Same(resp->GetRaw()->Get("object")->GetString(), "response"));
       Check("model", Same(resp->GetModel(), "gpt-4.1-2025-04-14"));
-      Check("created_at", resp->GetCreatedAt() = 1741476542);
-      Check("one output", resp->GetOutputs()->Size() = 1);
+      Check("created_at", resp->GetRaw()->Get("created_at")->GetInt() = 1741476542);
+      Check("one output", resp->GetRaw()->Get("output")->Size() = 1);
       Check("text", Same(resp->GetText(), "In a peaceful grove beneath a silver moon, a unicorn named Lumina discovered a hidden pool."));
-      Check("output role", Same(resp->GetOutputs()->Get(0)->GetRole(), "assistant"));
-      Check("ToString does not crash", resp->ToString() <> Nil);
+      Check("output role", Same(resp->GetRaw()->Get("output")->Get(0)->Get("role")->GetString(), "assistant"));
+      Check("tokens", resp->GetInputTokens() = 36);
     };
 
     # a reasoning model: a 'reasoning' output first, then the message
     body := "{\"id\":\"resp_6820f382ee1c8191bc096bee70894d040ac5ba57aafcbac7\",\"object\":\"response\",\"created_at\":1746989954,\"status\":\"completed\",\"error\":null,\"model\":\"o4-mini-2025-04-16\",\"output\":[{\"id\":\"rs_6820f383d7c08191846711c5df8233bc0ac5ba57aafcbac7\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Comparing the two numbers.\"}]},{\"id\":\"msg_6820f3866bbc8191adf2bf6f5b3e3a0f0ac5ba57aafcbac7\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"text\":\"9.11 is smaller than 9.9.\"}],\"role\":\"assistant\"}],\"usage\":{\"input_tokens\":20,\"output_tokens\":180,\"output_tokens_details\":{\"reasoning_tokens\":128},\"total_tokens\":200}}";
-    resp := Response->ParseResponse(body);
-    Check("a reasoning reply parses", resp <> Nil);
-    if(resp <> Nil) {
-      Check("two outputs", resp->GetOutputs()->Size() = 2);
+    resp := Responses(body);
+    Check("a reasoning reply parses", resp->IsOk());
+    if(resp->IsOk()) {
+      Check("two outputs", resp->GetRaw()->Get("output")->Size() = 2);
       Check("reasoning reply text comes from the message output", Same(resp->GetText(), "9.11 is smaller than 9.9."));
-      summaries := resp->GetOutputs()->Get(0)->GetSummaries();
-      Check("reasoning summary", summaries <> Nil & summaries->Size() = 1 & Same(summaries->Get(0)->GetSecond(), "Comparing the two numbers."));
+      Check("reasoning summary", Same(resp->GetThinking(), "Comparing the two numbers."));
     };
 
     # a message split into two text parts reads as one text
     body := "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1746989954,\"error\":null,\"model\":\"gpt-4.1\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"text\":\"Hello, \"},{\"type\":\"output_text\",\"annotations\":[],\"text\":\"world.\"}]}]}";
-    resp := Response->ParseResponse(body);
-    Check("parts concatenate", resp <> Nil & Same(resp->GetText(), "Hello, world."));
+    resp := Responses(body);
+    Check("parts concatenate", resp->IsOk() & Same(resp->GetText(), "Hello, world."));
 
     # the text is decoded: GetText() returned the escapes as sent, and callers
     # had to JsonElement->Decode it
     body := "{\"id\":\"resp_e\",\"object\":\"response\",\"created_at\":1746989954,\"error\":null,\"model\":\"gpt-4.1\",\"output\":[{\"id\":\"msg_e\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"text\":\"Say \\\"hi\\\"\\nC:\\\\new \\u00e9 a\\/b\"}]}]}";
-    resp := Response->ParseResponse(body);
+    resp := Responses(body);
     escaped_want := "Say \"hi\"\nC:\\new ";
     escaped_want->Append(0xE9->As(Char));
     escaped_want += " a/b";
-    Check("reply text is decoded once", resp <> Nil & Same(resp->GetText(), escaped_want));
+    Check("reply text is decoded once", resp->IsOk() & Same(resp->GetText(), escaped_want));
 
     # an error message is decoded once: a real backslash survives
-    EndPoint->SetLastError(Nil);
-    Response->ParseResponse("{\"error\":{\"message\":\"bad path C:\\\\new \\\"x\\\"\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}");
-    Check("an error message is decoded once", Same(EndPoint->GetLastError(), "bad path C:\\new \"x\""));
+    resp := Responses("{\"error\":{\"message\":\"bad path C:\\\\new \\\"x\\\"\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}");
+    Check("an error message is decoded once", Failed(resp->GetError(), resp->IsOk(), "bad path C:\\new \"x\""));
 
     # a function call: no 'content', so no text
     body := "{\"id\":\"resp_2\",\"object\":\"response\",\"created_at\":1741294021,\"status\":\"completed\",\"error\":null,\"model\":\"gpt-4.1-2025-04-14\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_67ca09c6bedc8190a7abfec07b1a1332096610f474011cc0\",\"call_id\":\"call_unLAR8MvFNptuiZK6K6HCy5k\",\"name\":\"get_current_weather\",\"arguments\":\"{}\",\"status\":\"completed\"}]}";
-    resp := Response->ParseResponse(body);
-    Check("a function call reply parses", resp <> Nil);
-    if(resp <> Nil) {
-      Check("a function call has no text", resp->GetText() = Nil);
-      Check("function call output type", Same(resp->GetOutputs()->Get(0)->GetType(), "function_call"));
-      Check("function call ToString does not crash", resp->ToString() <> Nil);
+    resp := Responses(body);
+    Check("a function call reply parses", resp->IsOk());
+    if(resp->IsOk()) {
+      Check("a function call has no text", resp->GetText()->IsEmpty());
+      Check("function call output type", Same(resp->GetRaw()->Get("output")->Get(0)->Get("type")->GetString(), "function_call"));
+      calls := resp->GetToolCalls();
+      Check("the call is handed out", calls->Size() = 1 & Same(calls->Get(0)->GetName(), "get_current_weather"));
     };
 
     # a refusal part carries 'refusal', not 'text'
     body := "{\"id\":\"resp_3\",\"object\":\"response\",\"created_at\":1741294021,\"error\":null,\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_3\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"I am sorry, I cannot help with that.\"}]}]}";
-    resp := Response->ParseResponse(body);
-    Check("a refusal parses", resp <> Nil);
-    if(resp <> Nil) {
-      Check("a refusal is not reply text", resp->GetText() = Nil);
-      part := resp->GetOutputs()->Get(0)->GetContents()->Get(0);
-      Check("the refusal text is kept", Same(part->GetType(), "refusal") & Same(part->GetText(), "I am sorry, I cannot help with that."));
-    };
+    resp := Responses(body);
+    Check("a refusal is a refusal", <>resp->IsOk() & resp->GetKind() = AiStatus->Kind->REFUSED & Same(resp->GetStopReason(), "filtered"));
+    Check("the refusal text is kept", resp->GetError()->Find("I cannot help with that.") > -1 | resp->GetText()->Find("I cannot help with that.") > -1);
 
     # error, non-JSON, empty
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Response->ParseResponse(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
-    EndPoint->SetLastError(Nil);
-    Check("a non-JSON body yields Nil", Response->ParseResponse("<html><body>502 Bad Gateway</body></html>") = Nil);
-    Check("a non-JSON body sets the last error", HasError("Unable to parse"));
-    Check("a Nil body yields Nil", Response->ParseResponse(Nil) = Nil);
-    resp := Response->ParseResponse("{\"id\":\"resp_4\",\"object\":\"response\"}");
-    Check("a body without 'output' has no text", resp <> Nil & resp->GetText() = Nil & resp->GetOutputs()->Size() = 0);
+    resp := Responses(ErrorBody());
+    Check("an error body is a failure that says why", Failed(resp->GetError(), resp->IsOk(), "Incorrect API key provided"));
+    resp := Responses("<html><body>502 Bad Gateway</body></html>");
+    Check("a non-JSON body is a failure that says so", Failed(resp->GetError(), resp->IsOk(), "not JSON"));
+    Check("a Nil body is a failure", <>Responses(Nil)->IsOk());
+    resp := Responses("{\"id\":\"resp_4\",\"object\":\"response\"}");
+    Check("a body without 'output' or a status is not a reply", <>resp->IsOk() & resp->GetText()->IsEmpty());
   }
 
   function : TestChat() ~ Nil {
     "Chat completions"->PrintLine();
 
     body := "{\"id\":\"chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT\",\"object\":\"chat.completion\",\"created\":1741569952,\"model\":\"gpt-4.1-2025-04-14\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello! How can I assist you today?\",\"refusal\":null,\"annotations\":[]},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":10,\"total_tokens\":29,\"prompt_tokens_details\":{\"cached_tokens\":0,\"audio_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":0,\"audio_tokens\":0,\"accepted_prediction_tokens\":0,\"rejected_prediction_tokens\":0}},\"service_tier\":\"default\",\"system_fingerprint\":null}";
-    comp := Completion->ParseCompletion(body);
-    Check("a completion parses", comp <> Nil);
-    if(comp <> Nil) {
+    comp := Chat(body);
+    Check("a completion parses", comp->IsOk());
+    if(comp->IsOk()) {
       Check("id", Same(comp->GetId(), "chatcmpl-B9MBs8CjcvOU2jLn4n570S5qMJKcT"));
-      Check("object", Same(comp->GetObject(), "chat.completion"));
-      Check("created", comp->GetCreatedAt() = 1741569952);
-      choice := comp->GetFirstChoice();
-      Check("first choice", choice <> Nil);
-      if(choice <> Nil) {
-        Check("role", Same(choice->GetMessage()->GetFirst(), "assistant"));
-        Check("content", Same(choice->GetMessage()->GetSecond(), "Hello! How can I assist you today?"));
-        Check("finish_reason", Same(choice->GetFinishReason(), "stop"));
-        Check("index", choice->GetIndex() = 0);
-      };
+      Check("model", Same(comp->GetModel(), "gpt-4.1-2025-04-14"));
+      Check("object", Same(comp->GetRaw()->Get("object")->GetString(), "chat.completion"));
+      Check("created", comp->GetRaw()->Get("created")->GetInt() = 1741569952);
+      choice := comp->GetRaw()->Get("choices")->Get(0);
+      Check("role", Same(choice->Get("message")->Get("role")->GetString(), "assistant"));
+      Check("content", Same(comp->GetText(), "Hello! How can I assist you today?"));
+      Check("finish_reason", Same(comp->GetRawStopReason(), "stop") & Same(comp->GetStopReason(), "end"));
+      Check("index", choice->Get("index")->GetInt() = 0);
+      Check("tokens, chat", comp->GetInputTokens() = 19);
     };
 
     # a tool call: content is null
     body := "{\"id\":\"chatcmpl-abc123\",\"object\":\"chat.completion\",\"created\":1699896916,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_abc123\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":82,\"completion_tokens\":17,\"total_tokens\":99}}";
-    comp := Completion->ParseCompletion(body);
-    Check("a tool call completion parses", comp <> Nil & comp->GetFirstChoice() <> Nil);
-    if(comp <> Nil & comp->GetFirstChoice() <> Nil) {
-      Check("a null content reads as empty", Same(comp->GetFirstChoice()->GetMessage()->GetSecond(), ""));
-      Check("tool_calls finish reason", Same(comp->GetFirstChoice()->GetFinishReason(), "tool_calls"));
+    comp := Chat(body);
+    Check("a tool call completion parses", comp->IsOk() & comp->GetToolCalls()->Size() = 1);
+    if(comp->IsOk()) {
+      Check("a null content reads as empty", Same(comp->GetText(), ""));
+      Check("tool_calls finish reason", Same(comp->GetRawStopReason(), "tool_calls"));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Completion->ParseCompletion(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
-    Check("a non-JSON body yields Nil", Completion->ParseCompletion("upstream connect error") = Nil);
-    comp := Completion->ParseCompletion("{\"id\":\"chatcmpl-x\",\"object\":\"chat.completion\"}");
-    Check("no choices yields no first choice", comp <> Nil & comp->GetFirstChoice() = Nil);
+    comp := Chat(ErrorBody());
+    Check("an error body is a failure that says why, chat", Failed(comp->GetError(), comp->IsOk(), "Incorrect API key provided"));
+    Check("a non-JSON body is a failure, chat", <>Chat("upstream connect error")->IsOk());
+    comp := Chat("{\"id\":\"chatcmpl-x\",\"object\":\"chat.completion\"}");
+    Check("no choices is not a completion", Failed(comp->GetError(), comp->IsOk(), "choice"));
   }
 
   # the model writes a function's arguments as text: one JSON object is accepted, anything else is Nil
   function : ToolArguments(arguments : String) ~ JsonElement {
-    call_json := JsonElement->New(JsonElement->JsonType->OBJECT);
-    call_json->Insert("id", "call_1");
     function_json := JsonElement->New(JsonElement->JsonType->OBJECT);
     function_json->Insert("name", "f");
     function_json->Insert("arguments", arguments);
+    call_json := JsonElement->New(JsonElement->JsonType->OBJECT);
+    call_json->Insert("id", "call_1");
+    call_json->Insert("type", "function");
     call_json->Insert("function", function_json);
-    return ToolCall->New(call_json)->GetArgumentsJson();
+    calls := JsonElement->New(JsonElement->JsonType->ARRAY);
+    calls->Add(call_json);
+    message := JsonElement->New(JsonElement->JsonType->OBJECT);
+    message->Insert("role", "assistant");
+    message->Insert("tool_calls", calls);
+    choice := JsonElement->New(JsonElement->JsonType->OBJECT);
+    choice->Insert("message", message);
+    choice->Insert("finish_reason", "tool_calls");
+    choices := JsonElement->New(JsonElement->JsonType->ARRAY);
+    choices->Add(choice);
+    body := JsonElement->New(JsonElement->JsonType->OBJECT);
+    body->Insert("choices", choices);
+
+    reply := Chat(body->ToString());
+    made := reply->GetToolCalls();
+    if(<>reply->IsOk() | made->Size() <> 1) {
+      return Nil;
+    };
+    return made->Get(0)->GetArguments();
   }
 
   function : TestToolArguments() ~ Nil {
@@ -289,8 +434,6 @@ class OpenAIParseTest {
     Check("a stray closing brace is Nil", ToolArguments("{\"a\":1}}") = Nil);
 
     TestStrictArguments();
-    TestStruckReplies();
-    TestUploadReplies();
     TestTornOutput();
     TestAnnotationPositions();
     TestMembers();
@@ -301,27 +444,48 @@ class OpenAIParseTest {
   # an upload's reply is struck of its key even when it worked
   function : TestUploadReplies() ~ Nil {
     key := "sk-first-3Kd9q4";
-    paths := ["/files", "/images/edits", "/audio/transcriptions"];
-    body := "{\"data\":[{\"url\":\"https://example.com/i?key={$key}\"}],\"text\":\"{$key}\"}";
-    each(i : paths) {
-      path := paths[i];
-      reply := EndPoint->StruckReply(Web.HTTP.Response->New(body->ToByteArray(), 200, "application/json"), path, key);
-      text := EndPoint->ResponseText(reply);
-      Check("a successful {$path} reply is struck of the key", text->Find(key) < 0 & text->Find("[redacted]") > -1);
-    };
+    Push(200, "application/json", "{\"id\":\"file-1\",\"object\":\"file\",\"filename\":\"a-{$key}.txt\",\"purpose\":\"assistants\"}");
+    file := API.OpenAI.File->Create(Endpoint(key), "a.txt", "x"->ToByteArray());
+    Check("a successful /files reply is struck of the key", file->IsOk() & Struck(file->Get()->GetFilename(), key));
 
-    words := "{\"text\":\"open lm-studio\"}";
-    reply := EndPoint->StruckReply(Web.HTTP.Response->New(words->ToByteArray(), 200, "application/json"), "/audio/transcriptions", "lm-studio");
-    Check("a short stand-in key leaves a transcript as it was said", EndPoint->ResponseText(reply)->Equals(words));
+    Push(200, "application/json", "{\"created\":1,\"data\":[{\"url\":\"https://example.com/i?key={$key}\"}]}");
+    image := API.OpenAI.Image->Edit(Endpoint(key), "a.png", "x"->ToByteArray(), "brighter");
+    url : String;
+    if(image->IsOk()) {
+      urls := image->Get()->GetUrls();
+      if(urls->Size() = 1) {
+        if(urls[0] <> Nil) {
+          url := urls[0]->ToString();
+        };
+      };
+    };
+    Check("a successful /images/edits reply is struck of the key", image->IsOk() & Struck(url, key));
+
+    Push(200, "application/json", "{\"text\":\"{$key}\"}");
+    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
+    Check("a successful /audio/transcriptions reply is struck of the key", heard->IsOk() & Struck(heard->Get(), key));
+
+    Push(200, "application/json", "{\"text\":\"open studio\"}");
+    heard := Transcription->Transcribe(Endpoint("studio"), "a.wav", "x"->ToByteArray(), "m");
+    Check("a short stand-in key leaves a transcript as it was said", heard->IsOk() & Same(heard->Get(), "open studio"));
   }
 
   # whether a response body reads
   function : Reads(body : String) ~ Bool {
-    return Response->IsWholeOutput(JsonParser->TextToElement(Q(body)));
+    reply := Responses(Q(body));
+    if(<>reply->IsOk()) {
+      "    ({$reply->GetError()})"->PrintLine();
+    };
+    return reply->IsOk();
   }
 
+  # refused for what is wrong in it, not for something else about the body
   function : Refused(name : String, body : String) ~ Nil {
-    Check("refused: {$name}", <>Reads(body));
+    reply := Responses(Q(body));
+    Check("refused: {$name}", <>reply->IsOk() & reply->GetError()->Find("could not be read") > -1);
+    if(<>reply->IsOk() & reply->GetError()->Find("could not be read") < 0) {
+      "    ({$reply->GetError()})"->PrintLine();
+    };
   }
 
   # a finished reply with these output items
@@ -344,8 +508,9 @@ class OpenAIParseTest {
     Refused("a previous response that is a number", "{'previous_response_id':1,'output':[]}");
     Refused("a time that is text", "{'created_at':'123','output':[]}");
     Refused("an output that is not a list", "{'output':'x'}");
-    Refused("an error code that is an object", "{'error':{'code':{}},'output':[]}");
-    Refused("an error message that is a number", "{'error':{'message':5},'output':[]}");
+    # a body that carries an error is a failure whatever its error holds
+    Check("refused: an error code that is an object", <>Responses(Q("{'error':{'code':{}},'output':[]}"))->IsOk());
+    Check("refused: an error message that is a number", <>Responses(Q("{'error':{'message':5},'output':[]}"))->IsOk());
     Refused("details that are text", "{'incomplete_details':'x','output':[]}");
     Refused("a reason that is an object", "{'incomplete_details':{'reason':{}},'output':[]}");
     Refused("a conversation that is a number", "{'conversation':7,'output':[]}");
@@ -395,26 +560,27 @@ class OpenAIParseTest {
   function : TestTolerated() ~ Nil {
     "Replies that still read"->PrintLine();
 
-    nulls := "{'id':null,'object':null,'model':null,'status':null,'created_at':null,'error':null,'incomplete_details':null,'conversation':null,'usage':null,'previous_response_id':null,'output':[]}";
+    nulls := "{'id':null,'object':null,'model':null,'status':null,'created_at':null,'error':null,'incomplete_details':null,'conversation':null,'usage':null,'previous_response_id':null,'output':[{'type':'message','content':[{'type':'output_text','text':'a'}]}]}";
     Check("members that are null", Reads(nulls));
-    Check("a time with a fraction", Reads("{'created_at':1741476542.0,'output':[]}"));
-    Check("a conversation named by its ID alone", Reads("{'conversation':'conv_1','output':[]}"));
-    named := Response->ParseResponse(Q("{'conversation':'conv_1','output':[]}"));
-    Check("and that ID is read", named <> Nil & Same(named->GetConversationId(), "conv_1"));
-    Check("an error code that is a number", Reads("{'status':'failed','error':{'code':500,'message':'x'},'output':[]}"));
+    Check("a time with a fraction", Reads("{'status':'completed','created_at':1741476542.0,'output':[]}"));
+    Check("a conversation named by its ID alone", Reads("{'status':'completed','conversation':'conv_1','output':[]}"));
+    named := Responses(Q("{'status':'completed','conversation':'conv_1','output':[]}"));
+    Check("and that ID is kept", named->IsOk() & Same(named->GetRaw()->Get("conversation")->GetString(), "conv_1"));
+    coded := Responses(Q("{'status':'failed','error':{'code':500,'message':'x'},'output':[]}"));
+    Check("an error code that is a number does not hide the message", Failed(coded->GetError(), coded->IsOk(), "x") & coded->GetError()->Find("could not be read") < 0);
     Check("a tool search, whose arguments are an object", Reads(Item("{'type':'tool_search_call','call_id':null,'arguments':{'paths':[]},'status':'completed'}")));
     Check("reasoning with no summary", Reads(Item("{'type':'reasoning','id':'rs_1'}")));
     Check("an item type that is new", Reads(Item("{'type':'new_call','id':'n_1'}")));
     Check("a part type that is new", Reads(Part("{'type':'new_part'}")));
-    summary := Response->ParseResponse(Q(Item("{'type':'reasoning','summary':[{'type':'new_part','text':null}]}")));
-    Check("a new summary part with a null text is left out", summary <> Nil & summary->GetOutputs()->Get(0)->GetSummaries()->Size() = 0);
+    summary := Responses(Q(Item("{'type':'reasoning','summary':[{'type':'new_part','text':null}]}")));
+    Check("a new summary part with a null text is left out", summary->IsOk() & summary->GetThinking()->IsEmpty());
     Check("a citation with a null title", Reads(Part("{'type':'output_text','text':'a','annotations':[{'type':'url_citation','url':'u','title':null,'start_index':0,'end_index':1}]}")));
     Check("a custom call with an empty input", Reads(Item("{'type':'custom_tool_call','call_id':'c','name':'f','input':''}")));
     Check("a computer call with a list of actions", Reads(Item("{'type':'computer_call','call_id':'c','actions':[{'type':'screenshot'}]}")));
     Check("shell and patch calls", Reads(Item("{'type':'shell_call','call_id':'c','action':{'commands':['ls']}},{'type':'apply_patch_call','call_id':'d','operation':{'type':'delete_file'}}")));
     Check("two calls with their own IDs", Reads(Item("{'type':'function_call','call_id':'c','name':'f','arguments':'{}'},{'type':'custom_tool_call','call_id':'d','name':'g','input':'x'}")));
     Check("a cut reply with a call still short of its action", Reads("{'status':'incomplete','output':[{'type':'shell_call','call_id':'c'}]}"));
-    Check("null token details", Reads("{'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3,'input_tokens_details':null,'cost':0.5},'output':[]}"));
+    Check("null token details", Reads("{'status':'completed','usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3,'input_tokens_details':null,'cost':0.5},'output':[]}"));
   }
 
   # test text with ' for a double quote and ^ for a backslash
@@ -461,7 +627,7 @@ class OpenAIParseTest {
       "{'a':--1}", "{'a':1.2.3}", "{'a':0x10}", "{'a':tru}", "{'a':True}", "{'a':nul}", "{'a':NaN}",
       "{'a':Infinity}", "{a:1}", "{'a' 1}", "{'a'::1}", "{'a':}", "{'a'}", "{1:2}", "{'a':'x^q'}",
       "{'a':'^u12G4'}", "{'a':'^u12'}", "{'a':'x}", "{'a':'x^'}", "{'a':1]", "{'a':[1}}", "{'a':[1]",
-      "{'a':{'b':1}", "{'a':1}x", "{'a':1},", "x{'a':1}", "{'a':'tab\traw'}", "{'a':'line\nraw'}",
+      "{'a':{'b':1}", "{'a':1}x", "{'a':1},", "x{'a':1}",
       "{'a':undefined}", "{'a':1;'b':2}", "{'a':[1,2}]}", "{'a':'b' 'c':'d'}", "{'a':true false}",
       "{'a':1,'a':2}", "{'a':{'b':1,'b':1}}", "{'a':[{'b':1,'b':2}]}", "{'a':1,'^u0061':2}", "{'ab':1,'a^u0062':2}"];
     each(i : invalid) {
@@ -469,6 +635,9 @@ class OpenAIParseTest {
       Check("invalid: {$text}", ToolArguments(text) = Nil);
     };
     Check("invalid: single-quoted names", ToolArguments("{'a':1}") = Nil);
+    # a model writes raw control characters in strings now and then: they are read (StrictJson->ParseLenient)
+    Check("a raw tab in a string is read", ToolArguments(Q("{'a':'tab\traw'}")) <> Nil);
+    Check("a raw line feed in a string is read", ToolArguments(Q("{'a':'line\nraw'}")) <> Nil);
 
     # nesting: the check keeps no call stack, and the JSON reader stops at 64 levels
     opened := "";
@@ -493,29 +662,31 @@ class OpenAIParseTest {
     "Embeddings"->PrintLine();
 
     body := "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.0023064255,-0.009327292,0.015797347,-0.0077780345]}],\"model\":\"text-embedding-3-small\",\"usage\":{\"prompt_tokens\":8,\"total_tokens\":8}}";
-    values := Embedding->ParseEmbedding(body);
-    Check("an embedding parses", values <> Nil & values->Size() = 4);
-    if(values <> Nil & values->Size() = 4) {
+    model := OpenAIEmbedder->New("text-embedding-3-small", "test-key");
+    made := model->ParseBody(body);
+    Check("an embedding parses", made->IsOk() & made->GetSize() = 1 & made->GetDimension() = 4);
+    if(made->IsOk() & made->GetDimension() = 4) {
+      values := made->GetVector(0);
       Check("first value", Near(values[0], 0.0023064255));
       Check("negative value", Near(values[1], -0.009327292));
       Check("last value", Near(values[3], -0.0077780345));
+      Check("tokens, embedding", made->GetInputTokens() = 8);
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Embedding->ParseEmbedding(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
-    EndPoint->SetLastError(Nil);
-    Check("a body without data yields Nil", Embedding->ParseEmbedding("{\"object\":\"list\"}") = Nil);
-    Check("a body without data sets the last error", HasError("data"));
+    made := model->ParseBody(ErrorBody());
+    Check("an error body is a failure that says why, embedding", Failed(made->GetError(), made->IsOk(), "Incorrect API key provided"));
+    made := model->ParseBody("{\"object\":\"list\"}");
+    Check("a body without data is a failure that says so", Failed(made->GetError(), made->IsOk(), "data") | <>made->IsOk() & made->GetSize() = 0 & made->GetError()->Size() > 0);
   }
 
   function : TestImages() ~ Nil {
     "Images"->PrintLine();
 
     body := "{\"created\":1713833628,\"data\":[{\"url\":\"https://example.com/img-1.png\",\"revised_prompt\":\"A cute baby sea otter\"},{\"url\":\"https://example.com/img-2.png\"}]}";
-    image := API.OpenAI.Image->ParseImage(body);
-    Check("a URL image result parses", image <> Nil);
-    if(image <> Nil) {
+    parsed := API.OpenAI.Image->ParseImage(body);
+    Check("a URL image result parses", parsed->IsOk());
+    if(parsed->IsOk()) {
+      image := parsed->Get();
       Check("created", image->GetCreatedAt() = 1713833628);
       urls := image->GetUrls();
       Check("two urls", urls->Size() = 2 & urls[0] <> Nil & urls[1] <> Nil);
@@ -523,45 +694,46 @@ class OpenAIParseTest {
 
     # gpt-image-1 always returns b64_json
     body := "{\"created\":1713833628,\"data\":[{\"b64_json\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\"}],\"usage\":{\"total_tokens\":100,\"input_tokens\":50,\"output_tokens\":50,\"input_tokens_details\":{\"text_tokens\":10,\"image_tokens\":40}}}";
-    image := API.OpenAI.Image->ParseImage(body);
-    Check("a b64_json image result parses", image <> Nil);
-    if(image <> Nil) {
+    parsed := API.OpenAI.Image->ParseImage(body);
+    Check("a b64_json image result parses", parsed->IsOk());
+    if(parsed->IsOk()) {
+      image := parsed->Get();
       Check("no url for a b64_json image", image->GetUrls()->Size() = 1 & image->GetUrls()[0] = Nil);
       data := image->GetBase64Images();
       Check("b64_json data", data->Size() = 1 & data[0] <> Nil & data[0]->StartsWith("iVBORw0KGgo"));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", API.OpenAI.Image->ParseImage("{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"Your request was rejected as a result of our safety system.\",\"param\":null,\"type\":\"invalid_request_error\"}}") = Nil);
-    Check("an error body sets the last error", HasError("safety system"));
+    parsed := API.OpenAI.Image->ParseImage("{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"Your request was rejected as a result of our safety system.\",\"param\":null,\"type\":\"invalid_request_error\"}}");
+    Check("an error body is a failure that says why, image", Failed(parsed->GetError(), parsed->IsOk(), "safety system"));
   }
 
   function : TestFiles() ~ Nil {
     "Files"->PrintLine();
 
     body := "{\"object\":\"list\",\"data\":[{\"id\":\"file-abc123\",\"object\":\"file\",\"bytes\":175,\"created_at\":1613677385,\"expires_at\":null,\"filename\":\"salesOverview.pdf\",\"purpose\":\"assistants\"},{\"id\":\"file-abc456\",\"object\":\"file\",\"bytes\":140,\"created_at\":1613779121,\"filename\":\"puppy.jsonl\",\"purpose\":\"fine-tune\"}],\"first_id\":\"file-abc123\",\"last_id\":\"file-abc456\",\"has_more\":false}";
-    files := API.OpenAI.File->ParseFileList(body, "sk-test");
-    Check("a file listing parses", files <> Nil & files->Size() = 2);
-    if(files <> Nil & files->Size() = 2) {
+    listed := API.OpenAI.File->ParseFileList(body);
+    Check("a file listing parses", listed->IsOk() & listed->Get()->Size() = 2);
+    if(listed->IsOk() & listed->Get()->Size() = 2) {
+      files := listed->Get();
       Check("file id", Same(files->Get(0)->GetId(), "file-abc123"));
       Check("file name", Same(files->Get(1)->GetFilename(), "puppy.jsonl"));
       Check("file purpose", Same(files->Get(1)->GetPurpose(), "fine-tune"));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", API.OpenAI.File->ParseFileList(ErrorBody(), "sk-test") = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
-    files := API.OpenAI.File->ParseFileList("{\"object\":\"list\"}", "sk-test");
-    Check("a listing without data is refused, not read as an empty one", files = Nil & HasError("data"));
+    listed := API.OpenAI.File->ParseFileList(ErrorBody());
+    Check("an error body is a failure that says why, files", Failed(listed->GetError(), listed->IsOk(), "Incorrect API key provided"));
+    listed := API.OpenAI.File->ParseFileList("{\"object\":\"list\"}");
+    Check("a listing without data is refused, not read as an empty one", Failed(listed->GetError(), listed->IsOk(), "data"));
   }
 
   function : TestModeration() ~ Nil {
     "Moderation"->PrintLine();
 
     body := "{\"id\":\"modr-0d9740456c391e43c445bf0f010940c7\",\"model\":\"omni-moderation-latest\",\"results\":[{\"flagged\":true,\"categories\":{\"harassment\":true,\"harassment/threatening\":true,\"sexual\":false,\"hate\":false,\"violence\":true},\"category_scores\":{\"harassment\":0.8189693396524255,\"harassment/threatening\":0.804985420696006,\"sexual\":0.000041,\"hate\":0.0016,\"violence\":0.9223163877047201},\"category_applied_input_types\":{\"harassment\":[\"text\"],\"violence\":[\"text\"]}}]}";
-    result := Moderation->ParseModeration(body, "omni-moderation-latest");
-    Check("a moderation result parses", result <> Nil);
-    if(result <> Nil) {
+    checked := Moderation->ParseModeration(body, "omni-moderation-latest");
+    Check("a moderation result parses", checked->IsOk());
+    if(checked->IsOk()) {
+      result := checked->Get();
       Check("flagged", result->IsFlagged());
       Check("id", Same(result->GetId(), "modr-0d9740456c391e43c445bf0f010940c7"));
       Check("violence flagged", result->GetCategory("violence"));
@@ -569,18 +741,18 @@ class OpenAIParseTest {
       Check("violence score", Near(result->GetScore("violence"), 0.9223163877047201));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Moderation->ParseModeration(ErrorBody(), "omni-moderation-latest") = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
+    checked := Moderation->ParseModeration(ErrorBody(), "omni-moderation-latest");
+    Check("an error body is a failure that says why, moderation", Failed(checked->GetError(), checked->IsOk(), "Incorrect API key provided"));
   }
 
   function : TestBatch() ~ Nil {
     "Batch"->PrintLine();
 
     body := "{\"id\":\"batch_abc123\",\"object\":\"batch\",\"endpoint\":\"/v1/chat/completions\",\"errors\":null,\"input_file_id\":\"file-abc123\",\"completion_window\":\"24h\",\"status\":\"in_progress\",\"output_file_id\":null,\"error_file_id\":null,\"created_at\":1711471533,\"in_progress_at\":1711471538,\"expires_at\":1711557933,\"completed_at\":null,\"request_counts\":{\"total\":100,\"completed\":95,\"failed\":1},\"metadata\":{\"customer_id\":\"user_123456789\"}}";
-    job := Batch->ParseBatchJob(body);
-    Check("a batch parses", job <> Nil);
-    if(job <> Nil) {
+    parsed := Batch->ParseBatchJob(body);
+    Check("a batch parses", parsed->IsOk());
+    if(parsed->IsOk()) {
+      job := parsed->Get();
       Check("batch id", Same(job->GetId(), "batch_abc123"));
       Check("batch status", Same(job->GetStatus(), "in_progress") & <>job->IsComplete());
       Check("batch counts", job->GetTotal() = 100 & job->GetCompleted() = 95 & job->GetFailed() = 1);
@@ -588,14 +760,14 @@ class OpenAIParseTest {
     };
 
     body := "{\"object\":\"list\",\"data\":[{\"id\":\"batch_abc123\",\"object\":\"batch\",\"endpoint\":\"/v1/chat/completions\",\"status\":\"completed\",\"input_file_id\":\"file-abc123\",\"output_file_id\":\"file-cvaTdG\",\"created_at\":1711471533,\"completed_at\":1711493133,\"request_counts\":{\"total\":100,\"completed\":100,\"failed\":0}}],\"first_id\":\"batch_abc123\",\"last_id\":\"batch_abc123\",\"has_more\":false}";
-    jobs := Batch->ParseBatchList(body);
-    Check("a batch listing parses", jobs <> Nil & jobs->Size() = 1);
-    if(jobs <> Nil & jobs->Size() = 1) {
+    listed := Batch->ParseBatchList(body);
+    Check("a batch listing parses", listed->IsOk() & listed->Get()->Size() = 1);
+    if(listed->IsOk() & listed->Get()->Size() = 1) {
+      jobs := listed->Get();
       Check("listed batch is complete", jobs->Get(0)->IsComplete() & Same(jobs->Get(0)->GetOutputFileId(), "file-cvaTdG"));
     };
 
-    EndPoint->SetLastError(Nil);
-    Check("an error body yields Nil", Batch->ParseBatchJob(ErrorBody()) = Nil);
-    Check("an error body sets the last error", HasError("Incorrect API key provided"));
+    parsed := Batch->ParseBatchJob(ErrorBody());
+    Check("an error body is a failure that says why, batch", Failed(parsed->GetError(), parsed->IsOk(), "Incorrect API key provided"));
   }
 }

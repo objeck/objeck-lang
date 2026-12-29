@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
 A getter-differential oracle over the parsers of OpenAI chat records, whole replies and listings (the lines of a stream are read in
@@ -27,11 +27,12 @@ written: a date, a name), '^path' (a null in it is a null of a getter that hands
 ~#
 use Collection;
 use Data.JSON;
-use API.OpenAI.Chat;
-# ORACLE-CLASS openai.obs ToolCall GetId,GetName,GetArguments,GetArgumentsJson
-# ORACLE-CLASS openai.obs Choice GetIndex,GetFinishReason,GetMessage,GetRefusal,GetToolCalls,GetMessageJson,GetLogprobs
-# ORACLE-CLASS openai.obs TokenUsage GetInputTokens,GetOutputTokens,GetTotalTokens,GetCachedTokens,GetReasoningTokens,GetJson
-# ORACLE-CLASS openai.obs Completion IsComplete,GetId,GetObject,GetCreatedAt,GetModel,GetServiceTier,GetSystemFingerprint,GetChoices,GetFirstChoice,GetUsage
+use API.AI;
+# ORACLE-CLASS ai_api.obs AiReply GetAttempts,GetCacheReadTokens,GetCacheWriteTokens,GetCandidates,GetCitations,GetDropped,GetElapsedMs,GetEndpoint,GetError,GetFingerprint,GetHttpStatus,GetId,GetInputTokens,GetJson,GetJsonError,GetKindName,GetLogprobs,GetMedia,GetModel,GetOutputTokens,GetPartial,GetParts,GetRaw,GetRawStopReason,GetReasoningTokens,GetRequestBody,GetRequestedModel,GetResponseBody,GetSource,GetStopReason,GetText,GetThinking,GetToolCalls,HasToolCalls,IsOk,IsPlain,Itemized
+# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetInput,GetName,IsTextInput
+# ORACLE-CLASS ai_api.obs AiPart GetCall,GetCallId,GetData,GetFileId,GetKindName,GetMediaType,GetParts,GetSignature,GetText,GetTitle,GetToolName,GetUrl,IsContent,IsError,Problem
+# ORACLE-CLASS ai_api.obs AiCitation GetEnd,GetSource,GetStart,GetText,GetTitle,GetUrl
+# ORACLE-CLASS ai_api.obs AiLogprob GetAlternatives,GetLogprob,GetToken
 class Node {
 	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
 	@whole : Bool;
@@ -727,91 +728,188 @@ class Oracle {
 	function : RawKeys() ~ String {
 		return "";
 	}
-	function : FpToolCall(b : String, p : String, o : API.OpenAI.Chat.ToolCall) ~ Nil {
+	function : FpCall(b : String, p : String, o : AiToolCall) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetId", o->GetId());
 		Fp(b, p + ".GetName", o->GetName());
-		Fp(b, p + ".GetArguments", o->GetArguments());
-		FpRaw(b, p + ".GetArgumentsJson", Js(o->GetArgumentsJson()));
+		Fp(b, p + ".GetArguments", Js(o->GetArguments()));
+		Fp(b, p + ".GetInput", o->GetInput());
+		Fp(b, p + ".IsTextInput", o->IsTextInput()->ToString());
 	}
 
-	function : FpChoice(b : String, p : String, o : API.OpenAI.Chat.Choice) ~ Nil {
+	function : FpCitation(b : String, p : String, o : AiCitation) ~ Nil {
+		Fp(b, p + ".GetStart", o->GetStart()->ToString());
+		Fp(b, p + ".GetEnd", o->GetEnd()->ToString());
+		Fp(b, p + ".GetSource", o->GetSource());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+	}
+
+	function : FpPart(b : String, p : String, o : AiPart) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		Fp(b, p + ".GetIndex", o->GetIndex()->ToString());
-		Fp(b, p + ".GetFinishReason", o->GetFinishReason());
-		if(o->GetMessage() = Nil) {
-			Fp(b, p + ".GetMessage", Nil);
+		Fp(b, p + ".GetCallId", o->GetCallId());
+		Fp(b, p + ".GetFileId", o->GetFileId());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetMediaType", o->GetMediaType());
+		Fp(b, p + ".GetSignature", o->GetSignature());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetToolName", o->GetToolName());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+		Fp(b, p + ".IsContent", o->IsContent()->ToString());
+		Fp(b, p + ".IsError", o->IsError()->ToString());
+		Fp(b, p + ".Problem", o->Problem());
+		data := o->GetData();
+		Fp(b, p + ".GetData", data = Nil ? Nil : "{$data->Size()}");
+		# the arguments of a call that the provider ran itself are the output item as it came: handed back, not read
+		call := o->GetCall();
+		if(call <> Nil & o->GetKindName()->Equals("hosted_call")) {
+			Fp(b, p + ".GetCall.GetId", call->GetId());
+			Fp(b, p + ".GetCall.GetName", call->GetName());
+			Fp(b, p + ".GetCall.GetInput", call->GetInput());
+			Fp(b, p + ".GetCall.IsTextInput", call->IsTextInput()->ToString());
+			FpRaw(b, p + ".GetCall.GetArguments", Js(call->GetArguments()));
 		}
 		else {
-			Fp(b, p + ".GetMessage.First", o->GetMessage()->GetFirst());
-			Fp(b, p + ".GetMessage.Second", o->GetMessage()->GetSecond());
+			FpCall(b, p + ".GetCall", call);
 		};
-		Fp(b, p + ".GetRefusal", o->GetRefusal());
-		v_GetToolCalls := o->GetToolCalls();
-		if(v_GetToolCalls <> Nil) {
-			Fp(b, p + ".GetToolCalls.Size", v_GetToolCalls->Size()->ToString());
-			each(i : v_GetToolCalls) {
-				FpToolCall(b, p + ".GetToolCalls[{$i}]", v_GetToolCalls->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetToolCalls", Nil);
-		};
-		FpRaw(b, p + ".GetMessageJson", Js(o->GetMessageJson()));
-		FpRaw(b, p + ".GetLogprobs", Js(o->GetLogprobs()));
+		FpParts(b, p + ".GetParts", o->GetParts());
 	}
 
-	function : FpTokenUsage(b : String, p : String, o : API.OpenAI.Responses.TokenUsage) ~ Nil {
+	function : FpParts(b : String, p : String, o : Vector<AiPart>) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
+		Fp(b, p + ".Size", o->Size()->ToString());
+		each(i : o) {
+			FpPart(b, p + "[{$i}]", o->Get(i));
+		};
+	}
+
+	function : FpReply(b : String, p : String, o : AiReply) ~ Nil {
+		Fp(b, p + ".GetAttempts", o->GetAttempts()->ToString());
+		Fp(b, p + ".GetCacheReadTokens", o->GetCacheReadTokens()->ToString());
+		Fp(b, p + ".GetCacheWriteTokens", o->GetCacheWriteTokens()->ToString());
+		Fp(b, p + ".GetElapsedMs", o->GetElapsedMs()->ToString());
+		Fp(b, p + ".GetHttpStatus", o->GetHttpStatus()->ToString());
 		Fp(b, p + ".GetInputTokens", o->GetInputTokens()->ToString());
 		Fp(b, p + ".GetOutputTokens", o->GetOutputTokens()->ToString());
-		Fp(b, p + ".GetTotalTokens", o->GetTotalTokens()->ToString());
-		Fp(b, p + ".GetCachedTokens", o->GetCachedTokens()->ToString());
 		Fp(b, p + ".GetReasoningTokens", o->GetReasoningTokens()->ToString());
+		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		Fp(b, p + ".IsOk", o->IsOk()->ToString());
+		Fp(b, p + ".IsPlain", o->IsPlain()->ToString());
+		Fp(b, p + ".Itemized", o->Itemized()->ToString());
+		Fp(b, p + ".GetEndpoint", o->GetEndpoint());
+		Fp(b, p + ".GetError", o->GetError());
+		Fp(b, p + ".GetFingerprint", o->GetFingerprint());
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetJsonError", o->GetJsonError());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetRawStopReason", o->GetRawStopReason());
+		Fp(b, p + ".GetRequestBody", o->GetRequestBody());
+		Fp(b, p + ".GetRequestedModel", o->GetRequestedModel());
+		Fp(b, p + ".GetResponseBody", o->GetResponseBody());
+		Fp(b, p + ".GetStopReason", o->GetStopReason());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetThinking", o->GetThinking());
+		Fp(b, p + ".GetDropped", Strs(o->GetDropped()));
+		Fp(b, p + ".GetSource", o->GetSource() = Nil ? Nil : "a source");
+		Fp(b, p + ".GetCandidates.Size", o->GetCandidates()->Size()->ToString());
+		Fp(b, p + ".GetLogprobs.Size", o->GetLogprobs()->Size()->ToString());
+		odds := o->GetLogprobs();
+		each(i : odds) {
+			one := odds->Get(i);
+			Fp(b, p + ".GetToken", one->GetToken());
+			Fp(b, p + ".GetLogprob", one->GetLogprob()->ToString());
+			Fp(b, p + ".GetAlternatives.Size", one->GetAlternatives()->Size()->ToString());
+		};
 		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		# (the whole completion is not written: what the old records handed back as it came is, in FpCompletion)
+		Fp(b, p + ".GetRaw.Given", o->GetRaw() = Nil ? "no" : "yes");
+		FpParts(b, p + ".GetParts", o->GetParts());
+		FpParts(b, p + ".GetPartial", o->GetPartial());
+		FpParts(b, p + ".GetMedia", o->GetMedia());
+		cited := o->GetCitations();
+		Fp(b, p + ".GetCitations.Size", cited->Size()->ToString());
+		each(i : cited) {
+			FpCitation(b, p + ".GetCitations[{$i}]", cited->Get(i));
+		};
+		calls := o->GetToolCalls();
+		Fp(b, p + ".GetToolCalls.Size", calls->Size()->ToString());
+		each(i : calls) {
+			FpCall(b, p + ".GetToolCalls[{$i}]", calls->Get(i));
+		};
 	}
 
-	function : FpCompletion(b : String, p : String, o : API.OpenAI.Chat.Completion) ~ Nil {
-		if(o = Nil) {
-			Fp(b, p, Nil);
-			return;
-		};
-		Fp(b, p + ".IsComplete", o->IsComplete()->ToString());
-		Fp(b, p + ".GetId", o->GetId());
-		Fp(b, p + ".GetObject", o->GetObject());
-		Fp(b, p + ".GetCreatedAt", o->GetCreatedAt()->ToString());
-		Fp(b, p + ".GetModel", o->GetModel());
-		Fp(b, p + ".GetServiceTier", o->GetServiceTier());
-		Fp(b, p + ".GetSystemFingerprint", o->GetSystemFingerprint());
-		v_GetChoices := o->GetChoices();
-		if(v_GetChoices <> Nil) {
-			Fp(b, p + ".GetChoices.Size", v_GetChoices->Size()->ToString());
-			each(i : v_GetChoices) {
-				FpChoice(b, p + ".GetChoices[{$i}]", v_GetChoices->Get(i));
+	# a member of the reply's own form (GetRaw), for what the old records gave by a getter of its own and AiReply does
+	# not: it is compared like a getter's value, so that the reader has to refuse a member of another kind
+	function : FpMember(b : String, p : String, o : JsonElement, name : String) ~ Nil {
+		value : JsonElement;
+		if(o <> Nil) {
+			if(o->GetType() = JsonElement->JsonType->OBJECT) {
+				value := o->Get(name);
 			};
-		}
-		else {
-			Fp(b, p + ".GetChoices", Nil);
 		};
-		FpChoice(b, p + ".GetFirstChoice", o->GetFirstChoice());
-		FpTokenUsage(b, p + ".GetUsage", o->GetUsage());
+		Fp(b, p + "." + name, Js(value));
+	}
+
+	function : Child(o : JsonElement, name : String) ~ JsonElement {
+		if(o <> Nil) {
+			if(o->GetType() = JsonElement->JsonType->OBJECT) {
+				return o->Get(name);
+			};
+		};
+		return Nil;
+	}
+
+	function : Count(o : JsonElement) ~ Int {
+		if(o <> Nil) {
+			if(o->GetType() = JsonElement->JsonType->ARRAY) {
+				return o->Size();
+			};
+		};
+		return 0;
+	}
+
+	# the completion's members that have no getter of their own in AiReply
+	function : FpCompletion(b : String, raw : JsonElement) ~ Nil {
+		FpMember(b, "completion", raw, "object");
+		FpMember(b, "completion", raw, "created");
+		FpMember(b, "completion", raw, "service_tier");
+		choices := Child(raw, "choices");
+		count := Count(choices);
+		Fp(b, "completion.choices.Size", "{$count}");
+		each(i : count) {
+			choice := choices->Get(i);
+			FpMember(b, "choice[{$i}]", choice, "index");
+			FpMember(b, "choice[{$i}]", choice, "finish_reason");
+			message := Child(choice, "message");
+			FpMember(b, "choice[{$i}].message", message, "role");
+			FpMember(b, "choice[{$i}].message", message, "content");
+			FpMember(b, "choice[{$i}].message", message, "refusal");
+			# what the old records handed back as it came
+			FpRaw(b, "choice[{$i}].message", Js(message));
+			FpRaw(b, "choice[{$i}].logprobs", Js(Child(choice, "logprobs")));
+		};
+		FpMember(b, "usage", Child(raw, "usage"), "total_tokens");
+		FpRaw(b, "usage", Js(Child(raw, "usage")));
 	}
 
 	function : Parse(kind : Int, text : String) ~ String {
-		API.OpenAI.EndPoint->SetLastError(Nil);
 		b := String->New();
-		one := API.OpenAI.Chat.Completion->ParseCompletion(text);
-		if(one = Nil) { return Nil; };
-		FpCompletion(b, "completion", one);
+		reply := OpenAIChatModel->New("m", "test-key")->ParseBody(text);
+		if(<>reply->IsOk()) { return Nil; };
+		FpReply(b, "reply", reply);
+		FpCompletion(b, reply->GetRaw());
 
 		return b;
 	}
@@ -832,6 +930,10 @@ class Oracle {
 				Run(samples->Get(i));
 			};
 		};
+		# the reply's getters name the reply and the model, as the old records' GetId and GetModel did
+		named := OpenAIChatModel->New("m", "test-key")->ParseBody(Q(samples->Get(0)->GetJson()));
+		Check("the reply's id is given by GetId", named->GetId() <> Nil & named->GetId()->Equals("chatcmpl-w1"));
+		Check("the model that answered is given by GetModel", named->GetModel() <> Nil & named->GetModel()->Equals("mdl-w2"));
 		if(@failures = 0) {
 			"PASS: RecordOracleOpenAIchat ({$@checks} checks)"->PrintLine();
 		}

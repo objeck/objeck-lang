@@ -1,16 +1,65 @@
 # EXTRA_LIBS: openai,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
+# TIMEOUT: 120
 #~
 A reply with no body, or an error reply of an unexpected shape, must not dereference Nil
-(offline: canned replies).
+(offline: canned replies, and a mock on loopback).
 
 Defects this guards:
 - A reply with no body (an HTTP 204, a proxy error page) has Nil content, and
   response->GetContent()->ToString() dereferenced it throughout the OpenAI and
-  Gemini endpoints; the endpoints now read the body through ResponseText.
+  Gemini endpoints. The Gemini endpoints read the body through ResponseText; the
+  OpenAI services and models are given a 204 by the mock.
 - An error reply whose 'error' is a string, or an object without a 'message',
   made FindElements("error/message")->GetString() dereference Nil; the OpenAI
-  endpoints now read it through ParseErrorMessage.
+  services read it through OpenAIService->ErrorText.
 ~#
+use API.AI, API.OpenAI;
+use System.IO.Net;
+
+# what the mock answers next
+class ErrorMock {
+  @port : static : Int;
+  @status : static : String;
+  @body : static : String;
+
+  function : GetPort() ~ Int { return @port; }
+  function : SetPort(port : Int) ~ Nil { @port := port; }
+
+  function : Set(status : String, body : String) ~ Nil {
+    @status := status;
+    @body := body;
+  }
+
+  function : Serve(client : TCPSocket) ~ Nil {
+    line := client->ReadLine();
+    length := 0;
+    while(line <> Nil & line->Trim()->Size() > 0) {
+      header := line->Trim();
+      if(header->ToLower()->StartsWith("content-length:")) {
+        length := header->SubString(15, header->Size() - 15)->Trim()->ToInt();
+      };
+      line := client->ReadLine();
+    };
+    if(length > 0) {
+      buffer := Byte->New[length];
+      total := 0;
+      read := 1;
+      while(total < length & read > 0) {
+        read := client->ReadBuffer(total, length - total, buffer);
+        total += read;
+      };
+    };
+
+    if(@body = Nil) {
+      client->WriteString("HTTP/1.1 {$@status}\r\nConnection: close\r\n\r\n");
+    }
+    else {
+      size := @body->Size();
+      client->WriteString("HTTP/1.1 {$@status}\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$@body}");
+    };
+    client->Flush();
+  }
+}
 
 class LibraryResponseHelpersTest {
   @failures : static : Int;
@@ -29,13 +78,27 @@ class LibraryResponseHelpersTest {
     return a <> Nil & a->Equals(b);
   }
 
-  function : HasError(text : String) ~ Bool {
-    err := API.OpenAI.EndPoint->GetLastError();
-    return err <> Nil & err->Find(text) > -1;
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
+  }
+
+  # the call failed, and says why
+  function : FailedWith(read : AiStatus, part : String) ~ Bool {
+    return <>read->IsOk() & Has(read->GetError(), part);
+  }
+
+  function : Endpoint() ~ AiEndpoint {
+    port := ErrorMock->GetPort();
+    return AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key")->SetRetries(0);
   }
 
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
+
+    if(<>StartServer()) {
+      "FAIL: the mock did not start"->PrintLine();
+      Runtime->Exit(1);
+    };
 
     TestBodyText();
     TestErrorMessage();
@@ -45,41 +108,88 @@ class LibraryResponseHelpersTest {
       Runtime->Exit(1);
     };
     "PASS: library response helpers"->PrintLine();
+    # the mock thread blocks in accept; end the process
+    Runtime->Exit(0);
+  }
+
+  function : StartServer() ~ Bool {
+    served := System.Concurrency.Thread->New() {
+      New() { Parent(); }
+      method : public : Run(arg : System.Base) ~ Nil {
+        server := TCPSocketServer->New("127.0.0.1", 0);
+        if(<>server->Listen(8)) {
+          return;
+        };
+        ErrorMock->SetPort(server->GetPort());
+        while(true) {
+          client := server->Accept();
+          if(client <> Nil) {
+            ErrorMock->Serve(client);
+            client->CloseGracefully();
+          };
+        };
+      }
+    };
+    served->Execute(Nil);
+
+    waited := 0;
+    while(ErrorMock->GetPort() = 0 & waited < 10000) {
+      System.Concurrency.Thread->Sleep(25);
+      waited += 25;
+    };
+    return ErrorMock->GetPort() > 0;
   }
 
   function : TestBodyText() ~ Nil {
     "-- reply without a body --"->PrintLine();
 
     no_body := Web.HTTP.Response->New(204);
-    Check("OpenAI ResponseText of a 204", Same(API.OpenAI.EndPoint->ResponseText(no_body), ""));
-    Check("OpenAI ResponseText of Nil", Same(API.OpenAI.EndPoint->ResponseText(Nil), ""));
     Check("Gemini ResponseText of a 204", Same(API.Google.Gemini.OAuthEndPoint->ResponseText(no_body), ""));
     Check("Gemini ResponseText of Nil", Same(API.Google.Gemini.OAuthEndPoint->ResponseText(Nil), ""));
 
     with_body := Web.HTTP.Response->New("{\"a\":1}"->ToByteArray(), 200, "application/json");
-    Check("ResponseText of a body", Same(API.OpenAI.EndPoint->ResponseText(with_body), "{\"a\":1}"));
+    Check("ResponseText of a body", Same(API.Google.Gemini.OAuthEndPoint->ResponseText(with_body), "{\"a\":1}"));
 
-    API.OpenAI.EndPoint->SetLastError(Nil);
-    Check("OpenAI ParseBody of an empty body", API.OpenAI.EndPoint->ParseBody("") = Nil);
-    Check("OpenAI ParseBody records Empty response", HasError("Empty response"));
+    ErrorMock->Set("204 No Content", Nil);
+    Check("an OpenAI record call answered with a 204 fails", FailedWith(Models->List(Endpoint()), "Empty response"));
+    Check("an OpenAI deletion answered with a 204 fails", FailedWith(File->Delete(Endpoint(), "file-1"), "Empty response"));
+    Check("Speak answered with a 204 fails", FailedWith(API.OpenAI.Audio.Speech->Speak(Endpoint(), "speech-model", "hi", "alloy"), "204"));
+    model := OpenAIChatModel->New("m", Nil);
+    model->SetEndpoint(Endpoint());
+    Check("a model call answered with a 204 fails with a reason", FailedWith(model->Generate("hi"), "204"));
+
+    ErrorMock->Set("502 Bad Gateway", Nil);
+    Check("an OpenAI call answered with a bodiless 502 fails", FailedWith(Models->List(Endpoint()), "502"));
+
+    Check("OpenAI ParseBody of an empty body", FailedWith(API.OpenAI.OpenAIRecords->ParseBody(""), "Empty response"));
+  }
+
+  function : Message(body : String) ~ String {
+    ErrorMock->Set("400 Bad Request", body);
+    return Models->List(Endpoint())->GetError();
+  }
+
+  function : ErrorTextOf(body : String) ~ String {
+    return OpenAIService->ErrorText(Data.JSON.JsonParser->TextToElement(body)->Get("error"));
   }
 
   function : TestErrorMessage() ~ Nil {
     "-- error replies --"->PrintLine();
 
-    json := Data.JSON.JsonParser->TextToElement("{\"error\":{\"message\":\"Incorrect API key\",\"type\":\"invalid_request_error\"}}");
-    Check("message from an error object", Same(API.OpenAI.EndPoint->ParseErrorMessage(json), "Incorrect API key"));
+    body := "{\"error\":{\"message\":\"Incorrect API key\",\"type\":\"invalid_request_error\"}}";
+    Check("message from an error object", Same(ErrorTextOf(body), "Incorrect API key"));
+    Check("and in a failed call", Has(Message(body), "Incorrect API key"));
 
-    json := Data.JSON.JsonParser->TextToElement("{\"error\":\"rate limited\"}");
-    Check("a plain-string error", Same(API.OpenAI.EndPoint->ParseErrorMessage(json), "rate limited"));
+    body := "{\"error\":\"rate limited\"}";
+    Check("a plain-string error", Same(ErrorTextOf(body), "rate limited"));
+    Check("a plain-string error in a failed call", Has(Message(body), "rate limited"));
 
-    json := Data.JSON.JsonParser->TextToElement("{\"error\":{\"code\":500}}");
-    message := API.OpenAI.EndPoint->ParseErrorMessage(json);
-    Check("an error without a message", message <> Nil & message->Find("500") > -1);
+    body := "{\"error\":{\"code\":500}}";
+    Check("an error without a message", Has(ErrorTextOf(body), "500"));
+    Check("an error without a message in a failed call still gives a reason", Has(Message(body), "400"));
 
-    json := Data.JSON.JsonParser->TextToElement("{\"error\":null}");
-    Check("a null error", Same(API.OpenAI.EndPoint->ParseErrorMessage(json), "Unknown error"));
-
-    Check("Nil gives a message", Same(API.OpenAI.EndPoint->ParseErrorMessage(Nil), "Unknown error"));
+    body := "{\"error\":null}";
+    said := Message(body);
+    Check("a null error in a failed call still gives a reason", said <> Nil & said->Size() > 0);
   }
 }

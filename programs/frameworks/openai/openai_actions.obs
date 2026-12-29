@@ -1,17 +1,11 @@
-use Collection, API.OpenAI, System.IO.Filesystem, Data.JSON;
+# the key comes from OPENAI_API_KEY or openai_api_key.dat
+
+use API.AI, API.OpenAI, API.OpenAI.Audio, System.IO.Filesystem, Collection;
 
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		args_size := args->Size();
 		if(args_size > 0) {
-
-			filename := "openai_api_key.dat";
-			token := GetApiKey(filename);
-			if(token = Nil | <>token->StartsWith("sk-")) {
-				">>> Unable to read token from file: '{$filename}' <<"->PrintLine();
-				Runtime->Exit(1);
-			};
-
 			action := args[0];
 			"action={$action}, args={$args_size}\n==="->PrintLine();
 			
@@ -20,59 +14,82 @@ class Test {
 			#
 			if(action->Equals("transcribe") & args_size = 2) {
 				file := args[1];
-				content := System.IO.Filesystem.FileReader->ReadBinaryFile(file);
-				text := API.OpenAI.Audio.Transcription->Transcribe("{$file}", content, "gpt-transcribe", token);
-				if(text <> Nil) {
-					text->PrintLine();
+				content := FileReader->ReadBinaryFile(file);
+				# a Nil endpoint is OpenAI's own address
+				text := Transcription->Transcribe(Nil, file, content, "gpt-transcribe");
+				if(text->IsOk()) {
+					text->Get()->PrintLine();
 				}
 				else {
-					"### Error calling: transcribe ###"->ErrorLine();
+					"### Error calling: transcribe: {$(text->GetError())} ###"->ErrorLine();
 				};
 			}
-			else if(action->Equals("text_to_speech") & args_size = 2) {
-				message := args[1];
-
-				# the speech models shut down on 2027-01-06 and no replacement is named for this endpoint
-				response := API.OpenAI.Audio.Speech->Speak("gpt-4o-mini-tts", message, "marin", "mp3", token)<String, ByteArrayRef>;
-				if(response <> Nil & response->GetFirst()->Has("audio")) {
-					System.IO.Filesystem.FileWriter->WriteFile("speech.mp3", response->GetSecond()->Get());
+			else if(action->Equals("text_to_speech") & args_size = 3) {
+				# the speech models this library knew shut down on 2027-01-06 and no replacement is named for
+				# this endpoint, so the model is given: one your account lists
+				model := args[1];
+				message := args[2];
+				audio := Speech->Speak(Nil, model, message, "marin", "mp3");
+				if(audio->IsOk()) {
+					FileWriter->WriteFile("speech.mp3", audio->Get()->GetData());
+				}
+				else {
+					audio->GetError()->ErrorLine();
 				};
 			}
 			#
 			# Chat
 			#
 			else if(action->Equals("chat_complete") & args_size = 2) {
-				message := args[1];
+				conversation := AiConversation->New();
+				conversation->SetSystem("You speak pig latin");
+				conversation->AddUser(args[1]);
 
-				messages := Vector->New()<Collection.Pair<String, String>>
-				messages->AddBack(Collection.Pair->New("system", "You speak pig latin")<String, String>);
-				messages->AddBack(Collection.Pair->New("user", message)<String, String>);
-
-				completion := API.OpenAI.Chat.Completion->Complete("gpt-6-luna", messages, token);
-				if(completion <> Nil) {
-					completion->ToString()->PrintLine();
+				reply := OpenAIChatModel->New("gpt-6-luna")->Generate(AiRequest->New(conversation));
+				if(reply->IsOk()) {
+					reply->GetText()->PrintLine();
+				}
+				else {
+					reply->GetError()->ErrorLine();
 				};
 			}
 			#
 			# File
 			#
 			else if(action->Equals("delete_file") & args_size = 2) {
-				id := args[1];
-				API.OpenAI.File->Delete(id, token)->PrintLine();
+				status := API.OpenAI.File->Delete(Nil, args[1]);
+				if(status->IsOk()) {
+					"deleted"->PrintLine();
+				}
+				else {
+					status->GetError()->ErrorLine();
+				};
 			}
 			else if(action->Equals("list_files") & args_size = 1) {
-				files := API.OpenAI.File->ListFiles(token);
-				each(file in files) {
-					file->GetId()->PrintLine();
+				files := API.OpenAI.File->ListFiles(Nil);
+				if(files->IsOk()) {
+					each(file in files->Get()) {
+						file->GetId()->PrintLine();
+					};
+				}
+				else {
+					files->GetError()->ErrorLine();
 				};
 			}
 			else if(action->Equals("show_file") & args_size = 2) {
-				id := args[1];
-				API.OpenAI.File->Retrieve(id, token)->PrintLine();
+				content := API.OpenAI.File->Retrieve(Nil, args[1]);
+				if(content->IsOk()) {
+					content->Get()->GetText()->PrintLine();
+				}
+				else {
+					content->GetError()->ErrorLine();
+				};
 			}
 			else if(action->Equals("upload_file") & args_size = 2) {
-				name := args[1];
-				API.OpenAI.File->LoadOrCreate(name, token);
+				file := API.OpenAI.File->LoadOrCreate(Nil, args[1]);
+				if(<>file->IsOk()) {
+					file->GetError()->ErrorLine();
+				};
 			}
 			#
 			# Oh, no...
@@ -81,14 +98,5 @@ class Test {
 				"Usage: Undefined action or invalid parameter..."->ErrorLine();					
 			};
 		};
-	}
-
-	function : GetApiKey(filename : String) ~ String {
-		token := FileReader->ReadFile(filename);
-		if(token <> Nil) {
-			return token->Trim();
-		};
-
-		return Nil;
 	}
 }

@@ -16,7 +16,8 @@ schema problems of the last reply). A class declared `class Weather : json { ...
 `Weather->Ask(agent, prompt)` written by the compiler, which calls this and turns the value into a Weather.
 
 The call goes to the agent's model directly (the agent's system prompt is kept); it does not run the agent's
-tool loop and it is not counted by an AgentScope.
+tool loop and it is not counted by an AgentScope. With a log on the agent (Agent->SetLog) the call, and each
+time the model is asked again, is recorded there, and a replaying log answers it without asking the model.
 
 Compile with -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json and `use API.AgentJson;`.
 A complete program is programs/deploy/json_class_46.obs.
@@ -60,7 +61,7 @@ bundle API.AgentJson {
 				Runtime->Raise(Error->New("AgentAsk: the agent has no model"));
 			};
 
-			call := StructuredCall->New(model, schema)->SetMaxRetries(retries)->SetRepair(true);
+			call := StructuredCall->New(model, schema)->SetMaxRetries(retries)->SetRepair(true)->KeptIn(agent->GetTape());
 			builder := PromptBuilder->New();
 			system := agent->GetConversation()->GetSystem();
 			if(system <> Nil & system->Size() > 0) {

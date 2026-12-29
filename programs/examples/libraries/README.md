@@ -44,7 +44,7 @@ Run them from this folder. The first lines of each file say how to compile and r
 
 | Program | What it does | `-lib` | Needs | Page |
 |---|---|---|---|---|
-| [`openai.obs`](openai.obs) | Ask an OpenAI model. | `openai,net,net_server,json,misc,cipher` | API key to send | [openai](../../../docs/libraries/openai.md) |
+| [`openai.obs`](openai.obs) | Ask an OpenAI model and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | API key to send | [ai_api](../../../docs/libraries/ai_api.md) |
 | [`gemini.obs`](gemini.obs) | Ask a Gemini model and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | API key to send | [ai_api](../../../docs/libraries/ai_api.md) |
 | [`anthropic.obs`](anthropic.obs) | Ask a Claude model and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | API key to send | [ai_api](../../../docs/libraries/ai_api.md) |
 | [`ollama.obs`](ollama.obs) | Ask a model running on your machine and print the reply as it arrives. | `ai_api,llm_util,regex,json,net,cipher,misc` | an Ollama server | [ollama](../../../docs/libraries/ollama.md) |

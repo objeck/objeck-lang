@@ -17,15 +17,15 @@ the same tools through McpToolBridge, as JSON.
 
 Live (needs keys; each painter falls back to the scripted painter without its key):
   painter A  Claude  (API.AI AnthropicModel, claude-sonnet-5-5)   "sunset over the sea"
-  painter B  OpenAI  (API.OpenAI.Chat, gpt-5.4-mini)              "a boat, birds, an island"
-  The LLM gets the tools through McpToolBridge (GetTools / ToOpenAiJson,
+  painter B  OpenAI  (API.AI OpenAIModel, gpt-5.4-mini)           "a boat, birds, an island"
+  Each is an AiChat that gets the tools through McpToolBridge (GetTools,
   bridge->Run). Keys: ANTHROPIC_API_KEY / OPENAI_API_KEY, or anthropic_api_key.dat /
   openai_api_key.dat in the working directory.
 
 Offline (no keys, no network): --demo runs two scripted painters through the same
 in-process MCP client, and --selftest checks the tools without a window.
 
-Build:  obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2 -dest mcp_canvas.obe
+Build:  obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,sdl2 -dest mcp_canvas.obe
 Run:    obr mcp_canvas.obe --demo
         obr mcp_canvas.obe                        (live: Claude + OpenAI)
         obr mcp_canvas.obe --selftest             (no window, no network)
@@ -785,10 +785,19 @@ class Painter {
 		};
 	}
 
-	# --- Claude: an AiChat with the bridge's tools ---
+	# --- Claude and OpenAI: an AiChat with the bridge's tools, over either model ---
 	method : RunClaude() ~ Nil {
 		# Nil for the key: ANTHROPIC_API_KEY, else anthropic_api_key.dat
-		chat := AiChat->New(AnthropicModel->New(@model, Nil)->SetMaxTokens(2500));
+		RunModel(AnthropicModel->New(@model, Nil)->SetMaxTokens(2500), "Anthropic");
+	}
+
+	method : RunOpenAi() ~ Nil {
+		# OPENAI_API_KEY, else openai_api_key.dat
+		RunModel(OpenAIModel->New(@model)->SetMaxTokens(2500), "OpenAI");
+	}
+
+	method : RunModel(model : AiModel, provider : String) ~ Nil {
+		chat := AiChat->New(model);
 		chat->SetSystem(@system);
 		tools := @bridge->GetTools();
 		each(i : tools) {
@@ -800,7 +809,7 @@ class Painter {
 		reply := chat->Send(@prompt);
 		# a call that could not be set up, such as one with no key, sent nothing
 		if(reply->GetKind() = AiStatus->Kind->CONFIG) {
-			Board->Note(@pid, "no Anthropic key: scripted painter instead");
+			Board->Note(@pid, "no {$provider} key: scripted painter instead");
 			@kind := "script";
 			RunScript();
 			return;
@@ -833,54 +842,6 @@ class Painter {
 			else {
 				done := true;
 				Said(reply->GetText());
-			};
-		};
-	}
-
-	# --- OpenAI: chat completions with tools ---
-	method : RunOpenAi() ~ Nil {
-		key := API.OpenAI.EndPoint->GetApiKey();
-		if(key = Nil) {
-			Board->Note(@pid, "no OpenAI key: scripted painter instead");
-			@kind := "script";
-			RunScript();
-			return;
-		};
-
-		msgs := JsonElement->New(JsonElement->JsonType->ARRAY);
-		sys := JsonElement->New(JsonElement->JsonType->OBJECT);
-		sys->Insert("role", "system");
-		sys->Insert("content", @system);
-		msgs->Add(sys);
-		usr := JsonElement->New(JsonElement->JsonType->OBJECT);
-		usr->Insert("role", "user");
-		usr->Insert("content", @prompt);
-		msgs->Add(usr);
-		tools := @bridge->ToOpenAiJson();
-
-		done := false;
-		while(<>done & @turn < @max_turns & <>Board->IsQuit()) {
-			@state := "thinking";
-			comp := API.OpenAI.Chat.Completion->CompleteWithTools(@model, msgs, tools, 2500, key);
-			@turn += 1;
-			if(comp = Nil) {
-				@error := API.OpenAI.EndPoint->GetLastError();
-				return;
-			};
-			choice := comp->GetChoices()->Get(0);
-			msgs->Add(choice->GetMessageJson());
-			calls := choice->GetToolCalls();
-			if(calls->Size() > 0) {
-				@state := "painting";
-				each(c in calls) {
-					out := CallBridge(c->GetName(), c->GetArgumentsJson());
-					msgs->Add(API.OpenAI.Chat.Completion->ToolResultMessage(c->GetId(), out));
-					System.Concurrency.Thread->Sleep(120);
-				};
-			}
-			else {
-				done := true;
-				Said(choice->GetMessage()->GetSecond());
 			};
 		};
 	}
@@ -1791,7 +1752,7 @@ class McpCanvas {
 
 		Board->SetCurrent(0);
 		bridge := McpToolBridge->New(ca);
-		Gate->Check(bridge->GetTools()->Size() = 8 & bridge->ToOpenAiJson()->Size() = 8, "the bridge hands 8 tools to both LLM clients");
+		Gate->Check(bridge->GetTools()->Size() = 8, "the bridge hands 8 tools to a model");
 		input := JsonElement->New(JsonElement->JsonType->OBJECT);
 		input->Insert("x", 2);
 		input->Insert("y", 22);

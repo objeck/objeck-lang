@@ -1,0 +1,2479 @@
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
+# TIMEOUT: 180
+#~
+API.AI's OpenAI models over the wire, against a mock on loopback that speaks OpenAI's shapes: OpenAIModel
+(the Responses API) and OpenAIChatModel (Chat Completions), whole and streamed, with what goes out and what
+comes back; the custom tools that take text; the factory AiModels; and a replay of what was recorded. Wrong,
+cut-off and unfinished replies are refused, and what the API cannot say is refused before anything is sent. No
+key and no network beyond loopback are used.
+~#
+use API.Agent, API.AI;
+use Data.JSON;
+use Collection, System.IO.Filesystem, System.IO.Net;
+
+class Lookup implements AgentToolHandler {
+	New() {}
+
+	method : public : Run(arguments : JsonElement) ~ String {
+		return "up";
+	}
+}
+
+class Mock {
+	@port : static : Int;
+	# what arrived, in order
+	@paths : static : Vector<String>;
+	@bodies : static : Vector<String>;
+	@auths : static : Vector<String>;
+	# what to answer, first in first out
+	@codes : static : Vector<IntRef>;
+	@types : static : Vector<String>;
+	@replies : static : Vector<String>;
+
+	function : Reset() ~ Nil {
+		@paths := Vector->New()<String>;
+		@bodies := Vector->New()<String>;
+		@auths := Vector->New()<String>;
+		@codes := Vector->New()<IntRef>;
+		@types := Vector->New()<String>;
+		@replies := Vector->New()<String>;
+	}
+
+	function : SetPort(port : Int) ~ Nil {
+		@port := port;
+	}
+
+	function : GetPort() ~ Int {
+		return @port;
+	}
+
+	function : Count() ~ Int {
+		return @bodies->Size();
+	}
+
+	function : Path() ~ String {
+		return @paths->IsEmpty() ? "" : @paths->Get(@paths->Size() - 1);
+	}
+
+	function : Auth() ~ String {
+		return @auths->IsEmpty() ? "" : @auths->Get(@auths->Size() - 1);
+	}
+
+	# the last request's body
+	function : Sent() ~ JsonElement {
+		return JsonParser->TextToElement(@bodies->IsEmpty() ? "{}" : @bodies->Get(@bodies->Size() - 1));
+	}
+
+	function : Push(code : Int, type : String, body : String) ~ Nil {
+		@codes->AddBack(IntRef->New(code));
+		@types->AddBack(type);
+		@replies->AddBack(body);
+	}
+
+	function : Serve(client : TCPSocket) ~ Nil {
+		line := client->ReadLine();
+		if(line = Nil) {
+			return;
+		};
+		words := line->Trim()->Split(" ");
+		if(words->Size() < 2) {
+			return;
+		};
+		path := words[1];
+		length := 0;
+		auth := "";
+		line := client->ReadLine();
+		while(line <> Nil & line->Trim()->Size() > 0) {
+			header := line->Trim();
+			colon := header->Find(':');
+			if(colon > 0) {
+				name := header->SubString(colon)->ToLower();
+				value := header->SubString(colon + 1, header->Size() - colon - 1)->Trim();
+				if(name->Equals("content-length")) {
+					length := value->ToInt();
+				}
+				else if(name->Equals("authorization")) {
+					auth := value;
+				};
+			};
+			line := client->ReadLine();
+		};
+
+		body := "";
+		if(length > 0) {
+			buffer := Byte->New[length];
+			total := 0;
+			read := 1;
+			while(total < length & read > 0) {
+				read := client->ReadBuffer(total, length - total, buffer);
+				total += read;
+			};
+			body := String->New(buffer);
+		};
+		@paths->AddBack(path);
+		@bodies->AddBack(body);
+		@auths->AddBack(auth);
+
+		code := 500;
+		type := "text/plain";
+		reply := "no reply queued";
+		if(<>@replies->IsEmpty()) {
+			code := @codes->Remove(0)->Get();
+			type := @types->Remove(0);
+			reply := @replies->Remove(0);
+		};
+		content := reply->ToByteArray();
+		size := content->Size();
+		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+		client->WriteBuffer(0, size, content);
+		client->Flush();
+	}
+}
+
+class OpenAiHttpTest {
+	@failures : static : Int;
+	@pieces : static : String;
+	@thoughts : static : String;
+	@count : static : Int;
+	@kinds : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		Mock->Reset();
+		if(<>StartServer()) {
+			"FAIL: the mock did not start"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		ResponsesWhole();
+		ResponsesTools();
+		ResponsesState();
+		ResponsesHosted();
+		ResponsesRefused();
+		ResponsesUnsupported();
+		ResponsesStream();
+		ChatWhole();
+		ChatRequest();
+		ChatUnsupported();
+		ChatStream();
+		Factory();
+		Replay();
+		ShortKeys();
+		Echoed();
+		RawChoice();
+		Unstruck();
+		Cleartext();
+		PerCall();
+		SchemaWords();
+		NotSent();
+		PerCallService();
+		CallerData();
+		Guesses();
+		StandInKey();
+		Replays();
+		HeaderNames();
+		Reasoning();
+		FromCandidate();
+		ReplayedBody();
+		LabelledAnswer();
+		FailedBody();
+		LateRefusal();
+		# the keys of this one stay secrets for the rest of the run, so it is the last
+		ProtocolWords();
+
+		if(@failures > 0) {
+			"FAILED: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: openai_http_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	# a server that quotes a hosted tool's credential in its refusal
+	function : Echoed() ~ Nil {
+		request := AiRequest->New("hi");
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("tool-only-credential-echo");
+		request->AddHostedTool(server);
+		body := "{'error':{'message':'bad tool header tool-only-credential-echo','type':'invalid_request_error'}}";
+		Mock->Push(400, "application/json", Q(body));
+		reply := Responses()->Generate(request);
+		error := reply->GetError() ?? "";
+		Check("whole: {$error}", error->Has("bad tool header") & <>error->Has("tool-only-credential-echo"));
+		Mock->Push(400, "application/json", Q(body));
+		reply := Read(Responses()->Stream(request));
+		error := reply->GetError() ?? "";
+		Check("streamed: {$error}", error->Has("bad tool header") & <>error->Has("tool-only-credential-echo"));
+		model := Responses();
+		log := AiLog->New();
+		model->SetLog(log);
+		Mock->Push(400, "application/json", Q(body));
+		reply := model->Generate(request);
+		kept := reply->GetResponseBody() ?? "";
+		Check("kept: {$kept}", kept->Has("bad tool header") & <>kept->Has("tool-only-credential-echo"));
+		Check("nor in the log", <>log->ToString()->Has("tool-only-credential-echo"));
+	}
+
+	# a tool written out by hand in the raw "tools" option can be asked for by name, and one of them required, by
+	# the calls that send, whole and streamed
+	function : RawChoice() ~ Nil {
+		said := "[" + Message("ok") + "]";
+		flat := JsonParser->TextToElement(Q("[{'type':'custom','name':'raw_query'},{'type':'function','name':'raw_weather','parameters':{'type':'object'}}]"));
+		nested := JsonParser->TextToElement(Q("[{'type':'custom','custom':{'name':'raw_query'}},{'type':'function','function':{'name':'raw_weather','parameters':{'type':'object'}}}]"));
+		done := "{'id':'c','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'ok'},'finish_reason':'stop'}]}";
+
+		model := Responses();
+		model->GetOptions()->Set("tools", flat);
+		model->GetOptions()->SetToolChoice("raw_query");
+		Push(Response(said));
+		reply := model->Generate("hi");
+		Chose("a raw custom tool by name, whole", reply, ["tool_choice/type", "tool_choice/name", "tools/0/name", "tools/1/name"], "true custom raw_query raw_query raw_weather");
+		PushEvents(Event("response.completed", "'response':" + Response(said)));
+		reply := Read(model->Stream("hi"));
+		Chose("and streamed", reply, ["tool_choice/type", "tool_choice/name"], "true custom raw_query");
+
+		model := Responses();
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", flat);
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Push(Response(said));
+		reply := model->Generate(request);
+		Chose("a raw tool required", reply, ["tool_choice"], "true required");
+
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("raw_query");
+		Push(done);
+		reply := chat->Generate("hi");
+		Chose("Chat: a raw custom tool by name", reply, ["tool_choice/type", "tool_choice/custom/name", "tools/0/custom/name", "tools/1/function/name"], "true custom raw_query raw_query raw_weather");
+		PushEvents("data: {'id':'c','choices':[{'index':0,'delta':{'content':'ok'},'finish_reason':'stop'}]}\n\ndata: [DONE]\n\n");
+		chat->GetOptions()->SetToolChoice("raw_weather");
+		reply := Read(chat->Stream("hi"));
+		Chose("Chat: a raw function by name, streamed", reply, ["tool_choice/type", "tool_choice/function/name"], "true function raw_weather");
+		chat->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Push(done);
+		reply := chat->Generate("hi");
+		Chose("Chat: a raw tool required", reply, ["tool_choice"], "true required");
+
+		# what is not sent is still refused
+		sent := Mock->Count();
+		chat->GetOptions()->SetToolChoice("raw_other");
+		Fails("a name no raw tool has", chat->Generate("hi"), AiStatus->Kind->CONFIG, "not one of");
+		model := Responses();
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
+		model->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Fails("required, and an empty raw list", model->Generate("hi"), AiStatus->Kind->CONFIG, "offers no tool");
+		# Chat's typed tools take the place of the model's raw ones
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("raw_query");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		Fails("Chat: a raw tool the typed tools displace", chat->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		# and a request's raw ones take the place of its typed ones: the choice is judged by what goes out
+		lookup := JsonParser->TextToElement(Q("[{'type':'function','function':{'name':'lookup','parameters':{'type':'object'}}}]"));
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", lookup);
+		request->GetOptions()->SetToolChoice("get_weather");
+		Fails("Chat: a typed tool the request's raw list displaces", Chat()->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Fails("Chat: required, and an empty raw list over typed tools", Chat()->Generate(request), AiStatus->Kind->CONFIG, "offers no tool");
+		Says("nothing went out", "{$Mock->Count()}", "{$sent}");
+
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", lookup);
+		request->GetOptions()->SetToolChoice("lookup");
+		Push(done);
+		reply := Chat()->Generate(request);
+		Chose("Chat: the request's raw list is what goes out", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true lookup lookup <none>");
+		# the model's raw list gives way to typed tools, which can be asked for
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("get_weather");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		Push(done);
+		reply := chat->Generate(request);
+		Chose("Chat: a typed tool over the model's raw list", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true get_weather get_weather <none>");
+		# the Responses API takes both lists
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", flat);
+		request->GetOptions()->SetToolChoice("get_weather");
+		Push(Response(said));
+		reply := Responses()->Generate(request);
+		Chose("both lists go out", reply, ["tool_choice/name", "tools/0/name", "tools/1/name", "tools/2/name"], "true get_weather get_weather raw_query raw_weather");
+	}
+
+	# a hosted server's credential goes only where the model's key may go: not over http to another machine,
+	# also when the call itself carries no key
+	function : Cleartext() ~ Nil {
+		remote := AiEndpoint->New("http://gateway.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		model := OpenAIModel->New("m", Nil);
+		model->SetEndpoint(remote);
+		token := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		token->SetAuthorization("tool-only-credential-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Fails("an MCP token over http to another machine", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		Fails("streamed too", Read(model->Stream(request)), AiStatus->Kind->CONFIG, "hosted server's credential");
+
+		header := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		header->AddHeader("x-api-key", "tool-only-header-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(header);
+		Fails("an MCP server's credential header", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		anthropic := AnthropicModel->New("m", Nil);
+		anthropic->SetEndpoint(remote);
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Fails("Anthropic's MCP servers", anthropic->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		gemini := GeminiModel->New("m", Nil);
+		gemini->SetEndpoint(remote);
+		Fails("Gemini's, with the token in a header", gemini->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'s','server_url':'https://mcp.example.com/sse?token=tool-only-in-the-address'}]")));
+		Fails("one in a raw server's address", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+
+		# a server with no credential, and one reached on this machine, go out as before
+		request := AiRequest->New("hi");
+		plain := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		plain->AddHeader("Accept", "text/event-stream")->AddHeader("User-Agent", "objeck-test")->AddHeader("Idempotency-Key", "order-7");
+		request->AddHostedTool(plain);
+		reply := model->Generate(request);
+		Check("a server with no credential is not held back: it is tried",
+			<>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & reply->GetAttempts() > 0);
+		unfamiliar := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		unfamiliar->AddHeader("X-Subscription", "sub-over-http");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(unfamiliar);
+		Fails("a header whose name is not known", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		Fails("streamed", Read(model->Stream(request)), AiStatus->Kind->CONFIG, "hosted server's credential");
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'s','server_url':'https://mcp.example.com/sse','headers':{'X-Subscription':'x'}}]")));
+		Fails("and written by hand", model->Generate(request), AiStatus->Kind->CONFIG, "hosted server's credential");
+		request := AiRequest->New("hi");
+		request->AddHostedTool(token);
+		Push(Response("[" + Message("ok") + "]"));
+		reply := Responses()->Generate(request);
+		Check("nor is a token sent to this machine", reply->IsOk());
+	}
+
+	# a header that sounds like a credential and is none: its value is an ordinary word of the answer
+	function : Unstruck() ~ Nil {
+		model := Responses();
+		model->SetEndpoint(Endpoint()->AddHeader("Idempotency-Key", "order-1042")->AddHeader("X-Session-Token", "session-7788"));
+		Push(Response("[" + Message("Order order-1042 shipped, session-7788") + "]"));
+		reply := model->Generate("Where is order-1042?");
+		Says("an idempotency key is not struck, a session token is", reply->GetText(), "Order order-1042 shipped, [redacted]");
+	}
+
+	# what a call sends as a credential is hidden in that call's outputs: the reply, its pieces, the kept bodies, an
+	# error, the saved log and its replay. What it does not send as one is left as it is, and so is a later call.
+	# c is under a name that does not say it is a credential: a guess, hidden from the records of what was asked
+	# and from errors alone
+	function : PerCall() ~ Nil {
+		"-- what a call sends as a credential is hidden, from that call alone"->PrintLine();
+		echoed := "h=call-only-header-aaaa c=call-only-custom-bbbb v=call-only-value-cccc w=routing-east-1 o=order-1042";
+		hidden := "h=[redacted] c=call-only-custom-bbbb v=[redacted] w=routing-east-1 o=order-1042";
+		path := "openai_http_test_call.jsonl";
+		File->Delete(path);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(echoed) + "]"));
+		reply := model->Generate(Guarded());
+		Says("the reply", reply->GetText(), hidden);
+		Sifted("the kept request", reply->GetRequestBody());
+		Sifted("the kept answer", reply->GetResponseBody());
+		Check("saved", log->Save(path));
+		# what the log was asked holds no credential, and its answer is the one the program got, c and all
+		saved := System.IO.Filesystem.FileReader->ReadFile(path) ?? "";
+		Check("the saved log holds no credential", saved->Size() > 0 & <>saved->Has("call-only-header-aaaa")
+			& <>saved->Has("call-only-value-cccc"));
+		lines := saved->Split("\n");
+		event := lines->Size() > 1 ? JsonParser->TextToElement(lines[1]) : Nil;
+		Sifted("the logged request", At(event, "request"));
+		Sifted("the logged tools", At(event, "head"));
+		Says("the logged answer", At(event, "text"), hidden);
+		replay := Responses();
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate(Guarded());
+		Check("it replays", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("the replayed reply", reply->GetText(), hidden);
+		File->Delete(path);
+
+		# in pieces, each value cut in two
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		cuts := ["h=call-only-hea", "der-aaaa c=call-only-cus", "tom-bbbb v=call-only-val", "ue-cccc w=routing-east-1 o=order-1042"];
+		each(i : cuts) {
+			cut := cuts[i];
+			events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'{$cut}'");
+		};
+		said := Message(echoed);
+		events += Event("response.output_item.done", "'output_index':0,'item':{$said}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m','output':[{$said}],'usage':{'input_tokens':5,'output_tokens':6}}");
+		model := Responses();
+		model->SetLog(AiLog->New());
+		PushEvents(events);
+		reply := Read(model->Stream(Guarded()));
+		Says("the streamed pieces", @pieces, hidden);
+		Says("the streamed reply", reply->GetText(), hidden);
+		Sifted("the streamed call's request", reply->GetRequestBody());
+		Sifted("the streamed call's answer", reply->GetResponseBody());
+
+		# an error that quotes them, also as base64 has one
+		encoded := Cipher.Encrypt->Base64("call-only-header-aaaa"->ToByteArray())->Trim();
+		refused := "{'error':{'message':'bad {$echoed} b={$encoded}','type':'invalid_request_error'}}";
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Mock->Push(400, "application/json", Q(refused));
+		reply := model->Generate(Guarded());
+		error := reply->GetError() ?? "";
+		Sifted("the error", error);
+		Check("nor as base64: {$error}", <>error->Has(encoded));
+		Sifted("the refused answer", reply->GetResponseBody());
+		Sifted("the log of a failure", log->ToString());
+		Mock->Push(400, "application/json", Q(refused));
+		reply := Read(Responses()->Stream(Guarded()));
+		Sifted("a streamed call's error", reply->GetError());
+		PushEvents(Event("error", "'message':'bad {$echoed}','code':'x'"));
+		reply := Read(Responses()->Stream(Guarded()));
+		Sifted("an error event", reply->GetError());
+
+		# one written by hand among the model's own options is the call's too
+		token := "call-only-model-eeee";
+		options := Q("[{'type':'mcp','server_label':'m','server_url':'https://mcp.example.com/m','authorization':'{$token}'}]");
+		path := "openai_http_test_call.jsonl";
+		log := AiLog->New();
+		model := Responses();
+		model->GetOptions()->Set("tools", JsonParser->TextToElement(options));
+		model->SetLog(log);
+		Push(Response("[" + Message("t={$token}") + "]"));
+		reply := model->Generate("is it {$token}?");
+		Says("the model's own: the reply", reply->GetText(), "t=[redacted]");
+		Check("and its log", <>log->ToString()->Has(token) & log->Save(path));
+		replay := Responses();
+		replay->GetOptions()->Set("tools", JsonParser->TextToElement(options));
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate("is it {$token}?");
+		Check("which replays", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("with the text it had", reply->GetText(), "t=[redacted]");
+		File->Delete(path);
+
+		# and one in an item the program added to the conversation
+		held := "call-only-item-ffff";
+		asks := AiRequest->New("approve");
+		asks->GetConversation()->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_2','approve':true,'api_key':'{$held}'}")));
+		Push(Response("[" + Message("i={$held}") + "]"));
+		reply := Responses()->Generate(asks);
+		Says("an added item: the reply", reply->GetText(), "i=[redacted]");
+
+		# a later call that sends none of them is left as it is written
+		later := "call-only-header-aaaa call-only-custom-bbbb call-only-value-cccc call-only-item-ffff";
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(later) + "]"));
+		reply := model->Generate("say {$later}");
+		Says("a later reply", reply->GetText(), later);
+		request_body := reply->GetRequestBody() ?? "";
+		response_body := reply->GetResponseBody() ?? "";
+		Check("a later call's request", request_body->Has(later));
+		Check("its answer", response_body->Has(later));
+		written := log->ToString();
+		Check("and its log", written->Has("say {$later}") & <>written->Has("[REDACTED"));
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no {$later}','type':'t'}}"));
+		reply := Responses()->Generate("x");
+		error := reply->GetError() ?? "";
+		Check("and its error: {$error}", error->Has(later));
+	}
+
+	# a schema says what a tool takes and what an answer holds. Its member names and words are no credentials,
+	# though a member is named like one
+	function : SchemaWords() ~ Nil {
+		"-- a schema is no source of credentials"->PrintLine();
+		takes := Q("{'type':'object','properties':{'cookie':{'enum':['chocolate-chip','oatmeal-raisin']},'token':{'enum':['round-token-a','round-token-b']}},'required':['cookie']}");
+		request := AiRequest->New("Bake.");
+		request->AddTool(AiToolSpec->New("bake", "Bakes a cookie", JsonParser->TextToElement(takes)));
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'function','name':'open','parameters':{'type':'object','properties':{'password':{'enum':['vault-choice-one']}}}}]")));
+		said := "chocolate-chip oatmeal-raisin round-token-a vault-choice-one";
+		call := "{'type':'function_call','id':'fc_1','call_id':'c1','name':'bake','arguments':'{\\'cookie\\':\\'chocolate-chip\\',\\'token\\':\\'round-token-a\\'}','status':'completed'}";
+		Push(Response("[" + Message(said) + "," + call + "]"));
+		reply := Responses()->Generate(request);
+		Says("words of a tool's schema", reply->GetText(), said);
+		arguments := "<none>";
+		calls := reply->GetToolCalls();
+		if(calls->Size() = 1) {
+			arguments := calls->Get(0)->GetArguments()->ToString();
+		};
+		Check("and a call's arguments: {$arguments}", arguments->Has("chocolate-chip") & arguments->Has("round-token-a"));
+
+		answer := Q("{'type':'object','properties':{'secret':{'enum':['open-sesame-word','shut-word-two']}},'required':['secret']}");
+		request := AiRequest->New("Which?");
+		request->GetOptions()->SetSchema("which", JsonParser->TextToElement(answer));
+		said := Q("{'secret':'open-sesame-word'}");
+		Push(Response("[" + Message("{\\'secret\\':\\'open-sesame-word\\'}") + "]"));
+		reply := Responses()->Generate(request);
+		Says("words of an answer's schema", reply->GetText(), said);
+	}
+
+	# a header that another of the tool's settings replaces is not sent, and neither is an item that came before
+	# a reply the server keeps: the call hides neither
+	function : NotSent() ~ Nil {
+		"-- what is not sent is not hidden"->PrintLine();
+		path := "openai_http_test_unsent.jsonl";
+		said := "Deploy to production-eu";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("X-Workspace", "production-eu");
+		server->Set("headers", JsonParser->TextToElement(Q("{'X-Team':'blue-route'}")));
+		request := AiRequest->New("Where to?");
+		request->AddHostedTool(server);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(said) + "]"));
+		reply := model->Generate(request);
+		Says("a header the tool's raw headers replaced", reply->GetText(), said);
+		sent := reply->GetRequestBody() ?? "";
+		Check("which went with the others", sent->Has("blue-route") & <>sent->Has("production-eu"));
+		Check("saved", log->Save(path));
+		replay := Responses();
+		again := AiLog->Load(path);
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		Says("replayed", reply->GetText(), said);
+		File->Delete(path);
+
+		conversation := AiConversation->New();
+		conversation->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_3','approve':true,'api_key':'item-kept-by-server-gggg'}")));
+		Push(Response("[" + Message("approved") + "]"));
+		reply := Responses()->Generate(AiRequest->New(conversation));
+		conversation->AddAssistant(reply, "openai-responses");
+		conversation->AddUser("and now?");
+		request := AiRequest->New(conversation)->SetPreviousReplyId("resp_1");
+		said := "was item-kept-by-server-gggg";
+		Push(Response("[" + Message(said) + "]"));
+		model := Responses();
+		model->SetLog(AiLog->New());
+		reply := model->Generate(request);
+		sent := reply->GetRequestBody() ?? "";
+		Check("an item the server has is not sent again", sent->Has("and now?") & <>sent->Has("mcp_approval_response"));
+		Says("and is not hidden", reply->GetText(), said);
+	}
+
+	# a hosted server with a header the credential rule names, one under a name of the program's own, and, written
+	# by hand, a token beside routing headers
+	function : Guarded() ~ AiRequest {
+		request := AiRequest->New("Where is order-1042, by routing-east-1?");
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("x-session-token", "call-only-header-aaaa");
+		server->AddHeader("x-subscription", "call-only-custom-bbbb");
+		request->AddHostedTool(server);
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'mcp','server_label':'r','server_url':'https://mcp.example.com/r','authorization':'call-only-value-cccc','headers':{'x-workspace':'routing-east-1','idempotency-key':'order-1042'}}]")));
+		return request;
+	}
+
+	# no credential of Guarded's is in a text, and its routing is where the text holds anything of the call
+	function : Sifted(what : String, text : String) ~ Nil {
+		held := text ?? "";
+		pass := held->Size() > 0 & <>held->Has("call-only-header-aaaa") & <>held->Has("call-only-custom-bbbb")
+			& <>held->Has("call-only-value-cccc");
+		if(held->Has("Where is ")) {
+			pass := pass & held->Has("Where is order-1042, by routing-east-1?");
+		};
+		if(<>pass) {
+			"  got: {$held}"->PrintLine();
+		};
+		Check(what, pass);
+	}
+
+	# a member whose name's last word is a credential's is one, in the reply and in the record alike, and what a
+	# program passes along is not looked through
+	function : CallerData() ~ Nil {
+		"-- what only mentions a credential is not one"->PrintLine();
+		request := AiRequest->New("How is the job?");
+		request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q("{'authorization_status':'completed','token_count':'count-value-gggg','api_key':'meta-value-hhhh','cookie_policy':'meta-value-iiii'}")));
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->Set("headers", JsonParser->TextToElement(Q("{'X-Authorization-Status':'route-value-jjjj','X-Token-Bucket':'route-value-kkkk','X-Api-Key':'named-value-llll','X-Figma-Token':'named-value-ffff'}")));
+		server->Set("secret_santa", AiJs("route-value-mmmm"));
+		server->Set("authorization_status", AiJs("route-value-ssss"));
+		server->Set("token_count", AiJs("route-value-tttt"));
+		server->Set("max_tokens", AiJs("route-value-uuuu"));
+		server->Set("client_secret", AiJs("named-value-nnnn"));
+		server->Set("github_token", AiJs("named-value-aaaa"));
+		server->Set("db_password", AiJs("named-value-bbbb"));
+		server->Set("webhook_secret", AiJs("named-value-cccc"));
+		server->Set("my_api_key", AiJs("named-value-dddd"));
+		server->Set("session_cookie", AiJs("named-value-eeee"));
+		server->Set("authorization_header", AiJs("named-value-pppp"));
+		server->Set("cookie_value", AiJs("named-value-qqqq"));
+		server->Set("cookie_string", AiJs("named-value-rrrr"));
+		server->Set("cookie_policy", AiJs("route-value-vvvv"));
+		request->AddHostedTool(server);
+		sent := "a=named-value-aaaa b=named-value-bbbb c=named-value-cccc d=named-value-dddd e=named-value-eeee f=named-value-ffff l=named-value-llll n=named-value-nnnn p=named-value-pppp q=named-value-qqqq r=named-value-rrrr";
+		plain := "completed count-value-gggg meta-value-hhhh meta-value-iiii route-value-jjjj route-value-kkkk route-value-mmmm route-value-ssss route-value-tttt route-value-uuuu route-value-vvvv";
+		Push(Response("[" + Message("{$sent} | {$plain}") + "]"));
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		reply := model->Generate(request);
+		Check("a good answer: {$reply->GetError()}", reply->IsOk());
+		hidden := "a=[redacted] b=[redacted] c=[redacted] d=[redacted] e=[redacted] f=[redacted] l=[redacted] n=[redacted] p=[redacted] q=[redacted] r=[redacted] | {$plain}";
+		Says("only what was sent as a key is hidden", reply->GetText(), hidden);
+		path := "openai_http_test_caller.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		replay := Responses();
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		Check("it replays: {$reply->GetError()}", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("replayed", reply->GetText(), hidden);
+
+		# the record goes by the same names: an answer that quotes nothing shows what it keeps of the request
+		Push(Response("[" + Message("ok") + "]"));
+		quiet := AiLog->New();
+		recorded := Responses();
+		recorded->SetLog(quiet);
+		reply := recorded->Generate(request);
+		Check("saved again", reply->IsOk() & quiet->Save(path));
+		written := System.IO.Filesystem.FileReader->ReadFile(path);
+		Check("the record holds no value of a credential's name", <>written->Has("named-value-"));
+		kept := ["count-value-gggg", "route-value-jjjj", "route-value-kkkk", "route-value-mmmm", "route-value-ssss", "route-value-tttt", "route-value-uuuu", "route-value-vvvv"];
+		each(i : kept) {
+			value := kept[i];
+			Check("and keeps {$value}", written->Has(value));
+		};
+		File->Delete(path);
+
+		# a header of the program's own name is looked for where that server's headers are written
+		replaced := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		replaced->AddHeader("X-Workspace", "production-eu");
+		replaced->Set("headers", JsonParser->TextToElement(Q("{'X-Team':'blue-route'}")));
+		routed := AiHostedTool->McpServer("t", "https://other.example.com/sse");
+		routed->Set("headers", JsonParser->TextToElement(Q("{'X-Workspace':'production-eu'}")));
+		vendor := AiHostedTool->McpServer("v", "https://vendor.example.com/sse");
+		vendor->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+		request := AiRequest->New("Where to?");
+		request->AddHostedTool(replaced);
+		request->AddHostedTool(routed);
+		request->AddHostedTool(vendor);
+		Push(Response("[" + Message("production-eu vendor-value-rrrr") + "]"));
+		reply := Responses()->Generate(request);
+		Says("another server's header of the same pair", reply->GetText(), "production-eu [redacted]");
+
+		conversation := AiConversation->New();
+		conversation->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_4','approve':true,'arguments':{'password':'args-value-oooo'},'metadata':{'token':'args-value-pppp'},'password':'item-value-qqqq'}")));
+		Push(Response("[" + Message("args-value-oooo args-value-pppp item-value-qqqq") + "]"));
+		reply := Responses()->Generate(AiRequest->New(conversation));
+		Says("nor a tool's arguments", reply->GetText(), "args-value-oooo args-value-pppp [redacted]");
+	}
+
+	function : AiJs(text : String) ~ JsonElement {
+		return JsonElement->New(text);
+	}
+
+	# a value only guessed to be a secret is masked in logs and error text, and nowhere else: not in the words of
+	# a reply, its pieces, its refusal, its own form or a tool's arguments. A key, and a value under a name that
+	# says it is a credential, are struck from all of them
+	function : Guesses() ~ Nil {
+		"-- a guess changes no answer"->PrintLine();
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse?sort_key=janedoe01&sig=signature-ssss");
+		server->AddHeader("X-Workspace", "production-eu");
+		server->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+		request := AiRequest->New("Deploy.");
+		request->AddHostedTool(server);
+		given := "{\\'workspace\\':\\'production-eu\\',\\'by\\':\\'janedoe01\\',\\'t\\':\\'vendor-value-rrrr\\',\\'s\\':\\'signature-ssss\\',\\'k\\':\\'test-key\\'}";
+		item := "{'type':'function_call','id':'fc_1','call_id':'call_1','name':'deploy','status':'completed','arguments':'{$given}'}";
+		said := "production-eu janedoe01 vendor-value-rrrr signature-ssss test-key";
+		output := Message(said) + "," + item;
+		shown := "production-eu janedoe01 [redacted] [redacted] [redacted]";
+		kept := ["production-eu", "janedoe01", "[redacted]", "[redacted]", "[redacted]"];
+
+		path := "openai_http_test_guess.jsonl";
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[{$output}]"));
+		reply := model->Generate(request);
+		Says("the words", reply->GetText(), shown);
+		Says("the words of its own form", At(reply->GetRaw(), "output/0/content/0/text"), shown);
+		Given("a whole reply", reply->GetToolCalls(), kept);
+		Says("its own form", At(reply->GetRaw(), "output/1/arguments"), Arguments(kept));
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		model->SetLog(again);
+		reply := model->Generate(request);
+		Check("a replay: {$reply->GetError()}", reply->IsOk());
+		Says("a replay: the words", reply->GetText(), shown);
+		Says("a replay: the words of its own form", At(reply->GetRaw(), "output/0/content/0/text"), shown);
+		Given("a replay", reply->GetToolCalls(), kept);
+		File->Delete(path);
+
+		# the next turn carries the call back: a replay compares it as the run sent it
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			model := Responses();
+			model->SetLog(log);
+			conversation := AiConversation->New();
+			conversation->AddUser("Deploy.");
+			asked := AiRequest->New(conversation);
+			asked->AddHostedTool(server);
+			if(pass = 0) {
+				Push(Response("[{$output}]"));
+				done := Message("done");
+				Push(Response("[{$done}]"));
+			};
+			reply := model->Generate(asked);
+			conversation->AddAssistant(reply, model->GetName());
+			conversation->AddToolResult("call_1", "deploy", "ok", false);
+			reply := model->Generate(asked);
+			Says("pass {$pass}: the turn after the call", reply->IsOk() ? reply->GetText() : reply->GetError(), "done");
+			if(pass = 0) {
+				log->Save(path);
+				log := AiLog->Load(path);
+			};
+		};
+		File->Delete(path);
+
+		events := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'production-eu janedoe01 '");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'vendor-value-rrrr signature-ssss test-key'");
+		message := Message(said);
+		events += Event("response.output_item.done", "'output_index':0,'item':{$message}");
+		events += Event("response.completed", "'response':" + Response("[{$output}]"));
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		for(pass := 0; pass < 2; pass += 1;) {
+			if(pass = 0) {
+				PushEvents(events);
+			};
+			stream := model->Stream(request);
+			pieces := "";
+			while(stream->HasNext()) {
+				piece := stream->Next();
+				if(piece->GetKind() = AiPart->Kind->TEXT) {
+					pieces += piece->GetText();
+				};
+				if(piece->GetKind() = AiPart->Kind->TOOL_CALL) {
+					calls := Vector->New()<AiToolCall>;
+					calls->AddBack(piece->GetCall());
+					Given("pass {$pass}: a streamed piece", calls, kept);
+				};
+			};
+			Says("pass {$pass}: its pieces", pieces, shown);
+			Says("pass {$pass}: its reply", stream->GetReply()->GetText(), shown);
+			Given("pass {$pass}: a streamed reply", stream->GetReply()->GetToolCalls(), kept);
+			if(pass = 0) {
+				log->Save(path);
+				model->SetLog(AiLog->Load(path));
+			};
+		};
+		File->Delete(path);
+
+		# a refusal is an answer too
+		refusal := "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'refusal','refusal':'Not {$said}.'}]}";
+		Push(Response("[{$refusal}]"));
+		reply := Responses()->Generate(request);
+		Check("refused", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("the words of a refusal", reply->GetText(), "Not {$shown}.");
+		PushEvents(Event("response.completed", "'response':" + Response("[{$refusal}]")));
+		reply := Read(Responses()->Stream(request));
+		Says("a refusal's pieces", @pieces, "Not {$shown}.");
+		Says("and its reply", reply->GetText(), "Not {$shown}.");
+
+		# an error's text masks them
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no workspace {$said}'}}"));
+		reply := Responses()->Generate(request);
+		Says("an error's text", reply->GetError(), "HTTP 400, no workspace [redacted] [redacted] [redacted] [redacted] [redacted]");
+
+		# the same of a parameter of the endpoint's own address
+		port := Mock->GetPort();
+		chat := Chat();
+		chat->SetEndpoint(AiEndpoint->New("http://127.0.0.1:{$port}/v1?author=janedoe01")->SetKey("test-key"));
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'tool_calls','message':{'role':'assistant','content':'{$said}','tool_calls':[{'id':'call_1','type':'function','function':{'name':'deploy','arguments':'{$given}'}}]}}]}");
+		reply := chat->Generate(AiRequest->New("Deploy."));
+		Says("an endpoint's parameter: words", reply->IsOk() ? reply->GetText() : reply->GetError(),
+			"production-eu janedoe01 vendor-value-rrrr signature-ssss [redacted]");
+		sent := ["production-eu", "janedoe01", "vendor-value-rrrr", "signature-ssss", "[redacted]"];
+		Given("an endpoint's parameter: arguments", reply->GetToolCalls(), sent);
+		Mock->Push(400, "application/json", Q("{'error':{'message':'no author janedoe01'}}"));
+		reply := chat->Generate(AiRequest->New("Deploy."));
+		Says("an endpoint's parameter: an error", reply->GetError(), "HTTP 400, no author [redacted]");
+	}
+
+	# a key of fewer than 8 characters is a stand-in: it stays in the words of an answer, a refusal's too
+	function : StandInKey() ~ Nil {
+		"-- a stand-in key stays in a refusal's words"->PrintLine();
+		port := Mock->GetPort();
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}/v1")->AddHeader("Authorization", "Bearer test");
+		said := "I can not run that test";
+		refusal := "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'refusal','refusal':'{$said}'}]}";
+		model := Responses();
+		model->SetEndpoint(endpoint);
+		Push(Response("[{$refusal}]"));
+		reply := model->Generate("run it");
+		Check("refused {$reply->GetError()}", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("whole", reply->GetText(), said);
+		events := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.refusal.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'{$said}'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$refusal}");
+		PushEvents(events + Event("response.completed", "'response':" + Response("[{$refusal}]")));
+		reply := Read(model->Stream("run it"));
+		Says("streamed pieces", @pieces, said);
+		Says("and the reply", reply->GetText(), said);
+
+		chat := Chat();
+		chat->SetEndpoint(endpoint);
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'stop','message':{'role':'assistant','content':null,'refusal':'{$said}'}}]}");
+		reply := chat->Generate("run it");
+		Says("Chat", reply->GetText(), said);
+		PushEvents(Chunk("{'role':'assistant','refusal':'{$said}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+		reply := Read(chat->Stream("run it"));
+		Says("Chat, streamed", reply->GetText(), said);
+		Says("Chat's pieces", @pieces, said);
+
+		# and in a replay
+		path := "openai_http_test_standin.jsonl";
+		log := AiLog->New();
+		recorded := Responses();
+		recorded->SetEndpoint(endpoint);
+		recorded->SetLog(log);
+		Push(Response("[{$refusal}]"));
+		reply := recorded->Generate("run it");
+		Check("saved", log->Save(path));
+		recorded->SetLog(AiLog->Load(path));
+		reply := recorded->Generate("run it");
+		Says("a replayed refusal", reply->IsOk() ? "answered" : reply->GetText(), said);
+		File->Delete(path);
+
+		# a reply cut short keeps the word too, and the error text masks it
+		cut := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		cut += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'a test'");
+		PushEvents(cut + "event: error\ndata: {'type':'error','message':'bad test','code':'server_error'}\n\n");
+		reply := Read(model->Stream("run it"));
+		Says("a failed stream's pieces", @pieces, "a test");
+		error := reply->GetError() ?? "";
+		Check("and its error: {$error}", <>reply->IsOk() & error->Has("bad [redacted]"));
+	}
+
+	function : Arguments(values : String[]) ~ String {
+		return Q("{'workspace':'{$values[0]}','by':'{$values[1]}','t':'{$values[2]}','s':'{$values[3]}','k':'{$values[4]}'}");
+	}
+
+	function : Given(what : String, calls : Vector<AiToolCall>, values : String[]) ~ Nil {
+		if(calls->Size() <> 1) {
+			Check("{$what}: one call", false);
+			return;
+		};
+		arguments := calls->Get(0)->GetArguments();
+		names := ["workspace", "by", "t", "s", "k"];
+		each(i : names) {
+			name := names[i];
+			Says("{$what}: {$name}", At(arguments, name), values[i]);
+		};
+	}
+
+	# an endpoint's header is a credential by the same rule as any name: its last word
+	function : HeaderNames() ~ Nil {
+		"-- which of an endpoint's headers are credentials"->PrintLine();
+		endpoint := Endpoint()->AddHeader("X-Session-Name", "onboarding")->AddHeader("X-Token-Policy", "strict-mode");
+		endpoint->AddHeader("X-Auth", "auth-value-0001")->AddHeader("x-authtoken", "authtok-0002");
+		endpoint->AddHeader("X-Functions-Key", "func-value-0003")->AddHeader("X-RapidAPI-Key", "rapid-value-0004");
+		endpoint->AddHeader("X-Auth-Key", "authkey-value-0005")->AddHeader("X-ClientKey", "client-value-0006");
+		model := Responses();
+		model->SetEndpoint(endpoint);
+		Push(Response("[" + Message("onboarding strict-mode auth-value-0001 authtok-0002 func-value-0003 rapid-value-0004 authkey-value-0005 client-value-0006") + "]"));
+		reply := model->Generate("x");
+		Says("routing values stay, credentials go", reply->GetText(), "onboarding strict-mode [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]");
+		settings := model->GetSettings();
+		Check("routing headers are settings: {$settings}", settings->Has("onboarding") & settings->Has("strict-mode"));
+		Check("and no credential is", <>settings->Has("-value-") & <>settings->Has("authtok-"));
+		Check("by name", AiEndpoint->IsCredentialName("X-Auth") & AiEndpoint->IsCredentialName("X-Session-Token")
+			& <>AiEndpoint->IsCredentialName("X-Session-Name") & <>AiEndpoint->IsCredentialName("X-Author"));
+
+		# a header's name has no case, so a pair written as one word says what the two words say
+		joined := ["x-clientkey", "X-APPKEY", "x-masterkey", "x-functionskey", "x-privatekey", "x-subscriptionkey",
+			"ocp-apim-subscriptionkey", "x-rapidapikey", "x-secretkey", "x-accesskey", "x-authkey", "x-myclientkey",
+			"cookievalue", "cookiestring", "cookieheader", "setcookievalue", "authorizationheader",
+			"authorizationvalue", "proxyauthorizationstring"];
+		each(i : joined) {
+			Check("a credential: " + joined[i], AiEndpoint->IsCredentialName(joined[i]));
+		};
+		# a word that only ends in the letters of one is none
+		others := ["monkey", "x-turkey", "sort_key", "sortkey", "x-hotkey", "x-donkey", "partitionkey",
+			"primary_key", "idempotency-key", "Idempotency-Key", "cachekey", "x-keyvalue", "cookiepolicy",
+			"headervalue", "clientkeyboard", "keyclient"];
+		each(i : others) {
+			Check("no credential: " + others[i], <>AiEndpoint->IsCredentialName(others[i]));
+		};
+		endpoint := Endpoint()->AddHeader("x-clientkey", "client-value-0007")->AddHeader("x-appkey", "app-value-0008");
+		endpoint->AddHeader("x-monkey", "banana-bread-9")->AddHeader("x-cookievalue", "cookie-value-0010");
+		model := Responses();
+		model->SetEndpoint(endpoint);
+		Push(Response("[" + Message("client-value-0007 app-value-0008 banana-bread-9 cookie-value-0010") + "]"));
+		reply := model->Generate("x");
+		Says("in lower case too", reply->GetText(), "[redacted] [redacted] banana-bread-9 [redacted]");
+		settings := model->GetSettings();
+		Check("and in the settings: {$settings}", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
+	}
+
+	# a replay hands back the body as it came, as it does the answer: a word that is another server's stand-in
+	# key, or a value only guessed to be a secret, is left in both
+	function : ReplayedBody() ~ Nil {
+		"-- a replayed reply's body is the live one"->PrintLine();
+		local := Endpoint()->SetKey("pelican");
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'Here is a pelican.'}", "stop"));
+		live := model->Generate("hi");
+		body := live->GetResponseBody() ?? "<none>";
+		Check("the live body holds the word: {$body}", body->Has("pelican"));
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("hi");
+		Says("its text", reply->IsOk() ? reply->GetText() : reply->GetError(), "Here is a pelican.");
+		Says("and its body", reply->GetResponseBody() ?? "<none>", body);
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# what only a label calls a secret is an answer's own words: it is kept and replayed. The same label in
+	# what was asked, or in an error's body, is masked
+	function : LabelledAnswer() ~ Nil {
+		"-- a label makes nothing in an answer a secret"->PrintLine();
+		said := ["Cookie: chocolate chip", "Authorization: signed by the parent", "api-key: see the settings page",
+			"Authorization: bearer authentication is needed",
+			"Use Bearer authentication.", "Send it as a bearer credential."];
+		registry := ToolRegistry->New();
+		registry->Add(AgentTool->New("lookup", "Looks up", JsonParser->TextToElement("{\"type\":\"object\"}"), Lookup->New()));
+		each(i : said) {
+			log := AiLog->New();
+			model := Chat();
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{$said[i]}'}", "stop"));
+			live := model->Generate("What is on the menu?");
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := model->Generate("What is on the menu?");
+			Says("case {$i}: a whole answer", reply->IsOk() ? reply->GetText() : reply->GetError(), said[i]);
+			Says("case {$i}: and its body", reply->GetResponseBody() ?? "<none>", live->GetResponseBody() ?? "<the live reply had none>");
+
+			log := AiLog->New();
+			model := Chat();
+			model->SetLog(log);
+			PushEvents(Chunk("{'role':'assistant','content':'{$said[i]}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+			Read(model->Stream("hi"));
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := Read(model->Stream("hi"));
+			Says("case {$i}: a stream", reply->IsOk() ? @pieces : reply->GetError(), said[i]);
+		};
+
+		# named members of the answer's own JSON, and of a tool call's arguments
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		object := "{\\'cookie\\':\\'chocolate chip\\',\\'password\\':\\'open sesame\\',\\'token\\':\\'the\\'}";
+		Push(Completion("{'role':'assistant','content':'{$object}'}", "stop"));
+		live := model->Generate("hi");
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("hi");
+		Says("a JSON answer", reply->IsOk() ? reply->GetText() : reply->GetError(), live->GetText());
+
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			agent := Agent->New(Stand(2), registry);
+			agent->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{$object}'}}]}", "tool_calls"));
+				Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+			};
+			result := agent->Run("Look.");
+			if(pass = 0) {
+				log := AiLog->Load(Saved(log));
+			}
+			else {
+				why := log->GetMismatch() ?? "<none>";
+				Check("an agent's run with such arguments replays: {$why}", result->IsCompleted() & why->Equals("<none>"));
+			};
+		};
+
+		# what was asked, and what a failed call answered
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		model->Generate("Cookie: session-9d8c7b6a5");
+		Check("a labelled line of a prompt is not written", <>log->ToString()->Has("session-9d8c7b6a5"));
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad request, Cookie: session-1a2b3c4d5'}}"));
+		model->Generate("hi");
+		Check("nor one of an error's", <>log->ToString()->Has("session-1a2b3c4d5"));
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# a streamed response the server says failed keeps what it said of it, live and replayed
+	function : FailedBody() ~ Nil {
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		PushEvents("event: response.failed\ndata: {'type':'response.failed','response':{'id':'resp_f1','object':'response','model':'m','status':'failed','error':{'code':'server_error','message':'it broke'},'output':[]}}\n\n");
+		live := Read(model->Stream("hi"));
+		came := live->GetResponseBody() ?? "<none>";
+		Check("a failed stream keeps the response as its body: {$came}", <>live->IsOk() & came->Has("resp_f1") & came->Has("server_error"));
+		model->SetLog(AiLog->Load(Saved(log)));
+		again := Read(model->Stream("hi"));
+		Says("and a replay hands it back", again->GetResponseBody() ?? "<none>", came);
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# any choice of a reply can be the turn a conversation goes on from: it holds what that takes, replayed too
+	function : FromCandidate() ~ Nil {
+		"-- Chat: a conversation goes on from any choice"->PrintLine();
+		first := "{'index':0,'message':{'role':'assistant','content':'A'},'finish_reason':'stop'}";
+		called := "{'index':1,'message':{'role':'assistant','content':null,'reasoning_content':'think it over','tool_calls':[{'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]},'finish_reason':'tool_calls'}";
+		spoken := "{'index':2,'message':{'role':'assistant','content':null,'audio':{'id':'audio_2','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}";
+		done := "{'id':'c2','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'Done.'},'finish_reason':'stop'}]}";
+		for(replayed := 0; replayed < 2; replayed += 1;) {
+			model := Chat();
+			request := AiRequest->New("Weather?");
+			request->AddTool(Weather());
+			request->GetOptions()->SetCandidateCount(3);
+			log := AiLog->New();
+			model->SetLog(log);
+			Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{$first},{$called},{$spoken}]}");
+			reply := model->Generate(request);
+			if(replayed = 1) {
+				model->SetLog(AiLog->Load(Saved(log)));
+				reply := model->Generate(request);
+			};
+			others := reply->GetCandidates();
+			Check("{$replayed}: three choices {$reply->GetError()}", reply->IsOk() & others->Size() = 2);
+			each(i : others) {
+				one := others->Get(i);
+				served := one->GetModel() ?? "<none>";
+				id := one->GetId() ?? "<none>";
+				status := one->GetHttpStatus();
+				Check("{$replayed}: choice {$i} says who answered and how: {$served} {$id} {$status}",
+					served->Equals("m") & id->Equals("c1") & status = 200);
+			};
+			if(others->Size() = 2) {
+				conversation := AiConversation->New();
+				conversation->AddUser("Weather?");
+				conversation->AddAssistant(others->Get(0), Chat()->GetName());
+				conversation->AddToolResult("call_1", "get_weather", "sunny", false);
+				next := AiRequest->New(conversation);
+				next->AddTool(Weather());
+				Push(done);
+				Chat()->Generate(next);
+				Says("{$replayed}: a choice's call goes back", At(Mock->Sent(), "messages/1/tool_calls/0/id"), "call_1");
+				Says("{$replayed}: with its reasoning", At(Mock->Sent(), "messages/1/reasoning_content"), "think it over");
+
+				conversation := AiConversation->New();
+				conversation->AddUser("Say hi.");
+				conversation->AddAssistant(others->Get(1), Chat()->GetName());
+				conversation->AddUser("Again.");
+				Push(done);
+				after := Chat()->Generate(AiRequest->New(conversation));
+				sent := after->IsOk() ? At(Mock->Sent(), "messages/1/audio/id") : after->GetError();
+				Says("{$replayed}: a spoken choice goes back by its audio's id", sent, "audio_2");
+			};
+		};
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# what a compatible server says the model thought goes back with the calls it led to, to that server only
+	function : Reasoning() ~ Nil {
+		"-- Chat: reasoning goes back with its tool calls"->PrintLine();
+		message := "{'role':'assistant','content':null,'reasoning_content':'think it over','tool_calls':[{'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}";
+		done := "{'id':'c2','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'Sunny.'},'finish_reason':'stop'}]}";
+		for(streamed := 0; streamed < 2; streamed += 1;) {
+			model := Chat();
+			conversation := AiConversation->New();
+			conversation->AddUser("Weather?");
+			request := AiRequest->New(conversation);
+			request->AddTool(Weather());
+			reply : AiReply;
+			if(streamed = 0) {
+				Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'message':{$message},'finish_reason':'tool_calls'}]}");
+				reply := model->Generate(request);
+			}
+			else {
+				events := Chunk("{'role':'assistant','reasoning_content':'think '}", "null");
+				events += Chunk("{'reasoning_content':'it over'}", "null");
+				events += Chunk("{'tool_calls':[{'index':0,'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}", "null");
+				events += Chunk("{}", "'tool_calls'");
+				PushEvents(events + "data: [DONE]\n\n");
+				reply := Read(model->Stream(request));
+			};
+			Check("{$streamed}: a call {$reply->GetError()}", reply->IsOk() & reply->HasToolCalls());
+			conversation->AddAssistant(reply, model->GetName());
+			conversation->AddToolResult("call_1", "get_weather", "sunny", false);
+			Push(done);
+			model->Generate(request);
+			Says("{$streamed}: it goes back", At(Mock->Sent(), "messages/1/reasoning_content"), "think it over");
+
+			# another server is not sent it
+			elsewhere := Chat();
+			port := Mock->GetPort();
+			elsewhere->SetEndpoint(AiEndpoint->New("http://127.0.0.1:{$port}/other/v1")->SetKey("test-key"));
+			Push(done);
+			elsewhere->Generate(request);
+			Says("{$streamed}: and to no other server", At(Mock->Sent(), "messages/1/reasoning_content"), "<none>");
+			Says("{$streamed}: which was asked", Mock->Path(), "/other/v1/chat/completions");
+		};
+
+		# a turn that called nothing has no use for it
+		model := Chat();
+		conversation := AiConversation->New();
+		conversation->AddUser("Hi");
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':'Hello','reasoning_content':'greet'},'finish_reason':'stop'}]}");
+		reply := model->Generate(AiRequest->New(conversation));
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddUser("Again");
+		Push(done);
+		model->Generate(AiRequest->New(conversation));
+		Says("a turn with no calls", At(Mock->Sent(), "messages/1/reasoning_content"), "<none>");
+	}
+
+	# a refusal that comes with the finished response alone is handed out as a piece, once
+	function : LateRefusal() ~ Nil {
+		"-- a refusal that arrives at completion"->PrintLine();
+		refusal := "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'refusal','refusal':'I cannot help.'}]}";
+		completed := Event("response.completed", "'response':" + Response("[{$refusal}]"));
+		PushEvents(completed);
+		reply := Read(Responses()->Stream("x"));
+		Check("refused", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("it reaches the reader", @pieces, "I cannot help.");
+
+		events := Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.refusal.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'I cannot help.'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$refusal}");
+		PushEvents(events + completed);
+		reply := Read(Responses()->Stream("x"));
+		Check("refused, with deltas", reply->GetKind() = AiStatus->Kind->REFUSED);
+		Says("and handed out once", @pieces, "I cannot help.");
+	}
+
+	# a secret that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : ProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		said := "the job is completed";
+		hidden := "the job is [redacted]";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("completed");
+		request := AiRequest->New("How is the job?");
+		request->AddHostedTool(server);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(said) + "]"));
+		reply := model->Generate(request);
+		Check("whole: {$reply->GetError()}", reply->IsOk());
+		Says("its text", reply->GetText(), hidden);
+		Says("the reply as it came keeps its status", At(reply->GetRaw(), "status"), "completed");
+		Says("and its items'", At(reply->GetRaw(), "output/0/status"), "completed");
+		Says("but not the word in its text", At(reply->GetRaw(), "output/0/content/0/text"), hidden);
+		kept := reply->GetResponseBody() ?? "";
+		Check("nor is the word in what is kept: {$kept}", kept->Size() > 0 & <>kept->Has("job is completed"));
+		path := "openai_http_test_words.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		replay := Responses();
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		# the log holds the key in no place, the answer's status included, so that answer is not handed back
+		Check("the log holds no status that spells the key: {$reply->GetError()}", <>reply->IsOk() &
+			reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetError()->Has("does not keep") & again->GetMismatch() <> Nil);
+		File->Delete(path);
+
+		message := Message(said);
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'the job is comp'");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'leted'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$message}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m','output':[{$message}],'usage':{'input_tokens':5,'output_tokens':6}}");
+		PushEvents(events);
+		model := Responses();
+		model->SetLog(AiLog->New());
+		reply := Read(model->Stream(request));
+		Check("streamed: {$reply->GetError()}", reply->IsOk());
+		Says("its pieces", @pieces, hidden);
+		Says("and its reply", reply->GetText(), hidden);
+		kept := reply->GetResponseBody() ?? "";
+		Check("and what is kept: {$kept}", kept->Size() > 0 & <>kept->Has("job is completed"));
+
+		# one that spells the role, and one the finish reason
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'tool_calls','message':{'role':'assistant','content':'an assistant makes tool_calls','tool_calls':[{'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}}],'usage':{'prompt_tokens':1,'completion_tokens':2}}");
+		chat := Chat();
+		chat->SetEndpoint(Endpoint()->SetKey("assistant")->AddHeader("x-api-token", "tool_calls"));
+		reply := chat->Generate(AiRequest->New("Who are you?"));
+		Check("chat, whole: {$reply->GetError()}", reply->IsOk() & reply->HasToolCalls());
+		Says("its text", reply->GetText(), "an [redacted] makes [redacted]");
+		Says("why it stopped", reply->GetStopReason(), "tool_calls");
+
+		# a service's records, too
+		rest := AiRest->New(Endpoint()->SetKey("processed"), "the service", "OPENAI_HTTP_TEST_NO_KEY", "api.example.invalid");
+		Push("{'object':'file','id':'file-1','status':'processed','note':'it was processed'}");
+		sent := rest->Send("GET", "/files/file-1", Nil, Nil);
+		text := sent->IsOk() ? sent->Get()->GetText() : sent->GetError();
+		read := AiRest->Read(text);
+		Check("a service's answer: {$text}", read->IsOk());
+		Says("its status", At(read->Get(), "status"), "processed");
+		Says("its note", At(read->Get(), "note"), "it was [redacted]");
+	}
+
+	# a service's call, with a credential in its body: its error, and a later call's
+	function : PerCallService() ~ Nil {
+		"-- a service call's credentials"->PrintLine();
+		rest := AiRest->New(Endpoint(), "the service", "OPENAI_HTTP_TEST_NO_KEY", "api.example.invalid");
+		body := Q("{'tools':[{'type':'mcp','server_url':'https://mcp.example.com','authorization':'call-only-service-dddd'}]}");
+		refused := "{'error':{'message':'bad call-only-service-dddd','type':'t'}}";
+		Mock->Push(400, "application/json", Q(refused));
+		sent := rest->Send("POST", "/things", body->ToByteArray(), "application/json");
+		error := sent->GetError() ?? "";
+		Check("struck from the error: {$error}", error->Has("bad ") & <>error->Has("call-only-service-dddd"));
+		Mock->Push(400, "application/json", Q(refused));
+		sent := rest->Send("POST", "/things", "{}"->ToByteArray(), "application/json");
+		error := sent->GetError() ?? "";
+		Check("not from a later one's: {$error}", error->Has("bad call-only-service-dddd"));
+	}
+
+	# whether the call worked, and what its tool_choice said at each path
+	function : Chose(what : String, reply : AiReply, paths : String[], expected : String) ~ Nil {
+		got := reply->IsOk() ? "true" : "false";
+		each(i : paths) {
+			at := At(Mock->Sent(), paths[i]);
+			got += " {$at}";
+		};
+		Says(what, got, expected);
+	}
+
+	function : StartServer() ~ Bool {
+		served := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				server := TCPSocketServer->New("127.0.0.1", 0);
+				if(<>server->Listen(8)) {
+					return;
+				};
+				Mock->SetPort(server->GetPort());
+				while(true) {
+					client := server->Accept();
+					if(client <> Nil) {
+						Mock->Serve(client);
+						client->CloseGracefully();
+					};
+				};
+			}
+		};
+		served->Execute(Nil);
+
+		waited := 0;
+		while(Mock->GetPort() = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		return Mock->GetPort() > 0;
+	}
+
+	# ----- helpers
+	function : Check(what : String, pass : Bool) ~ Nil {
+		if(pass) {
+			"ok: {$what}"->PrintLine();
+		}
+		else {
+			@failures += 1;
+			"FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	function : Says(what : String, got : String, expected : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(expected);
+		};
+		if(<>same) {
+			shown := got ?? "Nil";
+			"  got: {$shown}"->PrintLine();
+		};
+		Check(what, same);
+	}
+
+	function : Fails(what : String, reply : AiReply, kind : AiStatus->Kind, part : String) ~ Nil {
+		said := reply->GetError() ?? "";
+		pass := <>reply->IsOk() & reply->GetKind() = kind & said->Find(part) > -1;
+		if(<>pass) {
+			name := reply->GetKindName();
+			"  got: {$name} {$said}"->PrintLine();
+		};
+		Check(what, pass);
+	}
+
+	# JSON written with single quotes
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Push(text : String) ~ Nil {
+		Mock->Push(200, "application/json", Q(text));
+	}
+
+	function : PushEvents(text : String) ~ Nil {
+		Mock->Push(200, "text/event-stream", Q(text));
+	}
+
+	function : Endpoint() ~ AiEndpoint {
+		port := Mock->GetPort();
+		return AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key");
+	}
+
+	function : Responses() ~ OpenAIModel {
+		model := OpenAIModel->New("m", Nil);
+		model->SetEndpoint(Endpoint());
+		return model;
+	}
+
+	function : Chat() ~ OpenAIChatModel {
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(Endpoint());
+		return model;
+	}
+
+	# a member by its path, "a/0/b", as text; "<none>" when there is none
+	function : At(json : JsonElement, path : String) ~ String {
+		element := json;
+		parts := path->Split("/");
+		each(i : parts) {
+			if(element = Nil) {
+				return "<none>";
+			};
+			if(element->GetType() = JsonElement->JsonType->ARRAY) {
+				index := parts[i]->ToInt();
+				element := index < element->Size() ? element->Get(index) : Nil;
+			}
+			else if(element->GetType() = JsonElement->JsonType->OBJECT) {
+				element := element->Get(parts[i]);
+			}
+			else {
+				element := Nil;
+			};
+		};
+		if(element = Nil) {
+			return "<none>";
+		};
+		return element->GetType() = JsonElement->JsonType->STRING ? element->GetString() : element->ToString();
+	}
+
+	function : Response(output : String) ~ String {
+		return "{'id':'resp_1','object':'response','status':'completed','model':'m-2026','output':{$output},'usage':{'input_tokens':11,'output_tokens':7,'input_tokens_details':{'cached_tokens':4},'output_tokens_details':{'reasoning_tokens':3}}}";
+	}
+
+	function : Message(text : String) ~ String {
+		return "{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'output_text','text':'{$text}','annotations':[]}]}";
+	}
+
+	function : Event(name : String, members : String) ~ String {
+		return "event: {$name}\ndata: {'type':'{$name}',{$members}}\n\n";
+	}
+
+	function : Schema() ~ JsonElement {
+		return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
+	}
+
+	function : Weather() ~ AiToolSpec {
+		return AiToolSpec->New("get_weather", "Get the weather", Schema());
+	}
+
+	function : Sql() ~ AiToolSpec {
+		return AiToolSpec->New("run_sql", "Run a query", Nil)->SetGrammar("regex", "SELECT .*");
+	}
+
+	function : Read(stream : AiStream) ~ AiReply {
+		@pieces := "";
+		@thoughts := "";
+		@kinds := "";
+		@count := 0;
+		while(stream->HasNext()) {
+			piece := stream->Next();
+			@count += 1;
+			if(piece->GetKind() = AiPart->Kind->TEXT) {
+				@pieces += piece->GetText();
+			}
+			else if(piece->GetKind() = AiPart->Kind->THINKING) {
+				@thoughts += piece->GetText();
+			}
+			else {
+				kind := piece->GetKindName();
+				@kinds += "{$kind};";
+			};
+		};
+		reply := stream->GetReply();
+		stream->Close();
+		return reply;
+	}
+
+	# ----- the Responses API
+	function : ResponsesWhole() ~ Nil {
+		"-- Responses: a whole reply"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[{'type':'summary_text','text':'Thought.'}]},{'type':'message','id':'msg_1','status':'completed','role':'assistant','content':[{'type':'output_text','text':'Oslo is cold.','annotations':[{'type':'url_citation','url':'https://example.com/a','title':'A','start_index':0,'end_index':4}],'logprobs':[{'token':'Oslo','logprob':-0.5,'top_logprobs':[{'token':'Rome','logprob':-2.5}]}]}]}]";
+		Push(Response(output));
+
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief.");
+		conversation->AddUser("How is Oslo?");
+		request := AiRequest->New(conversation);
+		options := request->GetOptions();
+		options->SetMaxTokens(100)->SetTemperature(0.5)->SetTopP(0.9)->SetEffort("low")->SetThinking(true);
+		options->SetVerbosity("low")->SetLogprobs(2)->SetServiceTier("flex");
+		options->SetSchema("answer", Schema());
+		options->Set("metadata", JsonParser->TextToElement("{\"a\":\"b\"}"));
+		request->SetStore(false);
+		reply := Responses()->Generate(request);
+
+		Check("the call worked", reply->IsOk());
+		Says("the text", reply->GetText(), "Oslo is cold.");
+		Says("the thinking", reply->GetThinking(), "Thought.");
+		Says("the stop reason", reply->GetStopReason(), "end");
+		Says("the raw stop reason", reply->GetRawStopReason(), "completed");
+		Says("the id", reply->GetId(), "resp_1");
+		Says("the model that answered", reply->GetModel(), "m-2026");
+		Check("the usage", reply->GetInputTokens() = 11 & reply->GetOutputTokens() = 7);
+		Check("the cached and reasoning tokens", reply->GetCacheReadTokens() = 4 & reply->GetReasoningTokens() = 3);
+		Check("the citation", reply->GetCitations()->Size() = 1);
+		Check("the log probabilities", reply->GetLogprobs()->Size() = 1);
+
+		sent := Mock->Sent();
+		Says("the path", Mock->Path(), "/v1/responses");
+		Says("the key", Mock->Auth(), "Bearer test-key");
+		Says("the model", At(sent, "model"), "m");
+		Says("the system prompt", At(sent, "instructions"), "Be brief.");
+		Says("the message", At(sent, "input/0/content"), "How is Oslo?");
+		Says("max tokens", At(sent, "max_output_tokens"), "100");
+		Says("top p", At(sent, "top_p"), "0.9");
+		Says("effort", At(sent, "reasoning/effort"), "low");
+		Says("summaries", At(sent, "reasoning/summary"), "auto");
+		Says("verbosity", At(sent, "text/verbosity"), "low");
+		Says("the schema", At(sent, "text/format/type"), "json_schema");
+		Says("the schema's name", At(sent, "text/format/name"), "answer");
+		Says("top logprobs", At(sent, "top_logprobs"), "2");
+		Says("the tier", At(sent, "service_tier"), "flex");
+		Says("not stored", At(sent, "store"), "false");
+		Says("reasoning comes back", At(sent, "include/0"), "reasoning.encrypted_content");
+		Says("with logprobs", At(sent, "include/1"), "message.output_text.logprobs");
+		Says("a raw member", At(sent, "metadata/a"), "b");
+		Says("no stream", At(sent, "stream"), "<none>");
+
+		# a request's own setting beats the model's raw option
+		Push(Response("[" + Message("x") + "]"));
+		model := Responses();
+		model->GetOptions()->Set("temperature", JsonElement->New(1.5));
+		model->GetOptions()->Set("reasoning", JsonParser->TextToElement("{\"effort\":\"high\",\"summary\":\"detailed\"}"));
+		ask := AiRequest->New("hi");
+		ask->GetOptions()->SetTemperature(0.25)->SetEffort("low");
+		model->Generate(ask);
+		sent := Mock->Sent();
+		Says("the request's temperature", At(sent, "temperature"), "0.25");
+		Says("the request's effort", At(sent, "reasoning/effort"), "low");
+		Says("the raw summary stays", At(sent, "reasoning/summary"), "detailed");
+
+		Push(Response("[" + Message("x") + "]"));
+		off := AiRequest->New("hi");
+		off->GetOptions()->SetThinking(false);
+		Responses()->Generate(off);
+		Says("thinking off is effort none", At(Mock->Sent(), "reasoning/effort"), "none");
+	}
+
+	function : ResponsesTools() ~ Nil {
+		"-- Responses: tools and the turn that answers them"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[],'encrypted_content':'abc'},{'type':'function_call','id':'fc_1','call_id':'call_1','name':'get_weather','arguments':'{\\'city\\':\\'Oslo\\'}','status':'completed'},{'type':'custom_tool_call','id':'ctc_1','call_id':'call_2','name':'run_sql','input':'SELECT 1'}]";
+		Push(Response(output));
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		request := AiRequest->New(conversation);
+		request->AddTool(Weather()->SetStrict(true));
+		request->AddTool(Sql());
+		request->GetOptions()->SetToolChoice("run_sql")->SetParallelToolCalls(false);
+		model := Responses();
+		reply := model->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Says("stopped for tools", reply->GetStopReason(), "tool_calls");
+		calls := reply->GetToolCalls();
+		Check("two calls", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Says("a function call's argument", calls->Get(0)->GetArgument("city"), "Oslo");
+			Check("it takes arguments", <>calls->Get(0)->IsTextInput());
+			Check("the custom one takes text", calls->Get(1)->IsTextInput());
+			Says("its text", calls->Get(1)->GetInput(), "SELECT 1");
+			Says("as an argument too", calls->Get(1)->GetArgument("input"), "SELECT 1");
+		};
+		sent := Mock->Sent();
+		Says("a function tool", At(sent, "tools/0/type"), "function");
+		Says("strict", At(sent, "tools/0/strict"), "true");
+		Says("its parameters", At(sent, "tools/0/parameters/required/0"), "city");
+		Says("a custom tool", At(sent, "tools/1/type"), "custom");
+		Says("with a grammar", At(sent, "tools/1/format/syntax"), "regex");
+		Says("and no parameters", At(sent, "tools/1/parameters"), "<none>");
+		Says("the choice of a custom tool", At(sent, "tool_choice/type"), "custom");
+		Says("by name", At(sent, "tool_choice/name"), "run_sql");
+		Says("one at a time", At(sent, "parallel_tool_calls"), "false");
+
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddToolResult("call_1", "get_weather", "cold", false);
+		conversation->AddToolResult("call_2", "run_sql", "1 row", false);
+		Push(Response("[" + Message("done") + "]"));
+		model->Generate(request);
+		sent := Mock->Sent();
+		Says("the reasoning goes back", At(sent, "input/1/encrypted_content"), "abc");
+		Says("the function call", At(sent, "input/2/call_id"), "call_1");
+		Says("the custom call", At(sent, "input/3/input"), "SELECT 1");
+		Says("its result", At(sent, "input/4/type"), "function_call_output");
+		Says("the custom result", At(sent, "input/5/type"), "custom_tool_call_output");
+		Says("what it said", At(sent, "input/5/output"), "1 row");
+
+		# another provider's turn is rebuilt from its text and calls
+		foreign := AiConversation->New();
+		foreign->AddUser("go");
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("t1", "get_weather", JsonParser->TextToElement("{\"city\":\"Oslo\"}")));
+		calls->AddBack(AiToolCall->FromText("t2", "run_sql", "SELECT 2"));
+		made := AiReply->New("checking", calls, "tool_calls", 0, 0);
+		foreign->AddAssistant(made, "scripted");
+		image := Vector->New()<AiPart>;
+		image->AddBack(AiPart->Image("image/png", "png"->ToByteArray()));
+		result := AiPart->ToolResult("t1", "get_weather", "cold", false);
+		result->AddPart(image->Get(0));
+		foreign->AddToolResult(result);
+		foreign->AddToolResult("t2", "run_sql", "2 rows", false);
+		Push(Response("[" + Message("done") + "]"));
+		rebuilt := AiRequest->New(foreign);
+		rebuilt->AddTool(Weather());
+		rebuilt->AddTool(Sql());
+		reply := Responses()->Generate(rebuilt);
+		Check("sent", reply->IsOk());
+		sent := Mock->Sent();
+		Says("the text", At(sent, "input/1/content"), "checking");
+		Says("the function call", At(sent, "input/2/type"), "function_call");
+		Says("its arguments are text", At(sent, "input/2/arguments"), "{\"city\":\"Oslo\"}");
+		Says("the custom call", At(sent, "input/3/type"), "custom_tool_call");
+		Says("a result with media", At(sent, "input/4/output/0/type"), "input_text");
+		Says("the image in it", At(sent, "input/4/output/1/type"), "input_image");
+		Says("the custom result", At(sent, "input/5/type"), "custom_tool_call_output");
+	}
+
+	function : ResponsesState() ~ Nil {
+		"-- Responses: what the server keeps"->PrintLine();
+		Push(Response("[" + Message("one") + "]"));
+		model := Responses();
+		conversation := AiConversation->New();
+		conversation->AddUser("first");
+		reply := model->Generate(AiRequest->New(conversation));
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddUser("second");
+
+		Push(Response("[" + Message("two") + "]"));
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId(reply->GetId());
+		model->Generate(request);
+		sent := Mock->Sent();
+		Says("the previous response", At(sent, "previous_response_id"), "resp_1");
+		Says("only what follows", At(sent, "input/0/content"), "second");
+		Says("and nothing more", At(sent, "input/1"), "<none>");
+
+		Push("{'id':'resp_2','object':'response','status':'queued','background':true,'output':[]}");
+		later := AiRequest->New("long");
+		later->SetBackground(true);
+		queued := model->Generate(later);
+		Check("a queued background response is an answer", queued->IsOk());
+		Says("which is not finished", queued->GetStopReason(), "other");
+		Says("as it says", queued->GetRawStopReason(), "queued");
+		Says("in the background", At(Mock->Sent(), "background"), "true");
+
+		Push(Response("[" + Message("x") + "]"));
+		kept := AiRequest->New("hi");
+		kept->SetConversationId("conv_1");
+		model->Generate(kept);
+		Says("a conversation", At(Mock->Sent(), "conversation"), "conv_1");
+
+		# items the program answers with
+		Push("{'id':'r','status':'completed','output':[{'type':'mcp_approval_request','id':'ap_1','name':'open','server_label':'s','arguments':'{}'}]}");
+		asks := AiConversation->New();
+		asks->AddUser("go");
+		wants := model->Generate(AiRequest->New(asks));
+		Says("an approval is waited for", wants->GetStopReason(), "other");
+		Check("and is not a call of the program's", wants->GetToolCalls()->Size() = 0);
+		asks->AddAssistant(wants, model->GetName());
+		asks->AddItem(JsonParser->TextToElement("{\"type\":\"mcp_approval_response\",\"approval_request_id\":\"ap_1\",\"approve\":true}"));
+		Push(Response("[" + Message("x") + "]"));
+		model->Generate(AiRequest->New(asks));
+		sent := Mock->Sent();
+		Says("the request goes back", At(sent, "input/1/type"), "mcp_approval_request");
+		Says("and the answer", At(sent, "input/2/type"), "mcp_approval_response");
+	}
+
+	function : ResponsesHosted() ~ Nil {
+		"-- Responses: hosted tools"->PrintLine();
+		output := "[{'type':'web_search_call','id':'ws_1','status':'completed','action':{'type':'search','query':'q'}},{'type':'mcp_call','id':'m_1','name':'find','server_label':'s','arguments':'{}','output':'found'},{'type':'image_generation_call','id':'ig_1','status':'completed','result':'aGk=','output_format':'png'}," + Message("seen") + "]";
+		Push(Response(output));
+		request := AiRequest->New("search");
+		request->AddHostedTool(AiHostedTool->WebSearch());
+		request->AddHostedTool(AiHostedTool->CodeExecution());
+		request->AddHostedTool(AiHostedTool->FileSearch(["vs_1"]));
+		request->AddHostedTool(AiHostedTool->ComputerUse(800, 600));
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("token-1234567890");
+		server->AddHeader("x-team", "blue");
+		request->AddHostedTool(server);
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"image_generation\"}]"));
+		reply := Responses()->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Check("nothing to run", reply->GetToolCalls()->Size() = 0);
+		Says("finished", reply->GetStopReason(), "end");
+		kinds := "";
+		parts := reply->GetParts();
+		each(i : parts) {
+			part := parts->Get(i);
+			kind := part->GetKindName();
+			call := part->GetCall();
+			name := call = Nil ? "" : call->GetName();
+			kinds += "{$kind}:{$name};";
+		};
+		Says("the hosted calls, their results and the image", kinds, "hosted_call:web_search;hosted_call:find;tool_result:;hosted_call:image_generation_call;image:;text:;");
+		Check("the image", reply->GetMedia()->Size() = 1);
+
+		sent := Mock->Sent();
+		Says("web search", At(sent, "tools/0/type"), "web_search");
+		Says("code", At(sent, "tools/1/container/type"), "auto");
+		Says("file search", At(sent, "tools/2/vector_store_ids/0"), "vs_1");
+		Says("computer", At(sent, "tools/3/type"), "computer");
+		Says("an MCP server", At(sent, "tools/4/server_url"), "https://mcp.example.com/sse");
+		Says("its token", At(sent, "tools/4/authorization"), "token-1234567890");
+		Says("its header", At(sent, "tools/4/headers/x-team"), "blue");
+		Says("without approval", At(sent, "tools/4/require_approval"), "never");
+		Says("a tool set raw is added", At(sent, "tools/5/type"), "image_generation");
+	}
+
+	function : Refuses(what : String, body : String, part : String) ~ Nil {
+		reply := Responses()->ParseBody(Q(body));
+		Fails(what, reply, AiStatus->Kind->PROTOCOL, part);
+	}
+
+	function : ResponsesRefused() ~ Nil {
+		"-- Responses: replies that are not an answer"->PrintLine();
+		text := Message("x");
+		Refuses("failed", "{'id':'r','status':'failed','error':{'code':'server_error','message':'it broke'},'output':[]}", "it broke");
+		Refuses("failed with no error", "{'id':'r','status':'failed','output':[]}", "failed");
+		Refuses("cancelled", "{'id':'r','status':'cancelled','output':[{$text}]}", "cancelled");
+		Refuses("queued, not in the background", "{'id':'r','status':'queued','output':[]}", "not finished");
+		Refuses("queued with no id", "{'status':'queued','background':true,'output':[]}", "not finished");
+		Refuses("an unknown status", "{'id':'r','status':'dreaming','output':[{$text}]}", "not known");
+		Refuses("no output and no status", "{'id':'r','output':[]}", "no output");
+		Refuses("nothing at all", "{'id':'r'}", "no output");
+		Refuses("another object", "{'object':'chat.completion','status':'completed','output':[{$text}]}", "not a response");
+		Refuses("not JSON", "nope", "JSON");
+		Refuses("two calls with one id", "{'status':'completed','output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{}'},{'type':'function_call','call_id':'c','name':'g','arguments':'{}'}]}", "could not be read");
+		Refuses("arguments cut off in a finished reply", "{'status':'completed','output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{'}]}", "could not be read");
+
+		cut := Responses()->ParseBody(Q("{'status':'incomplete','incomplete_details':{'reason':'max_output_tokens'},'output':[{'type':'function_call','call_id':'c','name':'f','arguments':'{'}]}"));
+		Check("a reply cut at the limit", cut->IsOk() & cut->GetStopReason()->Equals("length"));
+		Check("runs nothing", cut->GetToolCalls()->Size() = 0);
+		filtered := Responses()->ParseBody(Q("{'status':'incomplete','incomplete_details':{'reason':'content_filter'},'output':[{$text}]}"));
+		Fails("filtered", filtered, AiStatus->Kind->REFUSED, "content filter");
+		refused := Responses()->ParseBody(Q("{'status':'completed','output':[{'type':'message','role':'assistant','content':[{'type':'refusal','refusal':'No.'}]}]}"));
+		Fails("a refusal", refused, AiStatus->Kind->REFUSED, "content filter");
+		Says("with its words", refused->GetText(), "No.");
+
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad request','type':'invalid_request_error'}}"));
+		Fails("an HTTP error", Responses()->Generate("hi"), AiStatus->Kind->HTTP, "bad request");
+		Push("{'error':{'message':'overloaded'}}");
+		Fails("an error in a 200", Responses()->Generate("hi"), AiStatus->Kind->PROTOCOL, "overloaded");
+		Mock->Push(401, "application/json", Q("{'error':{'message':'bad key test-key'}}"));
+		refused := Responses()->Generate("hi");
+		Check("a key a server quotes is struck", refused->GetError()->Find("test-key") < 0);
+	}
+
+	function : ResponsesUnsupported() ~ Nil {
+		"-- Responses: what cannot be said is not sent"->PrintLine();
+		before := Mock->Count();
+		seed := AiRequest->New("hi");
+		seed->GetOptions()->SetSeed(1);
+		Fails("a seed", Responses()->Generate(seed), AiStatus->Kind->UNSUPPORTED, "seed");
+		stop := AiRequest->New("hi");
+		stop->GetOptions()->SetStop(["x"]);
+		Fails("stop strings", Responses()->Generate(stop), AiStatus->Kind->UNSUPPORTED, "stop");
+		maps := AiRequest->New("hi");
+		maps->AddHostedTool(AiHostedTool->Maps());
+		Fails("maps", Responses()->Generate(maps), AiStatus->Kind->UNSUPPORTED, "maps");
+		audio := Vector->New()<AiPart>;
+		audio->AddBack(AiPart->Audio("audio/wav", "riff"->ToByteArray()));
+		conversation := AiConversation->New();
+		conversation->AddUserParts(audio);
+		Fails("audio", Responses()->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "audio");
+		both := AiRequest->New("hi");
+		both->GetOptions()->SetThinking(false)->SetEffort("high");
+		Fails("thinking off with an effort", Responses()->Generate(both), AiStatus->Kind->CONFIG, "effort");
+		bare := OpenAIModel->New("m", Nil);
+		bare->SetEndpoint(AiEndpoint->New("https://example.invalid/v1"));
+		Fails("no key for another host", bare->Generate("hi"), AiStatus->Kind->CONFIG, "key");
+		Check("nothing went out", Mock->Count() = before);
+	}
+
+	function : ResponsesStream() ~ Nil {
+		"-- Responses: streamed"->PrintLine();
+		reasoning := "{'type':'reasoning','id':'rs_1','summary':[{'type':'summary_text','text':'Hmm.'}]}";
+		message := Message("Hello world");
+		call := "{'type':'custom_tool_call','id':'ctc_1','call_id':'call_9','name':'run_sql','input':'SELECT 9'}";
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m-2026','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'reasoning','id':'rs_1','summary':[]}");
+		events += Event("response.reasoning_summary_text.delta", "'item_id':'rs_1','output_index':0,'summary_index':0,'delta':'Hmm.'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$reasoning}");
+		events += Event("response.output_item.added", "'output_index':1,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':1,'content_index':0,'delta':'Hello '");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':1,'content_index':0,'delta':'world'");
+		events += Event("response.output_item.done", "'output_index':1,'item':{$message}");
+		events += Event("response.output_item.added", "'output_index':2,'item':{'type':'custom_tool_call','id':'ctc_1','call_id':'call_9','name':'run_sql','input':''}");
+		events += Event("response.custom_tool_call_input.delta", "'item_id':'ctc_1','output_index':2,'delta':'SELECT 9'");
+		events += Event("response.output_item.done", "'output_index':2,'item':{$call}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m-2026','output':[{$reasoning},{$message},{$call}],'usage':{'input_tokens':5,'output_tokens':6}}");
+
+		PushEvents(events);
+		request := AiRequest->New("hi");
+		request->AddTool(Sql());
+		reply := Read(Responses()->Stream(request));
+		Check("the stream worked", reply->IsOk());
+		Says("the pieces of the text", @pieces, "Hello world");
+		Says("the reply's text", reply->GetText(), "Hello world");
+		Says("the pieces of the thinking", @thoughts, "Hmm.");
+		Says("the call comes last", @kinds, "tool_call;");
+		Says("why it stopped", reply->GetStopReason(), "tool_calls");
+		Says("the id", reply->GetId(), "resp_1");
+		Says("the model that answered", reply->GetModel(), "m-2026");
+		Check("the usage", reply->GetInputTokens() = 5);
+		Check("the call's text", reply->GetToolCalls()->Size() = 1 & reply->GetToolCalls()->Get(0)->IsTextInput());
+		Says("asked to stream", At(Mock->Sent(), "stream"), "true");
+
+		again := Read(Responses()->ParseStream(Q(events)));
+		Says("ParseStream reads the same", again->GetText(), "Hello world");
+
+		head := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','output':[]}");
+		head += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		head += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'Half'");
+		PushEvents(head);
+		reply := Read(Responses()->Stream("hi"));
+		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");
+		Says("what it gave was handed out", @pieces, "Half");
+
+		PushEvents(head + "event: error\ndata: {'type':'error','message':'boom','code':'server_error'}\n\n");
+		Fails("an error event", Read(Responses()->Stream("hi")), AiStatus->Kind->PROTOCOL, "boom");
+
+		PushEvents(head + Event("response.failed", "'response':{'id':'resp_1','status':'failed','error':{'code':'x','message':'sunk'},'output':[]}"));
+		Fails("a failed response", Read(Responses()->Stream("hi")), AiStatus->Kind->PROTOCOL, "sunk");
+
+		PushEvents(head + Event("response.completed", "'response':{'id':'resp_1','status':'completed','output':[]}"));
+		Check("an end that lost what was said is not a reply", <>Read(Responses()->Stream("hi"))->IsOk());
+
+		# a gateway that sends the text in the finished response only: it is handed out all the same
+		only := Message("Hello");
+		PushEvents(Event("response.completed", "'response':{'id':'resp_1','status':'completed','output':[{$only}]}"));
+		reply := Read(Responses()->Stream("hi"));
+		Says("text that came with the finished response alone", reply->GetText(), "Hello");
+		Says("and its pieces", @pieces, "Hello");
+
+		Mock->Push(500, "application/json", Q("{'error':{'message':'down'}}"));
+		no_retry := Responses();
+		no_retry->SetEndpoint(Endpoint()->SetRetries(0));
+		failed := no_retry->Stream("hi");
+		Check("no piece from a failed stream", <>failed->HasNext());
+		Fails("its error", failed->GetReply(), AiStatus->Kind->HTTP, "down");
+	}
+
+	# ----- Chat Completions
+	function : Completion(message : String, finish : String) ~ String {
+		return "{'id':'chatcmpl_1','object':'chat.completion','model':'m-2026','system_fingerprint':'fp_1','choices':[{'index':0,'message':{$message},'finish_reason':'{$finish}'}],'usage':{'prompt_tokens':9,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2},'completion_tokens_details':{'reasoning_tokens':1}}}";
+	}
+
+	function : ChatWhole() ~ Nil {
+		"-- Chat: a whole reply"->PrintLine();
+		Push("{'id':'chatcmpl_1','object':'chat.completion','model':'m-2026','choices':[{'index':0,'message':{'role':'assistant','content':'A','reasoning_content':'because','annotations':[{'type':'url_citation','url_citation':{'url':'https://example.com/b','title':'B','start_index':0,'end_index':1}}]},'logprobs':{'content':[{'token':'A','logprob':-0.25}]},'finish_reason':'stop'},{'index':1,'message':{'role':'assistant','content':'B'},'finish_reason':'stop'}],'usage':{'prompt_tokens':9,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2},'completion_tokens_details':{'reasoning_tokens':1}}}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetCandidateCount(2);
+		reply := Chat()->Generate(request);
+		Check("the call worked", reply->IsOk());
+		Says("the text", reply->GetText(), "A");
+		Says("what the server says it thought", reply->GetThinking(), "because");
+		Says("the raw stop reason", reply->GetRawStopReason(), "stop");
+		Says("the id", reply->GetId(), "chatcmpl_1");
+		Check("the usage", reply->GetInputTokens() = 9 & reply->GetCacheReadTokens() = 2 & reply->GetReasoningTokens() = 1);
+		Check("the citation", reply->GetCitations()->Size() = 1);
+		Check("the log probabilities", reply->GetLogprobs()->Size() = 1);
+		Check("the other answer", reply->GetCandidates()->Size() = 1);
+		if(reply->GetCandidates()->Size() = 1) {
+			Says("its text", reply->GetCandidates()->Get(0)->GetText(), "B");
+		};
+		Says("two were asked for", At(Mock->Sent(), "n"), "2");
+
+		Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'custom','custom':{'name':'run_sql','input':'SELECT 3'}},{'id':'c2','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}", "tool_calls"));
+		reply := Chat()->Generate("hi");
+		calls := reply->GetToolCalls();
+		Check("a custom and a function call", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Check("one takes text", calls->Get(0)->IsTextInput() & <>calls->Get(1)->IsTextInput());
+			Says("its text", calls->Get(0)->GetInput(), "SELECT 3");
+		};
+
+		Push(Completion("{'role':'assistant','content':null,'audio':{'id':'audio_1','data':'aGk=','transcript':'hi there','expires_at':5}}", "stop"));
+		spoken := Chat()->Generate("say hi");
+		Says("audio's transcript is the text", spoken->GetText(), "hi there");
+		Check("and its sound is media", spoken->GetMedia()->Size() = 1);
+		conversation := AiConversation->New();
+		conversation->AddUser("say hi");
+		conversation->AddAssistant(spoken, "openai");
+		conversation->AddUser("again");
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		Chat()->Generate(AiRequest->New(conversation));
+		Says("the audio is referred to", At(Mock->Sent(), "messages/1/audio/id"), "audio_1");
+		Says("in place of its transcript", At(Mock->Sent(), "messages/1/content"), "<none>");
+
+		Fails("a choice with no message", Chat()->ParseBody(Q("{'choices':[{'index':0,'finish_reason':'stop'}]}")), AiStatus->Kind->PROTOCOL, "message");
+		Fails("a custom call with no text", Chat()->ParseBody(Q(Completion("{'role':'assistant','tool_calls':[{'id':'c','type':'custom','custom':{'name':'f'}}]}", "tool_calls"))), AiStatus->Kind->PROTOCOL, "custom");
+		Fails("a usage that is not counts", Chat()->ParseBody(Q("{'choices':[{'message':{'content':'x'},'finish_reason':'stop'}],'usage':{'prompt_tokens':1.5}}")), AiStatus->Kind->PROTOCOL, "usage");
+	}
+
+	function : ChatRequest() ~ Nil {
+		"-- Chat: what goes out"->PrintLine();
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(AiPart->Text("look"));
+		parts->AddBack(AiPart->ImageUrl("https://example.com/a.png"));
+		parts->AddBack(AiPart->Image("image/png", "png"->ToByteArray()));
+		parts->AddBack(AiPart->Audio("audio/mpeg", "mp3"->ToByteArray()));
+		parts->AddBack(AiPart->Document("application/pdf", "%PDF"->ToByteArray()));
+		parts->AddBack(AiPart->FileRef("file_1", Nil));
+		conversation := AiConversation->New();
+		conversation->SetSystem("Be brief.");
+		conversation->AddUserParts(parts);
+		request := AiRequest->New(conversation);
+		request->AddTool(Weather()->SetStrict(false));
+		request->AddTool(Sql());
+		options := request->GetOptions();
+		options->SetMaxTokens(50)->SetTemperature(0.0)->SetTopP(0.5)->SetSeed(7)->SetStop(["END"])->SetEffort("none");
+		options->SetVerbosity("high")->SetFrequencyPenalty(0.5)->SetPresencePenalty(0.25)->SetLogprobs(3);
+		options->SetToolChoice("run_sql")->SetParallelToolCalls(true)->SetSchema("answer", Schema());
+		request->SetStore(true);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		reply := Chat()->Generate(request);
+		Check("the call worked", reply->IsOk());
+
+		sent := Mock->Sent();
+		Says("the path", Mock->Path(), "/v1/chat/completions");
+		Says("the system prompt", At(sent, "messages/0/role"), "system");
+		Says("text", At(sent, "messages/1/content/0/type"), "text");
+		Says("an image by address", At(sent, "messages/1/content/1/image_url/url"), "https://example.com/a.png");
+		Says("an image by bytes", At(sent, "messages/1/content/2/image_url/url"), "data:image/png;base64,cG5n");
+		Says("audio", At(sent, "messages/1/content/3/input_audio/format"), "mp3");
+		Says("a document", At(sent, "messages/1/content/4/file/filename"), "document.pdf");
+		Says("an uploaded file", At(sent, "messages/1/content/5/file/file_id"), "file_1");
+		Says("max tokens", At(sent, "max_completion_tokens"), "50");
+		Says("seed", At(sent, "seed"), "7");
+		Says("stop", At(sent, "stop/0"), "END");
+		Says("effort", At(sent, "reasoning_effort"), "none");
+		Says("verbosity", At(sent, "verbosity"), "high");
+		Says("penalty", At(sent, "frequency_penalty"), "0.5");
+		Says("logprobs", At(sent, "logprobs"), "true");
+		Says("top logprobs", At(sent, "top_logprobs"), "3");
+		Says("strict off", At(sent, "tools/0/function/strict"), "false");
+		Says("a custom tool", At(sent, "tools/1/custom/format/grammar/syntax"), "regex");
+		Says("the choice", At(sent, "tool_choice/custom/name"), "run_sql");
+		Says("parallel", At(sent, "parallel_tool_calls"), "true");
+		Says("the schema", At(sent, "response_format/json_schema/name"), "answer");
+		Says("stored", At(sent, "store"), "true");
+
+		# a custom call and its result go back
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->FromText("c1", "run_sql", "SELECT 4"));
+		history := AiConversation->New();
+		history->AddUser("go");
+		history->AddAssistant(AiReply->New("", calls, "tool_calls", 0, 0), "openai");
+		history->AddToolResult("c1", "run_sql", "4", false);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		Chat()->Generate(AiRequest->New(history));
+		sent := Mock->Sent();
+		Says("a custom call", At(sent, "messages/1/tool_calls/0/custom/input"), "SELECT 4");
+		Says("its result", At(sent, "messages/2/tool_call_id"), "c1");
+	}
+
+	function : ChatUnsupported() ~ Nil {
+		"-- Chat: what cannot be said is not sent"->PrintLine();
+		before := Mock->Count();
+		previous := AiRequest->New("hi");
+		previous->SetPreviousReplyId("r");
+		Fails("a previous reply", Chat()->Generate(previous), AiStatus->Kind->UNSUPPORTED, "previous_reply_id");
+		thinking := AiRequest->New("hi");
+		thinking->GetOptions()->SetThinking(true);
+		Fails("thinking", Chat()->Generate(thinking), AiStatus->Kind->UNSUPPORTED, "thinking");
+		hosted := AiRequest->New("hi");
+		hosted->AddHostedTool(AiHostedTool->WebSearch());
+		Fails("a hosted tool", Chat()->Generate(hosted), AiStatus->Kind->UNSUPPORTED, "hosted_tools");
+
+		Fails("audio by address", Chat()->Generate(Asks(AiPart->Read("audio", Nil, "audio/wav", Nil, "https://example.com/a.wav", Nil))), AiStatus->Kind->UNSUPPORTED, "audio");
+		Fails("audio that is not wav or mp3", Chat()->Generate(Asks(AiPart->Audio("audio/ogg", "o"->ToByteArray()))), AiStatus->Kind->UNSUPPORTED, "wav");
+		Fails("a document by address", Chat()->Generate(Asks(AiPart->DocumentUrl("https://example.com/a.pdf"))), AiStatus->Kind->UNSUPPORTED, "document");
+
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("c", "get_weather", Nil));
+		conversation->AddAssistant(AiReply->New("", calls, "tool_calls", 0, 0), "openai");
+		result := AiPart->ToolResult("c", "get_weather", "see", false);
+		result->AddPart(AiPart->Image("image/png", "png"->ToByteArray()));
+		conversation->AddToolResult(result);
+		Fails("media in a tool result", Chat()->Generate(AiRequest->New(conversation)), AiStatus->Kind->UNSUPPORTED, "media");
+
+		count := AiRequest->New("hi");
+		count->GetOptions()->SetCandidateCount(2);
+		Fails("candidates in a stream", Chat()->Stream(count)->GetReply(), AiStatus->Kind->UNSUPPORTED, "candidate_count");
+		Check("nothing went out", Mock->Count() = before);
+	}
+
+	function : Asks(part : AiPart) ~ AiRequest {
+		parts := Vector->New()<AiPart>;
+		parts->AddBack(part);
+		conversation := AiConversation->New();
+		conversation->AddUserParts(parts);
+		return AiRequest->New(conversation);
+	}
+
+	# a member of the sent stream_options by the kind of JSON value it is
+	function : StreamOption(name : String) ~ String {
+		options := Mock->Sent()->Get("stream_options");
+		if(options <> Nil) {
+			value := options->Get(name);
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->TRUE) {
+					return "true";
+				};
+				if(value->GetType() = JsonElement->JsonType->FALSE) {
+					return "false";
+				};
+				return "not a boolean";
+			};
+		};
+		return "<none>";
+	}
+
+	function : AudioType(reply : AiReply) ~ String {
+		parts := reply->GetParts();
+		each(i : parts) {
+			if(parts->Get(i)->GetKind() = AiPart->Kind->AUDIO) {
+				return parts->Get(i)->GetMediaType();
+			};
+		};
+		return "<no audio: {$reply->GetError()}>";
+	}
+
+	function : Chunk(delta : String, finish : String) ~ String {
+		return "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[{'index':0,'delta':{$delta},'finish_reason':{$finish}}]}\n\n";
+	}
+
+	function : ChatStream() ~ Nil {
+		"-- Chat: streamed"->PrintLine();
+		events := Chunk("{'role':'assistant','content':''}", "null");
+		events += Chunk("{'content':'Hel'}", "null");
+		events += Chunk("{'content':'lo'}", "null");
+		events += Chunk("{'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'get_weather','arguments':''}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':0,'function':{'arguments':'{\\'city\\':\\'Oslo\\'}'}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':1,'id':'c2','type':'custom','custom':{'name':'run_sql','input':'SELECT '}}]}", "null");
+		events += Chunk("{'tool_calls':[{'index':1,'custom':{'input':'5'}}]}", "null");
+		events += Chunk("{}", "'tool_calls'");
+		events += "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[],'usage':{'prompt_tokens':3,'completion_tokens':2}}\n\n";
+		events += "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Chat()->Stream("hi"));
+		Check("the stream worked", reply->IsOk());
+		Says("the pieces", @pieces, "Hello");
+		Says("the calls come last", @kinds, "tool_call;tool_call;");
+		Check("the usage", reply->GetInputTokens() = 3 & reply->GetOutputTokens() = 2);
+		Says("the id", reply->GetId(), "chatcmpl_2");
+		calls := reply->GetToolCalls();
+		Check("two calls", calls->Size() = 2);
+		if(calls->Size() = 2) {
+			Says("the arguments", calls->Get(0)->GetArgument("city"), "Oslo");
+			Says("the custom text", calls->Get(1)->GetInput(), "SELECT 5");
+		};
+		Says("asked to stream", At(Mock->Sent(), "stream"), "true");
+		Says("with the usage", At(Mock->Sent(), "stream_options/include_usage"), "true");
+
+		again := Read(Chat()->ParseStream(Q(events)));
+		Says("ParseStream reads the same", again->GetText(), "Hello");
+
+		# what a request says about stream_options stands; usage is asked for only when it says nothing of it
+		model := Chat();
+		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_usage\":false}"));
+		PushEvents(events);
+		Check("a stream with no usage asked for is read", Read(model->Stream("hi"))->IsOk());
+		Says("the caller's include_usage stands, a boolean", StreamOption("include_usage"), "false");
+		model := Chat();
+		model->GetOptions()->Set("stream_options", JsonParser->TextToElement("{\"include_obfuscation\":false}"));
+		PushEvents(events);
+		Read(model->Stream("hi"));
+		Says("another stream option keeps the usage, a boolean", StreamOption("include_usage"), "true");
+		Says("and goes with it", StreamOption("include_obfuscation"), "false");
+
+		# a reply that only spoke: its transcript is its text, a piece at a time as it is in the whole reply
+		events := Chunk("{'role':'assistant','audio':{'id':'audio_1','transcript':'Hel'}}", "null");
+		events += Chunk("{'audio':{'transcript':'lo','data':'aGk='}}", "null");
+		events += Chunk("{'audio':{'expires_at':5}}", "null");
+		events += Chunk("{}", "'stop'");
+		events += "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Chat()->Stream("hi"));
+		Says("a spoken reply's text", reply->GetText(), "Hello");
+		Says("and its pieces", @pieces, "Hello");
+
+		# the audio is what the request asked for: a wav only when it says nothing
+		Says("audio of no stated format", AudioType(reply), "audio/wav");
+		model := Chat();
+		model->GetOptions()->Set("audio", JsonParser->TextToElement("{\"voice\":\"alloy\",\"format\":\"mp3\"}"));
+		PushEvents(events);
+		Says("a streamed reply's mp3", AudioType(Read(model->Stream("hi"))), "audio/mpeg");
+		Push("{'id':'c','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':null,'audio':{'id':'audio_2','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}]}");
+		Says("a whole reply's mp3", AudioType(model->Generate("hi")), "audio/mpeg");
+		spoken_choice := "{'index':@,'message':{'role':'assistant','content':null,'audio':{'id':'audio_@','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}";
+		first_choice := spoken_choice->ReplaceAll("@", "0");
+		second_choice := spoken_choice->ReplaceAll("@", "1");
+		Push("{'id':'c','object':'chat.completion','model':'m','choices':[{$first_choice},{$second_choice}]}");
+		reply := model->Generate("hi");
+		Check("two spoken choices", reply->GetCandidates()->Size() = 1);
+		if(reply->GetCandidates()->Size() = 1) {
+			Says("the other choice's mp3 too", AudioType(reply->GetCandidates()->Get(0)), "audio/mpeg");
+		};
+		model->GetOptions()->Set("audio", JsonParser->TextToElement("{\"voice\":\"alloy\",\"format\":\"pcm16\"}"));
+		PushEvents(events);
+		Says("raw samples", AudioType(Read(model->Stream("hi"))), "audio/pcm");
+
+		# a worker that goes on from a reply by its id has no call in its history: the tool says what it is
+		conversation := AiConversation->New();
+		conversation->AddToolResult("call_q", "query", "3 rows", false);
+		conversation->AddToolResult("call_w", "weather", "Rain", false);
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		request->AddTool(AiToolSpec->New("query", "SQL", Nil)->SetGrammar("regex", "SELECT .*"));
+		request->AddTool(AiToolSpec->New("weather", "Weather", Nil));
+		body := OpenAIModel->New("gpt-6-luna", "test-key")->BuildBody(request);
+		Says("a grammar tool's result by reply id", At(body, "input/0/type"), "custom_tool_call_output");
+		Says("a function's stays one", At(body, "input/1/type"), "function_call_output");
+
+		# and so for a tool written out by hand, on the request or on the model
+		raw := "[{\"type\":\"custom\",\"name\":\"raw_query\"},{\"type\":\"function\",\"name\":\"raw_weather\",\"parameters\":{\"type\":\"object\"}}]";
+		conversation := AiConversation->New();
+		conversation->AddToolResult("call_r", "raw_query", "1 row", false);
+		conversation->AddToolResult("call_f", "raw_weather", "Sun", false);
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(raw));
+		request->GetOptions()->SetToolChoice("raw_query");
+		body := OpenAIModel->New("gpt-6-luna", "test-key")->BuildBody(request);
+		Says("a raw custom tool's result", At(body, "input/0/type"), "custom_tool_call_output");
+		Says("a raw function's", At(body, "input/1/type"), "function_call_output");
+		Says("and a raw custom tool asked for by name", At(body, "tool_choice/type"), "custom");
+		by_hand := OpenAIModel->New("gpt-6-luna", "test-key");
+		by_hand->GetOptions()->Set("tools", JsonParser->TextToElement(raw));
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		Says("one set on the model too", At(by_hand->BuildBody(request), "input/0/type"), "custom_tool_call_output");
+
+		PushEvents(Chunk("{'role':'assistant','content':'Half'}", "null"));
+		reply := Read(Chat()->Stream("hi"));
+		Fails("a stream cut short", reply, AiStatus->Kind->TRANSPORT, "ended before");
+		Says("what it gave was handed out", @pieces, "Half");
+
+		PushEvents(Chunk("{'role':'assistant','content':'x'}", "null") + "data: {'error':{'message':'boom'}}\n\n");
+		Fails("an error in the stream", Read(Chat()->Stream("hi")), AiStatus->Kind->PROTOCOL, "boom");
+
+		PushEvents(Chunk("{'role':'assistant','refusal':'No.'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+		reply := Read(Chat()->Stream("hi"));
+		Fails("a refusal", reply, AiStatus->Kind->REFUSED, "content filter");
+		Says("its words came", @pieces, "No.");
+	}
+
+	# ----- the factory and replay
+	function : Factory() ~ Nil {
+		"-- AiModels"->PrintLine();
+		Says("openai", Named("openai:gpt-6-luna"), "openai-responses");
+		Says("openai-chat", Named("openai-chat:gpt-6-luna"), "openai");
+		Says("anthropic", Named("anthropic:claude-sonnet-5-6"), "anthropic");
+		Says("gemini", Named("gemini:g"), "gemini");
+		Says("gemini interactions", Named("gemini-interactions:g"), "gemini-interactions");
+		Says("ollama, whose model holds a colon", Named("ollama:qwen3:8b"), "ollama");
+		made := AiModels->Open("ollama:qwen3:8b");
+		Check("its model", made->GetSettings()->Find("qwen3:8b") > -1);
+		Check("an unknown provider", AiModels->Open("nobody:m") = Nil);
+		Check("no model", AiModels->Open("openai:") = Nil);
+		Check("no provider", AiModels->Open("gpt-6-luna") = Nil);
+		Check("Nil", AiModels->Open(Nil) = Nil);
+		Check("a log that is not there", AiModels->Open("replay:no-such-log.jsonl") = Nil);
+		Check("an embedder", AiModels->OpenEmbedder("openai:text-embedding-3-small") <> Nil);
+		Check("an ollama embedder", AiModels->OpenEmbedder("ollama:nomic-embed-text") <> Nil);
+		Check("no embedder", AiModels->OpenEmbedder("anthropic:x") = Nil);
+	}
+
+	function : Named(name : String) ~ String {
+		model := AiModels->Open(name);
+		return model = Nil ? "<none>" : model->GetName();
+	}
+
+	function : Replay() ~ Nil {
+		"-- recorded and replayed"->PrintLine();
+		output := "[{'type':'reasoning','id':'rs_1','summary':[]},{'type':'custom_tool_call','id':'ctc_1','call_id':'call_7','name':'run_sql','input':'SELECT 7'}]";
+		path := "openai_http_test_log.jsonl";
+		File->Delete(path);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+
+		Push(Response(output));
+		Push(Response("[" + Message("seven") + "]"));
+		first := Turns(model);
+		Says("recorded", first, "SELECT 7|seven");
+		Check("saved", log->Save(path));
+
+		before := Mock->Count();
+		replay := AiModels->Open("replay:{$path}");
+		Check("the replay opens", replay <> Nil);
+		if(replay <> Nil) {
+			Says("by the recorded provider's name", replay->GetName(), "openai-responses");
+			Says("the same turns", Turns(replay), "SELECT 7|seven");
+		};
+		Check("with nothing sent", Mock->Count() = before);
+		File->Delete(path);
+	}
+
+	# a call, its result, and the answer
+	# ----- a key too short to be told from a word
+	function : Keyed(model : AiModel, key : String) ~ AiModel {
+		model->SetEndpoint(Endpoint()->SetKey(key)->SetRetries(0));
+		return model;
+	}
+
+	function : ShortKeys() ~ Nil {
+		"-- a short key and the answer's words"->PrintLine();
+		said := Completion("{'role':'assistant','content':'ollama runs ollama','tool_calls':[{'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'ollama\\'}'}}]}", "tool_calls");
+		Push(said);
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("the key went out", Mock->Auth(), "Bearer ollama");
+		Says("whole chat: the words stay", reply->GetText(), "ollama runs ollama");
+		Check("one call", reply->GetToolCalls()->Size() = 1);
+		if(reply->GetToolCalls()->Size() = 1) {
+			Says("and its arguments", reply->GetToolCalls()->Get(0)->GetArgument("city"), "ollama");
+		};
+		Says("and the raw form", At(reply->GetRaw(), "choices/0/message/content"), "ollama runs ollama");
+
+		events := Chunk("{'role':'assistant','content':'oll'}", "null") + Chunk("{'content':'ama runs'}", "null")
+			+ Chunk("{}", "'stop'") + "data: [DONE]\n\n";
+		PushEvents(events);
+		reply := Read(Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Stream("hi"));
+		Says("streamed chat: the words stay", reply->GetText(), "ollama runs");
+		Says("and the pieces", @pieces, "ollama runs");
+
+		Push(Response("[" + Message("ollama says ollama") + "]"));
+		reply := Keyed(OpenAIModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("whole response: the words stay", reply->GetText(), "ollama says ollama");
+
+		Push("{'type':'message','id':'msg_1','role':'assistant','model':'m','content':[{'type':'text','text':'ollama here'}],'stop_reason':'end_turn','usage':{'input_tokens':1,'output_tokens':1}}");
+		reply := Keyed(AnthropicModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("Claude: the words stay", reply->GetText(), "ollama here");
+
+		Push("{'candidates':[{'content':{'role':'model','parts':[{'text':'ollama here'}]},'finishReason':'STOP'}]}");
+		reply := Keyed(GeminiModel->New("m", Nil), "ollama")->Generate("hi");
+		Says("Gemini: the words stay", reply->GetText(), "ollama here");
+
+		Push(Completion("{'role':'assistant','content':'seven77 and eight888'}", "stop"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "seven77")->Generate("hi");
+		Says("seven characters stay", reply->GetText(), "seven77 and eight888");
+		Push(Completion("{'role':'assistant','content':'seven77 and eight888'}", "stop"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "eight888")->Generate("hi");
+		Says("eight are struck", reply->GetText(), "seven77 and [redacted]");
+
+		# errors, headers and what a log keeps are as they were
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad key ollama'}}"));
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Check("an HTTP error still strikes it", <>reply->IsOk() & reply->GetError()->Has("[redacted]") & <>reply->GetError()->Has("ollama"));
+		Push("{'error':{'message':'bad key ollama'}}");
+		reply := Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Generate("hi");
+		Check("so does an error in a good answer", <>reply->IsOk() & <>reply->GetError()->Has("ollama"));
+		PushEvents(Chunk("{'role':'assistant','content':'x'}", "null") + "data: {'error':{'message':'bad key ollama'}}\n\n");
+		reply := Read(Keyed(OpenAIChatModel->New("m", Nil), "ollama")->Stream("hi"));
+		Check("and one in a stream", <>reply->IsOk() & reply->GetError()->Has("bad key") & <>reply->GetError()->Has("ollama"));
+
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(AiEndpoint->New(Endpoint()->GetUrl())->AddHeader("Authorization", "Bearer tiny12"));
+		Push(Completion("{'role':'assistant','content':'tiny12 is it'}", "stop"));
+		reply := model->Generate("hi");
+		Says("a short header credential is left in the words, as a short key is", reply->GetText(), "tiny12 is it");
+
+		recorded := Keyed(OpenAIChatModel->New("m", Nil), "ollama");
+		log := AiLog->New();
+		recorded->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'ollama runs'}", "stop"));
+		reply := recorded->Generate("hi");
+		Says("with a log, the words stay", reply->GetText(), "ollama runs");
+		wire := reply->GetResponseBody() ?? "";
+		Check("and the recorded body strikes it as before", wire->Has("[redacted] runs"));
+		recorded->SetLog(AiLog->Load(Saved(log)));
+		reply := recorded->Generate("hi");
+		Says("and in a replay", reply->IsOk() ? reply->GetText() : reply->GetError(), "ollama runs");
+	}
+
+	function : Refused(what : String, reply : AiReply, log : AiLog, secret : String) ~ Nil {
+		error := reply->IsOk() ? "answered: " + reply->GetText() : reply->GetError();
+		Check("{$what} is refused: {$error}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG
+			& error->Has("can't be replayed") & error->Has("does not keep") & <>error->Has(secret) & log->GetMismatch() <> Nil);
+	}
+
+	function : Saved(log : AiLog) ~ String {
+		path := "openai_http_test_saved.jsonl";
+		File->Delete(path);
+		Check("saved", log->Save(path));
+		return path;
+	}
+
+	# a replayed answer is the live one: its text, its tool calls' arguments, its own form, a typed answer and
+	# an agent's run, with a stand-in key however it was given, and with a value only guessed to be a secret
+	function : Replays() ~ Nil {
+		"-- a replay is the answer that was given"->PrintLine();
+		word := ["ollama", "ollama", "ollama", "janedoe01"];
+		how := ["SetKey", "the constructor", "a header", "an address parameter"];
+		each(i : how) {
+			said := "{$word[i]} runs {$word[i]}";
+			message := "{'role':'assistant','content':'{$said}','tool_calls':[{'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'{$word[i]}\\'}'}}]}";
+			request := AiRequest->New("Where does {$word[i]} run?");
+			request->AddTool(Weather());
+
+			log := AiLog->New();
+			model := Stand(i);
+			model->SetLog(log);
+			Push(Completion(message, "tool_calls"));
+			live := model->Generate(request);
+			Heard("{$how[i]}, live", live, said, word[i]);
+			model := Stand(i);
+			model->SetLog(AiLog->Load(Saved(log)));
+			Heard("{$how[i]}, replayed", model->Generate(request), said, word[i]);
+
+			log := AiLog->New();
+			model := Stand(i);
+			model->SetLog(log);
+			events := Chunk("{'role':'assistant','content':'{$said}'}", "null");
+			events += Chunk("{'tool_calls':[{'index':0,'id':'c1','type':'function','function':{'name':'get_weather','arguments':'{\\'city\\':\\'{$word[i]}\\'}'}}]}", "null");
+			PushEvents(events + Chunk("{}", "'tool_calls'") + "data: [DONE]\n\n");
+			reply := Read(model->Stream(request));
+			Says("{$how[i]}, streamed", @pieces, said);
+			model := Stand(i);
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := Read(model->Stream(request));
+			Says("{$how[i]}, a replayed stream", @pieces, said);
+			Says("{$how[i]}, and its reply", reply->GetText(), said);
+		};
+
+		# a typed answer
+		schema := JsonParser->TextToElement(Q("{'type':'object','properties':{'host':{'type':'string'}},'required':['host']}"));
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			model := Stand(0);
+			model->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':'{\\'host\\':\\'ollama\\'}'}", "stop"));
+			};
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			host := outcome->IsOk() ? At(outcome->GetValue(), "host") : outcome->GetError();
+			Says("a typed answer, pass {$pass}", host, "ollama");
+			log := AiLog->Load(Saved(log));
+		};
+
+		# an agent's run
+		registry := ToolRegistry->New();
+		registry->Add(AgentTool->New("lookup", "Looks a host up", Schema(), Lookup->New()->As(AgentToolHandler)));
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			agent := Agent->New(Stand(2), registry);
+			agent->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':'Asking ollama.','tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{\\'city\\':\\'ollama\\'}'}}]}", "tool_calls"));
+				Push(Completion("{'role':'assistant','content':'ollama is running'}", "stop"));
+			};
+			result := agent->Run("Is ollama running?");
+			Says("an agent, pass {$pass}: its answer", result->GetText(), "ollama is running");
+			arguments := "<none>";
+			said := "<none>";
+			steps := result->GetSteps();
+			if(steps->Size() > 0) {
+				results := steps->Get(0)->GetResults();
+				if(results->Size() > 0) {
+					arguments := results->Get(0)->GetArguments();
+				};
+				said := steps->Get(0)->GetReply()->GetText();
+			};
+			Check("an agent, pass {$pass}: its call's arguments: {$arguments}", arguments->Has("\"ollama\""));
+			Says("an agent, pass {$pass}: the step's words", said, "Asking ollama.");
+			log := AiLog->Load(Saved(log));
+		};
+
+		# what a log never holds: a key of 8 characters or more, and a secret the program registered
+		Redactor->Add("registered-secret-0042");
+		log := AiLog->New();
+		model := Stand(0);
+		model->SetEndpoint(Endpoint()->SetKey("eight888"));
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'eight888 and registered-secret-0042 and sk-abcdefghijklmnopqrstu'}", "stop"));
+		live := model->Generate("hi");
+		written := log->ToString();
+		Check("no long key is written", <>written->Has("eight888") & <>written->Has("registered-secret-0042")
+			& <>written->Has("sk-abcdefghijklmnopqrstu"));
+		# a call whose answer a log had to mark is recorded and refuses to replay, so that a replay never hands
+		# back a text that differs from the one given: whole, streamed, typed and in an agent's run
+		marked := ["registered-secret-0042", "sk-abcdefghijklmnopqrstu", "Authorization: Bearer 4f9a2c81d07e"];
+		each(i : marked) {
+			said := "it is {$marked[i]}";
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{$said}'}", "stop"));
+			live := model->Generate("hi");
+			Says("case {$i}: the live answer", live->GetText(), said);
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			Refused("case {$i}: a whole call", model->Generate("hi"), again, marked[i]);
+			again := AiLog->Load(Saved(log))->SetUnordered(true);
+			model->SetLog(again);
+			Refused("case {$i}: an unordered replay", model->Generate("hi"), again, marked[i]);
+
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			PushEvents(Chunk("{'role':'assistant','content':'{$said}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+			reply := Read(model->Stream("hi"));
+			Says("case {$i}: the live pieces", @pieces, said);
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			reply := Read(model->Stream("hi"));
+			Refused("case {$i}: a stream", reply, again, marked[i]);
+			Says("case {$i}: which hands out nothing", @pieces, "");
+
+			log := AiLog->New();
+			model := Stand(0);
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{\\'host\\':\\'{$marked[i]}\\'}'}", "stop"));
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			Check("case {$i}: the live typed answer", outcome->IsOk());
+			again := AiLog->Load(Saved(log));
+			model->SetLog(again);
+			outcome := StructuredCall->New(model, schema)->Ask("Where?");
+			error := outcome->IsOk() ? At(outcome->GetValue(), "host") : outcome->GetError();
+			Check("case {$i}: a typed answer is refused: {$error}", <>outcome->IsOk() & error->Has("can't be replayed"));
+
+			log := AiLog->New();
+			for(pass := 0; pass < 2; pass += 1;) {
+				agent := Agent->New(Stand(2), registry);
+				agent->SetLog(log);
+				if(pass = 0) {
+					Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{\\'city\\':\\'{$marked[i]}\\'}'}}]}", "tool_calls"));
+					Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+				};
+				result := agent->Run("Look.");
+				if(pass = 0) {
+					Says("case {$i}: the live run", result->GetText(), "done");
+					log := AiLog->Load(Saved(log));
+				}
+				else {
+					why := log->GetMismatch() ?? "<none>";
+					Check("case {$i}: an agent's replay is refused: {$why}", <>result->IsCompleted() & why->Has("can't be replayed")
+						& why->Has("does not keep") & <>why->Has(marked[i]));
+				};
+			};
+		};
+		# a key in the question alone stops nothing
+		log := AiLog->New();
+		model := Stand(0);
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'noted'}", "stop"));
+		live := model->Generate("my key is registered-secret-0042");
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("my key is registered-secret-0042");
+		Says("a key in the question alone replays", reply->IsOk() ? reply->GetText() : reply->GetError(), "noted");
+
+		# and a value only guessed, when the answer does not say it
+		log := AiLog->New();
+		model := Stand(3);
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+		live := model->Generate("hi");
+		written := log->ToString();
+		Check("nor a guess of what was asked", <>written->Has("janedoe01"));
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
+	# a Chat model that was given a stand-in key in one of its ways, or an address with a parameter that may be
+	# a secret
+	function : Stand(how : Int) ~ OpenAIChatModel {
+		port := Mock->GetPort();
+		url := "http://127.0.0.1:{$port}/v1";
+		if(how = 0) {
+			model := OpenAIChatModel->New("m", Nil);
+			model->SetEndpoint(AiEndpoint->New(url)->SetKey("ollama"));
+			return model;
+		};
+		if(how = 1) {
+			model := OpenAIChatModel->New("m", "ollama");
+			model->SetEndpoint(AiEndpoint->New(url));
+			return model;
+		};
+		if(how = 2) {
+			model := OpenAIChatModel->New("m", Nil);
+			model->SetEndpoint(AiEndpoint->New(url)->AddHeader("Authorization", "Bearer ollama"));
+			return model;
+		};
+		model := OpenAIChatModel->New("m", Nil);
+		model->SetEndpoint(AiEndpoint->New(url + "?author=janedoe01")->SetKey("test-key"));
+		return model;
+	}
+
+	function : Heard(what : String, reply : AiReply, said : String, word : String) ~ Nil {
+		if(<>reply->IsOk()) {
+			Says(what, reply->GetError(), said);
+			return;
+		};
+		Says("{$what}: the words", reply->GetText(), said);
+		city := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			city := reply->GetToolCalls()->Get(0)->GetArgument("city");
+		};
+		Says("{$what}: the arguments", city, word);
+		Says("{$what}: its own form", At(reply->GetRaw(), "choices/0/message/content"), said);
+	}
+
+	function : Turns(model : AiModel) ~ String {
+		conversation := AiConversation->New();
+		conversation->AddUser("go");
+		request := AiRequest->New(conversation);
+		request->AddTool(Sql());
+		reply := model->Generate(request);
+		if(<>reply->IsOk() | reply->GetToolCalls()->Size() <> 1) {
+			return reply->GetError() ?? "<no call>";
+		};
+		call := reply->GetToolCalls()->Get(0);
+		said := call->IsTextInput() ? call->GetInput() : "<arguments>";
+		conversation->AddAssistant(reply, model->GetName());
+		conversation->AddToolResult(call->GetId(), call->GetName(), "7", false);
+		answer := model->Generate(request);
+		if(<>answer->IsOk()) {
+			return answer->GetError();
+		};
+		text := answer->GetText();
+		return "{$said}|{$text}";
+	}
+}

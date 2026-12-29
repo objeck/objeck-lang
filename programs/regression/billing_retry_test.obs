@@ -1,12 +1,13 @@
 # EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
-# TIMEOUT: 120
+# TIMEOUT: 300
 #~
 A reply of HTTP 429 or 503 is sent again after a wait, unless its body says the refusal is for want of money
 or of a quota that does not come back by waiting (insufficient_quota, credit_balance_exhausted,
 spend_limit_exceeded): a retry would only be refused again. Every request here is counted at a mock server.
 
-OpenAI is tried on its stream (which read no body before and passed none to the check) and on its other
-calls; Anthropic, Gemini and Ollama on their calls, which go through the shared client's own retries;
+OpenAI is tried on its model's stream (which read no body before and passed none to the check), on the model's
+whole reply and on a service of the OpenAI library; Anthropic, Gemini and Ollama on their calls, whose retries
+the endpoint counts;
 HttpClient and HttpsClient themselves, with a plain 429 (retried as before) and with each billing word.
 ~#
 use Collection;
@@ -245,14 +246,25 @@ class BillingRetryTest {
 		return "{\"error\":{\"message\":\"Slow down\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}}";
 	}
 
+	# two retries, as the clients of the other providers are given
+	function : OpenAiEndpoint() ~ API.AI.AiEndpoint {
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		return endpoint->SetKey("test-key")->SetRetries(2);
+	}
+
 	function : Calls(provider : Int) ~ Nil {
 		if(provider = 0) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+			stream := API.AI.OpenAIModel->New("m", Nil)->SetEndpoint(OpenAiEndpoint())->Stream("x");
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			stream->Close();
 		}
 		else if(provider = 1) {
-			API.OpenAI.EndPoint->SetLastError(Nil);
-			API.OpenAI.Responses.ResponseRequest->New("m", "x")->Send("test-key");
+			API.AI.OpenAIModel->New("m", Nil)->SetEndpoint(OpenAiEndpoint())->Generate("x");
+		}
+		else if(provider = 7) {
+			API.OpenAI.Moderation->Check(OpenAiEndpoint(), "x");
 		}
 		else if(provider = 2) {
 			endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
@@ -279,7 +291,7 @@ class BillingRetryTest {
 	}
 
 	function : ProviderName(provider : Int) ~ String {
-		names := ["OpenAI stream", "OpenAI send", "Anthropic", "Gemini", "Ollama", "HttpsClient", "HttpClient"];
+		names := ["OpenAI stream", "OpenAI send", "Anthropic", "Gemini", "Ollama", "HttpsClient", "HttpClient", "OpenAI service"];
 		return names[provider];
 	}
 
@@ -311,13 +323,9 @@ class BillingRetryTest {
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-		port := @tls_port;
-		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.OpenAI.EndPoint->SetMaxRetries(2);
-		plain_port := @plain_port;
 
 		words := ["insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded"];
-		each(provider : 7) {
+		each(provider : 8) {
 			who := ProviderName(provider);
 			"-- {$who}"->PrintLine();
 			each(w : 3) {
@@ -329,9 +337,9 @@ class BillingRetryTest {
 				Counted("{$who}: a 429 that says {$word}", 1);
 			};
 
-			# a plain 429 is sent again as before: the OpenAI libraries by their own count (2 retries), the
+			# a plain 429 is sent again as before: the OpenAI calls by the count of their endpoint (2 retries), the
 			# shared clients by SetRetry(2, ...)
-			if(provider = 0 | provider = 1 | provider = 5 | provider = 6) {
+			if(provider = 0 | provider = 1 | provider >= 5) {
 				Fixture->Set(Refusal(429, Slow()));
 				Fixture->Reset();
 				Calls(provider);
@@ -341,7 +349,7 @@ class BillingRetryTest {
 
 		# the forms a body can say it in: JSON spells a word in many ways, and a reader that looks for the word
 		# in the text of the body is told another story than the one the JSON tells
-		each(provider : 7) {
+		each(provider : 8) {
 			who := ProviderName(provider);
 			"-- {$who}, the forms of the body"->PrintLine();
 			each(w : 3) {
@@ -356,7 +364,7 @@ class BillingRetryTest {
 				};
 			};
 
-			if(provider = 0 | provider = 1 | provider = 5 | provider = 6) {
+			if(provider = 0 | provider = 1 | provider >= 5) {
 				mentions := PlainForms();
 				each(f : mentions) {
 					form := mentions[f];

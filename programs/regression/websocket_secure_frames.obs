@@ -444,6 +444,10 @@ class SecureScriptedServer {
 				# hold the connection until the client closes
 				client->ReadByte();
 			}
+			else if(path->Equals("/late-401")) {
+				System.Concurrency.Thread->Sleep(WebSocketSecureFramesTest->Delay());
+				client->WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+			}
 			else if(path->Equals("/cut-before-blank")) {
 				client->WriteString(ok);
 			}
@@ -613,6 +617,43 @@ class WebSocketSecureFramesTest {
 	function : Fail(what : String) ~ Nil {
 		"  FAIL: {$what}"->PrintLine();
 		@failed += 1;
+	}
+
+	@delay : static : Int;
+
+	function : Delay() ~ Int {
+		return @delay;
+	}
+
+	# a rejection that arrives inside the last 50 ms of the time limit is reported as itself, not as a
+	# timeout. How long the server waits is moved until one arrives there: the connection's own time
+	# is in the limit too
+	function : LateRefusal() ~ Nil {
+		@delay := 952;
+		said := "";
+		for(i := 0; i < 12; i += 1;) {
+			ws := Open("/late-401");
+			ws->SetOpenTimeout(1000);
+			timer := System.Time.Timer->New(true);
+			connected := ws->Connect();
+			elapsed := timer->GetElapsedTime();
+			status := ws->GetStatusCode();
+			why := ws->GetStatusMessage() ?? "(no reason)";
+			said := "{$status} {$why} after {$elapsed} s";
+			if(connected | (status = 401 & why->StartsWith("timed out"))) {
+				break;
+			};
+			if(status <> 401) {
+				@delay -= 15;
+			}
+			else if(elapsed < 0.955) {
+				@delay += 6;
+			}
+			else {
+				return;
+			};
+		};
+		Fail("/late-401: a rejection inside the time limit was reported as '{$said}'");
 	}
 
 	function : Open(path : String) ~ SecureWebSocket {
@@ -1230,6 +1271,7 @@ class WebSocketSecureFramesTest {
 		thread->Execute(server);
 
 		Accepted("/good");
+		LateRefusal();
 		Refused("/cut-before-blank", "ended before the blank line");
 		Refused("/cut-mid-line", "ended before the blank line");
 		Refused("/bare-cr-blank", "a carriage return in the reply is not followed by a line feed");

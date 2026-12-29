@@ -177,23 +177,18 @@
     ## AI Integration</div>
     <h3 id="openai-realtime-api">OpenAI Realtime API</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># OpenAI Realtime API - get text AND audio responses</span>
-response <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"How many James Bond movies have been made?"</span>,
-                              <span class="t-str">"gpt-4o-realtime-preview-2025-06-03"</span>, token);
-<span class="t-kw">if</span>(response <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; response<span class="t-op">-&gt;</span>GetFirst() <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; response<span class="t-op">-&gt;</span>GetSecond() <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  <span class="t-com"># get text</span>
-  text <span class="t-op">:=</span> response<span class="t-op">-&gt;</span>GetFirst();
-  text_size <span class="t-op">:=</span> text<span class="t-op">-&gt;</span>Size();
-  <span class="t-str">"text: size={$text_size}, text='{$text}'"</span><span class="t-op">-&gt;</span>PrintLine();
+<span class="t-com"># compile with -lib openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc,sdl2</span>
+reply <span class="t-op">:=</span> <span class="t-cls">Realtime</span><span class="t-op">-&gt;</span>Respond(<span class="t-const">Nil</span>, <span class="t-str">"How many James Bond movies have been made?"</span>,
+                           <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">Models</span><span class="t-op">-&gt;</span>GPT_REALTIME_2_1_MINI());
+<span class="t-kw">if</span>(reply<span class="t-op">-&gt;</span>IsOk()) {
+  <span class="t-str">"text: '{$(reply-&gt;GetText())}'"</span><span class="t-op">-&gt;</span>PrintLine();
 
-  <span class="t-com"># get audio</span>
-  audio <span class="t-op">:=</span> response<span class="t-op">-&gt;</span>GetSecond();
-  audio_bytes <span class="t-op">:=</span> audio<span class="t-op">-&gt;</span>Get();
-  audio_bytes_size <span class="t-op">:=</span> audio_bytes<span class="t-op">-&gt;</span>Size();
-  <span class="t-str">"audio: size={$audio_bytes_size}"</span><span class="t-op">-&gt;</span>PrintLine();
-
-  <span class="t-com"># play audio</span>
-  <span class="t-str">"---\nplaying..."</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-cls">Mixer</span><span class="t-op">-&gt;</span>PlayPcm(audio_bytes, <span class="t-num">22050</span>, <span class="t-cls">AudioFormat</span><span class="t-op">-&gt;</span>SDL_AUDIO_S16LSB, <span class="t-num">1</span>);
+  <span class="t-com"># the audio is 24 kHz, 16-bit, mono PCM</span>
+  media <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>GetMedia();
+  <span class="t-kw">if</span>(media<span class="t-op">-&gt;</span>Size() &gt; <span class="t-num">0</span>) {
+    <span class="t-str">"---\nplaying..."</span><span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-cls">Mixer</span><span class="t-op">-&gt;</span>PlayPcm(media<span class="t-op">-&gt;</span>Get(<span class="t-num">0</span>)<span class="t-op">-&gt;</span>GetData(), <span class="t-num">24000</span>, <span class="t-cls">AudioFormat</span><span class="t-op">-&gt;</span>SDL_AUDIO_S16LSB, <span class="t-num">1</span>);
+  };
 };
 </code></pre>
     <p>The Gemini snippets ask models through <code>API.AI</code> and use <code>API.Google.Gemini</code> for files and caches: compile with <code>-lib gemini,ai_api,llm_util,regex,net,net_server,json,cipher,misc</code> and <code>use API.AI, API.Google.Gemini, Data.JSON, Collection;</code>.</p>
@@ -224,24 +219,28 @@ value <span class="t-op">:=</span> reply<span class="t-op">-&gt;</span>GetJson()
 bytes <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Filesystem</span>.<span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"../gemini/thirteen.png"</span>);
 bytes<span class="t-op">-&gt;</span>Size()<span class="t-op">-&gt;</span>PrintLine();
 
-image <span class="t-op">:=</span> <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">ImageQuery</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"What number is this?"</span>, bytes, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">ImageQuery</span><span class="t-op">-&gt;</span><span class="t-cls">MimeType</span><span class="t-op">-&gt;</span>PNG);
-file_query <span class="t-op">:=</span> <span class="t-cls">Collection</span>.<span class="t-cls">Pair</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"user"</span>, image)&lt;<span class="t-type">String</span>, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.ImageQuery&gt;;
+parts <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiPart&gt;;
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Text(<span class="t-str">"What number is this?"</span>));
+parts<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiPart</span><span class="t-op">-&gt;</span>Image(<span class="t-str">"image/png"</span>, bytes));
+conversation <span class="t-op">:=</span> <span class="t-cls">AiConversation</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+conversation<span class="t-op">-&gt;</span>AddUserParts(parts);
 
-response <span class="t-op">:=</span> <span class="t-cls">Response</span><span class="t-op">-&gt;</span>Respond(<span class="t-str">"gpt-4o-mini"</span>, file_query, token);
-<span class="t-kw">if</span>(response = <span class="t-const">Nil</span>) {
-  <span class="t-cls">Response</span><span class="t-op">-&gt;</span>GetLastError()<span class="t-op">-&gt;</span>ErrorLine();
+reply <span class="t-op">:=</span> <span class="t-cls">OpenAIModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"gpt-6-luna"</span>)<span class="t-op">-&gt;</span>Generate(<span class="t-cls">AiRequest</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(conversation));
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>reply<span class="t-op">-&gt;</span>IsOk()) {
+  reply<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
   <span class="t-kw">return</span>;
 };
 
-response<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
+reply<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
     <h3 id="openai-content-moderation">OpenAI Content Moderation</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Check text for policy violations — returns per-category flags and scores</span>
-result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span class="t-op">-&gt;</span>Check(<span class="t-str">"I love programming!"</span>, token);
-<span class="t-kw">if</span>(result <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  <span class="t-str">"Flagged: {$result-&gt;IsFlagged()}"</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-kw">if</span>(result<span class="t-op">-&gt;</span>IsFlagged()) {
-    score <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetScore(<span class="t-str">"violence"</span>);
+<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Check text for policy violations: per-category flags and scores</span>
+result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span class="t-op">-&gt;</span>Check(<span class="t-const">Nil</span>, <span class="t-str">"I love programming!"</span>, <span class="t-cls">API</span>.<span class="t-cls">OpenAI</span>.<span class="t-cls">Models</span><span class="t-op">-&gt;</span>OMNI_MODERATION_LATEST());
+<span class="t-kw">if</span>(result<span class="t-op">-&gt;</span>IsOk()) {
+  verdict <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>Get();
+  <span class="t-str">"Flagged: {$(verdict-&gt;IsFlagged())}"</span><span class="t-op">-&gt;</span>PrintLine();
+  <span class="t-kw">if</span>(verdict<span class="t-op">-&gt;</span>IsFlagged()) {
+    score <span class="t-op">:=</span> verdict<span class="t-op">-&gt;</span>GetScore(<span class="t-str">"violence"</span>);
     <span class="t-str">"violence score: {$score}"</span><span class="t-op">-&gt;</span>PrintLine();
   };
 };
@@ -249,17 +248,16 @@ result <span class="t-op">:=</span> <span class="t-cls">Moderation</span><span c
     <h3 id="openai-batch-processing">OpenAI Batch Processing</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Submit a batch of requests (up to 50k) for async processing at 50% cost</span>
 file_id <span class="t-op">:=</span> <span class="t-str">"file-abc123"</span>;   <span class="t-com"># upload a .jsonl of requests first</span>
-job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Create(file_id, <span class="t-str">"/v1/chat/completions"</span>, token);
-<span class="t-kw">if</span>(job <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
-  <span class="t-str">"batch id: {$job-&gt;GetId()}"</span><span class="t-op">-&gt;</span>PrintLine();
-  <span class="t-str">"status: {$job-&gt;GetStatus()}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># "validating" → "in_progress" → "completed"</span>
-};
+job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Create(<span class="t-const">Nil</span>, file_id, <span class="t-str">"/v1/chat/completions"</span>);
+<span class="t-kw">if</span>(job<span class="t-op">-&gt;</span>IsOk()) {
+  <span class="t-str">"batch id: {$(job-&gt;Get()-&gt;GetId())}"</span><span class="t-op">-&gt;</span>PrintLine();
+  <span class="t-str">"status: {$(job-&gt;Get()-&gt;GetStatus())}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># "validating", "in_progress", "completed"</span>
 
-<span class="t-com"># Poll later</span>
-job <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Get(job<span class="t-op">-&gt;</span>GetId(), token);
-<span class="t-kw">if</span>(job<span class="t-op">-&gt;</span>IsComplete()) {
-  output_file_id <span class="t-op">:=</span> job<span class="t-op">-&gt;</span>GetOutputFileId();
-  <span class="t-str">"output file: {$output_file_id}"</span><span class="t-op">-&gt;</span>PrintLine();
+  <span class="t-com"># Poll later</span>
+  later <span class="t-op">:=</span> <span class="t-cls">Batch</span><span class="t-op">-&gt;</span>Get(<span class="t-const">Nil</span>, job<span class="t-op">-&gt;</span>Get()<span class="t-op">-&gt;</span>GetId());
+  <span class="t-kw">if</span>(later<span class="t-op">-&gt;</span>IsOk() &amp; later<span class="t-op">-&gt;</span>Get()<span class="t-op">-&gt;</span>IsComplete()) {
+    <span class="t-str">"output file: {$(later-&gt;Get()-&gt;GetOutputFileId())}"</span><span class="t-op">-&gt;</span>PrintLine();
+  };
 };
 </code></pre>
     <h3 id="gemini-google-search-grounding">Gemini Google Search Grounding</h3>

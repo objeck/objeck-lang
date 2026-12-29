@@ -8,6 +8,7 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A `function` that does `x := x ?? y` inside a loop, with `x` declared before the loop, compiles into code the loader rejects (`a method called on an object of another class`); a `method` is not affected | The program does not start | Write `if(x = Nil) { x := y; };` |
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
 | `b->As(T)->ToString()` on a class type parameter that has no bound is refused (one with a bound is called as its bound) | Compile error | Assign to a local of type `T` first |
@@ -98,6 +99,9 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| `Realtime`, `LiveSession` and `ResponsesSocket` cannot pin a certificate, as `SecureWebSocket` has no way to | An endpoint with `SetCertificate` is refused for them | Trust the certificate in the system, or use HTTP calls |
+| OpenAI's image generation, shell and patch tools have no `AiHostedTool` kind | They are offered and read as raw items | `options->Set("tools", array)`; answer with `AiConversation->AddItem` |
+| A custom or computer-use call of the OpenAI models has not been checked against the live API | The shape is from the documentation | |
 | A streamed reply whose body ends only when the connection closes (no chunks, no length) is taken as whole once its finish reason has arrived, though the end of the body was not read | A connection cut just after the finish reason, or an error the server sent late, goes unnoticed | A server that frames its answer with chunks or a length, as the providers' own do |
 | A streamed interaction hands out its pieces as they arrive, and its reply joins the steps in the order of their indices | When steps arrive out of order, what `Next()` gave reads in another order than `GetReply()->GetText()` | Use the text of `GetReply()` |
 | A Gemini reply ending with `ESCALATION` or `PUP_LIMITED_DISABLED` (and `NO_IMAGE`, `IMAGE_OTHER`, `CONTINUATION`) is a success with stop reason `other`, even with no content | A refused, account-limited or cut-off answer can look like an empty success | Check `GetRaw()` for `finishReason` when the reply is empty |
@@ -114,7 +118,10 @@ goes on. Remove an entry in the change that fixes it.
 | `CachedContent->Create` leaves out a `cachedContent` member set raw on the model, without saying so | The new cache is not built on the one named | Put the text to be cached in the request |
 | A whole reply with fewer candidates than `SetCandidateCount` asked for succeeds, while a stream of the same answer fails | `Generate` and `Stream` differ on the same answer | Count the answers when the number matters: `GetCandidates()` holds those after the first |
 | `GeminiEmbedder` embeds one text or medium to a vector, and `SetTask` has `QUERY`, `DOCUMENT` and `NONE` only | No one vector for an image with its caption, and no classification, clustering or similarity task type, which the removed `Model->EmbedContent` had | Embed the parts one at a time, or derive a class from `AiEmbedder` that posts to `:embedContent` |
-| A short gateway key that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Use a key that is no protocol word |
+| A short credential in a header of the endpoint (`AddHeader`) that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Give it as the model's key, which is left in replies when under 8 characters |
+| A tool schema written by hand (the raw `tools` option) that is only a literal, such as `{"const":{"password":"..."}}`, is not read as a schema, so a value under a credential's name in it is taken for a credential sent | That value is struck from the answer of that call, such as one explaining what input is allowed | Give the literal a `type`, or declare the tool with `AiToolSpec` |
+| A Chat Completions choice with audio is sent back by the audio's ID, and the check is the provider's name, which every OpenAI-compatible endpoint shares | A conversation carried to another endpoint sends the first one's audio ID in place of the transcript, and the turn can be refused | Keep a conversation with audio output on one endpoint |
+| `AiEndpoint->GetUrl()` gives the string the endpoint holds, so changing that string in place changes the address; an open `ResponsesSocket` does not see it | The socket goes on sending to the address it was opened with | Do not edit the string; make another endpoint and open another socket |
 | `ParseBody`, which is public, does not take keys out of what it reads; only a reply that came through `Generate` is cleaned | A key in a body a program parses itself stays in the text | Pass the text through `Redactor->Scrub` |
 | A query on an endpoint's base address lands before the path the model adds (`.../v1?x=1/chat/completions`) | The server gets a wrong path | Put nothing after the path of a base address; use `AddHeader` |
 | A quote character inside a secret of an address can leave part of it in a replay's mismatch message | Part of the secret in an error text | Percent-encode it, or give the credential with `AddHeader` |
@@ -149,7 +156,7 @@ goes on. Remove an entry in the change that fixes it.
 | Agent replay does not apply the unsupported-field check a live call applies | A recorded success replays on a model that would refuse | None needed for a true replay |
 | A value of a reply under a name such as `token` or `next_token` counts as a credential, also when it is a cursor; only `page_token`, `next_page_token`, `sync_token` and `continuation_token` are kept | That call can't be replayed; the live call is not changed | Give the argument another name, such as `page_token` |
 | A log made before the paging cursor names were kept, with one in what the program sends (a prompt, a tool's schema), no longer replays | The replay stops with `replay_mismatch` | Record again |
-| A credential object whose `type` is a schema type name, such as `string`, is read as a schema | Its value is not registered, so an echo can be logged | Register it with `Redactor->Add` |
+| A credential object whose `type` is a schema type name, such as `string`, is read as a schema | Its value is not taken for a credential, so an echo can be logged | Register it with `Redactor->Add` |
 | A citation or image address is read as prose, so trailing punctuation of a token is left out | Part or all of an odd token stays in the log | None needed for usual tokens |
 | A log made by an earlier 2026.12.1 build with a link credential in a prompt no longer replays, and the mismatch shows the recorded text | The replay stops; the credential was already in that log | Record again |
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
@@ -185,6 +192,8 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel` takes a `</think>` that starts a line of an earlier answer for the end of its reasoning, also when the answer only quotes it there | A template that cuts reasoning leaves out what came before it, and the call is not refused | Keep a quoted tag off the start of a line |
 | On Linux and macOS, a graph that names weight files differing only in case (`weights.bin`, `Weights.bin`) has them taken for one file by `LocalTextModel`'s identity | The first recorded or replayed call fails, though nothing changed | Give the files names that differ in more than case |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
+| A gateway that puts a credential of its own in a `response.failed` reply (an upstream token the program never gave) has it in `GetResponseBody()` of a recorded call: only known credentials are struck from the live body | An application that prints the body prints it | Do not print the body of a failed call where others can read it |
+| A log compares a Chat Completions turn by its raw completion and provider, not by the endpoint it came from, which decides whether `reasoning_content` is sent back | A replayed tool continuation whose earlier reply was rebuilt with `ParseBody` can answer from the log where a live call would send other reasoning | Build the conversation from live or replayed replies |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)
 
@@ -403,3 +412,32 @@ goes on. Remove an entry in the change that fixes it.
 | The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
 | Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
 | `VoiceAudio->Save` truncates the file it replaces before it writes the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
+
+## OpenAI adapter
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A key a service echoes in two halves across a paused turn is masked in the result but stays in two pieces in each step's reply and in the log; replaying may join them | Only if a service echoes your key in pieces | Treat logs as sensitive |
+| `System.Time.Timer->GetElapsedTime` stops the timer on its first read, and its doc does not say so | A timing loop never ends | Read the runtime property `runtime.uptime_ms`, or use a new timer |
+| The older Gemini corpora calls (`-lib gemini`) and `-lib inference` use `HttpsClient->QuickPost` or `HttpClient->QuickPost`, not the shared AI request path | A redirect to another server would still be followed with the body there; the corpora address is fixed to Google | Use a client of your own with the address of a server you trust |
+| A time limit, `StoredResponse->Wait` included, does not cover the name lookup: the socket calls the system resolver before the deadline applies | A call can outlast its timeout while DNS is slow or down | None; bounding it is VM work (`win32.cpp`, `posix.h`) |
+| A chat stream that sent a spoken transcript before written text would hand out both | Only if a service sends both, in that order; OpenAI is not known to | Read `GetReply()->GetText()`, which is right |
+| `GetRequestBody()` masks prose that reads like a credential, `Bearer instrument` among it | A recorded prompt that defines such a phrase loses it in the kept request; what is sent and the reply are right | Keep your own copy of the prompt |
+| A short header credential written with two spaces (`Bearer  test`) is not taken for a stand-in | A reply that quotes that header has the phrase struck | Use one space |
+| An endpoint's credential header changed while a call is in flight is struck from that call's reply, though it was never sent | Only if the reply holds the new value's words | None needed in normal use |
+| No test puts the new header value in the reply of the call during which it changed | It would fail today, see the row above | None needed by a user |
+| A key a service echoes in two halves over two Responses text blocks is masked in the reply but stays in two pieces in `GetResponseBody()` | Only with a recorded call and a service that echoes your key | Do not print `GetResponseBody()` where others can read it |
+| A Chat Completions turn that holds both written text and different spoken audio is sent back as the audio reference alone | Written words the audio did not say drop out of the model's history; OpenAI is not known to reply with both | Add the text to the next message yourself |
+| A redirect written as `//other.host/path` is read as a path on the same server | The request is sent there again, to a wrong path; nothing goes to the other host. Only with a gateway that writes it so | Set the endpoint to the new address |
+| `Retry-After` is read as seconds or the current HTTP date form only | A gateway that sends an obsolete date form gets no retry | None needed for the providers known |
+| A download is held twice as it is read, as in 2026.12.0, and more while the receive buffer grows by doubling (2026.12.0 read a known length into one array) | A large `OpenAIFiles->Download` can run out of memory on a small machine, which ends the program | Give the worker room for three times the file. Avoiding it takes a download to a file, or a VM call that shortens an array |
+| A Responses gateway that opens a text part with words already in `response.content_part.added` hands a stream only the deltas after it | `GetText()` holds all of it, the pieces of the stream lack the opening; OpenAI opens a part empty | Read `GetReply()->GetText()` |
+| No test reads a body over 256 MB through the OpenAI download | A limit put back on that path would go unnoticed | None needed by a user |
+| A Responses gateway that streams one text block and gives a second only in the completed event: the stream does not hand out the second | `GetReply()->GetText()` holds both, the pieces of the stream only the first; OpenAI streams every block | Read `GetReply()->GetText()` |
+| A replay does not see a custom tool declared only in the model's raw `tools` option when it compares a result's kind | A log recorded with a result given by id, replayed with the same result given from a function call, is taken as the same request | Declare the tool with `SetTextInput()` |
+| A batch file that the program uploads is not checked for a hosted server's credential before it goes over plain http | Only with a remote `http` gateway and MCP tools inside an uploaded JSON Lines batch | Use `https`, or leave hosted credentials out of batch lines |
+| The routing-header test does not check the reply's text | A reply cleanup that struck the routing word would pass the test | None needed by a user |
+| On Anthropic and Gemini, a tool declared only in the raw `tools` option cannot be chosen by name or required | The call fails before anything is sent: "not one of the request's tools" or "offers no tool" | Declare the tool with `AddTool` |
+| A service call whose successful body stops short on the endpoint's read timeout, with no overall limit, reports `TRANSPORT` | A file download or other service call that stalls looks like a broken connection, not a timeout | Treat `TRANSPORT` with a "cut off" message as retryable too |
+| A request's own raw `tools` list takes the place of its typed tools on Anthropic, Ollama, Gemini and Chat Completions (the Responses API gets both) | Tools added with `AddTool` are not offered when the same request sets raw `tools`; on Anthropic and Gemini, naming one in `tool_choice` then fails at the server, not before sending | Put every tool in one of the two lists |
+| `StoredResponse->Wait` takes a poll that fails on the endpoint's own read timeout within 50 ms of the wait's end as the wait running out | It returns the last `queued` reply as a success instead of the timeout; only with the two limits that close together | Give `Wait` a limit well above the endpoint's timeout, and check `GetRawStopReason()` |

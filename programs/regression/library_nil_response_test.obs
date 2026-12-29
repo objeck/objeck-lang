@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,json,net,net_server,cipher,misc
 #~
 A request that gets no answer must not dereference Nil, tested offline against a
 closed local port (no key, no network).
@@ -7,11 +7,12 @@ Defects this guards:
 - OpenAI Files->Retrieve chained QuickGet(...)->GetContent(), Files->Create read
   response->GetCode(), and Speech->Speak read response->GetType(), all with no
   Nil check, so a refused connection ended the program instead of returning the
-  library's failure value with the last error set.
+  library's failure value with the reason.
 - WebDownloader's worker threads (Downloader) chained QuickGet(...)->GetContent().
 ~#
 
 use Collection, Web.HTTP;
+use API.AI;
 
 class LibraryNilResponseTest {
   @failures : static : Int;
@@ -26,13 +27,10 @@ class LibraryNilResponseTest {
     };
   }
 
-  function : Same(a : String, b : String) ~ Bool {
-    return a <> Nil & a->Equals(b);
-  }
-
-  function : HasError(text : String) ~ Bool {
-    err := API.OpenAI.EndPoint->GetLastError();
-    return err <> Nil & err->Find(text) > -1;
+  # no answer: a TRANSPORT failure that says why
+  function : NoAnswer(read : AiStatus) ~ Bool {
+    error := read->GetError();
+    return <>read->IsOk() & read->GetKind() = AiStatus->Kind->TRANSPORT & error <> Nil & error->Size() > 0;
   }
 
   function : Main(args : String[]) ~ Nil {
@@ -52,22 +50,19 @@ class LibraryNilResponseTest {
   function : TestClosedPort() ~ Nil {
     "-- OpenAI against a closed port --"->PrintLine();
 
-    API.OpenAI.EndPoint->SetBaseUrl("http://127.0.0.1:1");
+    closed := AiEndpoint->New("http://127.0.0.1:1")->SetKey("test-token")->SetRetries(0);
 
-    API.OpenAI.EndPoint->SetLastError(Nil);
-    content := API.OpenAI.File->Retrieve("file-1", "test-token");
-    Check("Retrieve returns Nil", content = Nil);
-    Check("Retrieve records the error", HasError("No response"));
+    content := API.OpenAI.File->Retrieve(closed, "file-1");
+    Check("Retrieve returns Nil", content->Get() = Nil);
+    Check("Retrieve records the error", NoAnswer(content));
 
-    API.OpenAI.EndPoint->SetLastError(Nil);
-    created := API.OpenAI.File->Create("a.txt", "assistants", "hello"->ToByteArray(), "test-token");
-    Check("Create returns false", <>created);
-    Check("Create records the error", HasError("No response"));
+    created := API.OpenAI.File->Create(closed, "a.txt", "assistants", "hello"->ToByteArray());
+    Check("Create fails", <>created->IsOk() & created->Get() = Nil);
+    Check("Create records the error", NoAnswer(created));
 
-    API.OpenAI.EndPoint->SetLastError(Nil);
-    audio := API.OpenAI.Audio.Speech->Speak("tts-1", "hi", "alloy", "mp3", "test-token");
-    Check("Speak returns Nil", audio = Nil);
-    Check("Speak records the error", HasError("No response"));
+    audio := API.OpenAI.Audio.Speech->Speak(closed, "speech-model", "hi", "alloy", "mp3");
+    Check("Speak returns Nil", audio->Get() = Nil);
+    Check("Speak records the error", NoAnswer(audio));
   }
 
   function : TestDownloader() ~ Nil {
