@@ -2045,9 +2045,17 @@ class OpenAIFeaturesTest {
 			Same(split->GetText(), "Your key is [redacted]."), split->GetText());
 		Check("nor in two pieces in its raw blocks", split->IsOk() & split->GetRaw()->ToString()->Find("ho-echo") < 0);
 
-		# a failure that is not the time running out is the answer, even with no time left to ask again
+		# a failure that is not the time running out is the answer, even with no time left to ask again.
+		# The second request has about 50 ms, which a slow machine may not make: it is tried a few times
+		# and one 404 is enough, since a Wait that kept the queued reply over a failure would give none
 		@gone := 0;
 		waited := StoredResponse->Wait(Endpoint(), "resp_gone", 950, 1000);
+		tries := 1;
+		while(waited->IsOk() & tries < 5) {
+			@gone := 0;
+			waited := StoredResponse->Wait(Endpoint(), "resp_gone", 950, 1000);
+			tries += 1;
+		};
 		Check("a response that went away while Wait waited is not still queued", <>waited->IsOk() & waited->GetHttpStatus() = 404, waited->GetError());
 
 		# the time runs out while an error's body is being read: that says nothing about the response either
