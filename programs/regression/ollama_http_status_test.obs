@@ -122,7 +122,9 @@ class OllamaHttpStatusTest {
 			Check("{$@mode}: {$name} says why", false);
 		}
 		else {
-			Check("{$@mode}: {$name} says '{$expect}' (said '{$error}')", error->Find(expect) > -1);
+			# what it said names the server's port, which differs from run to run, so it is not compared
+			"    {$@mode}: {$name} said '{$error}'"->ErrorLine();
+			Check("{$@mode}: {$name} says '{$expect}'", error->Find(expect) > -1);
 		};
 	}
 
