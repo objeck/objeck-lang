@@ -201,6 +201,7 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A local recording names the provider a session was opened with, not where each node ran (`ai_api_local.obs`) | A `dml` run that placed some nodes on the CPU is recorded as `dml`, and a strict replay can't tell it from one placed differently | None; it would need ONNX Runtime's profiling |
 | A stop string that is a special token is searched over the whole reply at every token (`local_models_text.obs`) | A very long reply that never meets the stop slows down as it grows | Cap the reply with `SetMaxTokens` |
 | On DirectML a graph run with a KV buffer written in place may leave the length of `position_ids` open (fixed KV, mask and `input_ids`): it is accepted, though the other lengths have to be fixed there (`kv_buffer.h`) | Nothing wrong: one position is fed a run, and the tokens are right (`kv_buffer_directml.obs`). Such a graph may run slower than one of fixed shapes | Fix the dimension with `free_dimension.<name>` |
 | No test fails if `run_shared` stops reading the guard bytes after a run that failed: the unit test calls the recovery helper directly, and the regression graph is refused by ONNX Runtime with the guards whole (`token_generator.h`, `test_kv_buffer.cpp`) | Nothing today; a later change to that path would go unnoticed. Shown once by hand with a build that damaged a guard | A test seam that damages a guard before a run |
