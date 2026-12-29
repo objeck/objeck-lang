@@ -118,7 +118,7 @@ jobs:
     name: Harden ${{ matrix.platform }}
     needs: resolve
     runs-on: ${{ matrix.os }}
-    # Above the sum of every step timeout below (354, counting both the Linux
+    # Above the sum of every step timeout below (209, counting both the Linux
     # and the macOS setup steps although a leg runs one), so a slow step hits
     # its own timeout and leaves a result file instead of the job being
     # cancelled around it. GitHub-hosted jobs stop at 360 regardless, so step
@@ -262,26 +262,6 @@ jobs:
       # missing from this checkout FAILS its step through --require; it never
       # skips.
 
-      - name: Differential regression
-        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        # Measured in run 45775388385 (968 tests): linux 32-35 min, macOS and
-        # Windows ARM64 41-42 min, and Windows x64 still working through its
-        # serial tests (one to three minutes each) when the old 50 min wrapper
-        # limit ended it ("step timed out after 3000s"). Slow, not hung: a test
-        # finished every few minutes right up to the kill. 85 min leaves a third
-        # over the Windows x64 estimate (about 65 min); the minutes come from
-        # the heap-verifier steps below, which took 10-20 min against 70.
-        # By run 52472776572 the suite had grown to 1615 tests and every leg hit
-        # the 85 min wrapper limit, so the tests after it were not compared:
-        # 968 tests took about 65 min on Windows x64, 1615 take about 110. The
-        # minutes come from the fuzzer and the stress loops, which take 1 and 6.
-        timeout-minutes: 145
-        run: |
-          "$PY" "$TRIAGE" run --leg "$LEG" --step differential --out "$RESULTS" \
-            --config "differential" --timeout 8400 --parser generic \
-            --require programs/regression/run_differential.py \
-            -- "$PY" programs/regression/run_differential.py "$TREE/bin" -j "$JOBS"
-
       - name: Fuzzer
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
         timeout-minutes: 12
@@ -371,6 +351,168 @@ jobs:
           retention-days: 14
 
   # ============================================
+  # Differential: every test at -opt s0 and s3, JIT off, default and at threshold 1
+  # ============================================
+  # Its results go where the harden job's go, nightly-results/<leg>/differential.json,
+  # and triage merges the uploads of both.
+  differential:
+    name: Differential ${{ matrix.platform }}
+    needs: resolve
+    runs-on: ${{ matrix.os }}
+    # Above the sum of the step timeouts below, as in the harden job
+    # (tools/cicd/test_nightly_triage.py checks both).
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        # Runner labels match ci-build.yml.
+        include:
+          - platform: windows-x64
+            os: windows-2025-vs2026
+            arch: x64
+            py: python
+          - platform: windows-arm64
+            os: windows-11-arm
+            arch: ARM64
+            py: python
+          - platform: linux-x64
+            # Pinned: ubuntu-latest became 26.04 on 2026-10-31, which links OpenCV 4.10 and mbedTLS 3.x
+            # and would ship binaries older distributions cannot run (runtime_deps.json describes 24.04).
+            os: ubuntu-24.04
+            arch: x64
+            py: python3
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+            py: python3
+          - platform: macos-arm64
+            os: macos-15
+            arch: arm64
+            py: python3
+    defaults:
+      run:
+        shell: bash
+    env:
+      LEG: ${{ matrix.platform }}
+      PY: ${{ matrix.py }}
+      TREE: core/release/deploy-${{ matrix.arch }}
+      RESULTS: nightly-results
+      TRIAGE: tools/cicd/nightly_triage.py
+      SEED: ${{ needs.resolve.outputs.seed }}
+      JOBS: '3'
+    steps:
+      - name: Checkout the tested commit
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.use_dispatch_ref && github.sha || needs.resolve.outputs.head_sha }}
+
+      # Restore only. The repository cache is over its 10 GB cap, so this
+      # workflow never saves; ci-build.yml keeps these entries warm.
+      - name: Restore APT packages (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt-cache
+          key: ${{ runner.os }}-${{ matrix.arch }}-apt-${{ hashFiles('.github/workflows/nightly-hardening.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-apt-
+
+      - name: Install Linux runtime dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          # The same package set ci-build.yml tested these binaries with.
+          mkdir -p ~/apt-cache/partial
+          sudo bash tools/cicd/apt_harden.sh
+          sudo apt-get update
+          sudo apt-get install -y -o Dir::Cache::archives="$HOME/apt-cache" -o APT::Sandbox::User=root \
+            libopencv-dev libmbedtls-dev unixodbc-dev libsqliteodbc \
+            libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev libsdl2-mixer-dev \
+            libegl1 libegl-mesa0 libgl1-mesa-dri libreadline-dev libeigen3-dev libmp3lame-dev
+          echo '[objeck_sqlite_test]' >> ~/.odbc.ini
+          echo 'Description=Objeck ODBC regression test DSN' >> ~/.odbc.ini
+          echo 'Driver=SQLite3' >> ~/.odbc.ini
+          echo 'Database=:memory:' >> ~/.odbc.ini
+
+      - name: Restore Homebrew downloads (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/Homebrew
+            !~/Library/Caches/Homebrew/Backup
+          key: ${{ runner.os }}-brew-downloads-${{ hashFiles('.github/workflows/nightly-hardening.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-brew-downloads-
+
+      - name: Install macOS runtime dependencies
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          # A Backup/ restored from the downloads cache breaks relinking: when installing a
+          # formula unlinks a conflicting one (openssl@3 over the image's openssl@4), brew
+          # moves the old links into Backup/, and a stale Backup/bin/openssl there is "the
+          # same file" -- sdl2_mixer's install failed that way on 2026-10-30.
+          rm -rf ~/Library/Caches/Homebrew/Backup
+          for pkg in unixodbc sdl2 sdl2_image sdl2_ttf sdl2_mixer readline; do
+            brew list --versions "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+
+      - name: Download the CI deploy tree
+        timeout-minutes: 10
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: objeck-${{ matrix.platform }}
+          run-id: ${{ needs.resolve.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ env.TREE }}
+
+      - name: Prepare the deploy tree
+        id: prep
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Artifacts do not keep file modes.
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            chmod +x "$TREE"/bin/* 2>/dev/null || true
+          fi
+          ls "$TREE/bin" "$TREE/lib" | head -40
+          "$TREE/bin/obc" --version
+          mkdir -p "$RESULTS/$LEG"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "exe=.exe" >> "$GITHUB_OUTPUT"
+            echo "runner=run_regression.cmd" >> "$GITHUB_OUTPUT"
+          else
+            echo "exe=" >> "$GITHUB_OUTPUT"
+            echo "runner=run_regression.sh" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Differential regression
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        # A job of its own since 2026-12-29: the suite's 1615 tests take longer than
+        # what the harden job had left for them. Measured on a 16-core desktop with
+        # -j 8: 2 h 12 min, 2 h of it in the 304 tests that run one at a time.
+        timeout-minutes: 295
+        run: |
+          "$PY" "$TRIAGE" run --leg "$LEG" --step differential --out "$RESULTS" \
+            --config "differential" --timeout 17400 --parser generic \
+            --require programs/regression/run_differential.py \
+            -- "$PY" programs/regression/run_differential.py "$TREE/bin" -j "$JOBS"
+
+      - name: Upload results
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-${{ matrix.platform }}-differential
+          path: nightly-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ============================================
   # Loader fuzz: the .obe loader under libFuzzer + ASan/UBSan (linux-x64 only)
   # ============================================
   # An .obe is untrusted input to obr (docs/SECURITY_MODEL.md). This builds the
@@ -455,7 +597,7 @@ jobs:
   # ============================================
   triage:
     name: Triage
-    needs: [resolve, harden, loader-fuzz]
+    needs: [resolve, harden, differential, loader-fuzz]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15

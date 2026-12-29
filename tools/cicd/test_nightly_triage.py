@@ -808,7 +808,9 @@ class WorkflowTimeoutTests(unittest.TestCase):
     def test_nightly_workflow_timeouts_fit(self):
         path = os.path.join(REPO_ROOT, ".github", "workflows", "nightly-hardening.yml")
         with open(path, encoding="utf-8") as f:
-            self.assertEqual(check_workflow_timeouts(f.read()), [])
+            text = f.read()
+        for job in ("harden", "differential"):
+            self.assertEqual(check_workflow_timeouts(text, job), [], job)
 
     def test_checker_catches_overcommitted_job(self):
         text = ("jobs:\n"
