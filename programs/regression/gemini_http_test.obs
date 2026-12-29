@@ -809,6 +809,7 @@ class GeminiHttpTest {
 		TestModels();
 		TestEmbeddings();
 		TestFunctionCalls();
+		TestEmptyStopped();
 		TestStoppedCalls();
 		TestRequestOptions();
 		TestResponseFields();
@@ -1041,6 +1042,33 @@ class GeminiHttpTest {
 		PushEvents(Data(snake));
 		reply := Read(Gem("test-key")->Stream(Tooled("q")));
 		Check("a streamed one too", reply->IsOk() & Calls(reply) = 1);
+	}
+
+	# a reply with nothing in it that was not finished is no answer
+	function : TestEmptyStopped() ~ Nil {
+		"-- a stopped reply that holds nothing is not a success"->PrintLine();
+		reasons := ["ESCALATION", "PUP_LIMITED_DISABLED", "NO_IMAGE", "IMAGE_OTHER", "CONTINUATION", "OTHER", "A_LATER_REASON"];
+		each(i : reasons) {
+			reason := reasons[i];
+			empty := "{'candidates':[{'finishReason':'" + reason + "','index':0}]}";
+			Reset();
+			Push(200, empty);
+			reply := Generate(Tooled("q"), "test-key");
+			Check("{$reason}: not a success", <>reply->IsOk());
+			Reset();
+			PushEvents(Data(empty));
+			reply := Read(Gem("test-key")->Stream(Tooled("q")));
+			Check("{$reason}: not a success streamed", <>reply->IsOk());
+		};
+
+		finished := ["STOP", "MAX_TOKENS"];
+		each(i : finished) {
+			reason := finished[i];
+			Reset();
+			Push(200, "{'candidates':[{'finishReason':'" + reason + "','index':0}]}");
+			reply := Generate(Tooled("q"), "test-key");
+			Check("{$reason}: an empty finished reply is still one", reply->IsOk());
+		};
 	}
 
 	# a reply that was stopped hands the caller no call to run, and none is sent back

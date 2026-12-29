@@ -21318,6 +21318,13 @@ reply := stream->GetReply();
 			if(raw = Nil & <>blocked & <>GeminiChecks->Carries(candidate)) {
 				return Unread("the response held nothing, and no reason for that");
 			};
+			# nor is one with nothing in it that stopped for anything but a finish or a filter
+			if(raw <> Nil & <>blocked & <>GeminiChecks->IsFiltered(raw) & <>GeminiChecks->Carries(candidate)) {
+				if(<>AiJs->Same(raw, "STOP") & <>AiJs->Same(raw, "MAX_TOKENS")) {
+					# (the reason is not quoted: it is the server's text)
+					return Unread("the response held nothing, and did not finish");
+				};
+			};
 			if(<>GeminiChecks->Grounded(candidate->Get("groundingMetadata"))) {
 				return Unread("the response grounds text on a source it does not give");
 			};
@@ -23312,7 +23319,8 @@ model->Generate(request)->GetText()->PrintLine();
 		function : IsFiltered(reason : String) ~ Bool {
 			return AiJs->Same(reason, "SAFETY") | AiJs->Same(reason, "RECITATION") | AiJs->Same(reason, "BLOCKLIST")
 				| AiJs->Same(reason, "PROHIBITED_CONTENT") | AiJs->Same(reason, "SPII") | AiJs->Same(reason, "LANGUAGE")
-				| AiJs->Same(reason, "IMAGE_SAFETY") | AiJs->Same(reason, "IMAGE_PROHIBITED_CONTENT") | AiJs->Same(reason, "IMAGE_RECITATION");
+				| AiJs->Same(reason, "IMAGE_SAFETY") | AiJs->Same(reason, "IMAGE_PROHIBITED_CONTENT") | AiJs->Same(reason, "IMAGE_RECITATION")
+				| AiJs->Same(reason, "ESCALATION") | AiJs->Same(reason, "PUP_LIMITED_DISABLED");
 		}
 
 		# base64 text as bytes, or Nil

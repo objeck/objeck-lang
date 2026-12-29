@@ -1163,6 +1163,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- A Gemini reply that holds nothing and stopped for anything but `STOP`, `MAX_TOKENS` or a content filter is
+  now a failure; `ESCALATION` and `PUP_LIMITED_DISABLED` count as refusals. Before, it was a success with no text.
 - **A cast to a class's type parameter is held to the object's type argument.** `@v->As(T)` in a
   `Box<T : Animal>` was a cast to the bound, `Animal`: a `Box<Dog>` made with a `Cat` handed the `Cat` out
   as a `Dog`, `Dog`'s methods were called on it, and a field `Dog` adds was read past the `Cat`'s end (also
