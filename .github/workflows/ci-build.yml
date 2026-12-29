@@ -1087,6 +1087,18 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_tls_insecure_warning.py "$BIN"
 
+    # A statement that starts with an enum or consts item, 'Tone->HIGH->As(Float)->Pow(3.0)->PrintLine();',
+    # prints what the chain gives as a value: the regression test compares the value forms, and a
+    # statement has no value to compare inside the program.
+    - name: a statement that starts with an enum item prints the chain's value (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_enum_item_statement.py "$BIN"
+
     # A jump to a label the optimizer cannot find, or a label defined twice, is an internal
     # compiler error and must stop the build, not be read through a dangling iterator.
     # The label pass has a test hook (OBJECK_TEST_LABEL_FAULT) that simulates both.

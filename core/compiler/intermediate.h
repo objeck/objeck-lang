@@ -211,6 +211,8 @@ class IntermediateEmitter {
   void EmitBranch(Expression* expression, long target_label, bool jump_if_true);
   void EmitCalculation(CalculatedExpression* expression);
   void EmitCast(Expression* expression);
+  void EmitCastStep(Expression* expression, frontend::Type* base_type, frontend::Type* cast_type);
+  void EmitTypeOf(Expression* expression);
   bool IsScalarByte(Type* type);
   void EmitByteNarrowing();
   bool IsByteNarrowed(Expression* expression);

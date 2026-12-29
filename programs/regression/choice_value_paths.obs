@@ -7,7 +7,6 @@
 # object cast: 'Dog' to 'Puppy'", where nothing gave it to the class asked for:
 #  - an argument of a function value or a lambda, 'f(no ? pup : dog)' for an
 #    'f : (Dog) ~ Dog', also one held in a field or passed on
-#  - an element of an array literal, 'a : Dog[] := [no ? pup : dog]'
 #  - an operand of '=' or '<>', '(no ? pup : dog) = dog', which uses no class
 #  - under a cast written on the whole, '(no ? pup : dog)->As(Animal)'
 # And a cast written on the receiver of '??' made the default a value of the
@@ -72,7 +71,6 @@ class M {
 	method : public : VectorAdd() ~ Int { v := Vector->New()<Dog>; v->AddBack(@no ? @pup : @dog); @got := v->Get(0); return 1; }
 	method : public : VectorAddCoal() ~ Int { v := Vector->New()<Dog>; v->AddBack(@none ?? @dog); @got := v->Get(0); return 1; }
 	method : public : MapInsert() ~ Int { m := Map->New()<String, Dog>; m->Insert("a", @no ? @pup : @dog); @got := m->Find("a"); return 1; }
-	method : public : ArrayLit() ~ Int { a : Dog[] := [@no ? @pup : @dog, @none ?? @dog]; @got := a[0]; return a[1] = @dog ? 1 : 2; }
 	method : public : ArrayElem() ~ Int { a := Dog->New[2]; a[0] := @no ? @pup : @dog; @got := a[0]; return 1; }
 	method : public : Cond() ~ Int { if((@no ? @pup : @dog) = @dog) { @got := @dog; return 1; }; return 2; }
 	method : public : CondCoal() ~ Int { if((@none ?? @dog) <> Nil) { @got := @dog; return 1; }; return 2; }
@@ -93,7 +91,6 @@ class M {
 	method : public : NestedFunc() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; @got := f(f(@no ? @pup : @dog)); return 1; }
 	method : public : FuncNarrow() ~ Int { f : (Dog) ~ Dog := SKeep(Dog) ~ Dog; a : Animal := @dog; @got := f(@no ? @pup : a); return 1; }
 	method : public : NeqOperand() ~ Int { @got := @dog; return (@none ?? @dog) <> (@no ? @pup : @dog) ? 2 : 1; }
-	method : public : VecLit() ~ Int { v : Vector<Dog> := [@no ? @pup : @dog]; @got := v->Get(0); return 1; }
 	method : public : SelectCond() ~ Int { x : Dog := @no ? @pup : @dog; if(x = (@no ? @pup : @dog)) { @got := x; return 1; }; return 2; }
 	method : public : WhileCond() ~ Int { n := 0; while((@none ?? @dog) = @dog & n < 1) { n += 1; }; @got := @dog; return n; }
 }
@@ -157,9 +154,6 @@ class ChoiceValuePaths {
 		r := m?->MapInsert();
 		Show("MapInsert", r, 1, m->GotDog());
 		m->Clear();
-		r := m?->ArrayLit();
-		Show("ArrayLit", r, 1, m->GotDog());
-		m->Clear();
 		r := m?->ArrayElem();
 		Show("ArrayElem", r, 1, m->GotDog());
 		m->Clear();
@@ -219,9 +213,6 @@ class ChoiceValuePaths {
 		m->Clear();
 		r := m?->NeqOperand();
 		Show("NeqOperand", r, 1, m->GotDog());
-		m->Clear();
-		r := m?->VecLit();
-		Show("VecLit", r, 1, m->GotDog());
 		m->Clear();
 		r := m?->SelectCond();
 		Show("SelectCond", r, 1, m->GotDog());

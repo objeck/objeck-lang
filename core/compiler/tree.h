@@ -559,6 +559,9 @@ namespace frontend {
     Class* written_to_class = nullptr;
     LibraryClass* written_to_lib_class = nullptr;
     Type* written_to_type = nullptr;
+    // the cast written on a number, where a conversion to another numeric type follows it (SetConversionType)
+    Type* written_cast_type = nullptr;
+    bool conversion_made = false;
     MethodCall* method_call;
     Expression* prev_expr;
     Class* to_class;
@@ -698,6 +701,29 @@ namespace frontend {
 
     Type* GetCastType() {
       return cast_type;
+    }
+
+    // A conversion the analysis makes of the value: a number given to a place of another numeric type
+    // ('b->As(Byte) + 0.5', 'f : Float := i->As(Byte)'). The value has one type to be converted to, and the
+    // conversion took the place of a cast written on it: 'i->As(Byte) + 0.5' for an i of 301 was 301.5.
+    // The written cast is kept beside it, and is made first (IntermediateEmitter::EmitCast).
+    void SetConversionType(Type* c, bool zd) {
+      if(c && !conversion_made) {
+        conversion_made = true;
+        if(cast_type && IsNumberType(cast_type) && IsNumberType(c) && cast_type->GetType() != c->GetType()) {
+          written_cast_type = cast_type;
+        }
+      }
+      SetCastType(c, zd);
+    }
+
+    Type* GetWrittenCastType() {
+      return written_cast_type && cast_type && written_cast_type->GetType() != cast_type->GetType() ? written_cast_type : nullptr;
+    }
+
+    static bool IsNumberType(Type* type) {
+      return type->GetDimension() == 0 && (type->GetType() == BYTE_TYPE || type->GetType() == CHAR_TYPE ||
+                                           type->GetType() == INT_TYPE || type->GetType() == FLOAT_TYPE);
     }
 
     // the types as they are, to put back after a trial analysis: a method

@@ -1,0 +1,161 @@
+#~~
+# A cast written on a number is made before a conversion of it to another
+# numeric type.
+#
+# A value has one type to be converted to, and the conversion an operator, an
+# assignment, an argument or a return makes took the place of a cast written
+# on the value. With 'enum Big := 300 { A, B }', 'Big->B->As(Byte) = 45.0' was
+# false: the item, 301, was converted to a Float and the Byte was lost. The
+# same for a variable, 'i->As(Byte) + 0.5' (301.5 for an i of 301), and the
+# other way round, 'f->As(Int) + 0.25' (301.75 for an f of 301.5).
+# 'x : Float := Big->B->As(Byte)', the item as a Float argument and
+# 'z += Big->B->As(Byte)' were refused when the program was loaded.
+~~#
+
+enum Big := 300 { A, B }
+
+consts Lim { K := 301 }
+
+class WrittenCastBeforePromotion {
+	@pass : static : Int;
+	@fail : static : Int;
+	@field : Float;
+	@big : Big;
+
+	New() {
+		@big := Big->B;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		i := 301;
+		f := 301.5;
+		c := 'A';
+
+		# an enum item and a consts item
+		CheckB("item As(Byte) = Float", Big->B->As(Byte) = 45.0, true);
+		CheckB("Float = item As(Byte)", 45.0 = Big->B->As(Byte), true);
+		CheckB("item As(Byte) <> Float", Big->B->As(Byte) <> 45.0, false);
+		CheckB("item As(Byte) < Float", Big->B->As(Byte) < 46.0, true);
+		CheckB("item As(Byte) >= Float", Big->B->As(Byte) >= 46.0, false);
+		CheckF("item As(Byte) + Float", Big->B->As(Byte) + 0.5, 45.5);
+		CheckF("Float + item As(Byte)", 0.5 + Big->B->As(Byte), 45.5);
+		CheckF("item As(Byte) - Float", Big->B->As(Byte) - 0.5, 44.5);
+		CheckF("item As(Byte) * Float", Big->B->As(Byte) * 2.0, 90.0);
+		CheckF("item As(Byte) / Float", Big->B->As(Byte) / 2.0, 22.5);
+		CheckF("consts item As(Byte) + Float", Lim->K->As(Byte) + 0.5, 45.5);
+		CheckF("item As(Char) + Float", Big->B->As(Char) + 0.5, 301.5);
+		CheckF("item As(Int) + Float", Big->B->As(Int) + 0.5, 301.5);
+		x : Float := Big->B->As(Byte);
+		CheckF("item As(Byte) to a Float variable", x, 45.0);
+		CheckF("item As(Byte) as a Float argument", Big->B->As(Byte), 45.0);
+		z := 0.5;
+		z += Big->B->As(Byte);
+		CheckF("item As(Byte) added to a Float", z, 45.5);
+		Check("item As(Byte) + Int", Big->B->As(Byte) + 1, 46);
+		CheckB("item As(Byte) = Int", Big->B->As(Byte) = 45, true);
+		CheckF("item As(Byte) returned as a Float", ItemAsFloat(), 45.0);
+
+		# a variable
+		CheckF("Int As(Byte) + Float", i->As(Byte) + 0.5, 45.5);
+		CheckF("Float + Int As(Byte)", 0.5 + i->As(Byte), 45.5);
+		CheckB("Int As(Byte) = Float", i->As(Byte) = 45.0, true);
+		CheckB("Int As(Byte) > Float", i->As(Byte) > 45.5, false);
+		y : Float := i->As(Byte);
+		CheckF("Int As(Byte) to a Float variable", y, 45.0);
+		CheckF("Int As(Byte) as a Float argument", i->As(Byte), 45.0);
+		CheckF("Int As(Byte) returned as a Float", AsByteFloat(i), 45.0);
+		CheckF("Float As(Int) + Float", f->As(Int) + 0.25, 301.25);
+		CheckF("Float As(Byte) + Float", f->As(Byte) + 0.25, 45.25);
+		CheckB("Float As(Int) = Float", f->As(Int) = 301.0, true);
+		CheckB("Float As(Int) < Float", f->As(Int) < 301.25, true);
+		CheckF("Float As(Int) to a Float variable", Whole(f), 301.0);
+		CheckF("Float As(Int) as a Float argument", f->As(Int), 301.0);
+		Check("Float As(Byte) as an Int argument", f->As(Byte), 45);
+		Check("Int As(Byte) as an Int argument", i->As(Byte), 45);
+		CheckF("Char As(Int) + Float", c->As(Int) + 0.5, 65.5);
+		CheckF("Int As(Float) + Float", i->As(Float) + 0.5, 301.5);
+		Check("Float As(Int) + Int", f->As(Int) + 1, 302);
+
+		# a field, an element and a call's result
+		m := WrittenCastBeforePromotion->New();
+		m->Fields(i, f);
+		a := Int->New[1];
+		a[0] := 301;
+		CheckF("element As(Byte) + Float", a[0]->As(Byte) + 0.5, 45.5);
+		fa := Float->New[1];
+		fa[0] := 301.5;
+		CheckF("element As(Int) + Float", fa[0]->As(Int) + 0.25, 301.25);
+		CheckF("call As(Byte) + Float", Same(i)->As(Byte) + 0.5, 45.5);
+		CheckF("call As(Int) + Float", SameF(f)->As(Int) + 0.25, 301.25);
+		CheckB("call As(Int) = Float", SameF(f)->As(Int) = 301.0, true);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	method : public : Fields(i : Int, f : Float) ~ Nil {
+		@field := i->As(Byte);
+		CheckF("Int As(Byte) to a Float field", @field, 45.0);
+		@field := f->As(Int);
+		CheckF("Float As(Int) to a Float field", @field, 301.0);
+		CheckF("enum field As(Byte) + Float", @big->As(Byte) + 0.5, 45.5);
+		CheckB("enum field As(Byte) = Float", @big->As(Byte) = 45.0, true);
+	}
+
+	function : ItemAsFloat() ~ Float {
+		return Big->B->As(Byte);
+	}
+
+	function : AsByteFloat(i : Int) ~ Float {
+		return i->As(Byte);
+	}
+
+	function : Whole(f : Float) ~ Float {
+		w : Float := f->As(Int);
+		return w;
+	}
+
+	function : Same(i : Int) ~ Int {
+		return i;
+	}
+
+	function : SameF(f : Float) ~ Float {
+		return f;
+	}
+
+	function : Check(name : String, got : Int, want : Int) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+	}
+
+	function : CheckF(name : String, got : Float, want : Float) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+	}
+
+	function : CheckB(name : String, got : Bool, want : Bool) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+	}
+}

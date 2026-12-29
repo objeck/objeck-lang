@@ -17105,13 +17105,13 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
         break;
 
       case FLOAT_TYPE:
-        left_value->SetCastType(right, true);
+        left_value->SetConversionType(right, true);
         expression->SetEvalType(right, true);
         break;
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          right_value->SetCastType(left, true);
+          right_value->SetConversionType(left, true);
           expression->SetEvalType(left, true);
         }
         else if(!UnboxingCalculation(right, right_expr, expression, false, depth)) {
@@ -17151,13 +17151,13 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
         break;
 
       case FLOAT_TYPE:
-        left_value->SetCastType(right, true);
+        left_value->SetConversionType(right, true);
         expression->SetEvalType(right, true);
         break;
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          right_value->SetCastType(left, true);
+          right_value->SetConversionType(left, true);
           expression->SetEvalType(left, true);
         }
         else if(!UnboxingCalculation(right, right_expr, expression, false, depth)) {
@@ -17197,13 +17197,13 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
         break;
 
       case FLOAT_TYPE:
-        left_value->SetCastType(right, true);
+        left_value->SetConversionType(right, true);
         expression->SetEvalType(right, true);
         break;
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          right_value->SetCastType(left, true);
+          right_value->SetConversionType(left, true);
           expression->SetEvalType(left, true);
         }
         else if(!UnboxingCalculation(right, right_expr, expression, false, depth)) {
@@ -17243,13 +17243,13 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
       case BYTE_TYPE:
       case CHAR_TYPE:
       case INT_TYPE:
-        right_value->SetCastType(left, true);
+        right_value->SetConversionType(left, true);
         expression->SetEvalType(left, true);
         break;
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          right_value->SetCastType(left, true);
+          right_value->SetConversionType(left, true);
           expression->SetEvalType(left, true);
         }
         else if(UnboxingCalculation(right, right_expr, expression, false, depth)) {
@@ -17288,7 +17288,7 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
 
       case BYTE_TYPE:
         if(HasProgramOrLibraryEnum(left->GetName())) {
-          left_value->SetCastType(right, true);
+          left_value->SetConversionType(right, true);
           expression->SetEvalType(right, true);
         }
         else if(!UnboxingCalculation(left, left_expr, expression, true, depth)) {
@@ -17299,7 +17299,7 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
 
       case CHAR_TYPE:
         if(HasProgramOrLibraryEnum(left->GetName())) {
-          left_value->SetCastType(right, true);
+          left_value->SetConversionType(right, true);
           expression->SetEvalType(right, true);
         }
         else if(!UnboxingCalculation(left, left_expr, expression, true, depth)) {
@@ -17310,7 +17310,7 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
 
       case INT_TYPE:
         if(HasProgramOrLibraryEnum(left->GetName())) {
-          left_value->SetCastType(right, true);
+          left_value->SetConversionType(right, true);
           expression->SetEvalType(right, true);
         }
         else if(!UnboxingCalculation(left, left_expr, expression, true, depth)) {
@@ -17320,7 +17320,7 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
 
       case FLOAT_TYPE:
         if(HasProgramOrLibraryEnum(left->GetName())) {
-          left_value->SetCastType(right, true);
+          left_value->SetConversionType(right, true);
           expression->SetEvalType(right, true);
         }
         else if(!UnboxingCalculation(left, left_expr, expression, true, depth)) {
@@ -17418,7 +17418,7 @@ void ContextAnalyzer::AnalyzeCalculationCast(CalculatedExpression* expression, c
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          right_value->SetCastType(left, true);
+          right_value->SetConversionType(left, true);
           expression->SetEvalType(left, true);
         }
         else if(!UnboxingCalculation(right, right_expr, expression, false, depth)) {
@@ -17770,7 +17770,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         // keep an explicit integral cast: the parameter type replaced
         // 'f->As(Byte)' and the Byte wrap was lost (#1176)
         if(!HasIntegralCast(expression)) {
-          expression->SetCastType(left, false);
+          expression->SetConversionType(left, false);
         }
         expression->SetEvalType(right, false);
         break;
@@ -17827,7 +17827,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         // keep an explicit integral cast: the parameter type replaced
         // 'f->As(Byte)' and the Byte wrap was lost (#1176)
         if(!HasIntegralCast(expression)) {
-          expression->SetCastType(left, false);
+          expression->SetConversionType(left, false);
         }
         expression->SetEvalType(right, false);
         break;
@@ -17884,7 +17884,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         // keep an explicit integral cast: the parameter type replaced
         // 'f->As(Byte)' and the Byte wrap was lost (#1176)
         if(!HasIntegralCast(expression)) {
-          expression->SetCastType(left, false);
+          expression->SetConversionType(left, false);
         }
         expression->SetEvalType(right, false);
         break;
@@ -17938,13 +17938,13 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
       case BYTE_TYPE:
       case CHAR_TYPE:
       case INT_TYPE:
-        expression->SetCastType(left, false);
+        expression->SetConversionType(left, false);
         expression->SetEvalType(right, false);
         break;
 
       case CLASS_TYPE:
         if(HasProgramOrLibraryEnum(right->GetName())) {
-          expression->SetCastType(left, false);
+          expression->SetConversionType(left, false);
         }
         else {
           // 'f : Float := floats->Get(0);'
@@ -17981,7 +17981,7 @@ Expression* ContextAnalyzer::AnalyzeRightCast(Type* left, Type* right, Expressio
         break;
 
       case NIL_TYPE:
-        expression->SetCastType(left, false);
+        expression->SetConversionType(left, false);
         expression->SetEvalType(right, false);
         break;
 
@@ -18516,31 +18516,6 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
   Class* to_class = expression->GetToClass();
   LibraryClass* to_lib_class = expression->GetToLibraryClass();
   Type* to_type = expression->GetToType();
-  // An element of a literal that is a '?:' or a '??' is given to the class of the array asked for, where
-  // each of its values is of that class: 'a : Dog[] := [no ? pup : dog]' kept the conversion of the Dog to
-  // Puppy, and ended there.
-  if(left && left->GetType() == CLASS_TYPE && expression->GetExpressionType() == STAT_ARY_EXPR && !expression->GetCastType() &&
-     !expression->GetMethodCall() && !static_cast<StaticArray*>(expression)->GetIndices() && left->GetDimension() == 1 &&
-     !IsRowTypeName(left->GetName()) && static_cast<StaticArray*>(expression)->GetDimension() == 1 &&
-     static_cast<StaticArray*>(expression)->GetDynamicEntry() && static_cast<StaticArray*>(expression)->GetElements()) {
-    Type* one = TypeFactory::Instance()->MakeType(left);
-    one->SetDimension(0);
-    const std::vector<Expression*> elements = static_cast<StaticArray*>(expression)->GetElements()->GetExpressions();
-    bool widened = false;
-    for(size_t i = 0; i < elements.size(); ++i) {
-      if(elements[i]->GetExpressionType() != STAT_ARY_EXPR && ChoiceFor(one, elements[i]) && ChoiceFits(one, elements[i], nullptr)) {
-        WidenChoice(one, elements[i], depth + 1);
-        widened = true;
-      }
-    }
-    // (the literal is an array of its own: of the class asked for, now that an element is of it)
-    if(widened && expression->GetEvalType() && expression->GetEvalType()->GetDimension() == left->GetDimension()) {
-      expression->SetEvalType(TypeFactory::Instance()->MakeType(left), false);
-      if(static_cast<StaticArray*>(expression)->GetDynamicEntry()) {
-        static_cast<StaticArray*>(expression)->GetDynamicEntry()->SetType(TypeFactory::Instance()->MakeType(left));
-      }
-    }
-  }
   const size_t errors_before = diagnostics.ErrorCount();
   AnalyzeClassCast(left, expression, depth);
   expression->SetToClass(to_class);

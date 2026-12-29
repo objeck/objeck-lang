@@ -1054,6 +1054,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_tls_insecure_warning.py "%BIN%"
 
+    - name: a statement that starts with an enum item prints the chain's value (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_enum_item_statement.py "%BIN%"
+
     - name: obc refuses a lost or duplicated jump label (Windows)
       working-directory: ./programs/regression
       shell: cmd

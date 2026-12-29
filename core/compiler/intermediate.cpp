@@ -6584,6 +6584,26 @@ void IntermediateEmitter::EmitCast(Expression* expression)
       base_type = expression->GetBaseType();
     }
 
+    // the cast written on a number comes before a conversion of it to another numeric type
+    // (Expression::SetConversionType); an enum item's is made where the item is emitted
+    frontend::Type* written = expression->GetWrittenCastType();
+    if(written) {
+      if(!(expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL)) {
+        EmitCastStep(expression, base_type, written);
+      }
+      EmitCastStep(expression, written, cast_type);
+      return;
+    }
+    EmitCastStep(expression, base_type, cast_type);
+  }
+  else if(expression->GetTypeOf()) {
+    EmitTypeOf(expression);
+  }
+}
+
+void IntermediateEmitter::EmitCastStep(Expression* expression, frontend::Type* base_type, frontend::Type* cast_type)
+{
+  {
     switch(base_type->GetType()) {
     case frontend::BYTE_TYPE:
     case frontend::CHAR_TYPE:
@@ -6626,7 +6646,11 @@ void IntermediateEmitter::EmitCast(Expression* expression)
       break;
     }
   }
-  else if(expression->GetTypeOf()) {
+}
+
+void IntermediateEmitter::EmitTypeOf(Expression* expression)
+{
+  {
     frontend::Type* type_of = expression->GetTypeOf();
 #ifdef _DEBUG
     assert(type_of->GetType() == frontend::CLASS_TYPE);
@@ -7753,7 +7777,10 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
     // an Int's method as a Float (refused when the program was loaded).
     // An item converted to a Byte keeps its low 8 bits, as any value does (#1176): 'b :=
     // Big->B->As(Byte)' for an item of 301 stored 301.
-    frontend::Type* item_cast = method_call->GetCastType();
+    // (the cast written on the item, where a conversion to another numeric type follows it: the
+    // conversion is then made by EmitCast, from the type the cast gives)
+    frontend::Type* item_cast = static_cast<Expression*>(method_call)->GetWrittenCastType() ?
+      static_cast<Expression*>(method_call)->GetWrittenCastType() : method_call->GetCastType();
     if(method_call->GetMethodCall() && method_call->GetMethodCall()->GetCallType() != ENUM_CALL) {
       method_call = method_call->GetMethodCall();
     }

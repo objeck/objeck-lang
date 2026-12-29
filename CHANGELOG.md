@@ -1095,13 +1095,26 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
+- **Compiler: a cast written on a number is made before a conversion of it to another numeric type.** A
+  value has one type to be converted to, and the conversion that an operator, an assignment, an argument or
+  a `return` makes took the place of a cast written on the value. With `enum Big := 300 { A, B }`,
+  `Big->B->As(Byte) = 45.0` was false: the item, 301, was converted to a `Float` and the `Byte` was lost.
+  The same for any number: `i->As(Byte) + 0.5` was 301.5 for an `i` of 301, `y : Float := i->As(Byte);`
+  stored 301, and the other way round `f->As(Int) + 0.25` was 301.75 and `f->As(Int) = 301.0` false for an
+  `f` of 301.5. `x : Float := Big->B->As(Byte);`, the item as a `Float` argument and `z += Big->B->As(Byte);`
+  were refused when the program was loaded ("a float used as an integer or a reference"). The written cast
+  is now kept beside the conversion and made first, for `+ - * /`, the comparisons, an assignment, a
+  field, an argument and a `return`. **A program that relied on the cast being dropped gets another
+  number**: `f->As(Int) + 0.25` is 301.25. All in 2026.12.0 too. Tests:
+  `written_cast_before_promotion.obs`, 46 cases, and `check_enum_item_statement.py`, which compares what a
+  statement that starts with an enum item prints (the test of the value forms could not).
 - **Compiler: a `?:` or a `??` is given to the class asked for through a value as through a name, and a
   cast on the receiver of `??` no longer converts the default.** Two things. First, the rule below (each
   value is given to the class asked for as if it stood there alone) was applied where an assignment, a
   `return` or a call by name asks for a class, and not in the other places a value goes. With a
   `Puppy from Dog` and `f : (Dog) ~ Int`, `f(no ? pup : dog)` ended the program, "Invalid object cast:
   'Dog' to 'Puppy'", where `Take(no ? pup : dog)` works; so did a lambda, a function held in a field or
-  passed on, an element of an array literal (`a : Dog[] := [no ? pup : dog];`), an operand of `=` or `<>`
+  passed on, an operand of `=` or `<>`
   (`if((no ? pup : dog) = dog)`, which uses no class at all), and a cast written on the whole
   (`(no ? pup : dog)->As(Animal)`). All behave as the call by name now (all ended the same way in
   2026.12.0). Second, a correction to the receiver cast described below: `x := maybe->As(Dog) ?? fallback;`
@@ -1111,7 +1124,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Dog`), and of the variable's class otherwise, as in 2026.12.0; only a place that asks for a class holds
   the default to it (`d : Dog := maybe->As(Dog) ?? fallback;` checks the fallback, as it did). What stays
   different from 2026.12.0: an object that is not of the cast's class ends at the cast, where the cast was
-  not checked at all. Test: `choice_value_paths.obs`, 41 cases.
+  not checked at all. Test: `choice_value_paths.obs`, 39 cases.
 - **Compiler: a `?:` or a `??` with a generic class among its values follows the same rule.** Instances of
   generic classes and values of type parameters were left out of the rule below, and such a choice stayed
   of its first value's class with the second converted to it. With a `Child<T> from Plain`,
