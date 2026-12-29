@@ -190,6 +190,7 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| A stop string that is a special token is searched over the whole reply at every token (`local_models_text.obs`) | A very long reply that never meets the stop slows down as it grows | Cap the reply with `SetMaxTokens` |
 | On DirectML a graph run with a KV buffer written in place may leave the length of `position_ids` open (fixed KV, mask and `input_ids`): it is accepted, though the other lengths have to be fixed there (`kv_buffer.h`) | Nothing wrong: one position is fed a run, and the tokens are right (`kv_buffer_directml.obs`). Such a graph may run slower than one of fixed shapes | Fix the dimension with `free_dimension.<name>` |
 | No test fails if `run_shared` stops reading the guard bytes after a run that failed: the unit test calls the recovery helper directly, and the regression graph is refused by ONNX Runtime with the guards whole (`token_generator.h`, `test_kv_buffer.cpp`) | Nothing today; a later change to that path would go unnoticed. Shown once by hand with a build that damaged a guard | A test seam that damages a guard before a run |
 | A folder's `past_present_share_buffer` is applied to the decoder `genai_config.json` names, known by its path and not by the file behind it: a symlink or junction to it under another name (a `model.onnx` linked to the named decoder), or another graph built for the buffer, is run without it | Right tokens, slower: on DirectML such a `GroupQueryAttention` graph has no KV cache, so the whole sequence is run for each token (Phi-3 Mini 4k on an RTX 4090: about 2 tokens a second, against more than 100 with the buffer); on the CPU its cache grows. Resolving links needs a native call Objeck does not have | Name the decoder itself, or set `kv_share_buffer` |
@@ -343,6 +344,7 @@ goes on. Remove an entry in the change that fixes it.
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
 | The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
 | The SCRFD layout check takes output groups with more rows than the input has anchors, and reads the first of them (`scrfd_decode.h`) | A padded or miswired export gives detections, or none, where it should be refused | |
+| The face recognizer's output size is not checked (`common.h`) | A graph that takes the same picture but returns 128 numbers is accepted as a face result | Use a 512-number ArcFace model |
 
 ## Vision: later review
 
