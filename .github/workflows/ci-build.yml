@@ -2658,7 +2658,7 @@ jobs:
           cp core/lib/*.ini "$DEPLOY/lib"/ 2>/dev/null || true
           "$DEPLOY/bin/obc" -version | head -1 || true
 
-      - name: Build native diagnostics library
+      - name: Build native diagnostics and crypto libraries
         run: |
           # The language server reaches its analyzer through
           # DllProxy->New("libobjk_diags"). Without the native library the
@@ -2669,6 +2669,11 @@ jobs:
           bash build_linux.sh diags
           mkdir -p ../../release/deploy-x64/lib/native
           cp diags.so ../../release/deploy-x64/lib/native/libobjk_diags.so
+          # the server loads the crypto library on some paths (a provider refusing its key,
+          # say), and ends if it is not there
+          cd ../crypto
+          bash build_linux.sh crypto
+          cp crypto.so ../../release/deploy-x64/lib/native/libobjk_crypto.so
 
       - name: Formatter regression
         run: bash tools/lsp/server/format_code/run_regression.sh

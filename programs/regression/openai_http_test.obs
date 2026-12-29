@@ -896,7 +896,8 @@ class OpenAiHttpTest {
 		reply := model->Generate("x");
 		Says("routing values stay, credentials go", reply->GetText(), "onboarding strict-mode [redacted] [redacted] [redacted] [redacted] [redacted] [redacted]");
 		settings := model->GetSettings();
-		Check("routing headers are settings: {$settings}", settings->Has("onboarding") & settings->Has("strict-mode"));
+		"    routing headers are settings: {$settings}"->ErrorLine();
+		Check("routing headers are settings", settings->Has("onboarding") & settings->Has("strict-mode"));
 		Check("and no credential is", <>settings->Has("-value-") & <>settings->Has("authtok-"));
 		Check("by name", AiEndpoint->IsCredentialName("X-Auth") & AiEndpoint->IsCredentialName("X-Session-Token")
 			& <>AiEndpoint->IsCredentialName("X-Session-Name") & <>AiEndpoint->IsCredentialName("X-Author"));
@@ -924,7 +925,8 @@ class OpenAiHttpTest {
 		reply := model->Generate("x");
 		Says("in lower case too", reply->GetText(), "[redacted] [redacted] banana-bread-9 [redacted]");
 		settings := model->GetSettings();
-		Check("and in the settings: {$settings}", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
+		"    and in the settings: {$settings}"->ErrorLine();
+		Check("and in the settings", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
 	}
 
 	# a replay hands back the body as it came, as it does the answer: a word that is another server's stand-in
