@@ -721,6 +721,42 @@ class LocalModelsAiModel {
 		model := LocalTextModel->New(folder, Cpu(Nil));
 		Answers("genai_config.json's max_length", model->Generate(Text("H")), "ello, w");
 		model->Close();
+
+		# ONNX Runtime GenAI takes it for a budget of prompt and reply, 20 as any other number, and
+		# refuses a prompt that does not fit it
+		Write("{$folder}/tokenizer_config.json", "{}");
+		Write("{$folder}/genai_config.json", "{\"model\": {\"eos_token_id\": 200}, \"search\": {\"max_length\": 20}}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("genai's budget of 20 holds prompt and reply", model->Generate(Text(Run(12))), 12, 8, "max_length");
+		Lasts("the last prompt under it", model->Generate(Text(Run(19))), 19, 1, "max_length");
+		counts := [20, 25];
+		each(i : counts) {
+			Fails("a prompt of {$(counts[i])} under a budget of 20", model->Generate(Text(Run(counts[i]))),
+				AiStatus->Kind->CONFIG, "genai_config.json's max_length");
+		};
+		asked := Text(Run(25));
+		asked->GetOptions()->SetMaxTokens(3);
+		Lasts("the caller's limit replaces the budget", model->Generate(asked), 25, 3, "max_tokens");
+		model->Close();
+		generator := TextGenerator->New(folder);
+		Report("the generator refuses it too", generator->Complete(Run(25), Nil) = Nil);
+		Says("saying why", generator->GetError(), "set max_tokens");
+		written := generator->Complete(Run(25), generator->GetDefaultOptions());
+		Report("with a copy of its options also", written = Nil);
+		generator->Close();
+
+		# the same budget where it fills what generation_config.json leaves unset
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [200]}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("a budget that fills a gap", model->Generate(Text(Run(12))), 12, 8, "max_length");
+		Fails("and refuses the same", model->Generate(Text(Run(25))), AiStatus->Kind->CONFIG, "genai_config.json's max_length");
+		model->Close();
+		# one generation_config.json names is transformers' to read
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [200], \"max_length\": 20}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Lasts("generation_config.json's own 20 is the reply's", model->Generate(Text(Run(25))), 25, 20, "max_length");
+		model->Close();
+		File->Delete(file);
 		Discard(folder);
 	}
 

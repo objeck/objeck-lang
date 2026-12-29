@@ -840,15 +840,15 @@ The setters return the options, so they chain. A new `TextOptions` is greedy; `G
 
 #### The folder's `max_length`
 
-A `max_length` in the folder's sampling defaults counts the prompt and the reply together, as in `transformers`. It is the folder's default, not a limit you set, so it never refuses a prompt that the context holds:
+A `max_length` in the folder's sampling defaults counts the prompt and the reply together. What a long prompt gets depends on the file the value is from, each read as its own library reads it:
 
-| The prompt | The most tokens of the reply |
-|---|---|
-| under `max_length` | `max_length` less the prompt's tokens |
-| `max_length` tokens or more | `max_length` (`transformers` raises an error here) |
-| any, where `max_length` is 20 | 20: `transformers` writes 20 where none was set, and reads it as the length of the reply |
+| The prompt | `generation_config.json` (`transformers`) | `genai_config.json` `search` (ONNX Runtime GenAI) |
+|---|---|---|
+| under `max_length` | `max_length` less the prompt's tokens | the same |
+| `max_length` tokens or more | a reply of up to `max_length` tokens (`transformers` raises an error here) | refused, as there is no budget left for a reply |
+| any, where `max_length` is 20 | a reply of up to 20 tokens: `transformers` writes 20 where none was set, and reads it as the length of the reply | 20 is a budget like any other |
 
-The context limits the reply in every row, and a `max_length` of the context or more limits nothing. A prompt just under `max_length` gets a short reply that stops with `length`; `SetMaxTokens(n)` (a request's max tokens, for an `AiModel`) replaces the folder's `max_length`, and is kept as given. A prompt that fills the context is refused.
+The context limits the reply in every case, and a `max_length` of the context or more limits nothing. A prompt just under `max_length` gets a short reply that stops with `length`. `SetMaxTokens(n)` (a request's max tokens, for an `AiModel`) replaces the folder's `max_length`, also a budget, and is kept as given. A prompt that fills the context is refused.
 
 The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder that asks for something else, such as `min_p` while sampling or `no_repeat_ngram_size`, does not open.
 

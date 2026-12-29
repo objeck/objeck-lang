@@ -213,7 +213,13 @@ class OnnxAudioInput {
 		Report("silence: two channels become one", silence->GetSampleCount() = 16000 & silence->GetChannels() = 2);
 		features := silence->Features(0, 80);
 		wrong := -1;
+		sized := false;
 		if(features <> Nil) {
+			shape := features->GetShape();
+			sized := shape->Size() = 3 & features->GetCount() = 240000;
+			if(sized) {
+				sized := shape[0] = 1 & shape[1] = 80 & shape[2] = 3000 & features->GetFloats()->Size() = 240000;
+			};
 			data := features->GetFloats();
 			wrong := 0;
 			for(i := 0; i < data->Size(); i += 1;) {
@@ -222,6 +228,7 @@ class OnnxAudioInput {
 				};
 			};
 		};
+		Report("silence: 80 mel bins of 3000 frames", sized);
 		Report("silence: every feature is -1.5", wrong = 0);
 		silence->Close();
 

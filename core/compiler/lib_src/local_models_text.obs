@@ -31,6 +31,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		@max_tokens : Int;
 		@has_max_tokens : Bool;
 		@max_length : Int;           # the folder's, prompt and reply together; 0 for none
+		@is_budget : Bool;           # genai_config.json's, which ONNX Runtime GenAI holds a prompt to
 		@temperature : Float;
 		@top_k : Int;
 		@top_p : Float;
@@ -49,10 +50,12 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		#~
 		Sets the most tokens the reply may have, the stop token included. Without it, the reply
 		may run until the model's context is full, or, with the folder's default options, as long as
-		the folder's max_length allows: that is the prompt and the reply together. A prompt that is
-		max_length tokens or more is not refused; the reply may then have max_length tokens. A
-		max_length of 20, which is what transformers writes where none was set, is read as
-		transformers reads it, as the length of the reply.
+		the folder's max_length allows: that is the prompt and the reply together. A
+		generation_config.json's max_length refuses no prompt: one that is max_length tokens or more
+		may have a reply of max_length tokens, and a max_length of 20, which is what transformers
+		writes where none was set, is the length of the reply. A genai_config.json's max_length is
+		read as ONNX Runtime GenAI reads it, as a budget: a prompt that leaves nothing of it is
+		refused.
 		@param max_tokens 1 or more
 		@return self
 		~#
@@ -72,6 +75,21 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		#~
 		@hidden
 		~#
+		method : public : SetBudget(is_budget : Bool) ~ Nil {
+			@is_budget := is_budget;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether max_length is ONNX Runtime GenAI's: a prompt over it is refused, and 20 is 20
+		method : public : IsBudget() ~ Bool {
+			return @is_budget;
+		}
+
+		#~
+		@hidden
+		~#
 		# the limit on the prompt and the reply together: none once max_tokens says how long a reply may be
 		method : public : GetMaxLength() ~ Int {
 			return @has_max_tokens ? 0 : @max_length;
@@ -81,15 +99,16 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		@hidden
 		~#
 		# The most tokens max_length leaves the reply to a prompt of 'count', or 0 for no limit. It is
-		# the prompt and the reply together where it holds the prompt. Where it does not, it is the
-		# reply's, so that no prompt is refused for it; and so is 20, the value transformers writes
-		# where none was set and then reads as the length of the reply
+		# the prompt and the reply together where it holds the prompt. Where a generation_config.json's
+		# does not, it is the reply's, so that no prompt is refused for it; and so is its 20, the value
+		# transformers writes where none was set and then reads as the length of the reply.
+		# genai_config.json's is a budget, for which neither holds: see IsBudget
 		method : public : GetRoom(count : Int) ~ Int {
 			max_length := GetMaxLength();
 			if(max_length < 1) {
 				return 0;
 			};
-			if(count < max_length & max_length <> 20) {
+			if(count < max_length & (@is_budget | max_length <> 20)) {
 				return max_length - count;
 			};
 			return max_length;
@@ -235,6 +254,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 				copy->SetMaxTokens(@max_tokens);
 			};
 			copy->SetMaxLength(@max_length);
+			copy->SetBudget(@is_budget);
 			copy->SetNoDraw(@no_draw);
 			copy->SetTemperature(@temperature);
 			copy->SetTopK(@top_k);
@@ -1735,7 +1755,13 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 			limit := context - count;
-			# the folder's own limit, which is no reason to refuse a prompt the context holds
+			# the folder's own limit: a generation_config.json's is no reason to refuse a prompt the
+			# context holds, and a budget of genai_config.json's is one
+			max_length := settings->GetMaxLength();
+			if(settings->IsBudget() & max_length > 0 & count >= max_length) {
+				@error := "the prompt is {$count} tokens and genai_config.json's max_length, the prompt and the reply together, is {$max_length}: set max_tokens to say how long the reply may be";
+				return Nil;
+			};
 			room := settings->GetRoom(count);
 			if(room > 0 & room < limit) {
 				limit := room;
@@ -2175,6 +2201,7 @@ reply->GetText()->PrintLine();
 			};
 			if(max_length > 0 & max_length < @context) {
 				options->SetMaxLength(max_length);
+				options->SetBudget(lengths_file->Equals("genai_config.json"));
 			};
 
 			# one string or a list of them, and an empty list is none

@@ -4609,7 +4609,7 @@
 					"descriptions": ["****\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full, or, with the folder's default options, as long as the folder's max_length allows: that is the prompt and the reply together. A prompt that is max_length tokens or more is not refused; the reply may then have max_length tokens. A max_length of 20, which is what transformers writes where none was set, is read as transformers reads it, as the length of the reply.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full, or, with the folder's default options, as long as the folder's max_length allows: that is the prompt and the reply together. A generation_config.json's max_length refuses no prompt: one that is max_length tokens or more may have a reply of max_length tokens, and a max_length of 20, which is what transformers writes where none was set, is the length of the reply. A genai_config.json's max_length is read as ONNX Runtime GenAI reads it, as a budget: a prompt that leaves nothing of it is refused.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
 				},
 				"SetRepetitionPenalty": {
 					"descriptions": ["**Sets the repetition penalty: the score of a token already in the prompt or the reply is divided by it (a negative score is multiplied)**\n\n```method : public : SetRepetitionPenalty(penalty:Float) ~ TextOptions```\n\n\n\npenalty: Float\n\nreturn: TextOptions"]
@@ -38524,6 +38524,7 @@
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
 		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
+		"IsBudget": ["API.LocalModels.TextOptions"],
 		"IsContent": ["API.AI.AiPart"],
 		"IsEnd": ["API.AI.AiPart"],
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
@@ -38657,6 +38658,7 @@
 		"SetArguments": ["API.AI.AiToolCall"],
 		"SetArmDelayMs": ["API.Agent.Agent"],
 		"SetAssistant": ["API.AI.AiMessage"],
+		"SetBudget": ["API.LocalModels.TextOptions"],
 		"SetCallDeadline": ["Web.HTTP.SSEStream"],
 		"SetDeadlineAt": ["API.Agent.AgentCancel"],
 		"SetDeadlineMs": ["API.Agent.AgentCancel"],
