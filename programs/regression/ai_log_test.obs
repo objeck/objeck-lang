@@ -2085,6 +2085,13 @@ class AiLogTest {
   }
 
   # a reply with what went over the wire, as a model of the program's own says it
+  # a call that failed, with this as the body of the answer
+  function : Broken(response : String) ~ AiReply {
+    reply := AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400");
+    reply->SetWire("http://parrot.example/v1", "parrot", "{}", response);
+    return reply;
+  }
+
   function : Wired(request : String, response : String) ~ AiReply {
     reply := AiReply->Say("wired");
     reply->SetWire("http://parrot.example/v1", "parrot", request, response);
@@ -2131,21 +2138,26 @@ class AiLogTest {
   function : TestNamedValues() ~ Nil {
     "-- a value of a reply under a name that says it holds a credential"->PrintLine();
     why := "a name that says it holds a credential";
-    held := ["nxt-0060", "nxt-0061", "lnk-0062", "900000063", "nxt-0064", "nxt-0065"];
-    arguments := ["{\"token\":\"nxt-0060\"}", "{\"session_token\":\"nxt-0061\",\"q\":\"a\"}",
-      "{\"authorization\":\"https://h.example/x?sig=lnk-0062\"}", "{\"token\":900000063}", "{\"a\":{\"password\":[\"nxt-0064\"]}}",
-      "{\"body\":\"{\\\"api_key\\\":\\\"nxt-0065\\\"}\"}"];
+    held := ["nxt-0060", "nxt-0061", "900000063", "nxt-0064", "nxt-0065"];
+    arguments := ["{\"token\":\"nxt-0060\"}", "{\"session_token\":\"nxt-0061\",\"q\":\"a\"}", "{\"token\":900000063}",
+      "{\"a\":{\"password\":[\"nxt-0064\"]}}", "{\"body\":\"{\\\"api_key\\\":\\\"nxt-0065\\\"}\"}"];
+    # in an answer a name is the model's own word: it is saved and replayed as it is
     each(i : arguments) {
       text := arguments[i];
-      Check("a tool call's argument: {$text}", Refused(AiReply->Ask("c1", "fetch", text), held[i], why));
       raw := AiReply->Say("x");
       raw->SetRaw(JsonParser->TextToElement(text));
-      Check("in the provider's own form: {$text}", Refused(raw, held[i], why));
       several := AiReply->Say("one");
       several->AddCandidate(AiReply->Ask("c2", "fetch", text));
-      Check("in another of its answers: {$text}", Refused(several, held[i], why));
-      Check("in the response body: {$text}", Refused(Wired("{}", text), held[i], why));
+      Check("replays whole: {$text}", Whole(AiReply->Ask("c1", "fetch", text)) & Whole(raw) & Whole(several) & Whole(Wired("{}", text)));
+      Check("and is saved as it is: {$text}", Saved(AiReply->Ask("c1", "fetch", text), held[i]) & Saved(Wired("{}", text), held[i]));
+      # the body of a failed call is an error's
+      Check("in the response body of a failed call: {$text}", Refused(Broken(text), held[i], why));
     };
+    link := "{\"authorization\":\"https://h.example/x?sig=lnk-0062\"}";
+    raw := AiReply->Say("x");
+    raw->SetRaw(JsonParser->TextToElement(link));
+    Check("a link's credential is still one under such a name", Refused(AiReply->Ask("c1", "fetch", link), "lnk-0062")
+      & Refused(raw, "lnk-0062") & Refused(Wired("{}", link), "lnk-0062"));
     Check("in the error of a call that failed", Refused(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400: {\"token\":\"nxt-0066\"}"), "nxt-0066", why));
 
     # a name that says no such thing, or a value there is nothing of to take out
@@ -2170,8 +2182,7 @@ class AiLogTest {
     replay := Agent->New(ScriptedModel->New(Nil), registry);
     replay->SetLog(log);
     result := replay->Run("go");
-    Check("an agent's run whose reply held one does not replay, and says why", <>result->IsCompleted() & Has(log->GetMismatch(), why)
-      & <>Has(log->GetMismatch(), "nxt-0067") & teller->GetRuns() = 1);
+    Check("an agent's run whose reply held one replays", result->IsCompleted() & log->GetMismatch() = Nil & teller->GetRuns() = 1);
 
     # what the program sent is compared, not given back
     Check("a prompt that holds one replays", Kept("{\"token\":\"nxt-0068\"}", "nxt-0068"));
@@ -2207,10 +2218,10 @@ class AiLogTest {
     Check("in the provider's own form", Whole(raw));
 
     why := "a name that says it holds a credential";
-    Check("a token beside no log probability is still one", Refused(Wired("{}", "{\"token\":\"nxt-0070\",\"logprobs\":{\"logprob\":-1}}"), "nxt-0070", why));
-    Check("and so is one beside a word for it", Refused(Wired("{}", "{\"token\":\"nxt-0071\",\"logprob\":\"none\"}"), "nxt-0071", why));
-    Check("and one that sits under a credential's name", Refused(Wired("{}", "{\"password\":{\"token\":\"nxt-0072\",\"logprob\":-1}}"), "nxt-0072", why));
-    Check("and another name beside a log probability", Refused(Wired("{}", "{\"access_token\":\"nxt-0073\",\"logprob\":-1}"), "nxt-0073", why));
+    Check("a token beside no log probability is still one", Refused(Broken("{\"token\":\"nxt-0070\",\"logprobs\":{\"logprob\":-1}}"), "nxt-0070", why));
+    Check("and so is one beside a word for it", Refused(Broken("{\"token\":\"nxt-0071\",\"logprob\":\"none\"}"), "nxt-0071", why));
+    Check("and one that sits under a credential's name", Refused(Broken("{\"password\":{\"token\":\"nxt-0072\",\"logprob\":-1}}"), "nxt-0072", why));
+    Check("and another name beside a log probability", Refused(Broken("{\"access_token\":\"nxt-0073\",\"logprob\":-1}"), "nxt-0073", why));
   }
 
   # whether the log of a reply holds this as it is written
@@ -2255,9 +2266,9 @@ class AiLogTest {
       name := others[i];
       value := "oth-{$i}-0083";
       text := "{\"{$name}\":\"{$value}\"}";
-      Check("{$name} is still a credential", Refused(AiReply->Ask("c1", "fetch", text), value, why) & Refused(Wired("{}", text), value, why));
+      Check("{$name} is still a credential", Refused(Broken(text), value, why) & Whole(AiReply->Ask("c1", "fetch", text)));
     };
-    Check("a cursor under a credential's name is one too", Refused(AiReply->Ask("c1", "fetch", "{\"password\":{\"page_token\":\"cur-0084\"}}"), "cur-0084", why));
+    Check("a cursor under a credential's name is one too", Refused(Broken("{\"password\":{\"page_token\":\"cur-0084\"}}"), "cur-0084", why));
 
     # a secret that is known as one, or looks like one, is struck under a cursor's name as anywhere
     Redactor->Add("registered-cursor-0085");

@@ -3671,6 +3671,7 @@ class GeminiHttpTest {
 			Same("with its text", others->Get(0)->GetText(), "b");
 			Check("and what history needs: its own form and where it was asked", Value(others->Get(0)->GetRaw(), "candidates/[0]/content/parts/[0]/text")->Equals("b")
 				& others->Get(0)->GetEndpoint() <> Nil & others->Get(0)->GetEndpoint()->Equals(reply->GetEndpoint()));
+			Check("and the status of the answer", others->Get(0)->GetHttpStatus() = 200);
 		};
 
 		raw := AiRequest->New("q");

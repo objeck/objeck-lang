@@ -243,7 +243,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   are masked as before, and so is what an `AiLog` keeps of what was asked. The answer a log keeps for its
   replay, with the body it came in, is written as the program got it, so a replay gives the same words and
   tool arguments. A call whose answer had to be marked (a key of 8 characters or more, or key-shaped text)
-  can't be replayed: the replay stops and says why, as it does for a credential in a link.
+  can't be replayed: the replay stops and says why, as it does for a credential in a link. A label alone
+  marks nothing in an answer: a line such as `Cookie: chocolate chip`, or a member named `password`, is the
+  model's own words, and so is a short plain word after `Bearer`.
 - **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
   sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer,
   and log record. A credential is a hosted tool's token, and a value given with `AiHostedTool->AddHeader` or
@@ -813,11 +815,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   secret, so `?keyword=dog` there no longer takes "dog" out of later replies; a model's own address is struck
   as before. Test: `ai_log_test`, `ai_request_test`.
 - **A replay does not hand back a reply that the log changed** (`AiLog`). A value the reply held under a
-  name that says it is a credential (`token`, `session_token`, `password`, `authorization` and the like), and a
-  link's credential that was only in the reply's wire body, id, serving model or fingerprint, replayed as a
-  `[REDACTED:...]` mark. Such a call now fails to replay and says why. The same value in what was sent does
-  not stop a replay. The `token` of a log probability is no credential: it was recorded as a mark, and is
-  now kept. Nor is a paging cursor: the value of `page_token`, `next_page_token`, `sync_token` or
+  name that says it is a credential (`token`, `session_token`, `password`, `authorization` and the like) was
+  replaced by a `[REDACTED:...]` mark, and replayed as one: an answer is no longer masked for its names, or
+  for a labelled line such as `Cookie: ...`, so it replays as it was. A link's credential that was only in
+  the reply's wire body, id, serving model or fingerprint replayed as a mark too: such a call now fails to
+  replay and says why. The same value in what was sent does not stop a replay. The `token` of a log
+  probability is no credential: it was recorded as a mark, and is now kept. Nor is a paging cursor: the value of `page_token`, `next_page_token`, `sync_token` or
   `continuation_token`, in any case and with or without `_` and `-`, is saved as written, unless it is a
   registered key or shaped like one, and then the call can't be replayed. A recording made before this
   change with one of these names in what the program sends (a prompt, a tool's schema) no longer replays: record it again.
@@ -847,7 +850,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   spelled with JSON escapes. The whole value of an `Authorization`, `Proxy-Authorization`, `Cookie`,
   `Set-Cookie`, `X-Api-Key` or `Api-Key` header line is masked whatever its scheme (only `Bearer` was), and
   in a tape so is the whole value, a number too, of a JSON member named for a credential (`token`,
-  `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). A key cut into
+  `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). These two rules are
+  for what was asked and for errors, not for a model's answer. A key cut into
   pieces that are written in different values can't be found. `Redactor->Scrub("Authorization: Bearer x")`
   now gives `Authorization: [REDACTED]`.
 - **A tape is saved for its owner alone, in one step, and never through a link.** `AiLog->Save` wrote

@@ -2989,6 +2989,23 @@ class OpenAIFeaturesTest {
 			socket->Close();
 		};
 
+		# a recorded call over the connection keeps what went over it, as an HTTP call does
+		socket := Socket("m");
+		if(socket <> Nil) {
+			log := AiLog->New();
+			socket->SetLog(log);
+			live := socket->Generate("Name a color");
+			sent := live->GetRequestBody() ?? "<none>";
+			came := live->GetResponseBody() ?? "<none>";
+			Check("a recorded socket call keeps both bodies", live->IsOk() & Has(sent, "Name a color") & Has(came, "blue")
+				& live->GetEndpoint() <> Nil, "{$sent} {$came}");
+			socket->SetLog(AiLog->Parse(log->ToString()));
+			again := socket->Generate("Name a color");
+			Check("and a replay hands them back", again->IsOk() & Same(again->GetRequestBody(), sent) & Same(again->GetResponseBody(), came),
+				again->GetError());
+			socket->Close();
+		};
+
 		# a server that quotes the key over the connection
 		socket := Socket("m-ws-echo", "sk-ws-echo-4Hd2k9");
 		if(socket <> Nil) {

@@ -1993,6 +1993,22 @@ if(value = Nil) {
 		}
 
 		#~
+		@hidden
+		~#
+		#~
+		@hidden
+		~#
+		# how the reply came, which its other answers came by too
+		method : public : Reached(http_status : Int, attempts : Int) ~ Nil {
+			SetTransport(http_status, attempts);
+			if(@candidates <> Nil) {
+				each(i : @candidates) {
+					@candidates->Get(i)->SetTransport(http_status, attempts);
+				};
+			};
+		}
+
+		#~
 		Says what went over the wire. A model written outside this library may call it on the reply it returns.
 		@param endpoint the address asked, which is kept without its secrets; or Nil
 		@param model the model asked for, or Nil
@@ -6787,8 +6803,9 @@ class Lengths from AiEmbedder {
 		#~
 		@hidden
 		~#
-		# the same, and with 'answer' of an answer a log holds for its replay: no short key is looked for, and
-		# nothing that is only perhaps a secret
+		# the same, and with 'answer' of an answer a log holds for its replay: only the values known to be
+		# secrets and tokens shaped as keys are looked for, nothing that is only perhaps one and nothing for the
+		# label a line gives it
 		function : Spans(text : String, more : Vector<String>, answer : Bool) ~ Bool[] {
 			marks := Bool->New[text->Size()];
 			until := Reaches(text, more, answer);
@@ -6880,7 +6897,11 @@ class Lengths from AiEmbedder {
 					found := MarkWord(text, brief->Get(i), until) | found;
 				};
 			};
-			found := MarkHeaders(text, until) | found;
+			# a labelled line ("Cookie: chocolate chip") is an answer's own words; in what is asked, in headers and
+			# in errors it is a credential's
+			if(<>answer) {
+				found := MarkHeaders(text, until) | found;
+			};
 			found := MarkBase64(text, until, forms) | found;
 			if(text->Has('%')) {
 				found := MarkPercent(text, until, secrets, brief) | found;
@@ -6898,7 +6919,7 @@ class Lengths from AiEmbedder {
 
 			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
 			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
-			found := MarkBearer(text, until, taken) | found;
+			found := MarkBearer(text, until, taken, answer) | found;
 			return found ? until : Nil;
 		}
 
@@ -7236,8 +7257,9 @@ class Lengths from AiEmbedder {
 
 		# marks a bearer scheme and its token, of 8 characters or more. The scheme is matched in any
 		# case, with any amount of space before the token. Spelled other than "Bearer", a plain word
-		# after it is prose, unless it is long or an Authorization header is being given
-		function : private : MarkBearer(text : String, until : Int[], taken : Bool[]) ~ Bool {
+		# after it is prose, unless it is long or an Authorization header is being given. In an answer a
+		# short plain word is prose however the scheme is spelled and whatever stands before it
+		function : private : MarkBearer(text : String, until : Int[], taken : Bool[], answer : Bool) ~ Bool {
 			found := false;
 			lower := text->ToLower();
 			at := lower->Find(0, "bearer");
@@ -7258,7 +7280,15 @@ class Lengths from AiEmbedder {
 					};
 					if(end - start >= 8) {
 						prose := false;
-						if(end - start < 16 & <>text->SubString(at, 6)->Equals("Bearer")) {
+						if(answer) {
+							# a full stop after the word ends a sentence
+							word := end;
+							while(word > start & text->Get(word - 1) = '.') {
+								word -= 1;
+							};
+							prose := word - start < 16 & PlainWord(text, start, word);
+						}
+						else if(end - start < 16 & <>text->SubString(at, 6)->Equals("Bearer")) {
 							prose := PlainWord(text, start, end) & <>Headed(lower, at);
 						};
 						# a token already taken out whole leaves the scheme to be read
@@ -9413,6 +9443,16 @@ model := ScriptedModel->New(script);
 			};
 			said := error->ToLower();
 			return said->Has("timed out") | said->Has("deadline of ");
+		}
+
+		# a request body as a recorded call keeps it: without what it sent as a credential, links masked
+		function : Written(body : JsonElement, endpoint : AiEndpoint, key : String, found : Vector<String>) ~ String {
+			written := body->ToString();
+			sent := All(endpoint, key, found);
+			each(i : sent) {
+				written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
+			};
+			return KeptRequest(written, found);
 		}
 
 		# a redirect that was not followed: a whole call follows one only within the server it was sent to; a
@@ -14022,6 +14062,10 @@ while(stream->HasNext()) {
 			reply->SetTokenDetails(AiJs->IntOf(AiJs->Child(usage, "prompt_tokens_details"), "cached_tokens"), 0,
 				AiJs->IntOf(AiJs->Child(usage, "completion_tokens_details"), "reasoning_tokens"));
 			reply->SetServed(AiJs->Text(json, "model"), AiJs->Text(json, "id"), AiJs->Text(json, "system_fingerprint"));
+			others := reply->GetCandidates();
+			each(i : others) {
+				others->Get(i)->SetServed(AiJs->Text(json, "model"), AiJs->Text(json, "id"), AiJs->Text(json, "system_fingerprint"));
+			};
 			reply->SetRaw(json);
 			return reply;
 		}
@@ -14257,7 +14301,7 @@ while(stream->HasNext()) {
 			};
 
 			reply := AiWire->Clean(AiWire->Stamp(Parsed(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", "id", "system_fingerprint"), endpoint, key);
-			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			reply->Reached(outcome->GetHttpStatus(), outcome->GetAttempts());
 			Label(reply, spoken);
 			return reply;
 		}
@@ -15000,10 +15044,12 @@ reply->GetText()->PrintLine();
 		#~
 		@hidden
 		~#
-		# the source of a reply read from somewhere else, such as a WebSocket: see API.OpenAI.ResponsesSocket
+		# the source of a reply read from somewhere else, such as a WebSocket: see API.OpenAI.ResponsesSocket.
+		# 'body' is the message that asked for it when the call is recorded, else Nil
 		method : public : Source(feed : AiEventFeed, endpoint : AiEndpoint, key : String, sends : Vector<String>,
-				guessed : Vector<String>) ~ AiSource {
-			return OpenAIResponsesSource->New(@self, feed, endpoint, @model, key, sends, guessed);
+				guessed : Vector<String>, body : JsonElement) ~ AiSource {
+			written := body = Nil ? Nil : AiWire->Written(body, endpoint, key, sends);
+			return OpenAIResponsesSource->New(@self, feed, endpoint, @model, key, sends, guessed, written);
 		}
 
 		#~
@@ -15511,6 +15557,7 @@ reply->GetText()->PrintLine();
 		@out : AiHandout;
 		@sends : Vector<String>;    # the credentials the request sent (AiKeys->Sent)
 		@guessed : Vector<String>;  # those of them only guessed to be secrets
+		@written : String;          # what asked over a WebSocket, when the call is recorded
 		@told : Bool;               # some text was handed out as it arrived
 		@reply : AiReply;
 		@over : Bool;
@@ -15532,9 +15579,10 @@ reply->GetText()->PrintLine();
 		}
 
 		New(reader : OpenAIModel, feed : AiEventFeed, endpoint : AiEndpoint, model : String, key : String, sends : Vector<String>,
-				guessed : Vector<String>) {
+				guessed : Vector<String>, written : String) {
 			@reader := reader;
 			@feed := feed;
+			@written := written;
 			Set(endpoint, model, key);
 			@sends := sends;
 			@guessed := guessed;
@@ -15664,6 +15712,10 @@ reply->GetText()->PrintLine();
 			if(@opened <> Nil) {
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
+			}
+			# one read from a WebSocket: what asked for it is the message that was sent
+			else if(@feed <> Nil) {
+				@reply->SetWire(@endpoint->GetUrl(), @model, @written, @written = Nil ? Nil : @out->Struck(response));
 			};
 			@reply->Sends(@sends);
 			@reply->Guessed(@guessed);
@@ -21336,7 +21388,7 @@ reply := stream->GetReply();
 			};
 
 			reply := AiWire->Clean(AiWire->Stamp(Read(outcome->GetJson()), outcome, endpoint, @model, "modelVersion", "responseId", Nil), endpoint, key);
-			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			reply->Reached(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return Unsplit(reply, endpoint, key);
 		}
 
@@ -24245,7 +24297,7 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 			if(@opened <> Nil) {
 				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
-				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
+				@reply->Reached(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
 			if(@opened <> Nil) {
@@ -28123,7 +28175,7 @@ else {
 	it came in, is written as the program got it, so a replay gives the same words and tool arguments: a key of fewer than 8
 	characters or a value only guessed to be a secret that an answer says is in the file, where a key of 8
 	characters or more, one given to Redactor->Add and key-shaped text are marked, and a call whose answer
-	was marked can't be replayed. The marks are made of the keys: someone who has the
+	was marked can't be replayed. A labelled line or a member's name marks nothing in an answer. The marks are made of the keys: someone who has the
 	log can try candidates for a short or guessable key against them. A log also holds prompts, replies
 	and tool results in full. Keep the file as private as those; Save() makes it readable by its owner
 	alone.
@@ -29670,7 +29722,7 @@ if(log->GetMismatch() <> Nil) {
 
 					value := Literal(token);
 					if(after < size & text->Get(after) = ':') {
-						pending := value <> Nil & Hides(value);
+						pending := value <> Nil & Hides(value) & <>@answering;
 						# a secret under a cursor's name is struck with the rest of the text, later. The call is
 						# then not the one the model sent, which has to be known now
 						if(value <> Nil & IsCursor(value)) {
@@ -30247,7 +30299,8 @@ if(log->GetMismatch() <> Nil) {
 		# out for its name does: the call can't be replayed
 		method : private : Member(holder : JsonElement, name : String, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
 			before := @marks;
-			masked := Masked(holder->Get(name), header | Credential(name, holder), handed);
+			# in an answer a member's name is its own word: what it holds is masked for what it is
+			masked := Masked(holder->Get(name), header | (<>@answering & Credential(name, holder)), handed);
 			if(@marks <> before & IsCursor(name)) {
 				@named += 1;
 			};
@@ -31280,12 +31333,12 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			gave_up := @gave_up;
-			MaskedEvent(answer);
+			MaskedEvent(answer, reply <> Nil);
 			@gave_up := gave_up;
 			linked := @links <> links;
 			renamed := @named <> named;
 
-			masked := MaskedEvent(event);
+			masked := MaskedEvent(event, reply <> Nil);
 			# an answer that had to be marked is not the answer any more: it is not handed back as if it were
 			marked := @answer_marks <> answer_marks;
 			if(withheld | linked | renamed | marked) {
@@ -31304,7 +31357,7 @@ if(log->GetMismatch() <> Nil) {
 			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
 			# cannot keep apart from another does not make the call one that can't be replayed
 			gave_up := @gave_up;
-			more := MaskedEvent(detail);
+			more := MaskedEvent(detail, reply <> Nil);
 			@gave_up := gave_up;
 			names := more->GetNames();
 			each(i : names) {
@@ -31319,15 +31372,15 @@ if(log->GetMismatch() <> Nil) {
 		# a model call's event with its members masked. What was asked, why a call failed and the request as it
 		# went out are masked of everything that may be a secret. The rest is what a replay hands back, the body
 		# as it came included: it is written as the program got it, masked of keys alone, so that nothing has to
-		# be put back
-		method : private : MaskedEvent(event : JsonElement) ~ JsonElement {
+		# be put back. 'answered' is false for a call that failed, whose body is an error
+		method : private : MaskedEvent(event : JsonElement, answered : Bool) ~ JsonElement {
 			copy := AiJs->Object();
 			names := event->GetNames();
 			each(i : names) {
 				name := names->Get(i);
 				@answering := <>(name->Equals("head") | name->Equals("added") | name->Equals("settings") |
 					name->Equals("failure") | name->Equals("error") | name->Equals("why") | name->Equals("request") |
-					name->Equals("endpoint") | name->Equals("model"));
+					name->Equals("endpoint") | name->Equals("model") | (<>answered & name->Equals("response")));
 				marks := @answer_marks;
 				copy->Insert(name, Member(event, name, false, Nil));
 				# the body as it came is masked as the answer is, so that a replay hands it back as it was. A mark

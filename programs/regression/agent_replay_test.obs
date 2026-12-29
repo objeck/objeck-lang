@@ -2129,12 +2129,11 @@ class AgentReplayTest {
     asked := JsonElement->New(JsonElement->JsonType->OBJECT);
     asked->Insert("payload", payload);
     script := Vector->New()<AiReply>;
-    script->AddBack(AiReply->Ask("s1", "set", asked->ToString()));
     script->AddBack(AiReply->Say("done"));
     tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetLog(tape);
-    agent->Run("go");
+    agent->Run(asked->ToString());
     return tape->ToString();
   }
 
@@ -2166,6 +2165,7 @@ class AgentReplayTest {
     return stop->Equals("replay_mismatch") & why->Has("another call");
   }
 
+  # less the line of the model's answer, which is kept as the model gave it
   function : HeaderSwapped(asked : String, with_text : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
@@ -2176,7 +2176,15 @@ class AgentReplayTest {
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetLog(tape);
     agent->Run("go");
-    return tape->ToString();
+    lines := tape->ToString()->Split("\n");
+    rest := "";
+    for(i := 0; i < lines->Size(); i += 1;) {
+      if(i <> 1) {
+        line := lines[i];
+        rest += "{$line}\n";
+      };
+    };
+    return rest;
   }
 
   # a run whose trace sink swapped a call's arguments for a copy that reads the same
@@ -3268,19 +3276,32 @@ class AgentReplayTest {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("strip", "Removes a token", Schema(), Strips->New()));
     script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"sk-abcdefghijklmnopqrstu\"}}"));
+    script->AddBack(AiReply->Say("done"));
+    tape := AiLog->New();
+    agent := Agent->New(ScriptedModel->New(script), registry);
+    agent->SetLog(tape);
+    agent->Run("go");
+    Check("a key-shaped token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetLog(tape);
+    # the model sent that key, so a replay could only hand back a mark in its place
+    Check("and that recording does not replay, and says why", replay->Run("go")->GetStopReason()->Equals("replay_mismatch")
+      & tape->GetMismatch()->Has("key-shaped text"));
+
+    # what only its name calls a token is the model's own word
+    script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
     script->AddBack(AiReply->Say("done"));
     tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetLog(tape);
     agent->Run("go");
-    Check("a token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->SetLog(tape);
-    # the model sent that token, so a replay could only hand back a mark in its place
-    Check("and that recording does not replay, and says why", replay->Run("go")->GetStopReason()->Equals("replay_mismatch")
-      & tape->GetMismatch()->Has("a name that says it holds a credential"));
+    Check("a token only its name calls one, written over by the tool, replays", replay->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
 
     # a token that the program writes there itself is not the model's: the same run replays
     script := Vector->New()<AiReply>;

@@ -174,6 +174,7 @@ class OpenAiHttpTest {
 		Reasoning();
 		FromCandidate();
 		ReplayedBody();
+		LabelledAnswer();
 		LateRefusal();
 		# the keys of this one stay secrets for the rest of the run, so it is the last
 		ProtocolWords();
@@ -944,6 +945,78 @@ class OpenAiHttpTest {
 		File->Delete("openai_http_test_saved.jsonl");
 	}
 
+	# what only a label calls a secret is an answer's own words: it is kept and replayed. The same label in
+	# what was asked, or in an error's body, is masked
+	function : LabelledAnswer() ~ Nil {
+		"-- a label makes nothing in an answer a secret"->PrintLine();
+		said := ["Cookie: chocolate chip", "Authorization: signed by the parent", "api-key: see the settings page",
+			"Authorization: bearer authentication is needed",
+			"Use Bearer authentication.", "Send it as a bearer credential."];
+		registry := ToolRegistry->New();
+		registry->Add(AgentTool->New("lookup", "Looks up", JsonParser->TextToElement("{\"type\":\"object\"}"), Lookup->New()));
+		each(i : said) {
+			log := AiLog->New();
+			model := Chat();
+			model->SetLog(log);
+			Push(Completion("{'role':'assistant','content':'{$said[i]}'}", "stop"));
+			live := model->Generate("What is on the menu?");
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := model->Generate("What is on the menu?");
+			Says("case {$i}: a whole answer", reply->IsOk() ? reply->GetText() : reply->GetError(), said[i]);
+			Says("case {$i}: and its body", reply->GetResponseBody() ?? "<none>", live->GetResponseBody() ?? "<none>");
+
+			log := AiLog->New();
+			model := Chat();
+			model->SetLog(log);
+			PushEvents(Chunk("{'role':'assistant','content':'{$said[i]}'}", "null") + Chunk("{}", "'stop'") + "data: [DONE]\n\n");
+			Read(model->Stream("hi"));
+			model->SetLog(AiLog->Load(Saved(log)));
+			reply := Read(model->Stream("hi"));
+			Says("case {$i}: a stream", reply->IsOk() ? @pieces : reply->GetError(), said[i]);
+		};
+
+		# named members of the answer's own JSON, and of a tool call's arguments
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		object := "{\\'cookie\\':\\'chocolate chip\\',\\'password\\':\\'open sesame\\',\\'token\\':\\'the\\'}";
+		Push(Completion("{'role':'assistant','content':'{$object}'}", "stop"));
+		live := model->Generate("hi");
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("hi");
+		Says("a JSON answer", reply->IsOk() ? reply->GetText() : reply->GetError(), live->GetText());
+
+		log := AiLog->New();
+		for(pass := 0; pass < 2; pass += 1;) {
+			agent := Agent->New(Stand(2), registry);
+			agent->SetLog(log);
+			if(pass = 0) {
+				Push(Completion("{'role':'assistant','content':null,'tool_calls':[{'id':'c1','type':'function','function':{'name':'lookup','arguments':'{$object}'}}]}", "tool_calls"));
+				Push(Completion("{'role':'assistant','content':'done'}", "stop"));
+			};
+			result := agent->Run("Look.");
+			if(pass = 0) {
+				log := AiLog->Load(Saved(log));
+			}
+			else {
+				why := log->GetMismatch() ?? "<none>";
+				Check("an agent's run with such arguments replays: {$why}", result->IsCompleted() & why->Equals("<none>"));
+			};
+		};
+
+		# what was asked, and what a failed call answered
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		model->Generate("Cookie: session-9d8c7b6a5");
+		Check("a labelled line of a prompt is not written", <>log->ToString()->Has("session-9d8c7b6a5"));
+		Mock->Push(400, "application/json", Q("{'error':{'message':'bad request, Cookie: session-1a2b3c4d5'}}"));
+		model->Generate("hi");
+		Check("nor one of an error's", <>log->ToString()->Has("session-1a2b3c4d5"));
+		File->Delete("openai_http_test_saved.jsonl");
+	}
+
 	# any choice of a reply can be the turn a conversation goes on from: it holds what that takes, replayed too
 	function : FromCandidate() ~ Nil {
 		"-- Chat: a conversation goes on from any choice"->PrintLine();
@@ -966,6 +1039,14 @@ class OpenAiHttpTest {
 			};
 			others := reply->GetCandidates();
 			Check("{$replayed}: three choices {$reply->GetError()}", reply->IsOk() & others->Size() = 2);
+			each(i : others) {
+				one := others->Get(i);
+				served := one->GetModel() ?? "<none>";
+				id := one->GetId() ?? "<none>";
+				status := one->GetHttpStatus();
+				Check("{$replayed}: choice {$i} says who answered and how: {$served} {$id} {$status}",
+					served->Equals("m") & id->Equals("c1") & status = 200);
+			};
 			if(others->Size() = 2) {
 				conversation := AiConversation->New();
 				conversation->AddUser("Weather?");
@@ -2239,7 +2320,7 @@ class OpenAiHttpTest {
 			& <>written->Has("sk-abcdefghijklmnopqrstu"));
 		# a call whose answer a log had to mark is recorded and refuses to replay, so that a replay never hands
 		# back a text that differs from the one given: whole, streamed, typed and in an agent's run
-		marked := ["registered-secret-0042", "sk-abcdefghijklmnopqrstu", "Authorization: Bearer ollama"];
+		marked := ["registered-secret-0042", "sk-abcdefghijklmnopqrstu", "Authorization: Bearer 4f9a2c81d07e"];
 		each(i : marked) {
 			said := "it is {$marked[i]}";
 			log := AiLog->New();

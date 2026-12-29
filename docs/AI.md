@@ -1440,6 +1440,12 @@ What a log covers, and what it does not:
   candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key.
   A log also holds your prompts and tool results. Keep the file as private as those: `Save` makes it
   readable by its owner alone.
+- A model's answer is masked for what is known: registered keys, text shaped like a key and credentials in
+  links. A short plain word after `Bearer` ("use Bearer authentication") is prose there, not a token. A label in it is the model's own words: a line `Cookie: chocolate chip`, or a member named
+  `password` in a typed answer or a tool call's arguments, is kept and replayed. The rules below about
+  header lines and member names are for what you ask, for headers and for errors. So a value you sent under
+  such a name (`{"password":"..."}` in a prompt or a tool's result) is masked there, and is in the file if
+  the model repeats it in its answer: give a secret that must never be written to `Redactor->Add`.
 - What is taken out: a registered key wherever it is written, also in base64 (either alphabet, at any
   place in a longer base64 text such as the `user:password` of a `Basic` header), percent-encoded once or
   twice, and spelled with JSON escapes, in JSON that a string holds too; a registered key of under 8
@@ -1455,8 +1461,8 @@ What a log covers, and what it does not:
   `authorization_status`). Four names of a paging cursor are saved as written:
   `page_token`, `next_page_token`, `sync_token` and `continuation_token`, whatever their case, `_` and `-`
   (`pageToken` too), though a registered key or key-shaped text under one is still taken out. So is the
-  `token` of a log probability. A reply that held a value taken out for its name, or a key under a cursor's
-  name, can't be replayed; the same in what you send does not stop a replay.
+  `token` of a log probability. A reply that held a key under a cursor's name can't be replayed; the same
+  in what you send does not stop a replay.
 - A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
   say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
   you have. A key with characters outside ASCII is not looked for in percent-encoding.

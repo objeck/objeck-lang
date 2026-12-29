@@ -619,7 +619,7 @@ if(opened->IsOk()) {
 			};
 
 			@busy := true;
-			source := Source(ResponsesFeed->New(@self, @socket), GetEndpoint(), @key, found, guessed);
+			source := Source(ResponsesFeed->New(@self, @socket), GetEndpoint(), @key, found, guessed, KeepsWire(request) ? sent : Nil);
 			if(request->IsStreamed()) {
 				return AiReply->Streaming(source);
 			};
