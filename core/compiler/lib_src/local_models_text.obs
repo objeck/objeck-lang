@@ -911,6 +911,8 @@ reply->GetText()->PrintLine();
 		@pictures : VisionLanguage;   # Nil for a text model
 		@kv_cache : Bool;
 		@graph : String;
+		# the sessions that opened on the cpu after the build's own provider could not
+		@retried : Vector<Session>;
 
 		#~
 		Opens the model of a folder. Test IsOpen before using it.
@@ -1031,6 +1033,7 @@ reply->GetText()->PrintLine();
 
 			# a vision graph makes this a vision-language model, and names its decoder
 			pictures := VisionLanguage->New();
+			@retried := Vector->New()<Session>;
 			decoder_given := false;
 			if(config <> Nil) {
 				decoder_given := config->Find("model") <> Nil;
@@ -1052,10 +1055,10 @@ reply->GetText()->PrintLine();
 				rows := ContextLength(model_config, genai_model);
 				@error := Nil;
 				options := DecoderOptions(asked, graph, in_place, rows, genai_model);
-				@session := VisionLanguage->Start(graph, options, asked);
+				@session := VisionLanguage->Start(graph, options, asked, @retried);
 				# a decoder that takes embeddings may not open under the buffer's fixed shapes
 				if(<>@session->IsOpen() & options <> asked) {
-					plain := VisionLanguage->Start(graph, asked);
+					plain := VisionLanguage->Start(graph, asked, asked, @retried);
 					if(plain->IsOpen() & <>TakesIds(plain)) {
 						@session := plain;
 						options := asked;
@@ -1200,7 +1203,7 @@ reply->GetText()->PrintLine();
 			@graph := graph;
 			options := SessionOptions(config, has_vision);
 			if(has_vision) {
-				if(<>pictures->Open(@folder, graphs[0], graphs[1], options, files[0], genai_model, @tokenizer)) {
+				if(<>pictures->Open(@folder, graphs[0], graphs[1], options, files[0], genai_model, @tokenizer, @retried)) {
 					@error := pictures->GetError();
 					pictures->Close();
 					return;
@@ -1212,7 +1215,7 @@ reply->GetText()->PrintLine();
 				if(<>has_vision) {
 					decoder_options := DecoderOptions(options, graph, in_place, @context, genai_model);
 				};
-				@session := VisionLanguage->Start(graph, decoder_options, options);
+				@session := VisionLanguage->Start(graph, decoder_options, options, @retried);
 				buffered := decoder_options <> options;
 			};
 			if(<>@session->IsOpen()) {
@@ -1248,7 +1251,7 @@ reply->GetText()->PrintLine();
 					return;
 				};
 				@session->Close();
-				@session := VisionLanguage->Start(graph, options, options);
+				@session := VisionLanguage->Start(graph, options, options, @retried);
 				if(<>@session->IsOpen()) {
 					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
 					CloseSessions();
@@ -1349,6 +1352,63 @@ reply->GetText()->PrintLine();
 		~#
 		method : public : GetGraphPath() ~ String {
 			return @open ? @graph : Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# for a program that records which model it ran: the vision and embedding graphs of a
+		# model that takes pictures, as its folder names them. Empty for a text model
+		method : public : GetPictureGraphs() ~ Vector<String> {
+			if(<>@open | @pictures = Nil) {
+				return Vector->New()<String>;
+			};
+			return @pictures->GetGraphNames();
+		}
+
+		#~
+		@hidden
+		~#
+		# the same model's files that say how it is run and how a picture is prepared: the model
+		# description, as it was named, and the processor's settings. Empty for a text model
+		method : public : GetPictureSettings() ~ Vector<String> {
+			if(<>@open | @pictures = Nil) {
+				return Vector->New()<String>;
+			};
+			return @pictures->GetSettingNames();
+		}
+
+		#~
+		@hidden
+		~#
+		# which graphs run on the cpu because the build's own provider could not open them, with
+		# no setting of the session asked for: "decoder", "vision" and "embedding"
+		method : public : GetRetriedGraphs() ~ Vector<String> {
+			names := Vector->New()<String>;
+			if(<>@open) {
+				return names;
+			};
+			if(Retried(@session)) {
+				names->AddBack("decoder");
+			};
+			if(@pictures <> Nil) {
+				if(Retried(@pictures->GetVision())) {
+					names->AddBack("vision");
+				};
+				if(Retried(@pictures->GetEmbedder())) {
+					names->AddBack("embedding");
+				};
+			};
+			return names;
+		}
+
+		method : private : Retried(session : Session) ~ Bool {
+			each(i : @retried) {
+				if(@retried->Get(i) = session) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		#~

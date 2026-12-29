@@ -173,6 +173,11 @@ bundle API.LocalModels {
 				each(pair in pairs) {
 					key := pair->GetFirst();
 					value := pair->GetSecond();
+					# a map built by a program can hold a key with nothing under it
+					if(value = Nil) {
+						@error := "the setting '{$key}' has no value";
+						return Nil;
+					};
 					name := key->ToLower();
 					if(name->Equals("speed")) {
 						@error := "there is no speed control: Phonon speaks at its own pace";

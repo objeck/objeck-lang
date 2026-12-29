@@ -720,6 +720,30 @@ class LocalModelsTextGenerator {
 		generator->Close();
 		session->Close();
 
+		# a score that is no number ends the generation as a failure, with the buffer written in
+		# place as with the cache that grows: here it is the end token's, which would else be taken
+		# for the end of the reply
+		spoiled := ["part_nan", "part_inf"];
+		rows := [0, 64];
+		each(i : spoiled) {
+			each(j : rows) {
+				name := "{$(spoiled[i])}, a buffer of {$(rows[j])} rows";
+				session := Session->New("data/decoder_gqa/{$(spoiled[i])}.onnx", Shared(Nil, rows[j]));
+				generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+				Report("{$name}: opens", generator->IsOpen() & generator->SharesKvBuffer() = (rows[j] > 0));
+				Report("{$name}: starts", generator->Start(prompt));
+				Report("{$name}: gives no token", generator->Next() = -1);
+				error := generator->GetError();
+				said := false;
+				if(error <> Nil) {
+					said := error->Has("not a number");
+				};
+				Report("{$name}: and says why: {$error}", said);
+				generator->Close();
+				session->Close();
+			};
+		};
+
 		off := Session->New("data/decoder_gqa/model.onnx", Shared(Nil, 0));
 		generator := TokenGenerator->New(off, 0, 0, 0.0, 0, 1.0, 1.0);
 		Report("kv_share_buffer 0 is the cache that grows", generator->IsOpen() & <>generator->SharesKvBuffer());

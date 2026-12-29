@@ -1351,7 +1351,7 @@
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Which files those are is settled when the model opens. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the model opened, the identity says so and the recorded or replayed call fails. A file changed later is not looked at again.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a vision-language model also of its vision and embedding graphs and their weights, its model description and the settings of its picture processor. The execution provider is the one that ran: \"cpu\" where the build's own could not open the decoder, with \"ep_vision\" or \"ep_embedding\" for a picture graph that alone ran there. For a snapshot that API.LocalModels fetched into its cache, the identity has its repository and commit too. Which files those are is settled when the model opens. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the model opened, the identity says so and the recorded or replayed call fails. A file changed later is not looked at again.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -38478,20 +38478,26 @@
 		"Fits": ["API.LocalModels.ImagePreprocessor"],
 		"FixedSize": ["API.LocalModels.ImagePreprocessor"],
 		"GaveUp": ["API.AI.AiLog"],
+		"GetEmbedder": ["API.LocalModels.PoseEstimator"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
+		"GetGraphNames": ["API.LocalModels.PoseEstimator"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
 		"GetMaxLength": ["API.LocalModels.TextOptions"],
 		"GetPartial": ["API.AI.AiReply"],
+		"GetPictureGraphs": ["API.LocalModels.TextGenerator"],
+		"GetPictureSettings": ["API.LocalModels.TextGenerator"],
 		"GetProblem": ["API.LocalModels.ChatPrompt"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRecorder": ["API.AI.AiRequest"],
 		"GetRefusedAddress": ["API.AI.AiRest"],
 		"GetRelativeError": ["System.AI.ProbOutcome"],
+		"GetRetriedGraphs": ["API.LocalModels.TextGenerator"],
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
+		"GetSettingNames": ["API.LocalModels.PoseEstimator"],
 		"GetShare": ["System.AI.ProbOutcome"],
 		"GetShortestEdge": ["API.LocalModels.ImagePreprocessor"],
 		"GetSince": ["API.AI.AiRequest"],

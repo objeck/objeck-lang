@@ -141,7 +141,7 @@ classDiagram
 
 `ScriptedModel` answers from a list you give it, for tests with no network and no key. A model of your own is one more subclass.
 
-A local model as an `AiModel` (`ai_api_local`, `LocalTextModel`) is designed in [DESIGN_AI_API.md](DESIGN_AI_API.md) and is **not in this source tree**; to run a model in your process today, use [`TextGenerator`](#text).
+A model on this machine is one too: `LocalTextModel`, in the library `ai_api_local` ([`ai_api_local.obs`](../core/compiler/lib_src/ai_api_local.obs)), over [`TextGenerator`](#text). It is its own library, so `ai_api` links no ONNX Runtime.
 
 ### Streaming
 

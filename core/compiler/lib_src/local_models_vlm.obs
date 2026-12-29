@@ -867,9 +867,28 @@ bundle API.LocalModels {
 		@output : String;
 		@error : String;
 		@note : String;
+		# the vision and embedding graphs, as the folder names them, and the settings files read
+		@graphs : Vector<String>;
+		@settings : Vector<String>;
 
 		New() {
 			@note := "";
+			@graphs := Vector->New()<String>;
+			@settings := Vector->New()<String>;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetGraphNames() ~ Vector<String> {
+			return @graphs;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetSettingNames() ~ Vector<String> {
+			return @settings;
 		}
 
 		#~
@@ -901,6 +920,13 @@ bundle API.LocalModels {
 			return @error;
 		}
 
+		method : public : GetVision() ~ Session {
+			return @vision;
+		}
+
+		#~
+		@hidden
+		~#
 		method : public : GetEmbedder() ~ Session {
 			return @embedder;
 		}
@@ -966,6 +992,9 @@ bundle API.LocalModels {
 				return String->New[0];
 			};
 
+			if(description <> Nil) {
+				@settings->AddBack(description_name);
+			};
 			paths := String->New[3];
 			each(i : names) {
 				if(i = 2 & decoder_given) {
@@ -984,6 +1013,9 @@ bundle API.LocalModels {
 				if(<>File->Exists(paths[i])) {
 					Fail("'{$folder}' has no '{$name}', the {$keys[i]} graph {$source} names");
 					return Nil;
+				};
+				if(i < 2) {
+					@graphs->AddBack(name);
 				};
 			};
 			return paths;
@@ -1019,17 +1051,11 @@ bundle API.LocalModels {
 		~#
 		# A graph's session. The build's own provider -- DirectML on Windows, CoreML on macOS --
 		# can fail where the CPU would not, so with no setting of the session asked for, the CPU
-		# is tried next, as the vision classes do
-		function : Start(graph : String, options : Map<String, String>) ~ Session {
-			return Start(graph, options, options);
-		}
-
-		#~
-		@hidden
-		~#
-		# The same, where 'options' also hold what the folder asks for: 'asked' are the
-		# caller's own settings, and with none of those the CPU is tried next
-		function : Start(graph : String, options : Map<String, String>, asked : Map<String, String>) ~ Session {
+		# is tried next, as the vision classes do, and a session opened that way is added to
+		# 'retried'. 'options' also hold what the folder asks for: 'asked' are the caller's own
+		# settings
+		function : Start(graph : String, options : Map<String, String>, asked : Map<String, String>,
+				retried : Vector<Session>) ~ Session {
 			session := Session->New(graph, TextGenerator->Uncached(options));
 			if(<>session->IsOpen() & asked->Size() = 0) {
 				cpu := Map->New()<String, String>;
@@ -1039,13 +1065,15 @@ bundle API.LocalModels {
 				};
 				cpu->Insert("ep", "cpu");
 				session := Session->New(graph, cpu);
+				retried->AddBack(session);
 			};
 			return session;
 		}
 
 		# reads the processor and opens the two graphs
 		method : public : Open(folder : String, vision : String, embedding : String, options : Map<String, String>,
-				model_config : JsonElement, genai_model : JsonElement, tokenizer : TextTokenizer) ~ Bool {
+				model_config : JsonElement, genai_model : JsonElement, tokenizer : TextTokenizer,
+				retried : Vector<Session>) ~ Bool {
 			if(<>ReadProcessor(folder, model_config, genai_model, tokenizer)) {
 				return false;
 			};
@@ -1058,11 +1086,11 @@ bundle API.LocalModels {
 				@output := @output = Nil ? ImageSettings->Text(outputs, "image_features") : @output;
 			};
 
-			@vision := Start(vision, options);
+			@vision := Start(vision, options, options, retried);
 			if(<>@vision->IsOpen()) {
 				return Fail("the graph '{$vision}' did not open; the reason was written to the error stream");
 			};
-			@embedder := Start(embedding, options);
+			@embedder := Start(embedding, options, options, retried);
 			if(<>@embedder->IsOpen()) {
 				return Fail("the graph '{$embedding}' did not open; the reason was written to the error stream");
 			};
@@ -1074,7 +1102,7 @@ bundle API.LocalModels {
 		# picture's pixels are made, run and dropped before the next one's, so a conversation
 		# holds one picture's at a time.
 		method : public : Prompt(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ PicturePrompt {
-			written := Place(chat, template, tokenizer, limit);
+			written := Place(chat, template, tokenizer, limit, true);
 			if(written = Nil) {
 				return Nil;
 			};
@@ -1116,7 +1144,7 @@ bundle API.LocalModels {
 		~#
 		# the text Prompt would write for this conversation; no graph is run. Nil with the reason
 		method : public : WrittenText(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ String {
-			written := Place(chat, template, tokenizer, limit);
+			written := Place(chat, template, tokenizer, limit, false);
 			if(written = Nil) {
 				return Nil;
 			};
@@ -1128,7 +1156,7 @@ bundle API.LocalModels {
 		# what the graphs would be given: "input_ids", "image_positions", then the vision
 		# inputs of each picture. No graph is run
 		method : public : Inputs(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ Vector<Tensor> {
-			written := Place(chat, template, tokenizer, limit);
+			written := Place(chat, template, tokenizer, limit, true);
 			if(written = Nil) {
 				return Nil;
 			};
@@ -1166,7 +1194,9 @@ bundle API.LocalModels {
 
 		# the prompt's text and ids and where the features go, from the pictures' sizes; no
 		# features yet
-		method : Place(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int) ~ PicturePrompt {
+		# 'fits' refuses a prompt of 'limit' tokens or more; the pictures' own tokens always are
+		method : Place(chat : ChatPrompt, template : ChatTemplate, tokenizer : TextTokenizer, limit : Int,
+				fits : Bool) ~ PicturePrompt {
 			@error := Nil;
 			pictures := Vector->New()<Picture>;
 			total := 0;
@@ -1196,7 +1226,7 @@ bundle API.LocalModels {
 				@error := "the prompt has {$image_at->Size()} image tokens and the pictures are {$total}";
 				return Nil;
 			};
-			if(ids->Size() >= limit) {
+			if(fits & ids->Size() >= limit) {
 				@error := "the prompt is {$ids->Size()} tokens and the model's context is {$limit}{$@note}";
 				return Nil;
 			};
@@ -1222,6 +1252,7 @@ bundle API.LocalModels {
 			each(i : files) {
 				path := "{$folder}{$files[i]}";
 				if(File->Exists(path)) {
+					@settings->AddBack(files[i]);
 					read[i] := ReadObject(path);
 					if(read[i] = Nil) {
 						return false;

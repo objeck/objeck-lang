@@ -664,6 +664,25 @@ static int64_t pick_token(TokenGeneratorState& generator, std::vector<float>& lo
    return choose_token(logits, generator.tokens, sampling, generator.random);
 }
 
+// The token chosen from a pass's last logits, added to the sequence. An empty result, or why
+// there is none. Both kinds of KV cache end here
+static std::string take_token(TokenGeneratorState& generator, std::vector<float>& logits, int64_t& token) {
+   std::string unpicked;
+   token = pick_token(generator, logits, unpicked);
+   if(token < 0) {
+      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
+   }
+   // a graph or provider that has gone wrong: the token chosen among the scores that are left
+   // means nothing, and a stop token would end an empty reply as if it were finished
+   // +Inf is such a score too: it would be taken over every other, so a stop token with it
+   // ends an empty reply. -Inf is a token that is masked off
+   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit) || (std::isinf(logit) && logit > 0.0f); })) {
+      return "the model gave a logit that is not a number (NaN or +Inf)";
+   }
+   generator.tokens.push_back(token);
+   return std::string();
+}
+
 // step_token_generator for a KV cache written in place
 static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
    const int64_t total = (int64_t)generator.tokens.size();
@@ -688,13 +707,7 @@ static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
       generator.cached = held;
    }
 
-   std::string unpicked;
-   token = pick_token(generator, logits, unpicked);
-   if(token < 0) {
-      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
-   }
-   generator.tokens.push_back(token);
-   return std::string();
+   return take_token(generator, logits, token);
 }
 
 // One forward pass over what the cache does not hold yet, and the token chosen from
@@ -842,20 +855,7 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    }
    generator.cached = use_cache ? total : 0;
 
-   std::string unpicked;
-   token = pick_token(generator, logits, unpicked);
-   if(token < 0) {
-      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
-   }
-   // a graph or provider that has gone wrong: the token chosen among the scores that are left
-   // means nothing, and a stop token would end an empty reply as if it were finished
-   // +Inf is such a score too: it would be taken over every other, so a stop token with it
-   // ends an empty reply. -Inf is a token that is masked off
-   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit) || (std::isinf(logit) && logit > 0.0f); })) {
-      return "the model gave a logit that is not a number (NaN or +Inf)";
-   }
-   generator.tokens.push_back(token);
-   return std::string();
+   return take_token(generator, logits, token);
 }
 
 static void generator_error(VMContext& context, const std::string& message) {

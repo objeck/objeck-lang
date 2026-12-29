@@ -28,7 +28,7 @@ bundle API.AI {
 
 	What it does not: tools, tool calls or tool results in the conversation (a model folder does not
 	say how a call is to be read back), schemas (AiReply->GetJson and StructuredCall still check the
-	answer), media parts, top_p and top_k at a temperature of 0 or under 0.000001 (where the likeliest
+	answer), media parts (so a vision-language folder is chatted with in text), top_p and top_k at a temperature of 0 or under 0.000001 (where the likeliest
 	token is always taken; top_k 1 and top_p 1 say the same and are accepted), and every other option. Such a call
 	fails with kind UNSUPPORTED and the model is not run; SetLenient(true) leaves out options only.
 
@@ -87,6 +87,9 @@ reply->GetText()->PrintLine();
 		@graph_file : String;
 		@prefix : String;
 		@described : Map<String, String>;
+		# the vision and embedding graphs of a model that takes pictures, named from its folder
+		@picture_graphs : Vector<String>;
+		@picture_retries : Vector<String>;
 		@seen : Map<String, String>;
 		@snapshot : JsonElement;
 		@stale : String;             # why the files can't say which model this is, or Nil
@@ -159,7 +162,7 @@ reply->GetText()->PrintLine();
 			# so only on stderr
 			option : String;
 			each(name in names) {
-				if(option = Nil & <>OfSession(name)) {
+				if(option = Nil & <>OfSession(name) & <>OfGenerator(name)) {
 					option := name;
 				};
 			};
@@ -194,8 +197,20 @@ reply->GetText()->PrintLine();
 			@defaults := @generator->GetDefaultOptions();
 			if(@defaults <> Nil) {
 				# a log says which provider ran, also when none was named
+				# a graph the build's own provider could not open ran on the cpu
+				retried := @generator->GetRetriedGraphs();
+				decoder_retried := false;
+				@picture_retries := Vector->New()<String>;
+				each(i : retried) {
+					if(retried->Get(i)->Equals("decoder")) {
+						decoder_retried := true;
+					}
+					else {
+						@picture_retries->AddBack(retried->Get(i));
+					};
+				};
 				if(@provider = Nil) {
-					@provider := fallback;
+					@provider := decoder_retried ? "cpu" : fallback;
 				};
 				Settle();
 			};
@@ -204,7 +219,7 @@ reply->GetText()->PrintLine();
 		# whether a setting is a provider's own. An empty "ModelCacheDirectory" only turns a cache off
 		function : private : Asked(config : Map<String, String>, names : Vector<String>) ~ Bool {
 			each(name in names) {
-				if(<>OfSession(name) & <>NoCache(config, name)) {
+				if(<>OfSession(name) & <>OfGenerator(name) & <>NoCache(config, name)) {
 					return true;
 				};
 			};
@@ -236,14 +251,22 @@ reply->GetText()->PrintLine();
 		}
 
 		# a setting of the session, whichever provider runs it, as the ONNX library tells them apart
+		# The names the ONNX library reads for every provider (core/lib/onnx/eq/session_options.h,
+		# which local_models_ai_model.obs reads for them), without regard to case as it reads them
 		function : private : OfSession(name : String) ~ Bool {
-			if(name->StartsWith("session_config.")) {
+			folded := name->ToLower();
+			if(folded->StartsWith("session_config.") | folded->StartsWith("free_dimension.")) {
 				return true;
 			};
-			folded := name->ToLower();
 			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
 				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
-				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena");
+				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena") |
+				folded->Equals("kv_share_buffer");
+		}
+
+		# the settings of a vision-language folder that TextGenerator takes itself
+		function : private : OfGenerator(name : String) ~ Bool {
+			return name->Equals("description") | name->Equals("kv_cache");
 		}
 
 		# "CPUExecutionProvider" is "cpu"
@@ -349,8 +372,12 @@ reply->GetText()->PrintLine();
 		#~
 		Says what a request is made with besides the conversation and the tools. "identity" says which
 		model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and
-		of the files that describe the model; for a snapshot that API.LocalModels fetched into its
-		cache, its repository and commit too. Which files those are is settled when the model opens.
+		of the files that describe the model; for a vision-language model also of its vision and
+		embedding graphs and their weights, its model description and the settings of its picture
+		processor. The execution provider is the one that ran: "cpu" where the build's own could not
+		open the decoder, with "ep_vision" or "ep_embedding" for a picture graph that alone ran there.
+		For a snapshot that API.LocalModels fetched into its cache, the identity has its repository and
+		commit too. Which files those are is settled when the model opens.
 		They are read once, the first time this is asked, which is when a call is recorded or
 		replayed; if one had changed by then since the model opened, the identity says so and the
 		recorded or replayed call fails. A file changed later is not looked at again.
@@ -370,6 +397,13 @@ reply->GetText()->PrintLine();
 				};
 				if(@provider <> Nil) {
 					settings->Insert("ep", @provider);
+					# a picture graph that ran elsewhere than the decoder
+					if(@picture_retries <> Nil & <>Short(@provider)->Equals("cpu")) {
+						each(i : @picture_retries) {
+							graph_name := @picture_retries->Get(i);
+							settings->Insert("ep_{$graph_name}", "cpu");
+						};
+					};
 				};
 				if(@session <> Nil) {
 					settings->Insert("session", @session);
@@ -1070,6 +1104,32 @@ reply->GetText()->PrintLine();
 					See(path);
 				};
 			};
+			# a vision-language model's other two graphs, their weights, and what says how a picture
+			# is prepared
+			@picture_graphs := Vector->New()<String>;
+			named := @generator->GetPictureGraphs();
+			each(i : named) {
+				path := Stored("{$folder}{$(named->Get(i))}");
+				name := Part(path, folder->Size(), path->Size());
+				@picture_graphs->AddBack(name);
+				See(path);
+				above := Above(name);
+				weights := Weights(path);
+				if(weights <> Nil) {
+					each(j : weights) {
+						See("{$folder}{$above}{$(weights->Get(j))}");
+					};
+				};
+			};
+			others := @generator->GetPictureSettings();
+			each(i : others) {
+				name := Slashed(others->Get(i));
+				# a description the settings name can be anywhere: the identity holds no such path
+				rooted := name->StartsWith('/') | name->Has(':');
+				path := rooted ? name : "{$folder}{$name}";
+				@described->Insert(rooted ? "description" : name, path);
+				See(path);
+			};
 			# the two a later template reads again, small ones
 			@tokens := Map->New()<String, String>;
 			names := ["tokenizer_config.json", "special_tokens_map.json"];
@@ -1133,27 +1193,57 @@ reply->GetText()->PrintLine();
 			return full;
 		}
 
-		# the graph, the files it names for its weights, and the files that describe the model, hashed
-		method : private : Identify() ~ JsonElement {
-			hashes := JsonElement->New(JsonElement->JsonType->OBJECT);
-			graph := "{$@graph_folder}{$@graph_file}";
-			Hashed(hashes, "{$@prefix}{$@graph_file}", graph);
-			if(@stale = Nil) {
-				places := ModelStore->Locations(graph);
-				if(places = Nil) {
-					@stale := "the graph cannot be read to see which files hold its weights";
+		# the files a graph names as holding its weights, from the graph's folder; Nil, with why
+		# left in @stale, when they cannot be told
+		method : private : Weights(graph : String) ~ Vector<String> {
+			places := ModelStore->Locations(graph);
+			if(places = Nil) {
+				@stale := "the graph cannot be read to see which files hold its weights";
+				return Nil;
+			};
+			found := Vector->New()<String>;
+			each(place in places) {
+				beside := ModelStore->Beside("", place);
+				if(beside = Nil) {
+					@stale := "the graph keeps weights outside its folder";
 				}
 				else {
-					each(place in places) {
-						beside := ModelStore->Beside("", place);
-						if(beside = Nil) {
-							@stale := "the graph keeps weights outside its folder";
-						}
-						else {
-							Hashed(hashes, "{$@prefix}{$beside}", "{$@graph_folder}{$beside}");
-						};
+					found->AddBack(beside);
+				};
+			};
+			return found;
+		}
+
+		# a graph and its weights: 'prefix' is what its folder is called in the identity
+		method : private : Graph(into : JsonElement, prefix : String, folder : String, file : String) ~ Nil {
+			graph := "{$folder}{$file}";
+			Hashed(into, "{$prefix}{$file}", graph);
+			if(@stale = Nil) {
+				weights := Weights(graph);
+				if(weights <> Nil) {
+					each(i : weights) {
+						Hashed(into, "{$prefix}{$(weights->Get(i))}", "{$folder}{$(weights->Get(i))}");
 					};
 				};
+			};
+		}
+
+		# the folder part of a file's name in the model folder, ending in '/', or ""
+		function : private : Above(name : String) ~ String {
+			slash := name->FindLast('/');
+			return slash < 0 ? "" : name->SubString(slash + 1);
+		}
+
+		# the graphs, the files they name for their weights, and the files that describe the model,
+		# hashed
+		method : private : Identify() ~ JsonElement {
+			hashes := JsonElement->New(JsonElement->JsonType->OBJECT);
+			Graph(hashes, @prefix, @graph_folder, @graph_file);
+			each(i : @picture_graphs) {
+				name := @picture_graphs->Get(i);
+				above := Above(name);
+				file := Part(name, above->Size(), name->Size());
+				Graph(hashes, above, "{$@home}{$above}", file);
 			};
 			names := @described->GetKeys()<String>;
 			each(name in names) {
@@ -1173,6 +1263,10 @@ reply->GetText()->PrintLine();
 
 		# the hash of a file that is still the one that was there when the model opened
 		method : private : Hashed(into : JsonElement, name : String, path : String) ~ Nil {
+			# two graphs can share a file of weights
+			if(into->Has(name)) {
+				return;
+			};
 			before := @seen->Find(path->ToLower());
 			same := false;
 			if(before <> Nil & File->Exists(path)) {

@@ -23,6 +23,8 @@ runs to its limit.
     mask_probe.onnx fixed.onnx with logits that also depend on the attention mask's length
                     and on how many ones it has: a mask of another shape or count writes
                     other tokens
+    part_nan.onnx, part_inf.onnx  model.onnx but for the end token's score, which is NaN or
+                    +Inf: the generator has to fail, not end the reply
     two_lengths.onnx  no decoder: two inputs whose dimensions, Length and length, differ
                     only in case, for the free_dimension settings
     expected_ids.txt  the tokens of all of these but two_lengths.onnx, from a loop written here over ONNX Runtime
@@ -71,7 +73,7 @@ def weights():
     return {name: value.astype(np.float32) for name, value in values.items()}
 
 
-def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=False):
+def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=False, spoil=None):
     batch = 1 if fixed else "batch_size"
     fed = 1 if fixed else "sequence_length"
     past = fixed if fixed else "past_sequence_length"
@@ -83,7 +85,10 @@ def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=Fa
               helper.make_tensor_value_info("position_ids", TensorProto.INT64,
                                             [batch, "pos_seq" if open_positions else fed])]
     outputs = [helper.make_tensor_value_info("logits", TensorProto.FLOAT, [batch, fed, VOCABULARY])]
-    values = [numpy_helper.from_array(value, name) for name, value in weights().items()
+    held = weights()
+    if spoil is not None:
+        held["bias"][END] = spoil
+    values = [numpy_helper.from_array(value, name) for name, value in held.items()
               if probe or not name.startswith("probe_")]
     values += [numpy_helper.from_array(np.array([1], np.int64), "axis1"),
                numpy_helper.from_array(np.array(1, np.int64), "one")]
@@ -239,7 +244,8 @@ def main():
     variants = {"model": {}, "fixed": {"fixed": FIXED}, "bad_mask": {"fixed": FIXED, "mask_extra": 1},
                 "open_mask": {"fixed": FIXED, "open_mask": True},
                 "open_positions": {"fixed": FIXED, "open_positions": True},
-                "mask_probe": {"fixed": FIXED, "probe": True}}
+                "mask_probe": {"fixed": FIXED, "probe": True},
+                "part_nan": {"spoil": float("nan")}, "part_inf": {"spoil": float("inf")}}
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")

@@ -210,7 +210,7 @@
      </tbody>
     </table>
     <p><code>ScriptedModel</code> answers from a list you give it, for tests with no network and no key. A model of your own is one more subclass.</p>
-    <p>A local model as an <code>AiModel</code> (<code>ai_api_local</code>, <code>LocalTextModel</code>) is designed in <a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_AI_API.md" target="_blank" rel="noopener">DESIGN_AI_API.md</a> and is <strong>not in this source tree</strong>; to run a model in your process today, use <a href="#text"><code>TextGenerator</code></a>.</p>
+    <p>A model on this machine is one too: <code>LocalTextModel</code>, in the library <code>ai_api_local</code> (<a href="https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_api_local.obs" target="_blank" rel="noopener"><code>ai_api_local.obs</code></a>), over <a href="#text"><code>TextGenerator</code></a>. It is its own library, so <code>ai_api</code> links no ONNX Runtime.</p>
     <h3 id="streaming">Streaming</h3>
     <p>A stream hands out parts as they arrive. Behind it, each provider has a private reader of its wire format that implements <code>AiSource</code>.</p>
 <pre class="mermaid">classDiagram

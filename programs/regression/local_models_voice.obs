@@ -624,6 +624,11 @@ class LocalModelsVoice {
 		NotOpened("a speed", With("speed", "1.5"), "speed");
 		NotOpened("a language", With("Language", "fr"), "English");
 		NotOpened("no CPU arena", With("cpu_mem_arena", "off"), "cpu_mem_arena");
+		# a map built by a program can hold a setting with nothing under it
+		keys := ["ep", "EP", "cpu_mem_arena", "intra_op_threads", "speed"];
+		each(i : keys) {
+			NotOpened("'{$(keys[i])}' with no value", With(keys[i], Nil), "the setting '{$(keys[i])}' has no value");
+		};
 		kept := With("ep", "cpu");
 		Report("ep=cpu is what there is", kept->IsOpen());
 		kept->Close();

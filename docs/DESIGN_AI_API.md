@@ -473,11 +473,13 @@ The generic design is final: the local classes are in `local_models` (bundle
   and `ChatPrompt` must take assistant turns.
 - **As built (2026-12-28).** `LocalTextModel` is in `ai_api_local`, constructed
   from a folder. `Open(spec)` waits for `AiModels`, which is not written yet.
-  Image parts are refused until `local_models` has vision. A conversation whose
+  Image parts are refused: a vision-language folder is chatted with in text, and
+  passing pictures on to it is not written yet. A conversation whose
   words the chat template does not write whole and unchanged is refused too, as
   are `top_p` and `top_k` at a temperature of 0. A log identifies the model by the
-  hashes of its graph, weight and configuration files, settled when it opens, with
-  the repo and commit of a cached snapshot.
+  hashes of its graph, weight and configuration files (a vision-language folder's
+  vision and embedding graphs, model description and processor settings too),
+  settled when it opens, with the repo and commit of a cached snapshot.
 - **Embeddings.** `rag_adapters` already links `local_models` under that design;
   its BERT embedder implements `AiEmbedder`.
 - **Model identity** in the log: repo and commit from the cache manifest or lock

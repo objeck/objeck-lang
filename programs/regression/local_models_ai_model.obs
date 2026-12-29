@@ -170,6 +170,9 @@ class LocalModelsAiModel {
 		Recording();
 		Identity();
 		Replays();
+		Pictures();
+		Sessions();
+		Fallen();
 		Moved();
 		Configured();
 		Redacted();
@@ -2320,6 +2323,280 @@ class LocalModelsAiModel {
 		Changed("a file of a cached snapshot", snapshot, Nil, "config.json",
 			"{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}", Nil);
 		Directory->Delete(root);
+	}
+
+	# the tiny vision-language model of data/vlm, copied, its decoder in a folder of its own, so that
+	# the other two graphs are not beside it
+	function : Vision(name : String) ~ String {
+		folder := "{$name}_{$(Runtime->GetProcessId())}";
+		Directory->CreatePath("{$folder}/onnx");
+		names := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx"];
+		each(i : names) {
+			File->Copy("data/vlm/phi3v/{$(names[i])}", "{$folder}/{$(names[i])}");
+		};
+		File->Copy("data/vlm/phi3v/decoder.onnx", "{$folder}/onnx/decoder.onnx");
+		genai := Data.JSON.JsonParser->FileToText("data/vlm/phi3v/genai_config.json");
+		Write("{$folder}/genai_config.json", genai->ReplaceAll("\"decoder.onnx\"", "\"onnx/decoder.onnx\""));
+		return folder;
+	}
+
+	# the graph naming 'name' as a file of its weights: a metadata_props entry of the model, with the
+	# key "location", which ONNX Runtime passes over and ModelStore reads as it reads a weight's
+	function : Naming(graph : String, name : String) ~ Nil {
+		bytes := System.IO.Filesystem.FileReader->ReadBinaryFile(graph);
+		length := name->Size();
+		entry := Byte->New[bytes->Size() + 14 + length];
+		each(i : bytes) {
+			entry[i] := bytes[i];
+		};
+		at := bytes->Size();
+		head := [0x72, 12 + length, 0x0A, 0x08, 108, 111, 99, 97, 116, 105, 111, 110, 0x12, length];
+		each(i : head) {
+			entry[at + i] := head[i];
+		};
+		encoded := name->ToByteArray();
+		for(i := 0; i < length; i += 1;) {
+			entry[at + 14 + i] := encoded[i];
+		};
+		System.IO.Filesystem.FileWriter->WriteFile(graph, entry);
+	}
+
+	function : Seen(folder : String, config : Map<String, String>) ~ AiReply {
+		model := LocalTextModel->New(folder, config);
+		model->SetLog(AiLog->Load("{$folder}.jsonl"));
+		reply := model->Generate(Short());
+		model->Close();
+		return reply;
+	}
+
+	function : Short() ~ AiRequest {
+		request := Text("hi");
+		request->GetOptions()->SetMaxTokens(4);
+		return request;
+	}
+
+	# records with a copy of the vision folder, changes one file and replays. 'change' is the file,
+	# 'from' the fixture to put there, or Nil to add a blank line to what it holds
+	function : Swapped(what : String, change : String, fixture : String, config : Map<String, String>) ~ Nil {
+		folder := Vision("local_models_test_ai_vlm");
+		if(change->Equals("embed.bin")) {
+			Write("{$folder}/embed.bin", "weights");
+			Naming("{$folder}/embed.onnx", "embed.bin");
+		};
+		if(change->Equals("objeck_model.json") | change->Equals("elsewhere.json")) {
+			Write("{$folder}/{$change}",
+				"{\"graphs\": {\"vision\": \"vision.onnx\", \"embedding\": \"embed.onnx\", \"decoder\": \"onnx/decoder.onnx\"}}");
+		};
+
+		log := AiLog->New();
+		model := LocalTextModel->New(folder, config);
+		Report("{$what}: a vision folder opens", model->IsOpen());
+		model->SetLog(log);
+		reply := model->Generate(Short());
+		error := reply->GetError();
+		Report("{$what}: it answers: {$error}", reply->IsOk());
+		text := reply->GetText();
+		settings := model->GetSettings();
+		identity := JsonParser->TextToElement(settings)->Get("identity");
+		named := false;
+		if(identity <> Nil) {
+			named := <>identity->ToString()->Has(folder);
+		};
+		Report("{$what}: an identity with no path", named);
+		model->Close();
+		log->Save("{$folder}.jsonl");
+
+		again := Seen(folder, config);
+		error := again->GetError();
+		Report("{$what}: unchanged, it replays: {$error}", again->IsOk());
+		if(again->IsOk()) {
+			Same("{$what}: with the text", again->GetText(), text);
+		};
+
+		if(fixture <> Nil) {
+			File->Delete("{$folder}/{$change}");
+			File->Copy("data/vlm/phi3v/{$fixture}", "{$folder}/{$change}");
+		}
+		else {
+			held := System.IO.Filesystem.FileReader->ReadBinaryFile("{$folder}/{$change}");
+			longer := Byte->New[held->Size() + 1];
+			each(i : held) {
+				longer[i] := held[i];
+			};
+			longer[held->Size()] := '\n';
+			System.IO.Filesystem.FileWriter->WriteFile("{$folder}/{$change}", longer);
+		};
+		Fails("{$what}: changed, it does not replay", Seen(folder, config), AiStatus->Kind->CONFIG, "differ");
+
+		File->Delete("{$folder}.jsonl");
+		Directory->Delete(folder);
+	}
+
+	# a vision-language folder: its other two graphs, their weights and what says how a picture is
+	# prepared are part of which model answers
+	function : Pictures() ~ Nil {
+		folder := Vision("local_models_test_ai_vlm_named");
+		identity := Settings(folder, Cpu(Nil))->Get("identity");
+		hashes := identity = Nil ? Nil : identity->Get("sha256");
+		Report("a vision folder has an identity", hashes <> Nil);
+		if(hashes <> Nil) {
+			names := ["onnx/decoder.onnx", "vision.onnx", "embed.onnx", "processor_config.json", "preprocessor_config.json"];
+			each(i : names) {
+				Report("it names {$(names[i])}", hashes->Has(names[i]));
+			};
+		};
+		Directory->Delete(folder);
+
+		Swapped("the embedding graph", "embed.onnx", "embed_swapped.onnx", Cpu(Nil));
+		Swapped("the vision graph", "vision.onnx", "vision_nudged.onnx", Cpu(Nil));
+		Swapped("the embedding graph's weights", "embed.bin", Nil, Cpu(Nil));
+		Swapped("preprocessor_config.json", "preprocessor_config.json", Nil, Cpu(Nil));
+		Swapped("processor_config.json", "processor_config.json", Nil, Cpu(Nil));
+		Swapped("the model description", "objeck_model.json", Nil, Cpu(Nil));
+		described := Cpu(Nil);
+		described->Insert("description", "elsewhere.json");
+		Swapped("a description the settings name", "elsewhere.json", Nil, described);
+
+		# the chat fits the context, and the one with a number in place of its words does not
+		folder := Vision("local_models_test_ai_vlm_short");
+		config := Data.JSON.JsonParser->FileToText("{$folder}/config.json");
+		Write("{$folder}/config.json", config->ReplaceAll("256", "16"));
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		asked := AiRequest->New(conversation);
+		asked->GetOptions()->SetMaxTokens(4);
+		reply := model->Generate(asked);
+		error := reply->GetError();
+		Report("a vision model answers a chat near the end of its context: {$error}", reply->IsOk());
+		model->Close();
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		chat := ChatPrompt->New();
+		chat->AddUser("a message of more than sixteen tokens");
+		written := generator->RenderChat(chat);
+		Report("RenderChat writes a prompt that is too long for the model, as a text model's does", written <> Nil);
+		Report("which Chat refuses", generator->Chat(chat, Nil) = Nil);
+		Says("for its length", generator->GetError(), "context is 16");
+		generator->Close();
+		Directory->Delete(folder);
+	}
+
+	# ------------------------------------------------------------------------------------
+	# every setting the ONNX library reads for a session is one LocalTextModel passes on, on the
+	# cpu too: the names are taken from the library's source, so a new one there is asked for here
+	# ------------------------------------------------------------------------------------
+	function : Sessions() ~ Nil {
+		source := System.IO.Filesystem.FileReader->ReadFile("../../core/lib/onnx/eq/session_options.h");
+		Report("the ONNX library's session settings are found", source <> Nil);
+		if(source = Nil) {
+			return;
+		};
+
+		values := Map->New()<String, String>;
+		values->Insert("kv_share_buffer", "0");
+		values->Insert("graph_optimization", "all");
+		values->Insert("execution_mode", "sequential");
+
+		names := Vector->New()<String>;
+		rest := source;
+		at := rest->Find("folded == \"");
+		while(at >= 0) {
+			start := at + 11;
+			rest := rest->SubString(start, rest->Size() - start);
+			end := rest->Find('"');
+			names->AddBack(rest->SubString(end));
+			at := rest->Find("folded == \"");
+		};
+		Report("the names are read: {$(names->Size())}", names->Size() >= 7);
+		shared := false;
+		each(name in names) {
+			shared := shared | name->Equals("kv_share_buffer");
+		};
+		Report("kv_share_buffer is one", shared);
+		Report("the prefixes are these two", source->Has("PREFIX = \"session_config.\"") &
+			source->Has("DIMENSION = \"free_dimension.\""));
+		names->AddBack("KV_Share_Buffer");
+		names->AddBack("session_config.session.disable_prepacking");
+		names->AddBack("Session_Config.session.disable_prepacking");
+		names->AddBack("free_dimension.of_no_graph");
+		names->AddBack("Free_Dimension.of_no_graph");
+
+		each(name in names) {
+			config := Cpu(Nil);
+			value := values->Find(name->ToLower());
+			config->Insert(name, value ?? "1");
+			model := LocalTextModel->New("data/decoder", config);
+			error := model->GetError();
+			Report("'{$name}' is a setting of the session: {$error}", model->IsOpen());
+			model->Close();
+		};
+
+		# one that is a provider's own is still refused on the cpu
+		config := Cpu(Nil);
+		config->Insert("device_id", "0");
+		model := LocalTextModel->New("data/decoder", config);
+		Says("a provider's setting is refused on the cpu", model->GetError(), "takes no options");
+		model->Close();
+	}
+
+	# ------------------------------------------------------------------------------------
+	# the settings name the provider each graph ran on, also where the build's own could not open
+	# one and the CPU did (DirectML cannot build the rank9_* graphs of data/vlm)
+	# ------------------------------------------------------------------------------------
+	function : Fallen() ~ Nil {
+		own := OnnxRuntime->GetDefaultProvider()->ToLower();
+		directml := own->Has("dml") | own->Has("directml");
+		if(directml) {
+			session := Session->New("data/decoder/model.onnx");
+			directml := session->IsOpen();
+			session->Close();
+		};
+		if(<>directml) {
+			"note: no DirectML session opens here, so the CPU retry is not checked"->PrintLine();
+			return;
+		};
+
+		folder := Scratch("local_models_test_ai_fallen", ["tokenizer.json", "tokenizer_config.json", "config.json",
+			"generation_config.json", "chat_template.jinja"]);
+		File->Copy("data/vlm/rank9_text.onnx", "{$folder}/model.onnx");
+		model := LocalTextModel->New(folder);
+		error := model->GetError();
+		Report("a decoder DirectML cannot build opens: {$error}", model->IsOpen());
+		settings := JsonParser->TextToElement(model->GetSettings());
+		ran := settings->Get("ep");
+		Same("and the cpu is named as what ran", ran = Nil ? "none" : ran->GetString(), "cpu");
+		model->Close();
+		Discard(folder);
+
+		names := ["rank9_vision", "rank9_embed"];
+		graphs := ["vision_encoder.onnx", "embed_tokens.onnx"];
+		keys := ["ep_vision", "ep_embedding"];
+		each(i : names) {
+			folder := "local_models_test_ai_{$(names[i])}_{$(Runtime->GetProcessId())}";
+			Directory->CreatePath("{$folder}/onnx");
+			files := ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
+				"chat_template.jinja", "preprocessor_config.json", "processor_config.json", "onnx/vision_encoder.onnx",
+				"onnx/embed_tokens.onnx", "onnx/decoder_model_merged.onnx"];
+			each(j : files) {
+				File->Copy("data/vlm/idefics3/{$(files[j])}", "{$folder}/{$(files[j])}");
+			};
+			File->Delete("{$folder}/onnx/{$(graphs[i])}");
+			File->Copy("data/vlm/{$(names[i])}.onnx", "{$folder}/onnx/{$(graphs[i])}");
+			model := LocalTextModel->New(folder);
+			error := model->GetError();
+			Report("{$(names[i])}: opens: {$error}", model->IsOpen());
+			settings := JsonParser->TextToElement(model->GetSettings());
+			ran := settings->Get("ep");
+			Report("{$(names[i])}: the decoder's provider", ran <> Nil & <>ran->GetString()->Equals("cpu"));
+			Report("{$(names[i])}: the graph on the cpu is named", settings->Has(keys[i]));
+			if(settings->Has(keys[i])) {
+				Same("{$(names[i])}: as that", settings->Get(keys[i])->GetString(), "cpu");
+			};
+			Report("{$(names[i])}: and no other", <>settings->Has(keys[1 - i]));
+			model->Close();
+			Directory->Delete(folder);
+		};
 	}
 
 	# the model in memory is the one that is named, wherever the program goes and whatever is done to

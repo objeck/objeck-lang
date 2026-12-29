@@ -54,7 +54,9 @@ static bool opencv_write_file(const std::wstring& path, const cv::Mat& image) {
       }
       std::ofstream file(fs::path(path), std::ios::binary);
       file.write((const char*)bytes.data(), (std::streamsize)bytes.size());
-      return file.good();
+      // a small picture is still in the stream's buffer: a disk that is full says so here
+      file.close();
+      return !file.fail();
    }
 #endif
    return cv::imwrite(UnicodeToBytes(path), image);
