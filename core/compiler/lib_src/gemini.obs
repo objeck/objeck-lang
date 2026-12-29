@@ -2967,7 +2967,7 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 				return Failed(success ? AiStatus->Kind->PROTOCOL : AiStatus->Kind->HTTP, reason, code);
 			};
 
-			read := GeminiService->Read(rest, rest->Struck(text), false);
+			read := GeminiService->Read(rest, rest->StruckGood(text), false);
 			if(<>read->IsOk()) {
 				reason := Renamed(Redact(read->GetError(), rest, upload_url), rest, replaced);
 				return Failed(read->GetKind(), reason, code);

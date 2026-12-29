@@ -158,6 +158,9 @@ class OpenAiHttpTest {
 		SchemaWords();
 		NotSent();
 		PerCallService();
+		CallerData();
+		# the keys of this one stay secrets for the rest of the run, so it is the last
+		ProtocolWords();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -564,6 +567,159 @@ class OpenAiHttpTest {
 			"  got: {$held}"->PrintLine();
 		};
 		Check(what, pass);
+	}
+
+	# a member whose name's last word is a credential's is one, in the reply and in the record alike, and what a
+	# program passes along is not looked through
+	function : CallerData() ~ Nil {
+		"-- what only mentions a credential is not one"->PrintLine();
+		request := AiRequest->New("How is the job?");
+		request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q("{'authorization_status':'completed','token_count':'count-value-gggg','api_key':'meta-value-hhhh','cookie_policy':'meta-value-iiii'}")));
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->Set("headers", JsonParser->TextToElement(Q("{'X-Authorization-Status':'route-value-jjjj','X-Token-Bucket':'route-value-kkkk','X-Api-Key':'named-value-llll','X-Figma-Token':'named-value-ffff'}")));
+		server->Set("secret_santa", AiJs("route-value-mmmm"));
+		server->Set("authorization_status", AiJs("route-value-ssss"));
+		server->Set("token_count", AiJs("route-value-tttt"));
+		server->Set("max_tokens", AiJs("route-value-uuuu"));
+		server->Set("client_secret", AiJs("named-value-nnnn"));
+		server->Set("github_token", AiJs("named-value-aaaa"));
+		server->Set("db_password", AiJs("named-value-bbbb"));
+		server->Set("webhook_secret", AiJs("named-value-cccc"));
+		server->Set("my_api_key", AiJs("named-value-dddd"));
+		server->Set("session_cookie", AiJs("named-value-eeee"));
+		server->Set("authorization_header", AiJs("named-value-pppp"));
+		server->Set("cookie_value", AiJs("named-value-qqqq"));
+		server->Set("cookie_string", AiJs("named-value-rrrr"));
+		server->Set("cookie_policy", AiJs("route-value-vvvv"));
+		request->AddHostedTool(server);
+		sent := "a=named-value-aaaa b=named-value-bbbb c=named-value-cccc d=named-value-dddd e=named-value-eeee f=named-value-ffff l=named-value-llll n=named-value-nnnn p=named-value-pppp q=named-value-qqqq r=named-value-rrrr";
+		plain := "completed count-value-gggg meta-value-hhhh meta-value-iiii route-value-jjjj route-value-kkkk route-value-mmmm route-value-ssss route-value-tttt route-value-uuuu route-value-vvvv";
+		Push(Response("[" + Message("{$sent} | {$plain}") + "]"));
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		reply := model->Generate(request);
+		Check("a good answer: {$reply->GetError()}", reply->IsOk());
+		hidden := "a=[redacted] b=[redacted] c=[redacted] d=[redacted] e=[redacted] f=[redacted] l=[redacted] n=[redacted] p=[redacted] q=[redacted] r=[redacted] | {$plain}";
+		Says("only what was sent as a key is hidden", reply->GetText(), hidden);
+		path := "openai_http_test_caller.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		replay := Responses();
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		Check("it replays: {$reply->GetError()}", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("replayed", reply->GetText(), hidden);
+
+		# the record goes by the same names: an answer that quotes nothing shows what it keeps of the request
+		Push(Response("[" + Message("ok") + "]"));
+		quiet := AiLog->New();
+		recorded := Responses();
+		recorded->SetLog(quiet);
+		reply := recorded->Generate(request);
+		Check("saved again", reply->IsOk() & quiet->Save(path));
+		written := System.IO.Filesystem.FileReader->ReadFile(path);
+		Check("the record holds no value of a credential's name", <>written->Has("named-value-"));
+		kept := ["count-value-gggg", "route-value-jjjj", "route-value-kkkk", "route-value-mmmm", "route-value-ssss", "route-value-tttt", "route-value-uuuu", "route-value-vvvv"];
+		each(i : kept) {
+			value := kept[i];
+			Check("and keeps {$value}", written->Has(value));
+		};
+		File->Delete(path);
+
+		# a header of the program's own name is looked for where that server's headers are written
+		replaced := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		replaced->AddHeader("X-Workspace", "production-eu");
+		replaced->Set("headers", JsonParser->TextToElement(Q("{'X-Team':'blue-route'}")));
+		routed := AiHostedTool->McpServer("t", "https://other.example.com/sse");
+		routed->Set("headers", JsonParser->TextToElement(Q("{'X-Workspace':'production-eu'}")));
+		vendor := AiHostedTool->McpServer("v", "https://vendor.example.com/sse");
+		vendor->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+		request := AiRequest->New("Where to?");
+		request->AddHostedTool(replaced);
+		request->AddHostedTool(routed);
+		request->AddHostedTool(vendor);
+		Push(Response("[" + Message("production-eu vendor-value-rrrr") + "]"));
+		reply := Responses()->Generate(request);
+		Says("another server's header of the same pair", reply->GetText(), "production-eu [redacted]");
+
+		conversation := AiConversation->New();
+		conversation->AddItem(JsonParser->TextToElement(Q("{'type':'mcp_approval_response','approval_request_id':'ap_4','approve':true,'arguments':{'password':'args-value-oooo'},'metadata':{'token':'args-value-pppp'},'password':'item-value-qqqq'}")));
+		Push(Response("[" + Message("args-value-oooo args-value-pppp item-value-qqqq") + "]"));
+		reply := Responses()->Generate(AiRequest->New(conversation));
+		Says("nor a tool's arguments", reply->GetText(), "args-value-oooo args-value-pppp [redacted]");
+	}
+
+	function : AiJs(text : String) ~ JsonElement {
+		return JsonElement->New(text);
+	}
+
+	# a secret that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : ProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		said := "the job is completed";
+		hidden := "the job is [redacted]";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->SetAuthorization("completed");
+		request := AiRequest->New("How is the job?");
+		request->AddHostedTool(server);
+		log := AiLog->New();
+		model := Responses();
+		model->SetLog(log);
+		Push(Response("[" + Message(said) + "]"));
+		reply := model->Generate(request);
+		Check("whole: {$reply->GetError()}", reply->IsOk());
+		Says("its text", reply->GetText(), hidden);
+		Says("the reply as it came keeps its status", At(reply->GetRaw(), "status"), "completed");
+		Says("and its items'", At(reply->GetRaw(), "output/0/status"), "completed");
+		Says("but not the word in its text", At(reply->GetRaw(), "output/0/content/0/text"), hidden);
+		kept := reply->GetResponseBody() ?? "";
+		Check("nor is the word in what is kept: {$kept}", kept->Size() > 0 & <>kept->Has("job is completed"));
+		path := "openai_http_test_words.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		replay := Responses();
+		replay->SetLog(again);
+		reply := replay->Generate(request);
+		Check("it replays: {$reply->GetError()}", reply->IsOk() & again->GetMismatch() = Nil);
+		Says("replayed", reply->GetText(), hidden);
+		File->Delete(path);
+
+		message := Message(said);
+		events := Event("response.created", "'response':{'id':'resp_1','status':'in_progress','model':'m','output':[]}");
+		events += Event("response.output_item.added", "'output_index':0,'item':{'type':'message','id':'msg_1','status':'in_progress','role':'assistant','content':[]}");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'the job is comp'");
+		events += Event("response.output_text.delta", "'item_id':'msg_1','output_index':0,'content_index':0,'delta':'leted'");
+		events += Event("response.output_item.done", "'output_index':0,'item':{$message}");
+		events += Event("response.completed", "'response':{'id':'resp_1','object':'response','status':'completed','model':'m','output':[{$message}],'usage':{'input_tokens':5,'output_tokens':6}}");
+		PushEvents(events);
+		model := Responses();
+		model->SetLog(AiLog->New());
+		reply := Read(model->Stream(request));
+		Check("streamed: {$reply->GetError()}", reply->IsOk());
+		Says("its pieces", @pieces, hidden);
+		Says("and its reply", reply->GetText(), hidden);
+		kept := reply->GetResponseBody() ?? "";
+		Check("and what is kept: {$kept}", kept->Size() > 0 & <>kept->Has("job is completed"));
+
+		# one that spells the role, and one the finish reason
+		Push("{'id':'c1','object':'chat.completion','model':'m','choices':[{'index':0,'finish_reason':'tool_calls','message':{'role':'assistant','content':'an assistant makes tool_calls','tool_calls':[{'id':'call_1','type':'function','function':{'name':'get_weather','arguments':'{}'}}]}}],'usage':{'prompt_tokens':1,'completion_tokens':2}}");
+		chat := Chat();
+		chat->SetEndpoint(Endpoint()->SetKey("assistant")->AddHeader("x-api-token", "tool_calls"));
+		reply := chat->Generate(AiRequest->New("Who are you?"));
+		Check("chat, whole: {$reply->GetError()}", reply->IsOk() & reply->HasToolCalls());
+		Says("its text", reply->GetText(), "an [redacted] makes [redacted]");
+		Says("why it stopped", reply->GetStopReason(), "tool_calls");
+
+		# a service's records, too
+		rest := AiRest->New(Endpoint()->SetKey("processed"), "the service", "OPENAI_HTTP_TEST_NO_KEY", "api.example.invalid");
+		Push("{'object':'file','id':'file-1','status':'processed','note':'it was processed'}");
+		sent := rest->Send("GET", "/files/file-1", Nil, Nil);
+		text := sent->IsOk() ? sent->Get()->GetText() : sent->GetError();
+		read := AiRest->Read(text);
+		Check("a service's answer: {$text}", read->IsOk());
+		Says("its status", At(read->Get(), "status"), "processed");
+		Says("its note", At(read->Get(), "note"), "it was [redacted]");
 	}
 
 	# a service's call, with a credential in its body: its error, and a later call's

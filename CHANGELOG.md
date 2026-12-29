@@ -241,9 +241,15 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   what an `AiLog` keeps are masked as before, a short key included, so a log of such a run holds `[redacted]`
   where the reply said the word.
 - **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
-  holds under a credential's name, a hosted tool's token and headers among them, are taken out of that call's
-  reply, stream pieces, errors, kept request and answer, and log record. Only what the program hands over as a
-  key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,
+  sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer,
+  and log record. A credential is a hosted tool's token, a header given with `AiHostedTool->AddHeader` (8
+  characters or more, under any name but a usual one), and a value written by hand under a name whose last
+  word is a credential's (`db_password`, `github_token`, `client_secret`, `my_api_key`, `session_cookie`,
+  `Authorization`, `X-Figma-Token`, `Ocp-Apim-Subscription-Key`), and under `authorization_header`,
+  `cookie_value`, `cookie_string` and the like. `metadata`, messages and a tool's arguments
+  are not looked through; give a secret there to `Redactor->Add` to hide it. The log goes by the same names:
+  one that only mentions a credential (`authorization_status`, `cookie_policy`, `max_tokens`) is no longer
+  masked for it. Only what the program hands over as a key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,
   `AiHostedTool->SetAuthorization`, `Redactor->Add`, and what an address holds that is secret. So a hosted
   tool's password that a later call repeats is left as written there; give it to `Redactor->Add` to hide it
   everywhere.
@@ -395,7 +401,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - **A time limit of the transport is `TIMEOUT`,** not `TRANSPORT`: the connect or a read that waits past
     `AiEndpoint->SetTimeoutMs`. The message says which and how long.
   - **A key the server quotes back is taken out of a good answer too,** not only out of an error: the
-    reply's text, its tool calls' arguments and the provider's own form of it. A key of one to three
+    reply's text, its tool calls' arguments and the provider's own form of it. The answer is read as it
+    came and struck afterwards, so a key that spells a word of the protocol (`completed`, `assistant`)
+    changes the text and never the reading of the answer. A key of one to three
     characters is taken out only where it stands as a word of its own. The text and the arguments are
     struck again once they are put together, so a key sent in two text blocks or parts does not come back
     whole.

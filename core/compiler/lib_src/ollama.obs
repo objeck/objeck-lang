@@ -2122,7 +2122,7 @@ if(<>progress->IsSuccess()) {
 			if(<>read->IsOk()) {
 				# said in the words of the struck line, where that says where the key was
 				why := read->GetError();
-				said := OllamaReply->Read(@rest->Struck(line));
+				said := OllamaReply->Read(@rest->StruckGood(line));
 				if(<>said->IsOk()) {
 					if(said->GetError()->Has("[redacted]")) {
 						why := said->GetError();

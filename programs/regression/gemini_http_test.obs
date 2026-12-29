@@ -834,6 +834,8 @@ class GeminiHttpTest {
 		TestPartOrder();
 		TestBrokenAnswers();
 		TestRawStream();
+		# its keys stay secrets for the rest of the run, so it is the last
+		TestProtocolWords();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -845,6 +847,40 @@ class GeminiHttpTest {
 		"PASS"->PrintLine();
 		# the mock blocks in Accept; end the process after cleanup
 		Runtime->Exit(0);
+	}
+
+	# a key that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : TestProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		answer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'cut at MAX_TOKENS'}]},'finishReason':'MAX_TOKENS'}],'modelVersion':'m'}";
+		Reset();
+		Push(200, answer);
+		model := Gem("MAX_TOKENS");
+		model->SetLog(AiLog->New());
+		reply := model->Generate(AiRequest->New("How long?"));
+		Check("whole: a good answer", reply->IsOk());
+		Same("its text is struck", reply->GetText(), "cut at [redacted]");
+		Same("and it was cut short", reply->GetStopReason(), "length");
+		raw := reply->GetRaw() <> Nil ? reply->GetRaw()->ToString() : "";
+		Has("the answer as it came keeps its finish reason", raw, "\"finishReason\":\"MAX_TOKENS\"");
+		Check("but not the word in its text: {$raw}", raw->Find("cut at MAX") < 0);
+
+		Reset();
+		PushEvents(Data(answer));
+		reply := Read(model->Stream(AiRequest->New("How long?")));
+		Check("streamed: a good answer", reply->IsOk());
+		Same("its pieces", @pieces, "cut at [redacted]");
+		Same("why it stopped", reply->GetStopReason(), "length");
+
+		# a service's record
+		Reset();
+		Push(200, "{'name':'files/abc','displayName':'still PROCESSING','state':'PROCESSING','mimeType':'text/plain'}");
+		file := FileManager->Get(Keyed("PROCESSING"), "files/abc");
+		Check("a file: {$file->GetError()}", file->IsOk());
+		if(file->IsOk()) {
+			Same("its state", file->Get()->GetState(), "PROCESSING");
+			Same("its name", file->Get()->GetDisplayName(), "still [redacted]");
+		};
 	}
 
 	function : TestModels() ~ Nil {

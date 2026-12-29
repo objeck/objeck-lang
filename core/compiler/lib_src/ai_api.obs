@@ -1708,9 +1708,6 @@ request->GetConversation()->AddUserParts(parts);
 				if(@fingerprint <> Nil) {
 					@fingerprint := Web.HTTP.WebCommon->Without(@fingerprint, secret);
 				};
-				if(@raw_stop <> Nil) {
-					@raw_stop := Web.HTTP.WebCommon->Without(@raw_stop, secret);
-				};
 				if(@parts = Nil) {
 					each(j : @calls) {
 						@calls->Get(j)->Strike(secret);
@@ -1738,6 +1735,22 @@ request->GetConversation()->AddUserParts(parts);
 			if(@candidates <> Nil) {
 				each(i : @candidates) {
 					@candidates->Get(i)->Strike(secrets);
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# takes secrets out of the provider's own form of the reply, leaving what it is read by. Called with what
+		# a good answer is struck of, so that a short stand-in key stays in it as it does in the words
+		method : public : StrikeRaw(secrets : Vector<String>) ~ Nil {
+			if(@raw <> Nil) {
+				@raw := AiWire->StruckValues(@raw, secrets);
+			};
+			if(@candidates <> Nil) {
+				each(i : @candidates) {
+					@candidates->Get(i)->StrikeRaw(secrets);
 				};
 			};
 		}
@@ -8236,7 +8249,7 @@ model := ScriptedModel->New(script);
 				outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$limit}")->Sent(0, retries + 1);
 			}
 			else {
-				outcome := Answer(response, who, sent, Sent(endpoint, key, found))->Sent(status, retries + 1);
+				outcome := Answer(response, who, sent)->Sent(status, retries + 1);
 			};
 			outcome->Sends(found);
 			if(keep) {
@@ -8774,23 +8787,25 @@ model := ScriptedModel->New(script);
 		~#
 		function : Clean(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
 			more := reply->GetSends();
-			reply->Strike(Sent(endpoint, key, more));
+			said := Sent(endpoint, key, more);
+			reply->Strike(said);
+			reply->StrikeRaw(said);
 			# what was too short to strike from an answer's words still goes from what is kept of the wire, and from a
 			# reply that failed: that is an error, and is masked whole
 			all := All(endpoint, key, more);
 			each(i : all) {
-				secret := all->Get(i);
-				if(secret->Size() > 0 & (secret->Size() < 8 | StandIn(secret))) {
-					if(<>reply->IsOk()) {
-						reply->Strike(all);
-						reply->SetFailure(reply->GetKind(), Web.HTTP.WebCommon->Without(reply->GetError(), secret));
-					};
-					reply->StrikeWire(secret);
-				};
+				reply->StrikeWire(all->Get(i));
 			};
 			if(<>reply->IsOk()) {
-				error := Redactor->Scrub(reply->GetError(), more);
+				reply->Strike(all);
+				error := reply->GetError();
+				each(i : all) {
+					error := Web.HTTP.WebCommon->Without(error, all->Get(i));
+				};
+				error := Redactor->Scrub(error, more);
 				if(error <> Nil) {
+					# one mark, as in what the server itself said
+					error := error->ReplaceAll("[REDACTED]", "[redacted]");
 					if(<>error->Equals(reply->GetError())) {
 						reply->SetFailure(reply->GetKind(), error);
 					};
@@ -8819,10 +8834,161 @@ model := ScriptedModel->New(script);
 		#~
 		@hidden
 		~#
-		# the same for an embedder's answer
-		function : Clean(made : AiEmbeddings, endpoint : AiEndpoint, key : String) ~ AiEmbeddings {
-			made->Strike(Sent(endpoint, key));
+		# the same for an embedder's answer. 'more' is what its request sent beside the key and the endpoint's
+		function : Clean(made : AiEmbeddings, endpoint : AiEndpoint, key : String, more : Vector<String>) ~ AiEmbeddings {
+			made->Strike(Sent(endpoint, key, more));
 			return made;
+		}
+
+		#~
+		@hidden
+		~#
+		# 'json' with 'secrets' struck from its strings, and 'json' itself when none holds one. What an answer is
+		# read by is left: its own members' names (StruckName), and the words under type, status, role, id, name and
+		# the like. Inside a tool's arguments, metadata and an error, where anything may be written, everything is
+		# struck
+		function : StruckValues(json : JsonElement, secrets : Vector<String>) ~ JsonElement {
+			if(json = Nil) {
+				return json;
+			};
+			if(AiJs->IsObject(json)) {
+				changed := false;
+				made := AiJs->Object();
+				names := json->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					value := json->Get(name);
+					kept := value;
+					if(IsWritten(name) & (AiJs->IsObject(value) | AiJs->IsArray(value))) {
+						kept := StruckWhole(value, secrets);
+					}
+					else {
+						if(<>(AiJs->IsString(value) & IsProtocol(name))) {
+							kept := StruckValues(value, secrets);
+						};
+					};
+					shown := StruckName(name, secrets);
+					changed := changed | kept <> value | <>shown->Equals(name);
+					made->Insert(shown, kept);
+				};
+				return changed ? made : json;
+			};
+			if(AiJs->IsArray(json)) {
+				changed := false;
+				made := AiJs->Array();
+				for(i := 0; i < json->Size(); i += 1;) {
+					value := json->Get(i);
+					kept := StruckValues(value, secrets);
+					changed := changed | kept <> value;
+					made->Add(kept);
+				};
+				return changed ? made : json;
+			};
+			if(AiJs->IsString(json)) {
+				text := json->GetString();
+				struck := text;
+				each(i : secrets) {
+					struck := Web.HTTP.WebCommon->Without(struck, secrets->Get(i));
+				};
+				return struck->Equals(text) ? json : JsonElement->New(struck);
+			};
+			return json;
+		}
+
+		#~
+		@hidden
+		~#
+		# the text of a good answer with 'secrets' struck, before it is read by what does not strike what it reads:
+		# what it is read by is left (StruckValues). A text that is JSON Lines is struck line by line, and one that
+		# is not JSON as a whole
+		function : StruckBody(text : String, secrets : Vector<String>) ~ String {
+			if(text = Nil) {
+				return text;
+			};
+			whole := text;
+			each(i : secrets) {
+				whole := Web.HTTP.WebCommon->StrikeJson(whole, secrets->Get(i));
+			};
+			if(whole->Equals(text)) {
+				return text;
+			};
+			json := System.Utility.StrictJson->Parse(text);
+			if(json <> Nil) {
+				made := StruckValues(json, secrets);
+				return made = json ? text : made->ToString();
+			};
+
+			lines := text->Split("\n");
+			out := String->New();
+			each(i : lines) {
+				line := lines[i];
+				if(line->Trim()->Size() > 0) {
+					json := System.Utility.StrictJson->Parse(line->Trim());
+					if(json = Nil) {
+						return whole;
+					};
+					made := StruckValues(json, secrets);
+					if(made <> json) {
+						line := made->ToString();
+					};
+				};
+				if(i > 0) {
+					out->Append('\n');
+				};
+				out->Append(line);
+			};
+			if(text->EndsWith("\n") & <>out->EndsWith("\n")) {
+				out->Append('\n');
+			};
+			return out->ToString();
+		}
+
+		# a member's name with 'secrets' struck: a name that is a key, or one that quotes it among other things. A
+		# name of letters, digits and '_', as an answer's own members are called, is left unless the whole of it
+		# is the secret, so that "completed_at" stays where a key spells "completed"
+		function : private : StruckName(name : String, secrets : Vector<String>) ~ String {
+			plain := true;
+			each(i : name) {
+				c := name->Get(i);
+				plain := plain & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '_');
+			};
+			struck := name;
+			each(i : secrets) {
+				secret := secrets->Get(i);
+				if(<>plain | name->Equals(secret)) {
+					struck := Web.HTTP.WebCommon->Without(struck, secret);
+				};
+			};
+			return struck;
+		}
+
+		# a member whose word says how to read what holds it
+		function : private : IsProtocol(name : String) ~ Bool {
+			return name->Equals("type") | name->Equals("status") | name->Equals("state") | name->Equals("role")
+				| name->Equals("object") | name->Equals("id") | name->Equals("name") | name->Equals("phase")
+				| name->Equals("reason") | name->Equals("finish_reason") | name->Equals("finishReason")
+				| name->Equals("stop_reason") | name->Equals("done_reason") | name->Equals("blockReason")
+				| name->EndsWith("_id") | name->EndsWith("Id");
+		}
+
+		# a member a model, a program or an error fills as it likes
+		function : private : IsWritten(name : String) ~ Bool {
+			return name->Equals("input") | name->Equals("arguments") | name->Equals("args") | name->Equals("metadata")
+				| name->Equals("error") | name->Equals("errors");
+		}
+
+		# every name and value of it struck, as a tool call's arguments are
+		function : private : StruckWhole(json : JsonElement, secrets : Vector<String>) ~ JsonElement {
+			written := json->ToString();
+			struck := written;
+			each(i : secrets) {
+				struck := Web.HTTP.WebCommon->Without(struck, secrets->Get(i));
+			};
+			if(struck->Equals(written)) {
+				return json;
+			};
+			made := JsonParser->TextToElement(struck);
+			return made <> Nil ? made : StruckValues(json, secrets);
 		}
 
 		#~
@@ -9011,8 +9177,10 @@ model := ScriptedModel->New(script);
 			return "HTTP {$code}: {$who} redirected the request and it was not sent on. A request never goes to another server: set the endpoint to the new address";
 		}
 
-		# the outcome of the last answer to a request. 'sent' is struck from an error, 'said' from a good answer
-		function : private : Answer(response : Response, who : String, sent : Vector<String>, said : Vector<String>) ~ AiOutcome {
+		# the outcome of the last answer to a request. 'sent' is struck from an error. A good answer is read as it
+		# came, and what is made of it is struck afterwards (Clean): a key that spells a word the answer is read
+		# by changes no reading of it
+		function : private : Answer(response : Response, who : String, sent : Vector<String>) ~ AiOutcome {
 			if(response = Nil | response->GetCode() = 0) {
 				return AiOutcome->New(AiStatus->Kind->TRANSPORT, "no response from {$who}");
 			};
@@ -9025,11 +9193,10 @@ model := ScriptedModel->New(script);
 				if(text = Nil) {
 					return AiOutcome->New(AiStatus->Kind->PROTOCOL, "the response from {$who} holds a NUL byte or bytes that are not UTF-8");
 				};
-				# a key the server quotes back is taken out of a good answer too, before it is read: the text, the
-				# tool calls and the provider's own form of the reply are made from what is left
-				struck := code >= 200 & code <= 299 ? said : sent;
-				each(i : struck) {
-					text := Web.HTTP.WebCommon->Without(text, struck->Get(i));
+				if(code < 200 | code > 299) {
+					each(i : sent) {
+						text := Web.HTTP.WebCommon->Without(text, sent->Get(i));
+					};
 				};
 			};
 
@@ -9366,12 +9533,17 @@ model := ScriptedModel->New(script);
 		~#
 		method : public : StruckReply(text : String) ~ String {
 			if(text <> Nil) {
-				sent := AiWire->Sent(@endpoint, @key, @sends);
-				each(i : sent) {
-					text := Web.HTTP.WebCommon->StrikeJson(text, sent->Get(i));
-				};
+				text := AiWire->StruckBody(text, AiWire->Sent(@endpoint, @key, @sends));
 			};
 			return text;
+		}
+
+		#~
+		@hidden
+		~#
+		# the same, of a good answer that is struck of a key of any length before it is read
+		method : public : StruckGood(text : String) ~ String {
+			return AiWire->StruckBody(text, AiWire->All(@endpoint, @key, @sends));
 		}
 
 		#~
@@ -9533,9 +9705,11 @@ model := ScriptedModel->New(script);
 		# kept of it, from its error and from its record, and from no other call's. 'body' is the request as it goes
 		# out and 'request' what it was made from, or Nil.
 		#
-		# One rule of names, for a tool written with AiHostedTool and for one written by hand: a member named for a
-		# credential (AiLog->IsHeaderName), and a header of a hosted server named for one (AiEndpoint->IsSecretName).
-		# A header given with AiHostedTool->AddHeader under another name holds one too when it is 8 characters or more
+		# One rule of names, for a tool written with AiHostedTool and for one written by hand: a member, a header
+		# among them, whose name's last word is a credential's (AiLog->Hides, which the log goes by too). What the
+		# program passes along as data, metadata, messages and a tool's arguments, is not looked through. A header
+		# given with AiHostedTool->AddHeader holds one too when it is 8 characters or more, under any name but a
+		# usual one
 		function : Sent(body : JsonElement, request : AiRequest) ~ Vector<String> {
 			found := Vector->New()<String>;
 			Configured(body, found);
@@ -9582,9 +9756,6 @@ model := ScriptedModel->New(script);
 					each(j : names) {
 						name := names->Get(j);
 						Given(name, extra->Find(name), found);
-						if(name->Equals("headers")) {
-							Headers(extra->Find(name), found);
-						};
 					};
 				};
 			};
@@ -9639,9 +9810,9 @@ model := ScriptedModel->New(script);
 				for(j := 0; j + 1 < headers->Size(); j += 2;) {
 					name := headers->Get(j);
 					value := headers->Get(j + 1)->Trim();
-					if(<>AiEndpoint->IsSecretName(name) & <>IsPlainHeader(name) & value->Size() >= 8) {
-						if(body = Nil | HoldsHeader(body, name, value)) {
-							Add(value, found);
+					if(<>IsPlainHeader(name) & (value->Size() >= 8 | AiEndpoint->IsSecretName(name))) {
+						if(body = Nil | HoldsHeader(body, Address(hosted->Get(i)), name, value)) {
+							Secret(value, found);
 						};
 					};
 				};
@@ -9686,36 +9857,63 @@ model := ScriptedModel->New(script);
 			return false;
 		}
 
-		# whether headers somewhere in 'json' give 'name' this value
-		function : private : HoldsHeader(json : JsonElement, name : String, value : String) ~ Bool {
+		# whether the headers written for the server at 'url' give 'name' this value
+		function : private : HoldsHeader(json : JsonElement, url : String, name : String, value : String) ~ Bool {
 			if(json = Nil) {
 				return false;
 			};
 			if(AiJs->IsObject(json)) {
-				headers := json->Get("headers");
-				if(AiJs->IsObject(headers)) {
-					sent := headers->Get(name);
-					if(AiJs->IsString(sent)) {
-						if(sent->GetString()->Trim()->Equals(value)) {
-							return true;
+				if(AiJs->Same(AiJs->Text(json, "url"), url) | AiJs->Same(AiJs->Text(json, "server_url"), url)) {
+					headers := json->Get("headers");
+					if(AiJs->IsObject(headers)) {
+						sent := headers->Get(name);
+						if(AiJs->IsString(sent)) {
+							if(sent->GetString()->Trim()->Equals(value)) {
+								return true;
+							};
 						};
 					};
 				};
 				names := json->GetNames();
 				each(i : names) {
-					if(HoldsHeader(json->Get(names->Get(i)), name, value)) {
+					if(HoldsHeader(json->Get(names->Get(i)), url, name, value)) {
 						return true;
 					};
 				};
 			};
 			if(AiJs->IsArray(json)) {
 				for(i := 0; i < json->Size(); i += 1;) {
-					if(HoldsHeader(json->Get(i), name, value)) {
+					if(HoldsHeader(json->Get(i), url, name, value)) {
 						return true;
 					};
 				};
 			};
 			return false;
+		}
+
+		# whether this member is data the program passes along: what was said, what a tool was given and gave
+		# back, and notes of its own
+		function : private : IsData(name : String) ~ Bool {
+			return name->Equals("metadata") | name->Equals("labels") | name->Equals("messages") | name->Equals("contents")
+				| name->Equals("content") | name->Equals("parts") | name->Equals("text") | name->Equals("input")
+				| name->Equals("output") | name->Equals("arguments") | name->Equals("args") | name->Equals("response")
+				| name->Equals("result") | name->Equals("system") | name->Equals("instructions")
+				| name->Equals("systemInstruction") | name->Equals("system_instruction");
+		}
+
+		# where a hosted server's headers go: the address its tool names, or the one a raw member puts there
+		function : private : Address(tool : AiHostedTool) ~ String {
+			extra := tool->GetExtra();
+			if(extra <> Nil) {
+				names := extra->GetKeys()<String>;
+				each(i : names) {
+					name := names->Get(i);
+					if((name->Equals("url") | name->Equals("server_url")) & AiJs->IsString(extra->Find(name))) {
+						return extra->Find(name)->GetString();
+					};
+				};
+			};
+			return tool->GetUrl();
 		}
 
 		# the credentials of a request body, where a program configures them: every member but the conversation,
@@ -9762,7 +9960,11 @@ model := ScriptedModel->New(script);
 				if(Describes(name, value)) {
 					return;
 				};
-				credential := credential | AiLog->IsHeaderName(name);
+				# nor is what the program passes along for itself, or for the model to read
+				if(<>credential & IsData(name)) {
+					return;
+				};
+				credential := credential | AiLog->Hides(name);
 			};
 
 			if(AiJs->IsObject(value)) {
@@ -9802,13 +10004,11 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# the headers of an MCP server, in any provider's form: those whose names say they hold a credential are
-		# secrets (Headers), and so is what its address holds that is secret. That of an address is masked from here
+		# what the address of an MCP server holds that is secret, in any provider's form. It is masked from here
 		# on wherever it is written, as a link's credential is (see AiWire->HoldLink)
 		function : private : ServerHeaders(server : JsonElement, found : Vector<String>) ~ Nil {
 			kind := AiJs->Text(server, "type");
 			if(AiJs->Same(kind, "mcp") | AiJs->Same(kind, "mcp_server") | server->Has("url") | server->Has("server_url")) {
-				Headers(server->Get("headers"), found);
 				urls := [AiJs->Text(server, "url"), AiJs->Text(server, "server_url")];
 				each(i : urls) {
 					AiWire->HoldLink(urls[i]);
@@ -9816,21 +10016,6 @@ model := ScriptedModel->New(script);
 					each(j : held) {
 						Add(held->Get(j), found);
 					};
-				};
-			};
-		}
-
-		# of a JSON object of headers, the values whose names say they hold a credential. Any other is the server's
-		# routing, "X-Workspace: production" and the like, and its value an ordinary word
-		function : private : Headers(headers : JsonElement, found : Vector<String>) ~ Nil {
-			if(<>AiJs->IsObject(headers)) {
-				return;
-			};
-			names := headers->GetNames();
-			each(i : names) {
-				value := headers->Get(names->Get(i));
-				if(AiJs->IsString(value) & AiEndpoint->IsSecretName(names->Get(i))) {
-					Secret(value->GetString(), found);
 				};
 			};
 		}
@@ -11978,8 +12163,7 @@ reply := stream->GetReply();
 			@out->Flush();
 
 			if(error = Nil) {
-				# what the server was sent is struck from the message as it is from a whole reply's text
-				response := @out->Struck(@message->Get()->ToString());
+				response := @message->Get()->ToString();
 				json := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(json)) {
 					@reply := @reader->Read(json);
@@ -11992,7 +12176,7 @@ reply := stream->GetReply();
 				@reply := AiReply->Failed(kind, @out->Struck(error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -14913,8 +15097,7 @@ reply->GetText()->PrintLine();
 
 			response : String;
 			if(error = Nil & completion <> Nil) {
-				# what the server was sent is struck from the completion as it is from a whole reply's text
-				response := @out->Struck(completion->ToString());
+				response := completion->ToString();
 				@reply := @reader->ParseBody(response);
 			}
 			else {
@@ -14922,7 +15105,7 @@ reply->GetText()->PrintLine();
 				@reply := AiReply->Failed(OpenAIRecords->StreamKind(error), @out->Struck(error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -15086,7 +15269,7 @@ reply->GetText()->PrintLine();
 
 			response : String;
 			if(error = Nil & json <> Nil) {
-				response := @out->Struck(json->ToString());
+				response := json->ToString();
 				parsed := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(parsed)) {
 					@reply := @reader->Read(parsed);
@@ -15101,7 +15284,7 @@ reply->GetText()->PrintLine();
 				@reply := AiReply->Failed(OpenAIRecords->StreamKind(error), @out->Struck(error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -23655,8 +23838,7 @@ model->Generate(request)->GetText()->PrintLine();
 
 			response : String;
 			if(error = Nil) {
-				# what the server was sent is struck from the response as it is from a whole reply's text
-				response := @out->Struck(@message->Get()->ToString());
+				response := @message->Get()->ToString();
 				json := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(json)) {
 					@reply := @reader->Read(json);
@@ -23669,7 +23851,7 @@ model->Generate(request)->GetText()->PrintLine();
 				@reply := AiReply->Failed(kind, @out->Struck(error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -24987,7 +25169,7 @@ model->Generate(request)->GetText()->PrintLine();
 					kind := AiStatus->Kind->PROTOCOL;
 				}
 				else {
-					response := @out->Struck(whole->ToString());
+					response := whole->ToString();
 					json := System.Utility.StrictJson->Parse(response);
 					if(<>AiJs->IsObject(json)) {
 						error := "the stream's interaction could not be read";
@@ -25001,7 +25183,7 @@ model->Generate(request)->GetText()->PrintLine();
 				@reply := AiReply->Failed(kind, @out->Struck(error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -26374,8 +26556,7 @@ while(stream->HasNext()) {
 
 			response : String;
 			if(@error = Nil) {
-				# what the server was sent is struck from the answer as it is from a whole one
-				response := @out->Struck(Assemble()->ToString());
+				response := Assemble()->ToString();
 				json := System.Utility.StrictJson->Parse(response);
 				if(AiJs->IsObject(json)) {
 					@reply := @reader->Read(json, @completion);
@@ -26388,7 +26569,7 @@ while(stream->HasNext()) {
 				@reply := AiReply->Failed(@kind, @out->Struck(@error));
 			};
 			if(@opened <> Nil) {
-				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : response);
+				@reply->SetWire(@endpoint->GetUrl(), @model, @opened->GetRequestText(), @opened->GetRequestText() = Nil ? Nil : @out->Struck(response));
 				@reply->SetTransport(@opened->GetHttpStatus(), @opened->GetAttempts());
 			};
 			@reply->Sends(@sends);
@@ -26695,7 +26876,7 @@ made := embedder->Embed(["red apples"]);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
-			made := AiWire->Clean(AiEmbeds->OpenAI(outcome->GetJson()), endpoint, key);
+			made := AiWire->Clean(AiEmbeds->OpenAI(outcome->GetJson()), endpoint, key, outcome->GetSends());
 			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return made;
 		}
@@ -26912,7 +27093,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
-			made := AiWire->Clean(AiEmbeds->Gemini(outcome->GetJson()), endpoint, key);
+			made := AiWire->Clean(AiEmbeds->Gemini(outcome->GetJson()), endpoint, key, outcome->GetSends());
 			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return made;
 		}
@@ -27076,7 +27257,7 @@ made := embedder->Embed(["red apples", "green pears"]);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
-			made := AiWire->Clean(AiEmbeds->Ollama(outcome->GetJson()), endpoint, key);
+			made := AiWire->Clean(AiEmbeds->Ollama(outcome->GetJson()), endpoint, key, outcome->GetSends());
 			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return made;
 		}
@@ -28806,20 +28987,16 @@ if(log->GetMismatch() <> Nil) {
 
 		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
 		# that starts a line, which is written after the two characters of an escape
-		# whether a member of this name holds a credential, so that its whole value is taken out:
-		# the headers Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key and Api-Key,
-		# and names whose last word is token, secret, password, passwd, bearer, apikey or starts
-		# with credential, or is key after api, secret, private or access (access_token,
-		# clientSecret, "refresh token", x-api-key). A word is what a case change or anything but
-		# a letter sets apart, so max_tokens, tokenCount and token_type are not such names
+		# whether a member or header of this name holds a credential, so that its whole value is taken out, of a
+		# record and of what a call sends alike: the name's last word is token, secret, password, passwd, bearer,
+		# apikey, authorization or cookie, or starts with credential, or is key after api, secret, private, access
+		# or subscription, or is header, value or string after authorization or cookie (github_token, db_password,
+		# clientSecret, session_cookie, cookie_value, Proxy-Authorization, x-api-key, Ocp-Apim-Subscription-Key). A word is what a case change or anything but a letter sets apart,
+		# so max_tokens, tokenCount, token_type and authorization_status are not such names
 		#~
 		@hidden
 		~#
 		function : IsHeaderName(name : String) ~ Bool {
-			lower := name->ToLower();
-			if(lower->Has("authorization") | lower->Has("cookie")) {
-				return true;
-			};
 			words := Vector->New()<String>;
 			word := String->New();
 			each(i : name) {
@@ -28851,12 +29028,21 @@ if(log->GetMismatch() <> Nil) {
 			};
 			one := words->Get(words->Size() - 1)->ToLower();
 			if(one->Equals("token") | one->Equals("secret") | one->Equals("password") | one->Equals("passwd") |
-					one->Equals("bearer") | one->Equals("apikey") | one->StartsWith("credential")) {
+					one->Equals("bearer") | one->Equals("apikey") | one->StartsWith("credential") |
+					one->Equals("authorization") | one->Equals("proxyauthorization") | one->Equals("cookie") |
+					one->Equals("cookies") | one->Equals("setcookie")) {
 				return true;
 			};
 			if(one->Equals("key") & words->Size() > 1) {
 				kind := words->Get(words->Size() - 2)->ToLower();
-				return kind->Equals("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access");
+				return kind->Equals("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access")
+					| kind->Equals("subscription");
+			};
+			# "cookie_value" holds the cookie, where "cookie_policy" says something of it
+			if((one->Equals("header") | one->Equals("value") | one->Equals("string")) & words->Size() > 1) {
+				kind := words->Get(words->Size() - 2)->ToLower();
+				return kind->Equals("authorization") | kind->Equals("proxyauthorization") | kind->Equals("cookie") |
+					kind->Equals("cookies") | kind->Equals("setcookie");
 			};
 			return false;
 		}
@@ -28870,10 +29056,13 @@ if(log->GetMismatch() <> Nil) {
 			return Hides(name);
 		}
 
-		# whether a log takes the whole value out from under this name. A paging cursor's name ends in "token"
-		# and holds no credential, so its value is saved as written, and a key in it is found as in any text.
-		# Only those of the log: what is registered as a secret goes by IsHeaderName
-		function : private : Hides(name : String) ~ Bool {
+		#~
+		@hidden
+		~#
+		# whether a log takes the whole value out from under this name, and a call counts it as a credential it
+		# sent. A paging cursor's name ends in "token" and holds no credential, so its value is left as written,
+		# and a key in it is found as in any text
+		function : Hides(name : String) ~ Bool {
 			return IsHeaderName(name) & <>IsCursor(name);
 		}
 

@@ -90,6 +90,25 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# a reply whose own words are what the key spells
+		if(key->Equals("tool_use")) {
+			if(body->Find("\"stream\"") > -1) {
+				events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_v\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+				events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+				events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a tool_use follows\"}}\n\n";
+				events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+				events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"bake\",\"input\":{}}}\n\n";
+				events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cookie\\\":\\\"tool_use\\\"}\"}}\n\n";
+				events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n";
+				events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}\n\n";
+				events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+				response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_v\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"a tool_use follows\"},{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"bake\",\"input\":{\"cookie\":\"tool_use\"}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
 		# busy for the first two requests
 		if(key->Equals("busy-key")) {
 			AnthropicMock->CountBusy();
@@ -751,6 +770,8 @@ class AnthropicHttpTest {
 		TestEchoedKeys();
 		TestSchemaWords();
 		TestTypedBodies();
+		# its key stays a secret for the rest of the run, so it is the last
+		TestProtocolWords();
 
 		File->Delete(@cert);
 		File->Delete(key);
@@ -787,10 +808,70 @@ class AnthropicHttpTest {
 		agent := API.Agent.Agent->New(Model("typed-key"), API.Agent.ToolRegistry->New());
 		agent->SetLog(log);
 		value := API.AgentJson.AgentAsk->Value(agent, "Who?", schema);
-		text := log->ToString();
 		Check("the answer", Has(value->ToString(), "ada"));
-		Check("its request is kept", Has(text, "\\\"messages\\\""));
-		Check("and its answer", Has(text, "\\\"msg_typed_answer\\\""));
+
+		# what a replay of each recorded reply hands back
+		path := "anthropic_http_test_typed.jsonl";
+		Check("saved", log->Save(path));
+		again := AiLog->Load(path);
+		sent := "";
+		answered := "";
+		lines := System.IO.Filesystem.FileReader->ReadFile(path)->Split("\n");
+		each(i : lines) {
+			event := JsonParser->TextToElement(lines[i]);
+			if(event <> Nil) {
+				if(event->Has("request")) {
+					reply := again->ReplyOf(event);
+					request_body := JsonParser->TextToElement(reply->GetRequestBody() ?? "null");
+					response_body := JsonParser->TextToElement(reply->GetResponseBody() ?? "null");
+					sent := At(request_body, "messages");
+					answered := At(response_body, "content");
+				};
+			};
+		};
+		Check("its request holds what was asked: {$sent}", Has(sent, "Who?"));
+		Check("and its answer what was said: {$answered}", Has(answered, "ada"));
+		File->Delete(path);
+	}
+
+	# a member of an object as it is written, or "<none>"
+	function : At(json : JsonElement, name : String) ~ String {
+		if(json = Nil) {
+			return "<none>";
+		};
+		member := json->Get(name);
+		return member = Nil ? "<none>" : member->ToString();
+	}
+
+	# a key that spells a word the answer is read by changes the answer's text, and never the reading of it
+	function : TestProtocolWords() ~ Nil {
+		"-- a key that spells a word of the protocol"->PrintLine();
+		model := Model("tool_use");
+		model->SetLog(AiLog->New());
+		reply := model->Generate(AiRequest->New("Bake."));
+		Spelled("whole", reply);
+		stream := model->Stream(AiRequest->New("Bake."));
+		pieces := Pieces(stream);
+		reply := stream->GetReply();
+		Check("streamed pieces: {$pieces}", Same(pieces, "a [redacted] follows"));
+		Spelled("streamed", reply);
+	}
+
+	function : Spelled(how : String, reply : AiReply) ~ Nil {
+		error := reply->GetError() ?? "";
+		Check("{$how}: a good answer {$error}", reply->IsOk());
+		Check("{$how}: the text is struck", Same(reply->GetText(), "a [redacted] follows"));
+		Check("{$how}: and it stopped to call", Same(reply->GetStopReason(), "tool_calls"));
+		arguments := "<none>";
+		if(reply->GetToolCalls()->Size() = 1) {
+			arguments := reply->GetToolCalls()->Get(0)->GetArguments()->ToString();
+		};
+		Check("{$how}: the call's arguments are struck: {$arguments}", Same(arguments, "{\"cookie\":\"[redacted]\"}"));
+		raw := At(reply->GetRaw(), "content");
+		Check("{$how}: the message as it came keeps its blocks: {$raw}",
+			Has(raw, "\"type\":\"tool_use\"") & Has(raw, "\"cookie\":\"[redacted]\"") & <>Has(raw, "a tool_use"));
+		kept := reply->GetResponseBody();
+		Check("{$how}: and what is kept holds no quoted word", kept <> Nil & <>Has(kept, "a tool_use"));
 	}
 
 	# the server quotes back the key each request sent
