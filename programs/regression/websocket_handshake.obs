@@ -880,10 +880,11 @@ class WebSocketHandshakeTest {
 	# a rejection that arrives inside the last 50 ms of the time limit is reported as itself, not as a
 	# timeout. How long the server waits is moved until one arrives there: the connection's own time
 	# is in the limit too
+	# A slow machine needs many tries to land in that window
 	function : LateRefusal() ~ Nil {
 		@delay := 952;
 		said := "";
-		for(i := 0; i < 12; i += 1;) {
+		for(i := 0; i < 40; i += 1;) {
 			ws := Open("/late-401");
 			ws->SetOpenTimeout(1000);
 			timer := System.Time.Timer->New(true);

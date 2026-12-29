@@ -73,13 +73,21 @@ static std::mutex env_mutex;
 // ORT_DISABLE_TELEMETRY=0 in the environment keeps it. The variable has to be set before
 // the Env is made, and child processes started later inherit it.
 static bool telemetry_off() {
+#ifdef _WIN32
+   // getenv is an error in the Windows ARM64 build. The size counts the terminator, and is 0
+   // when the variable is not set; a value too long for the buffer is not "0".
+   char asked[8] = {};
+   size_t size = 0;
+   getenv_s(&size, asked, sizeof(asked), "ORT_DISABLE_TELEMETRY");
+   if(size > 0) {
+      return std::string(asked) != "0";
+   }
+   _putenv_s("ORT_DISABLE_TELEMETRY", "1");
+#else
    const char* asked = std::getenv("ORT_DISABLE_TELEMETRY");
    if(asked) {
       return std::string(asked) != "0";
    }
-#ifdef _WIN32
-   _putenv_s("ORT_DISABLE_TELEMETRY", "1");
-#else
    setenv("ORT_DISABLE_TELEMETRY", "1", 0);
 #endif
    return true;
