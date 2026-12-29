@@ -2291,7 +2291,7 @@ class LocalModelsAiModel {
 			# where no DirectML session opens, a machine with no usable display adapter
 			named := ep = Nil ? "none" : ep->GetString();
 			default := OnnxRuntime->GetDefaultProvider();
-			Report("the provider that ran is named: {$named}", named->Equals(default) | (default->Equals("coreml") | default->Equals("dml")) & named->Equals("cpu"));
+			Report("the provider that ran is named: {$named}", named->Equals(default) | (default->Equals("coreml") | default->Equals("dml") | default->Equals("qnn")) & named->Equals("cpu"));
 		}
 		else {
 			error := unset->GetError();

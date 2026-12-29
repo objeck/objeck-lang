@@ -17,6 +17,8 @@
 #include <sstream>
 #include <mutex>
 #include <limits>
+#include <cstdlib>
+#include <string>
 
 #include <opencv2/opencv.hpp>
 
@@ -65,10 +67,32 @@
 static Ort::Env* env = nullptr;
 static std::mutex env_mutex;
 
+// Official ONNX Runtime builds can send telemetry to Microsoft, on by default (1.30, which
+// the macOS package takes from Homebrew, uploads over HTTPS and has aborted at exit doing
+// it). A program that runs a local model has not asked for that, so it is turned off;
+// ORT_DISABLE_TELEMETRY=0 in the environment keeps it. The variable has to be set before
+// the Env is made, and child processes started later inherit it.
+static bool telemetry_off() {
+   const char* asked = std::getenv("ORT_DISABLE_TELEMETRY");
+   if(asked) {
+      return std::string(asked) != "0";
+   }
+#ifdef _WIN32
+   _putenv_s("ORT_DISABLE_TELEMETRY", "1");
+#else
+   setenv("ORT_DISABLE_TELEMETRY", "1", 0);
+#endif
+   return true;
+}
+
 static Ort::Env* get_env() {
    std::lock_guard<std::mutex> guard(env_mutex);
    if(!env) {
+      const bool off = telemetry_off();
       env = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "onnx");
+      if(off) {
+         env->DisableTelemetryEvents();
+      }
    }
    return env;
 }

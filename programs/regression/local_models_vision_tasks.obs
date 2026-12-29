@@ -208,8 +208,18 @@ class LocalModelsVisionTasks {
 		scores := Softmax([r, g, b, r, b]);
 		best := classifier->Classify(red);
 		Report("red is classified", best <> Nil);
+		# "red" and "first" hold the same value, one averaged over the image and one taken as it is.
+		# A runtime that adds the 16 floats one at a time (ONNX Runtime on ARM64) leaves the average
+		# a rounding below it, so which comes first is read from the scores; a true tie goes to "red"
+		high := 0;
+		low := 3;
 		if(best <> Nil) {
-			Report("its label", best->GetLabel()->Equals("red") & best->GetIndex() = 0);
+			both := best->GetScores();
+			if(both[3] > both[0]) {
+				high := 3;
+				low := 0;
+			};
+			Report("its label", best->GetLabel()->Equals(labels[high]) & best->GetIndex() = high);
 			Near("its score is the softmax", best->GetScore(), scores[0]);
 			AllNear("every label's score", best->GetScores(), scores);
 			Report("an image is not truncated", <>best->IsTruncated());
@@ -217,7 +227,7 @@ class LocalModelsVisionTasks {
 		top := classifier->Classify(red, 3);
 		Report("top 3", top <> Nil & top->Size() = 3);
 		if(top <> Nil) {
-			Report("best first, the earlier of equals first", top[0]->GetIndex() = 0 & top[1]->GetIndex() = 3 &
+			Report("best first, the earlier of equals first", top[0]->GetIndex() = high & top[1]->GetIndex() = low &
 				top[2]->GetIndex() = 1);
 		};
 		all := classifier->Classify(red, 99);

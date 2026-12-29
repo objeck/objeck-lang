@@ -168,6 +168,8 @@ Leaving `ep` out uses the build's default provider (`OnnxRuntime->GetDefaultProv
 
 On macOS a local text model (`TextGenerator`, `LocalTextModel`, and a vision-language folder opened by either) runs on the CPU unless the settings ask for CoreML, with `"ep" -> "coreml"` or a setting of CoreML's such as `ModelCacheDirectory`: CoreML opens some decoders that it then fails to run.
 
+ONNX Runtime's telemetry to Microsoft is off: the ONNX library sets `ORT_DISABLE_TELEMETRY=1` before the runtime starts. Set `ORT_DISABLE_TELEMETRY=0` to keep it.
+
 No release ships CUDA. `ep=cuda` works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's `onnxruntime` library beside `libobjk_onnx` (Windows: replace `bin\onnxruntime.dll` and add `onnxruntime_providers_cuda.dll` and its dependencies). On Linux `libobjk_onnx` is linked to one runtime version, so rebuild it against yours (1.22 or later) with `ORT_ROOT=<dir> ./build.sh cpu` (see [core/lib/onnx/README.md](../core/lib/onnx/README.md)). Which providers a runtime carries:
 
 ```objeck

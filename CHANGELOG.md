@@ -1163,6 +1163,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **ONNX Runtime's telemetry to Microsoft is off.** Official runtime builds have it on by default, and the
+  runtime in the macOS package (from Homebrew) uploads over HTTPS; it could also abort a program as it exited.
+  The macOS package of 2026.12.0 carries such a runtime: set `ORT_DISABLE_TELEMETRY=1` there. Now the ONNX
+  library sets it before the runtime starts; `ORT_DISABLE_TELEMETRY=0` keeps the telemetry.
 - **A local text model on macOS runs on the CPU unless CoreML is asked for.** With no `"ep"`, a `TextGenerator`
   or a `LocalTextModel` ran on CoreML, which opens some decoders and then fails at the first step or a later
   one (`CoreML static output shape ... and inferred shape ... have different ranks`). `"ep" -> "coreml"`
