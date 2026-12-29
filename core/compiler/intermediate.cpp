@@ -9143,6 +9143,25 @@ void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expre
     return;
   }
 
+  // The cast written on the value, where a conversion follows it that does not show it would
+  // pass: checked first, with the type the cast names (ContextAnalyzer::KeepWrittenTarget).
+  if(expression->GetWrittenToClass() || expression->GetWrittenToLibraryClass()) {
+    const std::wstring written_name = expression->GetWrittenToClass() ? expression->GetWrittenToClass()->GetName() : expression->GetWrittenToLibraryClass()->GetName();
+    IntermediateInstruction* written_instr;
+    if(is_lib) {
+      written_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_INST_CAST, written_name);
+    }
+    else {
+      const long written_id = expression->GetWrittenToClass() ? (long)expression->GetWrittenToClass()->GetId() : (long)expression->GetWrittenToLibraryClass()->GetId();
+      written_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_INST_CAST, written_id);
+    }
+    Type* conversion_type = expression->GetToType();
+    expression->SetToType(expression->GetWrittenToType());
+    written_instr->SetOperand6(CastTypeTerm(expression, written_name));
+    expression->SetToType(conversion_type);
+    imm_block->AddInstruction(written_instr);
+  }
+
   // class cast
   if(expression->GetToClass() && !(expression->GetExpressionType() == METHOD_CALL_EXPR &&
      static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {

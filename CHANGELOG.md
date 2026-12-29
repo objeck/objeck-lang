@@ -1095,23 +1095,28 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
-- **Compiler: a `?:` whose second branch is of a parent of the first's class can be given where the
-  parent is asked for.** With a `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the
-  second branch was taken: "Invalid object cast: 'Dog' to 'Puppy'". A conditional is of its first
-  branch's class and the other branch is cast to it. Where a `Dog` is asked for (a declared variable, a
-  field or an element assigned to, an argument of a `Dog` parameter, a `return` from a method that
-  returns `Dog`) the conditional is now taken as a `Dog`, and neither branch is cast. The same holds
-  when the second branch is an interface the first's class implements, a `Base`, or a value of a type
-  parameter whose bound the class fits, and the place asks for that or for a parent of it. Nothing else
-  changes: with no class asked for, `x := flag ? pup : held;` and `(flag ? pup : held)->Small()` are a
-  `Puppy` as before, an overload is chosen for a `Puppy` as before, and `p : Puppy := no ? pup : dog;`
-  is checked when it runs. Also in 2026.12.0.
-- **Compiler: a cast written on a branch of a `?:` runs.** A branch that was also converted to the
-  conditional's class lost its own cast: with a `raw : Named` that holds a `Cat`,
-  `c ? raw : raw->As(Dog)` gave the `Cat` where the cast should end the program ("Invalid object cast:
-  'Cat' to 'Dog'"). The conversion to the interface took the place of the cast. The cast is kept on
-  either branch, also on the receiver of a call (`raw->As(Dog)->Self()`), in parentheses, on a call's
-  result, in a nested `?:`, and beside a value of a type parameter. Also in 2026.12.0.
+- **Compiler: a `?:` given where a class is asked for is of that class when both branches are.** With a
+  `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second branch was taken:
+  "Invalid object cast: 'Dog' to 'Puppy'". A conditional is of its first branch's class and the other
+  branch is cast to it. Where a class is asked for (a declared variable, a field or an element assigned
+  to, an argument, a `return`) and each branch is a value of that class as it stands (of the class, a
+  child of it, a class that implements it, or a value of a type parameter whose bound is one), the
+  conditional is of the class asked for and neither branch is cast to the other. A branch that is a
+  conditional is held to the same rule, so `r : Dog := yes ? (no ? pup : dog) : pup;` works at any
+  depth. Nothing else changes: with no class asked for, `x := flag ? pup : held;` and
+  `(flag ? pup : held)->Small()` are a `Puppy` as before, an overload is chosen for a `Puppy` as before,
+  and `p : Puppy := no ? pup : dog;` is checked when it runs. Also in 2026.12.0.
+- **Compiler: a cast written on a value is checked whatever conversion follows it.** A value has one
+  class to be cast to, and a conversion that followed a written cast took its place. With a
+  `raw : Named` that holds a `Cat`, `n : Named := raw->As(Dog);` gave the `Cat` where the cast should end
+  the program ("Invalid object cast: 'Cat' to 'Dog'"), and in a `Kennel<T : Animal>`,
+  `n : Named := @value->As(T);` lost the check against the instance's type argument. So did
+  `o : Other := thing->As(Named);` for two interfaces, and `d : Dog := @value->As(T);`. This held for a
+  declared variable, an assignment, a field, an element, an argument, a `return` and either branch of a
+  `?:`, and for a cast of a variable, of a call's result, of a chain's and of an element. A conversion
+  that cannot fail now leaves the written cast's class; one that is checked when it runs is checked
+  after the written one. A cast to a class the conversion narrows further (`p : Puppy := a->As(Dog);`)
+  is one check, as before. Also in 2026.12.0.
 - **Compiler: two enum values converted to numbers can be compared.** `m1->As(Int) < m2->As(Int)` (and
   `>`, `<=`, `>=`, and with `As(Float)`) was "Invalid mathematical operation", where `+` and a comparison
   with a number compiled. Also in 2026.12.0.

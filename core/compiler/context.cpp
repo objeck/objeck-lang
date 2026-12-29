@@ -5577,77 +5577,96 @@ bool ContextAnalyzer::ConditionalTakesSecondType(Type* if_type, Type* else_type)
 }
 
 /****************************
- * Converts one branch of a '?:' to the conditional's class, which is of a parent
- * of the branch's class or an interface it implements: a conversion that cannot
- * fail. A branch has one cast target, and the conversion took it from the cast
- * written on the branch: 'first ? raw->As(Dog) : raw' with a Named 'raw' was left
- * with a cast to Named, and a Cat came through the first branch. The written
- * cast's target stays.
+ * Whether a branch of a '?:' is a value of the class asked for as it stands: of
+ * that class, a child of it or a class that implements it (a value of a type
+ * parameter, by its bound). A branch that is a '?:' itself is one if both of
+ * its branches are.
  ****************************/
-void ContextAnalyzer::AnalyzeConditionalBranchCast(Type* to_type, Type* branch_type, Expression* branch, const int depth)
+bool ContextAnalyzer::ConditionalBranchFits(Type* asked, Expression* branch, Type* branch_type)
 {
-  // a type parameter with a bound is converted to as its bound, the name its type has
-  Type* converted_to = to_type;
-  if(to_type && to_type->GetType() == CLASS_TYPE && (!to_type->GetClassGeneric().empty() || !to_type->GetMethodGeneric().empty())) {
-    converted_to = TypeFactory::Instance()->MakeType(CLASS_TYPE, to_type->GetName());
+  if(branch->GetExpressionType() == COND_EXPR && !branch->GetMethodCall() && !branch->GetCastType()) {
+    return ConditionalFits(asked, static_cast<Cond*>(branch));
   }
 
-  // the target the branch has is a written cast's, its own or its receiver's ('raw->As(Dog)->Self()'):
-  // an unwritten conversion is given by what takes the value, and that is this conditional
-  Class* to_class = branch->GetToClass();
-  LibraryClass* to_lib_class = branch->GetToLibraryClass();
-  Type* to_whole = branch->GetToType();
-  const bool keeps_written = (to_class || to_lib_class) && ConditionalTakesSecondType(branch_type, converted_to);
-
-  AnalyzeClassCast(to_type, branch, depth);
-  if(keeps_written) {
-    branch->SetToClass(to_class);
-    branch->SetToLibraryClass(to_lib_class);
-    branch->SetToType(to_whole);
+  if(!branch_type || branch_type->GetType() != CLASS_TYPE || branch_type->HasGenerics() || !IsScalar(branch)) {
+    return false;
   }
+  // (a type parameter with a bound has the bound's name)
+  Type* plain = !branch_type->GetClassGeneric().empty() || !branch_type->GetMethodGeneric().empty() ?
+    TypeFactory::Instance()->MakeType(CLASS_TYPE, branch_type->GetName()) : TypeFactory::Instance()->MakeType(branch_type);
+  Type* wanted = TypeFactory::Instance()->MakeType(asked);
+  if(!TypeParameterName(plain).empty() || !ResolveClassEnumType(plain) || !ResolveClassEnumType(wanted)) {
+    return false;
+  }
+
+  return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, asked);
+}
+
+bool ContextAnalyzer::ConditionalFits(Type* asked, Cond* conditional)
+{
+  auto found = conditional_branches.find(conditional);
+  if(found == conditional_branches.end() || !asked || asked->GetType() != CLASS_TYPE || asked->HasGenerics() || !TypeParameterName(asked).empty()) {
+    return false;
+  }
+
+  return ConditionalBranchFits(asked, conditional->GetExpression(), found->second.if_type) &&
+    ConditionalBranchFits(asked, conditional->GetElseExpression(), found->second.else_type);
 }
 
 /****************************
  * A '?:' given where a class is asked for: a declared variable, a parameter, a
- * return. The conditional is of its first branch's class, and its second branch
- * was converted to that. Where the second is of a parent of the first's class and
- * the place asks for that parent (or one of its parents), the conditional is taken
- * as the parent: 'x : Dog := no ? pup : dog' with a Puppy from Dog ended the
- * program when the second branch was taken, "Invalid object cast: 'Dog' to
- * 'Puppy'". The second branch's conversion is undone and the first is converted,
- * which cannot fail. With no class asked for the conditional stays as it was.
+ * return.
+ *
+ * A conditional is of its first branch's class, and its second branch is
+ * converted to that: 'x : Dog := no ? pup : dog' with a Puppy from Dog ended
+ * the program when the second branch was taken, "Invalid object cast: 'Dog' to
+ * 'Puppy'". One rule: where both branches are values of the class asked for as
+ * they stand, the conditional is of that class and neither branch is converted
+ * to the other. A branch that is a conditional is held to the same rule, so the
+ * class asked for reaches a conditional at any depth
+ * ('r : Dog := yes ? (no ? pup : dog) : pup'). Where a branch is not such a
+ * value, or no class is asked for, nothing changes.
+ *
+ * Returns whether the conditional was retyped.
  ****************************/
-void ContextAnalyzer::WidenConditional(Type* expected, Cond* conditional, const int depth)
+bool ContextAnalyzer::WidenConditional(Type* asked, Cond* conditional, const int depth)
 {
-  auto found = conditional_widenings.find(conditional);
-  // (an element asked for, 'dogs[0] := no ? pup : dog', has its array's dimension)
-  if(found == conditional_widenings.end() || !expected || expected->GetType() != CLASS_TYPE) {
-    return;
+  if(!ConditionalFits(asked, conditional)) {
+    return false;
   }
-  const ConditionalWidening widening = found->second;
+  const ConditionalBranches branches = conditional_branches[conditional];
 
-  // the class asked for is the parent, or a parent of it
-  Type* asked = TypeFactory::Instance()->MakeType(expected);
-  Type* wide = TypeFactory::Instance()->MakeType(widening.wide_type);
-  if(asked->HasGenerics() || !TypeParameterName(asked).empty() || !ResolveClassEnumType(asked) || !ResolveClassEnumType(wide) ||
-     (asked->GetName() != wide->GetName() && !ConditionalTakesSecondType(widening.wide_type, expected))) {
-    return;
+  bool inner = false;
+  Expression* both[2] = { conditional->GetExpression(), conditional->GetElseExpression() };
+  for(Expression* branch : both) {
+    if(branch->GetExpressionType() == COND_EXPR && !branch->GetMethodCall() && !branch->GetCastType()) {
+      inner = WidenConditional(asked, static_cast<Cond*>(branch), depth + 1) || inner;
+    }
   }
-  conditional_widenings.erase(found);
 
+  // two branches of one class, and nothing changed inside them: as it was
+  Type* first = TypeFactory::Instance()->MakeType(branches.if_type);
+  Type* second = TypeFactory::Instance()->MakeType(branches.else_type);
+  if(!inner && ResolveClassEnumType(first) && ResolveClassEnumType(second) && first->GetName() == second->GetName()) {
+    return false;
+  }
+
+  // the second branch as it was before its conversion to the first's class
   Expression* else_conditional = conditional->GetElseExpression();
   Expression* else_last = else_conditional;
   while(else_last->GetMethodCall()) {
     else_last = else_last->GetMethodCall();
   }
-  else_conditional->SetToClass(widening.else_to_class);
-  else_conditional->SetToLibraryClass(widening.else_to_lib_class);
-  else_conditional->SetToType(widening.else_to_type);
-  else_last->SetToOwnType(widening.else_to_own_type);
+  else_conditional->SetToClass(branches.else_to_class);
+  else_conditional->SetToLibraryClass(branches.else_to_lib_class);
+  else_conditional->SetToType(branches.else_to_type);
+  else_conditional->SetWrittenTarget(branches.else_written_to_class, branches.else_written_to_lib_class, branches.else_written_to_type);
+  else_last->SetToOwnType(branches.else_to_own_type);
 
-  AnalyzeConditionalBranchCast(widening.wide_type, widening.if_type, conditional->GetExpression(), depth + 1);
-  conditional->SetEvalType(widening.wide_type, true);
+  conditional->SetEvalType(asked, true);
   conditional->GetEvalType()->SetDimension(0);
+  conditional_branches.erase(conditional);
+  return true;
 }
 
 /****************************
@@ -5709,38 +5728,32 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
         AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(if_type), else_type, else_conditional, depth + 1);
       }
       // The value is of the first branch's class, and the second is converted to it:
-      // 'x := flag ? pup : held' is a Puppy, as it always was. Where the second branch is of
-      // a parent of the first's class (or an interface it implements, or the bound of a type
-      // parameter the class fits), a place that asks for that parent takes the conditional as
-      // the parent instead (WidenConditional): what is undone then is noted here.
+      // 'x := flag ? pup : held' is a Puppy, as it always was. A place that asks for a class
+      // both branches are values of takes the conditional as that class instead
+      // (WidenConditional): what is undone then is noted here.
       else {
-        Type* wide_type = nullptr;
-        if(ConditionalTakesSecondType(if_type, else_type)) {
-          wide_type = else_type;
-        }
-        else if(TypeParameterName(if_type).empty() && (!else_type->GetClassGeneric().empty() || !else_type->GetMethodGeneric().empty()) &&
-                ConditionalTakesSecondType(if_type, TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName()))) {
-          wide_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, else_type->GetName());
-        }
-
         Expression* else_last = else_conditional;
         while(else_last->GetMethodCall()) {
           else_last = else_last->GetMethodCall();
         }
-        ConditionalWidening widening;
-        widening.wide_type = wide_type;
-        widening.if_type = if_type;
-        widening.else_to_class = else_conditional->GetToClass();
-        widening.else_to_lib_class = else_conditional->GetToLibraryClass();
-        widening.else_to_type = else_conditional->GetToType();
-        widening.else_to_own_type = else_last->IsToOwnType();
+        ConditionalBranches branches;
+        branches.if_type = if_type;
+        branches.else_type = else_type;
+        branches.else_to_class = else_conditional->GetToClass();
+        branches.else_to_lib_class = else_conditional->GetToLibraryClass();
+        branches.else_to_type = else_conditional->GetToType();
+        branches.else_written_to_class = else_conditional->GetWrittenToClass();
+        branches.else_written_to_lib_class = else_conditional->GetWrittenToLibraryClass();
+        branches.else_written_to_type = else_conditional->GetWrittenToType();
+        branches.else_to_own_type = else_last->IsToOwnType();
 
-        AnalyzeConditionalBranchCast(if_type, else_type, else_conditional, depth + 1);
-        if(wide_type) {
-          conditional_widenings[conditional] = widening;
+        const size_t errors_before = diagnostics.ErrorCount();
+        AnalyzeClassCast(if_type, else_conditional, depth + 1);
+        if(diagnostics.ErrorCount() == errors_before) {
+          conditional_branches[conditional] = branches;
         }
         else {
-          conditional_widenings.erase(conditional);
+          conditional_branches.erase(conditional);
         }
       }
     }
@@ -18612,6 +18625,66 @@ bool ContextAnalyzer::IsWrittenParameterCast(Type* left, Type* right, Expression
   return ResolveClassEnumType(named) && ResolveClassEnumType(wanted) && named->GetName() == wanted->GetName();
 }
 
+/****************************
+ * Whether an expression has a class to be cast to already. An expression has
+ * one, and a conversion to an interface its class implements, which cannot
+ * fail, took the place of the cast written on it: 'n : Named := raw->As(Dog)'
+ * was left with a cast to Named, and 'n : Named := @value->As(T)' without the
+ * check against the instance's type argument. Such a conversion leaves the
+ * target that is there (AnalyzeClassCast).
+ ****************************/
+bool ContextAnalyzer::HasCastTarget(Expression* expression)
+{
+  return expression->GetToClass() || expression->GetToLibraryClass();
+}
+
+/****************************
+ * Called where a conversion that is checked when it runs is about to take an
+ * expression's cast target. If the target there is that of a cast written at
+ * the end of the expression, and passing the conversion's check does not show
+ * the written one would pass, the written target is kept beside it and both are
+ * checked, the written one first (IntermediateEmitter::EmitClassCast):
+ * 'o : Other := b->As(Named)' let a value that is no Named through, and
+ * 'd : Dog := @value->As(T)' in a Kennel<T : Animal> lost the check against the
+ * instance's type argument. A cast to a class the conversion's class is a child
+ * of ('p : Puppy := a->As(Dog)') is shown by the conversion's check, and is
+ * replaced as before; so is a cast on the receiver of a call, which is checked
+ * before the call.
+ ****************************/
+void ContextAnalyzer::KeepWrittenTarget(Expression* expression, const std::wstring &to_name)
+{
+  if(!HasCastTarget(expression) || expression->GetWrittenToClass() || expression->GetWrittenToLibraryClass()) {
+    return;
+  }
+
+  Expression* last = expression;
+  while(last->GetMethodCall()) {
+    last = last->GetMethodCall();
+  }
+  Type* written = last->GetCastType();
+  if(!written || written->GetType() != CLASS_TYPE || written->GetDimension() != 0) {
+    return;
+  }
+
+  const std::wstring target_name = expression->GetToClass() ? expression->GetToClass()->GetName() : expression->GetToLibraryClass()->GetName();
+  if(target_name == to_name) {
+    return;
+  }
+
+  if(!written->HasGenerics() && TypeParameterName(written).empty()) {
+    Class* to_class = SearchProgramClasses(to_name);
+    LibraryClass* to_lib_class = to_class ? nullptr : SearchLibraryClasses(to_name, program->GetLibUses(current_class->GetFileName()));
+    if((to_class || to_lib_class) && ValidDownCast(target_name, to_class, to_lib_class)) {
+      return;
+    }
+  }
+
+  expression->SetWrittenTarget(expression->GetToClass(), expression->GetToLibraryClass(), expression->GetToType());
+  // (the conversion's target is then the only one of the two kinds)
+  expression->SetToClass(nullptr);
+  expression->SetToLibraryClass(nullptr);
+}
+
 void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expression, bool generic_check, const int depth)
 {
   // this will be cause upstream
@@ -18700,7 +18773,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       if(ValidDownCast(left_class->GetName(), right_class, nullptr)) {
         left_class->SetCalled(true);
         right_class->SetCalled(true);
-        if(left_class->IsInterface() && !generic_check) {
+        if(left_class->IsInterface() && !generic_check && !HasCastTarget(expression)) {
           expression->SetToClass(left_class);
           expression->SetToType(whole_left);
         }
@@ -18708,6 +18781,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       }
       // upcast
       else if(right_class->IsInterface() || ValidUpCast(left_class->GetName(), right_class)) {
+        KeepWrittenTarget(expression, left_class->GetName());
         expression->SetToClass(left_class);
         expression->SetToType(whole_left);
         left_class->SetCalled(true);
@@ -18738,7 +18812,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       LibraryClass* right_lib_class = SearchLibraryClasses(right->GetName(), program->GetLibUses(current_class->GetFileName()));
       // downcast
       if(ValidDownCast(left_class->GetName(), nullptr, right_lib_class)) {
-        if(left_class->IsInterface() && !generic_check) {
+        if(left_class->IsInterface() && !generic_check && !HasCastTarget(expression)) {
           expression->SetToClass(left_class);
           expression->SetToType(whole_left);
         }
@@ -18746,6 +18820,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       }
       // upcast
       else if(right_lib_class && (right_lib_class->IsInterface() || ValidUpCast(left_class->GetName(), right_lib_class))) {
+        KeepWrittenTarget(expression, left_class->GetName());
         expression->SetToClass(left_class);
         expression->SetToType(whole_left);
         return;
@@ -18825,7 +18900,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       if(ValidDownCast(left_lib_class->GetName(), right_class, nullptr)) {
         left_lib_class->SetCalled(true);
         right_class->SetCalled(true);
-        if(left_lib_class->IsInterface() && !generic_check) {
+        if(left_lib_class->IsInterface() && !generic_check && !HasCastTarget(expression)) {
           expression->SetToLibraryClass(left_lib_class);
           expression->SetToType(whole_left);
         }
@@ -18833,6 +18908,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       }
       // upcast
       else if(right_class->IsInterface() || ValidUpCast(left_lib_class->GetName(), right_class)) {
+        KeepWrittenTarget(expression, left_lib_class->GetName());
         expression->SetToLibraryClass(left_lib_class);
         expression->SetToType(whole_left);
         left_lib_class->SetCalled(true);
@@ -18859,7 +18935,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       if(ValidDownCast(left_lib_class->GetName(), nullptr, right_lib_class)) {
         left_lib_class->SetCalled(true);
         right_lib_class->SetCalled(true);
-        if(left_lib_class->IsInterface() && !generic_check) {
+        if(left_lib_class->IsInterface() && !generic_check && !HasCastTarget(expression)) {
           expression->SetToLibraryClass(left_lib_class);
           expression->SetToType(whole_left);
         }
@@ -18867,6 +18943,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       }
       // upcast
       else if(right_lib_class && (right_lib_class->IsInterface() || ValidUpCast(left_lib_class->GetName(), right_lib_class))) {
+        KeepWrittenTarget(expression, left_lib_class->GetName());
         expression->SetToLibraryClass(left_lib_class);
         expression->SetToType(whole_left);
         left_lib_class->SetCalled(true);

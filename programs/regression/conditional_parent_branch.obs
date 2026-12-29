@@ -84,6 +84,22 @@ class ConditionalParentBranch {
 		# a conditional in a conditional
 		j : Dog := no ? (no ? pup : dog) : dog;
 		Check("nested", j->TypeOf(Puppy) ? 1 : 0, 0);
+		# the class asked for reaches a conditional at any depth: both outer branches are
+		# Puppy by their first branches, and the inner one gives the Dog
+		j2 : Dog := yes ? (no ? pup : dog) : pup;
+		Check("nested, inner first", j2->TypeOf(Puppy) ? 1 : 0, 0);
+		j3 : Dog := no ? pup : (no ? pup : dog);
+		Check("nested, inner second", j3->TypeOf(Puppy) ? 1 : 0, 0);
+		j4 : Dog := yes ? (yes ? (no ? pup : dog) : pup) : pup;
+		Check("nested twice", j4->TypeOf(Puppy) ? 1 : 0, 0);
+		j5 : Dog := yes ? (no ? pup : dog) : (no ? pup : dog);
+		Check("nested on both sides", j5->TypeOf(Puppy) ? 1 : 0, 0);
+		j6 : Base := yes ? (no ? pup : dog) : pup;
+		Check("nested, a Base asked for", j6->TypeOf(Dog) ? 1 : 0, 1);
+		Check("nested, an argument", Kind(yes ? (no ? pup : dog) : pup), 1);
+		Check("nested, returned", PickNested(pup, dog)->TypeOf(Puppy) ? 1 : 0, 0);
+		j7 : Dog := yes ? (yes ? pup : dog) : pup;
+		Check("nested, the Puppy taken", j7->TypeOf(Puppy) ? 1 : 0, 1);
 
 		# the first branch's class still, when the second is its child's value in a Dog
 		k : Puppy := no ? pup : held;
@@ -105,6 +121,12 @@ class ConditionalParentBranch {
 
 	function : Which(pup : Puppy) ~ Int {
 		return 2;
+	}
+
+	function : PickNested(pup : Puppy, dog : Dog) ~ Dog {
+		yes := true;
+		no := false;
+		return yes ? (no ? pup : dog) : pup;
 	}
 
 	function : Kind(dog : Dog) ~ Int {

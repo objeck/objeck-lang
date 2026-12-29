@@ -553,6 +553,12 @@ namespace frontend {
     Type* type_of;
     bool conversion_checked = false;
     bool to_own_type = false;
+    // The target of the cast written on the value, where a conversion that follows has its own:
+    // 'o : Other := b->As(Named)' is checked as a Named, then as an Other. One target held both,
+    // and the conversion's took the written one's place (ContextAnalyzer::KeepWrittenTarget).
+    Class* written_to_class = nullptr;
+    LibraryClass* written_to_lib_class = nullptr;
+    Type* written_to_type = nullptr;
     MethodCall* method_call;
     Expression* prev_expr;
     Class* to_class;
@@ -590,6 +596,24 @@ namespace frontend {
 
     bool IsToOwnType() {
       return to_own_type;
+    }
+
+    void SetWrittenTarget(Class* c, LibraryClass* l, Type* t) {
+      written_to_class = c;
+      written_to_lib_class = l;
+      written_to_type = t;
+    }
+
+    Class* GetWrittenToClass() {
+      return written_to_class;
+    }
+
+    LibraryClass* GetWrittenToLibraryClass() {
+      return written_to_lib_class;
+    }
+
+    Type* GetWrittenToType() {
+      return written_to_type;
     }
 
     void SetToClass(Class* t) {

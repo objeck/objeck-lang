@@ -1,0 +1,632 @@
+#~~
+# A cast written on a value is checked whatever conversion follows it.
+#
+# A value has one class to be cast to, and a conversion that followed a written
+# cast took its place:
+#  - 'n : Named := @value->As(T)' in a Kennel<T : Animal>, Animal a Named: the
+#    conversion to the interface left a cast to Named, and the check of the
+#    object against the instance's type argument was gone. A Kennel<Dog> gave a
+#    Cat out as a Named. The same for 'n : Named := raw->As(Dog)'.
+#  - 'd : Dog := @value->As(T)': the conversion to Dog is checked, and a Dog
+#    came out of a Kennel<Puppy>.
+#  - 'o : Other := thing->As(Named)' for two interfaces: a value that is an
+#    Other and no Named came through.
+# A conversion that cannot fail leaves the written cast's class; one that is
+# checked when it runs is checked after the written one.
+#
+# Each case is a method reached through '?->', which gives Nil when a cast in
+# it fails: the wrong object is refused, the right one passes. Generated: a
+# cast (of a variable, a call's result, a chain's, an element) by where the
+# value goes (a declared variable, an assignment, a field, an element, an
+# argument of a method and of a function, a return).
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+interface Other {
+	method : virtual : public : Weight() ~ Int;
+}
+
+class Animal implements Named {
+	New() {}
+	method : public : Label() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+}
+
+class Puppy from Dog {
+	New() { Parent(); }
+}
+
+class Cat from Animal {
+	New() { Parent(); }
+}
+
+class Rock implements Other {
+	New() {}
+	method : public : Weight() ~ Int { return 9; }
+}
+
+class Both implements Named, Other {
+	New() {}
+	method : public : Weight() ~ Int { return 9; }
+	method : public : Label() ~ String { return "both"; }
+}
+
+class Holder {
+	@a : Animal;
+	New(a : Animal) { @a := a; }
+	method : public : Self() ~ Holder { return @self; }
+	method : public : Get() ~ Animal { return @a; }
+}
+
+class Kennel<T : Animal> {
+	@a : Animal;
+	@named : Named;
+	@base : Base;
+	@thing : Base;
+	@h : Holder;
+	@items : Animal[];
+	@fNamed : Named;
+	@fDog : Dog;
+	@fOther : Other;
+	@eNamed : Named[];
+	@eDog : Dog[];
+	@eOther : Other[];
+
+	New(a : Animal, thing : Base) {
+		@a := a;
+		@named := a;
+		@base := a;
+		@thing := thing;
+		@h := Holder->New(a);
+		@items := Animal->New[1];
+		@items[0] := a;
+		@eNamed := Named->New[1];
+		@eDog := Dog->New[1];
+		@eOther := Other->New[1];
+	}
+
+	method : GetNamed() ~ Named { return @named; }
+	method : GetThing() ~ Base { return @thing; }
+	method : TakeNamed(n : Named) ~ Named { return n; }
+	function : GiveNamed(n : Named) ~ Named { return n; }
+
+	method : public : ParameterOfVariableDeclaredNamed() ~ Named {
+		x : Named := @a->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfVariableAssignedNamed() ~ Named {
+		x : Named;
+		x := @a->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfVariableFieldNamed() ~ Named {
+		@fNamed := @a->As(T);
+		return @fNamed;
+	}
+
+	method : public : ParameterOfVariableElementNamed() ~ Named {
+		@eNamed[0] := @a->As(T);
+		return @eNamed[0];
+	}
+
+	method : public : ParameterOfVariableArgumentNamed() ~ Named {
+		return TakeNamed(@a->As(T));
+	}
+
+	method : public : ParameterOfVariableFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@a->As(T));
+	}
+
+	method : public : ParameterOfVariableReturnNamed() ~ Named {
+		return @a->As(T);
+	}
+
+	method : public : ParameterOfCallDeclaredNamed() ~ Named {
+		x : Named := @h->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfCallAssignedNamed() ~ Named {
+		x : Named;
+		x := @h->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfCallFieldNamed() ~ Named {
+		@fNamed := @h->Get()->As(T);
+		return @fNamed;
+	}
+
+	method : public : ParameterOfCallElementNamed() ~ Named {
+		@eNamed[0] := @h->Get()->As(T);
+		return @eNamed[0];
+	}
+
+	method : public : ParameterOfCallArgumentNamed() ~ Named {
+		return TakeNamed(@h->Get()->As(T));
+	}
+
+	method : public : ParameterOfCallFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@h->Get()->As(T));
+	}
+
+	method : public : ParameterOfCallReturnNamed() ~ Named {
+		return @h->Get()->As(T);
+	}
+
+	method : public : ParameterOfChainDeclaredNamed() ~ Named {
+		x : Named := @h->Self()->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfChainAssignedNamed() ~ Named {
+		x : Named;
+		x := @h->Self()->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfChainFieldNamed() ~ Named {
+		@fNamed := @h->Self()->Get()->As(T);
+		return @fNamed;
+	}
+
+	method : public : ParameterOfChainElementNamed() ~ Named {
+		@eNamed[0] := @h->Self()->Get()->As(T);
+		return @eNamed[0];
+	}
+
+	method : public : ParameterOfChainArgumentNamed() ~ Named {
+		return TakeNamed(@h->Self()->Get()->As(T));
+	}
+
+	method : public : ParameterOfChainFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@h->Self()->Get()->As(T));
+	}
+
+	method : public : ParameterOfChainReturnNamed() ~ Named {
+		return @h->Self()->Get()->As(T);
+	}
+
+	method : public : ParameterOfElementDeclaredNamed() ~ Named {
+		x : Named := @items[0]->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfElementAssignedNamed() ~ Named {
+		x : Named;
+		x := @items[0]->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfElementFieldNamed() ~ Named {
+		@fNamed := @items[0]->As(T);
+		return @fNamed;
+	}
+
+	method : public : ParameterOfElementElementNamed() ~ Named {
+		@eNamed[0] := @items[0]->As(T);
+		return @eNamed[0];
+	}
+
+	method : public : ParameterOfElementArgumentNamed() ~ Named {
+		return TakeNamed(@items[0]->As(T));
+	}
+
+	method : public : ParameterOfElementFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@items[0]->As(T));
+	}
+
+	method : public : ParameterOfElementReturnNamed() ~ Named {
+		return @items[0]->As(T);
+	}
+
+	method : public : DogOfVariableDeclaredNamed() ~ Named {
+		x : Named := @named->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfVariableAssignedNamed() ~ Named {
+		x : Named;
+		x := @named->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfVariableFieldNamed() ~ Named {
+		@fNamed := @named->As(Dog);
+		return @fNamed;
+	}
+
+	method : public : DogOfVariableElementNamed() ~ Named {
+		@eNamed[0] := @named->As(Dog);
+		return @eNamed[0];
+	}
+
+	method : public : DogOfVariableArgumentNamed() ~ Named {
+		return TakeNamed(@named->As(Dog));
+	}
+
+	method : public : DogOfVariableFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@named->As(Dog));
+	}
+
+	method : public : DogOfVariableReturnNamed() ~ Named {
+		return @named->As(Dog);
+	}
+
+	method : public : DogOfCallDeclaredNamed() ~ Named {
+		x : Named := GetNamed()->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfCallAssignedNamed() ~ Named {
+		x : Named;
+		x := GetNamed()->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfCallFieldNamed() ~ Named {
+		@fNamed := GetNamed()->As(Dog);
+		return @fNamed;
+	}
+
+	method : public : DogOfCallElementNamed() ~ Named {
+		@eNamed[0] := GetNamed()->As(Dog);
+		return @eNamed[0];
+	}
+
+	method : public : DogOfCallArgumentNamed() ~ Named {
+		return TakeNamed(GetNamed()->As(Dog));
+	}
+
+	method : public : DogOfCallFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(GetNamed()->As(Dog));
+	}
+
+	method : public : DogOfCallReturnNamed() ~ Named {
+		return GetNamed()->As(Dog);
+	}
+
+	method : public : DogOfChainDeclaredNamed() ~ Named {
+		x : Named := @h->Self()->Get()->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfChainAssignedNamed() ~ Named {
+		x : Named;
+		x := @h->Self()->Get()->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfChainFieldNamed() ~ Named {
+		@fNamed := @h->Self()->Get()->As(Dog);
+		return @fNamed;
+	}
+
+	method : public : DogOfChainElementNamed() ~ Named {
+		@eNamed[0] := @h->Self()->Get()->As(Dog);
+		return @eNamed[0];
+	}
+
+	method : public : DogOfChainArgumentNamed() ~ Named {
+		return TakeNamed(@h->Self()->Get()->As(Dog));
+	}
+
+	method : public : DogOfChainFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@h->Self()->Get()->As(Dog));
+	}
+
+	method : public : DogOfChainReturnNamed() ~ Named {
+		return @h->Self()->Get()->As(Dog);
+	}
+
+	method : public : DogOfBaseDeclaredNamed() ~ Named {
+		x : Named := @base->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfBaseAssignedNamed() ~ Named {
+		x : Named;
+		x := @base->As(Dog);
+		return x;
+	}
+
+	method : public : DogOfBaseFieldNamed() ~ Named {
+		@fNamed := @base->As(Dog);
+		return @fNamed;
+	}
+
+	method : public : DogOfBaseElementNamed() ~ Named {
+		@eNamed[0] := @base->As(Dog);
+		return @eNamed[0];
+	}
+
+	method : public : DogOfBaseArgumentNamed() ~ Named {
+		return TakeNamed(@base->As(Dog));
+	}
+
+	method : public : DogOfBaseFunctionArgumentNamed() ~ Named {
+		return Kennel->GiveNamed(@base->As(Dog));
+	}
+
+	method : public : DogOfBaseReturnNamed() ~ Named {
+		return @base->As(Dog);
+	}
+
+	method : public : ParameterOfVariableDeclaredDog() ~ Dog {
+		x : Dog := @a->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfVariableAssignedDog() ~ Dog {
+		x : Dog;
+		x := @a->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfVariableFieldDog() ~ Dog {
+		@fDog := @a->As(T);
+		return @fDog;
+	}
+
+	method : public : ParameterOfVariableElementDog() ~ Dog {
+		@eDog[0] := @a->As(T);
+		return @eDog[0];
+	}
+
+	method : public : ParameterOfVariableReturnDog() ~ Dog {
+		return @a->As(T);
+	}
+
+	method : public : ParameterOfCallDeclaredDog() ~ Dog {
+		x : Dog := @h->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfCallAssignedDog() ~ Dog {
+		x : Dog;
+		x := @h->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfCallFieldDog() ~ Dog {
+		@fDog := @h->Get()->As(T);
+		return @fDog;
+	}
+
+	method : public : ParameterOfCallElementDog() ~ Dog {
+		@eDog[0] := @h->Get()->As(T);
+		return @eDog[0];
+	}
+
+	method : public : ParameterOfCallReturnDog() ~ Dog {
+		return @h->Get()->As(T);
+	}
+
+	method : public : ParameterOfChainDeclaredDog() ~ Dog {
+		x : Dog := @h->Self()->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfChainAssignedDog() ~ Dog {
+		x : Dog;
+		x := @h->Self()->Get()->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfChainFieldDog() ~ Dog {
+		@fDog := @h->Self()->Get()->As(T);
+		return @fDog;
+	}
+
+	method : public : ParameterOfChainElementDog() ~ Dog {
+		@eDog[0] := @h->Self()->Get()->As(T);
+		return @eDog[0];
+	}
+
+	method : public : ParameterOfChainReturnDog() ~ Dog {
+		return @h->Self()->Get()->As(T);
+	}
+
+	method : public : ParameterOfElementDeclaredDog() ~ Dog {
+		x : Dog := @items[0]->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfElementAssignedDog() ~ Dog {
+		x : Dog;
+		x := @items[0]->As(T);
+		return x;
+	}
+
+	method : public : ParameterOfElementFieldDog() ~ Dog {
+		@fDog := @items[0]->As(T);
+		return @fDog;
+	}
+
+	method : public : ParameterOfElementElementDog() ~ Dog {
+		@eDog[0] := @items[0]->As(T);
+		return @eDog[0];
+	}
+
+	method : public : ParameterOfElementReturnDog() ~ Dog {
+		return @items[0]->As(T);
+	}
+
+	method : public : NamedOfVariableDeclaredOther() ~ Other {
+		x : Other := @thing->As(Named);
+		return x;
+	}
+
+	method : public : NamedOfVariableAssignedOther() ~ Other {
+		x : Other;
+		x := @thing->As(Named);
+		return x;
+	}
+
+	method : public : NamedOfVariableFieldOther() ~ Other {
+		@fOther := @thing->As(Named);
+		return @fOther;
+	}
+
+	method : public : NamedOfVariableElementOther() ~ Other {
+		@eOther[0] := @thing->As(Named);
+		return @eOther[0];
+	}
+
+	method : public : NamedOfVariableReturnOther() ~ Other {
+		return @thing->As(Named);
+	}
+
+	method : public : NamedOfCallDeclaredOther() ~ Other {
+		x : Other := GetThing()->As(Named);
+		return x;
+	}
+
+	method : public : NamedOfCallAssignedOther() ~ Other {
+		x : Other;
+		x := GetThing()->As(Named);
+		return x;
+	}
+
+	method : public : NamedOfCallFieldOther() ~ Other {
+		@fOther := GetThing()->As(Named);
+		return @fOther;
+	}
+
+	method : public : NamedOfCallElementOther() ~ Other {
+		@eOther[0] := GetThing()->As(Named);
+		return @eOther[0];
+	}
+
+	method : public : NamedOfCallReturnOther() ~ Other {
+		return GetThing()->As(Named);
+	}
+}
+
+class WrittenCastBeforeConversion {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		# a Cat in a Kennel<Dog>, with a thing that is an Other and no Named
+		cat := Kennel->New(Cat->New(), Rock->New())<Dog>;
+		dog := Kennel->New(Dog->New(), Both->New())<Dog>;
+		# a Dog in a Kennel<Puppy>
+		grown := Kennel->New(Dog->New(), Nil)<Puppy>;
+		pup := Kennel->New(Puppy->New(), Nil)<Puppy>;
+
+		Show("ParameterOfVariableDeclaredNamed", cat?->ParameterOfVariableDeclaredNamed() = Nil, dog?->ParameterOfVariableDeclaredNamed() <> Nil);
+		Show("ParameterOfVariableAssignedNamed", cat?->ParameterOfVariableAssignedNamed() = Nil, dog?->ParameterOfVariableAssignedNamed() <> Nil);
+		Show("ParameterOfVariableFieldNamed", cat?->ParameterOfVariableFieldNamed() = Nil, dog?->ParameterOfVariableFieldNamed() <> Nil);
+		Show("ParameterOfVariableElementNamed", cat?->ParameterOfVariableElementNamed() = Nil, dog?->ParameterOfVariableElementNamed() <> Nil);
+		Show("ParameterOfVariableArgumentNamed", cat?->ParameterOfVariableArgumentNamed() = Nil, dog?->ParameterOfVariableArgumentNamed() <> Nil);
+		Show("ParameterOfVariableFunctionArgumentNamed", cat?->ParameterOfVariableFunctionArgumentNamed() = Nil, dog?->ParameterOfVariableFunctionArgumentNamed() <> Nil);
+		Show("ParameterOfVariableReturnNamed", cat?->ParameterOfVariableReturnNamed() = Nil, dog?->ParameterOfVariableReturnNamed() <> Nil);
+		Show("ParameterOfCallDeclaredNamed", cat?->ParameterOfCallDeclaredNamed() = Nil, dog?->ParameterOfCallDeclaredNamed() <> Nil);
+		Show("ParameterOfCallAssignedNamed", cat?->ParameterOfCallAssignedNamed() = Nil, dog?->ParameterOfCallAssignedNamed() <> Nil);
+		Show("ParameterOfCallFieldNamed", cat?->ParameterOfCallFieldNamed() = Nil, dog?->ParameterOfCallFieldNamed() <> Nil);
+		Show("ParameterOfCallElementNamed", cat?->ParameterOfCallElementNamed() = Nil, dog?->ParameterOfCallElementNamed() <> Nil);
+		Show("ParameterOfCallArgumentNamed", cat?->ParameterOfCallArgumentNamed() = Nil, dog?->ParameterOfCallArgumentNamed() <> Nil);
+		Show("ParameterOfCallFunctionArgumentNamed", cat?->ParameterOfCallFunctionArgumentNamed() = Nil, dog?->ParameterOfCallFunctionArgumentNamed() <> Nil);
+		Show("ParameterOfCallReturnNamed", cat?->ParameterOfCallReturnNamed() = Nil, dog?->ParameterOfCallReturnNamed() <> Nil);
+		Show("ParameterOfChainDeclaredNamed", cat?->ParameterOfChainDeclaredNamed() = Nil, dog?->ParameterOfChainDeclaredNamed() <> Nil);
+		Show("ParameterOfChainAssignedNamed", cat?->ParameterOfChainAssignedNamed() = Nil, dog?->ParameterOfChainAssignedNamed() <> Nil);
+		Show("ParameterOfChainFieldNamed", cat?->ParameterOfChainFieldNamed() = Nil, dog?->ParameterOfChainFieldNamed() <> Nil);
+		Show("ParameterOfChainElementNamed", cat?->ParameterOfChainElementNamed() = Nil, dog?->ParameterOfChainElementNamed() <> Nil);
+		Show("ParameterOfChainArgumentNamed", cat?->ParameterOfChainArgumentNamed() = Nil, dog?->ParameterOfChainArgumentNamed() <> Nil);
+		Show("ParameterOfChainFunctionArgumentNamed", cat?->ParameterOfChainFunctionArgumentNamed() = Nil, dog?->ParameterOfChainFunctionArgumentNamed() <> Nil);
+		Show("ParameterOfChainReturnNamed", cat?->ParameterOfChainReturnNamed() = Nil, dog?->ParameterOfChainReturnNamed() <> Nil);
+		Show("ParameterOfElementDeclaredNamed", cat?->ParameterOfElementDeclaredNamed() = Nil, dog?->ParameterOfElementDeclaredNamed() <> Nil);
+		Show("ParameterOfElementAssignedNamed", cat?->ParameterOfElementAssignedNamed() = Nil, dog?->ParameterOfElementAssignedNamed() <> Nil);
+		Show("ParameterOfElementFieldNamed", cat?->ParameterOfElementFieldNamed() = Nil, dog?->ParameterOfElementFieldNamed() <> Nil);
+		Show("ParameterOfElementElementNamed", cat?->ParameterOfElementElementNamed() = Nil, dog?->ParameterOfElementElementNamed() <> Nil);
+		Show("ParameterOfElementArgumentNamed", cat?->ParameterOfElementArgumentNamed() = Nil, dog?->ParameterOfElementArgumentNamed() <> Nil);
+		Show("ParameterOfElementFunctionArgumentNamed", cat?->ParameterOfElementFunctionArgumentNamed() = Nil, dog?->ParameterOfElementFunctionArgumentNamed() <> Nil);
+		Show("ParameterOfElementReturnNamed", cat?->ParameterOfElementReturnNamed() = Nil, dog?->ParameterOfElementReturnNamed() <> Nil);
+		Show("DogOfVariableDeclaredNamed", cat?->DogOfVariableDeclaredNamed() = Nil, dog?->DogOfVariableDeclaredNamed() <> Nil);
+		Show("DogOfVariableAssignedNamed", cat?->DogOfVariableAssignedNamed() = Nil, dog?->DogOfVariableAssignedNamed() <> Nil);
+		Show("DogOfVariableFieldNamed", cat?->DogOfVariableFieldNamed() = Nil, dog?->DogOfVariableFieldNamed() <> Nil);
+		Show("DogOfVariableElementNamed", cat?->DogOfVariableElementNamed() = Nil, dog?->DogOfVariableElementNamed() <> Nil);
+		Show("DogOfVariableArgumentNamed", cat?->DogOfVariableArgumentNamed() = Nil, dog?->DogOfVariableArgumentNamed() <> Nil);
+		Show("DogOfVariableFunctionArgumentNamed", cat?->DogOfVariableFunctionArgumentNamed() = Nil, dog?->DogOfVariableFunctionArgumentNamed() <> Nil);
+		Show("DogOfVariableReturnNamed", cat?->DogOfVariableReturnNamed() = Nil, dog?->DogOfVariableReturnNamed() <> Nil);
+		Show("DogOfCallDeclaredNamed", cat?->DogOfCallDeclaredNamed() = Nil, dog?->DogOfCallDeclaredNamed() <> Nil);
+		Show("DogOfCallAssignedNamed", cat?->DogOfCallAssignedNamed() = Nil, dog?->DogOfCallAssignedNamed() <> Nil);
+		Show("DogOfCallFieldNamed", cat?->DogOfCallFieldNamed() = Nil, dog?->DogOfCallFieldNamed() <> Nil);
+		Show("DogOfCallElementNamed", cat?->DogOfCallElementNamed() = Nil, dog?->DogOfCallElementNamed() <> Nil);
+		Show("DogOfCallArgumentNamed", cat?->DogOfCallArgumentNamed() = Nil, dog?->DogOfCallArgumentNamed() <> Nil);
+		Show("DogOfCallFunctionArgumentNamed", cat?->DogOfCallFunctionArgumentNamed() = Nil, dog?->DogOfCallFunctionArgumentNamed() <> Nil);
+		Show("DogOfCallReturnNamed", cat?->DogOfCallReturnNamed() = Nil, dog?->DogOfCallReturnNamed() <> Nil);
+		Show("DogOfChainDeclaredNamed", cat?->DogOfChainDeclaredNamed() = Nil, dog?->DogOfChainDeclaredNamed() <> Nil);
+		Show("DogOfChainAssignedNamed", cat?->DogOfChainAssignedNamed() = Nil, dog?->DogOfChainAssignedNamed() <> Nil);
+		Show("DogOfChainFieldNamed", cat?->DogOfChainFieldNamed() = Nil, dog?->DogOfChainFieldNamed() <> Nil);
+		Show("DogOfChainElementNamed", cat?->DogOfChainElementNamed() = Nil, dog?->DogOfChainElementNamed() <> Nil);
+		Show("DogOfChainArgumentNamed", cat?->DogOfChainArgumentNamed() = Nil, dog?->DogOfChainArgumentNamed() <> Nil);
+		Show("DogOfChainFunctionArgumentNamed", cat?->DogOfChainFunctionArgumentNamed() = Nil, dog?->DogOfChainFunctionArgumentNamed() <> Nil);
+		Show("DogOfChainReturnNamed", cat?->DogOfChainReturnNamed() = Nil, dog?->DogOfChainReturnNamed() <> Nil);
+		Show("DogOfBaseDeclaredNamed", cat?->DogOfBaseDeclaredNamed() = Nil, dog?->DogOfBaseDeclaredNamed() <> Nil);
+		Show("DogOfBaseAssignedNamed", cat?->DogOfBaseAssignedNamed() = Nil, dog?->DogOfBaseAssignedNamed() <> Nil);
+		Show("DogOfBaseFieldNamed", cat?->DogOfBaseFieldNamed() = Nil, dog?->DogOfBaseFieldNamed() <> Nil);
+		Show("DogOfBaseElementNamed", cat?->DogOfBaseElementNamed() = Nil, dog?->DogOfBaseElementNamed() <> Nil);
+		Show("DogOfBaseArgumentNamed", cat?->DogOfBaseArgumentNamed() = Nil, dog?->DogOfBaseArgumentNamed() <> Nil);
+		Show("DogOfBaseFunctionArgumentNamed", cat?->DogOfBaseFunctionArgumentNamed() = Nil, dog?->DogOfBaseFunctionArgumentNamed() <> Nil);
+		Show("DogOfBaseReturnNamed", cat?->DogOfBaseReturnNamed() = Nil, dog?->DogOfBaseReturnNamed() <> Nil);
+		Show("ParameterOfVariableDeclaredDog", grown?->ParameterOfVariableDeclaredDog() = Nil, pup?->ParameterOfVariableDeclaredDog() <> Nil);
+		Show("ParameterOfVariableAssignedDog", grown?->ParameterOfVariableAssignedDog() = Nil, pup?->ParameterOfVariableAssignedDog() <> Nil);
+		Show("ParameterOfVariableFieldDog", grown?->ParameterOfVariableFieldDog() = Nil, pup?->ParameterOfVariableFieldDog() <> Nil);
+		Show("ParameterOfVariableElementDog", grown?->ParameterOfVariableElementDog() = Nil, pup?->ParameterOfVariableElementDog() <> Nil);
+		Show("ParameterOfVariableReturnDog", grown?->ParameterOfVariableReturnDog() = Nil, pup?->ParameterOfVariableReturnDog() <> Nil);
+		Show("ParameterOfCallDeclaredDog", grown?->ParameterOfCallDeclaredDog() = Nil, pup?->ParameterOfCallDeclaredDog() <> Nil);
+		Show("ParameterOfCallAssignedDog", grown?->ParameterOfCallAssignedDog() = Nil, pup?->ParameterOfCallAssignedDog() <> Nil);
+		Show("ParameterOfCallFieldDog", grown?->ParameterOfCallFieldDog() = Nil, pup?->ParameterOfCallFieldDog() <> Nil);
+		Show("ParameterOfCallElementDog", grown?->ParameterOfCallElementDog() = Nil, pup?->ParameterOfCallElementDog() <> Nil);
+		Show("ParameterOfCallReturnDog", grown?->ParameterOfCallReturnDog() = Nil, pup?->ParameterOfCallReturnDog() <> Nil);
+		Show("ParameterOfChainDeclaredDog", grown?->ParameterOfChainDeclaredDog() = Nil, pup?->ParameterOfChainDeclaredDog() <> Nil);
+		Show("ParameterOfChainAssignedDog", grown?->ParameterOfChainAssignedDog() = Nil, pup?->ParameterOfChainAssignedDog() <> Nil);
+		Show("ParameterOfChainFieldDog", grown?->ParameterOfChainFieldDog() = Nil, pup?->ParameterOfChainFieldDog() <> Nil);
+		Show("ParameterOfChainElementDog", grown?->ParameterOfChainElementDog() = Nil, pup?->ParameterOfChainElementDog() <> Nil);
+		Show("ParameterOfChainReturnDog", grown?->ParameterOfChainReturnDog() = Nil, pup?->ParameterOfChainReturnDog() <> Nil);
+		Show("ParameterOfElementDeclaredDog", grown?->ParameterOfElementDeclaredDog() = Nil, pup?->ParameterOfElementDeclaredDog() <> Nil);
+		Show("ParameterOfElementAssignedDog", grown?->ParameterOfElementAssignedDog() = Nil, pup?->ParameterOfElementAssignedDog() <> Nil);
+		Show("ParameterOfElementFieldDog", grown?->ParameterOfElementFieldDog() = Nil, pup?->ParameterOfElementFieldDog() <> Nil);
+		Show("ParameterOfElementElementDog", grown?->ParameterOfElementElementDog() = Nil, pup?->ParameterOfElementElementDog() <> Nil);
+		Show("ParameterOfElementReturnDog", grown?->ParameterOfElementReturnDog() = Nil, pup?->ParameterOfElementReturnDog() <> Nil);
+		Show("NamedOfVariableDeclaredOther", cat?->NamedOfVariableDeclaredOther() = Nil, dog?->NamedOfVariableDeclaredOther() <> Nil);
+		Show("NamedOfVariableAssignedOther", cat?->NamedOfVariableAssignedOther() = Nil, dog?->NamedOfVariableAssignedOther() <> Nil);
+		Show("NamedOfVariableFieldOther", cat?->NamedOfVariableFieldOther() = Nil, dog?->NamedOfVariableFieldOther() <> Nil);
+		Show("NamedOfVariableElementOther", cat?->NamedOfVariableElementOther() = Nil, dog?->NamedOfVariableElementOther() <> Nil);
+		Show("NamedOfVariableReturnOther", cat?->NamedOfVariableReturnOther() = Nil, dog?->NamedOfVariableReturnOther() <> Nil);
+		Show("NamedOfCallDeclaredOther", cat?->NamedOfCallDeclaredOther() = Nil, dog?->NamedOfCallDeclaredOther() <> Nil);
+		Show("NamedOfCallAssignedOther", cat?->NamedOfCallAssignedOther() = Nil, dog?->NamedOfCallAssignedOther() <> Nil);
+		Show("NamedOfCallFieldOther", cat?->NamedOfCallFieldOther() = Nil, dog?->NamedOfCallFieldOther() <> Nil);
+		Show("NamedOfCallElementOther", cat?->NamedOfCallElementOther() = Nil, dog?->NamedOfCallElementOther() <> Nil);
+		Show("NamedOfCallReturnOther", cat?->NamedOfCallReturnOther() = Nil, dog?->NamedOfCallReturnOther() <> Nil);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Show(name : String, refused : Bool, fits : Bool) ~ Nil {
+		if(refused & fits) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: wrong object refused {$refused}, right object passes {$fits}"->PrintLine();
+		};
+	}
+}

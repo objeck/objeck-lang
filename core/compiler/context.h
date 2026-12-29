@@ -939,18 +939,22 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsEnumExpression(Expression* expression);
   bool IsNumberConversion(Expression* expression);
   bool ConditionalTakesSecondType(Type* if_type, Type* else_type);
-  void AnalyzeConditionalBranchCast(Type* to_type, Type* branch_type, Expression* branch, const int depth);
-  // what a '?:' whose second branch is of a parent of its first's class is taken back to, where the parent is asked for
-  struct ConditionalWidening {
-    Type* wide_type;
+  // the branches of a '?:' of two objects, and its second branch as it was before its conversion to the first's class
+  struct ConditionalBranches {
     Type* if_type;
+    Type* else_type;
     Class* else_to_class;
     LibraryClass* else_to_lib_class;
     Type* else_to_type;
+    Class* else_written_to_class;
+    LibraryClass* else_written_to_lib_class;
+    Type* else_written_to_type;
     bool else_to_own_type;
   };
-  std::unordered_map<Cond*, ConditionalWidening> conditional_widenings;
-  void WidenConditional(Type* expected, Cond* conditional, const int depth);
+  std::unordered_map<Cond*, ConditionalBranches> conditional_branches;
+  bool ConditionalBranchFits(Type* asked, Expression* branch, Type* branch_type);
+  bool ConditionalFits(Type* asked, Cond* conditional);
+  bool WidenConditional(Type* asked, Cond* conditional, const int depth);
 
   // returns true if expression is of integer or enum type
   bool IsIntegerExpression(Expression* expression);
@@ -1346,6 +1350,8 @@ std::vector<std::wstring> alt_error_method_names;
   void CheckParameterCast(Type* cast_type, Type* from_type, Expression* expression);
   void CheckCastToParameter(Type* cast_type, Expression* expression);
   bool IsWrittenParameterCast(Type* left, Type* right, Expression* expression);
+  bool HasCastTarget(Expression* expression);
+  void KeepWrittenTarget(Expression* expression, const std::wstring &to_name);
   void AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
   void AnalyzeStaticArray(StaticArray* array, const int depth);
   void AnalyzeDynamicArray(StaticArray* array, const int depth);
