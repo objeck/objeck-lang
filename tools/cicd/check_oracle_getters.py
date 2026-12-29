@@ -37,6 +37,7 @@ SKIP = {
     "Withhold": "marks, inside the library, that a reply's calls were not run",
     "IsWithheld": "that mark: what this library did, not data of the reply",
     "GetSends": "what the call sent as credentials, kept so that they can be struck, not data of the reply",
+    "GetGuessed": "which of those are only guessed to be secrets, not data of the reply",
 }
 
 GETTER = re.compile(r"method\s*:\s*public\s*:\s*([A-Za-z0-9_]+)\(\)\s*~\s*([A-Za-z0-9_.<>\[\], ]+?)\s*\{")

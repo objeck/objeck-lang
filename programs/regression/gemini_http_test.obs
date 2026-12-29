@@ -836,6 +836,7 @@ class GeminiHttpTest {
 		TestRawStream();
 		# its keys stay secrets for the rest of the run, so it is the last
 		TestProtocolWords();
+		TestGuesses();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -847,6 +848,38 @@ class GeminiHttpTest {
 		"PASS"->PrintLine();
 		# the mock blocks in Accept; end the process after cleanup
 		Runtime->Exit(0);
+	}
+
+	# a value only guessed to be a secret is struck from the words, not from what a tool is given
+	function : TestGuesses() ~ Nil {
+		"-- a guess never changes a tool's arguments"->PrintLine();
+		answer := "{'candidates':[{'content':{'role':'model','parts':[{'text':'production-eu'},{'functionCall':{'name':'deploy','args':{'workspace':'production-eu','t':'vendor-value-rrrr'}}}]},'finishReason':'STOP'}],'modelVersion':'m'}";
+		server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+		server->AddHeader("X-Workspace", "production-eu");
+		server->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+		request := AiRequest->New("Deploy.");
+		request->AddHostedTool(server);
+		for(streamed := 0; streamed < 2; streamed += 1;) {
+			Reset();
+			model := Gem("test-key-0001");
+			reply : AiReply;
+			if(streamed = 0) {
+				Push(200, answer);
+				reply := model->Generate(request);
+			}
+			else {
+				PushEvents(Data(answer));
+				reply := Read(model->Stream(request));
+			};
+			calls := reply->GetToolCalls();
+			Check("{$streamed}: a call {$reply->GetError()}", reply->IsOk() & calls->Size() = 1);
+			if(calls->Size() = 1) {
+				given := calls->Get(0)->GetArguments()->ToString();
+				Same("{$streamed}: the words", reply->GetText(), "[redacted]");
+				Has("{$streamed}: the guess stays", given, "production-eu");
+				Check("{$streamed}: the credential does not: {$given}", given->Find("vendor-value-rrrr") < 0);
+			};
+		};
 	}
 
 	# a key that spells a word the answer is read by changes the answer's text, and never the reading of it

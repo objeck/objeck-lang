@@ -358,6 +358,10 @@ class MockServer from System.Concurrency.Thread {
 			Send(client, "{\"type\":\"error\",\"code\":\"x\",\"message\":\"refused {$token}\"}");
 			return;
 		};
+		if(message->Find("m-ws-guess") > -1) {
+			Send(client, OpenAIFeaturesTest->Q("{'type':'response.completed','response':{'id':'resp_ws3','object':'response','created_at':1,'model':'m','status':'completed','output':[{'type':'message','id':'msg','role':'assistant','content':[{'type':'output_text','text':'production-eu','annotations':[]}]},{'type':'function_call','id':'fc_1','call_id':'call_1','name':'deploy','status':'completed','arguments':'{\\'workspace\\':\\'production-eu\\',\\'t\\':\\'vendor-value-rrrr\\'}'}]}}"));
+			return;
+		};
 		if(message->Find("m-ws-bad") > -1) {
 			# a piece that cannot be read, then a response that looks whole
 			Send(client, "{\"type\":\"response.output_text.delta\",\"delta\":7}");
@@ -2846,6 +2850,23 @@ class OpenAIFeaturesTest {
 		}
 		else {
 			Check("a responses socket opens for the idempotency key", false, opened->GetError());
+		};
+
+		# what is only guessed to be a secret is struck from the words, not from what a tool is given
+		socket := Socket("m-ws-guess");
+		if(socket <> Nil) {
+			server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+			server->AddHeader("X-Workspace", "production-eu");
+			server->AddHeader("X-Vendor-Token", "vendor-value-rrrr");
+			guessed := socket->Generate(AiRequest->New("Deploy")->AddHostedTool(server));
+			calls := guessed->GetToolCalls();
+			Check("a socket reply with a call", guessed->IsOk() & calls->Size() = 1, guessed->GetError());
+			if(calls->Size() = 1) {
+				given := calls->Get(0)->GetArguments()->ToString();
+				Check("the words are struck of a guess", Same(guessed->GetText(), "[redacted]"), guessed->GetText());
+				Check("its arguments of a certain secret alone", given->Has("production-eu") & <>given->Has("vendor-value-rrrr"), given);
+			};
+			socket->Close();
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them

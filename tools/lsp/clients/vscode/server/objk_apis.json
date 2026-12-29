@@ -286,7 +286,7 @@
 					"descriptions": ["**Gets the address**\n\n```method : public : GetUrl() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsCredentialName": {
-					"descriptions": ["**Says whether a header's name says its value is a credential: Cookie and Set-Cookie, and any name that holds \"key\", \"token\", \"secret\", \"auth\", \"password\", \"credential\" or \"session\" (Authorization, Proxy-Authorization, X-Api-Key, x-goog-api-key, X-Auth-Token and the like), in any case**\n\n```function : IsCredentialName(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
+					"descriptions": ["**Says whether a header's name says its value is a credential. The name's last word decides, a word being what a case change, '-' or '_' sets apart: it is auth, oauth, bearer, passwd, cookie or starts with \"credential\"; or ends in \"token\", \"secret\", \"password\", \"authorization\" or \"apikey\"; or is \"key\" after api, secret, private, access, subscription, auth, functions, app, client or master (Authorization, X-Auth, X-Api-Key, X-Auth-Token, Ocp-Apim-Subscription-Key, x-functions-key and the like). A name that only mentions one, such as X-Session-Name, X-Token-Policy or X-Author, is not.**\n\n```function : IsCredentialName(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
 				},
 				"IsKeyless": {
 					"descriptions": ["**Says whether the server was said to want no credential**\n\n```method : public : IsKeyless() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -36644,12 +36644,15 @@
 		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
 		"Finished": ["API.OpenAI.Responses.ResponsesSocket"],
+		"Firm": ["API.AI.ScriptedModel"],
 		"FirstProvider": ["API.AI.AiLog"],
 		"GaveUp": ["API.AI.AiLog"],
 		"GenerateFor": ["API.AI.AiModel"],
+		"GetEndpoint": ["API.AI.AiMessage"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
 		"GetExtra": ["API.AI.AiHostedTool"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
+		"GetGuessed": ["API.AI.AiReply"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
 		"GetItem": ["API.AI.AiMessage"],
@@ -36670,6 +36673,7 @@
 		"GetWeight": ["System.AI.ProbTrace"],
 		"GetWidth": ["System.ML.Rag.RagBertEmbedder"],
 		"Given": ["API.AI.AiStream"],
+		"Guessed": ["API.AI.AiReply", "API.AI.AiRest"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandTool": ["API.AI.AiModel"],
 		"HandleReserved": ["API.MCP.McpService"],
@@ -36701,7 +36705,6 @@
 		"IsPlain": ["API.AI.AiReply"],
 		"IsPlainHeader": ["API.AI.AiRest"],
 		"IsReplaying": ["API.Agent.Agent"],
-		"IsSecretName": ["API.AI.AiEndpoint"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsTextInput": ["API.AI.AiMessage"],
 		"IsUtf8": ["Web.HTTP.KeyGuard"],
@@ -36718,6 +36721,7 @@
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"LinkCredentials": ["Web.HTTP.KeyGuard"],
 		"LinkSecrets": ["API.AI.ScriptedModel"],
+		"Listed": ["API.AI.ScriptedModel"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
 		"Locations": ["API.LocalModels.ModelStore"],
 		"LockBusy": ["System.AI.Hub.HubClient"],
@@ -36733,6 +36737,7 @@
 		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
+		"NamedSecrets": ["API.AI.ScriptedModel"],
 		"New": ["API.AI.AiStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewSession": ["API.MCP.McpService"],
 		"NextEnd": ["API.AI.AiLog"],
@@ -36837,6 +36842,8 @@
 		"SizedBy": ["API.AI.AiEmbedder"],
 		"Source": ["API.AI.OpenAIModel"],
 		"Spans": ["API.AI.Redactor"],
+		"Spare": ["API.AI.AiReply"],
+		"Spared": ["API.AI.ScriptedModel"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
@@ -36863,6 +36870,7 @@
 		"Typed": ["API.AI.AiModel"],
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
+		"Unmask": ["API.AI.AiReply", "API.AI.AiToolCall"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AiRest", "API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel", "API.AI.OpenAIModel"],
 		"UsesSessions": ["API.MCP.McpService"],

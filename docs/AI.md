@@ -1438,11 +1438,12 @@ What a log covers, and what it does not:
   `AIza...`, the token after `Bearer`); the whole value of a header line named `Authorization`,
   `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` or `Api-Key`, whatever its scheme; and the
   whole value, a number too, of a JSON member whose name says it holds a credential: those header names,
-  and a name whose last word is `token`, `secret`, `password`, `passwd`, `bearer`, `apikey`,
-  `authorization`, `cookie` or starts with `credential`, or is `key` after `api`, `secret`, `private`,
-  `access` or `subscription`, or is `header`, `value` or `string` after `authorization` or `cookie`
-  (`access_token`, `clientSecret`, `session_cookie`, `cookie_value`, `x-api-key`; not `max_tokens`,
-  `token_type` or `authorization_status`). Four names of a paging cursor are saved as written:
+  and a name whose last word is `auth`, `oauth`, `bearer`, `passwd`, `cookie` or starts with `credential`,
+  or ends in `token`, `secret`, `password`, `authorization` or `apikey`, or is `key` after `api`,
+  `secret`, `private`, `access`, `subscription`, `auth`, `functions`, `app`, `client` or `master`, or is
+  `header`, `value` or `string` after `authorization` or `cookie` (`access_token`, `clientSecret`,
+  `session_cookie`, `cookie_value`, `x-api-key`; not `max_tokens`, `token_type`, `session_name` or
+  `authorization_status`). Four names of a paging cursor are saved as written:
   `page_token`, `next_page_token`, `sync_token` and `continuation_token`, whatever their case, `_` and `-`
   (`pageToken` too), though a registered key or key-shaped text under one is still taken out. So is the
   `token` of a log probability. A reply that held a value taken out for its name, or a key under a cursor's

@@ -245,14 +245,21 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   and log record. A credential is a hosted tool's token, a header given with `AiHostedTool->AddHeader` (8
   characters or more, under any name but a usual one), and a value written by hand under a name whose last
   word is a credential's (`db_password`, `github_token`, `client_secret`, `my_api_key`, `session_cookie`,
-  `Authorization`, `X-Figma-Token`, `Ocp-Apim-Subscription-Key`), and under `authorization_header`,
-  `cookie_value`, `cookie_string` and the like. `metadata`, messages and a tool's arguments
+  `Authorization`, `X-Auth`, `X-Figma-Token`, `Ocp-Apim-Subscription-Key`), and under `authorization_header`,
+  `cookie_value`, `cookie_string` and the like. What is only guessed to be a secret, a hosted tool's header
+  under a name of your own or a parameter of a tool's address taken for one by part of its name, is never
+  struck from a tool call's arguments as your program gets them, a replay's included. `metadata`, messages and a tool's arguments
   are not looked through; give a secret there to `Redactor->Add` to hide it. The log goes by the same names:
   one that only mentions a credential (`authorization_status`, `cookie_policy`, `max_tokens`) is no longer
   masked for it. Only what the program hands over as a key stays hidden for later calls: a model's key, `AiEndpoint->SetKey` and its credential headers,
   `AiHostedTool->SetAuthorization`, `Redactor->Add`, and what an address holds that is secret. So a hosted
   tool's password that a later call repeats is left as written there; give it to `Redactor->Add` to hide it
   everywhere.
+- **`OpenAIChatModel` sends a compatible server's reasoning back with its tool calls** (`API.AI`). A reply's
+  `reasoning_content` goes with the calls it led to when the reply is added back to the conversation, to the
+  address that gave it and no other.
+- **A refusal that comes with the finished response alone is handed out by the stream** (`API.AI`,
+  `OpenAIModel`), as a piece of text.
 - **A hosted tool's header under a name of your own goes over plain `http` to this machine only** (`API.AI`).
   Any name but `Accept`, `Accept-Encoding`, `Accept-Language`, `Cache-Control`,
   `Content-Type`, `User-Agent` and `Idempotency-Key` may hold a credential. Use `https`, or set
@@ -407,8 +414,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     characters is taken out only where it stands as a word of its own. The text and the arguments are
     struck again once they are put together, so a key sent in two text blocks or parts does not come back
     whole.
-  - **A credential given with `AiEndpoint->AddHeader` is a key.** A header whose name holds `key`, `token`,
-    `secret`, `auth`, `password`, `credential` or `session`, or is `Cookie`, is registered for redaction,
+  - **A credential given with `AiEndpoint->AddHeader` is a key.** A header whose name's last word says it
+    holds one (`Authorization`, `X-Auth`, `x-api-key`, `X-Auth-Token`, `x-functions-key`, `Cookie`; see
+    `AiEndpoint->IsCredentialName`, and not `X-Session-Name` or `X-Session-Id`) is registered for redaction,
     taken out of answers, and sent over `http` only to this machine unless
     `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. It is left out of a model's settings; every other extra header
     is in them with its value, so a recording made through one deployment header does not replay through
