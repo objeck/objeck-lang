@@ -939,22 +939,69 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsEnumExpression(Expression* expression);
   bool IsNumberConversion(Expression* expression);
   bool ConditionalTakesSecondType(Type* if_type, Type* else_type);
-  // the branches of a '?:' of two objects, and its second branch as it was before its conversion to the first's class
-  struct ConditionalBranches {
-    Type* if_type;
-    Type* else_type;
-    Class* else_to_class;
-    LibraryClass* else_to_lib_class;
-    Type* else_to_type;
-    Class* else_written_to_class;
-    LibraryClass* else_written_to_lib_class;
-    Type* else_written_to_type;
-    bool else_to_own_type;
+  // the classes an expression is to be cast to, kept to put back
+  struct CastTargets {
+    Class* to_class = nullptr;
+    LibraryClass* to_lib_class = nullptr;
+    Type* to_type = nullptr;
+    Class* written_to_class = nullptr;
+    LibraryClass* written_to_lib_class = nullptr;
+    Type* written_to_type = nullptr;
+    bool to_own_type = false;
+
+    static Expression* Last(Expression* expression) {
+      while(expression->GetMethodCall()) {
+        expression = expression->GetMethodCall();
+      }
+      return expression;
+    }
+
+    void Save(Expression* expression) {
+      to_class = expression->GetToClass();
+      to_lib_class = expression->GetToLibraryClass();
+      to_type = expression->GetToType();
+      written_to_class = expression->GetWrittenToClass();
+      written_to_lib_class = expression->GetWrittenToLibraryClass();
+      written_to_type = expression->GetWrittenToType();
+      to_own_type = Last(expression)->IsToOwnType();
+    }
+
+    void Restore(Expression* expression) const {
+      expression->SetToClass(to_class);
+      expression->SetToLibraryClass(to_lib_class);
+      expression->SetToType(to_type);
+      expression->SetWrittenTarget(written_to_class, written_to_lib_class, written_to_type);
+      Last(expression)->SetToOwnType(to_own_type);
+    }
   };
-  std::unordered_map<Cond*, ConditionalBranches> conditional_branches;
-  bool ConditionalBranchFits(Type* asked, Expression* branch, Type* branch_type);
-  bool ConditionalFits(Type* asked, Cond* conditional);
-  bool WidenConditional(Type* asked, Cond* conditional, const int depth);
+  // a '?:' or a '??' of two objects (ContextAnalyzer::ChoiceOf), and its values as they were before a conversion
+  struct Choice {
+    Expression* first;   // (a '??' has its receiver here, which is no expression of its own: nullptr)
+    Type* first_type;
+    Expression* second;
+    Type* second_type;
+    bool converted;      // the second value was converted to the first's class
+    bool pending;        // that conversion is refused, and waits for a place that asks for a class of both
+    bool first_given;    // the first value was converted to a class asked for
+    bool second_given;   // the second, likewise
+    CastTargets first_was;
+    CastTargets second_was;
+  };
+  std::unordered_map<Expression*, Choice> choices;
+  std::vector<Expression*> pending_choices;
+  Expression* ChoiceOf(Expression* expression);
+  Expression* ChoiceFor(Type* asked, Expression* expression);
+  Expression* ChoiceConversionNode(Expression* value);
+  bool TypeFitsAsked(Type* type, Type* asked);
+  bool ChoiceFits(Type* asked, Expression* expression, Type* type);
+  bool ChoiceChanges(Expression* expression);
+  bool TypeConvertsToAsked(Type* type, Type* asked);
+  bool ChoiceConverts(Type* asked, Expression* expression, Type* type);
+  void ApplyChoice(Type* asked, Expression* expression, const int depth);
+  void WidenChoice(Type* asked, Expression* expression, const int depth);
+  bool UnrelatedClasses(Type* first_type, Type* second_type);
+  void NoteChoice(Expression* key, Expression* first, Type* first_type, Expression* second, Type* second_type, const int depth);
+  void FlushPendingChoices(size_t mark, const int depth);
 
   // returns true if expression is of integer or enum type
   bool IsIntegerExpression(Expression* expression);

@@ -1528,6 +1528,16 @@ bool ContextAnalyzer::Analyze(bool is_lib)
   assert(!nested_call_depth);
 #endif
 
+  // (no choice of two unrelated classes is left taken for accepted)
+  for(Expression* key : pending_choices) {
+    auto found = choices.find(key);
+    if(found != choices.end() && found->second.pending) {
+      ProcessError(key, L"Invalid cast between classes: '" + FormatTypeString(found->second.first_type->GetName()) + L"' and '" +
+                   FormatTypeString(found->second.second_type->GetName()) + L"'");
+    }
+  }
+  pending_choices.clear();
+
   return CheckErrorsWarnings();
 }
 
@@ -2300,6 +2310,7 @@ void ContextAnalyzer::AnalyzeClass(Class* klass, const int id, const int depth)
     current_method = nullptr;
     AnalyzeDeclaration(static_cast<Declaration*>(statements[i]), current_class, depth + 1);
   }
+  FlushPendingChoices(0, depth);
 
 #ifdef _DIAG_LIB
   current_class->SetExpressions(diagnostic_expressions);
@@ -3614,6 +3625,7 @@ void ContextAnalyzer::AnalyzeMethod(Method* method, const int depth)
     for(size_t i = 0; i < statements.size(); ++i) {
       AnalyzeStatement(statements[i], depth + 1);
     }
+    FlushPendingChoices(0, depth);
 
     // check for parent call
     if((method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) &&
@@ -4975,6 +4987,15 @@ void ContextAnalyzer::AnalyzeStatements(StatementList* statement_list, const int
 void ContextAnalyzer::AnalyzeStatement(Statement* statement, const int depth)
 {
   ResolveSiteScope site_scope(resolve_site, statement);
+  // (a choice of two unrelated classes that nothing in the statement took as a parent of both)
+  struct PendingChoiceScope {
+    ContextAnalyzer* analyzer; size_t mark; int depth; int uncaught;
+    ~PendingChoiceScope() {
+      if(std::uncaught_exceptions() == uncaught) {
+        analyzer->FlushPendingChoices(mark, depth);
+      }
+    }
+  } pending_choice_scope = { this, pending_choices.size(), depth, std::uncaught_exceptions() };
   if(statement) {
     CheckStack(statement);
    switch(statement->GetStatementType()) {
@@ -5481,6 +5502,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
 #endif
 
   method_call->SetOtherwiseIntrinsic(true);
+  choices.erase(method_call);
 
   // Analyze the default argument
   const std::vector<Expression*>& args = method_call->GetCallingParameters()->GetExpressions();
@@ -5509,13 +5531,22 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       ProcessError(static_cast<Expression*>(method_call), L"'Otherwise()' type mismatch between receiver and default: one is an array");
     }
     else if(recv_type->GetType() == CLASS_TYPE && default_type->GetType() == CLASS_TYPE) {
-      AnalyzeClassCast(recv_type, default_expr, depth + 1);
+      // (one object or the other: a choice, see ChoiceOf)
+      if(recv_type->GetDimension() == 0 && IsScalar(default_expr)) {
+        NoteChoice(method_call, nullptr, recv_type, default_expr, default_type, depth + 1);
+      }
+      else {
+        AnalyzeClassCast(recv_type, default_expr, depth + 1);
+      }
     }
     else if(recv_type->GetType() == NIL_TYPE) {
       // Nil->Otherwise(default): use default type
     }
     else if(default_type->GetType() == NIL_TYPE) {
       // expr->Otherwise(Nil): use expr type
+      if(recv_type->GetType() == CLASS_TYPE && recv_type->GetDimension() == 0) {
+        NoteChoice(method_call, nullptr, recv_type, default_expr, default_type, depth + 1);
+      }
     }
     else if(recv_type->GetType() != default_type->GetType() &&
             !((recv_type->GetType() == CLASS_TYPE && default_type->GetType() == NIL_TYPE) ||
@@ -5577,23 +5608,92 @@ bool ContextAnalyzer::ConditionalTakesSecondType(Type* if_type, Type* else_type)
 }
 
 /****************************
- * Whether a branch of a '?:' is a value of the class asked for as it stands: of
- * that class, a child of it or a class that implements it (a value of a type
- * parameter, by its bound). A branch that is a '?:' itself is one if both of
- * its branches are.
+ * A choice: a '?:', or a '??'. Its value is one of two, and it is of the first
+ * one's class with the second converted to that:
+ * 'x : Dog := no ? pup : dog' with a Puppy from Dog ended the program when the
+ * second was taken, "Invalid object cast: 'Dog' to 'Puppy'".
+ *
+ * One rule, for a choice given where a class is asked for (a declared
+ * variable, a field or an element assigned to, an argument, a return): each
+ * value the choice can give is given to that class as if it stood there alone,
+ * and no value is converted to another's class. A value of the class (or of a
+ * child of it, or Nil) is not converted at all; another is converted to the
+ * class asked for and checked when the program runs
+ * ('d : Dog := c ? pup : animal'). A value that is a choice is held to the
+ * same rule, to any depth. Where a value cannot be converted to the class asked
+ * for, and where no class is asked for, nothing changes.
+ *
+ * Two classes neither of which is the other's parent ('c ? cat : dog') are
+ * refused, "Invalid cast between classes", unless a place asks for a class both
+ * are values of ('a : Animal := c ? cat : dog'): the refusal waits for the end
+ * of the statement (FlushPendingChoices).
  ****************************/
-bool ContextAnalyzer::ConditionalBranchFits(Type* asked, Expression* branch, Type* branch_type)
+
+// the node a choice is noted under: the '?:' itself, or the '??' call at the end of the expression
+Expression* ContextAnalyzer::ChoiceOf(Expression* expression)
 {
-  if(branch->GetExpressionType() == COND_EXPR && !branch->GetMethodCall() && !branch->GetCastType()) {
-    return ConditionalFits(asked, static_cast<Cond*>(branch));
+  if(!expression) {
+    return nullptr;
+  }
+  if(expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+    return choices.find(expression) != choices.end() ? expression : nullptr;
   }
 
-  if(!branch_type || branch_type->GetType() != CLASS_TYPE || branch_type->HasGenerics() || !IsScalar(branch)) {
+  Expression* last = expression;
+  while(last->GetMethodCall()) {
+    last = last->GetMethodCall();
+  }
+  if(last->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(last)->IsOtherwiseIntrinsic() && !last->GetCastType() &&
+     choices.find(last) != choices.end()) {
+    return last;
+  }
+
+  return nullptr;
+}
+
+// The choice an expression is when a class is asked for. A '??' whose receiver is no value of that class
+// ('@animal ?? @dog' for a Dog) is one value, of its receiver's class, converted as a whole.
+Expression* ContextAnalyzer::ChoiceFor(Type* asked, Expression* expression)
+{
+  Expression* key = ChoiceOf(expression);
+  if(key) {
+    const Choice &choice = choices[key];
+    if(!choice.first && !TypeFitsAsked(choice.first_type, asked)) {
+      return nullptr;
+    }
+  }
+
+  return key;
+}
+
+// The node of a value that takes its conversion: the last call of a chain, where an assignment puts it. The
+// first node of a chain holds what is checked before the calls run (the variable's own cast in
+// '@a->As(Puppy)->Me()'), so a conversion put there replaced that cast, and was applied to the receiver
+// besides: 'x := c ? pup : @h->Self()->GetDog()' cast the Holder to a Puppy.
+Expression* ContextAnalyzer::ChoiceConversionNode(Expression* value)
+{
+  while(value->GetMethodCall()) {
+    value = value->GetMethodCall();
+  }
+
+  return value;
+}
+
+// whether a value of 'type' is a value of the class asked for as it stands
+bool ContextAnalyzer::TypeFitsAsked(Type* type, Type* asked)
+{
+  if(!type || !asked) {
+    return false;
+  }
+  if(type->GetType() == NIL_TYPE) {
+    return true;
+  }
+  if(type->GetType() != CLASS_TYPE || type->HasGenerics()) {
     return false;
   }
   // (a type parameter with a bound has the bound's name)
-  Type* plain = !branch_type->GetClassGeneric().empty() || !branch_type->GetMethodGeneric().empty() ?
-    TypeFactory::Instance()->MakeType(CLASS_TYPE, branch_type->GetName()) : TypeFactory::Instance()->MakeType(branch_type);
+  Type* plain = !type->GetClassGeneric().empty() || !type->GetMethodGeneric().empty() ?
+    TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName()) : TypeFactory::Instance()->MakeType(type);
   Type* wanted = TypeFactory::Instance()->MakeType(asked);
   if(!TypeParameterName(plain).empty() || !ResolveClassEnumType(plain) || !ResolveClassEnumType(wanted)) {
     return false;
@@ -5602,71 +5702,223 @@ bool ContextAnalyzer::ConditionalBranchFits(Type* asked, Expression* branch, Typ
   return plain->GetName() == wanted->GetName() || ConditionalTakesSecondType(plain, asked);
 }
 
-bool ContextAnalyzer::ConditionalFits(Type* asked, Cond* conditional)
+bool ContextAnalyzer::ChoiceFits(Type* asked, Expression* expression, Type* type)
 {
-  auto found = conditional_branches.find(conditional);
-  if(found == conditional_branches.end() || !asked || asked->GetType() != CLASS_TYPE || asked->HasGenerics() || !TypeParameterName(asked).empty()) {
-    return false;
+  Expression* key = ChoiceFor(asked, expression);
+  if(!key) {
+    // (a '?:' that is no choice of two objects is no value of a class)
+    if(expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+      return false;
+    }
+    return TypeFitsAsked(type, asked) && (!expression || !type || type->GetType() == NIL_TYPE || IsScalar(expression));
   }
 
-  return ConditionalBranchFits(asked, conditional->GetExpression(), found->second.if_type) &&
-    ConditionalBranchFits(asked, conditional->GetElseExpression(), found->second.else_type);
+  const Choice &choice = choices[key];
+  return (choice.first ? ChoiceFits(asked, choice.first, choice.first_type) : TypeFitsAsked(choice.first_type, asked)) &&
+    ChoiceFits(asked, choice.second, choice.second_type);
 }
 
-/****************************
- * A '?:' given where a class is asked for: a declared variable, a parameter, a
- * return.
- *
- * A conditional is of its first branch's class, and its second branch is
- * converted to that: 'x : Dog := no ? pup : dog' with a Puppy from Dog ended
- * the program when the second branch was taken, "Invalid object cast: 'Dog' to
- * 'Puppy'". One rule: where both branches are values of the class asked for as
- * they stand, the conditional is of that class and neither branch is converted
- * to the other. A branch that is a conditional is held to the same rule, so the
- * class asked for reaches a conditional at any depth
- * ('r : Dog := yes ? (no ? pup : dog) : pup'). Where a branch is not such a
- * value, or no class is asked for, nothing changes.
- *
- * Returns whether the conditional was retyped.
- ****************************/
-bool ContextAnalyzer::WidenConditional(Type* asked, Cond* conditional, const int depth)
+// whether a value of 'type' that is no value of the class asked for can be converted to it: two classes
+// one of which is the other's parent, or an interface on either side
+bool ContextAnalyzer::TypeConvertsToAsked(Type* type, Type* asked)
 {
-  if(!ConditionalFits(asked, conditional)) {
+  if(!type || !asked || type->GetType() != CLASS_TYPE || type->HasGenerics() || type->GetDimension() != 0 || !TypeParameterName(type).empty()) {
     return false;
   }
-  const ConditionalBranches branches = conditional_branches[conditional];
 
-  bool inner = false;
-  Expression* both[2] = { conditional->GetExpression(), conditional->GetElseExpression() };
-  for(Expression* branch : both) {
-    if(branch->GetExpressionType() == COND_EXPR && !branch->GetMethodCall() && !branch->GetCastType()) {
-      inner = WidenConditional(asked, static_cast<Cond*>(branch), depth + 1) || inner;
+  Type* from = TypeFactory::Instance()->MakeType(type);
+  Type* to = TypeFactory::Instance()->MakeType(asked);
+  if(!ResolveClassEnumType(from) || !ResolveClassEnumType(to) || HasProgramOrLibraryEnum(from->GetName()) || HasProgramOrLibraryEnum(to->GetName())) {
+    return false;
+  }
+  Class* classes[2] = { SearchProgramClasses(from->GetName()), SearchProgramClasses(to->GetName()) };
+  LibraryClass* lib_classes[2] = { classes[0] ? nullptr : SearchLibraryClasses(from->GetName(), program->GetLibUses(current_class->GetFileName())),
+                                   classes[1] ? nullptr : SearchLibraryClasses(to->GetName(), program->GetLibUses(current_class->GetFileName())) };
+  if((!classes[0] && !lib_classes[0]) || (!classes[1] && !lib_classes[1])) {
+    return false;
+  }
+
+  return !UnrelatedClasses(type, asked);
+}
+
+// whether every value of the choice can be given to the class asked for
+bool ContextAnalyzer::ChoiceConverts(Type* asked, Expression* expression, Type* type)
+{
+  Expression* key = ChoiceFor(asked, expression);
+  if(!key) {
+    if(expression && expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
+      return false;
+    }
+    return ChoiceFits(asked, expression, type) || (expression && IsScalar(expression) && TypeConvertsToAsked(type, asked));
+  }
+
+  const Choice &choice = choices[key];
+  return (choice.first ? ChoiceConverts(asked, choice.first, choice.first_type) : TypeFitsAsked(choice.first_type, asked)) &&
+    ChoiceConverts(asked, choice.second, choice.second_type);
+}
+
+// whether taking the choice as the class asked for undoes anything: a conversion between two classes, at any depth
+bool ContextAnalyzer::ChoiceChanges(Expression* expression)
+{
+  Expression* key = ChoiceOf(expression);
+  if(!key) {
+    return false;
+  }
+
+  const Choice &choice = choices[key];
+  if(choice.pending || choice.first_given || choice.second_given) {
+    return true;
+  }
+  if(choice.converted) {
+    Type* first = TypeFactory::Instance()->MakeType(choice.first_type);
+    Type* second = TypeFactory::Instance()->MakeType(choice.second_type);
+    if(!ResolveClassEnumType(first) || !ResolveClassEnumType(second) || first->GetName() != second->GetName()) {
+      return true;
     }
   }
 
-  // two branches of one class, and nothing changed inside them: as it was
-  Type* first = TypeFactory::Instance()->MakeType(branches.if_type);
-  Type* second = TypeFactory::Instance()->MakeType(branches.else_type);
-  if(!inner && ResolveClassEnumType(first) && ResolveClassEnumType(second) && first->GetName() == second->GetName()) {
+  return (choice.first && ChoiceChanges(choice.first)) || ChoiceChanges(choice.second);
+}
+
+void ContextAnalyzer::ApplyChoice(Type* asked, Expression* expression, const int depth)
+{
+  Expression* key = ChoiceFor(asked, expression);
+  if(!key) {
+    return;
+  }
+  const Choice choice = choices[key];
+  // (it stays noted, with nothing converted: a place further out may ask for another class)
+  choices[key].converted = false;
+  choices[key].pending = false;
+
+  if(choice.first) {
+    ApplyChoice(asked, choice.first, depth + 1);
+  }
+  ApplyChoice(asked, choice.second, depth + 1);
+
+  // each value as it was before it was converted, to the first's class or to a class asked for before
+  if(choice.converted || choice.second_given) {
+    choice.second_was.Restore(ChoiceConversionNode(choice.second));
+  }
+  if(choice.first_given) {
+    choice.first_was.Restore(ChoiceConversionNode(choice.first));
+  }
+  choices[key].first_given = false;
+  choices[key].second_given = false;
+
+  // a value that is not one of the class asked for is converted to it
+  if(choice.first && !ChoiceFor(asked, choice.first) && !TypeFitsAsked(choice.first_type, asked)) {
+    AnalyzeClassCast(asked, ChoiceConversionNode(choice.first), depth + 1);
+    choices[key].first_given = true;
+  }
+  if(!ChoiceFor(asked, choice.second) && !TypeFitsAsked(choice.second_type, asked)) {
+    AnalyzeClassCast(asked, ChoiceConversionNode(choice.second), depth + 1);
+    choices[key].second_given = true;
+  }
+
+  key->SetEvalType(asked, true);
+}
+
+void ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int depth)
+{
+  if(!asked || asked->GetType() != CLASS_TYPE || asked->HasGenerics() || !TypeParameterName(asked).empty() || !ChoiceFor(asked, expression)) {
+    return;
+  }
+  if(ChoiceConverts(asked, expression, nullptr) && (ChoiceChanges(expression) || !ChoiceFits(asked, expression, nullptr))) {
+    ApplyChoice(asked, expression, depth);
+  }
+}
+
+// whether two types are of classes neither of which is a parent of, or implemented by, the other: their
+// conversion is refused
+bool ContextAnalyzer::UnrelatedClasses(Type* first_type, Type* second_type)
+{
+  if(!first_type || !second_type || first_type->GetType() != CLASS_TYPE || second_type->GetType() != CLASS_TYPE ||
+     first_type->HasGenerics() || second_type->HasGenerics() || !TypeParameterName(first_type).empty() || !TypeParameterName(second_type).empty()) {
     return false;
   }
 
-  // the second branch as it was before its conversion to the first's class
-  Expression* else_conditional = conditional->GetElseExpression();
-  Expression* else_last = else_conditional;
-  while(else_last->GetMethodCall()) {
-    else_last = else_last->GetMethodCall();
+  Type* first = TypeFactory::Instance()->MakeType(first_type);
+  Type* second = TypeFactory::Instance()->MakeType(second_type);
+  if(!ResolveClassEnumType(first) || !ResolveClassEnumType(second) || first->GetName() == second->GetName() ||
+     HasProgramOrLibraryEnum(first->GetName()) || HasProgramOrLibraryEnum(second->GetName())) {
+    return false;
   }
-  else_conditional->SetToClass(branches.else_to_class);
-  else_conditional->SetToLibraryClass(branches.else_to_lib_class);
-  else_conditional->SetToType(branches.else_to_type);
-  else_conditional->SetWrittenTarget(branches.else_written_to_class, branches.else_written_to_lib_class, branches.else_written_to_type);
-  else_last->SetToOwnType(branches.else_to_own_type);
 
-  conditional->SetEvalType(asked, true);
-  conditional->GetEvalType()->SetDimension(0);
-  conditional_branches.erase(conditional);
-  return true;
+  Class* classes[2] = { SearchProgramClasses(first->GetName()), SearchProgramClasses(second->GetName()) };
+  LibraryClass* lib_classes[2] = { classes[0] ? nullptr : SearchLibraryClasses(first->GetName(), program->GetLibUses(current_class->GetFileName())),
+                                   classes[1] ? nullptr : SearchLibraryClasses(second->GetName(), program->GetLibUses(current_class->GetFileName())) };
+  for(int i = 0; i < 2; ++i) {
+    // (a value of an interface is converted to any class, and checked when the program runs)
+    if((!classes[i] && !lib_classes[i]) || (classes[i] && classes[i]->IsInterface()) || (lib_classes[i] && lib_classes[i]->IsInterface())) {
+      return false;
+    }
+  }
+
+  return !ConditionalTakesSecondType(first_type, second_type) && !ConditionalTakesSecondType(second_type, first_type);
+}
+
+/****************************
+ * Notes a choice of two objects (or of an object and Nil), and converts its
+ * second value to the first's class
+ ****************************/
+void ContextAnalyzer::NoteChoice(Expression* key, Expression* first, Type* first_type, Expression* second, Type* second_type, const int depth)
+{
+  Choice choice;
+  choice.first = first;
+  choice.first_type = first_type;
+  choice.second = second;
+  choice.second_type = second_type;
+  choice.converted = first_type->GetType() == CLASS_TYPE && second_type->GetType() == CLASS_TYPE;
+  choice.pending = false;
+  choice.first_given = false;
+  choice.second_given = false;
+  if(first) {
+    choice.first_was.Save(ChoiceConversionNode(first));
+  }
+  choice.second_was.Save(ChoiceConversionNode(second));
+
+  if(choice.converted) {
+    if(UnrelatedClasses(first_type, second_type)) {
+      choice.converted = false;
+      choice.pending = true;
+      pending_choices.push_back(key);
+    }
+    else {
+      const size_t errors_before = diagnostics.ErrorCount();
+      AnalyzeClassCast(first_type, ChoiceConversionNode(second), depth);
+      if(diagnostics.ErrorCount() != errors_before) {
+        choices.erase(key);
+        return;
+      }
+    }
+  }
+  choices[key] = choice;
+}
+
+/****************************
+ * The choices of two unrelated classes noted since 'mark' that nothing has
+ * taken as a class both are values of: converted now, which reports them
+ ****************************/
+void ContextAnalyzer::FlushPendingChoices(size_t mark, const int depth)
+{
+  while(pending_choices.size() > mark) {
+    Expression* key = pending_choices.back();
+    pending_choices.pop_back();
+    auto found = choices.find(key);
+    if(found == choices.end() || !found->second.pending) {
+      continue;
+    }
+    const Choice choice = found->second;
+    choices.erase(found);
+    const size_t errors_before = diagnostics.ErrorCount();
+    AnalyzeClassCast(choice.first_type, ChoiceConversionNode(choice.second), depth);
+    if(diagnostics.ErrorCount() == errors_before) {
+      // (never taken for accepted without a conversion)
+      ProcessError(key, L"Invalid cast between classes: '" + FormatTypeString(choice.first_type->GetName()) + L"' and '" +
+                   FormatTypeString(choice.second_type->GetName()) + L"'");
+    }
+  }
 }
 
 /****************************
@@ -5712,7 +5964,10 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
     return IsScalar(branch) ? 0 : branch_type->GetDimension();
   };
 
+  choices.erase(conditional);
   if(if_type && else_type) {
+    bool choice_noted = false;
+    const size_t choice_errors_before = diagnostics.ErrorCount();
     const int if_dimension = value_dimension(if_conditional, if_type);
     // an array branch paired with a scalar branch (or arrays of different rank)
     // is a mismatch like any other; checked first because the class-type branch
@@ -5728,33 +5983,10 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
         AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(if_type), else_type, else_conditional, depth + 1);
       }
       // The value is of the first branch's class, and the second is converted to it:
-      // 'x := flag ? pup : held' is a Puppy, as it always was. A place that asks for a class
-      // both branches are values of takes the conditional as that class instead
-      // (WidenConditional): what is undone then is noted here.
+      // 'x := flag ? pup : held' is a Puppy, as it always was (see ChoiceOf)
       else {
-        Expression* else_last = else_conditional;
-        while(else_last->GetMethodCall()) {
-          else_last = else_last->GetMethodCall();
-        }
-        ConditionalBranches branches;
-        branches.if_type = if_type;
-        branches.else_type = else_type;
-        branches.else_to_class = else_conditional->GetToClass();
-        branches.else_to_lib_class = else_conditional->GetToLibraryClass();
-        branches.else_to_type = else_conditional->GetToType();
-        branches.else_written_to_class = else_conditional->GetWrittenToClass();
-        branches.else_written_to_lib_class = else_conditional->GetWrittenToLibraryClass();
-        branches.else_written_to_type = else_conditional->GetWrittenToType();
-        branches.else_to_own_type = else_last->IsToOwnType();
-
-        const size_t errors_before = diagnostics.ErrorCount();
-        AnalyzeClassCast(if_type, else_conditional, depth + 1);
-        if(diagnostics.ErrorCount() == errors_before) {
-          conditional_branches[conditional] = branches;
-        }
-        else {
-          conditional_branches.erase(conditional);
-        }
+        NoteChoice(conditional, if_conditional, if_type, else_conditional, else_type, depth + 1);
+        choice_noted = true;
       }
     }
     // two functions: what the calls through the value pass and take
@@ -5769,6 +6001,12 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
             !((if_type->GetType() == NIL_TYPE && (else_type->GetType() == CLASS_TYPE || value_dimension(else_conditional, else_type) > 0)) ||
               (else_type->GetType() == NIL_TYPE && (if_type->GetType() == CLASS_TYPE || if_dimension > 0)))) {
       ProcessError(conditional, L"'?' invalid type mismatch");
+    }
+    // an object or Nil: a choice with nothing converted
+    if(!choice_noted && diagnostics.ErrorCount() == choice_errors_before && if_dimension == 0 && value_dimension(else_conditional, else_type) == 0 &&
+       (if_type->GetType() == NIL_TYPE || else_type->GetType() == NIL_TYPE) &&
+       (if_type->GetType() == NIL_TYPE || if_type->GetType() == CLASS_TYPE) && (else_type->GetType() == NIL_TYPE || else_type->GetType() == CLASS_TYPE)) {
+      NoteChoice(conditional, if_conditional, if_type, else_conditional, else_type, depth + 1);
     }
     // set eval type with the dimension of the value the branches yield. Zeroing it
     // unconditionally typed a conditional over primitive arrays as a scalar, so a
@@ -18573,10 +18811,8 @@ void ContextAnalyzer::CheckTypeParameters(Type* left, Expression* expression, co
 
 void ContextAnalyzer::AnalyzeClassCast(Type* left, Expression* expression, const int depth)
 {
-  // a '?:' given where a class is asked for
-  if(expression->GetExpressionType() == COND_EXPR && !expression->GetMethodCall() && !expression->GetCastType()) {
-    WidenConditional(left, static_cast<Cond*>(expression), depth);
-  }
+  // a '?:' or a '??' given where a class is asked for
+  WidenChoice(left, expression, depth);
 
   if(expression->GetCastType() && expression->GetEvalType() && (expression->GetCastType()->GetType() != CLASS_TYPE || expression->GetEvalType()->GetType() != CLASS_TYPE)) {
     AnalyzeRightCast(expression->GetCastType(), expression->GetEvalType(), expression, IsScalar(expression), depth + 1);

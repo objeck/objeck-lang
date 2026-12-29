@@ -1,0 +1,3602 @@
+#~~
+# A '?:' or a '??' given where a class is asked for: each value it can give is
+# given to that class as if it stood there alone.
+#
+# The value of a '?:' is one of two, and it was of the first one's class with
+# the second converted to that. The same for 'a ?? b', of the class of 'a'.
+# So a value of the class asked for was cast to another's on the way:
+#  - 'd : Dog := no ? pup : dog' ended with "Invalid object cast: 'Dog' to
+#    'Puppy'", and so did 'd : Dog := @nonePup ?? @dog'
+#  - 'd : Dog := no ? pup : (yes ? dog : Nil)': a Nil in a '?:' inside
+#  - 'a : Animal := c ? cat : dog' was refused, "Invalid cast between classes"
+#  - a cast written before a call, '@a->As(Puppy)->Me()', was replaced by the
+#    conversion when the chain was the second value, and a conversion of a
+#    chain's result was applied to the chain's first value
+#
+# Each case is a method reached through '?->', which gives 0 when a cast in it
+# fails. A case passes when every cast written in the value taken holds and the
+# value is one of the class asked for, and fails otherwise: never the other way.
+# Generated: values (a child, the class, a parent or an interface holding
+# either, Nil, a written cast that holds or not, a call, a chain, a cast before
+# a call, '??') in '?:' and '??' one to three deep, by the class asked for (Dog,
+# its parent, an interface, Base) and where (a declared variable, an
+# assignment, a field, an element, an argument, a return). The last cases have
+# no class asked for: the value is then of its first value's class.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+class Animal implements Named {
+	New() {}
+	method : public : Label() ~ String { return "animal"; }
+	method : public : Me() ~ Animal { return @self; }
+}
+class Dog from Animal {
+	New() { Parent(); }
+}
+class Puppy from Dog {
+	New() { Parent(); }
+}
+class Cat from Animal {
+	New() { Parent(); }
+}
+class Holder {
+	New() {}
+	method : public : Self() ~ Holder { return @self; }
+	method : public : GetDog() ~ Dog { return Dog->New(); }
+	method : public : GetPup() ~ Puppy { return Puppy->New(); }
+	method : public : GetAnimal() ~ Animal { return Dog->New(); }
+	method : public : GetAnimalCat() ~ Animal { return Cat->New(); }
+}
+class M {
+	@yes : Bool; @no : Bool;
+	@pup : Puppy; @dog : Dog; @held : Dog; @cat : Cat; @animal : Animal; @animalCat : Animal;
+	@namedDog : Named; @namedCat : Named; @nonePup : Puppy; @noneDog : Dog; @noneAnimal : Animal; @held2 : Animal; @h : Holder;
+	@fDog : Dog; @fAnimal : Animal; @fNamed : Named; @fBase : Base;
+	@eDog : Dog[]; @eAnimal : Animal[]; @eNamed : Named[]; @eBase : Base[];
+	New() {
+		@yes := true; @no := false;
+		@pup := Puppy->New(); @dog := Dog->New(); @held := Puppy->New(); @cat := Cat->New();
+		@animal := Dog->New(); @animalCat := Cat->New(); @namedDog := Dog->New(); @namedCat := Cat->New();
+		@h := Holder->New(); @held2 := Dog->New();
+		@eDog := Dog->New[1]; @eAnimal := Animal->New[1]; @eNamed := Named->New[1]; @eBase := Base->New[1];
+	}
+	method : GetDog() ~ Dog { return @dog; }
+	method : GetPup() ~ Puppy { return @pup; }
+	method : TakeDog(v : Dog) ~ Int { return 1; }
+	method : TakeAnimal(v : Animal) ~ Int { return 1; }
+	method : TakeNamed(v : Named) ~ Int { return 1; }
+	method : TakeBase(v : Base) ~ Int { return 1; }
+	method : public : ReviewNilInSecond() ~ Int {
+		x : Dog := @no ? @pup : (@yes ? @dog : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : ReviewNilInFirst() ~ Int {
+		x : Dog := @yes ? (@no ? @pup : @dog) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : SiblingsAsParent() ~ Int {
+		x : Animal := @no ? @cat : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : SiblingsAsInterface_r() ~ Named {
+		return @yes ? @cat : @pup;
+	}
+	method : public : SiblingsAsInterface() ~ Int {
+		x := SiblingsAsInterface_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : SiblingsAsBase() ~ Int {
+		x : Base := @no ? @pup : (@no ? @dog : @cat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : SiblingsCoalesce() ~ Int {
+		x : Animal := @nonePup ?? @cat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredChainSecond() ~ Int {
+		x := @no ? @pup : @h->Self()->GetPup();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredChainSecondNoPuppy() ~ Int {
+		x := @no ? @pup : @h->Self()->GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredReceiverCastKept() ~ Int {
+		x := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredReceiverCastPasses() ~ Int {
+		x := @no ? @dog : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredInnerOfFirstClass() ~ Int {
+		x := @no ? @dog : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredInnerNoPuppy() ~ Int {
+		x := @no ? @pup : (@yes ? @dog : @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredCoalesceChain() ~ Int {
+		x := @noneDog ?? @h->Self()->GetPup();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredCoalesceChainNoPuppy() ~ Int {
+		x := @nonePup ?? @h->Self()->GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : InferredCoalesceInSecond() ~ Int {
+		x := @no ? @dog : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M0() ~ Int {
+		x : Dog := @no ? @pup : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M1() ~ Int {
+		x : Dog := @yes ? @dog : (@noneDog ?? @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M2() ~ Int {
+		x : Dog := @no ? @namedDog->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M3() ~ Int {
+		x : Dog := @no ? @namedCat->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M4() ~ Int {
+		x : Dog := @no ? @namedCat->As(Dog) : @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M5() ~ Int {
+		x : Dog := @no ? GetPup() : @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M6() ~ Int {
+		x : Dog := @yes ? (@nonePup ?? @dog) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M7() ~ Int {
+		x : Dog := @yes ? (@nonePup ?? @dog) : @h->Self()->GetPup();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M8() ~ Int {
+		x : Dog := @no ? @held2->As(Puppy)->Me() : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M9() ~ Int {
+		x : Animal := @no ? @held : @namedDog->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M10() ~ Int {
+		x : Animal := @no ? @cat : @h->Self()->GetAnimal()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M11() ~ Int {
+		x : Animal := @yes ? @namedCat->As(Dog) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M12() ~ Int {
+		x : Animal := @no ? @namedCat->As(Dog) : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M13() ~ Int {
+		x : Animal := @no ? @h->Self()->GetPup() : @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M14() ~ Int {
+		x : Animal := @no ? @h->Self()->GetPup() : @namedDog->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M15() ~ Int {
+		x : Animal := @yes ? @h->Self()->GetAnimalCat()->As(Dog) : @cat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M16() ~ Int {
+		x : Animal := @no ? @h->Self()->GetAnimalCat()->As(Dog) : @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M17() ~ Int {
+		x : Animal := @yes ? (@nonePup ?? @dog) : @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M18() ~ Int {
+		x : Named := @no ? @held : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M19() ~ Int {
+		x : Named := @no ? @cat : (@pup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M20() ~ Int {
+		x : Named := @no ? @namedDog->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M21() ~ Int {
+		x : Named := @yes ? @h->Self()->GetAnimal()->As(Dog) : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M22() ~ Int {
+		x : Named := @yes ? @h->Self()->GetAnimalCat()->As(Dog) : GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M23() ~ Int {
+		x : Named := @yes ? @held2->As(Puppy)->Me() : GetPup();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M24() ~ Int {
+		x : Base := @yes ? @pup : @h->Self()->GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M25() ~ Int {
+		x : Base := @no ? @held : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M26() ~ Int {
+		x : Base := @no ? @namedDog : @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M27() ~ Int {
+		x : Base := @yes ? @namedCat->As(Dog) : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M28() ~ Int {
+		x : Base := @no ? @dog->As(Puppy) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M29() ~ Int {
+		x : Base := @yes ? @h->Self()->GetAnimalCat()->As(Dog) : @h->Self()->GetAnimal()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M30() ~ Int {
+		x : Dog := @no ? @pup : (@no ? @pup : @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M31() ~ Int {
+		x : Dog := @no ? (@no ? @pup : @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M32() ~ Int {
+		x : Dog := @yes ? (@no ? @pup : @dog) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M33() ~ Int {
+		x : Dog := @no ? (@no ? @dog : Nil) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M34() ~ Int {
+		x : Dog := @no ? Nil : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M35() ~ Int {
+		x : Dog := @yes ? (@no ? Nil : @namedCat->As(Dog)) : @namedCat->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M36() ~ Int {
+		x : Dog := @no ? @namedCat->As(Dog) : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M37() ~ Int {
+		x : Dog := @no ? @namedCat->As(Dog) : (@no ? @dog : @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M38() ~ Int {
+		x : Dog := @yes ? (@no ? @pup : @dog) : (@no ? Nil : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M39() ~ Int {
+		x : Dog := @no ? (@no ? @pup : @namedCat->As(Dog)) : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M40() ~ Int {
+		x : Dog := @yes ? (@yes ? @pup : @namedCat->As(Dog)) : (@yes ? @namedCat->As(Dog) : @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M41() ~ Int {
+		x : Dog := @no ? (@no ? @dog : @pup) : (@yes ? @namedCat->As(Dog) : @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M42() ~ Int {
+		x : Named := @no ? (@yes ? @pup : @pup) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M43() ~ Int {
+		x : Named := @no ? (@no ? @pup : Nil) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M44() ~ Int {
+		x : Named := @no ? (@yes ? @dog : @pup) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M45() ~ Int {
+		x : Named := @yes ? @dog : (@no ? @namedCat->As(Dog) : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M46() ~ Int {
+		x : Named := @no ? Nil : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M47() ~ Int {
+		x : Named := @no ? (@yes ? Nil : @dog) : @namedCat->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M48() ~ Int {
+		x : Named := @no ? @namedCat->As(Dog) : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M49() ~ Int {
+		x : Named := @yes ? @namedCat->As(Dog) : (@no ? @dog : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M50() ~ Int {
+		x : Named := @yes ? (@no ? @pup : @dog) : (@yes ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M51() ~ Int {
+		x : Named := @yes ? (@no ? @pup : @dog) : (@no ? Nil : @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M52() ~ Int {
+		x : Named := @yes ? (@no ? Nil : @namedCat->As(Dog)) : (@no ? Nil : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M53() ~ Int {
+		x : Named := @no ? (@yes ? @namedCat->As(Dog) : @pup) : (@no ? @dog : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M54() ~ Int {
+		x : Dog := @no ? @pup : (@no ? @pup : (@no ? @pup : @dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M55() ~ Int {
+		x : Dog := @no ? (@yes ? (@yes ? @pup : @dog) : @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M56() ~ Int {
+		x : Dog := @no ? (@yes ? @pup : (@no ? @dog : Nil)) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M57() ~ Int {
+		x : Dog := @no ? (@no ? @pup : (@no ? Nil : @pup)) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M58() ~ Int {
+		x : Dog := @yes ? (@no ? @pup : (@no ? Nil : @pup)) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M59() ~ Int {
+		x : Dog := @no ? @dog : (@no ? @pup : (@no ? @pup : @dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M60() ~ Int {
+		x : Dog := @no ? (@no ? (@no ? @dog : @dog) : @pup) : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M61() ~ Int {
+		x : Dog := @yes ? (@no ? (@yes ? Nil : @pup) : @dog) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M62() ~ Int {
+		x : Dog := @yes ? Nil : (@no ? @dog : (@no ? Nil : Nil));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M63() ~ Int {
+		x : Dog;
+		x := @no ? @pup : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M64() ~ Int {
+		x : Dog;
+		x := @no ? @dog : @namedCat->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M65() ~ Int {
+		x : Dog;
+		x := @yes ? @h->Self()->GetDog() : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M66() ~ Int {
+		x : Dog;
+		x := @no ? @h->Self()->GetDog() : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M67() ~ Int {
+		x : Dog;
+		x := @no ? (@no ? @pup : @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M68() ~ Int {
+		x : Dog;
+		x := @yes ? Nil : (@no ? @pup : @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M69() ~ Int {
+		x : Dog;
+		x := @no ? Nil : (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M70() ~ Int {
+		@fDog := @yes ? (@nonePup ?? @dog) : @dog;
+		return 1;
+	}
+	method : public : M71() ~ Int {
+		@fDog := @yes ? (@nonePup ?? @dog) : Nil;
+		return 1;
+	}
+	method : public : M72() ~ Int {
+		@fDog := @no ? (@nonePup ?? @dog) : @namedCat->As(Dog);
+		return 1;
+	}
+	method : public : M73() ~ Int {
+		@fDog := @yes ? @h->Self()->GetDog() : @namedCat->As(Dog);
+		return 1;
+	}
+	method : public : M74() ~ Int {
+		@fDog := @no ? (@yes ? @pup : @pup) : @dog;
+		return 1;
+	}
+	method : public : M75() ~ Int {
+		@fDog := @no ? @dog : (@no ? @dog : @pup);
+		return 1;
+	}
+	method : public : M76() ~ Int {
+		@fDog := @no ? (@yes ? Nil : @pup) : @dog;
+		return 1;
+	}
+	method : public : M77() ~ Int {
+		@eDog[0] := @no ? @dog : @held;
+		return 1;
+	}
+	method : public : M78() ~ Int {
+		@eDog[0] := @no ? @dog : (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M79() ~ Int {
+		@eDog[0] := @yes ? @namedCat->As(Dog) : @h->Self()->GetDog();
+		return 1;
+	}
+	method : public : M80() ~ Int {
+		@eDog[0] := @yes ? (@nonePup ?? @dog) : Nil;
+		return 1;
+	}
+	method : public : M81() ~ Int {
+		@eDog[0] := @no ? (@no ? @pup : @pup) : @dog;
+		return 1;
+	}
+	method : public : M82() ~ Int {
+		@eDog[0] := @no ? @pup : (@no ? @pup : @dog);
+		return 1;
+	}
+	method : public : M83() ~ Int {
+		@eDog[0] := @no ? (@no ? @dog : @dog) : Nil;
+		return 1;
+	}
+	method : public : M84() ~ Int {
+		return TakeDog(@no ? @namedCat->As(Dog) : @dog);
+	}
+	method : public : M85() ~ Int {
+		return TakeDog(@no ? (@nonePup ?? @dog) : @namedCat->As(Dog));
+	}
+	method : public : M86() ~ Int {
+		return TakeDog(@yes ? (@nonePup ?? @dog) : (@nonePup ?? @dog));
+	}
+	method : public : M87() ~ Int {
+		return TakeDog(@no ? @h->Self()->GetDog() : (@nonePup ?? @dog));
+	}
+	method : public : M88() ~ Int {
+		return TakeDog(@no ? (@no ? Nil : @pup) : @dog);
+	}
+	method : public : M89() ~ Int {
+		return TakeDog(@no ? Nil : (@no ? @pup : @dog));
+	}
+	method : public : M90() ~ Int {
+		return TakeDog(@no ? Nil : (@no ? @dog : @pup));
+	}
+	method : public : M91_r() ~ Dog {
+		return @yes ? @dog : (@nonePup ?? @dog);
+	}
+	method : public : M91() ~ Int {
+		x := M91_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M92_r() ~ Dog {
+		return @no ? @dog : (@nonePup ?? @dog);
+	}
+	method : public : M92() ~ Int {
+		x := M92_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M93_r() ~ Dog {
+		return @no ? @namedCat->As(Dog) : @namedCat->As(Dog);
+	}
+	method : public : M93() ~ Int {
+		x := M93_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M94_r() ~ Dog {
+		return @yes ? (@nonePup ?? @dog) : Nil;
+	}
+	method : public : M94() ~ Int {
+		x := M94_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M95_r() ~ Dog {
+		return @no ? (@no ? @pup : @pup) : @pup;
+	}
+	method : public : M95() ~ Int {
+		x := M95_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M96_r() ~ Dog {
+		return @yes ? (@no ? @pup : @dog) : @dog;
+	}
+	method : public : M96() ~ Int {
+		x := M96_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M97() ~ Int {
+		x : Named;
+		x := @no ? @pup : @namedCat->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M98() ~ Int {
+		x : Named;
+		x := @no ? (@nonePup ?? @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M99() ~ Int {
+		x : Named;
+		x := @no ? (@nonePup ?? @dog) : (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M100() ~ Int {
+		x : Named;
+		x := @yes ? @h->Self()->GetDog() : @namedCat->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M101() ~ Int {
+		x : Named;
+		x := @yes ? (@yes ? @pup : @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M102() ~ Int {
+		x : Named;
+		x := @no ? (@yes ? Nil : @pup) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M103() ~ Int {
+		@fNamed := @yes ? @namedCat->As(Dog) : @dog;
+		return 1;
+	}
+	method : public : M104() ~ Int {
+		@fNamed := @yes ? (@nonePup ?? @dog) : @pup;
+		return 1;
+	}
+	method : public : M105() ~ Int {
+		@fNamed := @yes ? (@nonePup ?? @dog) : @held;
+		return 1;
+	}
+	method : public : M106() ~ Int {
+		@fNamed := @yes ? @h->Self()->GetDog() : @dog;
+		return 1;
+	}
+	method : public : M107() ~ Int {
+		@fNamed := @no ? (@yes ? @pup : @dog) : @dog;
+		return 1;
+	}
+	method : public : M108() ~ Int {
+		@fNamed := @yes ? (@yes ? Nil : @dog) : @pup;
+		return 1;
+	}
+	method : public : M109() ~ Int {
+		@eNamed[0] := @no ? @dog : (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M110() ~ Int {
+		@eNamed[0] := @no ? @held : (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M111() ~ Int {
+		@eNamed[0] := @yes ? @namedCat->As(Dog) : @dog;
+		return 1;
+	}
+	method : public : M112() ~ Int {
+		@eNamed[0] := @no ? @namedCat->As(Dog) : @dog;
+		return 1;
+	}
+	method : public : M113() ~ Int {
+		@eNamed[0] := @no ? @pup : (@no ? @pup : @dog);
+		return 1;
+	}
+	method : public : M114() ~ Int {
+		@eNamed[0] := @no ? (@no ? @pup : @dog) : @dog;
+		return 1;
+	}
+	method : public : M115() ~ Int {
+		@eNamed[0] := @no ? (@yes ? Nil : @dog) : @pup;
+		return 1;
+	}
+	method : public : M116() ~ Int {
+		return TakeNamed(@no ? @pup : (@nonePup ?? @dog));
+	}
+	method : public : M117() ~ Int {
+		return TakeNamed(@yes ? @namedCat->As(Dog) : @pup);
+	}
+	method : public : M118() ~ Int {
+		return TakeNamed(@no ? @namedCat->As(Dog) : (@nonePup ?? @dog));
+	}
+	method : public : M119() ~ Int {
+		return TakeNamed(@yes ? @h->Self()->GetDog() : @pup);
+	}
+	method : public : M120() ~ Int {
+		return TakeNamed(@yes ? (@no ? @pup : @dog) : Nil);
+	}
+	method : public : M121() ~ Int {
+		return TakeNamed(@no ? (@yes ? Nil : @pup) : @dog);
+	}
+	method : public : M122() ~ Int {
+		return TakeNamed(@no ? Nil : (@no ? @pup : Nil));
+	}
+	method : public : M123_r() ~ Named {
+		return @no ? @pup : (@nonePup ?? @dog);
+	}
+	method : public : M123() ~ Int {
+		x := M123_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M124_r() ~ Named {
+		return @yes ? Nil : (@nonePup ?? @dog);
+	}
+	method : public : M124() ~ Int {
+		x := M124_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M125_r() ~ Named {
+		return @no ? (@nonePup ?? @dog) : (@nonePup ?? @dog);
+	}
+	method : public : M125() ~ Int {
+		x := M125_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M126_r() ~ Named {
+		return @no ? @h->Self()->GetDog() : @namedCat->As(Dog);
+	}
+	method : public : M126() ~ Int {
+		x := M126_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M127_r() ~ Named {
+		return @no ? (@yes ? @pup : @dog) : @dog;
+	}
+	method : public : M127() ~ Int {
+		x := M127_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M128_r() ~ Named {
+		return @no ? (@yes ? @dog : @pup) : Nil;
+	}
+	method : public : M128() ~ Int {
+		x := M128_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M129_r() ~ Named {
+		return @no ? (@no ? Nil : @pup) : @dog;
+	}
+	method : public : M129() ~ Int {
+		x := M129_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M130() ~ Int {
+		x : Dog := @nonePup ?? @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M131() ~ Int {
+		x : Dog := @nonePup ?? @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M132() ~ Int {
+		x : Dog := @nonePup ?? @h->Self()->GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M133() ~ Int {
+		x : Dog := @nonePup ?? (@pup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M134() ~ Int {
+		x : Dog := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M135() ~ Int {
+		x : Dog := @noneAnimal ?? @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M136() ~ Int {
+		x : Dog := @noneAnimal ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M137() ~ Int {
+		x : Dog := @held ?? @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M138() ~ Int {
+		x : Dog := @animalCat ?? (@pup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M139() ~ Int {
+		x : Dog;
+		x := @nonePup ?? @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M140() ~ Int {
+		x : Dog;
+		x := @nonePup ?? @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M141() ~ Int {
+		x : Dog;
+		x := @nonePup ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M142() ~ Int {
+		x : Dog;
+		x := @nonePup ?? @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M143() ~ Int {
+		x : Dog;
+		x := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M144() ~ Int {
+		x : Dog;
+		x := @noneAnimal ?? GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M145() ~ Int {
+		x : Dog;
+		x := @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M146() ~ Int {
+		x : Dog;
+		x := @pup ?? @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M147() ~ Int {
+		x : Dog;
+		x := @animalCat ?? @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M148_r() ~ Dog {
+		return @nonePup ?? @namedDog;
+	}
+	method : public : M148() ~ Int {
+		x := M148_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M149_r() ~ Dog {
+		return @nonePup ?? @namedDog->As(Dog);
+	}
+	method : public : M149() ~ Int {
+		x := M149_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M150_r() ~ Dog {
+		return @nonePup ?? @animal->As(Dog)->Me();
+	}
+	method : public : M150() ~ Int {
+		x := M150_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M151_r() ~ Dog {
+		return @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+	}
+	method : public : M151() ~ Int {
+		x := M151_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M152_r() ~ Dog {
+		return @noneDog ?? (@nonePup ?? @dog);
+	}
+	method : public : M152() ~ Int {
+		x := M152_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M153_r() ~ Dog {
+		return @noneAnimal ?? @animalCat;
+	}
+	method : public : M153() ~ Int {
+		x := M153_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M154_r() ~ Dog {
+		return @noneAnimal ?? @dog->As(Puppy);
+	}
+	method : public : M154() ~ Int {
+		x := M154_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M155_r() ~ Dog {
+		return @pup ?? (@nonePup ?? @dog);
+	}
+	method : public : M155() ~ Int {
+		x := M155_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M156_r() ~ Dog {
+		return @held ?? @animalCat;
+	}
+	method : public : M156() ~ Int {
+		x := M156_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M157() ~ Int {
+		return TakeDog(@nonePup ?? @dog);
+	}
+	method : public : M158() ~ Int {
+		return TakeDog(@nonePup ?? @animal);
+	}
+	method : public : M159() ~ Int {
+		return TakeDog(@nonePup ?? @dog->As(Puppy));
+	}
+	method : public : M160() ~ Int {
+		return TakeDog(@nonePup ?? @animal->As(Dog)->Me());
+	}
+	method : public : M161() ~ Int {
+		return TakeDog(@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog));
+	}
+	method : public : M162() ~ Int {
+		return TakeDog(@noneDog ?? (@nonePup ?? @dog));
+	}
+	method : public : M163() ~ Int {
+		return TakeDog(@noneDog ?? @held2->As(Puppy)->Me());
+	}
+	method : public : M164() ~ Int {
+		return TakeDog(@held ?? (@noneDog ?? @pup));
+	}
+	method : public : M165() ~ Int {
+		return TakeDog(@held ?? @animalCat->As(Dog)->Me());
+	}
+	method : public : M166() ~ Int {
+		@fDog := @nonePup ?? @animal;
+		return 1;
+	}
+	method : public : M167() ~ Int {
+		@fDog := @nonePup ?? (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M168() ~ Int {
+		@fDog := @nonePup ?? @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M169() ~ Int {
+		@fDog := @noneDog ?? (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M170() ~ Int {
+		@fDog := @noneAnimal ?? @cat;
+		return 1;
+	}
+	method : public : M171() ~ Int {
+		@fDog := @noneAnimal ?? @animalCat;
+		return 1;
+	}
+	method : public : M172() ~ Int {
+		@fDog := @pup ?? @animalCat;
+		return 1;
+	}
+	method : public : M173() ~ Int {
+		@fDog := @pup ?? GetDog();
+		return 1;
+	}
+	method : public : M174() ~ Int {
+		@fDog := @animalCat ?? @pup;
+		return 1;
+	}
+	method : public : M175() ~ Int {
+		@eDog[0] := @nonePup ?? @dog;
+		return 1;
+	}
+	method : public : M176() ~ Int {
+		@eDog[0] := @nonePup ?? @animal;
+		return 1;
+	}
+	method : public : M177() ~ Int {
+		@eDog[0] := @nonePup ?? @animalCat;
+		return 1;
+	}
+	method : public : M178() ~ Int {
+		@eDog[0] := @nonePup ?? @namedDog;
+		return 1;
+	}
+	method : public : M179() ~ Int {
+		@eDog[0] := @nonePup ?? Nil;
+		return 1;
+	}
+	method : public : M180() ~ Int {
+		@eDog[0] := @noneDog ?? (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M181() ~ Int {
+		@eDog[0] := @noneDog ?? @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M182() ~ Int {
+		@eDog[0] := @noneAnimal ?? @animalCat;
+		return 1;
+	}
+	method : public : M183() ~ Int {
+		@eDog[0] := @animal ?? @animalCat;
+		return 1;
+	}
+	method : public : M184() ~ Int {
+		x : Animal := @nonePup ?? @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M185() ~ Int {
+		x : Animal := @nonePup ?? @dog->As(Puppy);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M186() ~ Int {
+		x : Animal := @nonePup ?? GetDog();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M187() ~ Int {
+		x : Animal := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M188() ~ Int {
+		x : Animal := @noneAnimal ?? GetPup();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M189() ~ Int {
+		x : Animal := @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M190() ~ Int {
+		x : Animal := @noneAnimal ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M191() ~ Int {
+		x : Animal := @pup ?? @namedDog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M192_r() ~ Animal {
+		return @nonePup ?? @cat;
+	}
+	method : public : M192() ~ Int {
+		x := M192_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M193_r() ~ Animal {
+		return @nonePup ?? @namedDog;
+	}
+	method : public : M193() ~ Int {
+		x := M193_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M194_r() ~ Animal {
+		return @noneDog ?? @animalCat;
+	}
+	method : public : M194() ~ Int {
+		x := M194_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M195_r() ~ Animal {
+		return @noneDog ?? @animalCat->As(Dog)->Me();
+	}
+	method : public : M195() ~ Int {
+		x := M195_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M196_r() ~ Animal {
+		return @noneDog ?? @held2->As(Puppy)->Me();
+	}
+	method : public : M196() ~ Int {
+		x := M196_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M197_r() ~ Animal {
+		return @noneAnimal ?? Nil;
+	}
+	method : public : M197() ~ Int {
+		x := M197_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M198_r() ~ Animal {
+		return @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+	}
+	method : public : M198() ~ Int {
+		x := M198_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M199_r() ~ Animal {
+		return @pup ?? @namedDog;
+	}
+	method : public : M199() ~ Int {
+		x := M199_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M200() ~ Int {
+		x : Named := @nonePup ?? @cat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M201() ~ Int {
+		x : Named := @nonePup ?? @namedDog->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M202() ~ Int {
+		x : Named := @nonePup ?? @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M203() ~ Int {
+		x : Named := @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M204() ~ Int {
+		x : Named := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M205() ~ Int {
+		x : Named := @animalCat ?? (@noneDog ?? @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M206() ~ Int {
+		x : Named;
+		x := @nonePup ?? @cat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M207() ~ Int {
+		x : Named;
+		x := @nonePup ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M208() ~ Int {
+		x : Named;
+		x := @noneDog ?? Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M209() ~ Int {
+		x : Named;
+		x := @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M210() ~ Int {
+		x : Named;
+		x := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M211() ~ Int {
+		x : Named;
+		x := @held ?? @cat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M212_r() ~ Named {
+		return @nonePup ?? @h->Self()->GetAnimal()->As(Dog);
+	}
+	method : public : M212() ~ Int {
+		x := M212_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M213_r() ~ Named {
+		return @nonePup ?? @animalCat->As(Dog)->Me();
+	}
+	method : public : M213() ~ Int {
+		x := M213_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M214_r() ~ Named {
+		return @noneDog ?? @animalCat;
+	}
+	method : public : M214() ~ Int {
+		x := M214_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M215_r() ~ Named {
+		return @noneDog ?? @held2->As(Puppy)->Me();
+	}
+	method : public : M215() ~ Int {
+		x := M215_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M216_r() ~ Named {
+		return @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+	}
+	method : public : M216() ~ Int {
+		x := M216_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M217_r() ~ Named {
+		return @pup ?? @animal;
+	}
+	method : public : M217() ~ Int {
+		x := M217_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M218() ~ Int {
+		return TakeNamed(@nonePup ?? @namedDog);
+	}
+	method : public : M219() ~ Int {
+		return TakeNamed(@nonePup ?? @dog->As(Puppy));
+	}
+	method : public : M220() ~ Int {
+		return TakeNamed(@nonePup ?? @h->Self()->GetDog());
+	}
+	method : public : M221() ~ Int {
+		return TakeNamed(@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog));
+	}
+	method : public : M222() ~ Int {
+		return TakeNamed(@noneDog ?? @held2->As(Puppy)->Me());
+	}
+	method : public : M223() ~ Int {
+		return TakeNamed(@pup ?? (@pup ?? @dog));
+	}
+	method : public : M224() ~ Int {
+		@fNamed := @nonePup ?? @h->Self()->GetAnimalCat()->As(Dog);
+		return 1;
+	}
+	method : public : M225() ~ Int {
+		@fNamed := @noneDog ?? @cat;
+		return 1;
+	}
+	method : public : M226() ~ Int {
+		@fNamed := @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+		return 1;
+	}
+	method : public : M227() ~ Int {
+		@fNamed := @noneDog ?? (@nonePup ?? @dog);
+		return 1;
+	}
+	method : public : M228() ~ Int {
+		@fNamed := @noneDog ?? @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M229() ~ Int {
+		@fNamed := @noneAnimal ?? (@noneDog ?? @pup);
+		return 1;
+	}
+	method : public : M230() ~ Int {
+		@eNamed[0] := @noneDog ?? @cat;
+		return 1;
+	}
+	method : public : M231() ~ Int {
+		@eNamed[0] := @noneDog ?? @dog->As(Puppy);
+		return 1;
+	}
+	method : public : M232() ~ Int {
+		@eNamed[0] := @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+		return 1;
+	}
+	method : public : M233() ~ Int {
+		@eNamed[0] := @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+		return 1;
+	}
+	method : public : M234() ~ Int {
+		@eNamed[0] := @pup ?? @cat;
+		return 1;
+	}
+	method : public : M235() ~ Int {
+		@eNamed[0] := @held ?? @namedDog->As(Dog);
+		return 1;
+	}
+	method : public : M236() ~ Int {
+		x : Base := @nonePup ?? @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M237() ~ Int {
+		x : Base := @nonePup ?? @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M238() ~ Int {
+		x : Base := @noneDog ?? @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M239() ~ Int {
+		x : Base := @noneDog ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M240() ~ Int {
+		x : Base := @noneDog ?? @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M241() ~ Int {
+		x : Base := @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M242_r() ~ Base {
+		return @nonePup ?? @h->Self()->GetAnimal()->As(Dog);
+	}
+	method : public : M242() ~ Int {
+		x := M242_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M243_r() ~ Base {
+		return @noneDog ?? @h->Self()->GetAnimalCat()->As(Dog);
+	}
+	method : public : M243() ~ Int {
+		x := M243_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M244_r() ~ Base {
+		return @noneAnimal ?? @dog->As(Puppy);
+	}
+	method : public : M244() ~ Int {
+		x := M244_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M245_r() ~ Base {
+		return @noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog);
+	}
+	method : public : M245() ~ Int {
+		x := M245_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M246_r() ~ Base {
+		return @noneAnimal ?? (@nonePup ?? @dog);
+	}
+	method : public : M246() ~ Int {
+		x := M246_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M247_r() ~ Base {
+		return @animalCat ?? @h->Self()->GetPup();
+	}
+	method : public : M247() ~ Int {
+		x := M247_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M248() ~ Int {
+		x : Dog := @nonePup ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M249() ~ Int {
+		x : Dog := @nonePup ?? (@animal ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M250() ~ Int {
+		x : Dog := @nonePup ?? (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M251() ~ Int {
+		x : Dog := @no ? @dog : (@nonePup ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M252_r() ~ Dog {
+		return @yes ? @dog : (@nonePup ?? (@no ? @animalCat : @dog));
+	}
+	method : public : M252() ~ Int {
+		x := M252_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M253() ~ Int {
+		x : Dog := @no ? (@nonePup ?? Nil) : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M254() ~ Int {
+		x : Dog := @yes ? (@nonePup ?? @animal) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M255() ~ Int {
+		x : Dog := @noneDog ?? (@nonePup ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M256() ~ Int {
+		x : Dog := @noneDog ?? (@noneAnimal ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M257() ~ Int {
+		x : Dog := @noneDog ?? (@held ?? @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M258() ~ Int {
+		x : Dog := @noneDog ?? (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M259() ~ Int {
+		x : Dog := @noneDog ?? (@no ? @pup : @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M260() ~ Int {
+		x : Dog := @noneDog ?? (@no ? @dog : @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M261_r() ~ Dog {
+		return @no ? @dog : (@noneDog ?? (@yes ? @pup : @dog));
+	}
+	method : public : M261() ~ Int {
+		x := M261_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M262() ~ Int {
+		x : Dog := @no ? (@noneDog ?? @dog) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M263() ~ Int {
+		x : Dog := @yes ? @dog : (@noneDog ?? Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M264() ~ Int {
+		x : Dog := @yes ? @animalCat : (@noneDog ?? @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M265() ~ Int {
+		x : Dog := @noneDog ?? (@yes ? @animalCat : @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M266() ~ Int {
+		x : Dog := @yes ? (@noneDog ?? @animalCat->As(Dog)->Me()) : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M267() ~ Int {
+		x : Dog := @noneAnimal ?? (@nonePup ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M268() ~ Int {
+		x : Dog := @noneAnimal ?? (@noneDog ?? @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M269() ~ Int {
+		x : Dog := @noneAnimal ?? (@animalCat ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M270() ~ Int {
+		x : Dog := @noneAnimal ?? (@no ? @pup : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M271() ~ Int {
+		x : Dog := @noneAnimal ?? (@no ? Nil : @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M272() ~ Int {
+		x : Dog := @no ? (@noneAnimal ?? Nil) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M273() ~ Int {
+		x : Dog := @noneAnimal ?? (@yes ? @namedCat->As(Dog) : @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M274_r() ~ Dog {
+		return @no ? @animalCat : (@noneAnimal ?? (@yes ? @animalCat : @animalCat));
+	}
+	method : public : M274() ~ Int {
+		x := M274_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M275() ~ Int {
+		x : Dog := @no ? @pup : (@pup ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M276() ~ Int {
+		x : Dog := @no ? (@pup ?? @dog) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M277() ~ Int {
+		x : Dog := @no ? (@pup ?? Nil) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M278() ~ Int {
+		x : Dog := @yes ? (@pup ?? @animalCat) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M279() ~ Int {
+		x : Dog := @held ?? (@yes ? Nil : @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M280() ~ Int {
+		x : Dog := @animalCat ?? (@noneAnimal ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M281() ~ Int {
+		x : Dog := @yes ? @namedCat->As(Dog) : (@animalCat ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M282_r() ~ Dog {
+		return @no ? @namedCat->As(Dog) : (@animalCat ?? (@yes ? @animal : @namedCat->As(Dog)));
+	}
+	method : public : M282() ~ Int {
+		x := M282_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M283() ~ Int {
+		x : Dog := @yes ? @animalCat : (@animalCat ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M284_r() ~ Dog {
+		return @no ? @pup : (@animal ?? (@yes ? @pup : @pup));
+	}
+	method : public : M284() ~ Int {
+		x := M284_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M285() ~ Int {
+		x : Dog := @no ? @pup : (@animal ?? Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M286_r() ~ Dog {
+		return @no ? @pup : (@animal ?? (@yes ? @animal : @pup));
+	}
+	method : public : M286() ~ Int {
+		x := M286_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M287() ~ Int {
+		x : Dog := @no ? (@animal ?? @animal) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M288_r() ~ Dog {
+		return @yes ? @animalCat : (@animal ?? (@no ? @animalCat->As(Dog)->Me() : @animalCat));
+	}
+	method : public : M288() ~ Int {
+		x := M288_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M289() ~ Int {
+		x : Animal := @nonePup ?? (@nonePup ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M290() ~ Int {
+		x : Animal := @nonePup ?? (@animalCat ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M291() ~ Int {
+		x : Animal := @nonePup ?? (@animal ?? @pup);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M292() ~ Int {
+		x : Animal := @nonePup ?? (@no ? @namedCat->As(Dog) : @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M293() ~ Int {
+		x : Animal := @yes ? (@nonePup ?? @animal) : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M294() ~ Int {
+		x : Animal := @yes ? (@nonePup ?? @animal) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M295_r() ~ Animal {
+		return @no ? @animalCat : (@nonePup ?? (@yes ? @namedCat->As(Dog) : @animalCat));
+	}
+	method : public : M295() ~ Int {
+		x := M295_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M296() ~ Int {
+		x : Animal := @no ? @animalCat : (@nonePup ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M297() ~ Int {
+		x : Animal := @nonePup ?? (@yes ? @animalCat->As(Dog)->Me() : Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M298() ~ Int {
+		x : Animal := @yes ? (@noneDog ?? @namedCat->As(Dog)) : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M299() ~ Int {
+		x : Animal := @noneAnimal ?? (@yes ? @pup : @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M300() ~ Int {
+		x : Animal := @noneAnimal ?? (@no ? @dog : @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M301_r() ~ Animal {
+		return @yes ? @animalCat : (@noneAnimal ?? (@no ? @pup : @animalCat));
+	}
+	method : public : M301() ~ Int {
+		x := M301_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M302() ~ Int {
+		x : Animal := @no ? @animalCat : (@noneAnimal ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M303() ~ Int {
+		x : Animal := @pup ?? (@noneAnimal ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M304() ~ Int {
+		x : Animal := @no ? @dog : (@held ?? @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M305_r() ~ Animal {
+		return @no ? @pup : (@animalCat ?? (@yes ? Nil : @pup));
+	}
+	method : public : M305() ~ Int {
+		x := M305_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M306_r() ~ Animal {
+		return @no ? @dog : (@animalCat ?? (@yes ? @animal : @dog));
+	}
+	method : public : M306() ~ Int {
+		x := M306_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M307() ~ Int {
+		x : Animal := @no ? @namedCat->As(Dog) : (@animalCat ?? Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M308() ~ Int {
+		x : Animal := @yes ? (@animalCat ?? @animalCat->As(Dog)->Me()) : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M309() ~ Int {
+		x : Named := @nonePup ?? (@nonePup ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M310() ~ Int {
+		x : Named := @no ? (@nonePup ?? @pup) : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M311() ~ Int {
+		x : Named := @yes ? (@nonePup ?? @dog) : @animalCat;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M312() ~ Int {
+		x : Named := @noneDog ?? (@nonePup ?? @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M313() ~ Int {
+		x : Named := @noneDog ?? (@animalCat ?? @animalCat->As(Dog)->Me());
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M314() ~ Int {
+		x : Named := @noneDog ?? (@no ? @pup : @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M315() ~ Int {
+		x : Named := @noneDog ?? (@no ? @namedCat->As(Dog) : @namedCat->As(Dog));
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M316() ~ Int {
+		x : Named := @noneDog ?? (@no ? @namedCat->As(Dog) : @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M317() ~ Int {
+		x : Named := @noneAnimal ?? (@nonePup ?? Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M318() ~ Int {
+		x : Named := @yes ? @animal : (@noneAnimal ?? Nil);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M319_r() ~ Named {
+		return @yes ? Nil : (@pup ?? (@no ? @pup : Nil));
+	}
+	method : public : M319() ~ Int {
+		x := M319_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M320_r() ~ Named {
+		return @yes ? @namedCat->As(Dog) : (@held ?? (@no ? @namedCat->As(Dog) : @namedCat->As(Dog)));
+	}
+	method : public : M320() ~ Int {
+		x := M320_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M321() ~ Int {
+		x : Named := @no ? (@held ?? @animalCat) : @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M322_r() ~ Named {
+		return @no ? @pup : (@animalCat ?? (@yes ? @animal : @pup));
+	}
+	method : public : M322() ~ Int {
+		x := M322_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M323() ~ Int {
+		x : Named := @no ? @dog : (@animalCat ?? @animal);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M324() ~ Int {
+		x : Named := @animalCat ?? (@no ? Nil : @dog);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M325() ~ Int {
+		x : Named := @yes ? (@animalCat ?? @animalCat->As(Dog)->Me()) : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M326() ~ Int {
+		x : Named := @yes ? @animalCat->As(Dog)->Me() : (@animalCat ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M327_r() ~ Named {
+		return @no ? @pup : (@animal ?? (@yes ? @namedCat->As(Dog) : @pup));
+	}
+	method : public : M327() ~ Int {
+		x := M327_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M328() ~ Int {
+		x : Named := @no ? @pup : (@animal ?? @animalCat);
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M329() ~ Int {
+		x : Dog := @yes ? @animalCat->As(Dog)->Me() : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M330() ~ Int {
+		x : Dog := @no ? @held2->As(Puppy)->Me() : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M331() ~ Int {
+		x : Dog := @no ? @pup : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M332() ~ Int {
+		x : Dog := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M333() ~ Int {
+		x : Dog := @no ? @pup : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M334() ~ Int {
+		x : Dog := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M335() ~ Int {
+		x : Dog := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M336() ~ Int {
+		x : Dog;
+		x := @yes ? @held2->As(Puppy)->Me() : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M337() ~ Int {
+		x : Dog;
+		x := @no ? @pup : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M338() ~ Int {
+		x : Dog;
+		x := @yes ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M339() ~ Int {
+		x : Dog;
+		x := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M340() ~ Int {
+		x : Dog;
+		x := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M341() ~ Int {
+		x : Dog;
+		x := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M342() ~ Int {
+		x : Dog;
+		x := @no ? @animal : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M343_r() ~ Dog {
+		return @no ? @pup : @animal->As(Dog)->Me();
+	}
+	method : public : M343() ~ Int {
+		x := M343_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M344_r() ~ Dog {
+		return @no ? @pup : @held2->As(Puppy)->Me();
+	}
+	method : public : M344() ~ Int {
+		x := M344_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M345_r() ~ Dog {
+		return @no ? @pup : @dog;
+	}
+	method : public : M345() ~ Int {
+		x := M345_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M346_r() ~ Dog {
+		return @no ? @pup : @animal;
+	}
+	method : public : M346() ~ Int {
+		x := M346_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M347_r() ~ Dog {
+		return @no ? @dog : @held2->As(Puppy)->Me();
+	}
+	method : public : M347() ~ Int {
+		x := M347_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M348_r() ~ Dog {
+		return @no ? Nil : @pup;
+	}
+	method : public : M348() ~ Int {
+		x := M348_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M349_r() ~ Dog {
+		return @no ? @animal : Nil;
+	}
+	method : public : M349() ~ Int {
+		x := M349_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M350() ~ Int {
+		@fDog := @yes ? @held2->As(Puppy)->Me() : Nil;
+		return 1;
+	}
+	method : public : M351() ~ Int {
+		@fDog := @no ? @pup : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M352() ~ Int {
+		@fDog := @no ? @pup : @dog;
+		return 1;
+	}
+	method : public : M353() ~ Int {
+		@fDog := @no ? @pup : Nil;
+		return 1;
+	}
+	method : public : M354() ~ Int {
+		@fDog := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M355() ~ Int {
+		@fDog := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M356() ~ Int {
+		@fDog := @no ? @animal : Nil;
+		return 1;
+	}
+	method : public : M357() ~ Int {
+		@eDog[0] := @no ? @animalCat->As(Dog)->Me() : @pup;
+		return 1;
+	}
+	method : public : M358() ~ Int {
+		@eDog[0] := @yes ? @held2->As(Puppy)->Me() : @pup;
+		return 1;
+	}
+	method : public : M359() ~ Int {
+		@eDog[0] := @no ? @pup : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M360() ~ Int {
+		@eDog[0] := @yes ? @pup : @pup;
+		return 1;
+	}
+	method : public : M361() ~ Int {
+		@eDog[0] := @no ? @pup : @dog;
+		return 1;
+	}
+	method : public : M362() ~ Int {
+		@eDog[0] := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M363() ~ Int {
+		@eDog[0] := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M364() ~ Int {
+		x : Animal := @yes ? @animalCat->As(Dog)->Me() : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M365() ~ Int {
+		x : Animal := @no ? @pup : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M366() ~ Int {
+		x : Animal := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M367() ~ Int {
+		x : Animal := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M368() ~ Int {
+		x : Animal := @no ? @dog : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M369() ~ Int {
+		x : Animal;
+		x := @yes ? @held2->As(Puppy)->Me() : @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M370() ~ Int {
+		x : Animal;
+		x := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M371() ~ Int {
+		x : Animal;
+		x := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M372() ~ Int {
+		x : Animal;
+		x := @yes ? @dog : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M373() ~ Int {
+		x : Animal;
+		x := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M374_r() ~ Animal {
+		return @no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me();
+	}
+	method : public : M374() ~ Int {
+		x := M374_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M375_r() ~ Animal {
+		return @no ? @pup : @animal->As(Dog)->Me();
+	}
+	method : public : M375() ~ Int {
+		x := M375_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M376_r() ~ Animal {
+		return @yes ? @pup : @held2->As(Puppy)->Me();
+	}
+	method : public : M376() ~ Int {
+		x := M376_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M377_r() ~ Animal {
+		return @no ? @pup : @dog;
+	}
+	method : public : M377() ~ Int {
+		x := M377_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M378_r() ~ Animal {
+		return @no ? @dog : @held2->As(Puppy)->Me();
+	}
+	method : public : M378() ~ Int {
+		x := M378_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M379() ~ Int {
+		@fAnimal := @yes ? @animalCat->As(Dog)->Me() : @dog;
+		return 1;
+	}
+	method : public : M380() ~ Int {
+		@fAnimal := @yes ? @pup : @pup;
+		return 1;
+	}
+	method : public : M381() ~ Int {
+		@fAnimal := @no ? @pup : @dog;
+		return 1;
+	}
+	method : public : M382() ~ Int {
+		@fAnimal := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M383() ~ Int {
+		@fAnimal := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M384() ~ Int {
+		@eAnimal[0] := @yes ? @held2->As(Puppy)->Me() : @pup;
+		return 1;
+	}
+	method : public : M385() ~ Int {
+		@eAnimal[0] := @no ? @pup : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M386() ~ Int {
+		@eAnimal[0] := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M387() ~ Int {
+		@eAnimal[0] := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M388() ~ Int {
+		@eAnimal[0] := @no ? @dog : @pup;
+		return 1;
+	}
+	method : public : M389() ~ Int {
+		x : Named := @no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M390() ~ Int {
+		x : Named := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M391() ~ Int {
+		x : Named := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M392() ~ Int {
+		x : Named := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M393() ~ Int {
+		x : Named := @no ? @dog : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M394() ~ Int {
+		x : Named;
+		x := @yes ? @animalCat->As(Dog)->Me() : @animal->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M395() ~ Int {
+		x : Named;
+		x := @no ? @animalCat->As(Dog)->Me() : @pup;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M396() ~ Int {
+		x : Named;
+		x := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M397() ~ Int {
+		x : Named;
+		x := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M398() ~ Int {
+		x : Named;
+		x := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M399_r() ~ Named {
+		return @yes ? @held2->As(Puppy)->Me() : @animal;
+	}
+	method : public : M399() ~ Int {
+		x := M399_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M400_r() ~ Named {
+		return @no ? @pup : @dog;
+	}
+	method : public : M400() ~ Int {
+		x := M400_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M401_r() ~ Named {
+		return @no ? @pup : @animal;
+	}
+	method : public : M401() ~ Int {
+		x := M401_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M402_r() ~ Named {
+		return @no ? @dog : @held2->As(Puppy)->Me();
+	}
+	method : public : M402() ~ Int {
+		x := M402_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M403_r() ~ Named {
+		return @yes ? @dog : @animal;
+	}
+	method : public : M403() ~ Int {
+		x := M403_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M404() ~ Int {
+		@fNamed := @yes ? @animalCat->As(Dog)->Me() : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M405() ~ Int {
+		@fNamed := @no ? @pup : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M406() ~ Int {
+		@fNamed := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M407() ~ Int {
+		@fNamed := @yes ? @dog : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M408() ~ Int {
+		@fNamed := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M409() ~ Int {
+		@eNamed[0] := @no ? @animalCat->As(Dog)->Me() : @dog;
+		return 1;
+	}
+	method : public : M410() ~ Int {
+		@eNamed[0] := @no ? @pup : @animalCat->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M411() ~ Int {
+		@eNamed[0] := @no ? @pup : @dog;
+		return 1;
+	}
+	method : public : M412() ~ Int {
+		@eNamed[0] := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M413() ~ Int {
+		@eNamed[0] := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M414() ~ Int {
+		x : Base := @no ? @animalCat->As(Dog)->Me() : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M415() ~ Int {
+		x : Base := @yes ? @held2->As(Puppy)->Me() : Nil;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M416() ~ Int {
+		x : Base := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M417() ~ Int {
+		x : Base := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M418() ~ Int {
+		x : Base := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M419() ~ Int {
+		x : Base;
+		x := @no ? @pup : @dog;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M420() ~ Int {
+		x : Base;
+		x := @no ? @pup : @animal;
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M421() ~ Int {
+		x : Base;
+		x := @no ? @dog : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M422() ~ Int {
+		x : Base;
+		x := @no ? Nil : @animalCat->As(Dog)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M423() ~ Int {
+		x : Base;
+		x := @yes ? Nil : @held2->As(Puppy)->Me();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M424_r() ~ Base {
+		return @yes ? @held2->As(Puppy)->Me() : @animalCat->As(Dog)->Me();
+	}
+	method : public : M424() ~ Int {
+		x := M424_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M425_r() ~ Base {
+		return @no ? @held2->As(Puppy)->Me() : @dog;
+	}
+	method : public : M425() ~ Int {
+		x := M425_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M426_r() ~ Base {
+		return @no ? @pup : @dog;
+	}
+	method : public : M426() ~ Int {
+		x := M426_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M427_r() ~ Base {
+		return @no ? @pup : @animal;
+	}
+	method : public : M427() ~ Int {
+		x := M427_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M428_r() ~ Base {
+		return @no ? @dog : @held2->As(Puppy)->Me();
+	}
+	method : public : M428() ~ Int {
+		x := M428_r();
+		if(x = Nil) {
+			return 1;
+		};
+		return 1;
+	}
+	method : public : M429() ~ Int {
+		@fBase := @yes ? @animal->As(Dog)->Me() : Nil;
+		return 1;
+	}
+	method : public : M430() ~ Int {
+		@fBase := @yes ? @held2->As(Puppy)->Me() : @pup;
+		return 1;
+	}
+	method : public : M431() ~ Int {
+		@fBase := @no ? @pup : @animal->As(Dog)->Me();
+		return 1;
+	}
+	method : public : M432() ~ Int {
+		@fBase := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M433() ~ Int {
+		@fBase := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M434() ~ Int {
+		@eBase[0] := @no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me();
+		return 1;
+	}
+	method : public : M435() ~ Int {
+		@eBase[0] := @yes ? @pup : @pup;
+		return 1;
+	}
+	method : public : M436() ~ Int {
+		@eBase[0] := @no ? @pup : @dog;
+		return 1;
+	}
+	method : public : M437() ~ Int {
+		@eBase[0] := @no ? @pup : @animal;
+		return 1;
+	}
+	method : public : M438() ~ Int {
+		@eBase[0] := @no ? @dog : @held2->As(Puppy)->Me();
+		return 1;
+	}
+}
+
+class ChoiceAskedClass {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		m := M->New();
+		Show("ReviewNilInSecond", m?->ReviewNilInSecond(), 1, "@no ? @pup : (@yes ? @dog : Nil)");
+		Show("ReviewNilInFirst", m?->ReviewNilInFirst(), 1, "@yes ? (@no ? @pup : @dog) : Nil");
+		Show("SiblingsAsParent", m?->SiblingsAsParent(), 1, "@no ? @cat : @dog");
+		Show("SiblingsAsInterface", m?->SiblingsAsInterface(), 1, "@yes ? @cat : @pup");
+		Show("SiblingsAsBase", m?->SiblingsAsBase(), 1, "@no ? @pup : (@no ? @dog : @cat)");
+		Show("SiblingsCoalesce", m?->SiblingsCoalesce(), 1, "@nonePup ?? @cat");
+		Show("InferredChainSecond", m?->InferredChainSecond(), 1, "@no ? @pup : @h->Self()->GetPup()");
+		Show("InferredChainSecondNoPuppy", m?->InferredChainSecondNoPuppy(), 0, "@no ? @pup : @h->Self()->GetDog()");
+		Show("InferredReceiverCastKept", m?->InferredReceiverCastKept(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("InferredReceiverCastPasses", m?->InferredReceiverCastPasses(), 1, "@no ? @dog : @animal->As(Dog)->Me()");
+		Show("InferredInnerOfFirstClass", m?->InferredInnerOfFirstClass(), 1, "@no ? @dog : (@no ? @pup : @dog)");
+		Show("InferredInnerNoPuppy", m?->InferredInnerNoPuppy(), 0, "@no ? @pup : (@yes ? @dog : @pup)");
+		Show("InferredCoalesceChain", m?->InferredCoalesceChain(), 1, "@noneDog ?? @h->Self()->GetPup()");
+		Show("InferredCoalesceChainNoPuppy", m?->InferredCoalesceChainNoPuppy(), 0, "@nonePup ?? @h->Self()->GetDog()");
+		Show("InferredCoalesceInSecond", m?->InferredCoalesceInSecond(), 1, "@no ? @dog : (@nonePup ?? @dog)");
+		Show("M0 Declared Dog", m?->M0(), 1, "@no ? @pup : (@nonePup ?? @dog)");
+		Show("M1 Declared Dog", m?->M1(), 1, "@yes ? @dog : (@noneDog ?? @pup)");
+		Show("M2 Declared Dog", m?->M2(), 0, "@no ? @namedDog->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M3 Declared Dog", m?->M3(), 0, "@no ? @namedCat->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M4 Declared Dog", m?->M4(), 0, "@no ? @namedCat->As(Dog) : @animalCat->As(Dog)->Me()");
+		Show("M5 Declared Dog", m?->M5(), 1, "@no ? GetPup() : @namedDog");
+		Show("M6 Declared Dog", m?->M6(), 1, "@yes ? (@nonePup ?? @dog) : @animalCat");
+		Show("M7 Declared Dog", m?->M7(), 1, "@yes ? (@nonePup ?? @dog) : @h->Self()->GetPup()");
+		Show("M8 Declared Dog", m?->M8(), 1, "@no ? @held2->As(Puppy)->Me() : @animal");
+		Show("M9 Declared Animal", m?->M9(), 1, "@no ? @held : @namedDog->As(Dog)");
+		Show("M10 Declared Animal", m?->M10(), 1, "@no ? @cat : @h->Self()->GetAnimal()->As(Dog)");
+		Show("M11 Declared Animal", m?->M11(), 0, "@yes ? @namedCat->As(Dog) : @animalCat");
+		Show("M12 Declared Animal", m?->M12(), 0, "@no ? @namedCat->As(Dog) : @held2->As(Puppy)->Me()");
+		Show("M13 Declared Animal", m?->M13(), 1, "@no ? @h->Self()->GetPup() : @namedDog");
+		Show("M14 Declared Animal", m?->M14(), 1, "@no ? @h->Self()->GetPup() : @namedDog->As(Dog)");
+		Show("M15 Declared Animal", m?->M15(), 0, "@yes ? @h->Self()->GetAnimalCat()->As(Dog) : @cat");
+		Show("M16 Declared Animal", m?->M16(), 1, "@no ? @h->Self()->GetAnimalCat()->As(Dog) : @namedDog");
+		Show("M17 Declared Animal", m?->M17(), 1, "@yes ? (@nonePup ?? @dog) : @namedDog");
+		Show("M18 Declared Named", m?->M18(), 1, "@no ? @held : (@nonePup ?? @dog)");
+		Show("M19 Declared Named", m?->M19(), 1, "@no ? @cat : (@pup ?? @dog)");
+		Show("M20 Declared Named", m?->M20(), 0, "@no ? @namedDog->As(Dog) : @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M21 Declared Named", m?->M21(), 1, "@yes ? @h->Self()->GetAnimal()->As(Dog) : @animal");
+		Show("M22 Declared Named", m?->M22(), 0, "@yes ? @h->Self()->GetAnimalCat()->As(Dog) : GetDog()");
+		Show("M23 Declared Named", m?->M23(), 0, "@yes ? @held2->As(Puppy)->Me() : GetPup()");
+		Show("M24 Declared Base", m?->M24(), 1, "@yes ? @pup : @h->Self()->GetDog()");
+		Show("M25 Declared Base", m?->M25(), 1, "@no ? @held : (@nonePup ?? @dog)");
+		Show("M26 Declared Base", m?->M26(), 0, "@no ? @namedDog : @animalCat->As(Dog)->Me()");
+		Show("M27 Declared Base", m?->M27(), 0, "@yes ? @namedCat->As(Dog) : (@nonePup ?? @dog)");
+		Show("M28 Declared Base", m?->M28(), 1, "@no ? @dog->As(Puppy) : @dog");
+		Show("M29 Declared Base", m?->M29(), 0, "@yes ? @h->Self()->GetAnimalCat()->As(Dog) : @h->Self()->GetAnimal()->As(Dog)");
+		Show("M30 Declared Dog", m?->M30(), 1, "@no ? @pup : (@no ? @pup : @pup)");
+		Show("M31 Declared Dog", m?->M31(), 1, "@no ? (@no ? @pup : @dog) : @dog");
+		Show("M32 Declared Dog", m?->M32(), 1, "@yes ? (@no ? @pup : @dog) : Nil");
+		Show("M33 Declared Dog", m?->M33(), 1, "@no ? (@no ? @dog : Nil) : @dog");
+		Show("M34 Declared Dog", m?->M34(), 1, "@no ? Nil : (@no ? @pup : @dog)");
+		Show("M35 Declared Dog", m?->M35(), 0, "@yes ? (@no ? Nil : @namedCat->As(Dog)) : @namedCat->As(Dog)");
+		Show("M36 Declared Dog", m?->M36(), 1, "@no ? @namedCat->As(Dog) : (@no ? @pup : @dog)");
+		Show("M37 Declared Dog", m?->M37(), 0, "@no ? @namedCat->As(Dog) : (@no ? @dog : @namedCat->As(Dog))");
+		Show("M38 Declared Dog", m?->M38(), 1, "@yes ? (@no ? @pup : @dog) : (@no ? Nil : @dog)");
+		Show("M39 Declared Dog", m?->M39(), 1, "@no ? (@no ? @pup : @namedCat->As(Dog)) : (@no ? @pup : @dog)");
+		Show("M40 Declared Dog", m?->M40(), 1, "@yes ? (@yes ? @pup : @namedCat->As(Dog)) : (@yes ? @namedCat->As(Dog) : @namedCat->As(Dog))");
+		Show("M41 Declared Dog", m?->M41(), 0, "@no ? (@no ? @dog : @pup) : (@yes ? @namedCat->As(Dog) : @pup)");
+		Show("M42 Declared Named", m?->M42(), 1, "@no ? (@yes ? @pup : @pup) : @dog");
+		Show("M43 Declared Named", m?->M43(), 1, "@no ? (@no ? @pup : Nil) : @dog");
+		Show("M44 Declared Named", m?->M44(), 1, "@no ? (@yes ? @dog : @pup) : Nil");
+		Show("M45 Declared Named", m?->M45(), 1, "@yes ? @dog : (@no ? @namedCat->As(Dog) : Nil)");
+		Show("M46 Declared Named", m?->M46(), 1, "@no ? Nil : (@no ? @pup : @dog)");
+		Show("M47 Declared Named", m?->M47(), 0, "@no ? (@yes ? Nil : @dog) : @namedCat->As(Dog)");
+		Show("M48 Declared Named", m?->M48(), 1, "@no ? @namedCat->As(Dog) : (@no ? @pup : @dog)");
+		Show("M49 Declared Named", m?->M49(), 0, "@yes ? @namedCat->As(Dog) : (@no ? @dog : Nil)");
+		Show("M50 Declared Named", m?->M50(), 1, "@yes ? (@no ? @pup : @dog) : (@yes ? @pup : @dog)");
+		Show("M51 Declared Named", m?->M51(), 1, "@yes ? (@no ? @pup : @dog) : (@no ? Nil : @namedCat->As(Dog))");
+		Show("M52 Declared Named", m?->M52(), 0, "@yes ? (@no ? Nil : @namedCat->As(Dog)) : (@no ? Nil : Nil)");
+		Show("M53 Declared Named", m?->M53(), 1, "@no ? (@yes ? @namedCat->As(Dog) : @pup) : (@no ? @dog : Nil)");
+		Show("M54 Declared Dog", m?->M54(), 1, "@no ? @pup : (@no ? @pup : (@no ? @pup : @dog))");
+		Show("M55 Declared Dog", m?->M55(), 1, "@no ? (@yes ? (@yes ? @pup : @dog) : @dog) : @dog");
+		Show("M56 Declared Dog", m?->M56(), 1, "@no ? (@yes ? @pup : (@no ? @dog : Nil)) : @dog");
+		Show("M57 Declared Dog", m?->M57(), 1, "@no ? (@no ? @pup : (@no ? Nil : @pup)) : @dog");
+		Show("M58 Declared Dog", m?->M58(), 1, "@yes ? (@no ? @pup : (@no ? Nil : @pup)) : Nil");
+		Show("M59 Declared Dog", m?->M59(), 1, "@no ? @dog : (@no ? @pup : (@no ? @pup : @dog))");
+		Show("M60 Declared Dog", m?->M60(), 1, "@no ? (@no ? (@no ? @dog : @dog) : @pup) : @pup");
+		Show("M61 Declared Dog", m?->M61(), 1, "@yes ? (@no ? (@yes ? Nil : @pup) : @dog) : Nil");
+		Show("M62 Declared Dog", m?->M62(), 1, "@yes ? Nil : (@no ? @dog : (@no ? Nil : Nil))");
+		Show("M63 Assigned Dog", m?->M63(), 1, "@no ? @pup : (@nonePup ?? @dog)");
+		Show("M64 Assigned Dog", m?->M64(), 0, "@no ? @dog : @namedCat->As(Dog)");
+		Show("M65 Assigned Dog", m?->M65(), 1, "@yes ? @h->Self()->GetDog() : @dog");
+		Show("M66 Assigned Dog", m?->M66(), 1, "@no ? @h->Self()->GetDog() : (@nonePup ?? @dog)");
+		Show("M67 Assigned Dog", m?->M67(), 1, "@no ? (@no ? @pup : @dog) : @dog");
+		Show("M68 Assigned Dog", m?->M68(), 1, "@yes ? Nil : (@no ? @pup : @pup)");
+		Show("M69 Assigned Dog", m?->M69(), 1, "@no ? Nil : (@no ? @pup : @dog)");
+		Show("M70 Field Dog", m?->M70(), 1, "@yes ? (@nonePup ?? @dog) : @dog");
+		Show("M71 Field Dog", m?->M71(), 1, "@yes ? (@nonePup ?? @dog) : Nil");
+		Show("M72 Field Dog", m?->M72(), 0, "@no ? (@nonePup ?? @dog) : @namedCat->As(Dog)");
+		Show("M73 Field Dog", m?->M73(), 1, "@yes ? @h->Self()->GetDog() : @namedCat->As(Dog)");
+		Show("M74 Field Dog", m?->M74(), 1, "@no ? (@yes ? @pup : @pup) : @dog");
+		Show("M75 Field Dog", m?->M75(), 1, "@no ? @dog : (@no ? @dog : @pup)");
+		Show("M76 Field Dog", m?->M76(), 1, "@no ? (@yes ? Nil : @pup) : @dog");
+		Show("M77 Element Dog", m?->M77(), 1, "@no ? @dog : @held");
+		Show("M78 Element Dog", m?->M78(), 1, "@no ? @dog : (@nonePup ?? @dog)");
+		Show("M79 Element Dog", m?->M79(), 0, "@yes ? @namedCat->As(Dog) : @h->Self()->GetDog()");
+		Show("M80 Element Dog", m?->M80(), 1, "@yes ? (@nonePup ?? @dog) : Nil");
+		Show("M81 Element Dog", m?->M81(), 1, "@no ? (@no ? @pup : @pup) : @dog");
+		Show("M82 Element Dog", m?->M82(), 1, "@no ? @pup : (@no ? @pup : @dog)");
+		Show("M83 Element Dog", m?->M83(), 1, "@no ? (@no ? @dog : @dog) : Nil");
+		Show("M84 Argument Dog", m?->M84(), 1, "@no ? @namedCat->As(Dog) : @dog");
+		Show("M85 Argument Dog", m?->M85(), 0, "@no ? (@nonePup ?? @dog) : @namedCat->As(Dog)");
+		Show("M86 Argument Dog", m?->M86(), 1, "@yes ? (@nonePup ?? @dog) : (@nonePup ?? @dog)");
+		Show("M87 Argument Dog", m?->M87(), 1, "@no ? @h->Self()->GetDog() : (@nonePup ?? @dog)");
+		Show("M88 Argument Dog", m?->M88(), 1, "@no ? (@no ? Nil : @pup) : @dog");
+		Show("M89 Argument Dog", m?->M89(), 1, "@no ? Nil : (@no ? @pup : @dog)");
+		Show("M90 Argument Dog", m?->M90(), 1, "@no ? Nil : (@no ? @dog : @pup)");
+		Show("M91 Return Dog", m?->M91(), 1, "@yes ? @dog : (@nonePup ?? @dog)");
+		Show("M92 Return Dog", m?->M92(), 1, "@no ? @dog : (@nonePup ?? @dog)");
+		Show("M93 Return Dog", m?->M93(), 0, "@no ? @namedCat->As(Dog) : @namedCat->As(Dog)");
+		Show("M94 Return Dog", m?->M94(), 1, "@yes ? (@nonePup ?? @dog) : Nil");
+		Show("M95 Return Dog", m?->M95(), 1, "@no ? (@no ? @pup : @pup) : @pup");
+		Show("M96 Return Dog", m?->M96(), 1, "@yes ? (@no ? @pup : @dog) : @dog");
+		Show("M97 Assigned Named", m?->M97(), 0, "@no ? @pup : @namedCat->As(Dog)");
+		Show("M98 Assigned Named", m?->M98(), 1, "@no ? (@nonePup ?? @dog) : @dog");
+		Show("M99 Assigned Named", m?->M99(), 1, "@no ? (@nonePup ?? @dog) : (@nonePup ?? @dog)");
+		Show("M100 Assigned Named", m?->M100(), 1, "@yes ? @h->Self()->GetDog() : @namedCat->As(Dog)");
+		Show("M101 Assigned Named", m?->M101(), 1, "@yes ? (@yes ? @pup : @dog) : @dog");
+		Show("M102 Assigned Named", m?->M102(), 1, "@no ? (@yes ? Nil : @pup) : @dog");
+		Show("M103 Field Named", m?->M103(), 0, "@yes ? @namedCat->As(Dog) : @dog");
+		Show("M104 Field Named", m?->M104(), 1, "@yes ? (@nonePup ?? @dog) : @pup");
+		Show("M105 Field Named", m?->M105(), 1, "@yes ? (@nonePup ?? @dog) : @held");
+		Show("M106 Field Named", m?->M106(), 1, "@yes ? @h->Self()->GetDog() : @dog");
+		Show("M107 Field Named", m?->M107(), 1, "@no ? (@yes ? @pup : @dog) : @dog");
+		Show("M108 Field Named", m?->M108(), 1, "@yes ? (@yes ? Nil : @dog) : @pup");
+		Show("M109 Element Named", m?->M109(), 1, "@no ? @dog : (@nonePup ?? @dog)");
+		Show("M110 Element Named", m?->M110(), 1, "@no ? @held : (@nonePup ?? @dog)");
+		Show("M111 Element Named", m?->M111(), 0, "@yes ? @namedCat->As(Dog) : @dog");
+		Show("M112 Element Named", m?->M112(), 1, "@no ? @namedCat->As(Dog) : @dog");
+		Show("M113 Element Named", m?->M113(), 1, "@no ? @pup : (@no ? @pup : @dog)");
+		Show("M114 Element Named", m?->M114(), 1, "@no ? (@no ? @pup : @dog) : @dog");
+		Show("M115 Element Named", m?->M115(), 1, "@no ? (@yes ? Nil : @dog) : @pup");
+		Show("M116 Argument Named", m?->M116(), 1, "@no ? @pup : (@nonePup ?? @dog)");
+		Show("M117 Argument Named", m?->M117(), 0, "@yes ? @namedCat->As(Dog) : @pup");
+		Show("M118 Argument Named", m?->M118(), 1, "@no ? @namedCat->As(Dog) : (@nonePup ?? @dog)");
+		Show("M119 Argument Named", m?->M119(), 1, "@yes ? @h->Self()->GetDog() : @pup");
+		Show("M120 Argument Named", m?->M120(), 1, "@yes ? (@no ? @pup : @dog) : Nil");
+		Show("M121 Argument Named", m?->M121(), 1, "@no ? (@yes ? Nil : @pup) : @dog");
+		Show("M122 Argument Named", m?->M122(), 1, "@no ? Nil : (@no ? @pup : Nil)");
+		Show("M123 Return Named", m?->M123(), 1, "@no ? @pup : (@nonePup ?? @dog)");
+		Show("M124 Return Named", m?->M124(), 1, "@yes ? Nil : (@nonePup ?? @dog)");
+		Show("M125 Return Named", m?->M125(), 1, "@no ? (@nonePup ?? @dog) : (@nonePup ?? @dog)");
+		Show("M126 Return Named", m?->M126(), 0, "@no ? @h->Self()->GetDog() : @namedCat->As(Dog)");
+		Show("M127 Return Named", m?->M127(), 1, "@no ? (@yes ? @pup : @dog) : @dog");
+		Show("M128 Return Named", m?->M128(), 1, "@no ? (@yes ? @dog : @pup) : Nil");
+		Show("M129 Return Named", m?->M129(), 1, "@no ? (@no ? Nil : @pup) : @dog");
+		Show("M130 Declared Dog", m?->M130(), 1, "@nonePup ?? @dog");
+		Show("M131 Declared Dog", m?->M131(), 1, "@nonePup ?? @animal");
+		Show("M132 Declared Dog", m?->M132(), 1, "@nonePup ?? @h->Self()->GetDog()");
+		Show("M133 Declared Dog", m?->M133(), 1, "@nonePup ?? (@pup ?? @dog)");
+		Show("M134 Declared Dog", m?->M134(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M135 Declared Dog", m?->M135(), 0, "@noneAnimal ?? @animalCat");
+		Show("M136 Declared Dog", m?->M136(), 1, "@noneAnimal ?? (@nonePup ?? @dog)");
+		Show("M137 Declared Dog", m?->M137(), 1, "@held ?? @namedDog");
+		Show("M138 Declared Dog", m?->M138(), 0, "@animalCat ?? (@pup ?? @dog)");
+		Show("M139 Assigned Dog", m?->M139(), 1, "@nonePup ?? @dog");
+		Show("M140 Assigned Dog", m?->M140(), 1, "@nonePup ?? @namedDog");
+		Show("M141 Assigned Dog", m?->M141(), 1, "@nonePup ?? (@nonePup ?? @dog)");
+		Show("M142 Assigned Dog", m?->M142(), 1, "@nonePup ?? @animal->As(Dog)->Me()");
+		Show("M143 Assigned Dog", m?->M143(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M144 Assigned Dog", m?->M144(), 1, "@noneAnimal ?? GetDog()");
+		Show("M145 Assigned Dog", m?->M145(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M146 Assigned Dog", m?->M146(), 1, "@pup ?? @dog");
+		Show("M147 Assigned Dog", m?->M147(), 0, "@animalCat ?? @namedDog");
+		Show("M148 Return Dog", m?->M148(), 1, "@nonePup ?? @namedDog");
+		Show("M149 Return Dog", m?->M149(), 1, "@nonePup ?? @namedDog->As(Dog)");
+		Show("M150 Return Dog", m?->M150(), 1, "@nonePup ?? @animal->As(Dog)->Me()");
+		Show("M151 Return Dog", m?->M151(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M152 Return Dog", m?->M152(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M153 Return Dog", m?->M153(), 0, "@noneAnimal ?? @animalCat");
+		Show("M154 Return Dog", m?->M154(), 0, "@noneAnimal ?? @dog->As(Puppy)");
+		Show("M155 Return Dog", m?->M155(), 1, "@pup ?? (@nonePup ?? @dog)");
+		Show("M156 Return Dog", m?->M156(), 1, "@held ?? @animalCat");
+		Show("M157 Argument Dog", m?->M157(), 1, "@nonePup ?? @dog");
+		Show("M158 Argument Dog", m?->M158(), 1, "@nonePup ?? @animal");
+		Show("M159 Argument Dog", m?->M159(), 0, "@nonePup ?? @dog->As(Puppy)");
+		Show("M160 Argument Dog", m?->M160(), 1, "@nonePup ?? @animal->As(Dog)->Me()");
+		Show("M161 Argument Dog", m?->M161(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M162 Argument Dog", m?->M162(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M163 Argument Dog", m?->M163(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M164 Argument Dog", m?->M164(), 1, "@held ?? (@noneDog ?? @pup)");
+		Show("M165 Argument Dog", m?->M165(), 1, "@held ?? @animalCat->As(Dog)->Me()");
+		Show("M166 Field Dog", m?->M166(), 1, "@nonePup ?? @animal");
+		Show("M167 Field Dog", m?->M167(), 1, "@nonePup ?? (@nonePup ?? @dog)");
+		Show("M168 Field Dog", m?->M168(), 1, "@nonePup ?? @animal->As(Dog)->Me()");
+		Show("M169 Field Dog", m?->M169(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M170 Field Dog", m?->M170(), 0, "@noneAnimal ?? @cat");
+		Show("M171 Field Dog", m?->M171(), 0, "@noneAnimal ?? @animalCat");
+		Show("M172 Field Dog", m?->M172(), 1, "@pup ?? @animalCat");
+		Show("M173 Field Dog", m?->M173(), 1, "@pup ?? GetDog()");
+		Show("M174 Field Dog", m?->M174(), 0, "@animalCat ?? @pup");
+		Show("M175 Element Dog", m?->M175(), 1, "@nonePup ?? @dog");
+		Show("M176 Element Dog", m?->M176(), 1, "@nonePup ?? @animal");
+		Show("M177 Element Dog", m?->M177(), 0, "@nonePup ?? @animalCat");
+		Show("M178 Element Dog", m?->M178(), 1, "@nonePup ?? @namedDog");
+		Show("M179 Element Dog", m?->M179(), 1, "@nonePup ?? Nil");
+		Show("M180 Element Dog", m?->M180(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M181 Element Dog", m?->M181(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M182 Element Dog", m?->M182(), 0, "@noneAnimal ?? @animalCat");
+		Show("M183 Element Dog", m?->M183(), 1, "@animal ?? @animalCat");
+		Show("M184 Declared Animal", m?->M184(), 1, "@nonePup ?? @namedDog");
+		Show("M185 Declared Animal", m?->M185(), 0, "@nonePup ?? @dog->As(Puppy)");
+		Show("M186 Declared Animal", m?->M186(), 1, "@nonePup ?? GetDog()");
+		Show("M187 Declared Animal", m?->M187(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M188 Declared Animal", m?->M188(), 1, "@noneAnimal ?? GetPup()");
+		Show("M189 Declared Animal", m?->M189(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M190 Declared Animal", m?->M190(), 1, "@noneAnimal ?? (@nonePup ?? @dog)");
+		Show("M191 Declared Animal", m?->M191(), 1, "@pup ?? @namedDog");
+		Show("M192 Return Animal", m?->M192(), 1, "@nonePup ?? @cat");
+		Show("M193 Return Animal", m?->M193(), 1, "@nonePup ?? @namedDog");
+		Show("M194 Return Animal", m?->M194(), 1, "@noneDog ?? @animalCat");
+		Show("M195 Return Animal", m?->M195(), 0, "@noneDog ?? @animalCat->As(Dog)->Me()");
+		Show("M196 Return Animal", m?->M196(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M197 Return Animal", m?->M197(), 1, "@noneAnimal ?? Nil");
+		Show("M198 Return Animal", m?->M198(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M199 Return Animal", m?->M199(), 1, "@pup ?? @namedDog");
+		Show("M200 Declared Named", m?->M200(), 1, "@nonePup ?? @cat");
+		Show("M201 Declared Named", m?->M201(), 1, "@nonePup ?? @namedDog->As(Dog)");
+		Show("M202 Declared Named", m?->M202(), 0, "@nonePup ?? @animalCat->As(Dog)->Me()");
+		Show("M203 Declared Named", m?->M203(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M204 Declared Named", m?->M204(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M205 Declared Named", m?->M205(), 1, "@animalCat ?? (@noneDog ?? @pup)");
+		Show("M206 Assigned Named", m?->M206(), 1, "@nonePup ?? @cat");
+		Show("M207 Assigned Named", m?->M207(), 0, "@nonePup ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M208 Assigned Named", m?->M208(), 1, "@noneDog ?? Nil");
+		Show("M209 Assigned Named", m?->M209(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M210 Assigned Named", m?->M210(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M211 Assigned Named", m?->M211(), 1, "@held ?? @cat");
+		Show("M212 Return Named", m?->M212(), 1, "@nonePup ?? @h->Self()->GetAnimal()->As(Dog)");
+		Show("M213 Return Named", m?->M213(), 0, "@nonePup ?? @animalCat->As(Dog)->Me()");
+		Show("M214 Return Named", m?->M214(), 1, "@noneDog ?? @animalCat");
+		Show("M215 Return Named", m?->M215(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M216 Return Named", m?->M216(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M217 Return Named", m?->M217(), 1, "@pup ?? @animal");
+		Show("M218 Argument Named", m?->M218(), 1, "@nonePup ?? @namedDog");
+		Show("M219 Argument Named", m?->M219(), 0, "@nonePup ?? @dog->As(Puppy)");
+		Show("M220 Argument Named", m?->M220(), 1, "@nonePup ?? @h->Self()->GetDog()");
+		Show("M221 Argument Named", m?->M221(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M222 Argument Named", m?->M222(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M223 Argument Named", m?->M223(), 1, "@pup ?? (@pup ?? @dog)");
+		Show("M224 Field Named", m?->M224(), 0, "@nonePup ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M225 Field Named", m?->M225(), 1, "@noneDog ?? @cat");
+		Show("M226 Field Named", m?->M226(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M227 Field Named", m?->M227(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M228 Field Named", m?->M228(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M229 Field Named", m?->M229(), 1, "@noneAnimal ?? (@noneDog ?? @pup)");
+		Show("M230 Element Named", m?->M230(), 1, "@noneDog ?? @cat");
+		Show("M231 Element Named", m?->M231(), 0, "@noneDog ?? @dog->As(Puppy)");
+		Show("M232 Element Named", m?->M232(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M233 Element Named", m?->M233(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M234 Element Named", m?->M234(), 1, "@pup ?? @cat");
+		Show("M235 Element Named", m?->M235(), 1, "@held ?? @namedDog->As(Dog)");
+		Show("M236 Declared Base", m?->M236(), 1, "@nonePup ?? @animal");
+		Show("M237 Declared Base", m?->M237(), 0, "@nonePup ?? @animalCat->As(Dog)->Me()");
+		Show("M238 Declared Base", m?->M238(), 1, "@noneDog ?? @dog");
+		Show("M239 Declared Base", m?->M239(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M240 Declared Base", m?->M240(), 0, "@noneDog ?? @held2->As(Puppy)->Me()");
+		Show("M241 Declared Base", m?->M241(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M242 Return Base", m?->M242(), 1, "@nonePup ?? @h->Self()->GetAnimal()->As(Dog)");
+		Show("M243 Return Base", m?->M243(), 0, "@noneDog ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M244 Return Base", m?->M244(), 0, "@noneAnimal ?? @dog->As(Puppy)");
+		Show("M245 Return Base", m?->M245(), 0, "@noneAnimal ?? @h->Self()->GetAnimalCat()->As(Dog)");
+		Show("M246 Return Base", m?->M246(), 1, "@noneAnimal ?? (@nonePup ?? @dog)");
+		Show("M247 Return Base", m?->M247(), 1, "@animalCat ?? @h->Self()->GetPup()");
+		Show("M248 Declared Dog", m?->M248(), 1, "@nonePup ?? (@nonePup ?? @dog)");
+		Show("M249 Declared Dog", m?->M249(), 1, "@nonePup ?? (@animal ?? @animal)");
+		Show("M250 Declared Dog", m?->M250(), 1, "@nonePup ?? (@no ? @pup : @dog)");
+		Show("M251 Declared Dog", m?->M251(), 1, "@no ? @dog : (@nonePup ?? @animal)");
+		Show("M252 Return Dog", m?->M252(), 1, "@yes ? @dog : (@nonePup ?? (@no ? @animalCat : @dog))");
+		Show("M253 Declared Dog", m?->M253(), 1, "@no ? (@nonePup ?? Nil) : @animal");
+		Show("M254 Declared Dog", m?->M254(), 1, "@yes ? (@nonePup ?? @animal) : @animalCat");
+		Show("M255 Declared Dog", m?->M255(), 1, "@noneDog ?? (@nonePup ?? @dog)");
+		Show("M256 Declared Dog", m?->M256(), 0, "@noneDog ?? (@noneAnimal ?? @animalCat)");
+		Show("M257 Declared Dog", m?->M257(), 1, "@noneDog ?? (@held ?? @namedCat->As(Dog))");
+		Show("M258 Declared Dog", m?->M258(), 1, "@noneDog ?? (@no ? @pup : @dog)");
+		Show("M259 Declared Dog", m?->M259(), 1, "@noneDog ?? (@no ? @pup : @animal)");
+		Show("M260 Declared Dog", m?->M260(), 1, "@noneDog ?? (@no ? @dog : @pup)");
+		Show("M261 Return Dog", m?->M261(), 1, "@no ? @dog : (@noneDog ?? (@yes ? @pup : @dog))");
+		Show("M262 Declared Dog", m?->M262(), 1, "@no ? (@noneDog ?? @dog) : Nil");
+		Show("M263 Declared Dog", m?->M263(), 1, "@yes ? @dog : (@noneDog ?? Nil)");
+		Show("M264 Declared Dog", m?->M264(), 0, "@yes ? @animalCat : (@noneDog ?? @pup)");
+		Show("M265 Declared Dog", m?->M265(), 0, "@noneDog ?? (@yes ? @animalCat : @namedCat->As(Dog))");
+		Show("M266 Declared Dog", m?->M266(), 0, "@yes ? (@noneDog ?? @animalCat->As(Dog)->Me()) : @pup");
+		Show("M267 Declared Dog", m?->M267(), 1, "@noneAnimal ?? (@nonePup ?? @animal)");
+		Show("M268 Declared Dog", m?->M268(), 1, "@noneAnimal ?? (@noneDog ?? @pup)");
+		Show("M269 Declared Dog", m?->M269(), 0, "@noneAnimal ?? (@animalCat ?? @animalCat->As(Dog)->Me())");
+		Show("M270 Declared Dog", m?->M270(), 1, "@noneAnimal ?? (@no ? @pup : @dog)");
+		Show("M271 Declared Dog", m?->M271(), 0, "@noneAnimal ?? (@no ? Nil : @animalCat)");
+		Show("M272 Declared Dog", m?->M272(), 0, "@no ? (@noneAnimal ?? Nil) : @animalCat");
+		Show("M273 Declared Dog", m?->M273(), 0, "@noneAnimal ?? (@yes ? @namedCat->As(Dog) : @animalCat)");
+		Show("M274 Return Dog", m?->M274(), 0, "@no ? @animalCat : (@noneAnimal ?? (@yes ? @animalCat : @animalCat))");
+		Show("M275 Declared Dog", m?->M275(), 1, "@no ? @pup : (@pup ?? @animalCat->As(Dog)->Me())");
+		Show("M276 Declared Dog", m?->M276(), 1, "@no ? (@pup ?? @dog) : @dog");
+		Show("M277 Declared Dog", m?->M277(), 1, "@no ? (@pup ?? Nil) : @dog");
+		Show("M278 Declared Dog", m?->M278(), 1, "@yes ? (@pup ?? @animalCat) : @dog");
+		Show("M279 Declared Dog", m?->M279(), 1, "@held ?? (@yes ? Nil : @animalCat->As(Dog)->Me())");
+		Show("M280 Declared Dog", m?->M280(), 0, "@animalCat ?? (@noneAnimal ?? @animalCat)");
+		Show("M281 Declared Dog", m?->M281(), 0, "@yes ? @namedCat->As(Dog) : (@animalCat ?? @animal)");
+		Show("M282 Return Dog", m?->M282(), 0, "@no ? @namedCat->As(Dog) : (@animalCat ?? (@yes ? @animal : @namedCat->As(Dog)))");
+		Show("M283 Declared Dog", m?->M283(), 0, "@yes ? @animalCat : (@animalCat ?? @dog)");
+		Show("M284 Return Dog", m?->M284(), 1, "@no ? @pup : (@animal ?? (@yes ? @pup : @pup))");
+		Show("M285 Declared Dog", m?->M285(), 1, "@no ? @pup : (@animal ?? Nil)");
+		Show("M286 Return Dog", m?->M286(), 1, "@no ? @pup : (@animal ?? (@yes ? @animal : @pup))");
+		Show("M287 Declared Dog", m?->M287(), 0, "@no ? (@animal ?? @animal) : @animalCat");
+		Show("M288 Return Dog", m?->M288(), 0, "@yes ? @animalCat : (@animal ?? (@no ? @animalCat->As(Dog)->Me() : @animalCat))");
+		Show("M289 Declared Animal", m?->M289(), 0, "@nonePup ?? (@nonePup ?? @animalCat->As(Dog)->Me())");
+		Show("M290 Declared Animal", m?->M290(), 1, "@nonePup ?? (@animalCat ?? @animalCat->As(Dog)->Me())");
+		Show("M291 Declared Animal", m?->M291(), 1, "@nonePup ?? (@animal ?? @pup)");
+		Show("M292 Declared Animal", m?->M292(), 1, "@nonePup ?? (@no ? @namedCat->As(Dog) : @animalCat)");
+		Show("M293 Declared Animal", m?->M293(), 1, "@yes ? (@nonePup ?? @animal) : @pup");
+		Show("M294 Declared Animal", m?->M294(), 1, "@yes ? (@nonePup ?? @animal) : @dog");
+		Show("M295 Return Animal", m?->M295(), 0, "@no ? @animalCat : (@nonePup ?? (@yes ? @namedCat->As(Dog) : @animalCat))");
+		Show("M296 Declared Animal", m?->M296(), 1, "@no ? @animalCat : (@nonePup ?? @animal)");
+		Show("M297 Declared Animal", m?->M297(), 0, "@nonePup ?? (@yes ? @animalCat->As(Dog)->Me() : Nil)");
+		Show("M298 Declared Animal", m?->M298(), 0, "@yes ? (@noneDog ?? @namedCat->As(Dog)) : Nil");
+		Show("M299 Declared Animal", m?->M299(), 1, "@noneAnimal ?? (@yes ? @pup : @animalCat->As(Dog)->Me())");
+		Show("M300 Declared Animal", m?->M300(), 1, "@noneAnimal ?? (@no ? @dog : @animalCat)");
+		Show("M301 Return Animal", m?->M301(), 1, "@yes ? @animalCat : (@noneAnimal ?? (@no ? @pup : @animalCat))");
+		Show("M302 Declared Animal", m?->M302(), 0, "@no ? @animalCat : (@noneAnimal ?? @animalCat->As(Dog)->Me())");
+		Show("M303 Declared Animal", m?->M303(), 1, "@pup ?? (@noneAnimal ?? @animalCat)");
+		Show("M304 Declared Animal", m?->M304(), 1, "@no ? @dog : (@held ?? @dog)");
+		Show("M305 Return Animal", m?->M305(), 1, "@no ? @pup : (@animalCat ?? (@yes ? Nil : @pup))");
+		Show("M306 Return Animal", m?->M306(), 1, "@no ? @dog : (@animalCat ?? (@yes ? @animal : @dog))");
+		Show("M307 Declared Animal", m?->M307(), 1, "@no ? @namedCat->As(Dog) : (@animalCat ?? Nil)");
+		Show("M308 Declared Animal", m?->M308(), 1, "@yes ? (@animalCat ?? @animalCat->As(Dog)->Me()) : @pup");
+		Show("M309 Declared Named", m?->M309(), 1, "@nonePup ?? (@nonePup ?? @animalCat)");
+		Show("M310 Declared Named", m?->M310(), 1, "@no ? (@nonePup ?? @pup) : @animal");
+		Show("M311 Declared Named", m?->M311(), 1, "@yes ? (@nonePup ?? @dog) : @animalCat");
+		Show("M312 Declared Named", m?->M312(), 0, "@noneDog ?? (@nonePup ?? @namedCat->As(Dog))");
+		Show("M313 Declared Named", m?->M313(), 1, "@noneDog ?? (@animalCat ?? @animalCat->As(Dog)->Me())");
+		Show("M314 Declared Named", m?->M314(), 1, "@noneDog ?? (@no ? @pup : @animal)");
+		Show("M315 Declared Named", m?->M315(), 0, "@noneDog ?? (@no ? @namedCat->As(Dog) : @namedCat->As(Dog))");
+		Show("M316 Declared Named", m?->M316(), 1, "@noneDog ?? (@no ? @namedCat->As(Dog) : @animalCat)");
+		Show("M317 Declared Named", m?->M317(), 1, "@noneAnimal ?? (@nonePup ?? Nil)");
+		Show("M318 Declared Named", m?->M318(), 1, "@yes ? @animal : (@noneAnimal ?? Nil)");
+		Show("M319 Return Named", m?->M319(), 1, "@yes ? Nil : (@pup ?? (@no ? @pup : Nil))");
+		Show("M320 Return Named", m?->M320(), 0, "@yes ? @namedCat->As(Dog) : (@held ?? (@no ? @namedCat->As(Dog) : @namedCat->As(Dog)))");
+		Show("M321 Declared Named", m?->M321(), 0, "@no ? (@held ?? @animalCat) : @animalCat->As(Dog)->Me()");
+		Show("M322 Return Named", m?->M322(), 1, "@no ? @pup : (@animalCat ?? (@yes ? @animal : @pup))");
+		Show("M323 Declared Named", m?->M323(), 1, "@no ? @dog : (@animalCat ?? @animal)");
+		Show("M324 Declared Named", m?->M324(), 1, "@animalCat ?? (@no ? Nil : @dog)");
+		Show("M325 Declared Named", m?->M325(), 1, "@yes ? (@animalCat ?? @animalCat->As(Dog)->Me()) : @dog");
+		Show("M326 Declared Named", m?->M326(), 0, "@yes ? @animalCat->As(Dog)->Me() : (@animalCat ?? @animalCat)");
+		Show("M327 Return Named", m?->M327(), 1, "@no ? @pup : (@animal ?? (@yes ? @namedCat->As(Dog) : @pup))");
+		Show("M328 Declared Named", m?->M328(), 1, "@no ? @pup : (@animal ?? @animalCat)");
+		Show("M329 Declared Dog", m?->M329(), 0, "@yes ? @animalCat->As(Dog)->Me() : @held2->As(Puppy)->Me()");
+		Show("M330 Declared Dog", m?->M330(), 1, "@no ? @held2->As(Puppy)->Me() : Nil");
+		Show("M331 Declared Dog", m?->M331(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M332 Declared Dog", m?->M332(), 1, "@no ? @pup : @dog");
+		Show("M333 Declared Dog", m?->M333(), 1, "@no ? @pup : Nil");
+		Show("M334 Declared Dog", m?->M334(), 1, "@no ? @pup : @animal");
+		Show("M335 Declared Dog", m?->M335(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M336 Assigned Dog", m?->M336(), 0, "@yes ? @held2->As(Puppy)->Me() : @pup");
+		Show("M337 Assigned Dog", m?->M337(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M338 Assigned Dog", m?->M338(), 1, "@yes ? @pup : @dog");
+		Show("M339 Assigned Dog", m?->M339(), 1, "@no ? @pup : @dog");
+		Show("M340 Assigned Dog", m?->M340(), 1, "@no ? @pup : @animal");
+		Show("M341 Assigned Dog", m?->M341(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M342 Assigned Dog", m?->M342(), 1, "@no ? @animal : Nil");
+		Show("M343 Return Dog", m?->M343(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M344 Return Dog", m?->M344(), 0, "@no ? @pup : @held2->As(Puppy)->Me()");
+		Show("M345 Return Dog", m?->M345(), 1, "@no ? @pup : @dog");
+		Show("M346 Return Dog", m?->M346(), 1, "@no ? @pup : @animal");
+		Show("M347 Return Dog", m?->M347(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M348 Return Dog", m?->M348(), 1, "@no ? Nil : @pup");
+		Show("M349 Return Dog", m?->M349(), 1, "@no ? @animal : Nil");
+		Show("M350 Field Dog", m?->M350(), 0, "@yes ? @held2->As(Puppy)->Me() : Nil");
+		Show("M351 Field Dog", m?->M351(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M352 Field Dog", m?->M352(), 1, "@no ? @pup : @dog");
+		Show("M353 Field Dog", m?->M353(), 1, "@no ? @pup : Nil");
+		Show("M354 Field Dog", m?->M354(), 1, "@no ? @pup : @animal");
+		Show("M355 Field Dog", m?->M355(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M356 Field Dog", m?->M356(), 1, "@no ? @animal : Nil");
+		Show("M357 Element Dog", m?->M357(), 1, "@no ? @animalCat->As(Dog)->Me() : @pup");
+		Show("M358 Element Dog", m?->M358(), 0, "@yes ? @held2->As(Puppy)->Me() : @pup");
+		Show("M359 Element Dog", m?->M359(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M360 Element Dog", m?->M360(), 1, "@yes ? @pup : @pup");
+		Show("M361 Element Dog", m?->M361(), 1, "@no ? @pup : @dog");
+		Show("M362 Element Dog", m?->M362(), 1, "@no ? @pup : @animal");
+		Show("M363 Element Dog", m?->M363(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M364 Declared Animal", m?->M364(), 0, "@yes ? @animalCat->As(Dog)->Me() : @animal");
+		Show("M365 Declared Animal", m?->M365(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M366 Declared Animal", m?->M366(), 1, "@no ? @pup : @dog");
+		Show("M367 Declared Animal", m?->M367(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M368 Declared Animal", m?->M368(), 1, "@no ? @dog : @pup");
+		Show("M369 Assigned Animal", m?->M369(), 0, "@yes ? @held2->As(Puppy)->Me() : @animalCat->As(Dog)->Me()");
+		Show("M370 Assigned Animal", m?->M370(), 1, "@no ? @pup : @dog");
+		Show("M371 Assigned Animal", m?->M371(), 1, "@no ? @pup : @animal");
+		Show("M372 Assigned Animal", m?->M372(), 1, "@yes ? @dog : @animal->As(Dog)->Me()");
+		Show("M373 Assigned Animal", m?->M373(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M374 Return Animal", m?->M374(), 0, "@no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me()");
+		Show("M375 Return Animal", m?->M375(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M376 Return Animal", m?->M376(), 1, "@yes ? @pup : @held2->As(Puppy)->Me()");
+		Show("M377 Return Animal", m?->M377(), 1, "@no ? @pup : @dog");
+		Show("M378 Return Animal", m?->M378(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M379 Field Animal", m?->M379(), 0, "@yes ? @animalCat->As(Dog)->Me() : @dog");
+		Show("M380 Field Animal", m?->M380(), 1, "@yes ? @pup : @pup");
+		Show("M381 Field Animal", m?->M381(), 1, "@no ? @pup : @dog");
+		Show("M382 Field Animal", m?->M382(), 1, "@no ? @pup : @animal");
+		Show("M383 Field Animal", m?->M383(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M384 Element Animal", m?->M384(), 0, "@yes ? @held2->As(Puppy)->Me() : @pup");
+		Show("M385 Element Animal", m?->M385(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M386 Element Animal", m?->M386(), 1, "@no ? @pup : @animal");
+		Show("M387 Element Animal", m?->M387(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M388 Element Animal", m?->M388(), 1, "@no ? @dog : @pup");
+		Show("M389 Declared Named", m?->M389(), 0, "@no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me()");
+		Show("M390 Declared Named", m?->M390(), 1, "@no ? @pup : @dog");
+		Show("M391 Declared Named", m?->M391(), 1, "@no ? @pup : @animal");
+		Show("M392 Declared Named", m?->M392(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M393 Declared Named", m?->M393(), 1, "@no ? @dog : @pup");
+		Show("M394 Assigned Named", m?->M394(), 0, "@yes ? @animalCat->As(Dog)->Me() : @animal->As(Dog)->Me()");
+		Show("M395 Assigned Named", m?->M395(), 1, "@no ? @animalCat->As(Dog)->Me() : @pup");
+		Show("M396 Assigned Named", m?->M396(), 1, "@no ? @pup : @dog");
+		Show("M397 Assigned Named", m?->M397(), 1, "@no ? @pup : @animal");
+		Show("M398 Assigned Named", m?->M398(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M399 Return Named", m?->M399(), 0, "@yes ? @held2->As(Puppy)->Me() : @animal");
+		Show("M400 Return Named", m?->M400(), 1, "@no ? @pup : @dog");
+		Show("M401 Return Named", m?->M401(), 1, "@no ? @pup : @animal");
+		Show("M402 Return Named", m?->M402(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M403 Return Named", m?->M403(), 1, "@yes ? @dog : @animal");
+		Show("M404 Field Named", m?->M404(), 0, "@yes ? @animalCat->As(Dog)->Me() : @held2->As(Puppy)->Me()");
+		Show("M405 Field Named", m?->M405(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M406 Field Named", m?->M406(), 1, "@no ? @pup : @animal");
+		Show("M407 Field Named", m?->M407(), 1, "@yes ? @dog : @animal->As(Dog)->Me()");
+		Show("M408 Field Named", m?->M408(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M409 Element Named", m?->M409(), 1, "@no ? @animalCat->As(Dog)->Me() : @dog");
+		Show("M410 Element Named", m?->M410(), 0, "@no ? @pup : @animalCat->As(Dog)->Me()");
+		Show("M411 Element Named", m?->M411(), 1, "@no ? @pup : @dog");
+		Show("M412 Element Named", m?->M412(), 1, "@no ? @pup : @animal");
+		Show("M413 Element Named", m?->M413(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M414 Declared Base", m?->M414(), 1, "@no ? @animalCat->As(Dog)->Me() : @dog");
+		Show("M415 Declared Base", m?->M415(), 0, "@yes ? @held2->As(Puppy)->Me() : Nil");
+		Show("M416 Declared Base", m?->M416(), 1, "@no ? @pup : @dog");
+		Show("M417 Declared Base", m?->M417(), 1, "@no ? @pup : @animal");
+		Show("M418 Declared Base", m?->M418(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M419 Assigned Base", m?->M419(), 1, "@no ? @pup : @dog");
+		Show("M420 Assigned Base", m?->M420(), 1, "@no ? @pup : @animal");
+		Show("M421 Assigned Base", m?->M421(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M422 Assigned Base", m?->M422(), 0, "@no ? Nil : @animalCat->As(Dog)->Me()");
+		Show("M423 Assigned Base", m?->M423(), 1, "@yes ? Nil : @held2->As(Puppy)->Me()");
+		Show("M424 Return Base", m?->M424(), 0, "@yes ? @held2->As(Puppy)->Me() : @animalCat->As(Dog)->Me()");
+		Show("M425 Return Base", m?->M425(), 1, "@no ? @held2->As(Puppy)->Me() : @dog");
+		Show("M426 Return Base", m?->M426(), 1, "@no ? @pup : @dog");
+		Show("M427 Return Base", m?->M427(), 1, "@no ? @pup : @animal");
+		Show("M428 Return Base", m?->M428(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M429 Field Base", m?->M429(), 1, "@yes ? @animal->As(Dog)->Me() : Nil");
+		Show("M430 Field Base", m?->M430(), 0, "@yes ? @held2->As(Puppy)->Me() : @pup");
+		Show("M431 Field Base", m?->M431(), 1, "@no ? @pup : @animal->As(Dog)->Me()");
+		Show("M432 Field Base", m?->M432(), 1, "@no ? @pup : @animal");
+		Show("M433 Field Base", m?->M433(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+		Show("M434 Element Base", m?->M434(), 0, "@no ? @animal->As(Dog)->Me() : @held2->As(Puppy)->Me()");
+		Show("M435 Element Base", m?->M435(), 1, "@yes ? @pup : @pup");
+		Show("M436 Element Base", m?->M436(), 1, "@no ? @pup : @dog");
+		Show("M437 Element Base", m?->M437(), 1, "@no ? @pup : @animal");
+		Show("M438 Element Base", m?->M438(), 0, "@no ? @dog : @held2->As(Puppy)->Me()");
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Show(name : String, got : Int, want : Int, value : String) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: {$value}: got {$got}, wanted {$want}"->PrintLine();
+		};
+	}
+}

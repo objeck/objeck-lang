@@ -1095,17 +1095,27 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of the class compiles again.** In a `class Choice<T>` with an `enum Mode`,
   `\((Mode, T) ~ Int) ~ Int : (f) => f(Mode->ON, value)` was "Undefined function/method call:
   '#{L0}#(..)'". 2026.12.0 compiled it.
-- **Compiler: a `?:` given where a class is asked for is of that class when both branches are.** With a
-  `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second branch was taken:
-  "Invalid object cast: 'Dog' to 'Puppy'". A conditional is of its first branch's class and the other
-  branch is cast to it. Where a class is asked for (a declared variable, a field or an element assigned
-  to, an argument, a `return`) and each branch is a value of that class as it stands (of the class, a
-  child of it, a class that implements it, or a value of a type parameter whose bound is one), the
-  conditional is of the class asked for and neither branch is cast to the other. A branch that is a
-  conditional is held to the same rule, so `r : Dog := yes ? (no ? pup : dog) : pup;` works at any
-  depth. Nothing else changes: with no class asked for, `x := flag ? pup : held;` and
-  `(flag ? pup : held)->Small()` are a `Puppy` as before, an overload is chosen for a `Puppy` as before,
-  and `p : Puppy := no ? pup : dog;` is checked when it runs. Also in 2026.12.0.
+- **Compiler: each value of a `?:` or a `??` is given to the class asked for as if it stood there alone.**
+  With a `Puppy from Dog`, `x : Dog := no ? pup : dog;` ended the program when the second value was
+  taken: "Invalid object cast: 'Dog' to 'Puppy'". A `?:` is of its first value's class and the second is
+  converted to it, and `a ?? b` is of the class of `a` in the same way, so `x : Dog := nonePup ?? dog;`
+  ended the same. Where a class is asked for (a declared variable, a field or an element assigned to, an
+  argument, a `return`), there is now one rule: no value is converted to another's class. A value of the
+  class asked for (or of a child of it, a class that implements it, or `Nil`) is not converted at all;
+  one of a parent or an interface is converted to the class asked for and checked when the program
+  runs, as `x : Dog := animal;` is. A value that is itself a `?:` or a `??` is held to the same rule, to
+  any depth and on either side: `d : Dog := no ? pup : (yes ? dog : Nil);` and
+  `r : Dog := yes ? (no ? pup : dog) : pup;` work. Two classes neither of which is the other's parent
+  are accepted where a class of both is asked for: `a : Animal := c ? cat : dog;` was "Invalid cast
+  between classes: 'Cat' and 'Dog'", and is that still with no such class asked for. With no class
+  asked for nothing changes: `x := flag ? pup : held;` and `(flag ? pup : held)->Small()` are a `Puppy`
+  as before, and an overload is chosen for a `Puppy` as before.
+  Two defects in what was converted are fixed with it. A conversion of the second value went on the
+  first part of a chain of calls: `x := no ? pup : holder->Self()->GetDog();` cast the `Holder`, and
+  `n : Named := none ?? holder->Self()->Get();` ended with "Invalid object cast: 'Holder' to 'Named'".
+  And it replaced a cast written before a call, so in `no ? dog : animal->As(Puppy)->Me()` the call ran
+  on a value that is no `Puppy`. A program that relied on either stops at the cast now. All in
+  2026.12.0 too. Test: `choice_asked_class.obs`, 454 cases drawn from a generated matrix of 18,210.
 - **Compiler: a cast written on a value is checked whatever conversion follows it.** A value has one
   class to be cast to, and a conversion that followed a written cast took its place. With a
   `raw : Named` that holds a `Cat`, `n : Named := raw->As(Dog);` gave the `Cat` where the cast should end
