@@ -1163,6 +1163,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A local text model on macOS runs on the CPU unless CoreML is asked for.** With no `"ep"`, a `TextGenerator`
+  or a `LocalTextModel` ran on CoreML, which opens some decoders and then fails at the first step or a later
+  one (`CoreML static output shape ... and inferred shape ... have different ranks`). `"ep" -> "coreml"`
+  still asks for CoreML, as does a setting of CoreML's.
+
 - A Gemini reply that holds nothing and stopped for anything but `STOP`, `MAX_TOKENS` or a content filter is
   now a failure; `ESCALATION` and `PUP_LIMITED_DISABLED` count as refusals. Before, it was a success with no text.
 - **A cast to a class's type parameter is held to the object's type argument.** `@v->As(T)` in a

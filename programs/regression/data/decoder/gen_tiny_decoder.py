@@ -68,7 +68,7 @@ LAYERS = 2
 CONTEXT = 64
 # of slow.onnx: the side of the matrices it multiplies, and how many times, for each step
 SLOW_SIDE = 1024
-SLOW_PRODUCTS = 12
+SLOW_PRODUCTS = 48
 WRONG = ord("!")
 
 SUM = -2

@@ -162,7 +162,7 @@ class JsonDuplicatesTest {
 		large_ms := (timer->GetElapsedTime() * 1000.0)->As(Int);
 		bytes := large->Size();
 		small_bytes := small->Size();
-		"   {$small_bytes} bytes in {$small_ms} ms, {$bytes} bytes in {$large_ms} ms"->PrintLine();
+		"   {$small_bytes} bytes in {$small_ms} ms, {$bytes} bytes in {$large_ms} ms"->ErrorLine();
 		Check("the large body (10 times the small one) is not scanned in more than 40 times its time", large_ms <= 40 * (small_ms + 50));
 		Check("and not in more than 30 s", large_ms < 30000);
 		last := large->SubString(0, large->Size() - 1) + ",{\"a\":1,\"a\":2}]";

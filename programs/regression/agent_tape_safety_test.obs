@@ -698,7 +698,8 @@ class TapeSafety {
     if(windows) {
       output := Runtime->CommandOutput("icacls \"{$dir}\\run.tape\"");
       listing := output = Nil ? "" : output->ToString();
-      listing->PrintLine();
+      # stderr: the listing names the directory, which holds this process's id
+      listing->ErrorLine();
       Check("its access list names no group of other users", listing->Has("SYSTEM") & <>listing->Has("BUILTIN") & <>listing->Has("Everyone") & <>listing->Has("Authenticated Users"));
     }
     else {
@@ -837,7 +838,7 @@ class TapeSafety {
     timer->End();
     millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
     bytes := large->Size();
-    "    {$bytes} characters, 20000 events: read in {$millis} ms"->PrintLine();
+    "    {$bytes} characters, 20000 events: read in {$millis} ms"->ErrorLine();
     Check("a tape of 20,000 events is read, in under 20 seconds", loaded <> Nil & loaded->Size() = 20000 & millis < 20000);
   }
 
@@ -870,7 +871,8 @@ class TapeSafety {
       why := AiLog->LoadProblem(path);
       timer->End();
       millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
-      Check("a file larger than the limit is refused before it is read ({$millis} ms)", loaded = Nil & why <> Nil & why->Has("more than") & millis < 5000);
+      "    refused in {$millis} ms"->ErrorLine();
+      Check("a file larger than the limit is refused before it is read", loaded = Nil & why <> Nil & why->Has("more than") & millis < 5000);
     }
     else {
       "  [SKIP] a file larger than the limit can't be made here"->PrintLine();
@@ -906,7 +908,8 @@ class TapeSafety {
     why := AiLog->Problem(many);
     timer->End();
     millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
-    Check("one event more than {$limit} is refused ({$millis} ms)", why <> Nil & why->Has("events, more than"));
+    "    refused in {$millis} ms"->ErrorLine();
+    Check("one event more than {$limit} is refused", why <> Nil & why->Has("events, more than"));
   }
 
   #

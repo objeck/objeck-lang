@@ -178,6 +178,7 @@ yolo export model=yolo11n.pt format=onnx
       <tr><td data-label="Platform">macOS</td><td data-label="Default accelerator">Apple Neural Engine / GPU via CoreML (<code>coreml</code>)</td><td data-label="Shipped runtime carries">CoreML, CPU</td></tr>
      </tbody>
     </table>
+    <p>On macOS a local text model (<code>TextGenerator</code>, <code>LocalTextModel</code>, and a vision-language folder opened by either) runs on the CPU unless the settings ask for CoreML, with <code>"ep" -&gt; "coreml"</code> or a setting of CoreML's such as <code>ModelCacheDirectory</code>: CoreML opens some decoders that it then fails to run.</p>
     <p>No release ships CUDA. <code>ep=cuda</code> works when you provide an ONNX Runtime built with the CUDA provider, plus the NVIDIA driver, CUDA 12 and cuDNN 9 it needs: put that runtime's <code>onnxruntime</code> library beside <code>libobjk_onnx</code> (Windows: replace <code>bin\onnxruntime.dll</code> and add <code>onnxruntime_providers_cuda.dll</code> and its dependencies). On Linux <code>libobjk_onnx</code> is linked to one runtime version, so rebuild it against yours (1.22 or later) with <code>ORT_ROOT=&lt;dir&gt; ./build.sh cpu</code> (see <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/README.md" target="_blank" rel="noopener">core/lib/onnx/README.md</a>). Which providers a runtime carries:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx;
 

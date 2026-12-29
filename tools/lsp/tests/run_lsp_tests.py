@@ -2281,13 +2281,13 @@ def check_inline_completion(obr, server_obe, apis_json, bin_dir):
              "context": {"triggerKind": 2}}
     fake = FakeOllama()
 
-    def session(options, env=None):
+    def session(options, env=None, stderr=subprocess.DEVNULL):
         saved = {}
         for k, v in (env or {}).items():
             saved[k] = os.environ.get(k)
             os.environ[k] = v
         try:
-            c = LspClient(obr, server_obe, apis_json, bin_dir)
+            c = LspClient(obr, server_obe, apis_json, bin_dir, stderr=stderr)
         finally:
             for k, v in saved.items():
                 if v is None:
@@ -2416,15 +2416,25 @@ def check_inline_completion(obr, server_obe, apis_json, bin_dir):
             c.close()
 
         # --- cloud providers: no key, no request; and no key under insecure TLS ---
+        # stderr is kept: with no answer, only it and the exit code say what happened
+        errors = tempfile.TemporaryFile()
         c, init = session({"provider": "anthropic"},
                           env={"ANTHROPIC_API_KEY": "sk-test-not-real",
-                               "OBJECK_TLS_INSECURE_SKIP_VERIFY": "1"})
+                               "OBJECK_TLS_INSECURE_SKIP_VERIFY": "1"}, stderr=errors)
         try:
+            start = time.time()
             resp = c.request("textDocument/inlineCompletion", where, timeout=30)
+            took = time.time() - start
+            detail = f"got: {resp}"
+            if items_of(resp) != []:
+                errors.seek(0)
+                said = errors.read().decode("utf-8", "replace")[-2000:]
+                detail += f", after {took:.1f}s, server exit code {c.proc.poll()}, stderr: {said!r}"
             log_result("a cloud provider refuses its key while certificate checking is off",
-                       items_of(resp) == [], f"got: {resp}")
+                       items_of(resp) == [], detail)
         finally:
             c.close()
+            errors.close()
 
         c, init = session({"provider": "no-such-provider"})
         try:

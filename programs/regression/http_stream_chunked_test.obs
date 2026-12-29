@@ -843,7 +843,9 @@ class HttpStreamChunkedTest {
 		url := Url->New("https://localhost:{$@secure_port}{$path}");
 		stream := HttpStream->New("GET", url);
 		stream->SetCertificate(cert);
-		stream->SetReadTimeout(3000);
+		# the server makes the 16 MiB reply a byte at a time before it sends any of it, which takes
+		# several seconds with the JIT off
+		stream->SetReadTimeout(path->Equals("/huge_line") ? 60000 : 3000);
 		if(limit > 0) {
 			stream->SetLimits(limit);
 		};

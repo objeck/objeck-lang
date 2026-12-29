@@ -1,5 +1,8 @@
 # EXTRA_LIBS: ai
 # TIMEOUT: 120
+# DIFF_TIMEOUT: 600
+# reason: the --jit=off configurations take 94 s (s3) and 145 s (s0) on a loaded 16-core desktop,
+# past the 180 s default on a hosted runner
 #~
 The edges of what a Float holds, where a probabilistic answer used to lose a result or return 0:
 two Poisson rates one unit apart in their last digit, observed with a count in the quintillions;

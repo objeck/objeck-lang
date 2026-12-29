@@ -975,7 +975,8 @@ reply->GetText()->PrintLine();
 		refused with it. A "model" that names a decoder taking input_ids, in a folder with vision
 		graphs, opens that text model, and no vision file is looked for.
 		With no session option, a graph that does not open on the default provider is opened on
-		the CPU.
+		the CPU. On macOS a model runs on the CPU unless the settings ask for CoreML, with "ep" set
+		to "coreml" or with a setting of CoreML's: CoreML opens some decoders it then fails to run.
 		@param folder the model folder
 		@param config the settings
 		~#
@@ -1885,7 +1886,77 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
+			# CoreML opens decoders and embedding graphs that it then fails to run, at the first step
+			# or a later one, so a CoreML build runs a generator on the cpu unless CoreML is asked for
+			if(OnnxRuntime->GetDefaultProvider()->Equals("coreml")) {
+				if(<>AsksProvider(options)) {
+					DropBlank(options, "ep");
+					options->Insert("ep", "cpu");
+				};
+				# the cpu takes no setting, so CoreML's empty cache setting, which asks for nothing, goes
+				if(Provider(options)->Equals("cpu")) {
+					DropBlank(options, "modelcachedirectory");
+				};
+			};
 			return options;
+		}
+
+		# takes out the settings of this name, in any case, that have nothing under them
+		function : private : DropBlank(options : Map<String, String>, folded : String) ~ Nil {
+			drop := Vector->New()<String>;
+			keys := options->GetKeys()<String>;
+			each(i : keys) {
+				name := keys->Get(i);
+				if(name->ToLower()->Equals(folded)) {
+					value := options->Find(name);
+					blank := true;
+					if(value <> Nil) {
+						blank := value->Trim()->Size() = 0;
+					};
+					if(blank) {
+						drop->AddBack(name);
+					};
+				};
+			};
+			each(i : drop) {
+				options->Remove(drop->Get(i));
+			};
+		}
+
+		# whether the settings say where to run: an "ep", or a setting that is a provider's and not
+		# the session's own, such as CoreML's "ModelCacheDirectory" or "MLComputeUnits"
+		function : private : AsksProvider(options : Map<String, String>) ~ Bool {
+			keys := options->GetKeys()<String>;
+			each(i : keys) {
+				name := keys->Get(i);
+				folded := name->ToLower();
+				value := options->Find(name);
+				blank := false;
+				if(value <> Nil) {
+					blank := value->Trim()->Size() = 0;
+				};
+				if(folded->Equals("ep")) {
+					# an "ep" with no value at all is refused where the session is opened
+					if(<>blank) {
+						return true;
+					};
+				}
+				else if(<>SessionsOwn(folded) & <>(folded->Equals("modelcachedirectory") & blank)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# a setting every provider's session takes; 'folded' is in lower case
+		function : private : SessionsOwn(folded : String) ~ Bool {
+			if(folded->StartsWith("session_config.") | folded->StartsWith("free_dimension.")) {
+				return true;
+			};
+			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
+				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
+				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena") |
+				folded->Equals("kv_share_buffer") | folded->Equals("description") | folded->Equals("kv_cache");
 		}
 
 		# the context length the folder says; below 1 when it says none, and @error is set for

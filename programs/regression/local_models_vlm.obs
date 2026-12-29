@@ -766,9 +766,27 @@ class LocalModelsVlm {
 
 	# GroupQueryAttention with a KV cache that grows: right on the CPU, wrong on DirectML, so
 	# the cache is left out there however the graph holds the operator
+	function : ReadsOrtDecoder() ~ Bool {
+		generator := TextGenerator->New("data/vlm/phi3v", Cpu("description", "gqa_ort.json"));
+		refused := false;
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			if(error <> Nil) {
+				refused := error->Has("MatchKernelDefTypes") | error->Has("GroupQueryAttention");
+			};
+		};
+		generator->Close();
+		return <>refused;
+	}
+
 	function : Attention() ~ Nil {
 		graphs := ["gqa", "gqa_function", "gqa_ort"];
 		each(i : graphs) {
+			# decoder_gqa.ort was written by ONNX Runtime 1.22, and a later one may not read its operator
+			if(graphs[i]->Equals("gqa_ort") & <>ReadsOrtDecoder()) {
+				"note: this ONNX Runtime does not read decoder_gqa.ort, so its checks did not run"->PrintLine();
+				continue;
+			};
 			generator := Open("data/vlm/phi3v", Cpu("description", "{$graphs[i]}.json"));
 			if(generator <> Nil) {
 				reply := Replies("{$graphs[i]} on the CPU", generator, History(), "phi3v_history", Nil);

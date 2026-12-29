@@ -118,7 +118,7 @@ jobs:
     name: Harden ${{ matrix.platform }}
     needs: resolve
     runs-on: ${{ matrix.os }}
-    # Above the sum of every step timeout below (340, counting both the Linux
+    # Above the sum of every step timeout below (354, counting both the Linux
     # and the macOS setup steps although a leg runs one), so a slow step hits
     # its own timeout and leaves a result file instead of the job being
     # cancelled around it. GitHub-hosted jobs stop at 360 regardless, so step
@@ -271,16 +271,20 @@ jobs:
         # finished every few minutes right up to the kill. 85 min leaves a third
         # over the Windows x64 estimate (about 65 min); the minutes come from
         # the heap-verifier steps below, which took 10-20 min against 70.
-        timeout-minutes: 90
+        # By run 52472776572 the suite had grown to 1615 tests and every leg hit
+        # the 85 min wrapper limit, so the tests after it were not compared:
+        # 968 tests took about 65 min on Windows x64, 1615 take about 110. The
+        # minutes come from the fuzzer and the stress loops, which take 1 and 6.
+        timeout-minutes: 145
         run: |
           "$PY" "$TRIAGE" run --leg "$LEG" --step differential --out "$RESULTS" \
-            --config "differential" --timeout 5100 --parser generic \
+            --config "differential" --timeout 8400 --parser generic \
             --require programs/regression/run_differential.py \
             -- "$PY" programs/regression/run_differential.py "$TREE/bin" -j "$JOBS"
 
       - name: Fuzzer
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 45
+        timeout-minutes: 12
         env:
           # Optional for the fuzzer: where to put failing and reduced programs
           # so they reach the uploaded artifact.
@@ -288,14 +292,14 @@ jobs:
           FUZZ_COUNT: ${{ inputs.fuzz_count || '200' }}
         run: |
           "$PY" "$TRIAGE" run --leg "$LEG" --step fuzz --out "$RESULTS" \
-            --config "fuzz" --timeout 2400 --parser generic --default-seed "$SEED" \
+            --config "fuzz" --timeout 600 --parser generic --default-seed "$SEED" \
             --require tools/fuzz/run_fuzz.py \
             -- "$PY" tools/fuzz/run_fuzz.py --bin "$TREE/bin" --leg "$LEG" \
                --count "$FUZZ_COUNT" --seed "$SEED"
 
       - name: Regression under the heap verifier (minor stress)
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 50
+        timeout-minutes: 65
         env:
           OBJECK_NURSERY: 256k
           OBJECK_GC_VERIFY: '1'
@@ -308,7 +312,7 @@ jobs:
           # named run may carry '# VERIFY_SKIP' (linted by
           # tools/cicd/check_diff_markers.py); none does today.
           "$PY" "$TRIAGE" run --leg "$LEG" --step verify-minor --out "$RESULTS" \
-            --config "nursery=256k verify=1" --timeout 2700 --parser regression \
+            --config "nursery=256k verify=1" --timeout 3600 --parser regression \
             --cwd programs/regression \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_NURSERY" \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_GC_VERIFY" \
@@ -316,7 +320,7 @@ jobs:
 
       - name: Regression under the heap verifier (major stress)
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 50
+        timeout-minutes: 65
         env:
           OBJECK_VM_ARGS: --gc-threshold=64k
           # Every collection, not a sample: measured on this suite's heaviest
@@ -336,7 +340,7 @@ jobs:
           # (598 s and 637 s at 64k) and the two TLS tests, whose peer threads
           # sit behind fixed socket timeouts. All four run in the minor step.
           "$PY" "$TRIAGE" run --leg "$LEG" --step verify-major --out "$RESULTS" \
-            --config "gc-threshold=64k verify=1" --timeout 2700 --parser regression \
+            --config "gc-threshold=64k verify=1" --timeout 3600 --parser regression \
             --cwd programs/regression \
             --require-text "programs/regression/${{ steps.prep.outputs.runner }}:OBJECK_VM_ARGS" \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_GC_VERIFY" \
@@ -344,17 +348,17 @@ jobs:
 
       - name: GC stress loops
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 50
+        timeout-minutes: 12
         env:
           STRESS_RUNS: ${{ inputs.stress_runs || '20' }}
         run: |
           # 3 tests x 2 modes x 20 runs with a 300 s per-run limit could take
-          # 30 hours; --budget stops the loop (as a failure) at 45 minutes, and
+          # 30 hours; --budget stops the loop (as a failure) at 10 minutes, and
           # the result file is rewritten after every run.
           "$PY" "$TRIAGE" loop --leg "$LEG" --out "$RESULTS" --bin "$TREE/bin" \
             --src-dir programs/regression \
             --tests minor_gc_stress,core_thread_gc_stress,jit_gc_stress \
-            --runs "$STRESS_RUNS" --modes off,1 --timeout 300 --budget 2700
+            --runs "$STRESS_RUNS" --modes off,1 --timeout 300 --budget 600
 
       - name: Upload results
         if: always()

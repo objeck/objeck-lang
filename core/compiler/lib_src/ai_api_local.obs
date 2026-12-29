@@ -172,21 +172,17 @@ reply->GetText()->PrintLine();
 				return;
 			};
 
-			# A CoreML build that is not asked for CoreML runs on the cpu when CoreML cannot open a
-			# graph, without the session's settings and without saying which ran. So each is asked for
-			# by name, and the second keeps the settings
+			# A CoreML build runs on the cpu unless a setting of CoreML's is given, as TextGenerator
+			# does: CoreML opens some decoders it then fails to run. The provider is asked for by name,
+			# so the settings are kept and the log says which ran
 			# an "ep" with nothing under it is the generator's to refuse
 			unset := false;
 			if(config <> Nil) {
 				unset := config->Has("ep") & config->Find("ep") = Nil;
 			};
 			if(@provider = Nil & fallback->Equals("coreml") & <>unset) {
-				@provider := "coreml";
+				@provider := Asked(config, names) ? "coreml" : "cpu";
 				@generator := Opened(folder, config, @provider);
-				if(<>@generator->IsOpen() & <>Asked(config, names)) {
-					@provider := "cpu";
-					@generator := Opened(folder, config, @provider);
-				};
 			}
 			else if(config = Nil) {
 				@generator := TextGenerator->New(folder);

@@ -1522,7 +1522,9 @@ class AiLogTest {
     saver->Join();
     rounds := saver->GetRounds();
     Check("every call was recorded", bad = 0 & log->Size() = 600);
-    Check("every text and file taken meanwhile was a whole log ({$rounds} taken)", saver->GetBad() = 0 & rounds > 0);
+    # stderr: how many were taken depends on the machine and the run
+    "  {$rounds} taken"->ErrorLine();
+    Check("every text and file taken meanwhile was a whole log", saver->GetBad() = 0 & rounds > 0);
     last := log->Save(path) ? AiLog->Load(path) : Nil;
     Check("and the last save holds them all", last <> Nil & last->Size() = 600);
     File->Delete(path);

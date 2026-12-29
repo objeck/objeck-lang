@@ -2287,10 +2287,11 @@ class LocalModelsAiModel {
 		unset := LocalTextModel->New("data/decoder");
 		if(unset->IsOpen()) {
 			ep := JsonParser->TextToElement(unset->GetSettings())->Get("ep");
-			# a CoreML build says cpu for a graph CoreML could not open
+			# a CoreML build says cpu for a graph CoreML could not open, and a DirectML one says cpu
+			# where no DirectML session opens, a machine with no usable display adapter
 			named := ep = Nil ? "none" : ep->GetString();
 			default := OnnxRuntime->GetDefaultProvider();
-			Report("the provider that ran is named: {$named}", named->Equals(default) | default->Equals("coreml") & named->Equals("cpu"));
+			Report("the provider that ran is named: {$named}", named->Equals(default) | (default->Equals("coreml") | default->Equals("dml")) & named->Equals("cpu"));
 		}
 		else {
 			error := unset->GetError();

@@ -919,7 +919,14 @@ class LocalModelsTextGenerator {
 		# guard bytes are read after a run that fails too, and a write past them is named first.
 		error := generator->GetError();
 		Report("with a reason that is not a broken buffer", error <> Nil & <>error->Has("outside the KV buffer"));
-		Says("but the shape ONNX Runtime will not write", error, "shape verification failed");
+		# ONNX Runtime 1.22 says the first, 1.30 the second
+		refusal := "shape verification failed";
+		if(error <> Nil) {
+			if(error->Has("computed output shape")) {
+				refusal := "computed output shape";
+			};
+		};
+		Says("but the shape ONNX Runtime will not write", error, refusal);
 		Report("the generator has stopped", generator->Next() = -1);
 		# the buffers are whole: the next sequence fails the same way, not on damage left behind
 		Report("it starts again", generator->Start([72]));
