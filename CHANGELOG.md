@@ -241,9 +241,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   refusal or of a reply that failed. Error text (a failed reply's error, and a service's answer or a
   downloaded line that reports an `error`, a short header credential included) and the secrets in an address
   are masked as before, and so is what an `AiLog` keeps of what was asked. The answer a log keeps for its
-  replay is written as the program got it, so a replay gives the same words and tool arguments. A call
-  whose answer had to be marked (a key of 8 characters or more, or key-shaped text) can't be replayed: the
-  replay stops and says why, as it does for a credential in a link.
+  replay, with the body it came in, is written as the program got it, so a replay gives the same words and
+  tool arguments. A call whose answer had to be marked (a key of 8 characters or more, or key-shaped text)
+  can't be replayed: the replay stops and says why, as it does for a credential in a link.
 - **A call hides what it sent** (`API.AI`). The key, the endpoint's credential headers and what the request
   sends as a credential are taken out of that call's reply, stream pieces, errors, kept request and answer,
   and log record. A credential is a hosted tool's token, and a value given with `AiHostedTool->AddHeader` or

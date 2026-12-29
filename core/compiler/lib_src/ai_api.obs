@@ -28119,8 +28119,8 @@ else {
 	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
 	Redactor->Add has to be added for the replay too. What a call sends as a credential in its body, a hosted
 	tool's token or header and a value under a credential's name, is taken out of that call's record in the
-	same way and of no other call's; a replay works it out from the request. A model's answer is written as
-	the program got it, so a replay gives the same words and tool arguments: a key of fewer than 8
+	same way and of no other call's; a replay works it out from the request. A model's answer, with the body
+	it came in, is written as the program got it, so a replay gives the same words and tool arguments: a key of fewer than 8
 	characters or a value only guessed to be a secret that an answer says is in the file, where a key of 8
 	characters or more, one given to Redactor->Add and key-shaped text are marked, and a call whose answer
 	was marked can't be replayed. The marks are made of the keys: someone who has the
@@ -31316,9 +31316,10 @@ if(log->GetMismatch() <> Nil) {
 			return masked;
 		}
 
-		# a model call's event with its members masked. What was asked, why a call failed and the record of the
-		# wire are masked of everything that may be a secret. The rest is the answer, which a replay hands back:
-		# it is written as the program got it, masked of keys alone, so that nothing has to be put back
+		# a model call's event with its members masked. What was asked, why a call failed and the request as it
+		# went out are masked of everything that may be a secret. The rest is what a replay hands back, the body
+		# as it came included: it is written as the program got it, masked of keys alone, so that nothing has to
+		# be put back
 		method : private : MaskedEvent(event : JsonElement) ~ JsonElement {
 			copy := AiJs->Object();
 			names := event->GetNames();
@@ -31326,8 +31327,14 @@ if(log->GetMismatch() <> Nil) {
 				name := names->Get(i);
 				@answering := <>(name->Equals("head") | name->Equals("added") | name->Equals("settings") |
 					name->Equals("failure") | name->Equals("error") | name->Equals("why") | name->Equals("request") |
-					name->Equals("response") | name->Equals("endpoint") | name->Equals("model"));
+					name->Equals("endpoint") | name->Equals("model"));
+				marks := @answer_marks;
 				copy->Insert(name, Member(event, name, false, Nil));
+				# the body as it came is masked as the answer is, so that a replay hands it back as it was. A mark
+				# in it alone is none in what the model said, and stops no replay
+				if(name->Equals("response")) {
+					@answer_marks := marks;
+				};
 			};
 			@answering := false;
 			return copy;

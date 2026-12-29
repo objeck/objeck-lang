@@ -173,6 +173,7 @@ class OpenAiHttpTest {
 		HeaderNames();
 		Reasoning();
 		FromCandidate();
+		ReplayedBody();
 		LateRefusal();
 		# the keys of this one stay secrets for the rest of the run, so it is the last
 		ProtocolWords();
@@ -922,6 +923,25 @@ class OpenAiHttpTest {
 		Says("in lower case too", reply->GetText(), "[redacted] [redacted] banana-bread-9 [redacted]");
 		settings := model->GetSettings();
 		Check("and in the settings: {$settings}", settings->Has("banana-bread-9") & <>settings->Has("-value-"));
+	}
+
+	# a replay hands back the body as it came, as it does the answer: a word that is another server's stand-in
+	# key, or a value only guessed to be a secret, is left in both
+	function : ReplayedBody() ~ Nil {
+		"-- a replayed reply's body is the live one"->PrintLine();
+		local := Endpoint()->SetKey("pelican");
+		log := AiLog->New();
+		model := Chat();
+		model->SetLog(log);
+		Push(Completion("{'role':'assistant','content':'Here is a pelican.'}", "stop"));
+		live := model->Generate("hi");
+		body := live->GetResponseBody() ?? "<none>";
+		Check("the live body holds the word: {$body}", body->Has("pelican"));
+		model->SetLog(AiLog->Load(Saved(log)));
+		reply := model->Generate("hi");
+		Says("its text", reply->IsOk() ? reply->GetText() : reply->GetError(), "Here is a pelican.");
+		Says("and its body", reply->GetResponseBody() ?? "<none>", body);
+		File->Delete("openai_http_test_saved.jsonl");
 	}
 
 	# any choice of a reply can be the turn a conversation goes on from: it holds what that takes, replayed too

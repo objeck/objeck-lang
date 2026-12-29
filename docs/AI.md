@@ -1427,14 +1427,15 @@ What a log covers, and what it does not:
 - Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its
   own: `[REDACTED:` and sixteen digits of a hash of the key and of a random salt the log keeps, so the
   same key has the same mark all through one log, and another key, or another log, has another.
-- A model's answer (its text, tool calls, raw form and pieces) is written as your program got it, so a
-  replay gives the same words and arguments. A stand-in key of under 8 characters (`ollama`) and a value
+- A model's answer (its text, tool calls, raw form and pieces, and the body as it came) is written as your
+  program got it, so a replay gives the same words and arguments. A stand-in key of under 8 characters (`ollama`) and a value
   only guessed to be a secret (a hosted tool's header under a name of your own, an address parameter
   such as `?author=`) are therefore in the file where an answer says them; what you asked is masked of
   them. A key of 8 characters or more, one given to `Redactor->Add` and key-shaped text are marked in an
   answer too, and **that call can't be replayed** (`model call 1: the reply held a secret or key-shaped
   text, ...`), whole, streamed, typed or in an agent's run: a replay never hands back a mark in place of
-  what the model said. The live call is not changed, and the same in what you asked stops nothing.
+  what the model said. The live call is not changed, and the same in what you asked stops nothing. Neither
+  does a mark in the body alone (`GetResponseBody`), which a replay hands back with it.
 - The marks are made of the keys, and the salt is in the log. Someone who has the log can try
   candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key.
   A log also holds your prompts and tool results. Keep the file as private as those: `Save` makes it

@@ -512,24 +512,22 @@ if(opened->IsOk()) {
 			SetEndpoint(endpoint);
 		}
 
-		# the headers a handshake carries. A server or a gateway may route or bill by any of them, so none may
-		# change under an open connection
+		# the headers a handshake carries, as the transport sends them: one value to a name, whatever its case,
+		# the last one given. A server or a gateway may route or bill by any of them, so none may change under an
+		# open connection
 		method : private : Handshake(headers : Vector<String>) ~ String {
-			held := String->New();
-			seen := Vector->New()<String>;
+			carried := Map->New()<String, String>;
 			for(i := 0; i + 1 < headers->Size(); i += 2;) {
 				name := headers->Get(i)->ToLower();
-				value := headers->Get(i + 1);
-				line := "\n{$name}: {$value}";
-				# a header given twice with one value goes out once
-				given := false;
-				each(j : seen) {
-					given := given | seen->Get(j)->Equals(line);
-				};
-				if(<>given) {
-					seen->AddBack(line);
-					held->Append(line);
-				};
+				carried->Remove(name);
+				carried->Insert(name, headers->Get(i + 1));
+			};
+			held := String->New();
+			names := carried->GetKeys()<String>;
+			each(i : names) {
+				name := names->Get(i);
+				value := carried->Find(name);
+				held->Append("\n{$name}: {$value}");
 			};
 			return held->ToString();
 		}
@@ -1596,7 +1594,14 @@ bundle API.OpenAI {
 					};
 				};
 			};
-			return Answer(sent, expected);
+			read := Answer(sent, expected);
+			# a good answer that reports an error is masked as an error is: a key or a credential of any length
+			if(<>read->IsOk() & read->GetError() <> Nil) {
+				failed := AiResult->New(read->GetKind(), rest->Struck(read->GetError()))<JsonElement>;
+				failed->SetTransport(read->GetHttpStatus(), read->GetAttempts());
+				return failed;
+			};
+			return read;
 		}
 
 		function : Answer(sent : AiResult<AiData>, expected : String) ~ AiResult<JsonElement> {

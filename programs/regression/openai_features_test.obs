@@ -1328,6 +1328,9 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/vector_stores/vs_1/files")) {
 			return MockReply->New(200, StoreFileReply());
 		};
+		if(path->Equals("/v1/vector_stores/vs_said")) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"Rejected abc123, id abc123x9\"}}");
+		};
 		if(path->StartsWith("/v1/vector_stores")) {
 			return MockReply->New(200, StoreReply());
 		};
@@ -2500,6 +2503,12 @@ class OpenAIFeaturesTest {
 		spoken := Speech->Speak(gateway, "m-said-header", "Hello", "coral", "mp3", 1.0, "");
 		RefusesAudio("and from speech's", spoken, "Rejected");
 		Check("struck there too", <>Has(spoken->GetError(), "abc123"), spoken->GetError());
+		# and a vector store's
+		loaded := VectorStore->Load(gateway, "vs_said");
+		Check("a store's error quoting one: {$loaded->GetError()}", <>loaded->IsOk() & Has(loaded->GetError(), "Rejected")
+			& <>Has(loaded->GetError(), "abc123"));
+		gone := VectorStore->Delete(gateway, "vs_said");
+		Check("and a delete's: {$gone->GetError()}", <>gone->IsOk() & Has(gone->GetError(), "Rejected") & <>Has(gone->GetError(), "abc123"));
 		plain := Transcript("m-said-twice", "text", "q7z");
 		Check("an error with a member twice is no transcript", <>plain->IsOk(), plain->GetError());
 		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());
@@ -2846,11 +2855,12 @@ class OpenAIFeaturesTest {
 			moved := socket->Generate("x");
 			Check("and so does the same credential header given twice", moved->IsOk(), moved->GetError());
 			@messages := Vector->New()<String>;
-			endpoint->GetHeaders()->Set("Bearer tenant-b-token", 1);
+			# the value that is sent is the last given
+			endpoint->GetHeaders()->Set("Bearer tenant-b-token", 3);
 			moved := socket->Generate("x");
 			Check("a socket whose credential header was changed sends nothing", <>moved->IsOk() &
 				moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
-			endpoint->GetHeaders()->Set("Bearer tenant-a-token", 1);
+			endpoint->GetHeaders()->Set("Bearer tenant-a-token", 3);
 			endpoint->AddHeader("x-api-key", "tenant-b-key-01");
 			moved := socket->Generate("x");
 			Check("or was given another", <>moved->IsOk() & moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0,
@@ -2859,6 +2869,33 @@ class OpenAIFeaturesTest {
 		}
 		else {
 			Check("a responses socket opens for the header change", false, opened->GetError());
+		};
+
+		# the transport sends the last value a name was given, whatever its case: going back to an earlier one
+		# is a change too
+		layered := [["X-Workspace", "x-workspace", "team-a", "team-b"], ["Authorization", "authorization", "Bearer tenant-a-token", "Bearer tenant-b-token"]];
+		for(i := 0; i < 2; i += 1;) {
+			named := layered[i, 0];
+			endpoint := Endpoint("test-key")->AddHeader(named, layered[i, 2])->AddHeader(layered[i, 1], layered[i, 3]);
+			opened := ResponsesSocket->Open(endpoint, "m");
+			@messages := Vector->New()<String>;
+			if(opened->IsOk()) {
+				socket := opened->Get();
+				moved := socket->Generate("x");
+				Check("{$named}: layered headers, unchanged, send", moved->IsOk(), moved->GetError());
+				@messages := Vector->New()<String>;
+				endpoint->AddHeader(named, layered[i, 2]);
+				moved := socket->Generate("x");
+				Check("{$named}: a header switched back to an earlier value sends nothing", <>moved->IsOk() &
+					moved->GetKind() = AiStatus->Kind->CONFIG & @messages->Size() = 0, moved->GetError());
+				endpoint->AddHeader(named, layered[i, 3]);
+				moved := socket->Generate("x");
+				Check("{$named}: and back to the one the connection has, sends", moved->IsOk(), moved->GetError());
+				socket->Close();
+			}
+			else {
+				Check("{$named}: a responses socket opens with layered headers", false, opened->GetError());
+			};
 		};
 
 		# a client key is one however its header is written
