@@ -39,6 +39,9 @@ goes on. Remove an entry in the change that fixes it.
 | The WebSocket client never answers the server's close frame | The server waits out its close timeout | Call `Close` |
 | A stalled reply body with a 5000 ms read timeout is given up after 10000 ms | A wait twice as long as set | Set half the wait |
 | The ONNX library cannot use a Hailo accelerator (no provider exists; LVS calls HailoRT itself with a compiled `.hef`). Deferred until after 2026.12.1 | Models on a Raspberry Pi 5 with a Hailo-10H run on the CPU | None |
+| In an MSYS2 UCRT build the file-time calls do not follow a symbolic link (`file_time_unreadable` fails; the MSVC and Clang builds pass) | A link's times are its own, and a dangling link is read | Use the Clang or MSVC build |
+| A bad cast written on the receiver of `?->` (`x?->As(C)->Name()`) ends the program instead of taking the `??` default | A crash where a default was asked for | Test the type with `TypeOf` first |
+| Inside a generic class, a local made from `As(Cell)` is treated as the class's own `T` | A wrong type can be stored by code inside the class | Cast with type arguments |
 | `deploy_msys2-ucrt.sh` and `deploy_msys2-clang.sh` need the ONNX Runtime DirectML NuGet package, which a fresh clone does not hold; CI builds neither | The build stops at the ONNX stage with "no Windows ONNX Runtime import library" | Restore the package first |
 
 ## Compiler

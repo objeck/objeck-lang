@@ -1183,8 +1183,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   longer `Nil` or another model's earlier error when a run fails.
 - **Program output is written before native libraries are unloaded,** so a driver that ends the process while
   unloading (seen with QNN on Windows ARM64) no longer loses redirected output.
-- **The MSYS2 package scripts name every package they need:** `unixodbc` for both, and `gcc-compat` under Clang,
-  where the build stopped for want of `g++`.
+- **An array literal of one generic class with different type arguments is a `Base[]`,** as any other mix is. It was
+  typed as the last element's array and the program failed to load; cast an element to use it.
+- **An enum or `consts` value, or an array of them, given to a method's type parameter is a compile error.** It
+  compiled and the program failed to load. Box the values (`IntRef`).
+- **Breaking: on a value cast to a generic class alone, `b->As(Cell)`, a method that takes the type parameter or
+  returns a type made from it is a compile error.** With a bounded parameter it put a `Cat` in a `Cell<Dog>`. Cast
+  with the type arguments, `As(Cell<Dog>)`, to write.
+- **A number converted before `??` has the type it was converted to,** so `k->As(Int) ?? k` is 97 and not `a`.
+- **A call on a `?:` of a generic class compiles,** where it reported an undefined class `T`.
+- **The MSYS2 package scripts name every package they need:** `unixodbc` and `qt6-base` for both, and
+  `gcc-compat` under Clang, where the build stopped for want of `g++`. Without Qt6, OpenCV built but did not load.
 - **ONNX Runtime's telemetry to Microsoft is off.** Official runtime builds have it on by default, and the
   runtime in the macOS package (from Homebrew) uploads over HTTPS; it could also abort a program as it exited.
   The macOS package of 2026.12.0 carries such a runtime: set `ORT_DISABLE_TELEMETRY=1` there. Now the ONNX
@@ -1200,7 +1209,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Box<T : Animal>` was a cast to the bound, `Animal`: a `Box<Dog>` made with a `Cat` handed the `Cat` out
   as a `Dog`, `Dog`'s methods were called on it, and a field `Dog` adds was read past the `Cat`'s end (also
   in 2026.12.0). In a method of a `Box<Dog>` the cast now fails for anything that is not a `Dog`, with
-  `Invalid object cast: 'Cat' to 'Dog'` (`?->` recovers from it), and a `Cell<Cat>` is refused where `T` is
+  `Invalid object cast: 'Cat' to 'Dog'` (`?->` recovers from it when the cast fails inside the method it calls), and a `Cell<Cat>` is refused where `T` is
   `Cell<Dog>`. A program that made such a cast and used only the bound's methods now stops at the cast.
   Still not checked: `As(U)` to a method's own type parameter (`Pick<U : Animal>(a : Animal) ~ U`), a
   cast to `T` inside a lambda, `As(T[])` on an array, and a cast in an object whose type arguments are

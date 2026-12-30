@@ -1,0 +1,94 @@
+#~
+# A server that asks for "any free port" (port 0) is given one nobody else listens on
+#
+# Every server socket was bound with SO_REUSEADDR, which is meant for a server that names
+# its port (a restart can bind while old connections sit in TIME_WAIT). On macOS and the
+# BSDs a socket with that option is checked for a conflict against the exact address it
+# binds and no other, also when the system picks the port. So a server on every interface
+# (the wildcard, what TCPSocketServer->New(port) and Web.HTTP.Server bind) could be handed
+# a port on which another socket already listened at 127.0.0.1, and the reverse. Both
+# listened; a client of 127.0.0.1 reached the more specific one. With several test
+# programs running at once, each starting a server on port 0, one of them now and then
+# shared its port with another's: static_files_test connected to "its" server and every
+# request came back empty, because another process had accepted it.
+#
+# Here one program does both halves, so no timing is needed. It holds a set of listeners
+# on 127.0.0.1 and binds the wildcard on port 0 again and again: no bind may be given a
+# held port. Then the other way round. On Linux the system never hands out a port in use
+# on another address, with or without the option, so this passes there either way; it is
+# macOS (and any BSD) where it failed.
+~#
+
+use System.IO.Net;
+
+class SocketPortZeroDistinct {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$what}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# Holds 'count' listeners on port 0 (on 127.0.0.1, or on every interface), then binds the
+	# other kind on port 0 'tries' times. Answers how many of those binds were given a held
+	# port, -1 if a socket would not bind or listen.
+	function : Shared(hold_loopback : Bool, count : Int, tries : Int) ~ Int {
+		taken := Bool->New[65536];
+		held := TCPSocketServer->New[count];
+		each(i : count) {
+			server := hold_loopback ? TCPSocketServer->New("127.0.0.1", 0) : TCPSocketServer->New(0);
+			if(<>server->Listen(4) | server->GetPort() < 1) {
+				return -1;
+			};
+			taken[server->GetPort()] := true;
+			held[i] := server;
+		};
+
+		shared := 0;
+		failed := false;
+		each(i : tries) {
+			server := hold_loopback ? TCPSocketServer->New(0) : TCPSocketServer->New("127.0.0.1", 0);
+			port := server->GetPort();
+			if(port < 1) {
+				failed := true;
+			}
+			else if(taken[port]) {
+				shared += 1;
+			};
+			server->Close();
+		};
+
+		each(i : count) {
+			held[i]->Close();
+		};
+
+		return failed ? -1 : shared;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		# 120 held: under the 256 descriptors a macOS process starts with
+		wildcard_on_loopback := Shared(true, 120, 2500);
+		Check("the sockets bound and listened (wildcard binds against loopback listeners)", wildcard_on_loopback >= 0);
+		Check("no wildcard bind to port 0 was given a port a 127.0.0.1 listener holds", wildcard_on_loopback = 0);
+
+		loopback_on_wildcard := Shared(false, 120, 2500);
+		Check("the sockets bound and listened (loopback binds against wildcard listeners)", loopback_on_wildcard >= 0);
+		Check("no 127.0.0.1 bind to port 0 was given a port a wildcard listener holds", loopback_on_wildcard = 0);
+
+		if(@failures = 0) {
+			"PASS: port 0 gives a port nobody else listens on"->PrintLine();
+		}
+		else {
+			"    shared: {$wildcard_on_loopback} of 2500 wildcard binds, {$loopback_on_wildcard} of 2500 loopback binds"->PrintLine();
+			"FAIL: port 0 gives a port nobody else listens on ({$@failures} checks)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
