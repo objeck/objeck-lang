@@ -1,0 +1,29 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'Set(..)'
+#~
+A call on a '?:' of two Cell<Num> is a call on a Cell<Num>
+(conditional_receiver_type_arguments): 'Set(v : T)' takes a Num, and a
+Word is refused.
+~#
+class Num {
+  New() {}
+}
+
+class Word {
+  New() {}
+}
+
+class Cell<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+
+class BadConditionalReceiverTypeArguments {
+  function : Main(args : String[]) ~ Nil {
+    a := args->Size() + 1;
+    c := Cell->New(Num->New())<Num>;
+    d := Cell->New(Num->New())<Num>;
+    (a > 0 ? c : d)->Set(Word->New());
+  }
+}

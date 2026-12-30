@@ -1,0 +1,125 @@
+#~
+A value cast to a generic class alone, 'b->As(Cell)', is a cell of type
+arguments that are not known.
+
+What is read from it is of the bound: 'x->Get()' on a 'Cell<T : Animal>' is
+an Animal. Nothing can be handed to it as its T: 'x->Set(Cat->New())' put a
+Cat in a Cell<Dog>, and the Dog read from the cell afterwards was the Cat (a
+wrong number for a field, or the end of the program). A call of a method that
+takes T, or returns a type made from it, is a compile error
+(bad_generic_class_alone_set, bad_generic_class_alone_chain_set,
+bad_generic_class_alone_choice_set, bad_generic_class_alone_returns_cell,
+bad_generic_class_alone_returns_array).
+Held here: the reads, the cast with type arguments that the error names, and
+calls on a cell whose type arguments are known, inside the class and outside.
+~#
+
+class Animal {
+  New() {}
+  method : public : Name() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+  @a : Int;
+  @name : String;
+  New() { Parent(); @a := 7; @name := "rex"; }
+  method : public : Tag() ~ Int { return @a; }
+  method : public : Size() ~ Int { return @name->Size(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  @next : Cell<T>;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Me() ~ Cell<T> { return @self; }
+  method : public : Legs() ~ Int { return 4; }
+  method : public : Twice(v : T) ~ Nil {
+    Set(v);
+    @self->Set(v);
+    me := @self;
+    me->Set(v);
+    Me()->Set(v);
+    spare := Cell->New(v)<T>;
+    spare->Set(v);
+    @next := spare;
+    @next->Set(v);
+  }
+  method : public : Swap(spare : Cell<T>) ~ Nil {
+    held := spare->Get();
+    spare->Set(@v);
+    @v := held;
+  }
+  function : Make<U : Animal>(u : U) ~ Cell<U> {
+    made := Cell->New(u)<U>;
+    made->Set(u);
+    return made;
+  }
+}
+
+class GenericCastToClassAlone {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  function : Fill<U : Animal>(cell : Cell<U>, u : U) ~ Nil {
+    cell->Set(u);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    cd := Cell->New(Dog->New())<Dog>;
+    b : Base := cd;
+
+    # read through the class alone
+    x := b->As(Cell);
+    Check("Get() is of the bound", x->Get()->Name()->Equals("animal"));
+    Check("a method that names no T", x->Legs() = 4 & b->As(Cell)->Legs() = 4);
+    Check("in a chain", b->As(Cell)->Get()->Name()->Equals("animal"));
+    Check("through a '?:', a '?->' and a '??'", (args->Size() = 0 ? x : x)->Get()->Name()->Equals("animal") &
+          x?->Get()->Name()->Equals("animal") & (x ?? x)->Legs() = 4);
+    d : Dog := x->Get();
+    Check("what was read, as the Dog it is", d->Tag() = 7);
+
+    # written through the type arguments
+    b->As(Cell<Dog>)->Set(Dog->New());
+    y := b->As(Cell<Dog>);
+    y->Set(Dog->New());
+    y->Me()->Set(Dog->New());
+    Check("set as a Cell<Dog>", cd->Get()->Tag() = 7 & cd->Get()->Size() = 3);
+
+    # type arguments that are known
+    cd->Twice(Dog->New());
+    cd->Swap(Cell->New(Dog->New())<Dog>);
+    cd->Me()->Me()->Set(Dog->New());
+    Fill(cd, Dog->New());
+    made := Cell->Make(Dog->New());
+    made->Set(Dog->New());
+    inferred := Cell->New(Dog->New());
+    inferred->Set(Dog->New());
+    cells := [cd, made];
+    cells[1]->Set(Dog->New());
+    cells[0]->Me()->Set(Dog->New());
+    (args->Size() = 0 ? cd : made)->Set(Dog->New());
+    cd?->Set(Dog->New());
+    cd?->Me()->Set(Dog->New());
+    (cd ?? made)->Set(Dog->New());
+    Check("calls on a Cell<Dog>", cd->Get()->Size() + made->Get()->Tag() + inferred->Get()->Tag() + cells[1]->Get()->Tag() = 24);
+
+    if(@failures = 0) {
+      "PASS: a value cast to a generic class alone is read, and not written"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

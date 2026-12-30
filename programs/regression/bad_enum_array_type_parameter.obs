@@ -1,0 +1,23 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object, and a value of the enum or consts
+# EXPECT_ERROR_COUNT: 2
+#~
+An array of an enum is an array of numbers, and is not given to a 'T[]': T
+was bound to the enum, and the loader refused the program ("an argument of
+another type than the parameter is declared"). Refused as an Int[] is; the
+second error is the call that no method takes.
+~#
+
+enum Color { RED, GREEN, BLUE }
+
+consts Limit { LOW := 3, HIGH := 9 }
+
+class BadEnumArrayTypeParameter {
+  function : First<T>(a : T[]) ~ T { return a[0]; }
+  function : Count<T>(a : T[]) ~ Int { return a->Size(); }
+  function : Id<T>(a : T) ~ T { return a; }
+
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->BLUE, Color->RED];
+    Count(colors)->PrintLine();
+  }
+}

@@ -3741,6 +3741,7 @@ namespace frontend {
     bool on_parameter_bound = false;
     bool written_is_result = false;
     bool is_unqualified = false;
+    Type* chain_receiver = nullptr;
     // Subscript applied to the RESULT of this call, as in 'GetItems()[0]'.
     // Distinct from Variable::indices, which subscripts a named variable.
     // Defaulted in-class so the five constructors need not each set it.
@@ -4110,6 +4111,17 @@ namespace frontend {
 
     const std::vector<Type*>& GetReceiverGenerics() const {
       return receiver_generics;
+    }
+
+    // The type of the value this call is made on, when that value is an
+    // expression and not a variable: the previous link of a chain, a '?:', a
+    // '??', the receiver of a '?->'.
+    void SetChainReceiver(Type* t) {
+      chain_receiver = t;
+    }
+
+    Type* GetChainReceiver() const {
+      return chain_receiver;
     }
 
     void SetLibraryMethod(LibraryMethod* l, bool set_rtrn = true) {

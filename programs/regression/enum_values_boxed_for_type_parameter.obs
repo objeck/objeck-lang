@@ -1,0 +1,77 @@
+#~
+An enum or consts value is a number, and a type parameter takes an object.
+
+'Count(colors)' for a 'Count<T>(a : T[])' and an array of an enum, and
+'Id(Color->BLUE)' for an 'Id<T>(a : T)', bound T to the enum and compiled;
+the loader then refused the program ("an argument of another type than the
+parameter is declared", "an integer literal used as a reference"). Both are
+compile errors now (bad_enum_array_type_parameter, bad_enum_value_type_parameter,
+bad_consts_value_type_parameter, bad_enum_array_runtime_copy), as an Int is
+and as a written 'Vector<Color>' is. Held here: what an enum array and an enum
+value are still good for, and the boxed forms the errors name.
+~#
+use Collection;
+
+enum Color { RED, GREEN, BLUE }
+
+consts Limit { LOW := 3, HIGH := 9 }
+
+class EnumValuesBoxedForTypeParameter {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  function : First<T>(a : T[]) ~ T { return a[0]; }
+  function : Count<T>(a : T[]) ~ Int { return a->Size(); }
+  function : Id<T>(a : T) ~ T { return a; }
+  function : Reds(a : Color[]) ~ Int {
+    count := 0;
+    each(i : a) {
+      if(a[i] = Color->RED) {
+        count += 1;
+      };
+    };
+    return count;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->BLUE, Color->RED, Color->RED];
+    Check("an enum array is an array of the enum", colors->Size() = 3 & colors[0] = Color->BLUE);
+    Check("given to a parameter of the enum's array", Reds(colors) = 2);
+
+    # a copy, element by element and as numbers
+    copy := Color->New[3];
+    each(i : colors) {
+      copy[i] := colors[i];
+    };
+    Check("copied by a loop", copy[0] = Color->BLUE & copy[2] = Color->RED);
+    numbers := [1, 2, 3];
+    target := Int->New[3];
+    Check("Runtime->Copy of numbers", Runtime->Copy(target, 0, numbers, 0, 3) & target[2] = 3);
+
+    # boxed for a type parameter
+    boxed := [IntRef->New(Color->BLUE->As(Int)), IntRef->New(Color->RED->As(Int))];
+    Check("a boxed array for T[]", Count(boxed) = 2 & First(boxed)->Get() = Color->BLUE->As(Int));
+    Check("a boxed value for T", Id(IntRef->New(Limit->HIGH->As(Int)))->Get() = 9);
+    held := Vector->New()<IntRef>;
+    held->AddBack(Color->GREEN->As(Int));
+    Check("a Vector of the boxed values", held->Get(0)->Get() = 1);
+
+    # objects, as before
+    words := ["a", "b"];
+    Check("an array of objects for T[]", Count(words) = 2 & First(words)->Equals("a"));
+    Check("an object for T", Id("text")->Size() = 4);
+
+    if(@failures = 0) {
+      "PASS: enum values are boxed for a type parameter"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

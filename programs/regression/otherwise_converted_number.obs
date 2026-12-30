@@ -1,0 +1,82 @@
+#~
+A number converted before '??' is of the type it was converted to.
+
+'k->As(Int) ?? k' for a Char k was taken as the Char: it printed "a" where 97
+was meant, 'c->As(Char) ?? 2' printed 66 for "B", 'k->As(Int) ?? 2' and
+'cfg?->Code()->As(Int) ?? 0' (Code() returns a Char) were refused,
+"'Otherwise()' type mismatch", and 'f->As(Int) ?? 9.25' compiled to a program
+the loader refused ("an integer or a reference used as a float"). The whole is
+of the converted type, the default is given to that type as an assignment
+gives it, and the default is taken when the converted value is 0.
+~#
+class Config {
+  New() {}
+  method : public : Code() ~ Char { return 'x'; }
+  method : public : Zero() ~ Char { return '\0'; }
+  method : public : Ratio() ~ Float { return 2.75; }
+}
+
+class OtherwiseConvertedNumber {
+  @failures : static : Int;
+
+  function : Check(name : String, got : String, want : String) ~ Nil {
+    if(<>got->Equals(want)) {
+      @failures += 1;
+      "FAIL: {$name}: '{$got}', expected '{$want}'"->PrintLine();
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    for(round := 0; round < 3; round += 1;) {
+      k : Char := 'a';
+      z : Char := '\0';
+      c := 66;
+      n := 0;
+      f := 2.5;
+      g := 0.25;
+
+      # a Char as an Int
+      Check("a Char as an Int", (k->As(Int) ?? k)->ToString(), "97");
+      Check("a Char as an Int, an Int default", (k->As(Int) ?? 2)->ToString(), "97");
+      Check("a zero Char as an Int", (z->As(Int) ?? k)->ToString(), "97");
+      Check("a zero Char as an Int, an Int default", (z->As(Int) ?? 5)->ToString(), "5");
+      i : Int := k->As(Int) ?? 2;
+      Check("declared", i->ToString(), "97");
+      Check("in a sum", (1 + (k->As(Int) ?? 2))->ToString(), "98");
+
+      # an Int as a Char
+      Check("an Int as a Char", (c->As(Char) ?? 2)->ToString(), "B");
+      Check("a zero Int as a Char", (n->As(Char) ?? 67)->ToString(), "C");
+      Check("an Int as a Char, a Char default", (n->As(Char) ?? 'q')->ToString(), "q");
+
+      # a Float and an Int
+      Check("a Float as an Int", (f->As(Int) ?? 9.25)->ToString(), "2");
+      Check("a Float that is 0 as an Int", (g->As(Int) ?? 9.25)->ToString(), "9");
+      Check("a Float as an Int, an Int default", (g->As(Int) ?? 4)->ToString(), "4");
+      Check("an Int as a Float", ((c->As(Float) ?? 7) / 4.0 = 16.5)->ToString(), "true");
+      Check("a zero Int as a Float", ((n->As(Float) ?? 7) / 2.0 = 3.5)->ToString(), "true");
+
+      # what a '?->' chain returns
+      cfg := Config->New();
+      none : Config;
+      Check("a call's Char as an Int", (cfg?->Code()->As(Int) ?? 0)->ToString(), "120");
+      Check("a call's zero Char as an Int", (cfg?->Zero()->As(Int) ?? 5)->ToString(), "0");
+      Check("no receiver", (none?->Code()->As(Int) ?? 4)->ToString(), "4");
+      Check("a call's Float as an Int", (cfg?->Ratio()->As(Int) ?? 3)->ToString(), "2");
+
+      # not converted: as before
+      Check("a Char", (k ?? 'b')->ToString(), "a");
+      Check("a zero Char", (z ?? 'b')->ToString(), "b");
+      Check("an Int", (c ?? 3)->ToString(), "66");
+      Check("a zero Int", (n ?? 3)->ToString(), "3");
+      Check("a Float", ((g ?? 1.5) = 0.25)->ToString(), "true");
+    };
+
+    if(@failures = 0) {
+      "PASS: a number converted before '??' is of the type it was converted to"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

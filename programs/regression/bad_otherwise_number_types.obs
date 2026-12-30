@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: 'Otherwise()' type mismatch between receiver and default
+# EXPECT_ERROR_COUNT: 1
+#~
+A '??' of two numbers of different types, with neither converted, is still
+refused: only a receiver that was converted, 'k->As(Int) ?? 2', says which
+type the whole is of (otherwise_converted_number).
+~#
+class BadOtherwiseNumberTypes {
+  function : Main(args : String[]) ~ Nil {
+    k : Char := 'a';
+    (k ?? 2)->PrintLine();
+  }
+}

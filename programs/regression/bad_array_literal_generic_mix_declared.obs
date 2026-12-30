@@ -1,0 +1,39 @@
+# EXPECT_COMPILE_ERROR: Cannot use an array of 'System.Base' as an array of 'Cell'
+# EXPECT_ERROR_COUNT: 1
+#~
+An array literal of a Cell<Dog> and a Cell<Cat> is no Cell<Dog>[]: read
+through the array, the Cat of the second cell would be a Dog. The literal was
+taken for the array by its class alone.
+~#
+
+class Animal {
+  New() {}
+  method : public : Name() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+  @a : Int;
+  @name : String;
+  New() { Parent(); @a := 7; @name := "rex"; }
+  method : public : Tag() ~ Int { return @a; }
+  method : public : Size() ~ Int { return @name->Size(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+}
+
+class BadArrayLiteralGenericMixDeclared {
+  function : Main(args : String[]) ~ Nil {
+    cd := Cell->New(Dog->New())<Dog>;
+    cc := Cell->New(Cat->New())<Cat>;
+    cells : Cell[]<Dog> := [cd, cc];
+    cells[1]->Get()->Tag()->PrintLine();
+  }
+}

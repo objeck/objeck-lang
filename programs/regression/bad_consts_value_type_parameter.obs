@@ -1,0 +1,22 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object, and a value of the enum or consts
+# EXPECT_ERROR_COUNT: 2
+#~
+A consts value is a number, and neither it nor an array of them is given to
+a type parameter. Refused as an Int is; the second error is the call that no
+method takes.
+~#
+
+enum Color { RED, GREEN, BLUE }
+
+consts Limit { LOW := 3, HIGH := 9 }
+
+class BadConstsValueTypeParameter {
+  function : First<T>(a : T[]) ~ T { return a[0]; }
+  function : Count<T>(a : T[]) ~ Int { return a->Size(); }
+  function : Id<T>(a : T) ~ T { return a; }
+
+  function : Main(args : String[]) ~ Nil {
+    limits := [Limit->LOW, Limit->HIGH];
+    First(limits)->As(Int)->PrintLine();
+  }
+}

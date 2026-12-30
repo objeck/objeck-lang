@@ -1,0 +1,25 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'Copy(..)'
+# EXPECT_ERROR_COUNT: 1
+#~
+Runtime->Copy for arrays of objects is one generic method, 'Copy<T>(dest :
+T[], ..)', and an array of an enum is an array of numbers: T was bound to the
+enum, and the loader refused the program. No Copy takes the call, as in
+2026.12.0; copy the elements in a loop.
+~#
+
+enum Color { RED, GREEN, BLUE }
+
+consts Limit { LOW := 3, HIGH := 9 }
+
+class BadEnumArrayRuntimeCopy {
+  function : First<T>(a : T[]) ~ T { return a[0]; }
+  function : Count<T>(a : T[]) ~ Int { return a->Size(); }
+  function : Id<T>(a : T) ~ T { return a; }
+
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->BLUE, Color->RED];
+    copy := Color->New[2];
+    Runtime->Copy(copy, 0, colors, 0, 2);
+    (copy[0] = Color->BLUE)->PrintLine();
+  }
+}

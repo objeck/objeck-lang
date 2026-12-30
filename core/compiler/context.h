@@ -1370,7 +1370,7 @@ std::vector<std::wstring> alt_error_method_names;
   bool BindNewBaseArrays(const std::vector<std::pair<Type*, Type*> > &arrays, std::map<std::wstring, Type*> &bindings,
                          std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error);
   std::wstring ArrayElementMessage(const std::wstring& from_name, const std::wstring& to_name);
-  bool ArrayLiteralFits(Expression* expression, const std::wstring& to_name, const int depth);
+  bool ArrayLiteralFits(Expression* expression, const std::wstring& to_name, const int depth, Type* to_type = nullptr);
   void AnalyzeMethods(Class* klass, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, Class* lib_parent, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, LibraryClass* lib_parent, const int depth);
@@ -1585,6 +1585,7 @@ std::vector<std::wstring> alt_error_method_names;
   bool IsCallerTypeParameter(Type* type, Class* context_klass);
   bool NamesLibraryClassParameter(Type* type, LibraryClass* lib_klass);
   std::wstring ClassTypeParameterIn(Type* type, Class* klass);
+  bool ReceiverLacksTypeArguments(MethodCall* method_call, Class* klass);
   std::wstring TypeParameterWithArguments(Type* type, Class* klass);
   bool IsDeclaredTypeKnown(Type* type, Class* klass, LibraryClass* lib_klass);
   bool ResolveGenericArguments(Type* type);

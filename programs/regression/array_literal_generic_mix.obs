@@ -1,0 +1,105 @@
+#~
+An array literal of one generic class with other type arguments is a mix.
+
+'[cd, cc]', a Cell<Dog> and a Cell<Cat>, was compared by the class alone and
+typed as an array of the last element's type: a Cell<Cat>[] that holds a
+Cell<Dog>. The loader refused the program, "an object stored to an array of
+another class", also where the literal was given to a Base[] variable or
+parameter. A Cell<Dog> is no Cell<Cat>, so the literal is a Base[], as
+'[dog, cat]' is. Elements of one type are still an array of that type.
+~#
+use Collection;
+
+class Animal {
+  New() {}
+  method : public : Name() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+  @a : Int;
+  @name : String;
+  New() { Parent(); @a := 7; @name := "rex"; }
+  method : public : Tag() ~ Int { return @a; }
+  method : public : Size() ~ Int { return @name->Size(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+
+class ArrayLiteralGenericMix {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  function : Count(values : Base[]) ~ Int {
+    return values->Size();
+  }
+
+  function : Tags(cells : Cell[]<Dog>) ~ Int {
+    sum := 0;
+    each(i : cells) {
+      sum += cells[i]->Get()->Tag();
+    };
+    return sum;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    cd := Cell->New(Dog->New())<Dog>;
+    cc := Cell->New(Cat->New())<Cat>;
+
+    # a mix: an array of Base
+    mixed := [cd, cc];
+    Check("two elements", mixed->Size() = 2);
+    Check("the first is the Cell<Dog>", mixed[0]->As(Cell<Dog>)->Get()->Tag() = 7);
+    Check("the second is the Cell<Cat>", mixed[1]->As(Cell<Cat>)->Get()->Name()->Equals("animal"));
+    Check("TypeOf tells them apart", mixed[0]->TypeOf(Cell<Dog>) & <>mixed[1]->TypeOf(Cell<Dog>));
+
+    # declared, and given to a parameter
+    declared : Base[] := [cd, cc];
+    Check("declared as a Base[]", declared->Size() = 2 & declared[1]->As(Cell<Cat>)->Get()->Name()->Equals("animal"));
+    Check("given to a Base[] parameter", Count([cc, cd, cc]) = 3);
+    Check("a mix with a third class", [cd, cc, "text"]->Size() = 3);
+
+    # a library's class
+    strings := Vector->New()<String>;
+    strings->AddBack("a");
+    numbers := Vector->New()<IntRef>;
+    numbers->AddBack(1);
+    numbers->AddBack(2);
+    vectors := [strings, numbers];
+    Check("two Vectors", vectors->Size() = 2);
+    Check("the Vector<String>", vectors[0]->As(Vector<String>)->Get(0)->Equals("a"));
+    Check("the Vector<IntRef>", vectors[1]->As(Vector<IntRef>)->Size() = 2);
+
+    # one type: an array of it, as before
+    spare := Cell->New(Dog->New())<Dog>;
+    dogs := [cd, spare];
+    dogs[1]->Set(Dog->New());
+    Check("elements of one type keep it", dogs[0]->Get()->Tag() + dogs[1]->Get()->Size() = 10);
+    typed : Cell[]<Dog> := [cd, spare];
+    Check("declared with the type arguments", typed[1]->Get()->Tag() = 7);
+    Check("given to a parameter of the type", Tags([cd, spare, cd]) = 21);
+    same := [strings, Vector->New()<String>];
+    Check("Vectors of one type", same[0]->Get(0)->Size() = 1 & same[1]->Size() = 0);
+
+    if(@failures = 0) {
+      "PASS: an array literal of a generic class with other type arguments is a Base[]"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

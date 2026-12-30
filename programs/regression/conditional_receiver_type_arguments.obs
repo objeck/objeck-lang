@@ -1,0 +1,79 @@
+#~
+A call on a '?:' of a generic class is made with the choice's type arguments.
+
+'(a > 0 ? c : d)->Get()->I()' with two Cell<Num> was refused, "Undefined
+class reference: 'T'": the call had no variable to read the type arguments
+from, and 'Get() ~ T' returned a T. The same choice in a local worked.
+~#
+use Collection;
+
+class Num {
+  @i : Int;
+  New(i : Int) { @i := i; }
+  method : public : I() ~ Int { return @i; }
+}
+
+class Cell<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Me() ~ Cell<T> { return @self; }
+}
+
+class Duo<A, B> {
+  @a : A;
+  @b : B;
+  New(a : A, b : B) { @a := a; @b := b; }
+  method : public : First() ~ A { return @a; }
+  method : public : Second() ~ B { return @b; }
+}
+
+class ConditionalReceiverTypeArguments {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    for(round := 0; round < 3; round += 1;) {
+      a := args->Size() + 1;
+      c := Cell->New(Num->New(5))<Num>;
+      d := Cell->New(Num->New(6))<Num>;
+
+      Check("the first", (a > 0 ? c : d)->Get()->I() = 5);
+      Check("the second", (a < 0 ? c : d)->Get()->I() = 6);
+      Check("one value twice", (a > 0 ? c : c)->Get()->I() = 5);
+      Check("a longer chain", (a > 0 ? c : d)->Me()->Me()->Get()->I() = 5);
+      got := (a < 0 ? c : d)->Get();
+      Check("into a local", got->I() = 6);
+      (a > 0 ? c : d)->Set(Num->New(9));
+      Check("a method that takes T", c->Get()->I() = 9 & d->Get()->I() = 6);
+
+      # two type parameters, and a library's class
+      p := Duo->New("one", Num->New(1))<String, Num>;
+      q := Duo->New("three", Num->New(3))<String, Num>;
+      Check("two type parameters", (a > 0 ? p : q)->Second()->I() = 1 & (a < 0 ? p : q)->First()->Size() = 5);
+      v := Vector->New()<String>;
+      v->AddBack("x");
+      w := Vector->New()<String>;
+      w->AddBack("yy");
+      Check("a library's class", (a > 0 ? v : w)->Get(0)->Size() = 1 & (a < 0 ? v : w)->Get(0)->Size() = 2);
+
+      # in a local: as before
+      t := a > 0 ? c : d;
+      Check("a local", t->Get()->I() = 9);
+    };
+
+    if(@failures = 0) {
+      "PASS: a call on a '?:' of a generic class has its type arguments"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}
