@@ -1383,7 +1383,7 @@
 					"descriptions": ["**Gets the most tokens of a prompt and its reply together**\n\n```method : public : GetContextLength() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetError": {
-					"descriptions": ["**Says why the model did not open. Why a call failed is on the reply the call returned.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Says why the model did not open, or why the last SetChatTemplate returned false. Why a request failed is on the reply the call returned.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetName": {
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
@@ -1395,7 +1395,7 @@
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it; a model that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with TextGenerator's settings: \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider. An option of a provider's with the cpu, which takes none, stops the open.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it; a model that did not open fails every call with why. The ONNX library of the release (libobjk_onnx) and the libraries it uses have to be installed: with one missing, the program ends here with the VM's load error, which IsOpen and GetError cannot report.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with TextGenerator's settings: \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider. An option of a provider's with the cpu, which takes none, stops the open.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, see TextGenerator->SetChatTemplate**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
@@ -1907,7 +1907,7 @@
 					"descriptions": ["**Sets who approves dangerous tools. A dangerous tool is refused while there is none.**\n\n```method : public : SetApprover(approver:AgentApprover) ~ Agent```\n\n\n\napprover: AgentApprover\n\nreturn: Agent"]
 				},
 				"SetBoundedModelCalls": {
-					"descriptions": ["**Runs every model call on a worker thread, so the loop can return at a cancellation or the run's deadline even when the model cannot be interrupted (the call is then abandoned, with the leak BOUNDED_THREAD describes, and its late reply is dropped). A model that is deadline aware does not need it. Default off.**\n\n```method : public : SetBoundedModelCalls(bounded:Bool) ~ Agent```\n\n\n\nbounded: Bool\n\nreturn: Agent"]
+					"descriptions": ["**Runs every model call on a worker thread, so the loop can return at a cancellation or the run's deadline even when the model cannot be interrupted (the call is then abandoned, with the leak BOUNDED_THREAD describes, and its late reply is dropped). A model that is deadline aware does not need it; a provider model is not one under a limit shorter than 30 seconds, which it waits out. Default off.**\n\n```method : public : SetBoundedModelCalls(bounded:Bool) ~ Agent```\n\n\n\nbounded: Bool\n\nreturn: Agent"]
 				},
 				"SetBudget": {
 					"descriptions": ["**Sets the limits of each Run: steps, wall-clock time, model calls, tool calls, tokens and cost**\n\n```method : public : SetBudget(budget:AgentBudget) ~ Agent```\n\n\n\nbudget: AgentBudget\n\nreturn: Agent"]
@@ -2004,10 +2004,10 @@
 					"descriptions": ["**Limits the tool calls of one Run that actually run**\n\n```method : public : SetMaxToolCalls(max_calls:Int) ~ AgentBudget```\n\n\n\nmax_calls: Int\n\nreturn: AgentBudget"]
 				},
 				"SetMaxWallMs": {
-					"descriptions": ["**Limits the whole Run's wall-clock time: the total deadline. It also bounds every model call (for a model that is deadline aware) and every tool wait.**\n\n```method : public : SetMaxWallMs(millis:Int) ~ AgentBudget```\n\n\n\nmillis: Int\n\nreturn: AgentBudget"]
+					"descriptions": ["**Limits the whole Run's wall-clock time: the total deadline. It also bounds every model call (for a model that is deadline aware) and every tool wait. A provider model waits at least 30 seconds for a reply that is not streamed, so under a shorter limit a silent server still holds the run that long; Agent->SetBoundedModelCalls(true) returns at the limit, and drops a late answer.**\n\n```method : public : SetMaxWallMs(millis:Int) ~ AgentBudget```\n\n\n\nmillis: Int\n\nreturn: AgentBudget"]
 				},
 				"SetModelCallMs": {
-					"descriptions": ["**Sets how long one model call may take, apart from the run's deadline**\n\n```method : public : SetModelCallMs(millis:Int) ~ AgentBudget```\n\n\n\nmillis: Int\n\nreturn: AgentBudget"]
+					"descriptions": ["**Sets how long one model call may take, apart from the run's deadline A provider model waits at least 30 seconds for a reply that is not streamed, whatever this is: Agent->SetBoundedModelCalls(true) enforces a shorter limit.**\n\n```method : public : SetModelCallMs(millis:Int) ~ AgentBudget```\n\n\n\nmillis: Int\n\nreturn: AgentBudget"]
 				},
 				"SetPrice": {
 					"descriptions": ["**Sets one price for every model**\n\n```method : public : SetPrice(input_per_million:Float, output_per_million:Float) ~ AgentBudget```\n\n\n\ninput_per_million: Float\n\noutput_per_million: Float\n\nreturn: AgentBudget"]
@@ -4243,7 +4243,7 @@
 					"descriptions": ["**The cache OBJECK_HUB_CACHE names, by default .objeck/hub in the user's home folder.**\n\n```New()```\n\n", "**A cache folder of the caller's.**\n\n```New(cache_dir:String)```\n\n\n\ncache_dir: String"]
 				},
 				"Remove": {
-					"descriptions": ["**Removes a snapshot: its files, the records of their checks, its manifest and any ref that names it. Refused, with nothing removed, when the snapshot has no manifest or a damaged one; when it holds a file the manifest does not list, or a link to a folder (the reason names them); when a folder of the repository that would be gone through is a link; when the snapshot is also in Python's huggingface_hub cache, under whatever name; and, on Windows, while a file of the snapshot is open. The cache is as it was after a refusal.**\n\n```method : public : Remove(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
+					"descriptions": ["**Removes a snapshot: its files, the records of their checks, its manifest and any ref that names it. Refused, with nothing removed, when the snapshot has no manifest or a damaged one; when it holds a file the manifest does not list, or a link to a folder (the reason names them); when a folder of the repository that would be gone through is a link; when the snapshot is also in Python's huggingface_hub cache, under whatever name; and, on Windows, while a file of the snapshot is open. The cache is as it was after a refusal. A snapshot that holds no file and has no manifest, as a download that failed can leave one, is removed.**\n\n```method : public : Remove(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
 				},
 				"Verify": {
 					"descriptions": ["**Hashes a snapshot's files again and compares them with its manifest. Fails for a file that is missing or changed, one the manifest does not list, a folder that is a link, and a snapshot with no manifest or a damaged one. GetError names each.**\n\n```method : public : Verify(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
@@ -4559,7 +4559,7 @@
 					"descriptions": ["**Sets how logits become scores, overriding what config.json implies.**\n\n```method : public : SetFunction(scoring:TextClassifier-&gt;Function) ~ Nil```\n\n\n\nscoring: TextClassifier-&gt;Function\n\nreturn: Nil"]
 				},
 				"SetMaxLength": {
-					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own.**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
+					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own, and one with absolute positions takes no more than config.json's max_position_embeddings (for RoBERTa and the models built on it, pad_token_id + 1 fewer).**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -4833,7 +4833,7 @@
 					"descriptions": ["**Whether a chunk reached its frame limit, the model never having said it was over.**\n\n```method : public : IsCapped() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the audio to a WAV file.**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the audio to a WAV file. A file that is there is emptied before the new audio is written, so a write that fails, as on a full disk, loses it and can leave a partial file. To keep the old recording until the new one is whole, save to another name and then rename that over it (System.IO.Filesystem.File->Rename).**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -4871,7 +4871,7 @@
 					"descriptions": ["**Opens a model folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens a model folder with settings for its two sessions, such as \"intra_op_threads\" (see API.Onnx.Session). The sessions run on the CPU: \"ep\" can only be \"cpu\", and \"cpu_mem_arena\" cannot be off.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"SetMaxFrames": {
-					"descriptions": ["**Limits the frames a chunk of text may take (80 ms each for Phonon). A chunk that reaches the limit is cut there, and the reply says so.**\n\n```method : public : SetMaxFrames(frames:Int) ~ Bool```\n\n\n\nframes: Int\n\nreturn: Bool"]
+					"descriptions": ["**Limits the frames a chunk of text may take (80 ms each for Phonon). A chunk that reaches the limit is cut there, and the reply says so. A chunk never takes more than 500 frames (40 seconds), which is all Phonon's decoder has positions for, whatever the limit.**\n\n```method : public : SetMaxFrames(frames:Int) ~ Bool```\n\n\n\nframes: Int\n\nreturn: Bool"]
 				},
 				"SetSeed": {
 					"descriptions": ["**Sets the seed of the noise. One seed gives the same audio for a text and voice, on the same ONNX Runtime and thread count.**\n\n```method : public : SetSeed(seed:Int) ~ Bool```\n\n\n\nseed: Int\n\nreturn: Bool"]
@@ -5366,13 +5366,13 @@
 					"descriptions": ["**Counts one call**\n\n```method : public : Add(kind:Int, ms:Float) ~ Nil```\n\n\n\nkind: Int\n\nms: Float\n\nreturn: Nil"]
 				},
 				"AddPrompt": {
-					"descriptions": ["**Registers a prompt**\n\n```method : public : AddPrompt(prompt:McpPrompt) ~ Nil```\n\n\n\nprompt: McpPrompt\n\nreturn: Nil"]
+					"descriptions": ["**Registers a prompt; one with the same name is replaced**\n\n```method : public : AddPrompt(prompt:McpPrompt) ~ Nil```\n\n\n\nprompt: McpPrompt\n\nreturn: Nil"]
 				},
 				"AddResource": {
 					"descriptions": ["**Registers a resource or resource template**\n\n```method : public : AddResource(resource:McpResource) ~ Nil```\n\n\n\nresource: McpResource\n\nreturn: Nil"]
 				},
 				"AddTool": {
-					"descriptions": ["**Registers a tool**\n\n```method : public : AddTool(tool:McpTool) ~ Nil```\n\n\n\ntool: McpTool\n\nreturn: Nil", "**Registers a tool**\n\n```method : public : AddTool(name:String, description:String, schema:String, handler:Func2Ref&lt;McpCall,McpToolResult&gt;) ~ Bool```\n\n\n\nname: String\n\ndescription: String\n\nschema: String\n\nhandler: Func2Ref&lt;McpCall,McpToolResult&gt;\n\nreturn: Bool"]
+					"descriptions": ["**Registers a tool; one with the same name is replaced**\n\n```method : public : AddTool(tool:McpTool) ~ Nil```\n\n\n\ntool: McpTool\n\nreturn: Nil", "**Registers a tool; one with the same name is replaced**\n\n```method : public : AddTool(name:String, description:String, schema:String, handler:Func2Ref&lt;McpCall,McpToolResult&gt;) ~ Bool```\n\n\n\nname: String\n\ndescription: String\n\nschema: String\n\nhandler: Func2Ref&lt;McpCall,McpToolResult&gt;\n\nreturn: Bool"]
 				},
 				"AllowOrigin": {
 					"descriptions": ["**Allows an Origin the HTTP transport would refuse. Without a call, only requests with no Origin header or a loopback one (localhost, 127.0.0.1, [::1]) are answered, which stops a web page from reaching a server on the local machine through the browser**\n\n```method : public : AllowOrigin(origin:String) ~ Nil```\n\n\n\norigin: String\n\nreturn: Nil"]
@@ -19639,7 +19639,7 @@
 					"descriptions": ["**Writes a value**\n\n```function : PrintLine(b:Bool) ~ ConsoleIO```\n\n\n\nb: Bool\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(b:Byte) ~ ConsoleIO```\n\n\n\nb: Byte\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(c:Char) ~ ConsoleIO```\n\n\n\nc: Char\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(i:Int) ~ ConsoleIO```\n\n\n\ni: Int\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(f:Float) ~ ConsoleIO```\n\n\n\nf: Float\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(cc:Char[]) ~ ConsoleIO```\n\n\n\ncc: Char[]\n\nreturn: ConsoleIO", "**Writes a value**\n\n```function : PrintLine(s:System.String) ~ ConsoleIO```\n\n\n\ns: System.String\n\nreturn: ConsoleIO", "**Prints a character return**\n\n```function : PrintLine() ~ ConsoleIO```\n\n\n\nreturn: ConsoleIO"]
 				},
 				"ReadBuffer": {
-					"descriptions": ["**Reads bytes from STDIN**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Byte[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Byte[]\n\nreturn: Int", "**Read characters from STDIN**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Char[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Char[]\n\nreturn: Int"]
+					"descriptions": ["**Reads bytes from STDIN\n\nOn Windows, in the default standard I/O mode, the input is read as text: what is stored are its UTF-16 code units (two bytes for each character of ASCII text), and a 0x1A byte ends the input. To read the bytes as they are, run the program with obr --objeck-stdio=binary.**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Byte[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Byte[]\n\nreturn: Int", "**Read characters from STDIN**\n\n```function : ReadBuffer(offset:Int, num:Int, buffer:Char[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Char[]\n\nreturn: Int"]
 				},
 				"ReadLine": {
 					"descriptions": ["**Reads a line from STDIN, without its line ending. A blank line is an empty string; Nil is returned only at the end of input (a closed or exhausted STDIN, or Ctrl-D), so a loop can tell the two apart. A read that fails ends the input in the same way, with what came of the line before it: ask IsOK after a loop.**\n\n```function : ReadLine() ~ System.String```\n\n\n\nreturn: System.String\n\n```\n\"Enter your name: \"->Print();\nname := System.IO.Console->ReadLine();\nif(name <> Nil) {\n  \"Hello, {$name}!\"->PrintLine();\n};\n```"]
@@ -19785,7 +19785,7 @@
 					"descriptions": ["**Reads a byte**\n\n```method : public : ReadByte() ~ Byte```\n\n\n\nreturn: Byte"]
 				},
 				"ReadLine": {
-					"descriptions": ["**Reads a string until a newline or character return is detected**\n\n```method : public : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
+					"descriptions": ["**Reads a string until a newline or character return is detected A line longer than 8191 bytes comes back in pieces, one to a call, and nothing tells a piece from a whole line; to take lines of any length apart, read bytes. On Windows, what has arrived without a line end is returned as it is, so a line written in two parts can read as two.**\n\n```method : public : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
 				},
 				"WriteBuffer": {
 					"descriptions": ["**Writes bytes from a buffer**\n\n```method : public : WriteBuffer(offset:Int, num:Int, buffer:Byte[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Byte[]\n\nreturn: Int", "**Writes characters from a buffer**\n\n```method : public : WriteBuffer(offset:Int, num:Int, buffer:Char[]) ~ Int```\n\n\n\noffset: Int\n\nnum: Int\n\nbuffer: Char[]\n\nreturn: Int"]
@@ -19984,7 +19984,7 @@
 					"descriptions": ["**Closes the file**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"New": {
-					"descriptions": ["**Default constructor.**\n\n```New(name:System.String)```\n\n\n\nname: System.String"]
+					"descriptions": ["**Opens a file to write it and then read it back. The file is created if it does not exist, and EMPTIED if it does: what it held is lost. To read a file, use FileReader; to add to one, use FileWriter->New(name, true).**\n\n```New(name:System.String)```\n\n\n\nname: System.String"]
 				},
 				"ReadBinaryFile": {
 					"descriptions": ["**Reads a file's contents into byte array**\n\n```function : ReadBinaryFile(name:String) ~ Byte[]```\n\n\n\nname: String\n\nreturn: Byte[]"]
@@ -20132,7 +20132,7 @@
 					"descriptions": ["**Gets the X.509 certificate issuer name**\n\n```method : public : GetIssuer() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLastError": {
-					"descriptions": ["**Gets the calling thread's last DTLS failure, from a connect, listen, accept, read or write; each of those replaces it, and one that works leaves none. A connect that failed says why the system refused it, and a certificate that failed verification is described with each reason mbedTLS gives.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the calling thread's last DTLS failure, from a connect, listen, accept, read or write; each of those replaces it, and one that works leaves none. A connect that failed says why the system refused it, and a certificate that failed verification is described with each reason mbedTLS gives. A write on a socket that is not open (closed, or never opened) sends nothing, WriteString too: if no failure is recorded, one saying so is, and a reason that is recorded (a failed connect's) is kept.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetPort": {
 					"descriptions": ["**Returns the connected network port**\n\n```method : public : GetPort() ~ Int```\n\n\n\nreturn: Int"]
@@ -20153,7 +20153,7 @@
 					"descriptions": ["**Reads a byte**\n\n```method : public : ReadByte() ~ Byte```\n\n\n\nreturn: Byte"]
 				},
 				"ReadLine": {
-					"descriptions": ["**Reads a string until a newline or character return is detected**\n\n```method : public : native : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
+					"descriptions": ["**Reads a string until a newline or character return is detected A line longer than 8191 bytes comes back in pieces, one to a call, and nothing tells a piece from a whole line; to take lines of any length apart, read bytes.**\n\n```method : public : native : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
 				},
 				"Select": {
 					"descriptions": ["**Checks if read/write data is available**\n\n```method : public : Select(is_write:Bool) ~ Int```\n\n\n\nis_write: Bool\n\nreturn: Int"]
@@ -20272,7 +20272,7 @@
 					"descriptions": ["**Gets the X.509 certificate issuer name**\n\n```method : public : GetIssuer() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLastError": {
-					"descriptions": ["**Gets the calling thread's last TLS failure, from a connect, listen, accept, read or write; each of those replaces it, and one that works leaves none. A connect that failed says why the system refused it, e.g. \"NET - The connection to the given server / port failed: Connection refused\". A certificate that failed verification is described with each reason mbedTLS gives, e.g. \"X509 - Certificate verification failed, e.g. CRL, CA or signature check failed: The certificate is not correctly signed by the trusted CA\".**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the calling thread's last TLS failure, from a connect, listen, accept, read or write; each of those replaces it, and one that works leaves none. A connect that failed says why the system refused it, e.g. \"NET - The connection to the given server / port failed: Connection refused\". A certificate that failed verification is described with each reason mbedTLS gives, e.g. \"X509 - Certificate verification failed, e.g. CRL, CA or signature check failed: The certificate is not correctly signed by the trusted CA\". A write on a socket that is not open (closed, or never opened) sends nothing, WriteString too: if no failure is recorded, one saying so is, and a reason that is recorded (a failed connect's) is kept.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetPort": {
 					"descriptions": ["**Returns the connected network port**\n\n```method : public : GetPort() ~ Int```\n\n\n\nreturn: Int"]
@@ -20293,7 +20293,7 @@
 					"descriptions": ["**Reads a byte**\n\n```method : public : ReadByte() ~ Byte```\n\n\n\nreturn: Byte"]
 				},
 				"ReadLine": {
-					"descriptions": ["**Reads a string until a newline or character return is detected**\n\n```method : public : native : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
+					"descriptions": ["**Reads a string until a newline or character return is detected A line longer than 8191 bytes comes back in pieces, one to a call, and nothing tells a piece from a whole line; to take lines of any length apart, read bytes.**\n\n```method : public : native : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
 				},
 				"Select": {
 					"descriptions": ["**Checks if read/write data is available**\n\n```method : public : Select(is_write:Bool) ~ Int```\n\n\n\nis_write: Bool\n\nreturn: Int"]
@@ -20381,7 +20381,7 @@
 					"descriptions": ["**Returns the connected network address**\n\n```method : public : GetAddress() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLastError": {
-					"descriptions": ["**Gets the calling thread's last socket failure: why its latest call on a socket -- connect, read, write, bind, listen, accept, a socket option -- failed, captured as it failed. Each such call replaces it, one that works leaves none, and closing the socket keeps it. A connect that tried several addresses gives the most informative reason: one the network answered (refused, reset, timed out) over one that never left this host. A name that does not resolve gives the resolver's reason.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the calling thread's last socket failure: why its latest call on a socket -- connect, read, write, bind, listen, accept, a socket option -- failed, captured as it failed. Each such call replaces it, one that works leaves none, and closing the socket keeps it. A connect that tried several addresses gives the most informative reason: one the network answered (refused, reset, timed out) over one that never left this host. A name that does not resolve gives the resolver's reason. A write on a socket that is not open (closed, or never opened) sends nothing, WriteString too: if no failure is recorded, one saying so is, and a reason that is recorded (a failed connect's) is kept.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetPort": {
 					"descriptions": ["**Returns the connected network port**\n\n```method : public : GetPort() ~ Int```\n\n\n\nreturn: Int"]
@@ -20402,7 +20402,7 @@
 					"descriptions": ["**Reads a byte**\n\n```method : public : ReadByte() ~ Byte```\n\n\n\nreturn: Byte"]
 				},
 				"ReadLine": {
-					"descriptions": ["**Reads a string until a newline or character return is detected**\n\n```method : public : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
+					"descriptions": ["**Reads a string until a newline or character return is detected A line longer than 8191 bytes comes back in pieces, one to a call, and nothing tells a piece from a whole line; to take lines of any length apart, read bytes.**\n\n```method : public : ReadLine() ~ System.String```\n\n\n\nreturn: System.String"]
 				},
 				"Resolve": {
 					"descriptions": ["**List of resolved IP addresses**\n\n```function : Resolve(n:System.String) ~ System.String[]```\n\n\n\nn: System.String\n\nreturn: System.String[]"]
@@ -20481,7 +20481,7 @@
 					"descriptions": ["**Returns the connected network address**\n\n```method : public : GetAddress() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetLastError": {
-					"descriptions": ["**Gets the calling thread's last socket failure: why its latest call on a socket -- connect, read, write, bind, listen, accept, a socket option -- failed, captured as it failed. Each such call replaces it, one that works leaves none, and closing the socket keeps it. A connect that tried several addresses gives the most informative reason: one the network answered (refused, reset, timed out) over one that never left this host. A name that does not resolve gives the resolver's reason.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the calling thread's last socket failure: why its latest call on a socket -- connect, read, write, bind, listen, accept, a socket option -- failed, captured as it failed. Each such call replaces it, one that works leaves none, and closing the socket keeps it. A connect that tried several addresses gives the most informative reason: one the network answered (refused, reset, timed out) over one that never left this host. A name that does not resolve gives the resolver's reason. A write on a socket that is not open (closed, or never opened) sends nothing, WriteString too: if no failure is recorded, one saying so is, and a reason that is recorded (a failed connect's) is kept.**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetPort": {
 					"descriptions": ["**Returns the connected network port**\n\n```method : public : GetPort() ~ Int```\n\n\n\nreturn: Int"]
@@ -28470,7 +28470,7 @@
 					"descriptions": ["**Ends the timer**\n\n```method : public : End() ~ Nil```\n\n\n\nreturn: Nil\n\n```\ntimer->End();\n```"]
 				},
 				"GetElapsedTime": {
-					"descriptions": ["**Number of clock ticks per/second**\n\n```method : public : GetElapsedTime() ~ Float```\n\n\n\nreturn: Float\n\n```\nsecs := timer->GetElapsedTime();\n\"Time: {$secs} seconds\"->PrintLine();\n```"]
+					"descriptions": ["**The seconds from Start() to End(). The first call on a running timer ENDS it, as End() does: later calls return that same time until Start() is called again, so a loop that waits for the value to grow never ends. To watch time pass, use a new timer, or the milliseconds the program has run, Runtime->GetProperty(\"runtime.uptime_ms\"). Do not call End() after this method: End() on a timer that is not running leaves a meaningless time.**\n\n```method : public : GetElapsedTime() ~ Float```\n\n\n\nreturn: Float\n\n```\nsecs := timer->GetElapsedTime();\n\"Time: {$secs} seconds\"->PrintLine();\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(start:Bool)```\n\n\n\nstart: Bool"]
@@ -28479,7 +28479,7 @@
 					"descriptions": ["**Starts the timer**\n\n```method : public : Start() ~ Nil```\n\n\n\nreturn: Nil\n\n```\ntimer := System.Time.Timer->New();\ntimer->Start();\n```"]
 				},
 				"ToString": {
-					"descriptions": ["**Formats the timer into a string**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Formats the elapsed seconds as a string. Like GetElapsedTime(), it ends a running timer.**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -29186,7 +29186,7 @@
 					"descriptions": ["**Pings the websocket server**\n\n```method : public : PingSocket() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nclient := Web.HTTP.SecureWebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(client->Connect()) {\n  alive := client->PingSocket();\n  alive->PrintLine();   # true\n  client->CloseSocket();\n};\n```"]
 				},
 				"ReadSocketBinary": {
-					"descriptions": ["**Reads binary input from the web socket**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+					"descriptions": ["**Reads binary input from the web socket. A message sent in fragments (RFC 6455 section 5.4) is returned whole, in one read, up to FragmentLimits->MAX_BYTES; Pings between its fragments are answered.**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
 				},
 				"ReadSocketText": {
 					"descriptions": ["**Reads text from the web socket. A message that holds a NUL byte or bytes that are not UTF-8 is not text: a String made from it would end at the NUL and drop the rest, and RFC 6455 section 5.6 requires a text message to be UTF-8, so it is refused (the answer is Nil and GetTextError() says why). Read it with ReadSocketBinary() when it is data.**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String"]
@@ -29323,7 +29323,7 @@
 					"descriptions": ["**Pings the websocket server**\n\n```method : public : PingSocket() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  if(ws->PingSocket()) {\n    \"Server alive\"->PrintLine();\n  };\n  ws->CloseSocket();\n};\n```"]
 				},
 				"ReadSocketBinary": {
-					"descriptions": ["**Reads binary input from the web socket**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://binary.example.com\"));\nif(ws->Connect()) {\n  data := ws->ReadSocketBinary();\n  data->Size()->PrintLine();\n  ws->CloseSocket();\n};\n```"]
+					"descriptions": ["**Reads binary input from the web socket. A message sent in fragments (RFC 6455 section 5.4) is returned whole, in one read, up to FragmentLimits->MAX_BYTES; Pings between its fragments are answered.**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://binary.example.com\"));\nif(ws->Connect()) {\n  data := ws->ReadSocketBinary();\n  data->Size()->PrintLine();\n  ws->CloseSocket();\n};\n```"]
 				},
 				"ReadSocketText": {
 					"descriptions": ["**Reads text from the web socket. A message that holds a NUL byte or bytes that are not UTF-8 is not text: a String made from it would end at the NUL and drop the rest, and RFC 6455 section 5.6 requires a text message to be UTF-8, so it is refused (the answer is Nil and GetTextError() says why). Read it with ReadSocketBinary() when it is data.**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  ws->WriteSocket(\"Hello\");\n  msg := ws->ReadSocketText();\n  msg->PrintLine();\n  ws->CloseSocket();\n};\n```"]
@@ -37505,6 +37505,16 @@
 				{ "name": "FRAMED_TAIL_BYTES", "value": "8388608", "description": "" }
 			]
 		},
+		"Web.HTTP.SecureWebSocket#FragmentLimits": {
+			"name": "FragmentLimits",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.SecureWebSocket",
+			"kind": "consts",
+			"description": "The most bytes a message received in fragments may hold in all: a longer one fails the connection (status 1009). A message sent as one frame is not held to this.",
+			"items": [
+				{ "name": "MAX_BYTES", "value": "67108864", "description": "" }
+			]
+		},
 		"Web.HTTP.SecureWebSocket#PingLimits": {
 			"name": "PingLimits",
 			"bundle": "Web.HTTP",
@@ -37516,6 +37526,16 @@
 				{ "name": "RECV_MS", "value": "30000", "description": "" },
 				{ "name": "MAX_FRAMES", "value": "256", "description": "" },
 				{ "name": "MAX_BYTES", "value": "8388608", "description": "" }
+			]
+		},
+		"Web.HTTP.WebSocket#FragmentLimits": {
+			"name": "FragmentLimits",
+			"bundle": "Web.HTTP",
+			"class": "Web.HTTP.WebSocket",
+			"kind": "consts",
+			"description": "The most bytes a message received in fragments may hold in all: a longer one fails the connection (status 1009). A message sent as one frame is not held to this.",
+			"items": [
+				{ "name": "MAX_BYTES", "value": "67108864", "description": "" }
 			]
 		},
 		"Web.HTTP.WebSocket#PingLimits": {
@@ -37760,6 +37780,7 @@
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
 		"Name": ["API.LocalModels.ObjectBox"],
+		"Named": ["API.LocalModels.ModelStore"],
 		"NamedSecrets": ["API.AI.ScriptedModel"],
 		"New": ["API.AI.AiStream", "API.LocalModels.CachedModel", "API.LocalModels.ImageInput", "API.LocalModels.SegmentRegion", "API.LocalModels.SegmentationMask", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewSession": ["API.MCP.McpService"],
@@ -37794,6 +37815,7 @@
 		"Pin": ["API.Agent.AgentScope"],
 		"Place": ["API.AI.AiLog"],
 		"Placed": ["API.LocalModels.ImagePreprocessor"],
+		"PostJson": ["API.Google.Gemini.OAuthEndPoint"],
 		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
 		"PromptInputs": ["API.LocalModels.TextGenerator"],
@@ -37913,6 +37935,7 @@
 		"Unsaid": ["API.LocalModels.DetectionDecoder"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"Unsplit": ["API.AI.AiRest", "API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel", "API.AI.OpenAIModel"],
+		"UploadRefusal": ["API.AI.AiEndpoint"],
 		"UseChatTemplate": ["API.LocalModels.TextGenerator"],
 		"UsesSessions": ["API.MCP.McpService"],
 		"Values": ["API.AI.AiOptions"],
