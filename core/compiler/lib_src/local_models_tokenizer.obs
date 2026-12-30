@@ -1407,10 +1407,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(count = 0 | count > 4 * 1024 * 1024) {
 				return Fail("tokenizer.json's vocabulary is empty or too large");
 			};
-			# null is a model with no unknown token: a text that needs one does not encode
+			# absent or null is a model with no unknown token: a text that needs one does not encode
 			unk := -1;
 			value := Member(model, "unk_id");
-			if(value = Nil | value->GetType() <> JsonElement->JsonType->NULL) {
+			if(value <> Nil & value->GetType() <> JsonElement->JsonType->NULL) {
 				unk := Whole(value, count);
 				if(unk < 0) {
 					return Fail("tokenizer.json's Unigram model has no unk_id in its vocabulary");

@@ -2453,8 +2453,9 @@ class LocalModelsAiModel {
 		return folder;
 	}
 
-	# the graph naming 'name' as a file of its weights: a metadata_props entry of the model, with the
-	# key "location", which ONNX Runtime passes over and ModelStore reads as it reads a weight's
+	# the graph naming 'name' as a file of its weights: a tensor's external data entry (field 13) put
+	# on the model, which has no field of that number, so that ONNX Runtime passes over it and
+	# ModelStore reads it as it reads a weight's
 	function : Naming(graph : String, name : String) ~ Nil {
 		bytes := System.IO.Filesystem.FileReader->ReadBinaryFile(graph);
 		length := name->Size();
@@ -2463,7 +2464,7 @@ class LocalModelsAiModel {
 			entry[i] := bytes[i];
 		};
 		at := bytes->Size();
-		head := [0x72, 12 + length, 0x0A, 0x08, 108, 111, 99, 97, 116, 105, 111, 110, 0x12, length];
+		head := [0x6A, 12 + length, 0x0A, 0x08, 108, 111, 99, 97, 116, 105, 111, 110, 0x12, length];
 		each(i : head) {
 			entry[at + i] := head[i];
 		};

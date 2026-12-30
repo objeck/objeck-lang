@@ -4339,6 +4339,10 @@ else {
 			if(name = Nil | purpose = Nil | content = Nil) {
 				return AiResult->New(AiStatus->Kind->CONFIG, "there is no file to upload: nothing was sent")<API.OpenAI.File>;
 			};
+			exposed := OpenAIService->Endpoint(endpoint)->UploadRefusal(content);
+			if(exposed <> Nil) {
+				return AiResult->New(AiStatus->Kind->CONFIG, "{$exposed}: nothing was sent")<API.OpenAI.File>;
+			};
 			encoder := Web.HTTP.Server.MultipartEncoder->New();
 			OpenAIService->AddField(encoder, "purpose", purpose);
 			OpenAIService->AddFilePart(encoder, "file", name, content);

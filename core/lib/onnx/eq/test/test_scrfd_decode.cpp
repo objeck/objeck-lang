@@ -16,6 +16,7 @@
 #include "../scrfd_decode.h"
 
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 static int failures = 0;
@@ -204,6 +205,46 @@ int main() {
       complete = true;
       scrfd_decode_candidates(other, INPUT_W, INPUT_H, 0.5f, unit, &complete);
       CHECK(!complete, "another graph's output is not complete");
+   }
+
+   // NaN or infinite numbers are a broken graph's: said, and no detection is made of them.
+   {
+      const float nan = std::numeric_limits<float>::quiet_NaN();
+      const float inf = std::numeric_limits<float>::infinity();
+      // where one number is put: the score, a box distance or a landmark of the first anchor
+      struct Spoiled { int where; float value; bool broken; const char* what; };
+      const Spoiled cases[] = {
+         {0, nan, true, "a NaN score"}, {0, inf, true, "a +Inf score"}, {0, -inf, false, "a -Inf score"},
+         {1, nan, true, "a NaN box"}, {1, inf, true, "an infinite box"},
+         {2, nan, true, "a NaN landmark"}, {2, -inf, true, "an infinite landmark"}
+      };
+      for(const Spoiled& spoiled : cases) {
+         StrideBuffers s8(8), s16(16), s32(32);
+         s8.score[0] = 0.9f;
+         (spoiled.where == 0 ? s8.score : spoiled.where == 1 ? s8.bbox : s8.kps)[0] = spoiled.value;
+
+         std::vector<ScrfdTensor> tensors;
+         append(tensors, s8, 8);
+         append(tensors, s16, 16);
+         append(tensors, s32, 32);
+
+         bool finite = spoiled.broken;
+         const std::vector<FaceDet> got =
+            scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, nullptr, &finite);
+         CHECK(got.empty(), spoiled.what);
+         CHECK(finite == !spoiled.broken, spoiled.what);
+      }
+
+      // below the threshold nothing is read but the score
+      StrideBuffers s8(8), s16(16), s32(32);
+      s8.bbox[0] = nan;
+      std::vector<ScrfdTensor> tensors;
+      append(tensors, s8, 8);
+      append(tensors, s16, 16);
+      append(tensors, s32, 32);
+      bool finite = false;
+      scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, nullptr, &finite);
+      CHECK(finite, "the box of an anchor under the threshold is not read");
    }
 
    if(failures == 0) {

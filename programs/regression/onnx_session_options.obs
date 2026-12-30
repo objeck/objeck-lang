@@ -170,6 +170,10 @@ class OnnxSessionOptions {
 		Refuses("mem_pattern", "2");
 		Refuses("cpu_mem_arena", "maybe");
 		Refuses("session_config.", "1");
+		# "ep" under a second spelling, with the same provider or another: which of the two
+		# would be read last is a hash table's order
+		Refuses("EP", "cpu");
+		Refuses("Ep", "tensorrt");
 		# ONNX Runtime reads a switch as "1" or "0" and takes anything else as not set
 		Accepts("session_config.session.disable_prepacking", "0");
 		Refuses("session_config.session.disable_prepacking", "true");

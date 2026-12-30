@@ -2,9 +2,7 @@
 #include "image_input.h"
 #include "class_map.h"
 
-#ifdef _WIN32
 namespace fs = std::filesystem;
-#endif
 
 #include <atomic>
 #include <fstream>
@@ -43,23 +41,80 @@ static cv::Mat opencv_read_file(const std::wstring& path) {
    return cv::imread(UnicodeToBytes(path), cv::IMREAD_COLOR);
 }
 
+static bool opencv_new_file(const fs::path& path, const std::vector<uchar>& bytes) {
+   std::ofstream file(path, std::ios::binary);
+   file.write((const char*)bytes.data(), (std::streamsize)bytes.size());
+   // a small picture is still in the stream's buffer: a disk that is full says so here
+   file.close();
+   return !file.fail();
+}
+
+// Writes over a file that is there without emptying it first: the room a longer picture needs
+// is taken before any of the old one is written over, so a disk that fills leaves the old
+// picture as it was. It stays the same file, with its links and permissions. A file system
+// that writes a changed block elsewhere (APFS, Btrfs) can still run out part way
+static bool opencv_replace_file(const fs::path& path, const std::vector<uchar>& bytes) {
+   std::error_code error;
+   const std::uintmax_t old_size = fs::file_size(path, error);
+   std::fstream file;
+   if(!error) {
+      file.open(path, std::ios::in | std::ios::out | std::ios::binary);
+   }
+   // one that cannot be read cannot be opened without emptying it
+   if(!file.is_open()) {
+      return opencv_new_file(path, bytes);
+   }
+
+   const char* data = (const char*)bytes.data();
+   const std::uintmax_t size = bytes.size();
+   if(size > old_size) {
+      file.seekp((std::streamoff)old_size);
+      file.write(data + old_size, (std::streamsize)(size - old_size));
+      file.flush();
+      if(file.fail()) {
+         file.close();
+         fs::resize_file(path, old_size, error);
+         return false;
+      }
+   }
+
+   file.seekp(0);
+   file.write(data, (std::streamsize)std::min(size, old_size));
+   file.close();
+   if(file.fail()) {
+      return false;
+   }
+   if(size < old_size) {
+      fs::resize_file(path, size, error);
+      return !error;
+   }
+   return true;
+}
+
 // false when nothing was written; throws, as cv::imwrite does, for an extension that names
 // no format
 static bool opencv_write_file(const std::wstring& path, const cv::Mat& image) {
 #ifdef _WIN32
-   if(!opencv_plain_name(path)) {
-      std::vector<uchar> bytes;
-      if(!cv::imencode(UnicodeToBytes(fs::path(path).extension().wstring()), image, bytes)) {
-         return false;
-      }
-      std::ofstream file(fs::path(path), std::ios::binary);
-      file.write((const char*)bytes.data(), (std::streamsize)bytes.size());
-      // a small picture is still in the stream's buffer: a disk that is full says so here
-      file.close();
-      return !file.fail();
-   }
+   const fs::path target(path);
+   const bool plain = opencv_plain_name(path);
+#else
+   const fs::path target(UnicodeToBytes(path));
+   const bool plain = true;
 #endif
-   return cv::imwrite(UnicodeToBytes(path), image);
+   std::error_code error;
+   const bool there = fs::is_regular_file(target, error);
+   if(plain && !there) {
+      return cv::imwrite(UnicodeToBytes(path), image);
+   }
+
+   // the format is the one of the name's last dot, as cv::imwrite takes it
+   const std::string name = UnicodeToBytes(path);
+   const size_t dot = name.find_last_of('.');
+   std::vector<uchar> bytes;
+   if(!cv::imencode(dot == std::string::npos ? std::string() : name.substr(dot), image, bytes)) {
+      return false;
+   }
+   return there ? opencv_replace_file(target, bytes) : opencv_new_file(target, bytes);
 }
 
 // Batch image loading: decodes and resizes a list of image files on several threads

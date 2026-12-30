@@ -348,6 +348,58 @@ def old_vision_types():
              [("nothing", floats(0).reshape(())), ("weights", weights), ("bias", floats(0, 0, 1, 0))])
 
 
+def old_vision_pixels():
+    """An FP16 image tower that answers only where a pixel was rounded to the nearest FP16
+    value, not cut off: the blue of the first local crop's first pixel, whose picture is gray 40
+    there, is -0.911417 in FP32, which rounds to -0.91162109375 and is cut to -0.9111328125."""
+    size = [1, 17, 3, 336, 336]
+    features = np.zeros((1, 2, 3), dtype=np.float32)
+    features[0, 0, 2] = 5
+    first = 3 * 336 * 336 + 2 * 336 * 336
+    save("session_phi3v_pixels_fp16", [node("Flatten", ["pixel_values"], "flat", axis=1),
+                                       node("Gather", ["flat", "first"], "pixel", axis=1),
+                                       node("Cast", ["pixel"], "wide", to=TensorProto.FLOAT),
+                                       node("Equal", ["wide", "rounded"], "same"),
+                                       node("Cast", ["same"], "one", to=TensorProto.FLOAT),
+                                       node("Mul", ["features", "one"], "visual_features")],
+         [value_info("pixel_values", size, TensorProto.FLOAT16), value_info("image_sizes", [1, 2], TensorProto.INT64)],
+         [value_info("visual_features", [1, 2, 3])],
+         [("first", ints(first)), ("rounded", floats(-0.91162109375).reshape(())), ("features", features)])
+
+
+def unfinite_detections():
+    """Detectors with a NaN or an infinite number where a score or a box is."""
+    for name, spoiled in (("session_yolo_nan", (4, np.nan)), ("session_yolo_inf", (4, np.inf)),
+                          ("session_yolo_inf_box", (2, np.inf))):
+        head = np.zeros((1, 6, 8), dtype=np.float32)
+        head[0, :, 0] = [16, 16, 8, 8, 0.9, 0.0]
+        head[0, spoiled[0], 0] = spoiled[1]
+        constant(name, head, "images", 32)
+    # the three strides of the 640 x 640 the session makes, each with two anchors a cell
+    for name, kind, value in (("session_face_nan", "score", np.nan), ("session_face_inf_box", "box", np.inf)):
+        outputs, constants, nodes = [], [], [node("ReduceMean", ["input.1"], "seen", keepdims=0),
+                                             node("Mul", ["seen", "nothing"], "none")]
+        constants.append(("nothing", floats(0).reshape(())))
+        for stride, count in ((8, 12800), (16, 3200), (32, 800)):
+            for part, columns in (("score", 1), ("box", 4), ("mark", 10)):
+                out = "out_%s%d" % (part, stride)
+                # the first anchor's row, then zeros that the graph makes, to keep the file small
+                first = np.zeros((1, columns), dtype=np.float32)
+                if stride == 8:
+                    if part == "score":
+                        first[0, 0] = 0.9
+                    elif part == "box":
+                        first[0] = 1
+                    if part == kind:
+                        first[0, 0] = value
+                constants += [(out + "_first", first), (out + "_rest", ints(count - 1, columns))]
+                nodes += [node("ConstantOfShape", [out + "_rest"], out + "_zeros"),
+                          node("Concat", [out + "_first", out + "_zeros"], out + "_values", axis=0),
+                          node("Add", [out + "_values", "none"], out)]
+                outputs.append(value_info(out, [count, columns]))
+        save(name, nodes, [value_info("input.1", [1, 3, 640, 640])], outputs, constants)
+
+
 def typed(name, values, kind, input_name, side):
     """A graph that answers 'values', one output each and as 'kind', whatever it is fed."""
     nodes = [
@@ -1103,6 +1155,8 @@ def main():
     old_heads()
     old_wide_heads()
     old_vision_types()
+    old_vision_pixels()
+    unfinite_detections()
     suppressed_heads()
     sized_descriptions()
     old_generator()

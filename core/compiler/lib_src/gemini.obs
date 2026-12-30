@@ -48,6 +48,21 @@ bundle API.Google.Gemini {
 			return token_str;
 		}
 
+		#~
+		@hidden
+		~#
+		# a POST of a JSON body that is not sent on to another server: a redirect to one is handed back
+		function : PostJson(url : Web.HTTP.Url, data : Byte[], headers : Collection.Map<String, String>) ~ Web.HTTP.Response {
+			client := HttpsClient->New();
+			client->SetSameOriginRedirects(true);
+			header_key_values := headers->GetKeyValues()<Pair<String, String>>;
+			each(key_value in header_key_values) {
+				client->AddHeader(key_value->GetFirst(), key_value->GetSecond());
+			};
+
+			return client->Post(url, data, "application/json");
+		}
+
 		function : SetLastError(last_message : String) ~ Nil {
 			@last_message := last_message;
 		}
@@ -3731,8 +3746,7 @@ each(result in results) {
 			token := GetToken();
 			headers := Collection.Map->New()<String, String>;
 			headers->Insert("Authorization", "Bearer {$token}");
-			response := HttpsClient->QuickPost(Url->New("https://generativelanguage.googleapis.com/v1beta/corpora"), data,
-				"application/json", headers);
+			response := API.Google.Gemini.OAuthEndPoint->PostJson(Url->New("https://generativelanguage.googleapis.com/v1beta/corpora"), data, headers);
 
 			if(response <> Nil) {
 
@@ -3831,8 +3845,7 @@ each(result in results) {
 			token := GetToken();
 			headers := Collection.Map->New()<String, String>;
 			headers->Insert("Authorization", "Bearer {$token}");
-			response := HttpsClient->QuickPost(Url->New("https://generativelanguage.googleapis.com/v1beta/{$@name}:query"), data,
-				"application/json", headers);
+			response := API.Google.Gemini.OAuthEndPoint->PostJson(Url->New("https://generativelanguage.googleapis.com/v1beta/{$@name}:query"), data, headers);
 
 			if(response <> Nil) {
 
@@ -4072,8 +4085,7 @@ each(result in results) {
 			token := GetToken();
 			headers := Collection.Map->New()<String, String>;
 			headers->Insert("Authorization", "Bearer {$token}");
-			response := HttpsClient->QuickPost(Url->New("https://generativelanguage.googleapis.com/v1beta/{$@name}:query"), data,
-				"application/json", headers);
+			response := API.Google.Gemini.OAuthEndPoint->PostJson(Url->New("https://generativelanguage.googleapis.com/v1beta/{$@name}:query"), data, headers);
 
 			if(response <> Nil) {
 
@@ -4124,8 +4136,7 @@ each(result in results) {
 			token := GetToken();
 			headers := Collection.Map->New()<String, String>;
 			headers->Insert("Authorization", "Bearer {$token}");
-			response := HttpsClient->QuickPost(Url->New("https://generativelanguage.googleapis.com/v1beta/{$corpora_id}/documents"), data,
-				"application/json", headers);
+			response := API.Google.Gemini.OAuthEndPoint->PostJson(Url->New("https://generativelanguage.googleapis.com/v1beta/{$corpora_id}/documents"), data, headers);
 
 			if(response <> Nil) {
 
@@ -4408,8 +4419,7 @@ each(result in results) {
 			token := GetToken();
 			headers := Collection.Map->New()<String, String>;
 			headers->Insert("Authorization", "Bearer {$token}");
-			response := HttpsClient->QuickPost(Url->New("https://generativelanguage.googleapis.com/v1beta/{$doc_id}/chunks"), data,
-				"application/json", headers);
+			response := API.Google.Gemini.OAuthEndPoint->PostJson(Url->New("https://generativelanguage.googleapis.com/v1beta/{$doc_id}/chunks"), data, headers);
 
 			if(response <> Nil) {
 

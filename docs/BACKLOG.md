@@ -8,11 +8,12 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| The `API.LocalModels` detectors accept an infinite box or a +Inf score from a broken export (`ScrfdDecoder`, `YoloV8Decoder`) | A bogus detection clipped to the picture's edges | Use a working export |
+| The deprecated ResNet, DeepLab, OpenPose and ArcFace outputs are not checked for NaN | Meaningless numbers from a broken export | Use a working export |
 | On Windows, a `Char[]` file read with room for one `Char`, or from a FIFO or terminal, still reads a character past U+FFFF as U+FFFD | That character is lost | Read into a buffer of two or more |
 | `System.Time.Timer->End` on a timer that is not running leaves a meaningless time | A huge elapsed time | Call `End` once for each `Start` |
 | `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
 | An untyped lambda for a generic class method's `(T) ~ Bool` is typed as `T`'s bound | A method of the type argument is refused | Write the lambda's type |
-| A 32 MB or larger WebSocket frame is allocated on its 8-byte length before any of it arrives, up to 2 GB | A hostile server can make the client run out of memory | None |
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
 | A custom `http` address with no key sends the request with no key, and a key with a line break inside is dropped | A 401 from the server where a CONFIG error was expected | Check the key |
 | A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
@@ -74,7 +75,6 @@ goes on. Remove an entry in the change that fixes it.
 | A minus before an enum or consts item, `x := -Tone->LOW` or `x := -Tone->LOW->Pow(3)`, is "Expected '('" | Compile error | Write `-(Tone->LOW->Pow(3))` or `-1 * Tone->LOW->Pow(3)` |
 | An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
 | For an element of a call's result, a method of the first bound with a type parameter of several bounds, `Pick<U : Named & Aged>(x : U)`, is checked against the first of them only: for a value that is `Named` and not `Aged` the call stops at the first bound, and the second bound's `Pick(NameOnly)` is not looked at (as before 2026.12.1) | Compile error, "Type parameter 'U': 'NameOnly' does not meet its bound 'Aged'" | Store the element in a `T` local first |
-| The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
 
 ## Characters and saved data
 
@@ -230,7 +230,6 @@ goes on. Remove an entry in the change that fixes it.
 | A stream on DirectML that finds no memory for its own buffer, as a second open stream may (Phi-3 Mini 4k: 1.6 GB each), is not run without the buffer: the session's shapes are fixed. Only the first buffer, at the model's open, falls back | The reply fails, with a message naming `kv_share_buffer` | Close a stream, or open the model with a smaller `kv_share_buffer`, or `0` |
 | No test asserts that the buffer written in place is one allocation kept from step to step: a copy made each step would write the same tokens and report the same mode | A slowdown of that kind would pass | None needed |
 | On Windows the decoder `genai_config.json` names is matched without regard to case, so in a case-sensitive directory another file differing only in case (`Model.onnx` beside `model.onnx`), chosen with `model=`, is given the buffer too | Its first reply fails when its cache grows | None needed outside such a directory; `kv_share_buffer` `0` |
-| `ep` given under two spellings (`ep` and `EP`) is not refused as other options are: the one read last picks the provider | The provider, and with it whether the buffer grows or has a fixed length, depends on a hash table's order (predates the buffer work) | Give it once |
 | The dynamic folder's CPU check compares tokens without asserting that the generator shares its buffer | Sharing turned off for open-length graphs alone would pass | None needed |
 | `TextGenerator` does not fall back without the buffer when any `free_dimension.*` setting is given, one that would be harmless included | With no memory for the buffer the open fails, saying what to set | Leave the setting out |
 | The fixed-buffer folder test compares the decoded text at the buffer's end, not the token ids | A wrong id that decodes to the same text would pass there; the lower-level tests compare ids | None needed |
@@ -247,9 +246,7 @@ goes on. Remove an entry in the change that fixes it.
 | A vision-language model runs its vision graph again for every picture of the conversation on every call | Later turns of a chat with pictures are slower (about 13 s a picture for Phi-3 Vision on a 16-core CPU) | |
 | Phi-3 Vision's `cpu-int4` export on DirectML fails at the first token with ONNX Runtime's own error (`GroupQueryAttention`, "The parameter is incorrect") | An unclear message | `ep` set to `cpu`, or the `directml` export |
 | ONNX Runtime 1.22.1 runs no decoder in its own format (`.ort`) on DirectML that was tried: an `Equal` node fails with "The parameter is incorrect" | The first reply fails | Use the `.onnx` file, or `ep` set to `cpu` |
-| `Phi3VisionSession` cuts a FP32 pixel value off to FP16 where the new classes round to the nearest (`common.h`) | Pixel values differ from numpy's in the last bit | Use `TextGenerator` |
 | `ModelStore` does not hold `generation_config.json`, `genai_config.json`, `processor_config.json`, a chat template file or a vision-language model's graphs to the lock file when they are in a locked folder but not locked | A file added or changed by hand is read unchecked | Lock every file the model reads |
-| When CoreML cannot open a graph and `ep` names no provider, the native library opens it on the cpu with the session's settings but without its `free_dimension.*` overrides (`onnx.cpp`) | A dimension the caller fixed is left open; needs a CoreML open that fails | Name `ep` |
 | Of scores that tie at the `top_k` cut only `k` tokens are kept, those of the lower ids, where `transformers` keeps every token tied with the last (`phi3_sampling.h`; no released version had `top_k`) | A tied token past `k` is never drawn, so a seeded reply can differ from what `transformers` draws | Raise `top_k` |
 
 ## Segmentation and pose (`API.LocalModels`)
@@ -283,12 +280,10 @@ goes on. Remove an entry in the change that fixes it.
 | `TextNormalizer` reads any `H:MM` with a leading zero as a time, a duration too | `Duration: 09:00 (mm:ss).` is read "Duration: nine o'clock (mm:ss)." | Write `9:00`, or turn the normaliser off |
 | A Metaspace step with `"add_prefix_space": false` and no `prepend_scheme` is refused, as `tokenizers` 0.22.2 and 0.23.3 refuse it | The tokenizer does not open | Add `"prepend_scheme": "never"` |
 | A range written with spaces around the dash is rewritten end by end | "Delivery takes 5 - 10 days." reads "five - ten days"; `5-10` passes through | Write the range in words, or without the spaces |
-| A Unigram model that omits `unk_id` is refused; Hugging Face opens it | `"vocab": [["a", 0]]` with no `unk_id` encodes `a` as `[0]` there; this loader requires an explicit `null` | Add `"unk_id": null` to `tokenizer.json` |
 | A decoder `Replace` with a regular expression is refused; Hugging Face accepts it | A tokenizer whose decoder has such a step (`a+` to `x`) does not open. Phonon uses regular expressions only in its normaliser | None |
 | The test of a 257-character literal `Replace` in a BPE tokenizer only checks that it opens | The test would pass if encoding skipped the replacement; encoding 257 `a`s with `b` in the vocabulary and checking the id would show it (`programs/regression/local_models_unigram.obs`) | None |
 | An amount after "a" or "an" keeps the singular only before a listed noun | "a $5 government contract" reads "a five dollars government contract", and so does an amount with cents | Write the amount in words |
 | A currency word or a scale further from the amount is not seen | "$5 fresh dollars" reads "five dollars fresh dollars": only capitalized words and a few others, such as `more` and `US`, are looked past | Write the symbol or the word, not both |
-| "+1" takes the plural | "The reading was +1 kg." reads "plus one kilograms"; the value and unit are right | None |
 | A very wide `Sequence` of `Prepend` steps is accepted | A tokenizer with 20,000 one-character `Prepend` steps copies about 200 million characters to encode `a`: each step copies the whole text, and only the depth of a sequence is bounded | Do not load such a file |
 | A Metaspace with `"prepend_scheme": "first"` is refused; Hugging Face accepts it | A tokenizer that marks only the first split does not open. Phonon does not use it | None |
 | A Unigram tokenizer with a `Digits` pre-tokenizer is refused; Hugging Face accepts it | A model that splits `a12` into `a`, `1`, `2` before segmentation does not open. Only Metaspace is read for Unigram; Phonon uses no `Digits` step | None |
@@ -342,12 +337,8 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | Effect | Workaround |
 |---|---|---|
-| A junction at a cached repository's `snapshots` folder is followed by repair | Repairs the cache where the link points |  |
 | `ModelCache.Remove` can stop halfway on a read-only subfolder | Returns false with the model partly removed | Make the folder writable, remove again |
 | `ModelCache.Remove` checks file names, not contents | A hand-edited cached file is removed with the model | Keep edits outside the cache |
-| `ModelStore` finds a graph's external weights only where the graph writes the key `location` before its value | Weights of a graph that writes the value first are not checked against the lock | Lock the weight files in the same variant as the graph |
-| Graph metadata with the key `location` is read as an external weight file | A valid graph is refused, naming a file that is not there | Rename the metadata key |
-| External weight file names are matched ignoring case on every platform | On Linux a file that differs only in case counts as the graph's | Keep one spelling |
 | An ORT-format graph (`.ort`) is not read for external weight files | Such weights are not checked against the lock | Lock them in the same variant as the graph |
 | A lock entry with the right hash but a wrong size leaves the download cached | Only after editing the lock by hand | Correct the size |
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
@@ -369,8 +360,6 @@ goes on. Remove an entry in the change that fixes it.
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
 | The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
 | The SCRFD layout check takes output groups with more rows than the input has anchors, and reads the first of them (`scrfd_decode.h`) | A padded or miswired export gives detections, or none, where it should be refused | |
-| `Image->Save` over an existing file empties it before writing, as 2026.12.0 did (`opencv.cpp`) | If the disk fills during the save, `Save` returns false and the old picture is gone | Save to a new name, then rename |
-| A detector whose graph yields NaN or infinite numbers is not rejected (`scrfd_decode.h`, `common.h`) | A numerically broken export gives bogus detections or can end the program | Use a working export |
 | The face recognizer's output size is not checked (`common.h`) | A graph that takes the same picture but returns 128 numbers is accepted as a face result | Use a 512-number ArcFace model |
 
 ## Vision: later review
@@ -424,22 +413,19 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| The voice adapter leaves the last frame count, capped flag or error in a reused argument array | A wrapper that reuses arrays reads stale values | Read them only for the result just returned |
 | The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
 | The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
 | Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
-| `VoiceAudio->Save` truncates the file it replaces before it writes the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
+| `VoiceReply->Save` truncates the file it replaces before it writes the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
 
 ## OpenAI adapter
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A key a service echoes in two halves across a paused turn is masked in the result but stays in two pieces in each step's reply and in the log; replaying may join them | Only if a service echoes your key in pieces | Treat logs as sensitive |
-| The older Gemini corpora calls (`-lib gemini`) and `-lib inference` use `HttpsClient->QuickPost` or `HttpClient->QuickPost`, not the shared AI request path | A redirect to another server would still be followed with the body there; the corpora address is fixed to Google | Use a client of your own with the address of a server you trust |
 | A time limit, `StoredResponse->Wait` included, does not cover the name lookup: the socket calls the system resolver before the deadline applies | A call can outlast its timeout while DNS is slow or down | None; bounding it is VM work (`win32.cpp`, `posix.h`) |
 | A chat stream that sent a spoken transcript before written text would hand out both | Only if a service sends both, in that order; OpenAI is not known to | Read `GetReply()->GetText()`, which is right |
 | `GetRequestBody()` masks prose that reads like a credential, `Bearer instrument` among it | A recorded prompt that defines such a phrase loses it in the kept request; what is sent and the reply are right | Keep your own copy of the prompt |
-| A short header credential written with two spaces (`Bearer  test`) is not taken for a stand-in | A reply that quotes that header has the phrase struck | Use one space |
 | An endpoint's credential header changed while a call is in flight is struck from that call's reply, though it was never sent | Only if the reply holds the new value's words | None needed in normal use |
 | A key a service echoes in two halves over two Responses text blocks is masked in the reply but stays in two pieces in `GetResponseBody()` | Only with a recorded call and a service that echoes your key | Do not print `GetResponseBody()` where others can read it |
 | A Chat Completions turn that holds both written text and different spoken audio is sent back as the audio reference alone | Written words the audio did not say drop out of the model's history; OpenAI is not known to reply with both | Add the text to the next message yourself |
@@ -450,9 +436,7 @@ goes on. Remove an entry in the change that fixes it.
 | No test reads a body over 256 MB through the OpenAI download | A limit put back on that path would go unnoticed | None needed by a user |
 | A Responses gateway that streams one text block and gives a second only in the completed event: the stream does not hand out the second | `GetReply()->GetText()` holds both, the pieces of the stream only the first; OpenAI streams every block | Read `GetReply()->GetText()` |
 | A replay does not see a custom tool declared only in the model's raw `tools` option when it compares a result's kind | A log recorded with a result given by id, replayed with the same result given from a function call, is taken as the same request | Declare the tool with `SetTextInput()` |
-| A batch file that the program uploads is not checked for a hosted server's credential before it goes over plain http | Only with a remote `http` gateway and MCP tools inside an uploaded JSON Lines batch | Use `https`, or leave hosted credentials out of batch lines |
 | The routing-header test does not check the reply's text | A reply cleanup that struck the routing word would pass the test | None needed by a user |
 | On Anthropic and Gemini, a tool declared only in the raw `tools` option cannot be chosen by name or required | The call fails before anything is sent: "not one of the request's tools" or "offers no tool" | Declare the tool with `AddTool` |
-| A service call whose successful body stops short on the endpoint's read timeout, with no overall limit, reports `TRANSPORT` | A file download or other service call that stalls looks like a broken connection, not a timeout | Treat `TRANSPORT` with a "cut off" message as retryable too |
 | A request's own raw `tools` list takes the place of its typed tools on Anthropic, Ollama, Gemini and Chat Completions (the Responses API gets both) | Tools added with `AddTool` are not offered when the same request sets raw `tools`; on Anthropic and Gemini, naming one in `tool_choice` then fails at the server, not before sending | Put every tool in one of the two lists |
 | `StoredResponse->Wait` takes a poll that fails on the endpoint's own read timeout within 50 ms of the wait's end as the wait running out | It returns the last `queued` reply as a success instead of the timeout; only with the two limits that close together | Give `Wait` a limit well above the endpoint's timeout, and check `GetRawStopReason()` |

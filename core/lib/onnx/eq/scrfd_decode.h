@@ -19,6 +19,8 @@
 #define __SCRFD_DECODE_H__
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <vector>
 
 // A single face detection, in ORIGINAL image coordinates.
@@ -50,17 +52,22 @@ struct ScrfdPreproc {
 // matched to strides by row count descending, since stride 8 has the most rows.
 // 'complete', when given, says whether all three strides had their three tensors:
 // without them the outputs are not an SCRFD detector's, and no candidate means
-// nothing about the image.
+// nothing about the image. 'finite', when given, is false where a score is NaN or +Inf, or a
+// candidate's box or landmarks are not finite: such a candidate is not returned.
 inline std::vector<FaceDet> scrfd_decode_candidates(
    const std::vector<ScrfdTensor>& tensors,
    int input_w, int input_h,
    float conf_threshold,
    const ScrfdPreproc& pp,
-   bool* complete = nullptr)
+   bool* complete = nullptr,
+   bool* finite = nullptr)
 {
    std::vector<FaceDet> candidates;
    if(complete) {
       *complete = false;
+   }
+   if(finite) {
+      *finite = true;
    }
    if(input_w <= 0 || input_h <= 0) {
       return candidates;
@@ -111,6 +118,13 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
          for(int x = 0; x < grid_w; ++x) {
             for(int a = 0; a < anchors; ++a, ++idx) {
                const float score = sc[idx];
+               // NaN is below no threshold, so it would pass for a detection
+               if(std::isnan(score) || score == std::numeric_limits<float>::infinity()) {
+                  if(finite) {
+                     *finite = false;
+                  }
+                  continue;
+               }
                if(score < conf_threshold) {
                   continue;
                }
@@ -128,6 +142,17 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
                for(int k = 0; k < 5; ++k) {
                   det.kps[k*2+0] = (cx + kp[idx*10 + k*2+0] * stride - pp.pad_x) / pp.scale;
                   det.kps[k*2+1] = (cy + kp[idx*10 + k*2+1] * stride - pp.pad_y) / pp.scale;
+               }
+               bool whole = std::isfinite(det.x1) && std::isfinite(det.y1) &&
+                  std::isfinite(det.x2) && std::isfinite(det.y2);
+               for(int k = 0; k < 10; ++k) {
+                  whole = whole && std::isfinite(det.kps[k]);
+               }
+               if(!whole) {
+                  if(finite) {
+                     *finite = false;
+                  }
+                  continue;
                }
                candidates.push_back(det);
             }

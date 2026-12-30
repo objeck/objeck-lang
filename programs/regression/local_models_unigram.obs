@@ -235,7 +235,7 @@ class Test {
 		model := Bytes();
 		Refused("no vocabulary list", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{}}}"), "vocabulary list");
 		Refused("an empty vocabulary", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[]}}"), "empty");
-		Refused("no unk_id", Open("{\"model\":{\"type\":\"Unigram\",\"vocab\":[[\"a\",0]]}}"), "unk_id");
+		Refused("an unk_id that is not a number", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":\"0\",\"vocab\":[[\"a\",0]]}}"), "unk_id");
 		Refused("an unk_id past the end", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":1,\"vocab\":[[\"a\",0]]}}"), "unk_id");
 		Refused("an entry that is not a pair", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\"]]}}"), "score");
 		Refused("a score that is text", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",\"0\"]]}}"), "score");
@@ -360,6 +360,12 @@ class Test {
 		Gives(tokenizer, "a character only inside a longer piece", "ab", "1");
 		Fails(tokenizer, "no unknown token, an unknown character", "abc", "unknown token");
 		Gives(tokenizer, "encodes again after a failure", "aab", "0 1");
+
+		# leaving unk_id out is the same as null
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"vocab\":[[\"a\",0]]}}");
+		Check("a model with no unk_id opens", tokenizer->IsOpen());
+		Gives(tokenizer, "no unk_id, a covered text", "a", "0");
+		Fails(tokenizer, "no unk_id, an unknown character", "ab", "unknown token");
 
 		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":null,\"vocab\":[[\"ab\",0]]}}");
 		Fails(tokenizer, "a character that begins no piece of its own", "ab", "unknown token");

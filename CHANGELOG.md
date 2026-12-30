@@ -1217,6 +1217,26 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **On Windows, a chunked `Char[]` file read keeps a character past U+FFFF** that crosses the chunk's end.
 - **The MCP HTTP client says `no response from <url>` and why** after a timeout or a dropped connection, not `HTTP 0`.
 - **`McpService` replaces a tool or prompt registered again under the same name,** so the list names each once.
+- **`ModelStore` finds a graph's external weights in either order of the entry,** and no longer takes graph metadata
+  named `location` for a weight file. Where file names are case sensitive, a weight file's name must match exactly.
+- **`ModelStore` no longer repairs or downloads through a link at a cached repository's `snapshots` folder.**
+- **`YoloSession` and `FaceSession` fail on NaN or infinite detector output** instead of returning bogus detections.
+- **`Image->Save` over an existing file keeps the old picture when the disk fills** (copy-on-write file systems
+  excepted).
+- **`Phi3VisionSession` rounds pixel values to the nearest FP16 value,** `ep` given under two spellings is refused,
+  and a CoreML session that falls back to the CPU keeps its `free_dimension.*` settings.
+- **WebSocket clients take memory for a large frame as it arrives,** not on the length the server claims.
+- **A Unigram tokenizer without `unk_id` loads,** as in Hugging Face, and voice text reads "+1 kg" as "plus one
+  kilogram".
+- **The older Gemini corpora calls and `-lib inference` do not follow a redirect to another server** with the request
+  body.
+- **`API.OpenAI.File->Create` does not send a batch file holding a hosted server's credential over plain http** to
+  another machine.
+- **A service call whose response stops short on the read timeout reports `TIMEOUT`,** not `TRANSPORT`, and a short
+  credential written after two spaces no longer gets replies struck.
+- **The voice adapter clears the error, frame count and capped flag** in a reused argument array.
+- **A JIT copy to instance or class memory holds its base register until the value is loaded.** No compiler output
+  was known to reach it.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

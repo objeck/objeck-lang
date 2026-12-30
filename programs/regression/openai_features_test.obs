@@ -176,6 +176,13 @@ class MockServer from System.Concurrency.Thread {
 			System.Concurrency.Thread->Sleep(3000);
 			return true;
 		};
+		if(target->EndsWith("/resp_half")) {
+			# a 200 whose body stops short and stays open past the client's wait
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{\"id\":");
+			client->Flush();
+			System.Concurrency.Thread->Sleep(3000);
+			return true;
+		};
 		if(target->EndsWith("/resp_trickle")) {
 			# a byte now and then, so that no single read waits long
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\nConnection: close\r\n\r\n");
@@ -1303,6 +1310,9 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-empty") > -1) {
 			return MockReply->New(200, "text/plain", "The bottle is EMPTY.");
 		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-spaced") > -1) {
+			return MockReply->New(200, "text/plain", "Send Bearer  test, a test, as the header.");
+		};
 		if(path->Equals("/v1/audio/speech") & body->Find("m-said-quiet") > -1) {
 			return MockReply->New(200, "audio/mpeg", "{\"status\":\"queued\"}");
 		};
@@ -2000,6 +2010,8 @@ class OpenAIFeaturesTest {
 		};
 		Check("an upload that worked is read with the key struck", made->IsOk() & Has(name, "[redacted]") & <>Has(name, key), made->GetError());
 
+		BatchCredentials();
+
 		made := API.OpenAI.File->Create(Endpoint(key), "echo-key-refused.txt", "x"->ToByteArray());
 		Check("a refused upload does not quote the key", <>made->IsOk() & <>Has(made->GetError(), key), made->GetError());
 
@@ -2022,6 +2034,34 @@ class OpenAIFeaturesTest {
 
 		text := Transcription->Transcribe(Endpoint(key), "echo-key.wav", "pcm"->ToByteArray(), "gpt-transcribe");
 		Check("a transcript is struck", text->IsOk() & <>Has(text->Get(), key), text->GetError());
+	}
+
+	# a JSON Lines file is read for a hosted server's credential before it goes over plain http to
+	# another machine. ".invalid" names no host, so nothing leaves here either way
+	function : BatchCredentials() ~ Nil {
+		remote := AiEndpoint->New("http://gateway.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		plain_line := "{\"custom_id\":\"a\",\"body\":{\"input\":\"hi\"}}";
+		tool_line := "{\"custom_id\":\"b\",\"body\":{\"tools\":[{\"type\":\"mcp\",\"server_url\":\"https://mcp.example.com\",\"authorization\":\"batch-token-5521\"}]}}";
+
+		batch := "{$plain_line}\n{$tool_line}\n"->ToByteArray();
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", batch);
+		Check("a batch file with a hosted server's credential is not sent over plain http",
+			made->GetKind() = AiStatus->Kind->CONFIG & Has(made->GetError(), "hosted server's credential") &
+			<>Has(made->GetError(), "batch-token-5521"), made->GetError());
+
+		# with a byte order mark and CR LF line ends
+		marked := "\uFEFF{$tool_line}\r\n"->ToByteArray();
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", marked);
+		Check("nor one that starts with a byte order mark", made->GetKind() = AiStatus->Kind->CONFIG, made->GetError());
+
+		# a file without one is sent: here to no host, so it fails on the way
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", "{$plain_line}\n"->ToByteArray());
+		Check("a batch file without one goes on its way", <>made->IsOk() & made->GetKind() <> AiStatus->Kind->CONFIG,
+			made->GetError());
+
+		# and to this machine the credential may go
+		made := API.OpenAI.File->Create(Endpoint("test-key"), "echo-key-batch.jsonl", "batch", batch);
+		Check("over loopback the batch file is sent", made->IsOk(), made->GetError());
 	}
 
 	function : TestStored() ~ Nil {
@@ -2073,6 +2113,10 @@ class OpenAIFeaturesTest {
 		got := StoredResponse->Retrieve(slow, "resp_slow_error");
 		Check("a service call reports a stalled error body as a timeout", got->GetKind() = AiStatus->Kind->TIMEOUT &
 			got->GetHttpStatus() = 503 & got->GetAttempts() = 1, "{$got->GetAttempts()} {$got->GetError()}");
+		System.Concurrency.Thread->Sleep(3000);
+		got := StoredResponse->Retrieve(slow, "resp_half");
+		Check("and a successful body that stops short", got->GetKind() = AiStatus->Kind->TIMEOUT & Has(got->GetError(), "cut off"),
+			got->GetError());
 		System.Concurrency.Thread->Sleep(3000);
 		model := Model("m-slow-error");
 		model->SetEndpoint(Endpoint()->SetTimeoutMs(300));
@@ -2526,6 +2570,11 @@ class OpenAIFeaturesTest {
 		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());
 		plain := Transcript("m-said-empty", "text", "EMPTY");
 		Check("a stand-in key is not struck from a transcript", plain->IsOk() & Has(plain->Get(), "EMPTY"), plain->Get());
+		# a stand-in written with two spaces is one still
+		spaced := AiEndpoint->New(@url)->AddHeader("Authorization", "Bearer  test")->SetRetries(0);
+		plain := Transcription->Transcribe(spaced, "a.wav", "pcm"->ToByteArray(), "m-said-spaced", "", "text", -1.0);
+		Check("nor is a stand-in header written with two spaces", plain->IsOk() & Has(plain->Get(), "Bearer  test, a test"),
+			plain->IsOk() ? plain->Get() : plain->GetError());
 		RefusesAudio("no audio is a JSON object", Spoken("m-said-quiet", "test-key"), "not audio");
 		Check("transcript", reply->IsOk() & Same(At(reply->Get(), "text"), "hello objeck") & Same(At(reply->Get(), "languages/0/code"), "en"), reply->GetError());
 		text := Transcription->Transcribe(Endpoint(), "a.wav", audio, "gpt-transcribe");

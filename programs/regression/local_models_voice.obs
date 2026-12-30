@@ -21,6 +21,7 @@
 
 use API.LocalModels;
 use API.Onnx;
+use System.API;
 use Collection;
 use System.IO.Filesystem;
 
@@ -109,6 +110,7 @@ class LocalModelsVoice {
 
 		Settings();
 		LowLevel();
+		ReusedArguments();
 		Refusals();
 
 		Remove();
@@ -648,6 +650,78 @@ class LocalModelsVoice {
 		Report("Nil is no session", <>none->IsOpen());
 		hot := VoiceGenerator->New(flow, decoder, 9.0, 4.0, 0, 1000.0, 4, 0, 74);
 		Says("a temperature out of range is refused", hot->GetError(), "temperature");
+		flow->Close();
+		decoder->Close();
+	}
+
+	# the native adapter's own arguments, for a caller that hands the same array to call after
+	# call: what an earlier call left there is not taken for the answer
+	function : ReusedArguments() ~ Nil {
+		flow := Session->New("data/voice/flow.onnx", Cpu());
+		decoder := Session->New("data/voice/decoder.onnx", Cpu());
+		adapter := DllProxy->New("libobjk_onnx");
+
+		args := Base->New[17];
+		args[0] := IntRef->New(0);
+		args[1] := "left over"->As(Base);
+		args[2] := IntRef->New(flow->GetHandle());
+		args[3] := IntRef->New(decoder->GetHandle());
+		args[4] := FloatRef->New(0.0);
+		args[5] := FloatRef->New(4.0);
+		args[6] := IntRef->New(0);
+		args[7] := FloatRef->New(1000.0);
+		args[8] := IntRef->New(4);
+		args[9] := IntRef->New(0);
+		args[10] := IntRef->New(74);
+		for(i := 11; i < 17; i += 1;) {
+			args[i] := IntRef->New(0);
+		};
+		adapter->CallFunction("onnx_voice_new", args);
+		generator := args[0]->As(IntRef)->Get();
+		Report("the adapter opens a generator", generator <> 0);
+		Report("and leaves no error behind", args[1] = Nil);
+
+		set := Base->New[4];
+		set[0] := IntRef->New(0);
+		set[1] := "left over"->As(Base);
+		set[2] := IntRef->New(generator);
+		set[3] := ByteArrayRef->New(FileReader->ReadBinaryFile("data/voice/voice.bin"));
+		adapter->CallFunction("onnx_voice_set", set);
+		Report("it sets the voice", set[0]->As(IntRef)->Get() > 0);
+		Report("and clears the error", set[1] = Nil);
+
+		speak := Base->New[8];
+		speak[0] := ByteArrayRef->New();
+		speak[1] := "left over"->As(Base);
+		speak[2] := IntRef->New(generator);
+		speak[3] := IntArrayRef->New([7, 29, 30, 8]);
+		speak[4] := IntRef->New(3);
+		# one frame is fewer than the ids ask for, so this speech is capped
+		speak[5] := IntRef->New(1);
+		speak[6] := IntRef->New(0);
+		speak[7] := IntRef->New(0);
+		adapter->CallFunction("onnx_voice_speak", speak);
+		Count("a capped sentence has its frame", speak[6]->As(IntRef)->Get(), 1);
+		Count("says it was capped", speak[7]->As(IntRef)->Get(), 1);
+		Report("and no error", speak[1] = Nil);
+
+		speak[3] := IntArrayRef->New([74]);
+		adapter->CallFunction("onnx_voice_speak", speak);
+		Report("a refused sentence gives an error", speak[1] <> Nil);
+		Report("no audio", speak[0]->As(ByteArrayRef)->Get() = Nil);
+		Count("no frames", speak[6]->As(IntRef)->Get(), 0);
+		Count("and is not capped", speak[7]->As(IntRef)->Get(), 0);
+
+		speak[3] := IntArrayRef->New([7, 29, 30, 8]);
+		speak[5] := IntRef->New(0);
+		adapter->CallFunction("onnx_voice_speak", speak);
+		Report("the next sentence has no error", speak[1] = Nil);
+		Count("its own frames", speak[6]->As(IntRef)->Get(), 74 + 3 + 1);
+		Count("and is not capped either", speak[7]->As(IntRef)->Get(), 0);
+
+		free := Base->New[1];
+		free[0] := IntRef->New(generator);
+		adapter->CallFunction("onnx_voice_close", free);
 		flow->Close();
 		decoder->Close();
 	}

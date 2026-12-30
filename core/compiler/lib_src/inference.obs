@@ -630,9 +630,18 @@ bundle API.Inference {
 
 		method : Post(url : Url, body : JsonElement) ~ JsonElement {
 			request := body->ToString();
-			response := Web.HTTP.HttpClient->QuickPost(url, request->ToByteArray(), "application/json");
+			# the body holds the program's data: a redirect to another server is handed back, not followed with it
+			client := Web.HTTP.HttpClient->New();
+			client->SetSameOriginRedirects(true);
+			response := client->Post(url, request->ToByteArray(), "application/json");
 			if(response = Nil) {
 				EndPoint->SetLastError("no response from {$@host}");
+				return Nil;
+			};
+
+			status := response->GetCode();
+			if(status >= 300 & status <= 399) {
+				EndPoint->SetLastError("{$@host} answered HTTP {$status}: a redirect to another server is not followed");
 				return Nil;
 			};
 

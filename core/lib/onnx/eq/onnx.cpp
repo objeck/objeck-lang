@@ -297,8 +297,10 @@ extern "C" {
          // catch below then returns without setting slot 0, so the caller gets a
          // silently null session. Shipped demos pass ep=cpu and ep=dml today. The
          // key is matched without regard to case, so "EP" selects too instead of
-         // travelling to the provider as an option it would ignore.
+         // travelling to the provider as an option it would ignore. Two spellings are
+         // refused, as for any other option: the one read last would depend on a hash table.
          std::string requested_ep;
+         std::string ep_key;
          for(size_t i = 0; i < keys.size(); ++i) {
             std::string key = UnicodeToBytes(keys[i]);
             std::string value = UnicodeToBytes(values[i]);
@@ -307,6 +309,12 @@ extern "C" {
                folded_key[c] = (char)tolower((unsigned char)folded_key[c]);
             }
             if(folded_key == "ep") {
+               if(!ep_key.empty()) {
+                  refuse_option(key, value, ("given once; '" + ep_key + "' is the same setting").c_str());
+                  APITools_SetIntValue(context, 0, 0);
+                  return;
+               }
+               ep_key = key;
                requested_ep = value;
             }
             else {
@@ -525,6 +533,7 @@ extern "C" {
             cpu_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             cpu_options.SetExecutionMode(ExecutionMode::ORT_PARALLEL);
             apply_session_options(cpu_options, tuning_options);
+            apply_free_dimensions(cpu_options, "cpu", tuning_options);
             session = new Ort::Session(*ort_env, model_path.c_str(), cpu_options);
          }
 #else

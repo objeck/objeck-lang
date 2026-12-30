@@ -463,6 +463,18 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li><strong>On Windows, a chunked <code>Char[]</code> file read keeps a character past U+FFFF</strong> that crosses the chunk's end.</li>
      <li><strong>The MCP HTTP client says <code>no response from &lt;url&gt;</code> and why</strong> after a timeout or a dropped connection, not <code>HTTP 0</code>.</li>
      <li><strong><code>McpService</code> replaces a tool or prompt registered again under the same name,</strong> so the list names each once.</li>
+     <li><strong><code>ModelStore</code> finds a graph's external weights in either order of the entry,</strong> and no longer takes graph metadata named <code>location</code> for a weight file. Where file names are case sensitive, a weight file's name must match exactly.</li>
+     <li><strong><code>ModelStore</code> no longer repairs or downloads through a link at a cached repository's <code>snapshots</code> folder.</strong></li>
+     <li><strong><code>YoloSession</code> and <code>FaceSession</code> fail on NaN or infinite detector output</strong> instead of returning bogus detections.</li>
+     <li><strong><code>Image-&gt;Save</code> over an existing file keeps the old picture when the disk fills</strong> (copy-on-write file systems excepted).</li>
+     <li><strong><code>Phi3VisionSession</code> rounds pixel values to the nearest FP16 value,</strong> <code>ep</code> given under two spellings is refused, and a CoreML session that falls back to the CPU keeps its <code>free_dimension.*</code> settings.</li>
+     <li><strong>WebSocket clients take memory for a large frame as it arrives,</strong> not on the length the server claims.</li>
+     <li><strong>A Unigram tokenizer without <code>unk_id</code> loads,</strong> as in Hugging Face, and voice text reads "+1 kg" as "plus one kilogram".</li>
+     <li><strong>The older Gemini corpora calls and <code>-lib inference</code> do not follow a redirect to another server</strong> with the request body.</li>
+     <li><strong><code>API.OpenAI.File-&gt;Create</code> does not send a batch file holding a hosted server's credential over plain http</strong> to another machine.</li>
+     <li><strong>A service call whose response stops short on the read timeout reports <code>TIMEOUT</code>,</strong> not <code>TRANSPORT</code>, and a short credential written after two spaces no longer gets replies struck.</li>
+     <li><strong>The voice adapter clears the error, frame count and capped flag</strong> in a reused argument array.</li>
+     <li><strong>A JIT copy to instance or class memory holds its base register until the value is loaded.</strong> No compiler output was known to reach it.</li>
      <li><strong>A call on a <code>?:</code> or a <code>??</code> of a generic class is made with its type arguments.</strong> <code>(c ?? d)-&gt;Get()</code> reported an undefined class <code>T</code> and, with a bounded parameter, ran the bound's method instead of the value's; <code>-&gt;Set(Cat)</code> on two <code>Cell&lt;Dog&gt;</code> compiled and the program failed to load.</li>
      <li><strong>An array literal holding a value cast to a generic class alone, <code>[x, cd]</code>, is a <code>Base[]</code>;</strong> cast the value with its type arguments to keep it a <code>Cell&lt;Dog&gt;[]</code>.</li>
      <li><strong>The MSYS2 package scripts name every package they need:</strong> <code>unixodbc</code> and <code>qt6-base</code> for both, and <code>gcc-compat</code> under Clang, where the build stopped for want of <code>g++</code>. Without Qt6, OpenCV built but did not load.</li>

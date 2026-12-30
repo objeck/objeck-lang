@@ -399,6 +399,39 @@ class OpenCVTest {
             System.IO.Filesystem.File->Delete(named_path);
         };
 
+        # --- a save over a file that is there leaves the new picture, longer or shorter ---
+        over_path := "core_opencv_over.bmp";
+        wide := Image->Load(Bmp(2, 1));
+        if(wide <> Nil) {
+            wide := wide->Resize(Size->New(64, 32));
+        };
+        narrow := Image->Load(Bmp(2, 1));
+        if(wide <> Nil & narrow <> Nil) {
+            images := [narrow, wide, wide, narrow];
+            each(i : images) {
+                saved := images[i]->Save(over_path);
+                read := Image->Load(over_path);
+                # a BMP of 24 bits: a header of 54 bytes, then rows of a multiple of 4
+                size := 54 + (images[i]->Columns() * 3 + 3) / 4 * 4 * images[i]->Rows();
+                if(<>saved | read = Nil | System.IO.Filesystem.File->Size(over_path) <> size) {
+                    "  FAIL: Save over a file, save {$i}"->PrintLine();
+                    passed := false;
+                }
+                else if(read->Columns() <> images[i]->Columns() | read->Rows() <> images[i]->Rows()) {
+                    "  FAIL: Save over a file left another picture, save {$i}"->PrintLine();
+                    passed := false;
+                };
+            };
+            # one that cannot be written as asked leaves the file
+            Write("core_opencv_over.nothing", Bmp(2, 1));
+            if(narrow->Save("core_opencv_over.nothing") | System.IO.Filesystem.File->Size("core_opencv_over.nothing") <> 62) {
+                "  FAIL: Save over a file with no format OpenCV writes changed it"->PrintLine();
+                passed := false;
+            };
+            System.IO.Filesystem.File->Delete("core_opencv_over.nothing");
+            System.IO.Filesystem.File->Delete(over_path);
+        };
+
         # --- what OpenCV refuses, by throwing, is false or Nil; each once ended the program ---
         small := Image->Load(Bmp(2, 1));
         if(small <> Nil) {

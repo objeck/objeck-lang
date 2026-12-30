@@ -305,6 +305,16 @@ class Script {
 		else if(path->Equals("/end-between")) {
 			Frame(0x01, "a");
 			return;
+		}
+		else if(path->Equals("/big")) {
+			# one frame past the size that is read as it arrives, then another message
+			Frame(0x82, Filled(41943040, 5));
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/claimed")) {
+			# a header that declares 1 GiB, then three bytes and the end
+			Raw([0x82, 127, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 1, 2, 3]);
+			return;
 		};
 
 		Hold();
@@ -622,6 +632,73 @@ class WebSocketFragmentsTest {
 		};
 	}
 
+	# the most memory this process has had committed (Windows) or mapped (Linux), in MiB; -1 where it
+	# cannot be asked, as on macOS
+	function : PeakMemory() ~ Int {
+		if(File->Exists("/proc/self/status")) {
+			# the file has no size, so it is read a line at a time
+			reader := FileReader->New("/proc/self/status");
+			line := reader->ReadLine();
+			while(line <> Nil) {
+				if(line->StartsWith("VmPeak:")) {
+					reader->Close();
+					words := line->SubString(7, line->Size() - 7)->Trim()->Split(" ");
+					return words[0]->ToInt() / 1024;
+				};
+				line := reader->ReadLine();
+			};
+			reader->Close();
+			return -1;
+		};
+
+		if(<>Directory->Exists("C:\\Windows")) {
+			return -1;
+		};
+		id := Runtime->GetProcessId();
+		output := Runtime->CommandOutput("powershell -NoProfile -Command \"(Get-Process -Id {$id}).PeakPagedMemorySize64\"");
+		if(output = Nil) {
+			return -1;
+		};
+		lines := output->GetOutput();
+		if(lines = Nil | lines->Size() = 0) {
+			return -1;
+		};
+		bytes := lines[0]->Trim()->ToInt();
+		return bytes > 0 ? bytes / 1048576 : -1;
+	}
+
+	# a large frame is read as it arrives: a whole one is handed over as it was sent, and a length the
+	# server only claims costs no memory to speak of
+	function : Large() ~ Nil {
+		client := Open("/big");
+		if(client <> Nil) {
+			ExpectBytes(client, "/big", Script->Filled(41943040, 5));
+			ExpectText(client, "/big", "after");
+			client->Close();
+		};
+
+		before := PeakMemory();
+		client := Open("/claimed");
+		if(client <> Nil) {
+			if(client->Binary() <> Nil) {
+				Fail("/claimed: a frame that never came was delivered");
+			};
+			why := client->Why();
+			if(why = Nil) {
+				Fail("/claimed: no reason");
+			}
+			else if(why->Find("connection lost") < 0) {
+				Fail("/claimed: the reason is '{$why}'");
+			};
+			client->Close();
+		};
+		after := PeakMemory();
+		if(before >= 0 & after >= 0 & after - before > 512) {
+			grew := after - before;
+			Fail("/claimed: {$grew} MiB more memory for a frame of which 3 bytes came");
+		};
+	}
+
 	function : Run(plain : TCPSocketServer, secure : TCPSecureSocketServer, port : Int) ~ Nil {
 		@port := port;
 		@tls := secure <> Nil;
@@ -632,6 +709,7 @@ class WebSocketFragmentsTest {
 		Messages();
 		WhilePinging();
 		Errors();
+		Large();
 
 		client := Open("/quit");
 		if(client <> Nil) {

@@ -283,31 +283,6 @@ static const float* output_floats(const Ort::Value& value, std::vector<float>& w
    }
    throw output_refused("the model's output is neither FP32 nor FP16");
 }
-
-// IEEE 754 float32 -> half-precision float16 converter
-static inline uint16_t float_to_half_u16(float value) {
-   uint32_t f;
-   std::memcpy(&f, &value, sizeof(f));
-
-   uint32_t sign = (f >> 16) & 0x8000u;
-   int32_t exp = ((f >> 23) & 0xFF) - 127 + 15;
-   uint32_t mant = (f >> 13) & 0x03FFu;
-
-   if(exp <= 0) {
-      if(exp < -10) return (uint16_t)sign;
-      mant = (mant | 0x0400u) >> (1 - exp);
-      return (uint16_t)(sign | mant);
-   }
-   else if(exp == 0xFF - 127 + 15) {
-      return (uint16_t)(sign | 0x7C00u | mant);
-   }
-   else if(exp > 30) {
-      return (uint16_t)(sign | 0x7C00u);
-   }
-
-   return (uint16_t)(sign | ((uint32_t)exp << 10) | mant);
-}
-
 //
 // DeepLab utilities
 //
@@ -1103,6 +1078,8 @@ static void yolo_image_inf(VMContext& context) {
       const int idx_cls0 = has_obj ? 5 : 4;
       const int nc = c_total - idx_cls0;
 
+      const auto not_finite = "the detector's output holds NaN or infinite numbers: a numerically broken export";
+
       // collect candidates
       std::vector<cv::Rect> boxes;
       boxes.reserve((size_t)num_candidates);
@@ -1117,15 +1094,22 @@ static void yolo_image_inf(VMContext& context) {
 
          // each class (and objectness) is a probability, as a standard Ultralytics export gives
          // it, and is used as it is
+         // one that is NaN or +Inf is no probability, and a broken export's; -Inf is below any
          int best = 0; float bestp = 0.f;
          for(int j = 0; j < nc; ++j) {
             const float pj = p[idx_cls0 + j];
+            if(std::isnan(pj) || pj == std::numeric_limits<float>::infinity()) {
+               throw output_refused(not_finite);
+            }
             if(pj > bestp) { 
                bestp = pj; 
                best = j; 
             }
          }
          float obj = has_obj ? p[idx_obj] : 1.f;
+         if(std::isnan(obj) || obj == std::numeric_limits<float>::infinity()) {
+            throw output_refused(not_finite);
+         }
          float score = obj * bestp;
          // if/else instead of continue on confidence
          if(score >= (float)conf_threshold) {
@@ -1141,6 +1125,11 @@ static void yolo_image_inf(VMContext& context) {
             y1 = (y1 - pp.pad_y) / pp.scale;
             x2 = (x2 - pp.pad_x) / pp.scale;
             y2 = (y2 - pp.pad_y) / pp.scale;
+
+            // before clipping, which would make a box of an infinite one
+            if(!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) {
+               throw output_refused(not_finite);
+            }
 
             // clip to image
             x1 = std::min(std::max(x1, 0.f), (float)cols - 1);
@@ -2544,7 +2533,7 @@ static void phi3_vision_inf(VMContext& context) {
       if(pv_expected_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
          pixel_values_fp16.resize(pixel_values.size());
          for(size_t i = 0; i < pixel_values.size(); ++i) {
-            pixel_values_fp16[i] = float_to_half_u16(pixel_values[i]);
+            pixel_values_fp16[i] = f32_to_f16(pixel_values[i]);
          }
          pv_tensor = Ort::Value::CreateTensor(
             mem_info, pixel_values_fp16.data(), pixel_values_fp16.size() * sizeof(uint16_t),
@@ -3099,14 +3088,18 @@ static std::vector<FaceDet> scrfd_decode(
    geom.pad_y = pp.pad_y;
 
    bool complete = false;
+   bool finite = true;
    std::vector<FaceDet> candidates =
-      scrfd_decode_candidates(tensors, input_w, input_h, conf_threshold, geom, &complete);
+      scrfd_decode_candidates(tensors, input_w, input_h, conf_threshold, geom, &complete, &finite);
    // another kind of graph would look like a picture with no face in it
    if(!complete) {
       throw std::runtime_error("the detector model is not an SCRFD detector: one gives scores [n,1], boxes [n,4] "
          "and landmarks [n,10] for each of the strides 8, 16 and 32 of a " + std::to_string(input_w) + "x" +
          std::to_string(input_h) + " input, 9 outputs; this graph's outputs (" + std::to_string(outs.size()) +
          ") are not those");
+   }
+   if(!finite) {
+      throw std::runtime_error("the detector's outputs hold NaN or infinite numbers: a numerically broken export");
    }
 
    // NMS

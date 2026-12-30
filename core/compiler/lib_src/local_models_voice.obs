@@ -1212,7 +1212,9 @@ bundle API.LocalModels {
 		}
 
 		#~
-		Writes the audio to a WAV file.
+		Writes the audio to a WAV file. A file that is there is emptied before the new audio is written, so a
+		write that fails, as on a full disk, loses it and can leave a partial file. To keep the old recording
+		until the new one is whole, save to another name and then rename that over it (System.IO.Filesystem.File->Rename).
 		@param path the file
 		@return true when it was written
 		~#

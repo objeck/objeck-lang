@@ -2053,7 +2053,10 @@ bundle API.LocalModels {
 			if(said = Nil) {
 				return 0;
 			};
-			single := number->Equals("1") | number->Equals("-1");
+			# "1", with or without a sign, names one of the unit
+			sign := number->Get(0);
+			signed_one := number->Size() = 2 & (sign = '+' | sign = '-' | sign->As(Int) = 0x2212) & number->Get(number->Size() - 1) = '1';
+			single := number->Equals("1") | signed_one;
 
 			used := 1;
 			after := trail;

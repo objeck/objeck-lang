@@ -4588,6 +4588,15 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		}
 
 		#~
+		@hidden
+		~#
+		# why a file must not be uploaded to this endpoint, or Nil: a JSON Lines file that holds a hosted
+		# server's credential does not go over a connection that may not carry a key
+		method : public : UploadRefusal(content : Byte[]) ~ String {
+			return AiWire->ExposesLines(@self, content);
+		}
+
+		#~
 		Says whether the address is plain http
 		@return true for an address that starts with http://
 		~#
@@ -8552,6 +8561,29 @@ model := ScriptedModel->New(script);
 			return "the request holds a hosted server's credential: {$refusal}";
 		}
 
+		# the same of a file to be uploaded, by each line of JSON Lines: a batch's requests hand a server
+		# what their tools name
+		function : ExposesLines(endpoint : AiEndpoint, content : Byte[]) ~ String {
+			refusal := AiKeys->Refusal(endpoint);
+			if(refusal = Nil) {
+				return Nil;
+			};
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return Nil;
+			};
+			lines := text->Split("\n");
+			each(i : lines) {
+				line := lines[i]->Trim();
+				if(line->StartsWith("{")) {
+					if(Carries(System.Utility.StrictJson->Parse(line))) {
+						return "the file holds a hosted server's credential: {$refusal}";
+					};
+				};
+			};
+			return Nil;
+		}
+
 		# whether JSON hands a hosted server a credential: a list of "tools" or of MCP servers, at any depth,
 		# that names one with its token, a header that holds one, or an address that does
 		function : private : Carries(value : JsonElement) ~ Bool {
@@ -8853,14 +8885,21 @@ model := ScriptedModel->New(script);
 		# a header's value that is a stand-in: fewer than 8 characters, alone or after a scheme ("Bearer test")
 		function : StandIn(value : String) ~ Bool {
 			space := value->Find(' ');
-			if(space > 0 & space = value->FindLast(' ')) {
-				scheme := true;
-				for(i := 0; i < space; i += 1;) {
-					c := value->Get(i);
-					scheme := scheme & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | c = '-');
+			if(space > 0) {
+				# the scheme may be followed by more than one space
+				token := space + 1;
+				while(token < value->Size() & value->Get(token) = ' ') {
+					token += 1;
 				};
-				if(scheme) {
-					return value->Size() - space - 1 < 8;
+				if(value->FindLast(' ') = token - 1) {
+					scheme := true;
+					for(i := 0; i < space; i += 1;) {
+						c := value->Get(i);
+						scheme := scheme & ((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | c = '-');
+					};
+					if(scheme) {
+						return value->Size() - token < 8;
+					};
 				};
 			};
 			return value->Size() < 8;
@@ -10034,7 +10073,7 @@ model := ScriptedModel->New(script);
 				content := stream->ReadBody();
 				if(stream->IsTruncated()) {
 					error := Struck(stream->GetError());
-					kind := @limit_ms > 0 & AiWire->TimedOut(error) ? AiStatus->Kind->TIMEOUT : AiStatus->Kind->TRANSPORT;
+					kind := AiWire->TimedOut(error) ? AiStatus->Kind->TIMEOUT : AiStatus->Kind->TRANSPORT;
 					made := AiResult->New(kind, "the response from {$@who} was cut off: {$error}")<AiData>;
 				}
 				else {

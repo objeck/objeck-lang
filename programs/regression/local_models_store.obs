@@ -123,12 +123,12 @@ class Repo {
 	# The bytes of an ONNX model whose graph keeps two tensors outside it, as the protobuf encoding writes
 	# them: ModelProto { ir_version: 8, graph { initializer { name: "w", external_data { key: "location",
 	# value: "weights.bin" }, external_data { key: "offset", value: "0" }, data_location: EXTERNAL },
-	# initializer { name: "b", external_data { key: "location", value: "Tensors/Block.RAW" },
+	# initializer { name: "b", external_data { key: "location", value: "tensors/block.raw" },
 	# data_location: EXTERNAL }, doc_string: "see README.md" } }. A doc string is a comment: the file
 	# it speaks of is none of the graph's
 	function : ExtGraph() ~ String {
 		first := Field(0x42, "w") + External("location", "weights.bin") + External("offset", "0") + Field(0x70, Nil);
-		second := Field(0x42, "b") + External("location", "Tensors/Block.RAW") + Field(0x70, Nil);
+		second := Field(0x42, "b") + External("location", "tensors/block.raw") + Field(0x70, Nil);
 		graph := Field(0x2A, first) + Field(0x2A, second) + Field(0x52, "see README.md");
 		return Field(0x08, Nil) + Field(0x3A, graph);
 	}
@@ -175,7 +175,7 @@ class Repo {
 		json += "{\"rfilename\": \"onnx/model.onnx\", \"size\": 13, \"blobId\": \"9aff263ab6d777247135ef9309ae0cb16904f272\"}, ";
 		json += "{\"rfilename\": \"vocab.txt\", \"size\": 8, \"blobId\": \"efefb43de544b93bbdf09547eab2dc390393c1f6\"}, ";
 		json += "{\"rfilename\": \"tokenizer.json\", \"size\": 12, \"blobId\": \"467f22288a6debb37465b5a5f0400920b962962a\"}, ";
-		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"5a9d28b1be7c3aed0fe70f114d61c26d7da5620b\"}, ";
+		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"57dab4802ed8bb9087824d7acdda1297b00dd380\"}, ";
 		json += "{\"rfilename\": \"ext/tensors/block.raw\", \"size\": 12, \"blobId\": \"bc7e0153cede3fb418ad3cd6693b3346d461d03a\"}, ";
 		json += "{\"rfilename\": \"ext/weights.bin\", \"size\": 14, \"blobId\": \"1b3cf2747f1631f11170a61a941751a23fadc250\"}, ";
 		json += "{\"rfilename\": \"cpu/objeck_model.json\", \"size\": 43, \"blobId\": \"4aa7092aa35e22e3d82be2e7a65ed86e928fa97a\"}, ";
@@ -1033,9 +1033,9 @@ class LocalModelsStore {
 		Write("{$folder}/weights.bin", "ext weights vX");
 		Check("weights: they are held to what was locked", store->Fetch("m") = Nil & Says(store->GetError(), "ext/weights.bin"));
 		Write("{$folder}/weights.bin", "ext weights v1");
-		# in a folder below, and whatever the case of the letters: Windows opens Tensors/Block.RAW as tensors/block.raw
+		# in a folder below
 		Write("{$folder}/tensors/block.raw", "ext block vX");
-		Check("weights: one in a folder below, in other letters", store->Fetch("m") = Nil & Says(store->GetError(), "ext/tensors/block.raw"));
+		Check("weights: one in a folder below", store->Fetch("m") = Nil & Says(store->GetError(), "ext/tensors/block.raw"));
 		Write("{$folder}/tensors/block.raw", "ext block v1");
 		Check("weights: put right, it is served", store->Fetch("m") <> Nil);
 		File->Delete("{$folder}/weights.bin");
@@ -1078,7 +1078,7 @@ class LocalModelsStore {
 		Write("{$scratch}/ext.onnx", Repo->ExtGraph());
 		found := ModelStore->Locations("{$scratch}/ext.onnx");
 		Check("locations: the two files of the graph, and not the README of its doc string", found <> Nil & found->Size() = 2
-			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("Tensors/Block.RAW"));
+			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("tensors/block.raw"));
 		Write("{$scratch}/plain.onnx", Repo->Field(0x08, Nil) + Repo->Field(0x3A, Repo->Field(0x52, "the location weights.bin is spoken of, and README.md")));
 		found := ModelStore->Locations("{$scratch}/plain.onnx");
 		Check("locations: a graph that keeps nothing outside, whatever its comments say", found <> Nil & found->Size() = 0);
@@ -1105,6 +1105,61 @@ class LocalModelsStore {
 		Check("locations: found across the edge of a read, and at the end of a large graph", found <> Nil & found->Size() = 2
 			& found->Get(0)->Equals("edge.bin") & found->Get(1)->Equals("last.bin"));
 		Check("locations: a graph that is not there cannot be read", ModelStore->Locations("{$scratch}/none.onnx") = Nil);
+
+		# an entry's two strings in either order, as protobuf allows
+		turned := Repo->Field(0x6A, Repo->Field(0x12, "turned.bin") + Repo->Field(0x0A, "location"));
+		Write("{$scratch}/turned.onnx", Repo->Field(0x08, Nil) + turned);
+		found := ModelStore->Locations("{$scratch}/turned.onnx");
+		Check("locations: the value written before the key", found <> Nil & found->Size() = 1 & found->Get(0)->Equals("turned.bin"));
+
+		# metadata is a pair of strings too, of another field (ModelProto's 14, byte 72)
+		noted := Repo->Field(0x72, Repo->Field(0x0A, "location") + Repo->Field(0x12, "Denver"));
+		Write("{$scratch}/noted.onnx", Repo->ExtGraph() + noted);
+		found := ModelStore->Locations("{$scratch}/noted.onnx");
+		Check("locations: metadata with the key location is no file", found <> Nil & found->Size() = 2
+			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("tensors/block.raw"));
+
+		# one of over 4096 bytes is refused, not passed over
+		long := String->New();
+		for(i := 0; i < 4097; i += 1;) {
+			long->Append('w');
+		};
+		# entry of 4110 bytes: the key, and a value of 4097 (lengths of two bytes)
+		bytes := String->New();
+		bytes->Append(0x6A->As(Char));
+		bytes->Append(0x8E->As(Char));
+		bytes->Append(0x20->As(Char));
+		bytes->Append(Repo->Field(0x0A, "location"));
+		bytes->Append(0x12->As(Char));
+		bytes->Append(0x81->As(Char));
+		bytes->Append(0x20->As(Char));
+		bytes->Append(long);
+		writer := FileWriter->New("{$scratch}/long.onnx");
+		head := Byte->New[bytes->Size()];
+		each(i : head) {
+			code : Int := bytes->Get(i);
+			head[i] := code->As(Byte);
+		};
+		writer->WriteBuffer(0, head->Size(), head);
+		writer->Close();
+		Check("locations: one too long to be a path", ModelStore->Locations("{$scratch}/long.onnx") = Nil);
+
+		# the name a graph gives, against the names in the folder
+		cased := "{$@root}/cased";
+		Directory->CreatePath("{$cased}/tensors");
+		Write("{$cased}/tensors/block.raw", "block");
+		listed := Vector->New()<String>;
+		listed->AddBack("tensors/block.raw");
+		Check("named: the file of that name", Same(ModelStore->Named(listed, cased, "tensors/block.raw"), "tensors/block.raw"));
+		Check("named: no file", ModelStore->Named(listed, cased, "tensors/other.raw") = Nil);
+		# other letters name the same file only where the file system says so
+		spelled := ModelStore->Named(listed, cased, "Tensors/Block.RAW");
+		if(File->Exists("{$cased}/Tensors/Block.RAW")) {
+			Check("named: other letters, where they open it", Same(spelled, "tensors/block.raw"));
+		}
+		else {
+			Check("named: other letters, where they do not open it", spelled = Nil);
+		};
 
 		Check("beside: a file by the graph", Same(ModelStore->Beside("ext", "weights.bin"), "ext/weights.bin") & Same(ModelStore->Beside("", "weights.bin"), "weights.bin"));
 		Check("beside: in a folder below, however it is written", Same(ModelStore->Beside("ext", "./data/w.bin"), "ext/data/w.bin") & Same(ModelStore->Beside("ext", "data\\w.bin"), "ext/data/w.bin"));
@@ -1199,6 +1254,17 @@ class LocalModelsStore {
 		Link(snapshot, "{$@root}/moved_snapshot");
 		Check("snapshot link: nor a snapshot that is one", whole->Fetch("m") = Nil & Says(whole->GetError(), "link"));
 		Unlink(snapshot);
+
+		# the repository's "snapshots" folder: read through, and never repaired through
+		top := Locked("topsnap", "topsnap", "cpu", files);
+		snapshots := "{$@root}/topsnap/models--lock-org--model/snapshots";
+		Directory->Rename(snapshots, "{$@root}/moved_snapshots");
+		Link(snapshots, "{$@root}/moved_snapshots");
+		Check("snapshots link: what is there is served", top->Fetch("m") <> Nil);
+		Write(Graph("topsnap"), "CPU graph v1");
+		Check("snapshots link: a repair does not go through it", top->Fetch("m") = Nil & Says(top->GetError(), "link"));
+		Check("snapshots link: the file there is left", Holds(Graph("topsnap"), "CPU graph v1"));
+		Unlink(snapshots);
 	}
 
 	# a Remove that cannot finish: Windows does not delete an open file

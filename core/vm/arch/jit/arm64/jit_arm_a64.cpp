@@ -2277,6 +2277,8 @@ void JitArm64::ProcessStore(StackInstr* instr) {
 
 void JitArm64::ProcessCopy(StackInstr* instr) {
   Register dest;
+  // holds the address of class or instance memory until the value is stored
+  RegisterHolder* addr_holder = nullptr;
   // instance/method memory
   if(instr->GetOperand2() == LOCL) {
     dest = SP;
@@ -2364,15 +2366,14 @@ void JitArm64::ProcessCopy(StackInstr* instr) {
     RegInstr* left = working_stack.front();
     working_stack.pop_front();
 
-    RegisterHolder* holder = LoadObjectReference(left);
-    CheckNilDereference(holder->GetRegister());
-    dest = holder->GetRegister();
+    addr_holder = LoadObjectReference(left);
+    CheckNilDereference(addr_holder->GetRegister());
+    dest = addr_holder->GetRegister();
     // Generational write barrier on instance-field reference stores (not static
-    // class memory). Emitted while 'holder' still pins the destination object.
+    // class memory). Emitted while 'addr_holder' still pins the destination object.
     if(instr->GetOperand2() != CLS) {
       EmitWriteBarrier(dest);
     }
-    ReleaseRegister(holder);
 
     delete left;
     left = nullptr;
@@ -2443,6 +2444,11 @@ void JitArm64::ProcessCopy(StackInstr* instr) {
     move_freg_mem(holder->GetRegister(), instr->GetOperand3(), dest);
   }
     break;
+  }
+
+  // released only now: a value loaded above could otherwise take the same register
+  if(addr_holder) {
+    ReleaseRegister(addr_holder);
   }
 }
 

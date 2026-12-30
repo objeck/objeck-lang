@@ -150,7 +150,12 @@ class Test {
 		Reads("We Raised $5 Million", "We Raised five Million dollars");
 		Kept("A $5 billion-plus deal");
 		Kept("The Shanghai office charges ¥500");
-		Reads("The reading was +1 kg.", "The reading was plus one kilograms.");
+		Reads("The reading was +1 kg.", "The reading was plus one kilogram.");
+		Reads("+1km", "plus one kilometer");
+		Reads("-1 kg", "minus one kilogram");
+		Reads("\u22121 lb", "minus one pound");
+		Reads("+1.0 kg", "plus one point zero kilograms");
+		Reads("+11 kg", "plus eleven kilograms");
 		Kept("$5 million\u2013$10 million");
 		Kept("$20 mln");
 		Kept("Tickets cost $5 -$10 each.");

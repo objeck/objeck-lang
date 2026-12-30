@@ -448,6 +448,10 @@ class OnnxDeprecatedSessions {
 		NotDetected("session_yolo_four", picture);
 		NotDetected("session_yolo_flat", picture);
 		NotDetected("session_yolo_batch", picture);
+		# a NaN or an infinite number is a broken export's, not a box: a score, and a box's middle
+		NotDetected("session_yolo_nan", picture);
+		NotDetected("session_yolo_inf", picture);
+		NotDetected("session_yolo_inf_box", picture);
 		# an end-to-end or NMS export, [1, boxes, 6], is not a raw head
 		NotDetected("session_yolo_nms_named", picture);
 		NotDetected("session_yolo_nms_many", picture);
@@ -472,6 +476,8 @@ class OnnxDeprecatedSessions {
 		Faces("session_face", "session_arc", picture);
 		Faces("session_face_fp16", "session_arc_fp16", picture);
 		NoFaces("session_face_fp64", picture);
+		NoFaces("session_face_nan", picture);
+		NoFaces("session_face_inf_box", picture);
 		NoEmbedding("session_arc_fp64", picture);
 
 		Segmented("session_deeplab", picture);
@@ -514,6 +520,8 @@ class OnnxDeprecatedSessions {
 		Looked("session_phi3v_seen_fp16", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
 		Looked("session_phi3v_seen_fp16", embed, "session_phi3v_looks", picture);
 		Looked("session_phi3v_seen_round", "session_phi3v_embed_fp16", "session_phi3v_looks_fp16", picture);
+		# an FP16 image tower is given its pixels rounded to the nearest, not cut off
+		Looked("session_phi3v_pixels_fp16", embed, "session_phi3v_looks", picture);
 		# logits that are not [1, sequence, vocabulary]
 		Saw("session_phi3v", embed, "session_phi3v_looks_rank4", picture, false);
 		Saw("session_phi3v", embed, "session_phi3v_looks_batch", picture, false);

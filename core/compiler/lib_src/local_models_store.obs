@@ -894,13 +894,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 						if(path = Nil) {
 							return "the graph '{$graph}' keeps weights in '{$place}', which is outside the folder that is locked and cannot be checked";
 						};
-						# the file as it is named in the folder: Windows opens it whatever the case of its letters
-						found : String;
-						each(entry in files) {
-							if(found = Nil & entry->ToLower()->Equals(path->ToLower())) {
-								found := entry;
-							};
-						};
+						found := Named(files, folder, path);
 						if(found = Nil) {
 							full := Under(root, path);
 							return "the graph '{$graph}' keeps weights in '{$full}', which is not there: lock it with the graph";
@@ -1055,20 +1049,21 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 
 		# The files an ONNX graph keeps tensors in: the value of each "location" entry of its
 		# external data, as written, and each value once, however many tensors are in the file (a
-		# caller reads and hashes what it is given, and weights run to gigabytes). Such an entry is a
-		# pair of strings in the graph's bytes, the key "location" (bytes 0A 08, the word) and then its
-		# value (byte 12, a length, the path); the pair is looked for wherever it stands, so tensors of
-		# subgraphs and functions are found too, and a word in a comment (a doc string that says
-		# README.md) is none. Nil when the graph cannot be read, or holds a path of over 4096 bytes
+		# caller reads and hashes what it is given, and weights run to gigabytes). Such an entry is
+		# field 13 of a tensor (byte 6A, a length) and holds two strings, the key "location" (byte
+		# 0A) and its value (byte 12), in either order. It is looked for wherever it stands, so
+		# tensors of subgraphs and functions are found too. A word in a comment (a doc string that
+		# says README.md) is none, and neither is the graph's metadata, whose pairs are another
+		# field. Nil when the graph cannot be read, or holds a path of over 4096 bytes
 		#~
 		@hidden
 		~#
 		function : public : Locations(graph : String) ~ Vector<String> {
 			found := Vector->New()<String>;
 			listed := Map->New()<String, String>;
-			key := [0x0A, 0x08, 0x6C, 0x6F, 0x63, 0x61, 0x74, 0x69, 0x6F, 0x6E, 0x12];
 			longest := 4096;
-			most := key->Size() + 5 + longest;
+			# the most bytes of an entry that is read: its tag, lengths, the key and the value
+			most := longest + 64;
 			chunk := 1048576;
 			buffer := Byte->New[chunk + most];
 
@@ -1092,46 +1087,25 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 					if(limit < 0) {
 						limit := 0;
 					};
-					i := 0;
-					while(i < limit) {
-						step := 1;
-						if(buffer[i] = 0x0A & i + key->Size() < total) {
-							same := true;
-							for(j := 1; same & j < key->Size(); j += 1;) {
-								same := buffer[i + j] = key[j];
-							};
-							if(same) {
-								# the length of the value: seven bits a byte, the low ones first
-								at := i + key->Size();
-								length := 0;
-								scale := 1;
-								whole := false;
-								count := 0;
-								while(<>whole & at < total & count < 5) {
-									part : Int := buffer[at];
-									if(part < 0) {
-										part += 256;
-									};
-									at += 1;
-									count += 1;
-									length += (part % 128) * scale;
-									scale *= 128;
-									whole := part < 128;
-								};
-								if(whole & length > longest) {
-									failed := true;
-								}
-								else if(whole & length > 0 & at + length <= total) {
-									place := String->New(buffer, at, length);
-									if(<>listed->Has(place)) {
+					for(i := 0; i < limit; i += 1;) {
+						if(buffer[i] = 0x6A & i + 3 < total) {
+							# past the length, of one byte or two, a key or a value comes first:
+							# said here, for of the 6A bytes of a graph's weights few are followed by one
+							first : Int := buffer[i + 1];
+							first := first >= 0 & first < 128 ? buffer[i + 2] : buffer[i + 3];
+							if(first = 0x0A | first = 0x12) {
+								place := LocationAt(buffer, i + 1, total, longest);
+								if(place <> Nil) {
+									if(place->IsEmpty()) {
+										failed := true;
+									}
+									else if(<>listed->Has(place)) {
 										listed->Insert(place, place);
 										found->AddBack(place);
 									};
-									step := at + length - i;
 								};
 							};
 						};
-						i += step;
 					};
 					if(read = 0 | failed) {
 						done := true;
@@ -1146,6 +1120,103 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			};
 			reader->Close();
 			return failed ? Nil : found;
+		}
+
+		# The value of the external data entry whose length is at 'start', Nil where no whole
+		# entry with the key "location" and a value stands there, and "" for a value of over
+		# 'longest' bytes
+		function : LocationAt(buffer : Byte[], start : Int, total : Int, longest : Int) ~ String {
+			at := IntRef->New(start);
+			size := Varint(buffer, at, total);
+			if(size < 0) {
+				return Nil;
+			};
+
+			end := at->Get() + size;
+			named := false;
+			value := 0;
+			length := 0;
+			while(at->Get() < end) {
+				if(at->Get() >= total) {
+					return Nil;
+				};
+				tag : Int := buffer[at->Get()];
+				if(tag <> 0x0A & tag <> 0x12) {
+					return Nil;
+				};
+				at->Set(at->Get() + 1);
+				count := Varint(buffer, at, total);
+				if(count < 0) {
+					return Nil;
+				};
+				begin := at->Get();
+				# one too long to have been read whole is refused, not missed
+				if(tag = 0x12 & named & count > longest & begin + count <= end) {
+					return "";
+				};
+				if(begin + count > end | begin + count > total) {
+					return Nil;
+				};
+				if(tag = 0x0A) {
+					named := count = 8;
+					if(named) {
+						named := String->New(buffer, begin, count)->Equals("location");
+					};
+				}
+				else {
+					value := begin;
+					length := count;
+				};
+				at->Set(begin + count);
+			};
+
+			if(<>named | length < 1) {
+				return Nil;
+			};
+			return length > longest ? "" : String->New(buffer, value, length);
+		}
+
+		# A protobuf length at 'at', which is moved past it: seven bits a byte, the low ones
+		# first; -1 when it does not end within five bytes
+		function : Varint(buffer : Byte[], at : IntRef, total : Int) ~ Int {
+			value := 0;
+			scale := 1;
+			for(i := 0; i < 5 & at->Get() < total; i += 1;) {
+				part : Int := buffer[at->Get()];
+				if(part < 0) {
+					part += 256;
+				};
+				at->Set(at->Get() + 1);
+				value += (part % 128) * scale;
+				if(part < 128) {
+					return value;
+				};
+				scale *= 128;
+			};
+			return -1;
+		}
+
+		# The entry of 'files' that a graph's 'path' opens: the one of that name, or one that
+		# differs in the case of its letters where the file system opens it under the graph's
+		# (Windows, and macOS as it is set up); Nil when there is none
+		#~
+		@hidden
+		~#
+		function : public : Named(files : Vector<String>, folder : String, path : String) ~ String {
+			each(entry in files) {
+				if(entry->Equals(path)) {
+					return entry;
+				};
+			};
+			if(File->Exists(HubClient->Join(folder, path))) {
+				lower := path->ToLower();
+				each(entry in files) {
+					if(entry->ToLower()->Equals(lower)) {
+						return entry;
+					};
+				};
+			};
+			return Nil;
 		}
 
 		# The path, from the variant's folder, of a file a graph in the folder 'below' names as
@@ -1310,7 +1381,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				rel := Under(root, paths[i]);
 				slash := rel->FindLast('/');
 				parent := slash < 0 ? "" : rel->SubString(slash);
-				linked := LinkBelow(HubClient->Join(repo_dir, "snapshots"), "{$commit}/{$parent}");
+				linked := LinkBelow(repo_dir, "snapshots/{$commit}/{$parent}");
 				if(linked = Nil) {
 					linked := LinkBelow(repo_dir, "verified/{$commit}/{$parent}");
 				};

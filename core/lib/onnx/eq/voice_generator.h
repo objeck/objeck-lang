@@ -797,7 +797,9 @@ static bool voice_on_cpu(const Ort::Session* session) {
 // [12]=whether [11] is set, [13]=out the seed used, [14]=out frames a run makes,
 // [15]=out the size of an audio frame, [16]=out the size of a voice frame
 static void voice_new(VMContext& context) {
+   // a caller may hand the same array to call after call: no error is left from an earlier one
    APITools_SetIntValue(context, 0, 0);
+   APITools_SetObjectValue(context, 1, nullptr);
 
    APITOOLS_ARG(Ort::Session, flow, SESSION_KIND, 2);
    APITOOLS_ARG(Ort::Session, decoder, SESSION_KIND, 3);
@@ -896,6 +898,7 @@ static void voice_new(VMContext& context) {
 // [3]=the bytes of a voice file
 static void voice_set(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
+   APITools_SetObjectValue(context, 1, nullptr);
 
    APITOOLS_ARG(VoiceGeneratorState, generator, VOICE_KIND, 2);
    APITOOLS_ARRAY(byte_array, 3, APITOOLS_BYTE_ARRAY);
@@ -934,6 +937,10 @@ static void voice_set(VMContext& context) {
 static void voice_speak(VMContext& context) {
    APITOOLS_ARRAY_HOLDER(pcm_holder, 0, APITOOLS_BYTE_ARRAY);
    pcm_holder[0] = 0;
+   // nor the error, frame count or capped flag of an earlier call
+   APITools_SetObjectValue(context, 1, nullptr);
+   APITools_SetIntValue(context, 6, 0);
+   APITools_SetIntValue(context, 7, 0);
 
    APITOOLS_ARG(VoiceGeneratorState, generator, VOICE_KIND, 2);
    APITOOLS_ARRAY(id_array, 3, APITOOLS_INT_ARRAY);
