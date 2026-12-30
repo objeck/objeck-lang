@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="core/lib/code_doc/templates/resources/objeck-logo-alt.png">
-    <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="60" alt="Objeck">
+    <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="75" alt="Objeck">
   </picture>
 </p>
 
