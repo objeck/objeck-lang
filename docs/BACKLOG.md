@@ -42,6 +42,8 @@ goes on. Remove an entry in the change that fixes it.
 | In an MSYS2 UCRT build the file-time calls do not follow a symbolic link (`file_time_unreadable` fails; the MSVC and Clang builds pass) | A link's times are its own, and a dangling link is read | Use the Clang or MSVC build |
 | A bad cast written on the receiver of `?->` (`x?->As(C)->Name()`) ends the program instead of taking the `??` default | A crash where a default was asked for | Test the type with `TypeOf` first |
 | Inside a generic class, a local made from `As(Cell)` is treated as the class's own `T` | A wrong type can be stored by code inside the class | Cast with type arguments |
+| `each(y : v)` over a `Vector` of a generic class (`Vector<Cell<Dog>>`) loses the element's type: `y->Get()` is undefined | Valid code refused | `x := v->Get(i)` in an indexed loop |
+| `color->As(Int) ?? 0` for an enum is refused as a type mismatch | Valid code refused | `color->As(Int)` alone; an enum is never Nil |
 | `deploy_msys2-ucrt.sh` and `deploy_msys2-clang.sh` need the ONNX Runtime DirectML NuGet package, which a fresh clone does not hold; CI builds neither | The build stops at the ONNX stage with "no Windows ONNX Runtime import library" | Restore the package first |
 
 ## Compiler

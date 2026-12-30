@@ -1191,7 +1191,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   returns a type made from it is a compile error.** With a bounded parameter it put a `Cat` in a `Cell<Dog>`. Cast
   with the type arguments, `As(Cell<Dog>)`, to write.
 - **A number converted before `??` has the type it was converted to,** so `k->As(Int) ?? k` is 97 and not `a`.
-- **A call on a `?:` of a generic class compiles,** where it reported an undefined class `T`.
+- **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
+  undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
+  two `Cell<Dog>` compiled and the program failed to load.
+- **An array literal holding a value cast to a generic class alone, `[x, cd]`, is a `Base[]`;** cast the value with its
+  type arguments to keep it a `Cell<Dog>[]`.
 - **The MSYS2 package scripts name every package they need:** `unixodbc` and `qt6-base` for both, and
   `gcc-compat` under Clang, where the build stopped for want of `g++`. Without Qt6, OpenCV built but did not load.
 - **ONNX Runtime's telemetry to Microsoft is off.** Official runtime builds have it on by default, and the

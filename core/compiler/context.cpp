@@ -5494,8 +5494,8 @@ void ContextAnalyzer::CheckCastToParameter(Type* cast_type, Expression* expressi
   }
 }
 
-// a Bool, Byte, Char, Int or Float
-static bool IsNumberType(Type* type)
+// a Bool, Byte, Char, Int or Float, of any dimension (Expression::IsNumberType takes neither a Bool nor an array)
+static bool IsNumberOrBoolType(Type* type)
 {
   switch(type->GetType()) {
   case BOOLEAN_TYPE:
@@ -5560,10 +5560,10 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
   // an Int was used as a Float (the loader refused the program), and an Int default was refused for the
   // Char.
   bool receiver_converted = false;
-  if(recv_type && recv_type->GetDimension() == 0 && IsNumberType(recv_type)) {
+  if(recv_type && recv_type->GetDimension() == 0 && IsNumberOrBoolType(recv_type)) {
     Expression* converted = expression == method_call ? static_cast<Expression*>(method_call->GetVariable()) : expression;
     Type* written = converted ? converted->GetCastType() : nullptr;
-    if(written && written->GetDimension() == 0 && IsNumberType(written)) {
+    if(written && written->GetDimension() == 0 && IsNumberOrBoolType(written)) {
       recv_type = TypeFactory::Instance()->MakeType(written);
       receiver_converted = true;
     }
@@ -5604,7 +5604,7 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
             (recv_type->GetType() == NIL_TYPE && default_type->GetType() == CLASS_TYPE))) {
       // two numbers of different types where the receiver was converted, 'k->As(Int) ?? k': the default
       // is given to the receiver's type as an assignment gives it
-      if(receiver_converted && IsNumberType(default_type) && IsScalar(default_expr) && !default_expr->GetCastType()) {
+      if(receiver_converted && IsNumberOrBoolType(default_type) && IsScalar(default_expr) && !default_expr->GetCastType()) {
         AnalyzeRightCast(recv_type, default_type, default_expr, true, depth + 1);
       }
       else {
@@ -9278,21 +9278,19 @@ void ContextAnalyzer::AnalyzeChainLink(Expression* expression, MethodCall* metho
       SelectBoundClass(expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType(), method_call, klass, lib_klass,
                        expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallIndices() &&
                        !expression->GetCastType());
-      // (the value the call is made on, for ReceiverLacksTypeArguments)
-      method_call->SetChainReceiver(expression->GetCastType() && !IsReceiverCast(expression) ? expression->GetCastType() : expression->GetEvalType());
-      // a call on a cast value, '(b)->As(Cell<Dog>)->Get()' or 'v->Get(0)->As(Cell<Dog>)->Get()', is on
-      // what the cast says: its type arguments are the receiver's
-      if(expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE && expression->GetCastType()->HasGenerics() &&
-         expression->GetCastType()->GetDimension() == 0 && !IsReceiverCast(expression)) {
-        method_call->SetReceiverGenerics(expression->GetCastType()->GetGenerics());
-      }
-      // a call on a '?:', '(a > 0 ? c : d)->Get()', is on a value of the choice's type: with no
-      // variable to read its type arguments from, 'Get() ~ T' of a Cell<N> returned a 'T'
-      // ("Undefined class reference: 'T'")
-      else if(expression->GetExpressionType() == COND_EXPR && !expression->GetCastType() && expression->GetEvalType() &&
-              expression->GetEvalType()->GetType() == CLASS_TYPE && expression->GetEvalType()->HasGenerics() &&
-              expression->GetEvalType()->GetDimension() == 0 && method_call->GetReceiverGenerics().empty()) {
-        method_call->SetReceiverGenerics(expression->GetEvalType()->GetGenerics());
+      // the value the call is made on (also read by ReceiverLacksTypeArguments)
+      const bool value_cast = expression->GetCastType() && !IsReceiverCast(expression);
+      Type* value = value_cast ? expression->GetCastType() : expression->GetEvalType();
+      method_call->SetChainReceiver(value);
+      // A call on a cast value, '(b)->As(Cell<Dog>)->Get()', or on a choice, '(a > 0 ? c : d)->Get()' or
+      // '(c ?? d)->Get()', has no variable to read the type arguments from: they are the value's. Without
+      // them 'Get() ~ T' returned a 'T' ("Undefined class reference: 'T'"), a bounded 'T : Animal' read as
+      // Animal and ran Animal's method on a Dog, and '(c ?? d)->Set(Cat->New())' compiled.
+      const bool value_choice = !expression->GetCastType() && method_call->GetReceiverGenerics().empty() &&
+        (expression->GetExpressionType() == COND_EXPR ||
+         (expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->IsOtherwiseIntrinsic()));
+      if((value_cast || value_choice) && value && value->GetType() == CLASS_TYPE && value->HasGenerics() && value->GetDimension() == 0) {
+        method_call->SetReceiverGenerics(value->GetGenerics());
       }
 
       // check for Try()/Otherwise() intrinsics before normal method resolution
@@ -10225,12 +10223,17 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
     // is declared", "an integer literal used as a reference"), as it would refuse
     // an Int. A type argument that is written was already refused ("Generic must
     // be a class type").
-    Type* named = TypeFactory::Instance()->MakeType(arg);
-    named->SetDimension(0);
-    if(ResolveClassEnumType(named) && HasProgramOrLibraryEnum(named->GetName())) {
-      error = L"Type parameter '" + name + L"' takes an object, and a value of the enum or consts '" + FormatTypeString(named->GetName()) +
-        L"' is a number; box it (IntRef)";
-      return false;
+    // (a class is asked for first: it is cached on the type, and the search for an enum is not)
+    Class* arg_klass = nullptr;
+    LibraryClass* arg_lib_klass = nullptr;
+    if(!GetProgramOrLibraryClass(arg, arg_klass, arg_lib_klass)) {
+      Type* named = TypeFactory::Instance()->MakeType(arg);
+      named->SetDimension(0);
+      if(ResolveClassEnumType(named) && HasProgramOrLibraryEnum(named->GetName())) {
+        error = L"Type parameter '" + name + L"' takes an object, and a value of the enum or consts '" + FormatTypeString(named->GetName()) +
+          L"' is a number; box it (IntRef)";
+        return false;
+      }
     }
     if(arg_dimension < param->GetDimension()) {
       error = L"Type parameter '" + name + L"': the argument has fewer array dimensions than the parameter";
@@ -12904,25 +12907,28 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
     // class; a method that takes none of the type parameters, 'x->Get()', is called
     // as before.
     if(!method->IsStatic() && ReceiverLacksTypeArguments(method_call, klass)) {
-      for(size_t i = 0; i < mthd_params.size(); ++i) {
-        const std::wstring parameter = mthd_params[i]->GetEntry() ? ClassTypeParameterIn(mthd_params[i]->GetEntry()->GetType(), klass) : L"";
-        if(!parameter.empty()) {
-          const std::wstring class_name = FormatTypeString(klass->GetName());
-          ProcessError(static_cast<Expression*>(method_call), L"Method '" + method->GetUserName() + L"' takes the type parameter '" + parameter +
-                       L"' of class '" + class_name + L"', and the type arguments of this value are not known\n\tCast it with them, 'As(" +
-                       class_name + L"<..>)', which is checked when the program runs");
-          return;
+      std::wstring parameter;
+      std::wstring use = L"takes";
+      for(size_t i = 0; parameter.empty() && i < mthd_params.size(); ++i) {
+        if(mthd_params[i]->GetEntry()) {
+          parameter = ClassTypeParameterIn(mthd_params[i]->GetEntry()->GetType(), klass);
         }
       }
       // What it returns may be the cell's 'T' itself, which reads as the bound. A
       // 'Cell<T>' or a 'T[]' would be handed out as the bound's too, a Cell<Animal>
-      // or an Animal[], and take a Cat as the 'Set' above did.
-      Type* declared_rtrn = method->GetReturn();
-      const std::wstring returned = ClassTypeParameterIn(declared_rtrn, klass);
-      if(!returned.empty() && (declared_rtrn->GetType() != CLASS_TYPE || declared_rtrn->GetDimension() > 0 || declared_rtrn->HasGenerics())) {
+      // or an Animal[], and take a Cat as a 'Set(v : T)' would.
+      if(parameter.empty()) {
+        Type* declared_rtrn = method->GetReturn();
+        const std::wstring returned = ClassTypeParameterIn(declared_rtrn, klass);
+        if(!returned.empty() && (declared_rtrn->GetType() != CLASS_TYPE || declared_rtrn->GetDimension() > 0 || declared_rtrn->HasGenerics())) {
+          parameter = returned;
+          use = L"returns a type made from";
+        }
+      }
+      if(!parameter.empty()) {
         const std::wstring class_name = FormatTypeString(klass->GetName());
-        ProcessError(static_cast<Expression*>(method_call), L"Method '" + method->GetUserName() + L"' returns a type made from the type parameter '" +
-                     returned + L"' of class '" + class_name + L"', and the type arguments of this value are not known\n\tCast it with them, 'As(" +
+        ProcessError(static_cast<Expression*>(method_call), L"Method '" + method->GetUserName() + L"' " + use + L" the type parameter '" +
+                     parameter + L"' of class '" + class_name + L"', and the type arguments of this value are not known\n\tCast it with them, 'As(" +
                      class_name + L"<..>)', which is checked when the program runs");
         return;
       }
@@ -18874,6 +18880,7 @@ bool ContextAnalyzer::ArrayLiteralFits(Expression* expression, const std::wstrin
   }
 
   const std::vector<Expression*> elements = all->GetExpressions();
+  const std::wstring to_generics = to_type && to_type->HasGenerics() ? EncodeResolvedGenerics(to_type) : L"";
   for(size_t i = 0; i < elements.size(); ++i) {
     Type* element_type = elements[i]->GetExpressionType() == STAT_ARY_EXPR ? nullptr : GetExpressionType(elements[i], depth + 1);
     if(element_type && element_type->GetType() == NIL_TYPE) {
@@ -18901,7 +18908,7 @@ bool ContextAnalyzer::ArrayLiteralFits(Expression* expression, const std::wstrin
     }
     // (an array of a generic class is one of its type arguments too: '[cd, cc]', a
     // Cell<Dog> and a Cell<Cat>, is no Cell<Dog>[])
-    if(to_type && to_type->HasGenerics() && EncodeResolvedGenerics(element_type) != EncodeResolvedGenerics(to_type)) {
+    if(!to_generics.empty() && EncodeResolvedGenerics(element_type) != to_generics) {
       return false;
     }
   }

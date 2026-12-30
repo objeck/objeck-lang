@@ -1,0 +1,31 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'Set(..)'
+#~
+A call on a '??' of two Cell<Dog> is a call on a Cell<Dog>
+(otherwise_receiver_type_arguments): 'Set(v : T)' takes a Dog, and a Cat is
+refused. It compiled, and the program then failed to load.
+~#
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+
+class BadOtherwiseReceiverTypeArguments {
+  function : Main(args : String[]) ~ Nil {
+    c := Cell->New(Dog->New())<Dog>;
+    d := Cell->New(Dog->New())<Dog>;
+    (c ?? d)->Set(Cat->New());
+  }
+}

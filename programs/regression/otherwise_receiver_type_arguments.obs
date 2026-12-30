@@ -1,0 +1,57 @@
+#~
+A call on a '??' of a generic class is made with the value's type arguments.
+
+'(c ?? d)->Get()->I()' with two Cell<Num> was refused, "Undefined class
+reference: 'T'", and with 'Cell<T : Animal>' the 'T' read as Animal: a Dog's
+'Kind()' ran Animal's, with no message. A conditional receiver had the same
+fault (conditional_receiver_type_arguments).
+~#
+class Animal {
+  New() {}
+  method : public : Kind() ~ String { return "animal"; }
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+  method : public : Kind() ~ String { return "dog"; }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+  method : public : Me() ~ Cell<T> { return @self; }
+}
+
+class OtherwiseReceiverTypeArguments {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      @failures += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    c := Cell->New(Dog->New())<Dog>;
+    d := Cell->New(Dog->New())<Dog>;
+    none : Cell<Dog>;
+
+    Check("the value's method", (c ?? d)->Get()->Kind()->Equals("dog"));
+    Check("the default's method", (none ?? d)->Get()->Kind()->Equals("dog"));
+    Check("Otherwise()", c->Otherwise(d)->Get()->Kind()->Equals("dog"));
+    Check("two of them", (none ?? none ?? d)->Get()->Kind()->Equals("dog"));
+    Check("a longer chain", (none ?? d)->Me()->Get()->Kind()->Equals("dog"));
+    (c ?? d)->Set(Dog->New());
+    Check("a method that takes T", c->Get()->Kind()->Equals("dog"));
+
+    if(@failures = 0) {
+      "PASS: a call on a '??' of a generic class has its type arguments"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

@@ -15,6 +15,8 @@ for mod in eigen3 sdl2; do
 done
 pkg-config --exists opencv5 2>/dev/null || pkg-config --exists opencv4 2>/dev/null \
   || pkg-config --exists opencv 2>/dev/null || missing="$missing opencv"
+# OpenCV's highgui is built on Qt6: without it the library builds and does not load
+[ -f "${MINGW_PREFIX:-/clang64}/bin/Qt6Core.dll" ] || missing="$missing qt6-base"
 if [ -n "$missing" ]; then
   echo "ERROR: missing prerequisites:$missing" >&2
   echo "" >&2
