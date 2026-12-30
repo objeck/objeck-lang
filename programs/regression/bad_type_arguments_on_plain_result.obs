@@ -1,0 +1,18 @@
+# EXPECT_COMPILE_ERROR: Type arguments follow a call that returns a generic class: 'Count' returns 'Int'
+# EXPECT_ERROR_COUNT: 1
+#~
+Type arguments written after a call name the type arguments of its result, as in
+'Vector->New()<String>'. They do not choose the method's own type parameter:
+on a method that returns no generic class they are an error, not ignored.
+~#
+
+class BadTypeArgumentsOnPlainResult {
+  function : Count<T : Compare>(a : T[]) ~ Int {
+    return a->Size();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    words := ["a", "b"];
+    Count(words)<String>->PrintLine();
+  }
+}

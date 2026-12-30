@@ -504,6 +504,17 @@ namespace backend {
       return instructions.size() == 0;
     }
 
+    // the last instruction, and taking it off again, to put it somewhere else
+    IntermediateInstruction* GetLast() {
+      return instructions.empty() ? nullptr : instructions.back();
+    }
+
+    void RemoveLast() {
+      if(!instructions.empty()) {
+        instructions.pop_back();
+      }
+    }
+
     void RemoveLastInstruction() {
       if(!instructions.empty()) {
         instructions.pop_back();

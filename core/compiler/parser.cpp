@@ -6050,6 +6050,8 @@ Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
 {
   CheckDepth(depth);
   if(Match(TOKEN_ASSESSOR)) {
+    // '?->As(C)': the calls after the cast are under the guard. It was read as '->' and lost.
+    bool nil_safe = scanner->GetToken()->IsNilSafe();
     NextToken();
 
     if(Match(TOKEN_AS_ID)) {
@@ -6070,6 +6072,7 @@ Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
       NextToken();
     }
     else if(Match(TOKEN_TYPE_OF_ID)) {
+      nil_safe = false;
       NextToken();
 
       if(!Match(TOKEN_OPEN_PAREN)) {
@@ -6092,8 +6095,17 @@ Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
 
     // subsequent method calls
     if(Match(TOKEN_ASSESSOR)) {
+      // a guarded call on a cast variable, '?->' before the cast or after it, is the
+      // variable's own guarded call
+      if(expression && expression->GetExpressionType() == VAR_EXPR && expression->GetCastType() &&
+         (nil_safe || scanner->GetToken()->IsNilSafe())) {
+        Variable* variable = static_cast<Variable*>(expression);
+        MethodCall* call = ParseMethodCall(variable, depth + 1, true);
+        call->SetCastType(variable->GetCastType(), false);
+        return call;
+      }
       expression = TypeOfReceiver(expression);
-      ParseMethodCall(expression, depth + 1);
+      ParseMethodCall(expression, depth + 1, nil_safe);
     }
   }
 
@@ -6259,8 +6271,10 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
       }
       // subsequent method calls
       else if(Match(TOKEN_ASSESSOR)) {
-        method_call = ParseMethodCall(variable, depth + 1);
+        // a '?->' before the cast or after it guards this call, on the cast value
+        method_call = ParseMethodCall(variable, depth + 1, nil_safe && !inherited_guard);
         method_call->SetCastType(variable->GetCastType(), false);
+        nil_safe = false;
       }
       else {
         method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), ident, L"");
@@ -6378,7 +6392,7 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
  * or a call from a method return
  * value.
  ****************************/
-void Parser::ParseMethodCall(Expression* expression, int depth)
+void Parser::ParseMethodCall(Expression* expression, int depth, bool guard)
 {
   CheckDepth(depth);
 #ifdef _DEBUG
@@ -6389,7 +6403,7 @@ void Parser::ParseMethodCall(Expression* expression, int depth)
   // `"abc"?->SubString(5, 9)`. Capture it before NextToken() consumes the
   // accessor -- this path dropped the flag, so the call ran unguarded and an
   // error it should have recovered ended the program.
-  const bool nil_safe = scanner->GetToken()->IsNilSafe();
+  const bool nil_safe = scanner->GetToken()->IsNilSafe() || guard;
   NextToken();
 
   if(!Match(TOKEN_IDENT)) {
@@ -6460,15 +6474,16 @@ void Parser::ParseMethodCall(Expression* expression, int depth)
  * or a call from a method return
  * value.
  ****************************/
-MethodCall* Parser::ParseMethodCall(Variable* variable, int depth)
+MethodCall* Parser::ParseMethodCall(Variable* variable, int depth, bool guard)
 {
   CheckDepth(depth);
   const int line_num = GetLineNumber();
   const int line_pos = GetLinePosition();
   const std::wstring file_name = GetFileName();
 
-  // '?->' -- capture before NextToken() consumes the accessor
-  const bool nil_safe = scanner->GetToken()->IsNilSafe();
+  // '?->' -- capture before NextToken() consumes the accessor. 'guard' is a '?->' already
+  // passed, before a cast of the receiver: 'b?->As(Dog)->Bark()'
+  const bool nil_safe = scanner->GetToken()->IsNilSafe() || guard;
 
   NextToken();
   const std::wstring &method_ident = scanner->GetToken()->GetIdentifier();

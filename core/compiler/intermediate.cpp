@@ -5261,6 +5261,15 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
 {
   long handler_label = ++unconditional_label;
   long end_label = ++unconditional_label;
+  // A cast written on the receiver, 'b?->As(Dog)->Bark()', is guarded as the call is. It was made
+  // before the region, and a value of another class ended the program: it is taken off and made
+  // inside (a Nil casts to Nil, so the Nil test below is the same on either side of it). There
+  // may be two of one cast, the variable's and the call's.
+  std::vector<IntermediateInstruction*> receiver_casts;
+  while(imm_block->GetLast() && (imm_block->GetLast()->GetType() == OBJ_INST_CAST || imm_block->GetLast()->GetType() == LIB_OBJ_INST_CAST)) {
+    receiver_casts.insert(receiver_casts.begin(), imm_block->GetLast());
+    imm_block->RemoveLast();
+  }
   // before the Nil test and the region: every path passes here, whichever of
   // the guarded operands it goes on to evaluate (DeferConditionalOperand)
   const size_t region_mark = imm_block->GetSize();
@@ -5289,6 +5298,9 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
 
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, TRY_START, handler_label, -1));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INT_VAR, 0, LOCL));
+  for(IntermediateInstruction* receiver_cast : receiver_casts) {
+    imm_block->AddInstruction(receiver_cast);
+  }
 
   // skip Try() itself and process rest of chain
   // The receiver is already on the stack, so chained calls should be nested

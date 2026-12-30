@@ -1,0 +1,121 @@
+# EXTRA_LIBS: gen_collect,mcp,net,net_server,cipher,misc,llm_util,regex
+#~
+A tool argument that is a whole number no Int holds is refused, in an argument, in an array and in a
+'json' class, and the function is not run with another number in its place. The largest and smallest
+Int are still taken. In process: no network.
+
+mcp_core_test.obs covers wrong types, fractions and a Byte's bounds; llm_util_schema_test.obs the
+schema check of a single value.
+~#
+use API.MCP, API.LlmUtil, Data.JSON, Collection;
+
+class Point : json {
+	@x : Int;
+	@y : Int;
+
+	New() {
+	}
+
+	method : public : Show() ~ String {
+		return "({$@x},{$@y})";
+	}
+}
+
+class Tools {
+	@runs : static : Int;
+
+	#~
+	Echo a number.
+	@tool
+	@param a the number
+	~#
+	function : Echo(a : Int) ~ Int {
+		@runs += 1;
+		return a;
+	}
+
+	#~
+	Echo the first number of a list.
+	@tool
+	@param v the list
+	~#
+	function : First(v : Vector<IntRef>) ~ Int {
+		@runs += 1;
+		return v->Get(0)->Get();
+	}
+
+	#~
+	Show a point.
+	@tool
+	@param p the point
+	~#
+	function : Show(p : Point) ~ String {
+		@runs += 1;
+		return p->Show();
+	}
+
+	function : Runs() ~ Int {
+		return @runs;
+	}
+}
+
+class McpToolArgumentRangeTest {
+	@failures : static : Int;
+	@client : static : McpClient;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Refused(tool : String, arguments : String, reason : String) ~ Nil {
+		runs := Tools->Runs();
+		result := @client->CallTool(tool, arguments);
+		Check(result <> Nil, "{$tool} {$arguments}: no result, {$@client->GetError()}");
+		if(result <> Nil) {
+			text := result->GetText();
+			Check(result->IsError() & text->Has(reason), "{$tool} {$arguments}: should be refused with \"{$reason}\", answered '{$text}'");
+		};
+		Check(Tools->Runs() = runs, "{$tool} {$arguments}: the function ran");
+	}
+
+	function : Taken(tool : String, arguments : String, answer : String) ~ Nil {
+		runs := Tools->Runs();
+		result := @client->CallTool(tool, arguments);
+		Check(result <> Nil, "{$tool} {$arguments}: no result, {$@client->GetError()}");
+		if(result <> Nil) {
+			text := result->GetText();
+			Check(<>result->IsError() & text->Equals(answer), "{$tool} {$arguments}: should answer '{$answer}', answered '{$text}'");
+		};
+		Check(Tools->Runs() = runs + 1, "{$tool} {$arguments}: the function did not run once");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := McpService->New("range", "1");
+		Tools->McpTools(server);
+		@client := McpClient->InProcess(server);
+		Check(@client->Initialize("range-test", "1"), "initialize: {$@client->GetError()}");
+
+		Taken("echo", "{\"a\":9223372036854775807}", "9223372036854775807");
+		Refused("echo", "{\"a\":9223372036854775808}", "argument 'a' must be of type integer");
+		Refused("echo", "{\"a\":-9223372036854775809}", "argument 'a' must be of type integer");
+		Refused("echo", "{\"a\":99999999999999999999999}", "argument 'a' must be of type integer");
+		Refused("echo", "{\"a\":1e19}", "argument 'a' must be of type integer");
+
+		Taken("first", "{\"v\":[7]}", "7");
+		Refused("first", "{\"v\":[9223372036854775808]}", "argument 'v' must be an array of integer, item 0 is not");
+
+		Taken("show", "{\"p\":{\"x\":1,\"y\":2}}", "(1,2)");
+		Refused("show", "{\"p\":{\"x\":18446744073709551616,\"y\":2}}", "/x: expected integer");
+		Refused("show", "{\"p\":{\"x\":1}}", "the required property 'y' is missing");
+
+		if(@failures > 0) {
+			"FAIL: mcp_tool_argument_range_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: mcp_tool_argument_range_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

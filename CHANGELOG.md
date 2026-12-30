@@ -1191,6 +1191,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   returns a type made from it is a compile error.** With a bounded parameter it put a `Cat` in a `Cell<Dog>`. Cast
   with the type arguments, `As(Cell<Dog>)`, to write.
 - **A number converted before `??` has the type it was converted to,** so `k->As(Int) ?? k` is 97 and not `a`.
+- **An `enum` item converted before `??`, `color->As(Int) ?? 0`, compiles;** it was refused.
+- **A cast on the receiver of `?->` is guarded as the call is.** `b?->As(Dog)->Bark() ?? "none"` gives `none` for a
+  `Cat`, where the program ended with an invalid cast; `b?->As(Dog)->Say();` and `b->As(Dog)?->Bark()`, refused at
+  compile time before, work.
+- **Inside a generic class too, a value cast to the class alone takes no type parameter:** `x := b->As(Cell);
+  x->Set(@v)` put a `Dog` in a `Cell<Cat>` and is a compile error.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

@@ -1,0 +1,15 @@
+# EXPECT_COMPILE_ERROR: Generic cannot be a basic type
+# EXPECT_ERROR_COUNT: 1
+#~
+A type argument is a class. 'Vector->New()<Int>' is the common first try; the
+boxed 'Vector<IntRef>' is what holds numbers.
+~#
+
+use Collection;
+
+class BadGenericBasicTypeArgument {
+  function : Main(args : String[]) ~ Nil {
+    numbers := Vector->New()<Int>;
+    numbers->Size()->PrintLine();
+  }
+}

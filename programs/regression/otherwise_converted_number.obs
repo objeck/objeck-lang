@@ -8,7 +8,14 @@ was meant, 'c->As(Char) ?? 2' printed 66 for "B", 'k->As(Int) ?? 2' and
 the loader refused ("an integer or a reference used as a float"). The whole is
 of the converted type, the default is given to that type as an assignment
 gives it, and the default is taken when the converted value is 0.
+
+An enum's item converted so, 'color->As(Int) ?? 0', was refused.
 ~#
+enum Color {
+  Red,
+  Green
+}
+
 class Config {
   New() {}
   method : public : Code() ~ Char { return 'x'; }
@@ -63,6 +70,12 @@ class OtherwiseConvertedNumber {
       Check("a call's zero Char as an Int", (cfg?->Zero()->As(Int) ?? 5)->ToString(), "0");
       Check("no receiver", (none?->Code()->As(Int) ?? 4)->ToString(), "4");
       Check("a call's Float as an Int", (cfg?->Ratio()->As(Int) ?? 3)->ToString(), "2");
+
+      # an enum's item
+      color := Color->Green;
+      red := Color->Red;
+      Check("an enum as an Int", (color->As(Int) ?? 9)->ToString(), "1");
+      Check("a zero enum as an Int", (red->As(Int) ?? 9)->ToString(), "9");
 
       # not converted: as before
       Check("a Char", (k ?? 'b')->ToString(), "a");

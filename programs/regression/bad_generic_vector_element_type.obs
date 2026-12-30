@@ -1,0 +1,29 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'AddBack(..)'
+# EXPECT_ERROR_COUNT: 1
+#~
+A Vector<Dog> takes Dogs: adding a Cat, a sibling class, is refused when the
+program is compiled, though both are Animals.
+~#
+
+use Collection;
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class BadGenericVectorElementType {
+  function : Main(args : String[]) ~ Nil {
+    dogs := Vector->New()<Dog>;
+    dogs->AddBack(Dog->New());
+    dogs->AddBack(Cat->New());
+    dogs->Size()->PrintLine();
+  }
+}

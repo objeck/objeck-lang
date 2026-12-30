@@ -5343,7 +5343,16 @@ void ContextAnalyzer::AnalyzeTryIntrinsic(MethodCall* method_call, Expression* e
 
   method_call->SetTryIntrinsic(true);
 
+  // the value the guard tests is the cast one, 'b?->As(Dog)->Bark()'. A variable's own cast is
+  // on the Try() call: the check is written here, while its type is still the declared one
+  if(expression == static_cast<Expression*>(method_call) && method_call->GetCastType() && method_call->GetCastType()->GetType() == CLASS_TYPE) {
+    AnalyzeLinkCast(method_call, depth);
+  }
   Type* recv_type = expression->GetEvalType();
+  if(expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE && recv_type && recv_type->GetType() == CLASS_TYPE) {
+    recv_type = expression->GetCastType();
+    ResolveClassEnumType(recv_type);
+  }
   if(!recv_type || recv_type->GetType() != CLASS_TYPE) {
     ProcessError(static_cast<Expression*>(method_call), L"'Try()' can only be called on object types");
     return;
@@ -5559,8 +5568,14 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
   // to. Taken as what it was before, a Char converted to an Int printed as the Char, a Float converted to
   // an Int was used as a Float (the loader refused the program), and an Int default was refused for the
   // Char.
+  // (an enum's value is a number too, 'color->As(Int) ?? 0': its type is still the enum here)
   bool receiver_converted = false;
-  if(recv_type && recv_type->GetDimension() == 0 && IsNumberOrBoolType(recv_type)) {
+  bool is_enum = false;
+  if(recv_type && recv_type->GetDimension() == 0 && recv_type->GetType() == CLASS_TYPE) {
+    Type* named = TypeFactory::Instance()->MakeType(recv_type);
+    is_enum = ResolveClassEnumType(named) && HasProgramOrLibraryEnum(named->GetName());
+  }
+  if(recv_type && recv_type->GetDimension() == 0 && (is_enum || IsNumberOrBoolType(recv_type))) {
     Expression* converted = expression == method_call ? static_cast<Expression*>(method_call->GetVariable()) : expression;
     Type* written = converted ? converted->GetCastType() : nullptr;
     if(written && written->GetDimension() == 0 && IsNumberOrBoolType(written)) {
@@ -10394,8 +10409,10 @@ bool ContextAnalyzer::ReceiverLacksTypeArguments(MethodCall* method_call, Class*
   if(!receiver || receiver->GetType() != CLASS_TYPE || receiver->HasGenerics()) {
     return false;
   }
-  // (in the class itself a value of it is one of the class's own 'T')
-  if(!is_cast && klass == current_class) {
+  // (in the class itself a value of it is one of the class's own 'T', unless it came from a cast to
+  // the class alone: that may be a cell of anything, and 'x->Set(@v)' put a Dog in a Cell<Cat>)
+  SymbolEntry* entry = method_call->GetEntry() ? method_call->GetEntry() : (variable ? variable->GetEntry() : nullptr);
+  if(!is_cast && klass == current_class && !(entry && entry->IsCastToClassAlone())) {
     return false;
   }
 
@@ -16500,6 +16517,12 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
     while(expression->GetMethodCall()) {
       AnalyzeExpressionMethodCall(expression, depth + 1);
       expression = expression->GetMethodCall();
+    }
+
+    // for ReceiverLacksTypeArguments
+    if(variable->GetEntry() && expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE &&
+       !expression->GetCastType()->HasGenerics()) {
+      variable->GetEntry()->SetCastToClassAlone();
     }
 
     // if uninitialized variable, bind and update entry

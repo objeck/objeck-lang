@@ -524,8 +524,8 @@ class Parser {
   std::vector<Class*> ParseGenericClasses(const std::wstring &bundle_name, int depth);
   MethodCall* ParseMethodCall(int depth);
   MethodCall* ParseMethodCall(IdentifierContext &context, int depth);
-  void ParseMethodCall(Expression* expression, int depth);
-  MethodCall* ParseMethodCall(Variable* variable, int depth);
+  void ParseMethodCall(Expression* expression, int depth, bool guard = false);
+  MethodCall* ParseMethodCall(Variable* variable, int depth, bool guard = false);
   bool IsCurriableCall(MethodCall* method_call);
   MethodCall* ParseCurriedCalls(MethodCall* method_call, int depth);
   bool IsOperationAssignToken();

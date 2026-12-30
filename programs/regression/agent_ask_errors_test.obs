@@ -1,0 +1,175 @@
+# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json
+#~
+A typed question, 'Name->Ask(agent, prompt)', that cannot be answered raises a System.Error that says
+why: no agent, an agent with no model, a model call that fails, and a reply that does not fit the class
+(wrong JSON type, a number out of the field's range, a name the enum has not, a null element). A good
+reply is still taken, so a question that always raised would not pass. Scripted models: no network.
+~#
+use API.Agent, API.AI, API.AgentJson, API.LlmUtil, Data.JSON, Collection;
+
+enum Sky {
+	CLEAR,
+	CLOUDY,
+	RAIN
+}
+
+class Count : json {
+	@items : Int;
+
+	New() {
+	}
+
+	method : public : GetItems() ~ Int {
+		return @items;
+	}
+}
+
+class Reading : json {
+	@level : Byte;
+	@unit : Char;
+	@sky : Sky;
+
+	New() {
+	}
+
+	method : public : GetLevel() ~ Int {
+		return @level->As(Int) and 0xff;
+	}
+}
+
+class Basket : json {
+	@parts : Vector<Count>;
+	@weights : Int[];
+
+	New() {
+	}
+
+	method : public : Total() ~ Int {
+		return @parts->Size() + @weights->Size();
+	}
+}
+
+class AgentAskErrorsTest {
+	@failures : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# an agent whose model gives this reply every time it is asked
+	function : Says(text : String) ~ Agent {
+		script : Vector<AiReply> := [AiReply->Say(text), AiReply->Say(text), AiReply->Say(text), AiReply->Say(text)];
+		return Agent->New(ScriptedModel->New(script), Nil);
+	}
+
+	function : Raised(name : String, message : String, reason : String) ~ Nil {
+		Check(message <> Nil, "{$name}: no error was raised");
+		if(message <> Nil) {
+			Check(message->StartsWith("AgentAsk: ") & message->Has(reason), "{$name}: should say \"{$reason}\", says '{$message}'");
+		};
+	}
+
+	function : AskCount(name : String, agent : Agent, reason : String) ~ Nil {
+		message : String;
+		try {
+			Count->Ask(agent, "How many?");
+		}
+		on(e : System.Error) {
+			message := e->GetMessage();
+		};
+		Raised(name, message, reason);
+	}
+
+	function : AskReading(name : String, reply : String, reason : String) ~ Nil {
+		message : String;
+		try {
+			Reading->Ask(Says(reply), "What is the reading?");
+		}
+		on(e : System.Error) {
+			message := e->GetMessage();
+		};
+		Raised(name, message, reason);
+	}
+
+	function : AskBasket(name : String, reply : String, reason : String) ~ Nil {
+		message : String;
+		try {
+			Basket->Ask(Says(reply), "What is in it?");
+		}
+		on(e : System.Error) {
+			message := e->GetMessage();
+		};
+		Raised(name, message, reason);
+	}
+
+	function : NothingToAsk() ~ Nil {
+		AskCount("no agent", Nil, "there is no agent");
+		model : AiModel;
+		AskCount("no model", Agent->New(model, Nil), "the agent has no model");
+		AskCount("a model call that fails", Agent->New(ScriptedModel->New(Nil), Nil), "the model call failed: the script has no reply number 1");
+	}
+
+	function : Numbers() ~ Nil {
+		AskCount("a fraction for an Int", Says("{\"items\":1.5}"), "/items: expected integer, got number");
+		AskCount("text for an Int", Says("{\"items\":\"5\"}"), "/items: expected integer, got string");
+		AskCount("a Bool for an Int", Says("{\"items\":true}"), "/items: expected integer, got boolean");
+		AskCount("null for an Int", Says("{\"items\":null}"), "/items: expected integer, got null");
+		AskCount("one over the largest Int", Says("{\"items\":9223372036854775808}"), "/items: expected integer, got number");
+		AskCount("one under the smallest Int", Says("{\"items\":-9223372036854775809}"), "/items: expected integer, got number");
+
+		try {
+			largest := Count->Ask(Says("{\"items\":9223372036854775807}"), "How many?");
+			Check(largest->GetItems() = 9223372036854775807, "the largest Int was read as {$largest->GetItems()}");
+		}
+		on(e : System.Error) {
+			Check(false, "the largest Int was refused: {$e->GetMessage()}");
+		};
+	}
+
+	function : Fields() ~ Nil {
+		AskReading("256 for a Byte", "{\"level\":256,\"unit\":\"m\",\"sky\":\"RAIN\"}", "/level: 256 is above the maximum 255");
+		AskReading("-1 for a Byte", "{\"level\":-1,\"unit\":\"m\",\"sky\":\"RAIN\"}", "/level: -1 is below the minimum 0");
+		AskReading("two characters for a Char", "{\"level\":1,\"unit\":\"mm\",\"sky\":\"RAIN\"}", "/unit: is 2 characters, longer than the maximum 1");
+		AskReading("no character for a Char", "{\"level\":1,\"unit\":\"\",\"sky\":\"RAIN\"}", "/unit: is 0 characters, shorter than the minimum 1");
+		AskReading("an enum name in another case", "{\"level\":1,\"unit\":\"m\",\"sky\":\"rain\"}", "/sky: \"rain\" is not one of");
+
+		try {
+			reading := Reading->Ask(Says("{\"level\":255,\"unit\":\"m\",\"sky\":\"RAIN\"}"), "What is the reading?");
+			Check(reading->GetLevel() = 255, "255 was read as {$reading->GetLevel()}");
+		}
+		on(e : System.Error) {
+			Check(false, "a good reading was refused: {$e->GetMessage()}");
+		};
+	}
+
+	function : Elements() ~ Nil {
+		AskBasket("a null object in a list", "{\"parts\":[null],\"weights\":[]}", "/parts/0: expected object, got null");
+		AskBasket("a null number in an array", "{\"parts\":[],\"weights\":[1,null]}", "/weights/1: expected integer, got null");
+		AskBasket("an array that is an object", "{\"parts\":[],\"weights\":{}}", "/weights: expected array, got object");
+
+		try {
+			basket := Basket->Ask(Says("{\"parts\":[{\"items\":1}],\"weights\":[2,3]}"), "What is in it?");
+			Check(basket->Total() = 3, "a good basket holds {$basket->Total()}");
+		}
+		on(e : System.Error) {
+			Check(false, "a good basket was refused: {$e->GetMessage()}");
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		NothingToAsk();
+		Numbers();
+		Fields();
+		Elements();
+
+		if(@failures > 0) {
+			"FAIL: agent_ask_errors_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: agent_ask_errors_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

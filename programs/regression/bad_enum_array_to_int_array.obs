@@ -1,0 +1,20 @@
+# EXPECT_COMPILE_ERROR: Invalid array cast
+# EXPECT_ERROR_COUNT: 1
+#~
+An array of an enum is not an Int[], though its elements are numbers at run
+time: an Int stored through the Int[] would be no value of the enum.
+~#
+
+enum Color {
+  RED,
+  GREEN,
+  BLUE
+}
+
+class BadEnumArrayToIntArray {
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->RED, Color->BLUE];
+    numbers : Int[] := colors;
+    numbers->Size()->PrintLine();
+  }
+}

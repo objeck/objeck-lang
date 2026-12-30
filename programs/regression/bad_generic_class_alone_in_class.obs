@@ -1,0 +1,40 @@
+# EXPECT_COMPILE_ERROR: takes the type parameter 'T' of class 'Cell', and the type arguments of this value are not known
+# EXPECT_ERROR_COUNT: 1
+#~
+Inside the class too: a value cast to the class alone, 'x := b->As(Cell)', may
+be a cell of anything, and 'x->Set(@v)' put a Dog in a Cell<Cat>. Also in
+2026.12.0.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+
+  method : public : Get() ~ T {
+    return @v;
+  }
+
+  method : public : Put(b : Base) ~ Nil {
+    x := b->As(Cell);
+    x->Set(@v);
+  }
+
+  method : public : Set(v : T) ~ Nil {
+    @v := v;
+  }
+}
+
+class BadGenericClassAloneInClass {
+  function : Main(args : String[]) ~ Nil {
+    cell := Cell->New(Dog->New())<Dog>;
+    cell->Put(cell);
+  }
+}

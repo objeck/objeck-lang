@@ -1,0 +1,313 @@
+# EXTRA_LIBS: mcp,net,net_server,cipher,misc
+# TIMEOUT: 240
+#~
+McpClient over HTTP against a server that answers wrongly, on 127.0.0.1 and a port the system picks:
+an HTTP error, a body that is not JSON, a reply to another request, a result of the wrong shape, a cut
+or dropped answer. Each call must fail with its reason (Initialize false, ListTools or CallTool Nil),
+the same client must work again once the server answers properly, and a token in the server's address
+must not be shown in an error.
+
+mcp_core_test.obs covers the server's side of a bad message.
+~#
+use API.MCP, Data.JSON, Collection, System.Concurrency, System.IO.Net;
+
+# Answers 'initialize', 'tools/list' and 'tools/call' with a good reply, except for the method the test
+# has set a wrong one for. '@ID' in a wrong reply becomes the id of the request it answers.
+class BadMcpServer from Thread {
+	@server : TCPSocketServer;
+	@verb : static : String;
+	@status : static : String;
+	@type : static : String;
+	@body : static : String;
+	@missing : static : Int;
+	@drop : static : Bool;
+
+	New(server : TCPSocketServer) {
+		Parent("bad-mcp-server");
+		@server := server;
+	}
+
+	function : Good() ~ Nil {
+		@verb := "";
+		@status := "200 OK";
+		@type := "application/json";
+		@body := "";
+		@missing := 0;
+		@drop := false;
+	}
+
+	function : Wrong(verb : String, body : String) ~ Nil {
+		Good();
+		@verb := verb;
+		@body := body;
+	}
+
+	function : Status(status : String) ~ Nil {
+		@status := status;
+	}
+
+	function : Events() ~ Nil {
+		@type := "text/event-stream";
+	}
+
+	# bytes the Content-Length declares and the server never sends
+	function : Missing(missing : Int) ~ Nil {
+		@missing := missing;
+	}
+
+	function : Drop() ~ Nil {
+		@drop := true;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Serve(client);
+			# the client closes first: closing this side first on Windows loopback can lose the reply
+			client->SetRecvTimeout(2000);
+			drain := Byte->New[4096];
+			while(client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+			client->Close();
+		};
+	}
+
+	method : Serve(client : TCPSocket) ~ Nil {
+		length := 0;
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			if(line->ToLower()->StartsWith("content-length:")) {
+				length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+			};
+			line := client->ReadLine();
+		};
+
+		text := "";
+		if(length > 0) {
+			bytes := Byte->New[length];
+			read := 0;
+			count := 1;
+			while(read < length & count > 0) {
+				count := client->ReadBuffer(read, length - read, bytes);
+				read += count > 0 ? count : 0;
+			};
+			text := String->New(bytes);
+		};
+
+		message := JsonParser->TextToElement(text);
+		if(message = Nil | <>message->Has("id")) {
+			Send(client, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+			return;
+		};
+
+		verb := message->Get("method")->GetString();
+		id := message->Get("id")->ToString();
+
+		if(verb->Equals(@verb)) {
+			if(@drop) {
+				return;
+			};
+			body := @body->ReplaceAll("@ID", id);
+			Reply(client, @status, @type, body, @missing);
+			return;
+		};
+
+		result := "{\"content\":[{\"type\":\"text\",\"text\":\"3\"}]}";
+		if(verb->Equals("initialize")) {
+			result := "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bad\",\"version\":\"1\"}}";
+		}
+		else if(verb->Equals("tools/list")) {
+			result := "{\"tools\":[{\"name\":\"add\",\"inputSchema\":{\"type\":\"object\"}}]}";
+		};
+		Reply(client, "200 OK", "application/json", "{\"jsonrpc\":\"2.0\",\"id\":{$id},\"result\":{$result}}", 0);
+	}
+
+	function : Reply(client : TCPSocket, status : String, type : String, body : String, missing : Int) ~ Nil {
+		size := body->ToByteArray()->Size() + missing;
+		Send(client, "HTTP/1.1 {$status}\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}");
+	}
+
+	function : Send(client : TCPSocket, text : String) ~ Nil {
+		bytes := text->ToByteArray();
+		client->WriteBuffer(0, bytes->Size(), bytes);
+	}
+}
+
+class McpClientBadReplyTest {
+	@failures : static : Int;
+	@url : static : String;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Says(name : String, client : McpClient, reason : String) ~ Nil {
+		error := client->GetError();
+		Check(error <> Nil & error->Has(reason), "{$name}: the error should say \"{$reason}\", it is '{$error}'");
+		Check(error = Nil | error->Find("uat-secret") < 0, "{$name}: the error shows the token in the address");
+	}
+
+	# the handshake fails with a reason
+	function : Refused(name : String, reason : String) ~ Nil {
+		client := McpClient->Http(@url);
+		Check(<>client->Initialize("t", "1"), "{$name}: initialize should fail");
+		Says(name, client, reason);
+		client->Close();
+	}
+
+	function : Connect(name : String) ~ McpClient {
+		client := McpClient->Http(@url);
+		Check(client->Initialize("t", "1"), "{$name}: initialize should work, {$client->GetError()}");
+		return client;
+	}
+
+	# tools/list gives Nil with a reason, and works again after
+	function : NoList(name : String, client : McpClient, reason : String) ~ Nil {
+		Check(client->ListTools() = Nil, "{$name}: ListTools should give Nil");
+		Says(name, client, reason);
+		BadMcpServer->Good();
+		tools := client->ListTools();
+		Check(tools <> Nil & tools->Size() = 1, "{$name}: the next list should work");
+	}
+
+	# tools/call gives Nil with a reason, and works again after
+	function : NoResult(name : String, client : McpClient, reason : String, code : Int) ~ Nil {
+		result := client->CallTool("add", "{}");
+		Check(result = Nil, "{$name}: CallTool should give Nil");
+		Says(name, client, reason);
+		if(code <> 0) {
+			got := client->GetErrorCode();
+			Check(got = code, "{$name}: the code should be {$code}, it is {$got}");
+		};
+		BadMcpServer->Good();
+		result := client->CallTool("add", "{}");
+		Check(result <> Nil & result->GetText()->Equals("3"), "{$name}: the next call should work, {$client->GetError()}");
+	}
+
+	function : Envelope(rest : String) ~ String {
+		return "{\"jsonrpc\":\"2.0\",\"id\":@ID,{$rest}}";
+	}
+
+	function : Handshake() ~ Nil {
+		BadMcpServer->Wrong("initialize", "boom");
+		BadMcpServer->Status("500 Internal Server Error");
+		Refused("an HTTP 500", "HTTP 500");
+
+		BadMcpServer->Wrong("initialize", "{nope");
+		Refused("a body that is not JSON", "the reply to initialize is not JSON");
+
+		BadMcpServer->Wrong("initialize", "");
+		Refused("an empty body", "no reply to initialize");
+
+		BadMcpServer->Wrong("initialize", "{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"protocolVersion\":\"2025-11-25\"}}");
+		Refused("a reply to another request", "answers another request");
+
+		BadMcpServer->Wrong("initialize", "{\"jsonrpc\":\"2.0\",\"id\":@ID}");
+		Refused("no result", "has no result");
+
+		BadMcpServer->Wrong("initialize", Envelope("\"result\":\"x\""));
+		Refused("a result that is text", "is not an object");
+
+		BadMcpServer->Wrong("initialize", Envelope("\"result\":{\"protocolVersion\":\"1900-01-01\",\"capabilities\":{},\"serverInfo\":{\"name\":\"bad\",\"version\":\"1\"}}"));
+		Refused("an unknown revision", "which this client does not speak");
+
+		BadMcpServer->Wrong("initialize", Envelope("\"error\":{\"code\":-32602,\"message\":\"go away\"}"));
+		Refused("an error reply", "go away");
+	}
+
+	function : Listing() ~ Nil {
+		BadMcpServer->Good();
+		client := Connect("list");
+
+		BadMcpServer->Wrong("tools/list", Envelope("\"result\":{\"tools\":\"abc\"}"));
+		NoList("tools that are text", client, "'tools' is not a list");
+
+		BadMcpServer->Wrong("tools/list", Envelope("\"result\":{\"tools\":[{}]}"));
+		NoList("a tool with no name", client, "has no 'name'");
+
+		BadMcpServer->Wrong("tools/list", "{\"jsonrpc\":\"2.0\",\"id\":555,\"result\":{\"tools\":[]}}");
+		NoList("a list for another request", client, "answers another request");
+
+		client->Close();
+	}
+
+	function : Calls() ~ Nil {
+		client := Connect("call");
+
+		BadMcpServer->Wrong("tools/call", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"STALE\"}]}}");
+		NoResult("a stale answer", client, "answers another request", -32600);
+
+		BadMcpServer->Wrong("tools/call", Envelope("\"result\":{\"content\":\"abc\"}"));
+		NoResult("content that is text", client, "'content'", -32600);
+
+		BadMcpServer->Wrong("tools/call", Envelope("\"result\":{\"content\":[{\"type\":\"text\",\"text\":5}]}"));
+		NoResult("a text that is a number", client, "'text'", -32600);
+
+		BadMcpServer->Wrong("tools/call", Envelope("\"result\":{\"isError\":\"true\",\"content\":[]}"));
+		NoResult("isError that is text", client, "'isError'", -32600);
+
+		BadMcpServer->Wrong("tools/call", Envelope("\"result\":{\"content\":[]},\"error\":{\"code\":1,\"message\":\"and an error\"}"));
+		NoResult("a result and an error", client, "and an error", 1);
+
+		BadMcpServer->Wrong("tools/call", "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"could not parse\"}}");
+		NoResult("an error with a null id", client, "could not parse", -32700);
+
+		BadMcpServer->Wrong("tools/call", "data: {\"jsonrpc\":\"2.0\",\"id\":@ID,\"result\":{\"content\":[{\"type\":\"te\n\n");
+		BadMcpServer->Events();
+		NoResult("a cut event", client, "cannot be read", 0);
+
+		BadMcpServer->Wrong("tools/call", "data: hello\n\n");
+		BadMcpServer->Events();
+		NoResult("an event that is not a message", client, "no reply to tools/call", 0);
+
+		BadMcpServer->Wrong("tools/call", "");
+		BadMcpServer->Drop();
+		NoResult("a dropped connection", client, "HTTP 0", 0);
+
+		BadMcpServer->Wrong("tools/call", "{\"jsonrpc\":\"2.0\",");
+		BadMcpServer->Missing(500);
+		NoResult("a body cut short", client, "HTTP 0", 0);
+
+		# a length no memory holds: the program goes on
+		BadMcpServer->Wrong("tools/call", "{}");
+		BadMcpServer->Missing(999999999999);
+		NoResult("a Content-Length of a terabyte", client, "HTTP", 0);
+
+		deep := "";
+		each(i : 2000) {
+			deep += "[[[[[[[[[[";
+		};
+		BadMcpServer->Wrong("tools/call", Envelope("\"result\":{$deep}"));
+		NoResult("a result 20000 deep", client, "is not JSON", -32700);
+
+		client->Close();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@url := "http://127.0.0.1:{$server->GetPort()}/mcp?token=uat-secret-0000000000";
+		BadMcpServer->Good();
+		BadMcpServer->New(server)->Execute(Nil);
+
+		Handshake();
+		Listing();
+		Calls();
+
+		if(@failures > 0) {
+			"FAIL: mcp_client_bad_reply_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: mcp_client_bad_reply_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

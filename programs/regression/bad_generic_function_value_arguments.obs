@@ -1,0 +1,36 @@
+# EXPECT_COMPILE_ERROR: Invalid function type: expected (Cell<Dog>) ~ Nil, found (Cell<Animal>) ~ Nil
+# EXPECT_ERROR_COUNT: 1
+#~
+A function value's parameter types are compared with their type arguments: a
+function of a Cell<Animal> is not held as a function of a Cell<Dog>. Called
+through that name it could store a Cat into the Dog's cell.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+
+class BadGenericFunctionValueArguments {
+  function : Fill(cell : Cell<Animal>) ~ Nil {
+    cell->Set(Cat->New());
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    fill : (Cell<Dog>) ~ Nil := Fill(Cell<Animal>) ~ Nil;
+    fill(Cell->New(Dog->New())<Dog>);
+  }
+}

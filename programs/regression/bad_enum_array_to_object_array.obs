@@ -1,0 +1,20 @@
+# EXPECT_COMPILE_ERROR: Invalid cast between class or enum: 'System.Base' and 'Color'
+# EXPECT_ERROR_COUNT: 1
+#~
+An array of an enum is not a Base[]: it is an array of numbers, and code that
+takes a Base[] reads its elements as objects.
+~#
+
+enum Color {
+  RED,
+  GREEN,
+  BLUE
+}
+
+class BadEnumArrayToObjectArray {
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->RED, Color->BLUE];
+    values : Base[] := colors;
+    values->Size()->PrintLine();
+  }
+}

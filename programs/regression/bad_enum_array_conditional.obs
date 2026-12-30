@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: '?' invalid type mismatch
+# EXPECT_ERROR_COUNT: 1
+#~
+The branches of '?:' cannot be an enum's array and an Int[]: the value would be
+one or the other, and they are not the same kind of array.
+~#
+
+enum Color {
+  RED,
+  GREEN,
+  BLUE
+}
+
+class BadEnumArrayConditional {
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->RED, Color->BLUE];
+    numbers := [1, 2];
+    either := args->Size() = 0 ? colors : numbers;
+    either->Size()->PrintLine();
+  }
+}

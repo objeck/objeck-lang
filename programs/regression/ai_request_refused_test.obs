@@ -1,0 +1,175 @@
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 180
+#~
+A request the AI library cannot send as written is a CONFIG failure that says why, and nothing
+reaches the server: an option out of range, a tool choice or schema that names nothing, an address
+that is not http, no request at all. A loopback server counts what arrives, and a good call before
+and after proves that it is reachable. No key and no network beyond 127.0.0.1.
+~#
+use API.AI, Data.JSON, Collection, System.Concurrency, System.IO.Net;
+
+# answers every request with a good chat reply, and counts them
+class CountingServer from Thread {
+	@server : TCPSocketServer;
+	@count : static : Int;
+
+	New(server : TCPSocketServer) {
+		Parent("counting-server");
+		@server := server;
+	}
+
+	function : Count() ~ Int {
+		return @count;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				bytes := Byte->New[length];
+				read := 0;
+				got := 1;
+				while(read < length & got > 0) {
+					got := client->ReadBuffer(read, length - read, bytes);
+					read += got > 0 ? got : 0;
+				};
+			};
+			@count += 1;
+
+			body := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+			reply := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$body->Size()}\r\nConnection: close\r\n\r\n{$body}";
+			out := reply->ToByteArray();
+			client->WriteBuffer(0, out->Size(), out);
+
+			# the client closes first: closing this side first on Windows loopback can lose the reply
+			client->SetRecvTimeout(2000);
+			drain := Byte->New[4096];
+			while(client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+			client->Close();
+		};
+	}
+}
+
+class AiRequestRefusedTest {
+	@failures : static : Int;
+	@url : static : String;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Model(url : String) ~ AiModel {
+		return OpenAIChatModel->New("m", "k-local-only-12345")->SetEndpoint(AiEndpoint->New(url)->SetKey("k-local-only-12345"));
+	}
+
+	function : Refused(name : String, reply : AiReply, reason : String, before : Int) ~ Nil {
+		Check(<>reply->IsOk(), "{$name}: the call should fail");
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			kind := reply->GetKindName();
+			Check(kind->Equals("CONFIG"), "{$name}: kind {$kind}, should be CONFIG");
+			Check(error <> Nil & error->Has(reason), "{$name}: should say \"{$reason}\", says '{$error}'");
+			Check(reply->GetAttempts() = 0, "{$name}: {$reply->GetAttempts()} attempts, should be none");
+		};
+		Check(CountingServer->Count() = before, "{$name}: a request reached the server");
+	}
+
+	function : Option(name : String, options : AiOptions, reason : String) ~ Nil {
+		before := CountingServer->Count();
+		request := AiRequest->New("hi");
+		request->SetOptions(options);
+		Refused(name, Model(@url)->Generate(request), reason, before);
+	}
+
+	function : Address(name : String, url : String) ~ Nil {
+		before := CountingServer->Count();
+		Refused(name, Model(url)->Generate("hi"), "must start with http:// or https://", before);
+	}
+
+	function : Good(name : String) ~ Nil {
+		before := CountingServer->Count();
+		reply := Model(@url)->Generate("hi");
+		Check(reply->IsOk(), "{$name}: a good call failed: {$reply->GetError()}");
+		Check(CountingServer->Count() = before + 1, "{$name}: the good call did not reach the server once");
+	}
+
+	function : Options() ~ Nil {
+		Option("a negative temperature", AiOptions->New()->SetTemperature(-5.0), "temperature must be 0 or more");
+		Option("a temperature that is no number", AiOptions->New()->SetTemperature("nan"->ToFloat()), "temperature must be a finite number");
+		Option("an infinite temperature", AiOptions->New()->SetTemperature("inf"->ToFloat()), "temperature must be a finite number");
+		Option("top_p over 1", AiOptions->New()->SetTopP(2.0), "top_p must be from 0 to 1");
+		Option("max_tokens of 0", AiOptions->New()->SetMaxTokens(0), "max_tokens must be 1 or more");
+		Option("negative max_tokens", AiOptions->New()->SetMaxTokens(-1), "max_tokens must be 1 or more");
+		Option("negative top_k", AiOptions->New()->SetTopK(-1), "top_k must be 1 or more");
+		Option("no candidates", AiOptions->New()->SetCandidateCount(0), "candidate_count must be 1 or more");
+		Option("a Nil stop list", AiOptions->New()->SetStop(Nil), "stop needs at least one string");
+		Option("a tool choice that is no tool", AiOptions->New()->SetToolChoice("nosuch"), "which is not one of the request's tools");
+		Option("a Nil schema", AiOptions->New()->SetSchema("x", Nil), "a schema must be a JSON object");
+		Option("a schema with no name", AiOptions->New()->SetSchema("", json {"type": "object"}), "a schema needs a name");
+	}
+
+	function : Addresses() ~ Nil {
+		Address("an empty address", "");
+		Address("an address with no scheme", "junk");
+		Address("an ftp address", "ftp://127.0.0.1/x");
+		Address("a Nil address", Nil);
+	}
+
+	function : Requests() ~ Nil {
+		before := CountingServer->Count();
+		none : AiRequest;
+		Refused("no request", Model(@url)->Generate(none), "there is no request to send", before);
+
+		request := AiRequest->New("hi");
+		request->SetOptions(AiOptions->New()->SetMaxTokens(0));
+		stream := Model(@url)->Stream(request);
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		Refused("a streamed call with a bad option", stream->GetReply(), "max_tokens must be 1 or more", before);
+
+		chat := AiChat->New(Model(@url));
+		message : String;
+		Refused("a chat turn with nothing to say", chat->Send(message), "there is nothing new to send", before);
+		Check(chat->GetConversation()->Size() = 0, "the refused turn is in the conversation");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@url := "http://127.0.0.1:{$server->GetPort()}";
+		CountingServer->New(server)->Execute(Nil);
+
+		Good("before");
+		Options();
+		Addresses();
+		Requests();
+		Good("after");
+
+		if(@failures > 0) {
+			"FAIL: ai_request_refused_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_request_refused_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

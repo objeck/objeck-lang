@@ -1,0 +1,25 @@
+# EXPECT_COMPILE_ERROR: Generic type mismatch for class 'Collection.Vector' between generic types: 'Animal' and 'Dog'
+# EXPECT_ERROR_COUNT: 2
+#~
+A library's generic class is invariant too: a Vector<Dog> is not assigned to a
+Vector<Animal>, through which a Cat could be added to it.
+bad_generic_arg_mismatch.obs covers two unrelated type arguments.
+~#
+
+use Collection;
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class BadGenericLibraryInvariantAssignment {
+  function : Main(args : String[]) ~ Nil {
+    dogs := Vector->New()<Dog>;
+    animals : Vector<Animal> := dogs;
+    animals->Size()->PrintLine();
+  }
+}

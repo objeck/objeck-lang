@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object, not an array
+# EXPECT_ERROR_COUNT: 2
+#~
+An array of objects is not given to a plain 'T': T is bound to a class, and an
+array is none. A method that takes arrays declares 'T[]'.
+~#
+
+class Dog {
+  New() {}
+}
+
+class BadGenericArrayForObjectParameter {
+  function : Keep<T>(value : T) ~ T {
+    return value;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    dogs := Dog->New[2];
+    Keep(dogs)->Size()->PrintLine();
+  }
+}

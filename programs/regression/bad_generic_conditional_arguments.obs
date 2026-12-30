@@ -1,0 +1,32 @@
+# EXPECT_COMPILE_ERROR: Incompatible generic type arguments: 'Cell<Dog>' and 'Cell<Cat>'
+# EXPECT_ERROR_COUNT: 1
+#~
+The two branches of '?:' are one generic class with unrelated type arguments:
+the value has no one type, so it is refused, not typed after one branch.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+}
+
+class BadGenericConditionalArguments {
+  function : Main(args : String[]) ~ Nil {
+    dogs := Cell->New(Dog->New())<Dog>;
+    cats := Cell->New(Cat->New())<Cat>;
+    either := args->Size() = 0 ? dogs : cats;
+    (either = Nil)->PrintLine();
+  }
+}

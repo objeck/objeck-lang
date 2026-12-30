@@ -1,0 +1,37 @@
+# EXPECT_COMPILE_ERROR: Incompatible generic type arguments: 'Cell<Animal>' and 'Cell<Dog>'
+# EXPECT_ERROR_COUNT: 1
+#~
+A generic class is invariant in a type parameter that declares no variance: a
+Cell<Dog> is no Cell<Animal>, though a Dog is an Animal. Through the wider type
+Fill would store a Cat into the Dog's cell. bad_generic_variance.obs covers a
+declared 'out T'.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Set(v : T) ~ Nil { @v := v; }
+}
+
+class BadGenericInvariantArgument {
+  function : Fill(cell : Cell<Animal>) ~ Nil {
+    cell->Set(Cat->New());
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    dogs := Cell->New(Dog->New())<Dog>;
+    Fill(dogs);
+  }
+}

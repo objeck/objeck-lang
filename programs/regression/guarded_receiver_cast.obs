@@ -1,0 +1,74 @@
+#~
+A cast written on the receiver of '?->' is guarded as the call is: a value of
+another class gives the default, and a Nil one does too.
+
+'b?->As(Dog)->Bark() ?? "none"' dropped the '?' and a Cat ended the program.
+'b?->As(Dog)->Say();' and 'b->As(Dog)?->Bark()' were refused at compile time.
+Also in 2026.12.0.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+  method : public : Bark() ~ String { return "woof"; }
+  method : public : Say() ~ Nil { GuardedReceiverCast->Said(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class GuardedReceiverCast {
+  @failures : static : Int;
+  @said : static : Int;
+
+  function : Said() ~ Nil {
+    @said += 1;
+  }
+
+  function : Check(name : String, got : String, want : String) ~ Nil {
+    if(<>got->Equals(want)) {
+      @failures += 1;
+      "FAIL: {$name}: '{$got}', expected '{$want}'"->PrintLine();
+    };
+  }
+
+  function : Give(value : Base) ~ Base {
+    return value;
+  }
+
+  function : Calls(b : Base, want : String, size : Int, said : Int) ~ Nil {
+    Check("guard before the cast", b?->As(Dog)->Bark() ?? "none", want);
+    Check("guard after the cast", b->As(Dog)?->Bark() ?? "none", want);
+    Check("a call's result, guard before", Give(b)?->As(Dog)->Bark() ?? "none", want);
+    Check("a call's result, guard after", Give(b)->As(Dog)?->Bark() ?? "none", want);
+    held := Base->New[1];
+    held[0] := b;
+    Check("an array element", held[0]?->As(Dog)->Bark() ?? "none", want);
+    Check("in parentheses", (b)?->As(Dog)->Bark() ?? "none", want);
+    Check("a longer chain", (b?->As(Dog)->Bark()->Size() ?? -1)->ToString(), size->ToString());
+
+    before := @said;
+    b?->As(Dog)->Say();
+    b->As(Dog)?->Say();
+    Check("statements", (@said - before)->ToString(), said->ToString());
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    for(round := 0; round < 300; round += 1;) {
+      Calls(Dog->New(), "woof", 4, 2);
+      Calls(Cat->New(), "none", -1, 0);
+      Calls(Nil, "none", -1, 0);
+    };
+
+    if(@failures = 0) {
+      "PASS: a cast on the receiver of '?->' is guarded"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

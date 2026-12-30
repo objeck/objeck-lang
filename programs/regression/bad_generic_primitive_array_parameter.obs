@@ -1,0 +1,18 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object; box a primitive argument
+# EXPECT_ERROR_COUNT: 2
+#~
+An Int[] is not given to a 'T[]': T is bound to a class, and the elements of an
+Int[] are numbers. bad_method_generic_primitive.obs covers a number given to a
+'T'.
+~#
+
+class BadGenericPrimitiveArrayParameter {
+  function : Count<T>(a : T[]) ~ Int {
+    return a->Size();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    numbers := [1, 2, 3];
+    Count(numbers)->PrintLine();
+  }
+}

@@ -1,0 +1,20 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'Sort(..)'
+# EXPECT_ERROR_COUNT: 1
+#~
+'Int->Sort' takes an Int[], and an array of an enum is not one: the call is
+refused. bad_enum_array_runtime_copy.obs covers Runtime->Copy.
+~#
+
+enum Color {
+  RED,
+  GREEN,
+  BLUE
+}
+
+class BadEnumArraySort {
+  function : Main(args : String[]) ~ Nil {
+    colors := [Color->BLUE, Color->RED];
+    sorted := Int->Sort(colors);
+    sorted->Size()->PrintLine();
+  }
+}

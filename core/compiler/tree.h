@@ -133,6 +133,7 @@ namespace frontend {
     // a 'ref' parameter (#1243): its slot holds a one-element array, the
     // caller's cell, and every use of the name is that element
     bool is_reference = false;
+    bool is_cast_to_class_alone = false;
 
   SymbolEntry(const std::wstring &file_name, const int line_num, const int line_pos, const std::wstring &n, Type* t,
         bool s, bool c, bool e = false) : ParseNode(file_name, line_num, line_pos) {
@@ -168,6 +169,16 @@ namespace frontend {
 
     void WasLoaded() {
       is_loaded = true;
+    }
+
+    // assigned a value cast to a generic class alone, 'x := b->As(Cell)': its type arguments are
+    // not known, in that class as outside it
+    void SetCastToClassAlone() {
+      is_cast_to_class_alone = true;
+    }
+
+    bool IsCastToClassAlone() const {
+      return is_cast_to_class_alone;
     }
 
     bool IsLoaded() {
