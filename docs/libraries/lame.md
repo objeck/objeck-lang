@@ -43,13 +43,18 @@ class LameExample {
     mp3 := Lame->PcmToMp3(pcm, rate, 1);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
-      return;
+      # a script must not go on as if the file had been written
+      Runtime->Exit(1);
     };
 
     # the bytes are a complete MP3 stream, ready to be written as they are
     if(System.IO.Filesystem.FileWriter->WriteFile("tone.mp3", mp3)) {
       smaller := mp3->Size() * 4 < pcm->Size();
       "wrote tone.mp3, under a quarter of the raw size: {$smaller}"->PrintLine();
+    }
+    else {
+      "could not write tone.mp3"->ErrorLine();
+      Runtime->Exit(1);
     };
   }
 
@@ -96,7 +101,7 @@ class WavToMp3 {
     wav := FileReader->ReadBinaryFile("speech.wav");
     if(wav = Nil | wav->Size() < 44) {
       "could not read speech.wav"->ErrorLine();
-      return;
+      Runtime->Exit(1);
     };
 
     # this reads one layout only: a 16 byte "fmt " chunk that says 16-bit PCM,
@@ -104,17 +109,19 @@ class WavToMp3 {
     if(<>(Named(wav, 0, "RIFF") & Named(wav, 8, "WAVE") & Named(wav, 12, "fmt ") & Named(wav, 36, "data")) |
         Number(wav, 16, 4) <> 16 | Number(wav, 20, 2) <> 1 | Number(wav, 34, 2) <> 16) {
       "speech.wav is not a plain 16-bit PCM WAV file"->ErrorLine();
-      return;
+      Runtime->Exit(1);
     };
     channels := Number(wav, 22, 2);
     rate := Number(wav, 24, 4);
 
     # take the length the data chunk declares: other chunks may follow the samples.
-    # It has to fit both the file and the RIFF chunk, whose length is at 4
+    # It has to fit both the file and the RIFF chunk, whose length is at 4, and that
+    # chunk has to fit the file
     length := Number(wav, 40, 4);
-    if(length > wav->Size() - 44 | length > Number(wav, 4, 4) - 36) {
+    riff := Number(wav, 4, 4);
+    if(length > wav->Size() - 44 | length > riff - 36 | riff > wav->Size() - 8) {
       "speech.wav is cut short, or its lengths do not agree"->ErrorLine();
-      return;
+      Runtime->Exit(1);
     };
 
     pcm := Byte->New[length];
@@ -125,13 +132,14 @@ class WavToMp3 {
     mp3 := Lame->PcmToMp3(pcm, rate, channels);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
-      return;
+      Runtime->Exit(1);
     };
     if(FileWriter->WriteFile("speech.mp3", mp3)) {
       "wrote speech.mp3 from {$(pcm->Size())} bytes of samples, {$rate} Hz, {$channels} channel(s)"->PrintLine();
     }
     else {
       "could not write speech.mp3"->ErrorLine();
+      Runtime->Exit(1);
     };
   }
 

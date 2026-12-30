@@ -3576,6 +3576,19 @@ reply->GetRawStopReason()->PrintLine();   # in_progress, then completed
 				return false;
 			};
 
+			# an upload address names no user: one with a name before the host is not one the API gives
+			finish := 8;
+			while(finish < location->Size()) {
+				next := location->Get(finish);
+				if(next = '/' | next = '?' | next = '#') {
+					break;
+				};
+				if(next = '@') {
+					return false;
+				};
+				finish += 1;
+			};
+
 			base := Url->New(base_url);
 			base_host := base->GetHost();
 			if(base_host = Nil) {

@@ -1187,6 +1187,20 @@ class LocalModelsTextGenerator {
 	function : BadFolders() ~ Nil {
 		NotOpened("data/no_such_folder", Nil, "the model folder 'data/no_such_folder' does not exist", "a folder that is not there");
 		NotOpened("data/no_such_folder", "model.onnx", "does not exist", "a folder that is not there, a graph named in it");
+		NotOpened("data/decoder/model.onnx", Nil, "is a file, not a folder", "a graph given as the folder");
+
+		# the generator's own settings are read in any case, as a session's are
+		names := ["MODEL", "Kv_Cache", "DESCRIPTION"];
+		values := ["absent.onnx", "on", "absent.json"];
+		wanted := ["the \"model\" option names", "kv_cache", "the \"description\" option names"];
+		each(i : names) {
+			config := Cpu(Nil);
+			config->Insert(names[i], values[i]);
+			generator := TextGenerator->New("data/decoder", config);
+			Report("{$(names[i])}: refused", <>generator->IsOpen());
+			Says("{$(names[i])} is read", generator->GetError(), wanted[i]);
+			generator->Close();
+		};
 		none := TextGenerator->New(Nil);
 		Report("no folder does not open", <>none->IsOpen());
 		none := TextGenerator->New("");

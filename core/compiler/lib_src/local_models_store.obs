@@ -550,6 +550,10 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				@error := "cannot read the lock file '{$@path}'";
 				return Nil;
 			};
+			# a byte order mark, as some Windows editors write one, is not part of the document
+			if(text->Size() > 0 & text->Get(0)->As(Int) = 65279) {
+				text := text->SubString(1, text->Size() - 1);
+			};
 			root := JsonParser->TextToElementStrict(text);
 			if(root = Nil | root->GetType() <> JsonElement->JsonType->OBJECT) {
 				@error := "the lock file '{$@path}' is damaged: it is not a JSON object";

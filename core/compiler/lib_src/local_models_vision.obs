@@ -574,6 +574,8 @@ class OneBox implements DetectionDecoder {
 				return Fail(@files->GetError());
 			};
 
+			config := ModelFolder->Spelled(config, ["model", "description"]);
+
 			# the description: the file the caller names, else the folder's own, else none
 			path : String;
 			if(config <> Nil) {
@@ -641,6 +643,8 @@ class OneBox implements DetectionDecoder {
 				return false;
 			};
 
+			config := ModelFolder->Spelled(config, ["model", "description"]);
+
 			# the graph: the "model" option, else the description's, else model.onnx
 			named : String;
 			if(config <> Nil) {
@@ -651,7 +655,7 @@ class OneBox implements DetectionDecoder {
 				if(named = Nil) {
 					return Fail("{$@description_name}: \"model\" is not a file name");
 				};
-				if(<>Within(named)) {
+				if(<>ModelFolder->Within(named)) {
 					return Fail("{$@description_name}: \"model\" names '{$named}', which is not a file of the folder");
 				};
 			};
@@ -935,7 +939,7 @@ class OneBox implements DetectionDecoder {
 				}
 				else if(value->GetType() = JsonElement->JsonType->STRING) {
 					name := value->GetString();
-					if(<>Within(name) & @description_name->Equals("objeck_model.json")) {
+					if(<>ModelFolder->Within(name) & @description_name->Equals("objeck_model.json")) {
 						return Fail("{$@description_name}: \"labels\" names '{$name}', which is not a file of the folder");
 					};
 					path := IsRooted(name) ? name : @files->Path(name);
@@ -984,10 +988,6 @@ class OneBox implements DetectionDecoder {
 		}
 
 		# whether a name stays inside the folder
-		function : private : Within(name : String) ~ Bool {
-			return name->Size() > 0 & <>name->Has("..") & <>IsRooted(name);
-		}
-
 		function : private : IsRooted(path : String) ~ Bool {
 			return path->StartsWith('/') | path->StartsWith('\\') | path->Has(':');
 		}
@@ -1743,6 +1743,19 @@ embedder->Close();
 			@open := true;
 		}
 
+		# whether a box's score, place, size and landmarks are all numbers
+		function : private : FiniteBox(box : ObjectBox) ~ Bool {
+			numbers := [box->GetScore(), box->GetX(), box->GetY(), box->GetWidth(), box->GetHeight()];
+			if(<>Vectors->Finite(numbers)) {
+				return false;
+			};
+			marks := box->GetLandmarks();
+			if(marks = Nil) {
+				return true;
+			};
+			return Vectors->Finite(marks);
+		}
+
 		method : public : Detect(image : Byte[], threshold : Float) ~ ObjectBox[] {
 			@error := Nil;
 			if(<>@open) {
@@ -1774,6 +1787,12 @@ embedder->Close();
 			each(i : found) {
 				box := found[i];
 				if(box <> Nil) {
+					# a broken export: an infinite box would be cut to the picture's edges and pass for
+					# a find
+					if(<>FiniteBox(box)) {
+						@error := "the model gave numbers that are not finite";
+						return Nil;
+					};
 					left := input[0]->ToImageX(box->GetX());
 					top := input[0]->ToImageY(box->GetY());
 					right := input[0]->ToImageX(box->GetX() + box->GetWidth());

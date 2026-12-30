@@ -1,0 +1,40 @@
+#~
+A minus before an enum or consts item negates the item and what is called on it, as
+it does a method call: '-Tone->HIGH' was "Expected '('".
+~#
+enum Tone := 1 {
+	LOW,
+	MID,
+	HIGH
+}
+
+consts Limit {
+	MOST := 40
+}
+
+class CoreEnumItemNegation {
+	function : Main(args : String[]) ~ Nil {
+		failed := 0;
+		failed += Check("an enum item", -Tone->HIGH->As(Int), -3);
+		x := -Tone->LOW;
+		failed += Check("assigned", x->As(Int), -1);
+		failed += Check("a consts item", -Limit->MOST, -40);
+		failed += Check("in a sum", -Limit->MOST + 2, -38);
+		failed += Check("before a product", -Limit->MOST * 2, -80);
+		failed += Check("what is called on it", -Limit->MOST->Max(50), -50);
+		failed += Check("on an enum item", -Tone->HIGH->As(Int)->Pow(2)->As(Int), -9);
+		failed += Check("subtracted", 3 - -Limit->MOST, 43);
+		if(failed > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: negated enum and consts items"->PrintLine();
+	}
+
+	function : Check(what : String, got : Int, want : Int) ~ Int {
+		if(got <> want) {
+			"FAIL: {$what}: {$got}, not {$want}"->PrintLine();
+			return 1;
+		};
+		return 0;
+	}
+}

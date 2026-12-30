@@ -440,6 +440,17 @@ class LocalModelsStore {
 		offline := ModelStore->New(@lock, Offline("cache"));
 		Check("offline: fetches from the cache", offline->Fetch("chat", "dml") <> Nil & @served->GetRequests() = requests);
 
+		# a lock file a Windows editor saved with a byte order mark
+		marked := "{$@root}/project/marked.lock.json";
+		mark := String->New();
+		mark->Append(65279->As(Char));
+		mark->Append(FileReader->ReadFile(@lock));
+		Write(marked, mark);
+		bom := ModelStore->New(marked, Offline("cache"));
+		why := bom->GetError();
+		Check("bom: a lock file with a byte order mark opens {$why}", bom->IsOpen());
+		Check("bom: and fetches what it locks", bom->Fetch("chat", "dml") <> Nil & @served->GetRequests() = requests);
+
 		# a cache folder written the Windows way, none of it there yet
 		if(Runtime->GetPlatform()->Has("Windows")) {
 			windows := "{$@root}\\not\\there\\yet"->ReplaceAll("/", "\\");

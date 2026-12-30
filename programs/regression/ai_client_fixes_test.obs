@@ -1,0 +1,379 @@
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 180
+#~
+Small fixes in API.AI and API.OpenAI, against a loopback server and recorded bodies. No key and no
+network beyond 127.0.0.1.
+
+  * AiLog->Save("") made the file beside the one named in the current folder, with the log in it,
+    and left it there when it could not be moved to no name.
+  * A key or a credential header with a line break inside was dropped by the HTTP client, and the
+    request went without it. It is a CONFIG failure now, unless the server wants no key.
+  * AnthropicModel listed the text that followed a tool call ahead of the call.
+  * A Responses stream did not hand out the words a part was announced with.
+  * On Anthropic and Gemini a tool written in the raw "tools" option could not be chosen by name or
+    required.
+  * AiEndpoint->GetUrl() handed out the string the endpoint holds.
+  * StoredResponse->Wait took a poll that the endpoint's own read timeout ended, just before its
+    own time ran out, as the wait running out, and returned a success.
+  * A Retry-After in either of the two obsolete date forms was not read, so nothing was retried.
+~#
+use API.AI, API.OpenAI.Responses, Data.JSON, Collection, System.Concurrency, System.IO.Net, System.IO.Filesystem;
+
+class StubState {
+	@requests : static : Int;
+	@body : static : String;
+	@polls : static : Int;
+	@busy : static : Int;
+
+	function : Arrived(body : String) ~ Nil {
+		@requests += 1;
+		@body := body;
+	}
+
+	function : Requests() ~ Int {
+		return @requests;
+	}
+
+	function : Body() ~ String {
+		return @body;
+	}
+
+	function : Poll() ~ Int {
+		@polls += 1;
+		return @polls;
+	}
+
+	function : ResetPolls() ~ Nil {
+		@polls := 0;
+	}
+
+	function : Busy() ~ Int {
+		@busy += 1;
+		return @busy;
+	}
+
+	function : ResetBusy() ~ Nil {
+		@busy := 0;
+	}
+}
+
+class Handler from Thread {
+	@client : TCPSocket;
+
+	New(client : TCPSocket) {
+		Parent();
+		@client := client;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		request := @client->ReadLine();
+		length := 0;
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			if(line->ToLower()->StartsWith("content-length:")) {
+				length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+			};
+			line := @client->ReadLine();
+		};
+		body := "";
+		if(length > 0) {
+			bytes := Byte->New[length];
+			read := 0;
+			got := 1;
+			while(read < length & got > 0) {
+				got := @client->ReadBuffer(read, length - read, bytes);
+				read += got > 0 ? got : 0;
+			};
+			body := bytes->ToString();
+		};
+		StubState->Arrived(body);
+
+		if(request->Has("/resp_mid") & StubState->Poll() > 1) {
+			# a later poll is not answered within anyone's wait
+			Thread->Sleep(2500);
+			@client->Close();
+			return;
+		};
+
+		status := "200 OK";
+		extra := "";
+		reply := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+		if(request->Has("/resp_mid")) {
+			reply := "{\"id\":\"resp_mid\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"queued\",\"background\":true,\"output\":[]}";
+		}
+		else if(request->Has("/messages")) {
+			reply := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		}
+		else if(request->Has(":generateContent")) {
+			reply := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		}
+		else if((request->Has("/rfc850/") | request->Has("/asctime/")) & StubState->Busy() = 1) {
+			status := "503 Service Unavailable";
+			after := request->Has("/rfc850/") ? "Sunday, 06-Nov-94 08:49:37 GMT" : "Sun Nov  6 08:49:37 1994";
+			extra := "Date: Sun, 06 Nov 1994 08:49:36 GMT\r\nRetry-After: {$after}\r\n";
+			reply := "{\"error\":{\"message\":\"busy\"}}";
+		};
+
+		@client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\n{$extra}Content-Length: {$reply->Size()}\r\nConnection: close\r\n\r\n{$reply}");
+		# the client closes first: closing this side first on Windows loopback can lose the reply
+		@client->SetRecvTimeout(2000);
+		drain := Byte->New[1024];
+		while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+		};
+		@client->Close();
+	}
+}
+
+class Stub from Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Handler->New(client)->Execute(Nil);
+		};
+	}
+}
+
+class AiClientFixesTest {
+	@failures : static : Int;
+	@url : static : String;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Chat(key : String, endpoint : AiEndpoint) ~ AiModel {
+		return OpenAIChatModel->New("m", key)->SetEndpoint(endpoint);
+	}
+
+	function : TempFiles() ~ Int {
+		count := 0;
+		names := Directory->List(".");
+		prefix := ".{$Runtime->GetProcessId()}.";
+		each(i : names) {
+			if(names[i]->StartsWith(prefix) & names[i]->EndsWith(".tmp")) {
+				count += 1;
+			};
+		};
+		return count;
+	}
+
+	function : SaveNowhere() ~ Nil {
+		log := AiLog->New();
+		Check(<>log->Save(""), "Save(\"\") fails");
+		error := log->GetSaveError();
+		Check(error <> Nil & error->Equals("no file is named"), "and says no file is named: '{$error}'");
+		Check(TempFiles() = 0, "and leaves no file behind");
+
+		model := Chat(Nil, AiEndpoint->New("{$@url}/v1"));
+		log := AiLog->New()->SetAutoSave("", 1);
+		model->SetLog(log);
+		model->Generate("hi");
+		error := log->GetSaveError();
+		Check(error <> Nil & error->Equals("no file is named") & TempFiles() = 0, "nor does an auto-save to \"\": '{$error}'");
+	}
+
+	function : Refused(name : String, reply : AiReply, before : Int) ~ Nil {
+		error := reply->GetError();
+		kind := reply->GetKindName();
+		Check(<>reply->IsOk() & kind->Equals("CONFIG") & reply->GetAttempts() = 0, "{$name}: a CONFIG failure: {$kind} '{$error}'");
+		Check(error <> Nil & error->Has("line break") & <>error->Has("sk-local"), "{$name}: it says why, without the key: '{$error}'");
+		Check(StubState->Requests() = before, "{$name}: nothing was sent");
+	}
+
+	function : BrokenKeys() ~ Nil {
+		bad := "sk-local-0001\nrest-0002";
+		before := StubState->Requests();
+		Refused("a key with a line break", Chat(bad, AiEndpoint->New("{$@url}/v1"))->Generate("hi"), before);
+		Refused("an endpoint's key", Chat(Nil, AiEndpoint->New("{$@url}/v1")->SetKey(bad))->Generate("hi"), before);
+		Refused("a credential header", Chat(Nil, AiEndpoint->New("{$@url}/v1")->AddHeader("Authorization", "Bearer {$bad}"))->Generate("hi"), before);
+		stream := Chat(bad, AiEndpoint->New("{$@url}/v1"))->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		Refused("a streamed call", stream->GetReply(), before);
+
+		reply := Chat(bad, AiEndpoint->New("{$@url}/v1")->SetKeyless(true))->Generate("hi");
+		Check(reply->IsOk(), "a server that wants no key is sent the request: '{$reply->GetError()}'");
+		reply := Chat("sk-local-0003\n", AiEndpoint->New("{$@url}/v1"))->Generate("hi");
+		Check(reply->IsOk(), "a line end after a key is not part of it: '{$reply->GetError()}'");
+	}
+
+	function : Kinds(reply : AiReply) ~ String {
+		out := "";
+		parts := reply->GetParts();
+		each(i : parts) {
+			part := parts->Get(i);
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				out += "text:";
+				out += part->GetText();
+				out += ";";
+			}
+			else if(part->GetKind() = AiPart->Kind->TOOL_CALL) {
+				out += "call;";
+			};
+		};
+		return out;
+	}
+
+	function : AnthropicOrder() ~ Nil {
+		reply := AnthropicModel->New("m", Nil)->ParseBody("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"f\",\"input\":{}},{\"type\":\"text\",\"text\":\"b\"}],\"stop_reason\":\"tool_use\"}");
+		kinds := Kinds(reply);
+		text := reply->GetText();
+		Check(reply->IsOk() & kinds->Equals("text:a;call;text:b;") & text->Equals("ab"), "text after a call keeps its place: '{$kinds}' '{$text}'");
+		reply := AnthropicModel->New("m", Nil)->ParseBody("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"f\",\"input\":{}},{\"type\":\"text\",\"text\":\"b\"}],\"stop_reason\":\"tool_use\"}");
+		kinds := Kinds(reply);
+		Check(reply->IsOk() & kinds->Equals("call;text:b;"), "also when the call comes first: '{$kinds}'");
+	}
+
+	function : Event(type : String, members : String) ~ String {
+		return "event: {$type}\ndata: {\"type\":\"{$type}\",{$members}}\n\n";
+	}
+
+	function : Block(text : String) ~ String {
+		return "{\"type\":\"output_text\",\"text\":\"{$text}\",\"annotations\":[]}";
+	}
+
+	# the pieces a recorded Responses stream hands out, joined
+	function : Pieces(opened : String, delta : String, blocks : String) ~ String {
+		events := Event("response.created", "\"response\":{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}");
+		if(opened <> Nil) {
+			events += Event("response.content_part.added", "\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"part\":{$Block(opened)}");
+		};
+		events += Event("response.output_text.delta", "\"delta\":\"{$delta}\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0");
+		events += Event("response.completed", "\"response\":{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{$blocks}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}");
+
+		stream := OpenAIModel->New("m", Nil)->ParseStream(events);
+		said := "";
+		while(stream->HasNext()) {
+			part := stream->Next();
+			if(part <> Nil) {
+				if(part->GetKind() = AiPart->Kind->TEXT) {
+					said += part->GetText();
+				};
+			};
+		};
+		reply := stream->GetReply();
+		if(<>reply->IsOk()) {
+			return "failed: {$reply->GetError()}";
+		};
+		return "{$said}|{$reply->GetText()}";
+	}
+
+	function : StreamPieces() ~ Nil {
+		got := Pieces("Once ", "upon", Block("Once upon"));
+		Check(got->Equals("Once upon|Once upon"), "the words a part opens with are a piece: '{$got}'");
+		got := Pieces("", "whole", Block("whole"));
+		Check(got->Equals("whole|whole"), "nothing is handed out twice: '{$got}'");
+	}
+
+	function : RawTools() ~ Nil {
+		model := AnthropicModel->New("m", "k-local-only-12345");
+		model->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"lookup\",\"input_schema\":{\"type\":\"object\"}}]"));
+		model->GetOptions()->SetToolChoice("lookup");
+		reply := model->Generate("hi");
+		body := StubState->Body();
+		Check(reply->IsOk() & body->Has("\"tool_choice\""), "Anthropic: a raw tool is chosen by name: '{$reply->GetError()}'");
+		model->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		reply := model->Generate("hi");
+		Check(reply->IsOk(), "Anthropic: and a call can be required of raw tools: '{$reply->GetError()}'");
+		before := StubState->Requests();
+		model->GetOptions()->SetToolChoice("missing");
+		reply := model->Generate("hi");
+		Check(<>reply->IsOk() & StubState->Requests() = before, "Anthropic: a name no tool has is still refused");
+
+		gemini := GeminiModel->New("g", "k-local-only-12345");
+		gemini->SetEndpoint(AiEndpoint->New("{$@url}/v1beta"));
+		gemini->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"functionDeclarations\":[{\"name\":\"lookup\"}]}]"));
+		gemini->GetOptions()->SetToolChoice("lookup");
+		reply := gemini->Generate("hi");
+		body := StubState->Body();
+		Check(reply->IsOk() & body->Has("allowedFunctionNames"), "Gemini: a declared raw function is chosen by name: '{$reply->GetError()}'");
+		gemini->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		reply := gemini->Generate("hi");
+		Check(reply->IsOk(), "Gemini: and a call can be required of raw tools: '{$reply->GetError()}'");
+		before := StubState->Requests();
+		gemini->GetOptions()->SetToolChoice("missing");
+		reply := gemini->Generate("hi");
+		Check(<>reply->IsOk() & StubState->Requests() = before, "Gemini: a name no tool has is still refused");
+	}
+
+	function : AddressCopy() ~ Nil {
+		given := "https://gateway.example.invalid/v1";
+		kept := String->New(given);
+		endpoint := AiEndpoint->New(given);
+		given->Append("-changed");
+		held := endpoint->GetUrl();
+		Check(held->Equals(kept), "the caller's string does not move the endpoint: '{$held}'");
+		held->Append("-changed");
+		held := endpoint->GetUrl();
+		Check(held->Equals(kept), "nor does the string GetUrl gave: '{$held}'");
+		none : String;
+		Check(AiEndpoint->New(none)->GetUrl() = Nil, "a Nil address stays Nil");
+	}
+
+	function : OwnTimeout() ~ Nil {
+		# the poll's read timeout is 1000 ms and the wait 1148: the second poll is cut by the first, a
+		# little before the second runs out. A slow machine may leave the poll less than 1000 ms, so
+		# it is tried a few times: one reported timeout is enough
+		reported := false;
+		endpoint := AiEndpoint->New("{$@url}/v1")->SetKey("k-local-only-12345")->SetTimeoutMs(1000)->SetRetries(0);
+		StoredResponse->Retrieve(endpoint, "resp_warm");
+		for(i := 0; i < 5 & <>reported; i += 1;) {
+			StubState->ResetPolls();
+			waited := StoredResponse->Wait(endpoint, "resp_mid", 100, 1148);
+			reported := <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT;
+			Thread->Sleep(1600);
+		};
+		Check(reported, "a poll that outlasts the endpoint's own timeout is a TIMEOUT, not the last queued reply");
+	}
+
+	function : RetryDates() ~ Nil {
+		forms := ["rfc850", "asctime"];
+		each(i : forms) {
+			StubState->ResetBusy();
+			endpoint := AiEndpoint->New("{$@url}/{$forms[i]}/v1")->SetRetries(2);
+			reply := Chat(Nil, endpoint)->Generate("hi");
+			Check(reply->IsOk() & reply->GetAttempts() = 2, "{$forms[i]}: a Retry-After date in this form is waited out: {$reply->GetAttempts()} '{$reply->GetError()}'");
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(16)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@url := "http://127.0.0.1:{$server->GetPort()}";
+		Stub->New(server)->Execute(Nil);
+
+		SaveNowhere();
+		BrokenKeys();
+		AnthropicOrder();
+		StreamPieces();
+		RawTools();
+		AddressCopy();
+		RetryDates();
+		OwnTimeout();
+
+		if(@failures > 0) {
+			"FAIL: ai_client_fixes_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_client_fixes_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

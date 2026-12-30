@@ -38,6 +38,7 @@ class Test {
 		Bounds();
 		LongLiteral();
 		LongText();
+		ManyStates();
 
 		File->Delete("{$@folder}/tokenizer.json");
 		Directory->Delete(@folder);
@@ -530,5 +531,71 @@ class Test {
 		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"aa\",-1.5]]}}");
 		text := Repeated("a", 200000);
 		Quick("a long word of pieces", tokenizer, text, 100000);
+	}
+
+	# states that consume nothing: each assertion and each alternative is one, and matching
+	# them recursed. A pattern is too short to fill the VM's call stack by itself, so this is
+	# done from a caller that has left room for few frames
+	function : ManyStates() ~ Nil {
+		# how deep calls reach is not the depth limit everywhere: compiled code also stops at the
+		# end of the native stack. So it is measured, and twice, since the first run is partly
+		# interpreted
+		diver := Diver->New();
+		diver?->Down(0, 2000000);
+		diver?->Down(0, 2000000);
+		diver->Down(0, diver->Deepest() - 400);
+	}
+
+	function : public : Assertions() ~ Nil {
+		starts := Repeated("^", 600);
+		Replaced("600 assertions", "{$starts}a", "a a", "_ a");
+		ahead := Repeated("(?=a)", 600);
+		Replaced("600 lookarounds", "{$ahead}a", "xa", "x_");
+		others := Repeated("b|", 600);
+		Replaced("alternatives, the last of 600 taken", "{$others}a", "xa", "x_");
+		Replaced("alternatives that all fail", "(?:{$others}b)c", "bd", "bd");
+	}
+
+	function : Replaced(what : String, pattern : String, source : String, want : String) ~ Nil {
+		tokenizer := Cleaner(Replace(pattern, "_"));
+		if(<>tokenizer->IsOpen()) {
+			error := tokenizer->GetError();
+			Check("{$what} was refused: {$error}", false);
+			return;
+		};
+		got := tokenizer->Decode(tokenizer->Encode(source));
+		passed := got <> Nil;
+		if(passed) {
+			passed := got->Equals(want);
+		};
+		Check("{$what}: '{$got}', not '{$want}'", passed);
+	}
+}
+
+# recurses to a depth, runs the assertions there, and remembers how deep it got
+class Diver {
+	@deepest : Int;
+
+	New() {
+	}
+
+	method : public : Down(depth : Int, until : Int) ~ Diver {
+		@deepest := depth;
+		if(depth >= until) {
+			Test->Assertions();
+			return @self;
+		};
+
+		# the test after the call keeps it from being rewritten into a loop
+		deeper := Down(depth + 1, until);
+		if(deeper = Nil) {
+			return Nil;
+		};
+
+		return deeper;
+	}
+
+	method : public : Deepest() ~ Int {
+		return @deepest;
 	}
 }

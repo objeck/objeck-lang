@@ -1001,6 +1001,9 @@ reply->GetText()->PrintLine();
 			# said of the folder, not of the first file looked for in it
 			if(<>Directory->Exists(folder)) {
 				@error := "the model folder '{$folder}' does not exist";
+				if(File->Exists(folder)) {
+					@error := "the model folder '{$folder}' is a file, not a folder: give the folder that holds it";
+				};
 				return;
 			};
 			@folder := folder->Clone();
@@ -1024,6 +1027,8 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
+
+			config := ModelFolder->Spelled(config, ["model", "description", "kv_cache"]);
 
 			# the files of the folder that describe the model; each may be absent, none may be bad
 			names := ["config.json", "generation_config.json", "genai_config.json"];
@@ -1852,7 +1857,7 @@ reply->GetText()->PrintLine();
 			# the folder's own word for its decoder; it may not point outside the folder
 			filename := Text(genai_decoder, "filename");
 			if(filename <> Nil) {
-				if(filename->Has("..") | IsRooted(filename)) {
+				if(<>ModelFolder->Within(filename)) {
 					@error := "genai_config.json's decoder filename '{$filename}' is not a file of the folder";
 					return Nil;
 				};

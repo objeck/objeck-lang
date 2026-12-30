@@ -59,6 +59,7 @@ if(html <> Nil) {
 		@download_path : String;
 		@download_size : Int;
 		@limits : RequestLimits;
+		@reply_error : String;    # see GetError
 
 		#~
 		Defaults of the time limits
@@ -229,11 +230,14 @@ if(html <> Nil) {
 		}
 
 		#~
-		Why the last request ended on a time limit
-		@return a message, Nil when it did not
+		Why the last request ended on a time limit, or why it gave no response: a request that returned Nil
+		because it was never sent, or its connection or the head of the reply failed, says so here
+		(GetErrorCode() is 0 then). A GetToFile that returned Nil for a connection that failed says why
+		@return a message, Nil when there is nothing to report
 		~#
 		method : public : GetError() ~ String {
-			return @limits->GetError();
+			reason := @limits->GetError();
+			return reason ?? @reply_error;
 		}
 
 		#~
@@ -878,6 +882,13 @@ if(html <> Nil) {
 				return location;
 			};
 
+			# "//host/path" names another server by the request's own scheme (RFC 3986 sec. 4.2), not a path
+			if(location->StartsWith("//") & <>location->StartsWith("///")) {
+				absolute := scheme->SubString(scheme->Size() - 2);
+				absolute += location;
+				return absolute;
+			};
+
 			url := scheme;
 			url += address;
 			default_port := 80;
@@ -897,6 +908,7 @@ if(html <> Nil) {
 
 		method : PushPullOperation(url : Web.HTTP.Url, data : Byte[], content_type : String, task : HttpsClient->Task, pem : String) ~ Web.HTTP.Response {
 			@limits->Begin();
+			@reply_error := Nil;
 			response := PushPullOperationInner(url, data, content_type, task, pem, 0, false);
 
 			# retry on transient errors
@@ -918,6 +930,7 @@ if(html <> Nil) {
 				};
 			};
 
+			NoteUnread(response);
 			return response;
 		}
 
@@ -1450,6 +1463,7 @@ if(response <> Nil & response->GetCode() = 200) {
 			@download_path := Nil;
 			# code 0: no status line arrived -- the connection dropped before the reply
 			if(response <> Nil & response->GetCode() = 0) {
+				@reply_error := response->GetError();
 				return Nil;
 			};
 			return response;
@@ -1484,9 +1498,19 @@ if(response <> Nil & response->GetCode() = 200) {
 			return HttpsClient->New()->GetToFile(url, path);
 		}
 
+		# a request that gave no response leaves a reason: a Nil alone would say nothing
+		method : private : NoteUnread(response : Web.HTTP.Response) ~ Nil {
+			if(response = Nil) {
+				@reply_error := "no response: the request was not sent (its address, path or a header was refused), the connection was lost, the head of the reply could not be read, or a download could not be written";
+			};
+		}
+
 		method : PullOperation(url : Web.HTTP.Url, content_type : String, task : HttpsClient->Task, pem : String) ~ Web.HTTP.Response {
 			@limits->Begin();
-			return PullOperationWithRetry(url, content_type, task, pem, 0);
+			@reply_error := Nil;
+			response := PullOperationWithRetry(url, content_type, task, pem, 0);
+			NoteUnread(response);
+			return response;
 		}
 
 		method : PullOperationWithRetry(url : Web.HTTP.Url, content_type : String, task : HttpsClient->Task, pem : String, redirect_count : Int) ~ Web.HTTP.Response {
@@ -2598,6 +2622,10 @@ if(client->Connect()) {
 						};
 						# a message that was not finished never will be
 						@fragments := Nil;
+						# the close is answered with one of its own, which holds the status it gave (RFC 6455
+						# section 5.5.1): the server waits for it before it closes the connection
+						answered := close->Size() >= 2 ? 2 : 0;
+						WriteFrame(close, 0, answered, 0x8, false);
 						@socket->Close();
 						@peer_closed := true;
 

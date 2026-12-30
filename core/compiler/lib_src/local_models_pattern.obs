@@ -677,10 +677,12 @@ bundle API.LocalModels {
 			value := Int->New[@count];
 			done := Int->New[@count];
 			after := Int->New[@count];
+			# the states waiting on one that consumes nothing; no state is in it twice
+			path := Int->New[@count + 1];
 			for(i := size; i >= 0; i -= 1;) {
-				ends[i] := Evaluate(@start, i, points, value, done, after);
+				ends[i] := Evaluate(@start, i, points, value, done, after, path);
 				each(r : @resume) {
-					Evaluate(@resume[r], i, points, value, done, after);
+					Evaluate(@resume[r], i, points, value, done, after, path);
 				};
 				each(r : @resume) {
 					state := @resume[r];
@@ -691,96 +693,120 @@ bundle API.LocalModels {
 		}
 
 		# where the match from 'state' at position i ends. 'after' has the answers of position
-		# i + 1. The recursion is over states that consume nothing, and no loop of the program
-		# is made of those alone.
-		method : Evaluate(state : Int, i : Int, points : Int[], value : Int[], done : Int[], after : Int[]) ~ Int {
+		# i + 1. A state that consumes nothing waits in 'path' for the one it leads to, and no loop
+		# of the program is made of those alone. Not by recursion: hundreds of assertions or
+		# alternatives went past the VM's call depth, which ended the program.
+		method : Evaluate(state : Int, i : Int, points : Int[], value : Int[], done : Int[], after : Int[],
+				path : Int[]) ~ Int {
 			if(done[state] = i + 1) {
 				return value[state];
 			};
 
 			size := points->Size();
-			result := -1;
-			select(@ops[state]) {
-				label Op->MATCH {
-					result := i;
-				}
+			path[0] := state;
+			top := 1;
+			while(top > 0) {
+				at := path[top - 1];
+				result := -1;
+				# the state to answer first; -1 when this one can be answered now
+				waits := -1;
+				# whether this state leads on without consuming
+				passes := false;
+				select(@ops[at]) {
+					label Op->MATCH {
+						result := i;
+					}
 
-				label Op->CHARACTER {
-					if(i < size) {
-						if(@sets->Get(@set_of[state])->Has(points[i])) {
-							result := after[@next[state]];
+					label Op->CHARACTER {
+						if(i < size) {
+							if(@sets->Get(@set_of[at])->Has(points[i])) {
+								result := after[@next[at]];
+							};
 						};
-					};
-				}
+					}
 
-				label Op->SPLIT {
-					result := Evaluate(@next[state], i, points, value, done, after);
-					if(result < 0) {
-						result := Evaluate(@other[state], i, points, value, done, after);
-					};
-				}
-
-				label Op->LINE_START {
-					# as Oniguruma has it, no line begins at the very end of a text
-					holds := i = 0;
-					if(i > 0 & i < size) {
-						holds := points[i - 1] = 10;
-					};
-					if(holds) {
-						result := Evaluate(@next[state], i, points, value, done, after);
-					};
-				}
-
-				label Op->LINE_END {
-					holds := i = size;
-					if(i < size) {
-						holds := points[i] = 10;
-					};
-					if(holds) {
-						result := Evaluate(@next[state], i, points, value, done, after);
-					};
-				}
-
-				label Op->AHEAD {
-					if(i < size) {
-						if(@sets->Get(@set_of[state])->Has(points[i])) {
-							result := Evaluate(@next[state], i, points, value, done, after);
+					label Op->SPLIT {
+						first := @next[at];
+						if(done[first] <> i + 1) {
+							waits := first;
+						}
+						else {
+							result := value[first];
+							if(result < 0) {
+								second := @other[at];
+								if(done[second] <> i + 1) {
+									waits := second;
+								}
+								else {
+									result := value[second];
+								};
+							};
 						};
-					};
-				}
+					}
 
-				label Op->NOT_AHEAD {
-					holds := true;
-					if(i < size) {
-						holds := <>@sets->Get(@set_of[state])->Has(points[i]);
-					};
-					if(holds) {
-						result := Evaluate(@next[state], i, points, value, done, after);
-					};
-				}
-
-				label Op->BEHIND {
-					if(i > 0) {
-						if(@sets->Get(@set_of[state])->Has(points[i - 1])) {
-							result := Evaluate(@next[state], i, points, value, done, after);
+					label Op->LINE_START {
+						# as Oniguruma has it, no line begins at the very end of a text
+						passes := i = 0;
+						if(i > 0 & i < size) {
+							passes := points[i - 1] = 10;
 						};
-					};
-				}
+					}
 
-				label Op->NOT_BEHIND {
-					holds := true;
-					if(i > 0) {
-						holds := <>@sets->Get(@set_of[state])->Has(points[i - 1]);
+					label Op->LINE_END {
+						passes := i = size;
+						if(i < size) {
+							passes := points[i] = 10;
+						};
+					}
+
+					label Op->AHEAD {
+						if(i < size) {
+							passes := @sets->Get(@set_of[at])->Has(points[i]);
+						};
+					}
+
+					label Op->NOT_AHEAD {
+						passes := true;
+						if(i < size) {
+							passes := <>@sets->Get(@set_of[at])->Has(points[i]);
+						};
+					}
+
+					label Op->BEHIND {
+						if(i > 0) {
+							passes := @sets->Get(@set_of[at])->Has(points[i - 1]);
+						};
+					}
+
+					label Op->NOT_BEHIND {
+						passes := true;
+						if(i > 0) {
+							passes := <>@sets->Get(@set_of[at])->Has(points[i - 1]);
+						};
+					}
+				};
+
+				if(passes) {
+					follow := @next[at];
+					if(done[follow] <> i + 1) {
+						waits := follow;
+					}
+					else {
+						result := value[follow];
 					};
-					if(holds) {
-						result := Evaluate(@next[state], i, points, value, done, after);
-					};
+				};
+
+				if(waits < 0) {
+					value[at] := result;
+					done[at] := i + 1;
+					top -= 1;
 				}
+				else {
+					path[top] := waits;
+					top += 1;
+				};
 			};
-
-			value[state] := result;
-			done[state] := i + 1;
-			return result;
+			return value[state];
 		}
 	}
 

@@ -1005,7 +1005,7 @@ bundle API.LocalModels {
 					Fail("{$source} names no {$keys[i]} graph; a vision-language model has a vision, an embedding and a decoder graph");
 					return Nil;
 				};
-				if(name->Size() = 0 | name->Has("..") | name->StartsWith('/') | name->StartsWith('\\') | name->Has(':')) {
+				if(<>ModelFolder->Within(name)) {
 					Fail("{$source}: the {$keys[i]} graph '{$name}' is not a file of the folder");
 					return Nil;
 				};

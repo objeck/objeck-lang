@@ -1172,7 +1172,7 @@ classifier->Close();
 				return;
 			};
 
-			options := ModelFolder->Given(options);
+			options := ModelFolder->Given(ModelFolder->Spelled(options, ["model"]));
 			model_file : String;
 			session_options : Map<String, String>;
 			if(options <> Nil) {
@@ -1884,9 +1884,67 @@ classifier->Close();
 		method : public : Exists() ~ Bool {
 			if(@folder = Nil | <>System.IO.Filesystem.Directory->Exists(@folder)) {
 				@error := "the model folder '{$@folder}' does not exist";
+				if(@folder <> Nil) {
+					if(System.IO.Filesystem.File->Exists(@folder)) {
+						@error := "the model folder '{$@folder}' is a file, not a folder: give the folder that holds it";
+					};
+				};
 				return false;
 			};
 			return true;
+		}
+
+		# whether a name is a file of the folder: it is not rooted, and no part of it climbs out.
+		# "model..onnx" is a name; "..", and a part of dots and spaces only, which Windows may take
+		# for it, are not
+		function : public : Within(name : String) ~ Bool {
+			if(name->Size() = 0 | name->StartsWith('/') | name->StartsWith('\\') | name->Has(':')) {
+				return false;
+			};
+			dots := 0;
+			plain := false;
+			size := name->Size();
+			for(i := 0; i <= size; i += 1;) {
+				c := i < size ? name->Get(i) : '/';
+				if(c = '/' | c = '\\') {
+					if(<>plain & dots > 1) {
+						return false;
+					};
+					dots := 0;
+					plain := false;
+				}
+				else if(c = '.') {
+					dots += 1;
+				}
+				else if(c <> ' ') {
+					plain := true;
+				};
+			};
+			return true;
+		}
+
+		# the settings with a task class's own names ('names', in lower case) spelled as given here,
+		# since they are read in any case, as a session's settings are. Where one is given exactly
+		# and in another case too, the exact one is read
+		function : public : Spelled(config : Map<String, String>, names : String[]) ~ Map<String, String> {
+			if(config = Nil) {
+				return Nil;
+			};
+			spelled := Map->New()<String, String>;
+			pairs := config->GetKeyValues()<Pair<String, String>>;
+			each(pair in pairs) {
+				key := pair->GetFirst();
+				folded := key->ToLower();
+				each(i : names) {
+					if(folded->Equals(names[i]) & <>key->Equals(names[i])) {
+						key := config->Has(names[i]) ? key : names[i];
+					};
+				};
+				if(<>spelled->Has(key)) {
+					spelled->Insert(key, pair->GetSecond());
+				};
+			};
+			return spelled;
 		}
 
 		# What the task classes open in a folder without being told to, under the names the

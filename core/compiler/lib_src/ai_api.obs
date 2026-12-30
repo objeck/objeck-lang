@@ -4317,8 +4317,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		@param url the API base URL, http or https; a slash at its end is left off
 		~#
 		New(url : String) {
-			@url := url;
+			# a copy: the address does not change when the caller's string does
 			if(url <> Nil) {
+				@url := String->New(url);
 				if(url->EndsWith("/") & url->Find('?') = -1) {
 					@url := url->SubString(url->Size() - 1);
 				};
@@ -4375,7 +4376,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		Sets the API key, which is registered for redaction. An endpoint's key is used before the one
 		given to the model's constructor.
 		@param key the key, or Nil for none; blanks and line ends around it, as a line of a file has, are
-		not part of it
+		not part of it. One with a line break or another control character inside can't be sent, and a call
+		fails with a CONFIG error (unless SetKeyless). Over http no key is required: a request with none is
+		sent as it is
 		@return self for chaining
 		~#
 		method : public : SetKey(key : String) ~ AiEndpoint {
@@ -4520,10 +4523,13 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 
 		#~
 		Gets the address
-		@return the base URL
+		@return the base URL, a copy: changing it does not change the endpoint
 		~#
 		method : public : GetUrl() ~ String {
-			return @url;
+			if(@url = Nil) {
+				return Nil;
+			};
+			return String->New(@url);
 		}
 
 		#~
@@ -4988,6 +4994,15 @@ class Echo from AiModel {
 					if(AiJs->Same(AiJs->Text(tool, "name"), name) | AiJs->Same(AiJs->Text(AiJs->Child(tool, "function"), "name"), name) |
 							AiJs->Same(AiJs->Text(AiJs->Child(tool, "custom"), "name"), name)) {
 						return tool;
+					};
+					# Gemini lists its functions under one tool
+					declared := AiJs->Child(tool, "functionDeclarations");
+					declared := declared ?? AiJs->Child(tool, "function_declarations");
+					if(AiJs->IsArray(declared)) {
+						found := HandTool(declared, name);
+						if(found <> Nil) {
+							return found;
+						};
 					};
 				};
 			};
@@ -8395,6 +8410,10 @@ model := ScriptedModel->New(script);
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
 				};
 			};
+			unsendable := AiKeys->Unsendable(endpoint, headers);
+			if(unsendable <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->CONFIG, unsendable);
+			};
 			exposed := Exposes(endpoint, body);
 			if(exposed <> Nil) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, exposed);
@@ -8666,6 +8685,10 @@ model := ScriptedModel->New(script);
 				if(refusal <> Nil) {
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
 				};
+			};
+			unsendable := AiKeys->Unsendable(endpoint, headers);
+			if(unsendable <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->CONFIG, unsendable);
 			};
 			# a stream's and a service call's JSON body, read back only when the address may not take a key
 			if(data <> Nil & content_type <> Nil) {
@@ -9527,13 +9550,14 @@ model := ScriptedModel->New(script);
 			return pause > 60000 ? -1 : pause;
 		}
 
-		# an HTTP date in the form servers send, "Wed, 21 Oct 2015 07:28:00 GMT", as seconds since 1970; -1 for
-		# anything else, the two obsolete forms included
+		# an HTTP date (RFC 9110 sec. 5.6.7) as seconds since 1970: the form servers send,
+		# "Wed, 21 Oct 2015 07:28:00 GMT", and the two obsolete ones a recipient has to read,
+		# "Wednesday, 21-Oct-15 07:28:00 GMT" and "Wed Oct 21 07:28:00 2015"; -1 for anything else
 		function : private : HttpSeconds(text : String) ~ Int {
 			if(text = Nil) {
 				return -1;
 			};
-			text := text->Trim();
+			text := Modern(text->Trim());
 			if(text->Size() <> 29) {
 				return -1;
 			};
@@ -9562,6 +9586,40 @@ model := ScriptedModel->New(script);
 			};
 			return Seconds(text->SubString(12, 4)->ToInt(), month, text->SubString(5, 2)->ToInt(),
 				text->SubString(17, 2)->ToInt(), text->SubString(20, 2)->ToInt(), text->SubString(23, 2)->ToInt());
+		}
+
+		# a date in an obsolete form written in the current one; anything else as it is
+		function : private : Modern(text : String) ~ String {
+			comma := text->Find(',');
+			if(comma > 3 & comma + 24 = text->Size()) {
+				# RFC 850: "06-Nov-94 08:49:37 GMT" after the weekday's full name
+				rest := text->SubString(comma + 2, 22);
+				tens := rest->Get(7);
+				ones := rest->Get(8);
+				if(rest->Get(2) = '-' & rest->Get(6) = '-' & tens >= '0' & tens <= '9' & ones >= '0' & ones <= '9') {
+					# a year of two digits: this century, unless that is far ahead
+					century := tens < '7' ? "20" : "19";
+					day := rest->SubString(2);
+					month := rest->SubString(3, 3);
+					year := rest->SubString(7, 2);
+					time := rest->SubString(9, rest->Size() - 9);
+					return "___, {$day} {$month} {$century}{$year}{$time}";
+				};
+			}
+			else if(comma < 0 & text->Size() = 24) {
+				# asctime: "Sun Nov  6 08:49:37 1994"
+				if(text->Get(3) = ' ' & text->Get(7) = ' ' & text->Get(10) = ' ' & text->Get(19) = ' ') {
+					day := text->SubString(8, 2);
+					if(day->Get(0) = ' ') {
+						day := "0" + text->SubString(9, 1);
+					};
+					month := text->SubString(4, 3);
+					year := text->SubString(20, 4);
+					time := text->SubString(11, 8);
+					return "___, {$day} {$month} {$year} {$time} GMT";
+				};
+			};
+			return text;
 		}
 
 		# seconds since 1970 of a time in GMT
@@ -9874,6 +9932,10 @@ model := ScriptedModel->New(script);
 				};
 				headers->AddBack(@carrier);
 				headers->AddBack(@carrier->Equals("Authorization") ? "Bearer {$@key}" : @key);
+			};
+			unsendable := AiKeys->Unsendable(@endpoint, headers);
+			if(unsendable <> Nil) {
+				return AiResult->New(AiStatus->Kind->CONFIG, unsendable)<Vector<String>>;
 			};
 			return AiResult->New(headers)<Vector<String>>;
 		}
@@ -10744,6 +10806,40 @@ model := ScriptedModel->New(script);
 			return false;
 		}
 
+		# why a request's key or credential header can't be sent, or Nil. The HTTP clients drop a header whose value
+		# holds a line break or another control character, and the request would go without it. A server that
+		# wants no credential (AiEndpoint->SetKeyless) is sent the request without it, as before
+		function : Unsendable(endpoint : AiEndpoint, headers : Vector<String>) ~ String {
+			if(endpoint->IsKeyless()) {
+				return Nil;
+			};
+
+			extra := endpoint->GetHeaders();
+			i := 0;
+			while(headers <> Nil & i + 1 < headers->Size()) {
+				# one the endpoint names is sent in its place
+				name := headers->Get(i);
+				if(<>AiWire->Named(extra, name) & <>Sendable(name, headers->Get(i + 1))) {
+					return "the API key holds a line break or another control character, so it can't be sent: nothing was sent";
+				};
+				i += 2;
+			};
+
+			i := 0;
+			while(i + 1 < extra->Size()) {
+				name := extra->Get(i)->Trim();
+				if(<>Sendable(name, extra->Get(i + 1)->Trim())) {
+					return "the endpoint's {$name} header holds a line break or another control character, so it can't be sent: nothing was sent";
+				};
+				i += 2;
+			};
+			return Nil;
+		}
+
+		function : private : Sendable(name : String, value : String) ~ Bool {
+			return <>AiEndpoint->IsCredentialName(name) | Web.HTTP.HeaderCheck->IsValidValue(value);
+		}
+
 		#~
 		Says whether a request with no key is authenticated by the program's own headers. At the provider's own
 		address only a header that carries its authentication counts; at another address, a gateway's, any
@@ -10868,6 +10964,7 @@ reply := stream->GetReply();
 				"strict_tools", "stream"]);
 			@builds := @self;
 			@model := model;
+			@hand_choice := true;
 			@key := key;
 			@standard := AiEndpoint->Anthropic();
 			@max_tokens := 4096;
@@ -10883,6 +10980,7 @@ reply := stream->GetReply();
 				"strict_tools", "stream"]);
 			@builds := @self;
 			@model := model;
+			@hand_choice := true;
 			@standard := AiEndpoint->Anthropic();
 			@max_tokens := 4096;
 		}
@@ -11567,6 +11665,8 @@ reply := stream->GetReply();
 						piece := AiJs->Text(block, "text");
 						text->Append(piece);
 						carried := carried | piece->Size() > 0;
+						# a reply of text and calls alone says the text first: one with text after a call keeps its order
+						itemized := itemized | (calls->Size() > 0 & piece->Size() > 0);
 						cited := AiJs->Child(block, "citations");
 						if(AiJs->IsArray(cited)) {
 							itemized := itemized | cited->Size() > 0;
@@ -15817,6 +15917,19 @@ reply->GetText()->PrintLine();
 			if(json <> Nil & @events->GetError() = Nil) {
 				type := OpenAIRecords->TextMember(json, "type");
 				delta := OpenAIRecords->TextMember(json, "delta");
+				# words a part already holds when it is announced are a piece like any other
+				if(AiJs->Same(type, "response.content_part.added")) {
+					part_json := json->Get("part");
+					kind := OpenAIRecords->TextMember(part_json, "type");
+					if(AiJs->Same(kind, "output_text")) {
+						delta := OpenAIRecords->TextMember(part_json, "text");
+						type := "response.output_text.delta";
+					}
+					else if(AiJs->Same(kind, "refusal")) {
+						delta := OpenAIRecords->TextMember(part_json, "refusal");
+						type := "response.refusal.delta";
+					};
+				};
 				if(delta <> Nil & delta->Size() > 0) {
 					if(AiJs->Same(type, "response.output_text.delta")) {
 						@said := true;
@@ -20456,6 +20569,7 @@ reply := stream->GetReply();
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
 			};
+			@hand_choice := true;
 			@key := key;
 			@standard := AiEndpoint->Gemini();
 		}
@@ -20473,6 +20587,7 @@ reply := stream->GetReply();
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
 			};
+			@hand_choice := true;
 			@standard := AiEndpoint->Gemini();
 		}
 
@@ -21729,6 +21844,7 @@ model->Generate(request)->GetText()->PrintLine();
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
 			};
+			@hand_choice := true;
 			@key := key;
 			@standard := AiEndpoint->Gemini();
 		}
@@ -21745,6 +21861,7 @@ model->Generate(request)->GetText()->PrintLine();
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
 			};
+			@hand_choice := true;
 			@standard := AiEndpoint->Gemini();
 		}
 
@@ -28993,6 +29110,11 @@ if(log->GetMismatch() <> Nil) {
 		# writes a text of the log to a file, as Save says
 		method : private : SaveText(path : String, text : String) ~ Bool {
 			@save_error := Nil;
+			# the file beside it would be made in the current folder, hold the log and be left there
+			if(path->IsEmpty()) {
+				@save_error := "no file is named";
+				return false;
+			};
 			bytes := text->ToByteArray();
 			# a file of its own beside the one named, made so that no one else can open it and
 			# never through a link. What is left to someone who can write the directory: the
@@ -31874,9 +31996,35 @@ if(log->GetMismatch() <> Nil) {
 		# hold a key are not written at all
 		method : private : Stored(item : JsonElement, data : Byte[]) ~ Bool {
 			text := Char->New[data->Size() + 1];
-			each(i : data) {
+			size := 0;
+			i := 0;
+			while(i < data->Size()) {
 				c := data[i]->As(Int) and 255;
-				text[i] := c = 0 ? ' ' : c->As(Char);
+				# a character of UTF-8 is read as one, so that a key with letters past ASCII is found; a byte that is
+				# part of none is read as itself
+				more := 0;
+				if(c >= 0xc2 & c <= 0xdf) {
+					more := 1;
+				}
+				else if(c >= 0xe0 & c <= 0xef) {
+					more := 2;
+				};
+				if(more > 0 & i + more < data->Size()) {
+					value := c and (more = 1 ? 0x1f : 0x0f);
+					whole := true;
+					for(j := 1; j <= more; j += 1;) {
+						next := data[i + j]->As(Int) and 255;
+						whole := whole & (next and 0xc0) = 0x80;
+						value := (value << 6) or (next and 0x3f);
+					};
+					if(whole) {
+						c := value;
+						i += more;
+					};
+				};
+				text[size] := c = 0 ? ' ' : c->As(Char);
+				size += 1;
+				i += 1;
 			};
 			shown := String->New(text);
 			taken := Taken(shown);

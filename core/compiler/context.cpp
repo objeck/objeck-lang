@@ -1115,7 +1115,16 @@ bool ContextAnalyzer::ReportMapLiteralEntry(MethodCall* method_call)
     while(expression->GetMethodCall()) {
       expression = expression->GetMethodCall();
     }
-    return expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType();
+    Type* type = expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType();
+    // an element, 'a[0]', is not the array, whose dimension the variable's type keeps
+    if(type && !expression->GetCastType() && expression->GetExpressionType() == VAR_EXPR && type->GetDimension() > 0) {
+      ExpressionList* indices = static_cast<Variable*>(expression)->GetIndices();
+      if(indices && (int)indices->GetExpressions().size() == type->GetDimension()) {
+        type = TypeFactory::Instance()->MakeType(type);
+        type->SetDimension(0);
+      }
+    }
+    return type;
   };
 
   alt_error_method_names.clear();
@@ -2263,8 +2272,13 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
   }
 
   if(forwarders.size() > 1) {
-    ProcessError(static_cast<Expression*>(method_call), L"Named arguments match more than one overload of '" + name +
-                 L"'; pass the ambiguous ones by position");
+    if(fitting.empty()) {
+      ProcessError(static_cast<Expression*>(method_call), L"No overload of '" + name + L"' takes arguments of these types under these names");
+    }
+    else {
+      ProcessError(static_cast<Expression*>(method_call), L"Named arguments match more than one overload of '" + name +
+                   L"'; pass the ambiguous ones by position");
+    }
     return false;
   }
 
@@ -7892,9 +7906,17 @@ void ContextAnalyzer::AnalyzeMethodCall(MethodCall* method_call, const int depth
                        VariableSuggestion(variable_name));
         }
         else {
-          ProcessError(static_cast<Expression*>(method_call), L"Undefined class: '" + variable_name + L"'" +
-                       (variable_name == L"API.LlmUtil.Prompt" ? std::wstring(L"\n\tA prompt literal is made with the llm_util library: compile with -lib llm_util,regex,json,gen_collect")
-                                                               : BundleSuggestion(variable_name)));
+          std::wstring hint;
+          if(variable_name == L"API.LlmUtil.Prompt") {
+            hint = L"\n\tA prompt literal is made with the llm_util library: compile with -lib llm_util,regex,json,gen_collect";
+          }
+          else if(variable_name == L"API.MCP.McpAgentTools") {
+            hint = L"\n\tThe 'tools' and 'mcp' of a declared agent use the mcp_agent library: add mcp_agent to -lib";
+          }
+          else {
+            hint = BundleSuggestion(variable_name);
+          }
+          ProcessError(static_cast<Expression*>(method_call), L"Undefined class: '" + variable_name + L"'" + hint);
         }
         undefined_classes.insert(variable_name);
       }
@@ -13567,6 +13589,7 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
   // some do not (see the program-class path): the names alone matched
   // 'Pick(first : Int, second : String)' and 'Pick(second : Float, first :
   // Float)' for 'Pick(first : 1, second : "x")'.
+  bool none_fits = false;
   if(plans.size() > 1) {
     std::vector<Plan> fitting;
     for(size_t p = 0; p < plans.size(); ++p) {
@@ -13574,6 +13597,7 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
         fitting.push_back(plans[p]);
       }
     }
+    none_fits = fitting.empty();
     if(!fitting.empty() && fitting.size() < plans.size()) {
       plans = fitting;
     }
@@ -13648,8 +13672,13 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
     }
   }
   if(ambiguous) {
-    ProcessError(static_cast<Expression*>(method_call), L"Named arguments match more than one overload of '" + name +
-                 L"'; pass the ambiguous ones by position");
+    if(none_fits) {
+      ProcessError(static_cast<Expression*>(method_call), L"No overload of '" + name + L"' takes arguments of these types under these names");
+    }
+    else {
+      ProcessError(static_cast<Expression*>(method_call), L"Named arguments match more than one overload of '" + name +
+                   L"'; pass the ambiguous ones by position");
+    }
     return false;
   }
 
@@ -21966,7 +21995,12 @@ void ContextAnalyzer::AnalyzeInterpolatedToken(const std::wstring& token, Charac
       // a variable captured by an enclosing lambda (#865)
       entry = ResolveCapturedVariable(token, char_str, depth);
     }
-    if(entry) {
+    // a field or '@self' inside a lambda is taken through the instance the lambda was written in,
+    // which the expression does and the bare name does not
+    if(entry && current_method && current_method->IsLambda() && InvalidStatic(entry)) {
+      AnalyzeCharacterStringExpression(token, char_str, at, depth);
+    }
+    else if(entry) {
       AnalyzeCharacterStringVariable(entry, char_str, at, depth);
     }
     else {

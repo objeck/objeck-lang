@@ -1,0 +1,18 @@
+# EXPECT_COMPILE_ERROR: No overload of 'Pick' takes arguments of these types under these names
+#~
+Named arguments (#1244): the names match two overloads and the types neither. It was
+called ambiguous.
+~#
+class BadNamedArgumentNoOverload {
+	function : Pick(first : Int, second : String) ~ Int {
+		return 1;
+	}
+
+	function : Pick(second : Float, first : Float) ~ Int {
+		return 2;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Pick(first: "a", second: "b");
+	}
+}

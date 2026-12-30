@@ -21,13 +21,18 @@ class LameExample {
     mp3 := Lame->PcmToMp3(pcm, rate, 1);
     if(mp3 = Nil) {
       "encoding failed"->ErrorLine();
-      return;
+      # a script must not go on as if the file had been written
+      Runtime->Exit(1);
     };
 
     # the bytes are a complete MP3 stream, ready to be written as they are
     if(System.IO.Filesystem.FileWriter->WriteFile("tone.mp3", mp3)) {
       smaller := mp3->Size() * 4 < pcm->Size();
       "wrote tone.mp3, under a quarter of the raw size: {$smaller}"->PrintLine();
+    }
+    else {
+      "could not write tone.mp3"->ErrorLine();
+      Runtime->Exit(1);
     };
   }
 

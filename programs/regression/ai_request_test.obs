@@ -1439,6 +1439,27 @@ class AiRequestTest {
     again := Empty();
     again->SetLog(replay);
     Check("and that call is not replayed without it", Failed(again->Generate("play"), AiStatus->Kind->CONFIG, "replay"));
+
+    # a key with letters past ASCII is its UTF-8 bytes in media, among bytes that are no text
+    wide := "schlüssel-Ωmega-ÄÖÜß-0042";
+    Redactor->Add(wide);
+    held := "ID3{$wide} tail"->ToByteArray();
+    bytes := Byte->New[held->Size() + 2];
+    bytes[0] := 0xff;
+    bytes[1] := 0xc3;
+    each(i : held) {
+      bytes[i + 2] := held[i];
+    };
+    reply := AiReply->Say("media");
+    reply->AddPart(AiPart->Audio("audio/mpeg", bytes));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("play");
+    text := log->ToString();
+    Check("nor one that holds a key with letters past ASCII", <>Has(text, wide) & <>Has(text, Bytes(wide)->ToHexString()));
   }
 
   # a log written by the build before these types (stage D2) replays as it did

@@ -831,8 +831,10 @@ if(queued->IsOk()) {
 				};
 				next := Read(endpoint, id, left);
 				# one the time ran out on says nothing about the response: the last one seen stands. A socket's
-				# clock may run a few milliseconds ahead of this one. Any other failure is the answer
-				if(next->GetKind() = AiStatus->Kind->TIMEOUT & Spent(started, slept) >= timeout_ms - 50) {
+				# clock may run a few milliseconds ahead of this one. Any other failure is the answer, and so is
+				# a poll that the endpoint's own read timeout ended, shorter than what the wait had left
+				own_ms := endpoint <> Nil ? endpoint->GetTimeoutMs() : 0;
+				if(next->GetKind() = AiStatus->Kind->TIMEOUT & (own_ms <= 0 | own_ms >= left) & Spent(started, slept) >= timeout_ms - 50) {
 					return reply;
 				};
 				reply := next;

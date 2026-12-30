@@ -10048,11 +10048,13 @@ bool TrapProcessor::SockUdpReadLine(size_t*& op_stack, size_t*& stack_pos, bool 
   UdpUse use(instance);
   UdpEndpoint* ep = use.Get();
   if((whole || array) && ep) {
-    char buffer[MID_BUFFER_MAX] = {0};
+    // ReadLine takes the whole datagram, up to the 65,535 bytes UDP can carry: what a smaller buffer
+    // leaves of one is lost. ReadString's array holds what it always did
+    std::vector<char> buffer(whole ? 65536 : MID_BUFFER_MAX, '\0');
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    const int read = UdpReceive(ep, buffer, MID_BUFFER_MAX - 1, error);
+    const int read = UdpReceive(ep, buffer.data(), (int)buffer.size() - 1, error);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
     RecordSocketError(error);
@@ -10060,7 +10062,7 @@ bool TrapProcessor::SockUdpReadLine(size_t*& op_stack, size_t*& stack_pos, bool 
       buffer[read] = '\0';
 
       // copy content
-      std::wstring in = whole ? DecodeLine(buffer, (size_t)read) : BytesToUnicode(buffer);
+      std::wstring in = whole ? DecodeLine(buffer.data(), (size_t)read) : BytesToUnicode(buffer.data());
       while(!in.empty() && (in.back() == L'\r' || in.back() == L'\n')) {
         in.pop_back();
       }

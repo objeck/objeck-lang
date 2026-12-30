@@ -1237,6 +1237,31 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **The voice adapter clears the error, frame count and capped flag** in a reused argument array.
 - **A JIT copy to instance or class memory holds its base register until the value is loaded.** No compiler output
   was known to reach it.
+- **A lambda can interpolate an instance field or `@self` in a string,** and a minus before an enum or `consts` item
+  compiles. Both were compile errors.
+- **Clearer errors:** a named call that fits no overload says so, a map literal names the element's type, and a
+  declared agent with tools built without `-lib mcp_agent` says to add that library.
+- **`ReadLine` on a UDP socket returns a datagram over 8191 bytes whole.** On Windows such a datagram was lost.
+- **`Timer->End` on a timer that is not running does nothing,** so the last measured time is kept.
+- **`API.LocalModels` detectors refuse a box, score or landmark that is not finite** instead of reporting a bogus
+  detection.
+- **`API.LocalModels` reads its own settings, such as `model`, in any letter case,** accepts `..` inside a file's
+  name, opens a lock file saved with a byte order mark, says when a model folder is a file, and handles a `Replace`
+  pattern with hundreds of assertions without using up the call stack.
+- **The Lame examples exit with status 1 when a conversion fails,** and the WAV example refuses a file whose RIFF
+  header claims more bytes than it has.
+- **HTTP clients give up on a stalled reply body after one read timeout, not two,** so a pause inside a body that
+  is longer than the read timeout now fails.
+- **WebSocket clients answer the server's close frame,** a redirect to `//host/path` goes to that host, `user:pass@`
+  in a web address is no longer read as part of the host, and a request with no response gives a reason in
+  `GetError`.
+- **A key or credential header holding a line break or control character is a `CONFIG` error** instead of being
+  left off the request, and `AiLog->Save("")` fails instead of leaving the log in a temporary file.
+- **`AnthropicModel` keeps text that follows a tool call after the call,** Responses streams hand out the text a
+  part is announced with, and a tool declared in raw `tools` can be chosen on Anthropic and Gemini.
+- **`StoredResponse->Wait` reports the endpoint's own read timeout** instead of returning the last queued reply,
+  `GetUrl` returns a copy, the two obsolete date forms of `Retry-After` are honoured, and a secret with non-ASCII
+  characters is kept out of the log when it appears in reply media.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

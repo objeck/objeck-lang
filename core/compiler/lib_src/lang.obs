@@ -9557,14 +9557,18 @@ bundle System.Time {
 		}
 
 		#~
-		Ends the timer
+		Ends the timer. On a timer that is not running, one already ended or never started, it does
+		nothing: the time of the last run stays.
 		```
 		timer->End();
 		```
 		~#
 		method : public : End() ~ Nil {
-			TIMER_END;
-			@running := false;
+			# TIMER_END takes the start from the clock in place, so a second one gave a meaningless time
+			if(@running) {
+				TIMER_END;
+				@running := false;
+			};
 		}
 
 		#~
@@ -9572,8 +9576,7 @@ bundle System.Time {
 		End() does: later calls return that same time until Start() is called again, so a
 		loop that waits for the value to grow never ends. To watch time pass, use a new
 		timer, or the milliseconds the program has run,
-		Runtime->GetProperty("runtime.uptime_ms"). Do not call End() after this method:
-		End() on a timer that is not running leaves a meaningless time.
+		Runtime->GetProperty("runtime.uptime_ms").
 		@return elapsed time in seconds
 		```
 		secs := timer->GetElapsedTime();

@@ -40,6 +40,20 @@ class TimeTimerWallClock {
 		s3 := t2->GetElapsedTime();
 		ok := Report("New(true) starts the timer", s3 >= 0.015 & s3 < 5.0) & ok;
 
+		# End() on a timer that is not running keeps the last run's time; a second one took the
+		# start from the clock again and left a time of days
+		t3 := Timer->New(true);
+		Thread->Sleep(20);
+		t3->End();
+		first := t3->GetElapsedTime();
+		t3->End();
+		again := t3->GetElapsedTime();
+		ok := Report("a second End keeps the time", again = first & again < 5.0) & ok;
+		t4 := Timer->New();
+		t4->End();
+		s4 := t4->GetElapsedTime();
+		ok := Report("End on a timer never started leaves nothing", s4 >= 0.0 & s4 < 5.0) & ok;
+
 		if(<>ok) {
 			Runtime->Exit(1);
 		};

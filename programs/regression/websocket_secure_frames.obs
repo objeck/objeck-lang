@@ -34,6 +34,7 @@ class SecureScriptedServer {
 	@server : TCPSecureSocketServer;
 	@port : Int;
 	@listening : Bool;
+	@answer : String;
 
 	New(pem : String, key : String) {
 		@server := TCPSecureSocketServer->New(pem, key, "", "127.0.0.1", 0);
@@ -400,6 +401,33 @@ class SecureScriptedServer {
 		client->ReadByte();
 	}
 
+	# Sends a Close and reads what the client answers it with (RFC 6455 section 5.5.1): a Close of
+	# its own, masked, with the status the server's gave. What was found is kept for /close-verdict
+	method : AnswersClose(client : TCPSecureSocket, sent : Byte[]) ~ Nil {
+		WriteFrame(client, 8, sent);
+		expected := sent->Size() >= 2 ? 2 : 0;
+		hdr := Byte->New[2];
+		ReadN(client, hdr, 2);
+		first := (hdr[0] and 0xff)->As(Int);
+		second := (hdr[1] and 0xff)->As(Int);
+		if(first <> 0x88 | second <> 0x80 + expected) {
+			@answer := "no Close came back: first byte {$first}, second {$second}";
+			return;
+		};
+
+		mask := Byte->New[4];
+		ReadN(client, mask, 4);
+		body := Byte->New[expected];
+		ReadN(client, body, expected);
+		each(i : expected) {
+			if((body[i] xor mask[i % 4])->As(Byte) <> sent[i]) {
+				@answer := "the Close came back with another status";
+				return;
+			};
+		};
+		@answer := "answered";
+	}
+
 	# serves connections one at a time until one asks for /quit
 	method : public : Serve() ~ Nil {
 		running := true;
@@ -435,7 +463,27 @@ class SecureScriptedServer {
 			accept := Accept(key);
 			ok := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n";
 
-			if(path->Equals("/quit")) {
+			if(path->Equals("/close-answered")) {
+				client->WriteString("{$ok}\r\n");
+				reason := Byte->New[5];
+				reason[0] := 0x03;
+				reason[1] := 0xe9;
+				reason[2] := 'b';
+				reason[3] := 'y';
+				reason[4] := 'e';
+				AnswersClose(client, reason);
+			}
+			else if(path->Equals("/close-answered-empty")) {
+				client->WriteString("{$ok}\r\n");
+				nothing := Byte->New[0];
+				AnswersClose(client, nothing);
+			}
+			else if(path->Equals("/close-verdict")) {
+				client->WriteString("{$ok}\r\n");
+				WriteFrame(client, 1, @answer->ToByteArray());
+				client->ReadByte();
+			}
+			else if(path->Equals("/quit")) {
 				client->WriteString("{$ok}\r\n");
 				running := false;
 			}
@@ -1250,6 +1298,30 @@ class WebSocketSecureFramesTest {
 		return made;
 	}
 
+	# the client answers a server's Close with one of its own
+	function : CloseAnswered(path : String) ~ Nil {
+		ws := Open(path);
+		if(<>ws->Connect()) {
+			Fail("{$path}: the handshake was refused");
+			return;
+		};
+		if(ws->ReadSocketBinary() <> Nil) {
+			Fail("{$path}: a message was delivered");
+		};
+		ws->CloseSocket();
+
+		ws := Open("/close-verdict");
+		if(<>ws->Connect()) {
+			Fail("/close-verdict: the handshake was refused");
+			return;
+		};
+		verdict := ws->ReadSocketText();
+		if(verdict = Nil | <>verdict->Equals("answered")) {
+			Fail("{$path}: {$verdict}");
+		};
+		ws->CloseSocket();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		name := "websocket-secure-{$Runtime->GetProcessId()}";
 		pem := "{$name}-cert.pem";
@@ -1292,6 +1364,9 @@ class WebSocketSecureFramesTest {
 		PingGuards();
 		PingBounds();
 		PingQueueLimits();
+
+		CloseAnswered("/close-answered");
+		CloseAnswered("/close-answered-empty");
 
 		# a correct server still connects after all of the above, and the server stops
 		Accepted("/quit");

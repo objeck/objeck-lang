@@ -65,6 +65,15 @@ class Counter {
 		return \() => IntRef->New(@name->Size());
 	}
 
+	# a field and @self interpolated in a string, which the lambda may read as anywhere else
+	method : public : Teller() ~ FuncRef<String> {
+		return \() => "{$@name} {$@count} {$@ratio} {$@ref} {$@self}";
+	}
+
+	method : public : ToString() ~ String {
+		return "counter {$@name}";
+	}
+
 	method : public : RefValue() ~ Int { return @ref->Get(); }
 
 	function : Main(args : String[]) ~ Nil {
@@ -113,6 +122,14 @@ class Counter {
 		total := 0;
 		each(i : 1000) { total += inc()->Get(); };
 		if(c->GetCount() <> 1062) { "FAIL many calls"->PrintLine(); pass := false; };
+
+		e := Counter->New("e");
+		tell := e->Teller();
+		told := tell();
+		if(<>told->Equals("e 0 0.500000 100 counter e")) { "FAIL interpolated fields: {$told}"->PrintLine(); pass := false; };
+		e->SetCount(7);
+		told := tell();
+		if(<>told->Equals("e 7 0.500000 100 counter e")) { "FAIL interpolated field read late: {$told}"->PrintLine(); pass := false; };
 
 		if(pass) {
 			"PASS: lambda self and fields"->PrintLine();

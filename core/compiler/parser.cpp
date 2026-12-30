@@ -5834,6 +5834,31 @@ Expression* Parser::ParseSimpleExpression(int depth)
           expression = calc;
         }
       }
+      // '-Tone->LOW' and '-Tone->LOW->Pow(3)': an enum or consts item, and what is called on it, is
+      // the operand. A name after '->' with no '(' is no method call, and was read as one
+      else if(Match(TOKEN_ASSESSOR) && Match(TOKEN_IDENT, SECOND_INDEX) && !Match(TOKEN_OPEN_PAREN, THIRD_INDEX)) {
+        std::wstring item_ident;
+        if(Match(TOKEN_ASSESSOR, THIRD_INDEX)) {
+          NextToken();
+          item_ident = scanner->GetToken()->GetIdentifier();
+          NextToken();
+        }
+
+        MethodCall* item = nullptr;
+        if(!item_ident.empty() && Match(TOKEN_IDENT, SECOND_INDEX) && Match(TOKEN_OPEN_PAREN, THIRD_INDEX)) {
+          item = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(),
+                                                         ident, item_ident);
+          ParseMethodCall(static_cast<Expression*>(item), depth + 1);
+        }
+        else {
+          IdentifierContext item_context(item_ident.empty() ? ident : ident + L'#' + item_ident, line_num, line_pos);
+          item = ParseMethodCall(item_context, depth + 1);
+        }
+        if(item) {
+          Expression* left = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
+          expression = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, left, item);
+        }
+      }
       else {
         Variable* variable = ParseVariable(ident_context, depth + 1);
         if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {

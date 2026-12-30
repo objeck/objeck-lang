@@ -1,0 +1,28 @@
+# EXTRA_LIBS: mcp,agent,ai_api,llm_util,regex,net,net_server,cipher,misc
+# EXPECT_COMPILE_ERROR: add mcp_agent to -lib
+#~
+A declared agent with 'tools' compiled without the mcp_agent library: the error says
+which library, not only "Undefined class".
+~#
+use API.MCP, API.Agent, API.AI;
+
+agent Helper {
+	model : ScriptedModel->New(Nil);
+	tools : Tagged;
+}
+
+class Tagged {
+	#~
+	Add two integers.
+	@tool
+	~#
+	function : Add(a : Int, b : Int) ~ Int {
+		return a + b;
+	}
+}
+
+class BadAgentWithoutMcpAgent {
+	function : Main(args : String[]) ~ Nil {
+		Helper->Build()->Run("hello")->GetText()->PrintLine();
+	}
+}

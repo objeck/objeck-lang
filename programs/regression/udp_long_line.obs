@@ -1,0 +1,125 @@
+#~
+# ReadLine on a UDP socket takes a datagram longer than 8191 bytes whole
+#
+# The VM received a ReadLine datagram into an 8192 byte buffer, and what a UDP
+# read leaves of a datagram is lost: ReadLine kept the first 8191 bytes. 9000
+# bytes is past that and under the 9216 that macOS sends by default.
+#
+# UDP may drop a datagram, so each read runs on its own thread while the writer
+# resends, as udp_host_names does.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO.Net;
+
+class ServerLine from Thread {
+	@server : UDPSocketServer;
+	@line : String;
+	@finished : Bool;
+
+	New(server : UDPSocketServer) {
+		Parent("udp-server-line");
+		@server := server;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@line := @server->ReadLine();
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetLine() ~ String { return @line; }
+}
+
+class ClientLine from Thread {
+	@client : UDPSocket;
+	@line : String;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-client-line");
+		@client := client;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@line := @client->ReadLine();
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetLine() ~ String { return @line; }
+}
+
+class UdpLongLine {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		server := UDPSocketServer->New(0);
+		if(<>server->IsBound()) {
+			"FAIL: the server did not bind"->PrintLine();
+			Runtime->Exit(1);
+		};
+		client := UDPSocket->New("127.0.0.1", server->GetPort());
+
+		sent := Text('a', 9000);
+		server_line := ServerLine->New(server);
+		server_line->Execute(Nil);
+		for(waited := 0; <>server_line->IsFinished() & waited < 5000; waited += 50;) {
+			client->WriteBuffer(sent->ToByteArray());
+			Thread->Sleep(50);
+		};
+		if(<>server_line->IsFinished()) {
+			"FAIL: the server heard nothing"->PrintLine();
+			Runtime->Exit(1);
+		};
+		server_line->Join();
+		Check("the server's ReadLine", server_line->GetLine(), sent);
+
+		reply := Text('b', 9000);
+		client_line := ClientLine->New(client);
+		client_line->Execute(Nil);
+		for(waited := 0; <>client_line->IsFinished() & waited < 5000; waited += 50;) {
+			server->WriteBuffer(reply->ToByteArray());
+			Thread->Sleep(50);
+		};
+		if(<>client_line->IsFinished()) {
+			"FAIL: the client heard nothing"->PrintLine();
+			Runtime->Exit(1);
+		};
+		client_line->Join();
+		Check("the client's ReadLine", client_line->GetLine(), reply);
+
+		client->Close();
+		server->Close();
+
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: UDP ReadLine takes a long datagram whole"->PrintLine();
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		size := got = Nil ? -1 : got->Size();
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(same) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name} gave {$size} characters"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Text(c : Char, count : Int) ~ String {
+		text := String->New();
+		for(i := 0; i < count; i += 1;) {
+			text->Append(c);
+		};
+		return text;
+	}
+}

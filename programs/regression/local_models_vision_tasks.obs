@@ -69,6 +69,41 @@ class PastTheEdge implements DetectionDecoder {
 	}
 }
 
+# a program's own decoder: one box of a broken export, with a number that is no number in one
+# place: 0 the width, 1 the score, 2 a landmark, 3 nowhere
+class BrokenBox implements DetectionDecoder {
+	@where : Int;
+
+	New(where : Int) {
+		@where := where;
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[] {
+		huge := 1.0e308;
+		broken := huge * 10.0;
+		width := 14.0;
+		score := 0.75;
+		marks := [6.0, 8.0];
+		if(@where = 0) {
+			width := broken;
+		};
+		if(@where = 1) {
+			score := broken;
+		};
+		if(@where = 2) {
+			marks[1] := broken;
+		};
+		boxes := ObjectBox->New[1];
+		boxes[0] := ObjectBox->New(0, score, 6.0, 8.0, width, 12.0, marks);
+		return boxes;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
 class LocalModelsVisionTasks {
 	@failed : static : Int;
 	@passed : static : Int;
@@ -682,6 +717,19 @@ class LocalModelsVisionTasks {
 		Report("a decoder that fails", failing->Detect(scene, 0.5) = Nil);
 		Says("says why", failing->GetError(), "gave up");
 		failing->Close();
+
+		for(i := 0; i < 4; i += 1;) {
+			broken := ObjectDetector->New("data/vision", Cpu("yolo_no_decoder.json"), BrokenBox->New(i));
+			boxes := broken->Detect(scene, 0.5);
+			if(i = 3) {
+				Report("the same box of numbers is found", boxes <> Nil & boxes->Size() = 1);
+			}
+			else {
+				Report("a box that is not finite is refused ({$i})", boxes = Nil);
+				Says("and said", broken->GetError(), "not finite");
+			};
+			broken->Close();
+		};
 	}
 
 	# ------------------------------------------------------------------------ folders
@@ -698,6 +746,53 @@ class LocalModelsVisionTasks {
 		embedder := FaceEmbedder->New(folder);
 		Report("no face embedder", <>embedder->IsOpen());
 		Says("the same again", embedder->GetError(), "there is no objeck_model.json in '{$folder}'");
+		Directory->Delete(folder);
+	}
+
+	# ------------------------------------------------------------------------ names
+	# ".." inside a file's name is part of the name, a folder given as a file is said to be one,
+	# and a setting of the class's own is read in any case
+	function : Names() ~ Nil {
+		folder := "local_models_test_names_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		graph := "{$folder}/yolo..fp32.onnx";
+		FileWriter->WriteFile(graph, FileReader->ReadBinaryFile("data/vision/yolo.onnx"));
+		text := FileReader->ReadFile("data/vision/yolo.json")->ReplaceAll("yolo.onnx", "yolo..fp32.onnx");
+		description := "{$folder}/objeck_model.json";
+		FileWriter->WriteFile(description, text);
+		dotted := ObjectDetector->New(folder, Cpu(Nil));
+		if(<>dotted->IsOpen()) {
+			dotted->GetError()->PrintLine();
+		};
+		Report("a graph with '..' in its name opens", dotted->IsOpen());
+		dotted->Close();
+
+		climbs := ["../yolo.onnx", "a/../../yolo.onnx", "..", ".. /yolo.onnx"];
+		each(i : climbs) {
+			away := FileReader->ReadFile("data/vision/yolo.json")->ReplaceAll("yolo.onnx", climbs[i]);
+			FileWriter->WriteFile(description, away);
+			outside := ObjectDetector->New(folder, Cpu(Nil));
+			Report("a graph outside the folder is refused ({$i})", <>outside->IsOpen());
+			Says("and said", outside->GetError(), "not a file of the folder");
+			outside->Close();
+		};
+
+		file := ObjectDetector->New(description, Cpu(Nil));
+		Report("a file for a folder is refused", <>file->IsOpen());
+		Says("as a file", file->GetError(), "is a file, not a folder");
+		file->Close();
+		classifier := ImageClassifier->New("data/vision/nowhere");
+		Says("what is not there still does not exist", classifier->GetError(), "does not exist");
+
+		config := Cpu(Nil);
+		config->Insert("MODEL", "absent.onnx");
+		cased := ImageClassifier->New("data/vision/means", config);
+		Report("\"MODEL\" is read", <>cased->IsOpen());
+		Says("as \"model\" is", cased->GetError(), "absent.onnx");
+		cased->Close();
+
+		File->Delete(graph);
+		File->Delete(description);
 		Directory->Delete(folder);
 	}
 
@@ -999,6 +1094,7 @@ class LocalModelsVisionTasks {
 		Embedding();
 		Detection();
 		EmptyFolder();
+		Names();
 		Faces();
 		Fallback();
 		Edges();

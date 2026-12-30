@@ -1,0 +1,352 @@
+# EXTRA_LIBS: net,cipher
+# TIMEOUT: 180
+#~
+Web.HTTP's clients against scripted servers on loopback, plain and TLS.
+
+  * A user name and password before the host ("user:pass@host") are not the host: the request went
+    to a host named after the user.
+  * A reply body that stops part way is given up after one read timeout. It took two: the read
+    that brought part of the body was followed by another that waited as long again.
+  * A redirect to "//host:port/path" goes to that host and path, not to a path on the same server.
+  * A request that gives no response says why in GetError(), which was Nil for a reply head that
+    could not be read.
+
+The certificate is self-signed (openssl on PATH, as websocket_secure_frames makes it) and is
+pinned by the client. No key and no network beyond 127.0.0.1.
+~#
+use System.IO.Net, System.IO.Filesystem, System.Concurrency, Web.HTTP;
+
+# what a path is answered with; Nil for a reply whose body stops part way
+class Script {
+	function : Reply(path : String, port : Int) ~ String {
+		if(path->Equals("/ok")) {
+			return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+		};
+		if(path->Equals("/moved")) {
+			return "HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{$port}/there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		if(path->Equals("/there")) {
+			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nthere";
+		};
+		if(path->Equals("/bad-head")) {
+			return "HTTP/1.1 200 OK\r\nthis line is no field\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+		};
+		return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+	}
+
+	function : Stall(path : String) ~ String {
+		if(path->Equals("/stall-length")) {
+			return "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789";
+		};
+		if(path->Equals("/stall-chunked")) {
+			return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n64\r\n0123456789";
+		};
+		if(path->Equals("/stall-close")) {
+			return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789";
+		};
+		return Nil;
+	}
+
+	function : Path(line : String) ~ String {
+		if(line = Nil) {
+			return "";
+		};
+		first := line->Find(' ');
+		last := line->FindLast(' ');
+		if(first < 1 | last <= first) {
+			return "";
+		};
+		return line->SubString(first + 1, last - first - 1);
+	}
+}
+
+class PlainHandler from Thread {
+	@client : TCPSocket;
+	@port : Int;
+
+	New(client : TCPSocket, port : Int) {
+		Parent();
+		@client := client;
+		@port := port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		path := Script->Path(@client->ReadLine());
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			line := @client->ReadLine();
+		};
+		stall := Script->Stall(path);
+		if(stall <> Nil) {
+			@client->WriteString(stall);
+			Thread->Sleep(7000);
+		}
+		else {
+			@client->WriteString(Script->Reply(path, @port));
+			# the client closes first: closing this side first on Windows loopback can lose the reply
+			@client->SetRecvTimeout(2000);
+			drain := Byte->New[1024];
+			while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+		};
+		@client->Close();
+	}
+}
+
+class SecureHandler from Thread {
+	@client : TCPSecureSocket;
+	@port : Int;
+
+	New(client : TCPSecureSocket, port : Int) {
+		Parent();
+		@client := client;
+		@port := port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		path := Script->Path(@client->ReadLine());
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			line := @client->ReadLine();
+		};
+		stall := Script->Stall(path);
+		if(stall <> Nil) {
+			@client->WriteString(stall);
+			Thread->Sleep(7000);
+		}
+		else {
+			@client->WriteString(Script->Reply(path, @port));
+			@client->SetRecvTimeout(2000);
+			drain := Byte->New[1024];
+			while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+		};
+		@client->Close();
+	}
+}
+
+class PlainServer from Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			PlainHandler->New(client, @server->GetPort())->Execute(Nil);
+		};
+	}
+}
+
+class SecureServer from Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			SecureHandler->New(client, @server->GetPort())->Execute(Nil);
+		};
+	}
+}
+
+class HttpClientFixesTest {
+	@failures : static : Int;
+	@pem : static : String;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Addresses() ~ Nil {
+		url := Url->New("http://user:pass@127.0.0.1:8080/p?q=a@b");
+		host := url->GetHost();
+		Check(host <> Nil & host->Equals("127.0.0.1") & url->GetPort() = 8080, "user:pass@host: host '{$host}'");
+		path := url->GetPath();
+		query := url->GetQuery();
+		Check(path <> Nil & path->Equals("/p") & query <> Nil & query->Equals("q=a@b"), "the path and query after it: '{$path}' '{$query}'");
+		url := Url->New("https://user@example.test");
+		host := url->GetHost();
+		Check(host <> Nil & host->Equals("example.test") & url->GetPort() = -1, "user@host: host '{$host}'");
+		url := Url->New("https://a@b:p%40ss@example.test:444/");
+		host := url->GetHost();
+		Check(host <> Nil & host->Equals("example.test") & url->GetPort() = 444, "the last '@' ends the user: host '{$host}'");
+		url := Url->New("mail://john@example.test/inbox");
+		host := url->GetHost();
+		Check(host <> Nil & host->Equals("john@example.test"), "another scheme's address is read as before: '{$host}'");
+		url := Url->New("http://example.test?mail=a@b");
+		host := url->GetHost();
+		query := url->GetQuery();
+		Check(host <> Nil & host->Equals("example.test") & query <> Nil & query->Equals("mail=a@b"), "an '@' of a query is not a user's: '{$host}' '{$query}'");
+	}
+
+	function : Body(response : Response) ~ String {
+		if(response = Nil) {
+			return "";
+		};
+		content := response->GetContent();
+		if(content = Nil) {
+			return "";
+		};
+		return content->ToString();
+	}
+
+	function : Plain(port : Int) ~ Nil {
+		base := "http://127.0.0.1:{$port}";
+
+		client := HttpClient->New();
+		client->SetReadTimeout(5000);
+		response := client->Get(Url->New("http://someone:secret@127.0.0.1:{$port}/ok"));
+		code := response <> Nil ? response->GetCode() : -1;
+		Check(code = 200, "an address with a user name reaches its host: {$code}");
+
+		response := client->Get(Url->New("{$base}/moved"));
+		body := Body(response);
+		Check(body->Equals("there"), "a //host/path redirect is followed to it: '{$body}'");
+
+		response := client->Get(Url->New("{$base}/bad-head"));
+		error := client->GetError();
+		Check(response = Nil & error <> Nil & client->GetErrorCode() = 0, "a GET with no response says why: '{$error}'");
+		response := client->Post(Url->New("{$base}/bad-head"), "x"->ToByteArray(), "text/plain");
+		error := client->GetError();
+		Check(response = Nil & error <> Nil, "and a POST: '{$error}'");
+		response := client->Get(Url->New("{$base}/ok"));
+		error := client->GetError();
+		Check(response <> Nil & error = Nil, "a good request after it has nothing to report: '{$error}'");
+
+		paths := ["/stall-length", "/stall-chunked", "/stall-close"];
+		each(i : paths) {
+			client := HttpClient->New();
+			client->SetReadTimeout(2500);
+			timer := System.Time.Timer->New(true);
+			response := client->Get(Url->New("{$base}{$paths[i]}"));
+			elapsed := timer->GetElapsedTime();
+			code := response <> Nil ? response->GetCode() : 0;
+			Check(code = 0 & client->GetErrorCode() <> 0, "{$paths[i]}: a stalled body is a timeout: code {$code}");
+			Check(elapsed >= 2.3 & elapsed < 4.2, "{$paths[i]}: given up after one read timeout, took {$elapsed} s");
+		};
+
+		paths := ["/stall-length", "/stall-chunked"];
+		each(i : paths) {
+			stream := HttpStream->New("GET", Url->New("{$base}{$paths[i]}"));
+			stream->SetReadTimeout(2500);
+			Check(stream->Send(Nil, Nil), "{$paths[i]}: the stream opened");
+			timer := System.Time.Timer->New(true);
+			stream->ReadBody();
+			elapsed := timer->GetElapsedTime();
+			error := stream->GetError();
+			Check(error <> Nil, "{$paths[i]}: a stalled streamed body is an error");
+			Check(elapsed >= 2.3 & elapsed < 4.2, "{$paths[i]}: the stream gave up after one read timeout, took {$elapsed} s");
+			stream->Close();
+		};
+	}
+
+	function : Secure(port : Int) ~ Nil {
+		base := "https://127.0.0.1:{$port}";
+
+		client := HttpsClient->New();
+		client->SetReadTimeout(5000);
+		response := client->Get(Url->New("{$base}/moved"), "text/plain", @pem);
+		body := Body(response);
+		Check(body->Equals("there"), "TLS: a //host/path redirect is followed to it: '{$body}'");
+
+		response := client->Get(Url->New("{$base}/bad-head"), "text/plain", @pem);
+		error := client->GetError();
+		Check(response = Nil & error <> Nil, "TLS: a GET with no response says why: '{$error}'");
+		response := client->Post(Url->New("{$base}/bad-head"), "x"->ToByteArray(), "text/plain", @pem);
+		error := client->GetError();
+		Check(response = Nil & error <> Nil, "TLS: and a POST: '{$error}'");
+
+		# over TLS each framing again: a filter on the loopback path that re-frames plain HTTP does not
+		# read this, so the chunk stops part way as it was sent
+		paths := ["/stall-length", "/stall-chunked", "/stall-close"];
+		each(i : paths) {
+			client := HttpsClient->New();
+			client->SetReadTimeout(2500);
+			timer := System.Time.Timer->New(true);
+			response := client->Get(Url->New("{$base}{$paths[i]}"), "text/plain", @pem);
+			elapsed := timer->GetElapsedTime();
+			code := response <> Nil ? response->GetCode() : 0;
+			Check(code = 0, "TLS {$paths[i]}: a stalled body is no response: code {$code}");
+			Check(elapsed >= 2.3 & elapsed < 4.5, "TLS {$paths[i]}: given up after one read timeout, took {$elapsed} s");
+		};
+	}
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "http-client-fixes-{$Runtime->GetProcessId()}";
+		@pem := "{$name}-cert.pem";
+		key := "{$name}-key.pem";
+		if(<>MakeServerCert(@pem, key, "/CN=objeck-http-client-test", "IP:127.0.0.1")) {
+			"FAIL: openssl could not make the test certificate -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		secure := TCPSecureSocketServer->New(@pem, key, "", "127.0.0.1", 0);
+		if(<>server->Listen(16) | <>secure->Listen()) {
+			"FAIL: a server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		PlainServer->New(server)->Execute(Nil);
+		SecureServer->New(secure)->Execute(Nil);
+
+		Addresses();
+		Plain(server->GetPort());
+		Secure(secure->GetPort());
+
+		File->Delete(@pem);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: http_client_fixes, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: http_client_fixes"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

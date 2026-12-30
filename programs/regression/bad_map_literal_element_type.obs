@@ -1,0 +1,14 @@
+# EXPECT_COMPILE_ERROR: this one is String: Int
+# EXPECT_ERROR_COUNT: 1
+#~
+A map literal's entry whose value is an element of an array: the error names the
+element's type, not the array's ('Int[]').
+~#
+use Collection;
+
+class BadMapLiteralElementType {
+	function : Main(args : String[]) ~ Nil {
+		numbers := [1, 2];
+		map : Map<String, String> := {"a" : numbers[0]};
+	}
+}
