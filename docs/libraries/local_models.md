@@ -1,8 +1,8 @@
 # Local models and model management
 
-**In plain words:** run trained models on your own computer, chat with them or have them continue a text, name what is in a picture, find objects, faces and poses in it and say what each pixel is part of, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** run trained models on your own computer, chat with them or have them continue a text, name what is in a picture, find objects, faces and poses in it and say what each pixel is part of, write down what is said in a recording, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Five things live here. `TextGenerator` runs a text model from its folder. The vision classes classify and segment pictures and find objects, faces and poses. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+Several things live here. `TextGenerator` runs a text model from its folder. The vision classes classify and segment pictures and find objects, faces and poses. `SpeechRecognizer` transcribes speech and `VoiceSynthesizer` speaks. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
 
 | | |
 |---|---|
@@ -598,6 +598,76 @@ A Unigram tokenizer has two limits. A vocabulary token or a literal `Replace` pa
 - **No padding or truncation.** The `padding` and `truncation` settings saved in `tokenizer.json` are ignored: `Encode` gives every id of the text and adds no pad tokens. `transformers` ignores them too unless a call asks for them; the `tokenizers` library on its own applies them.
 - **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
 
+## Speech recognition
+
+`SpeechRecognizer` turns speech into text with a [Whisper](https://github.com/openai/whisper) model on this machine's CPU. It reads WAV, FLAC and MP3 files, and raw PCM.
+
+```ruby
+use API.LocalModels, Collection, System.IO.Filesystem;
+
+class Hear {
+  function : Main(args : String[]) ~ Nil {
+    recognizer := SpeechRecognizer->New("models/whisper-base");
+    if(<>recognizer->IsOpen()) {
+      recognizer->GetError()->ErrorLine();
+      return;
+    };
+    leaving { recognizer->Close(); };
+
+    heard := recognizer->Transcribe(FileReader->ReadBinaryFile("meeting.wav"));
+    if(<>heard->IsOk()) {
+      heard->GetError()->ErrorLine();
+      return;
+    };
+    segments := heard->GetSegments();
+    each(segment in segments) {
+      "{$(segment->GetStartMs())}-{$(segment->GetEndMs())}: {$(segment->GetText())}"->PrintLine();
+    };
+  }
+}
+```
+
+```bash
+obc -src hear.obs -lib "@local_models" -dest hear.obe
+obr hear.obe
+```
+
+**The folder** is one of the [`onnx-community`](https://huggingface.co/onnx-community) Whisper repositories as published (Optimum's layout): `onnx/encoder_model.onnx`, `onnx/decoder_model_merged.onnx` (with their data files, if any), `config.json`, `generation_config.json`, `preprocessor_config.json`, `tokenizer.json` and `tokenizer_config.json`. A quantized pair is used only when named:
+
+```ruby
+config := Map->New()<String, String>;
+config->Insert("encoder", "onnx/encoder_model_q4.onnx");
+config->Insert("decoder", "onnx/decoder_model_merged_q4.onnx");
+recognizer := SpeechRecognizer->New("models/whisper-large-v3-turbo", config);
+```
+
+Other layouts are refused by name: a `decoder_model.onnx` and `decoder_with_past_model.onnx` pair without the merged decoder, whisper.cpp `ggml` files, CTranslate2 and PyTorch weights. An English-only model (`.en`), multilingual models and the 128-bin `large-v3` family are supported.
+
+| `SpeechOptions` | What it does |
+|---|---|
+| `SetLanguage("fr")` | the language spoken; without it a multilingual model detects it from the first 30 seconds. An English-only model takes `en` only |
+| `SetTranslate(true)` | write the speech in English (multilingual models) |
+| `SetTimestamps(false)` | no timestamps: one segment for each 30 second window |
+| `SetTemperature(t)`, `SetSeed(n)` | 0 (the default) is greedy; above 0, up to 2, the tokens are drawn |
+| `SetDeadlineMs(ms)` | give up after this long, looked at between tokens and windows |
+
+`SpeechTranscript` gives `IsOk`, `GetError` and `GetFailure` (`AUDIO`, `OPTION`, `TIMEOUT` or `MODEL`), `GetText`, `GetSegments`, `GetLanguage`, `IsLanguageDetected`, `GetLanguageProbability`, `GetDurationMs`, `GetWindows`, `GetPromptTokens`, `GetOutputTokens` and `GetSeed`. A `SpeechSegment` has its start and end in milliseconds, its text and token ids, and two scores of its window: `GetAverageLogProbability` and `GetNoSpeechProbability`.
+
+- **Long audio** is read in 30 second windows, each starting where the last timestamp of the one before said. The text of one window is not fed to the next.
+- **Nothing is retried or dropped.** There is no temperature fallback, no beam search and no silence filter, so silence can come back as a stray word ("you" from five seconds of it with `tiny.en`) and noise can make the model repeat itself. Use the scores: `openai/whisper` treats a window as silent when the no-speech probability is above 0.6 and the average log probability is below -1.
+- **No prompt, keywords or word timestamps.**
+- **Audio already in memory:** `Transcribe(API.Onnx.AudioInput->New(data, rate, channels, bits, is_float), options)` takes raw PCM; the audio stays open for the caller to close.
+- **Limits:** 1 to 32 channels, 1000 to 384000 Hz, at most 4 hours (about 920 MB once decoded). A FLAC or MP3 file of more than 10 minutes must also not decode to over 1024 samples at 16 kHz for each of its bytes, which only long stretches of digital silence come near. Ogg, Opus, M4A and AAC are not read.
+- **Damaged files:** a FLAC file that does not decode to the length it states is refused, and so is an MP3 file whose sample rate changes part way. An MP3 file states no sure length, so one cut short is read as far as it goes, and bytes after the last frame that are no tag can cost that frame (some tens of milliseconds).
+- **Threads:** a recognizer may be shared; calls take turns.
+- **Trust:** one run of a graph has no deadline and no memory limit, as with any local model: load folders from a source you trust.
+- **Memory:** the decoded audio is held whole, as 16 kHz floats (about 230 MB an hour), until the call ends.
+- **What has been compared:** on Windows x64 on the CPU the text, tokens and segments matched ONNX Runtime greedy decoding under Python for English-only, multilingual and 128-bin models, on synthetic voices and silence. Recorded human speech, real speech in other languages, a GPU, macOS and ARM64 have not been measured.
+
+`GetIdentity()` gives the SHA-256 of the files the model was opened from (and the repository and commit of a snapshot `ModelStore` fetched), which is what a log records about the model.
+
+**Behind `AiTranscriber`.** `LocalTranscriber` (`API.AI`, compile with `-lib "@ai_api_local"`) is the same model as an [`AiTranscriber`](../AI.md#speech), so a program can change between this and a provider's, and record its calls in an `AiLog`. It takes the folder and settings `SpeechRecognizer` takes. A request takes a language, translation, segment timestamps, a temperature, a seed and `Set("deadline_ms", value)`; a prompt, keywords and word timestamps are `UNSUPPORTED`, and a call with an endpoint set fails. The reply's text has no space before the first word; its segments are given when the request asks for them. A recording holds the audio's type, size and salted hash, never the audio. Calls are taken one at a time, so threads can share it.
+
 ## Speech output
 
 `VoiceSynthesizer` speaks English text with [Gradium's Phonon 31M](https://huggingface.co/onnx-community/phonon-31m-en-ONNX) on this machine's CPU. The text is normalised and split into sentences. Short sentences share a chunk of up to 50 tokens; a longer sentence is split at its commas, or between words where it has none. A single word longer than 50 tokens is spoken whole. The audio is 16-bit PCM, one channel, at 24 kHz.
@@ -651,6 +721,8 @@ The model's publisher does not disclose its training data or the origin of its v
 - A seed gives the same audio only on the same ONNX Runtime version and thread count. The noise is the same everywhere; the runtime's arithmetic is not.
 - One run of a graph has no deadline and no memory limit, as with any local model: load folders from a source you trust.
 - A long sentence without punctuation is cut between words into chunks of 50 tokens, which can be heard. Punctuate long text.
+
+**Behind `AiSynthesizer`.** `LocalSynthesizer` (`API.AI`, compile with `-lib "@ai_api_local"`) is the same model as an [`AiSynthesizer`](../AI.md#speech), so a program can change between this and a provider's voice, and record its calls in an `AiLog`. A request takes a voice, a seed, the format `wav` or `pcm`, and `Set("temperature", value)`; instructions and a speed are `UNSUPPORTED`, and a call with an endpoint set fails. A request that names no voice uses `voices/default.bin`. Calls are taken one at a time, so threads can share it.
 
 The lower level, `API.Onnx.VoiceGenerator`, takes token ids and a voice's bytes and gives PCM; `VoiceSynthesizer` is built on it.
 
@@ -1071,13 +1143,16 @@ One model can be shared by several threads; their tokens are written one at a ti
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
 | `TextNormalizer` | write English numbers, dates, money and the like as they are read |
+| `SpeechRecognizer`, `SpeechOptions`, `SpeechTranscript`, `SpeechSegment` | turn speech into text with a Whisper model on this machine |
 | `VoiceSynthesizer`, `VoiceReply`, `VoiceInfo` | speak English text with a voice model on this machine |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
 | `LocalTextModel` (`API.AI`, library `ai_api_local`) | use a model folder as an `AiModel` |
+| `LocalSynthesizer` (`API.AI`, library `ai_api_local`) | use a voice model folder as an `AiSynthesizer` |
+| `LocalTranscriber` (`API.AI`, library `ai_api_local`) | use a Whisper model folder as an `AiTranscriber` |
 
 ## More
 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs), [`local_models_voice.obs`](../../core/compiler/lib_src/local_models_voice.obs), [`ai_api_local.obs`](../../core/compiler/lib_src/ai_api_local.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs), [`local_models_voice.obs`](../../core/compiler/lib_src/local_models_voice.obs), [`local_models_speech.obs`](../../core/compiler/lib_src/local_models_speech.obs), [`ai_api_local.obs`](../../core/compiler/lib_src/ai_api_local.obs)

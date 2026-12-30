@@ -1,8 +1,9 @@
 #~~
 # Copyright (c) 2026 Randy Hollines
-# A text model that runs on this machine, as an AiModel of API.AI: LocalTextModel, over the
-# TextGenerator of API.LocalModels. It is a library of its own so that ai_api does not link
-# ONNX Runtime for a program that only calls providers.
+# Models that run on this machine, as the interfaces of API.AI: LocalTextModel, an AiModel over the
+# TextGenerator of API.LocalModels, LocalSynthesizer, an AiSynthesizer over its VoiceSynthesizer,
+# and LocalTranscriber, an AiTranscriber over its SpeechRecognizer. It is a library of its own so
+# that ai_api does not link ONNX Runtime for a program that only calls providers.
 ~~#
 
 use Collection;
@@ -1039,8 +1040,11 @@ reply->GetText()->PrintLine();
 			return "{$above}/{$name}";
 		}
 
+		#~
+		@hidden
+		~#
 		# "owner/name" for a folder inside a Hub cache, else the folder's own name
-		function : private : NameOf(folder : String) ~ String {
+		function : public : NameOf(folder : String) ~ String {
 			if(folder = Nil) {
 				return "";
 			};
@@ -1181,10 +1185,13 @@ reply->GetText()->PrintLine();
 			@seen->Insert(path->ToLower(), Stamp(path));
 		}
 
+		#~
+		@hidden
+		~#
 		# what tells a file from another one at the same place: its size and its bytes, all of them up to
 		# 16 MiB and 64 blocks spread over a larger one. Not its time: File->ModifiedTime ends the VM
 		# for a time of 0 and for a link that leads nowhere
-		function : private : Stamp(path : String) ~ String {
+		function : public : Stamp(path : String) ~ String {
 			size := File->Size(path);
 			if(size <= 0) {
 				return "{$size}";
@@ -1561,6 +1568,644 @@ reply->GetText()->PrintLine();
 			reply->SetWire(Nil, @model, request, response);
 			@reply := reply;
 			@stream->Close();
+		}
+	}
+
+	#~
+	A voice model in a folder on this machine, Phonon 31M English, as an AiSynthesizer of API.AI: it
+	runs on the CPU through ONNX Runtime with API.LocalModels' VoiceSynthesizer, and nothing is sent
+	anywhere. Compile with -lib ai_api_local.
+
+	What it takes of an AiSpeechRequest: the voice, by its id or name; a seed, which gives the same
+	audio for a text and voice on the same ONNX Runtime and thread count; the format "wav", the
+	default, or "pcm"; and Set("temperature", value), how much the speech varies from 0 to 4.
+	Instructions and a speed are UNSUPPORTED. The model speaks English only. An endpoint does not
+	apply: a call with one set fails.
+
+	A request that names no voice is spoken in the folder's default.bin; a folder without one needs a
+	voice named. The reply's raw JSON has the seed the noise came from, the frames, and "capped", true
+	when a sentence reached the model's length limit and was cut there.
+
+	Calls are taken one at a time: threads can share a synthesizer. Close it when it is no longer
+	needed.
+
+	```objeck
+	synthesizer := LocalSynthesizer->New("models/phonon-31m-en");
+	if(<>synthesizer->IsOpen()) { synthesizer->GetError()->ErrorLine(); return; };
+	leaving { synthesizer->Close(); };
+
+	said := synthesizer->Speak("Hello from Objeck.");
+	if(said->IsOk()) { said->GetAudio()->Save("hello.wav"); };
+	```
+	~#
+	class LocalSynthesizer from AiSynthesizer {
+		@voice_model : VoiceSynthesizer;
+		@folder : String;
+		@name : String;
+		@standard : String;          # the voice of a request that names none, or Nil
+		@temperature : Float;        # of a request that sets none
+		@lock : ThreadMutex;
+		@closed : Bool;
+		# the files that say which model this is, by their names in the folder, with the size and
+		# bytes each had at the open
+		@files : Map<String, String>;
+		@identity : JsonElement;
+
+		#~
+		Opens the voice model of a folder. Test IsOpen before using it; a folder that did not open
+		fails every call with why.
+		@param folder the model folder, see API.LocalModels.VoiceSynthesizer
+		~#
+		New(folder : String) {
+			Parent(["voice", "seed", "format", "set:temperature"]);
+			Load(folder, Nil);
+		}
+
+		#~
+		Opens the voice model of a folder with VoiceSynthesizer's session settings.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Parent(["voice", "seed", "format", "set:temperature"]);
+			Load(folder, config);
+		}
+
+		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
+			@lock := ThreadMutex->New("local-synthesizer");
+			@folder := folder;
+			@name := NameOf(folder);
+			@voice_model := config = Nil ? VoiceSynthesizer->New(folder) : VoiceSynthesizer->New(folder, config);
+			if(@voice_model->IsOpen()) {
+				@standard := @voice_model->GetVoice();
+				@temperature := @voice_model->GetTemperature();
+				Settle();
+			};
+		}
+
+		#~
+		Whether the folder opened.
+		@return true when Speak can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @voice_model->IsOpen();
+		}
+
+		#~
+		Why the folder did not open.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @voice_model->IsOpen() ? Nil : (@closed ? "the local synthesizer is closed" : @voice_model->GetError());
+		}
+
+		#~
+		The voices of the folder.
+		@return the voices; empty when the folder did not open or is closed
+		~#
+		method : public : GetVoices() ~ Vector<VoiceInfo> {
+			voices : Vector<VoiceInfo>;
+			critical(@lock) {
+				voices := @voice_model->GetVoices();
+			};
+			return voices;
+		}
+
+		#~
+		The text normaliser the text passes through before it is spoken, to turn it off or to read
+		dates day first.
+		@return the normaliser; Nil when the folder did not open
+		~#
+		method : public : GetNormalizer() ~ TextNormalizer {
+			return @voice_model->GetNormalizer();
+		}
+
+		#~
+		Frees the model. A call afterwards fails.
+		~#
+		method : public : Close() ~ Nil {
+			critical(@lock) {
+				@closed := true;
+				@voice_model->Close();
+			};
+		}
+
+		method : public : GetName() ~ String {
+			return "local";
+		}
+
+		#~
+		Says which model and defaults a call is made with: "identity" holds the SHA-256 of the two
+		graphs, the files they name for their weights, the files that describe the model, and the
+		voices. They are read once, the first time this is asked, which is when a call is recorded or
+		replayed; if one had changed by then since the folder opened, the identity says so.
+		@return one line of JSON with the provider, the model, its identity, the default voice and
+		temperature
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			critical(@lock) {
+				settings->Insert("provider", GetName());
+				settings->Insert("model", @name);
+				if(@identity = Nil & @files <> Nil) {
+					@identity := Identify();
+				};
+				if(@identity <> Nil) {
+					settings->Insert("identity", @identity);
+				};
+				if(@standard <> Nil) {
+					settings->Insert("voice", @standard);
+				};
+				settings->Insert("temperature", JsonElement->New(@temperature));
+				normalizer := @voice_model->GetNormalizer();
+				if(normalizer <> Nil) {
+					if(<>normalizer->IsEnabled()) {
+						settings->Insert("normalize", JsonElement->New(JsonElement->JsonType->FALSE));
+					};
+				};
+				if(GetEndpoint() <> Nil) {
+					settings->Insert("endpoint", JsonElement->New(JsonElement->JsonType->TRUE));
+				};
+			};
+			return settings->ToString();
+		}
+
+		method : Exchange(request : AiSpeechRequest) ~ AiSpeech {
+			if(GetEndpoint() <> Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "a local model has no endpoint to send to: take SetEndpoint off");
+			};
+			format := request->GetFormat() ?? "wav";
+			if(<>format->Equals("wav") & <>format->Equals("pcm")) {
+				return AiSpeech->Failed(AiStatus->Kind->UNSUPPORTED, "the local synthesizer makes wav or pcm audio, not {$format}: nothing was generated");
+			};
+			temperature := @temperature;
+			names := request->GetNames();
+			each(i : names) {
+				value := request->Get(names->Get(i));
+				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+					temperature := value->GetFloat();
+				}
+				else {
+					return AiSpeech->Failed(AiStatus->Kind->CONFIG, "the temperature is not a number: nothing was generated");
+				};
+				if(<>(temperature >= 0.0 & temperature <= 4.0)) {
+					return AiSpeech->Failed(AiStatus->Kind->CONFIG, "the temperature is not between 0 and 4: nothing was generated");
+				};
+			};
+
+			made : AiSpeech;
+			critical(@lock) {
+				made := Say(request, format, temperature);
+			};
+			return made;
+		}
+
+		# one call, with @lock held: the voice, seed and temperature of the request are put back after
+		method : private : Say(request : AiSpeechRequest, format : String, temperature : Float) ~ AiSpeech {
+			if(@closed) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "the local synthesizer is closed");
+			};
+			if(<>@voice_model->IsOpen()) {
+				why := @voice_model->GetError();
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "the local synthesizer did not open: {$why}");
+			};
+
+			voice := request->GetVoice() ?? @standard;
+			if(voice = Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "the folder has no voices/default.bin: name a voice with AiSpeechRequest->SetVoice");
+			};
+			if(<>@voice_model->SetVoice(voice)) {
+				why := @voice_model->GetError();
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$why}: nothing was generated");
+			};
+
+			seed := @voice_model->GetSeed();
+			if(request->HasSeed()) {
+				if(<>@voice_model->SetSeed(request->GetSeed())) {
+					why := @voice_model->GetError();
+					return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$why}: nothing was generated");
+				};
+			};
+			made : AiSpeech;
+			changed := temperature <> @voice_model->GetTemperature();
+			if(changed & <>@voice_model->SetTemperature(temperature)) {
+				why := @voice_model->GetError();
+				made := AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$why}: nothing was generated");
+			}
+			else {
+				made := Reply(@voice_model->Speak(request->GetText()), format);
+			};
+
+			if(changed) {
+				@voice_model->SetTemperature(@temperature);
+			};
+			if(request->HasSeed()) {
+				@voice_model->SetSeed(seed);
+			};
+			return made;
+		}
+
+		method : private : Reply(reply : VoiceReply, format : String) ~ AiSpeech {
+			if(reply = Nil) {
+				why := @voice_model->GetError();
+				# a text of punctuation alone is the program's input, not a failure of the model
+				if(why <> Nil) {
+					if(why->Has("nothing to speak")) {
+						return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$why}: nothing was generated");
+					};
+				};
+				return AiSpeech->Failed(AiStatus->Kind->PROTOCOL, "the generation failed: {$why}");
+			};
+			audio := AiAudio->Pcm(reply->GetPcm(), reply->GetSampleRate(), 1);
+			if(audio <> Nil & format->Equals("wav")) {
+				audio := AiAudio->New("audio/wav", audio->ToWav());
+			};
+			if(audio = Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->PROTOCOL, "the generation gave no audio");
+			};
+
+			made := AiSpeech->New(audio);
+			made->SetVoice(@voice_model->GetVoice());
+			made->SetServed(@name, Nil);
+			raw := JsonElement->New(JsonElement->JsonType->OBJECT);
+			raw->Insert("seed", JsonElement->New(@voice_model->GetSeed()));
+			raw->Insert("frames", JsonElement->New(reply->GetFrames()));
+			raw->Insert("capped", JsonElement->New(reply->IsCapped() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
+			made->SetRaw(raw);
+			return made;
+		}
+
+		# the folder's own name, which says which model without saying where it is kept
+		function : private : NameOf(folder : String) ~ String {
+			if(folder = Nil) {
+				return "";
+			};
+			path := folder->ReplaceAll("\\", "/");
+			while(path->Size() > 1 & path->EndsWith("/")) {
+				path := path->SubString(path->Size() - 1);
+			};
+			slash := path->FindLast('/');
+			return slash < 0 ? path : path->SubString(slash + 1, path->Size() - slash - 1);
+		}
+
+		# Notes, as the folder opens, which files the model is: nothing is read in full here
+		method : private : Settle() ~ Nil {
+			root := File->GetFullName(@folder) ?? @folder;
+			root := root->ReplaceAll("\\", "/");
+			if(<>root->EndsWith("/")) {
+				root->Append('/');
+			};
+			@folder := root;
+			@files := Map->New()<String, String>;
+			names := ["config.json", "generation_config.json", "processor_config.json", "preprocessor_config.json",
+				"tokenizer.json", "voices/voices.jsonl"];
+			each(i : names) {
+				Note(names[i]);
+			};
+
+			graphs := ["onnx/model.onnx", "onnx/mimi_decoder.onnx"];
+			each(i : graphs) {
+				Note(graphs[i]);
+				places := ModelStore->Locations("{$@folder}{$(graphs[i])}");
+				if(places <> Nil) {
+					each(place in places) {
+						beside := ModelStore->Beside("", place);
+						if(beside <> Nil) {
+							Note("onnx/{$beside}");
+						};
+					};
+				};
+			};
+
+			voices := @voice_model->GetVoices();
+			each(voice in voices) {
+				id := voice->GetId();
+				Note("voices/{$id}.bin");
+			};
+		}
+
+		method : private : Note(name : String) ~ Nil {
+			path := "{$@folder}{$name}";
+			if(File->Exists(path)) {
+				@files->Insert(name, LocalTextModel->Stamp(path));
+			};
+		}
+
+		# the hash of each file that is still the one noted at the open
+		method : private : Identify() ~ JsonElement {
+			hashes := JsonElement->New(JsonElement->JsonType->OBJECT);
+			changed := false;
+			names := @files->GetKeys()<String>;
+			each(name in names) {
+				path := "{$@folder}{$name}";
+				noted := @files->Find(name);
+				same := false;
+				if(File->Exists(path)) {
+					if(noted->Equals(LocalTextModel->Stamp(path))) {
+						digest := Cipher.Hash->SHA256File(path);
+						if(digest <> Nil) {
+							hashes->Insert(name, digest->ToHexString()->ToLower());
+							same := true;
+						};
+					};
+				};
+				changed := changed | <>same;
+			};
+
+			identity := JsonElement->New(JsonElement->JsonType->OBJECT);
+			identity->Insert("sha256", hashes);
+			if(changed) {
+				identity->Insert("changed", JsonElement->New(JsonElement->JsonType->TRUE));
+			};
+			return identity;
+		}
+	}
+
+	#~
+	A Whisper model in a folder on this machine, as an AiTranscriber of API.AI: it runs on the CPU
+	through ONNX Runtime with API.LocalModels' SpeechRecognizer, which says which folders it reads,
+	and nothing is sent anywhere. Compile with -lib ai_api_local.
+
+	What it takes of an AiTranscribeRequest: the language; translation into English; segment times;
+	a temperature from 0 to 2, above which each token is drawn; a seed for those draws; and
+	Set("deadline_ms", value), the most milliseconds the call may take (0 for no limit, not counting
+	a wait for another thread's call). A prompt, keywords and word times are UNSUPPORTED. So are a
+	language the model does not know and, on an English-only model, translation and any language but
+	"en". An endpoint does not apply: a call with one set fails.
+
+	The audio is a WAV, FLAC or MP3 file, or raw samples (AiAudio->Pcm). Audio that cannot be read
+	is CONFIG, a call past its deadline TIMEOUT, and a run of the model that fails PROTOCOL.
+
+	The text is what was heard, without the space Whisper puts before the first word. With no
+	language named, a multilingual model detects it. The segments are given when the request asks
+	for times; each has its average log probability and the probability that it holds no speech.
+	Nothing is dropped as silence, and silence can be heard as a stray word: judge a segment by those
+	two scores. The reply's raw JSON has "windows", the 30 second windows run, with
+	"language_probability" for a detected language and "seed" for a temperature above 0.
+
+	Calls are taken one at a time: threads can share a transcriber. Close it when it is no longer
+	needed.
+
+	```objeck
+	transcriber := LocalTranscriber->New("models/whisper-base");
+	if(<>transcriber->IsOpen()) { transcriber->GetError()->ErrorLine(); return; };
+	leaving { transcriber->Close(); };
+
+	heard := transcriber->Transcribe(AiAudio->Load("meeting.wav"));
+	if(heard->IsOk()) { heard->GetText()->PrintLine(); };
+	```
+	~#
+	class LocalTranscriber from AiTranscriber {
+		@recognizer : SpeechRecognizer;
+		@name : String;
+		@session : JsonElement;   # the session's settings besides "ep", or Nil
+		@lock : ThreadMutex;
+		@closed : Bool;
+		@identity : JsonElement;
+
+		#~
+		Opens the Whisper model of a folder. Test IsOpen before using it; a folder that did not open
+		fails every call with why.
+		@param folder the model folder, see API.LocalModels.SpeechRecognizer
+		~#
+		New(folder : String) {
+			Parent(["language", "translate", "timestamps", "temperature", "seed", "set:deadline_ms"]);
+			Load(folder, Nil);
+		}
+
+		#~
+		Opens the Whisper model of a folder with SpeechRecognizer's settings: "encoder" and "decoder"
+		name the graphs, relative to the folder; every other entry is a session option.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Parent(["language", "translate", "timestamps", "temperature", "seed", "set:deadline_ms"]);
+			Load(folder, config);
+		}
+
+		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
+			@lock := ThreadMutex->New("local-transcriber");
+			@name := "";
+			if(folder <> Nil) {
+				if(folder->Size() > 0) {
+					@name := LocalTextModel->NameOf(File->GetFullName(folder) ?? folder);
+				};
+			};
+			if(config <> Nil) {
+				# from a Map, so that they are written in one order
+				settings := Map->New()<String, String>;
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					value := config->Find(key);
+					name := key->ToLower();
+					if(value <> Nil & <>name->Equals("ep") & <>name->Equals("encoder") & <>name->Equals("decoder")) {
+						settings->Insert(key, value->Clone());
+					};
+				};
+				names := settings->GetKeys()<String>;
+				if(names->Size() > 0) {
+					@session := JsonElement->New(JsonElement->JsonType->OBJECT);
+					each(name in names) {
+						@session->Insert(name, settings->Find(name));
+					};
+				};
+			};
+			@recognizer := SpeechRecognizer->New(folder, config);
+		}
+
+		#~
+		Whether the folder opened.
+		@return true when Transcribe can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return <>@closed & @recognizer->IsOpen();
+		}
+
+		#~
+		Why the folder did not open.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @closed ? "the local transcriber is closed" : @recognizer->GetError();
+		}
+
+		#~
+		Frees the model. A call afterwards fails.
+		~#
+		method : public : Close() ~ Nil {
+			critical(@lock) {
+				@closed := true;
+				@recognizer->Close();
+			};
+		}
+
+		method : public : GetName() ~ String {
+			return "local";
+		}
+
+		#~
+		Says which model a call is made with: "identity" holds the SHA-256 of the two graphs, the
+		files they name for their weights and the files that describe the model. They are read once,
+		the first time this is asked, which is when a call is recorded or replayed; if one had
+		changed by then since the folder opened, the identity says so.
+		@return one line of JSON with the provider, the model, its identity, the execution provider
+		and the session's other settings
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			critical(@lock) {
+				settings->Insert("provider", GetName());
+				settings->Insert("model", @name);
+				if(@identity = Nil) {
+					@identity := @recognizer->GetIdentity();
+				};
+				if(@identity <> Nil) {
+					settings->Insert("identity", @identity);
+				};
+				ep := @recognizer->GetExecutionProvider();
+				if(ep <> Nil) {
+					settings->Insert("ep", ep);
+				};
+				if(@session <> Nil) {
+					settings->Insert("session", @session);
+				};
+				if(GetEndpoint() <> Nil) {
+					settings->Insert("endpoint", JsonElement->New(JsonElement->JsonType->TRUE));
+				};
+			};
+			return settings->ToString();
+		}
+
+		method : Exchange(request : AiTranscribeRequest) ~ AiTranscript {
+			if(GetEndpoint() <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "a local model has no endpoint to send to: take SetEndpoint off");
+			};
+
+			options := SpeechOptions->New();
+			options->SetLanguage(request->GetLanguage());
+			options->SetTranslate(request->IsTranslate());
+			if(request->HasTemperature()) {
+				if(request->GetTemperature() > 2.0) {
+					return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the temperature is not between 0 and 2: nothing was transcribed");
+				};
+				options->SetTemperature(request->GetTemperature());
+			};
+			if(request->HasSeed()) {
+				options->SetSeed(request->GetSeed());
+			};
+			# the only setting the constructors name
+			names := request->GetNames();
+			each(i : names) {
+				value := request->Get(names->Get(i));
+				good := value->GetType() = JsonElement->JsonType->NUMBER;
+				if(good) {
+					good := value->IsWholeInt();
+				};
+				if(good) {
+					good := value->GetInt() >= 0;
+				};
+				if(<>good) {
+					return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the deadline_ms is not a whole number of milliseconds, 0 or more: nothing was transcribed");
+				};
+				options->SetDeadlineMs(value->GetInt());
+			};
+
+			# the model always writes its timestamps, which long audio is cut by; the segments are
+			# handed on only when they are asked for
+			timed := request->GetTimestamps() <> AiTranscribeRequest->Timestamps->NONE;
+			made : AiTranscript;
+			critical(@lock) {
+				made := Hear(request->GetAudio(), options, timed);
+			};
+			return made;
+		}
+
+		# one call, with @lock held
+		method : private : Hear(audio : AiAudio, options : SpeechOptions, timed : Bool) ~ AiTranscript {
+			if(@closed) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the local transcriber is closed");
+			};
+			if(<>@recognizer->IsOpen()) {
+				why := @recognizer->GetError();
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the local transcriber did not open: {$why}");
+			};
+
+			data := audio->GetData();
+			heard : SpeechTranscript;
+			if(audio->IsPcm()) {
+				samples := AudioInput->New(data, audio->GetSampleRate(), audio->GetChannels(), 16, false);
+				if(<>samples->IsOpen()) {
+					why := samples->GetError();
+					return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the audio cannot be read: {$why}");
+				};
+				heard := @recognizer->Transcribe(samples, options);
+				samples->Close();
+			}
+			else {
+				# a WAV file from a writer that could not go back leaves its sizes 0; ToWav fills them
+				# in. Any other file goes as it is, so that one that is cut short is refused
+				if(Unsized(data)) {
+					data := audio->ToWav() ?? data;
+				};
+				heard := @recognizer->Transcribe(data, options);
+			};
+			return Reply(heard, options, timed);
+		}
+
+		function : private : Unsized(data : Byte[]) ~ Bool {
+			if(data->Size() < 12) {
+				return false;
+			};
+			riff := data[0] = 'R' & data[1] = 'I' & data[2] = 'F' & data[3] = 'F';
+			return riff & data[4] = 0 & data[5] = 0 & data[6] = 0 & data[7] = 0;
+		}
+
+		method : private : Reply(heard : SpeechTranscript, options : SpeechOptions, timed : Bool) ~ AiTranscript {
+			if(<>heard->IsOk()) {
+				why := heard->GetError();
+				failure := heard->GetFailure();
+				if(failure = SpeechTranscript->Failure->AUDIO) {
+					return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the audio cannot be read: {$why}");
+				};
+				if(failure = SpeechTranscript->Failure->OPTION) {
+					return AiTranscript->Failed(AiStatus->Kind->UNSUPPORTED, "{$why}: nothing was transcribed");
+				};
+				if(failure = SpeechTranscript->Failure->TIMEOUT) {
+					return AiTranscript->Failed(AiStatus->Kind->TIMEOUT, why);
+				};
+				return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the transcription failed: {$why}");
+			};
+
+			made := AiTranscript->New();
+			made->SetText(heard->GetText()->Trim());
+			made->SetLanguage(heard->GetLanguage(), heard->IsLanguageDetected());
+			made->SetDurationMs(heard->GetDurationMs());
+			if(timed) {
+				segments := heard->GetSegments();
+				each(i : segments) {
+					segment := segments->Get(i);
+					one := AiSegment->New(segment->GetStartMs(), segment->GetEndMs(), segment->GetText());
+					one->SetLogProbability(segment->GetAverageLogProbability());
+					# -1 is a model with no token for it
+					if(segment->GetNoSpeechProbability() >= 0.0) {
+						one->SetNoSpeechProbability(segment->GetNoSpeechProbability());
+					};
+					made->AddSegment(one);
+				};
+			};
+			made->SetServed(@name, Nil);
+			made->SetUsage(heard->GetPromptTokens(), heard->GetOutputTokens());
+			raw := JsonElement->New(JsonElement->JsonType->OBJECT);
+			raw->Insert("windows", JsonElement->New(heard->GetWindows()));
+			if(heard->IsLanguageDetected()) {
+				raw->Insert("language_probability", JsonElement->New(heard->GetLanguageProbability()));
+			};
+			if(options->GetTemperature() > 0.0) {
+				raw->Insert("seed", JsonElement->New(heard->GetSeed()));
+			};
+			made->SetRaw(raw);
+			return made;
 		}
 	}
 }

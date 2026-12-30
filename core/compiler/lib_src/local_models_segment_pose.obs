@@ -1917,6 +1917,13 @@ estimator->Close();
 				@error := "the yolo-v8-pose decoder expects probabilities, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
 				return Nil;
 			};
+			# under the threshold too, or a detector of broken numbers found nothing: no NaN, and
+			# each point's score a finite one. (An infinite place is refused only where it would be
+			# returned: see the yolo-v8 decoder)
+			if(<>Sound(values, numbers, candidates, classes, points, across)) {
+				@error := "the model gave a place or a score that is not a number";
+				return Nil;
+			};
 
 			people := Vector->New()<Pose>;
 			for(i := 0; i < candidates; i += 1;) {
@@ -1951,6 +1958,20 @@ estimator->Close();
 		# where number 'row' of a candidate lies
 		function : private : At(row : Int, candidate : Int, numbers : Int, candidates : Int, across : Bool) ~ Int {
 			return across ? candidate * numbers + row : row * candidates + candidate;
+		}
+
+		# whether no number is NaN and no point's score is infinite
+		function : native : Sound(values : Float[], numbers : Int, candidates : Int, classes : Int, points : Int,
+				across : Bool) ~ Bool {
+			for(i := 0; i < candidates; i += 1;) {
+				for(k := 0; k < points; k += 1;) {
+					score := values[At(6 + classes + k * 3, i, numbers, candidates, across)];
+					if(<>(score >= -1.0e308 & score <= 1.0e308)) {
+						return false;
+					};
+				};
+			};
+			return Vectors->Numbers(values);
 		}
 
 		# each candidate's likeliest class; false when a score is not a probability

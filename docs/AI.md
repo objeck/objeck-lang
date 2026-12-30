@@ -36,6 +36,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
 - [Remote Inference Servers](#remote-inference-servers)
   - [One interface over both](#one-interface-over-both)
 - [Requests and replies (API.AI)](#requests-and-replies-apiai)
+- [Speech](#speech)
 - [Agents (API.Agent)](#agents-apiagent)
 - [Model Context Protocol (API.MCP)](#model-context-protocol-apimcp)
 - [Retrieval-augmented generation (System.ML.Rag)](#retrieval-augmented-generation-systemmlrag)
@@ -505,7 +506,7 @@ Run open-source models locally. No API key, no data leaves your machine.
 
 **Prerequisites:** [Install Ollama](https://ollama.com) and pull a model: `ollama pull llama3.2`
 
-A model on an Ollama server is `OllamaModel` in `API.AI` (compile with `-lib "@ai_api"`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). Looking after the server (listing, pulling and creating models, speech, Ollama Cloud's search and account) is `API.Ollama` (library `ollama`). Both are on the [library page](libraries/ollama.md), with how to move from the classes `API.Ollama` had for asking a model, which are gone.
+A model on an Ollama server is `OllamaModel` in `API.AI` (compile with `-lib "@ai_api"`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). Looking after the server (listing, pulling and creating models, Ollama Cloud's search and account) is `API.Ollama` (library `ollama`); its speech and transcription are `OllamaSynthesizer` and `OllamaTranscriber` of [Speech](#speech). Both are on the [library page](libraries/ollama.md), with how to move from the classes `API.Ollama` had for asking a model, which are gone.
 
 ```ruby
 use API.AI;
@@ -1020,6 +1021,99 @@ wins over a model's `true`, and a tool's `SetStrict(false)` is sent as that, not
 **One content.** A reply's text and tool calls are its parts read two ways: `GetParts()` has everything in
 order, `GetText()` is the text of its text parts and `GetToolCalls()` the calls the program answers. A call of a
 tool the provider ran is a `hosted_call` part and is not one of them.
+
+## Speech
+
+Speech to text is an `AiTranscriber` and text to speech an `AiSynthesizer`, both in `API.AI` (compile with
+`-lib "@ai_api"`). They work as the models and embedders do: a failed call is a result with a kind, never `Nil`;
+an option a provider can't send fails with kind `UNSUPPORTED` before anything is sent, unless the request has
+`SetLenient(true)`, which leaves it out and names it in `GetDropped()`; a key goes only to its own provider.
+
+```objeck
+use API.AI;
+
+class Speech {
+  function : Main(args : String[]) ~ Nil {
+    synthesizer := AiModels->OpenSynthesizer("gemini:gemini-3.8-flash-tts");
+    said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore"));
+    if(<>said->IsOk()) {
+      said->GetError()->ErrorLine();
+      return;
+    };
+    said->GetAudio()->Save("hello.wav");
+
+    transcriber := AiModels->OpenTranscriber("openai:gpt-transcribe");
+    heard := transcriber->Transcribe(AiAudio->Load("hello.wav"));
+    if(heard->IsOk()) {
+      heard->GetText()->PrintLine();
+    };
+  }
+}
+```
+
+The model names in the example are ones the providers listed when this was written; use ones your account lists. `AiModels` opens
+`openai:`, `gemini:` and `ollama:` with a model's name, and `replay:` with a log's path. The adapters can be made
+directly too, which takes a key: `OpenAITranscriber->New(model, key)`, `GeminiSynthesizer->New(model, key)`.
+`SetEndpoint` points one at a compatible server.
+
+**Audio.** `AiAudio->Load(path)` reads a file and tells its format from its name or its first bytes;
+`AiAudio->Pcm(samples, rate, channels)` takes 16-bit little-endian samples, which are sent as WAV;
+`AiAudio->New(media_type, bytes)` takes bytes you have. `Save(path)` writes it, raw samples as a WAV file when
+the name ends in `.wav`. `ToPart()` puts it in a chat message.
+
+**Transcribing.** `AiTranscribeRequest->New(audio)` takes `SetLanguage`, `SetPrompt`, `SetKeywords`,
+`SetTimestamps` (`SEGMENT` or `WORD`), `SetTranslate`, `SetTemperature`, `SetSeed` and `Set(name, value)` for a
+member of the provider's own. The `AiTranscript` has the text, the language as a short code such as `en` (`IsLanguageDetected` says whether the
+provider found it or was told), segments and words with their times where asked for, the length, the model and
+the token counts.
+
+**Speaking.** `AiSpeechRequest->New(text)` takes `SetVoice`, `SetInstructions` (how to say it), `SetSpeed`,
+`SetFormat` (`"wav"` by default, else `pcm`, `mp3`, `opus`, `aac` or `flac`), `SetSeed` and `Set`. The
+`AiSpeech` has the audio and the voice used.
+
+| Provider | Transcriber takes | Synthesizer takes |
+|---|---|---|
+| `openai` and compatible servers | language, prompt, temperature; keywords with `gpt-transcribe`; timestamps with models other than `gpt-` ones, such as `whisper-1` (which OpenAI shuts down on 2027-02-26) or a compatible server's Whisper | voice (default `alloy`), instructions, speed 0.25 to 4, wav, pcm, mp3, opus, aac, flac |
+| `gemini` | language, prompt, keywords, temperature, seed; no timestamps | voice (default `Kore`), instructions, seed, wav, pcm, mp3, opus; no speed |
+| `ollama` | language, prompt, temperature; WAV audio or raw samples only | voice, wav or pcm |
+| local | `LocalTranscriber`: language, translate, segment timestamps, temperature 0 to 2, seed, `Set("deadline_ms", value)`; WAV, FLAC, MP3 or raw samples | `LocalSynthesizer`: voice, seed, wav or pcm, `Set("temperature", value)` |
+
+The Gemini transcriber is a chat model given a fixed instruction and the recording, not a speech recognition
+service: it can leave words out, reword them or answer what it hears. `GetInstruction()` says what it was told.
+The Gemini synthesizer asks the Interactions API not to store the call. OpenAI has announced shut-down dates for
+its older speech models (see its deprecations page), and `gpt-transcribe` gives no timestamps.
+
+**On this machine.** `LocalSynthesizer` speaks with a Phonon 31M English model folder and `LocalTranscriber` hears
+with a Whisper model folder, both through ONNX Runtime on the CPU (compile with `-lib "@ai_api_local"`); see
+[local models](libraries/local_models.md). Nothing is sent anywhere, and `AiModels` does not open them: make them
+with `New`.
+
+```objeck
+synthesizer := LocalSynthesizer->New("models/phonon-31m-en");
+transcriber := LocalTranscriber->New("models/whisper-base");
+leaving { synthesizer->Close(); transcriber->Close(); };
+if(<>synthesizer->IsOpen()) { synthesizer->GetError()->ErrorLine(); return; };
+if(<>transcriber->IsOpen()) { transcriber->GetError()->ErrorLine(); return; };
+
+said := synthesizer->Speak("Hello from Objeck.");
+if(said->IsOk()) {
+  heard := transcriber->Transcribe(said->GetAudio());
+  if(heard->IsOk()) { heard->GetText()->PrintLine(); };
+};
+```
+
+`LocalTranscriber` refuses a prompt, keywords and word timestamps. It gives segments when the request asks for
+times, each with its average log probability and no-speech probability; nothing is dropped as silence, so judge
+a stray word by those scores. A language the model does not know, or translation on an English-only model, is
+`UNSUPPORTED`; audio that cannot be read is `CONFIG`; a call past its `deadline_ms` is `TIMEOUT`.
+
+**Record and replay.** `SetLog(log)` records each call in an [AiLog](libraries/ai_api.md), and
+`"replay:path"` or a loaded log answers it again without the provider or the model. A `transcribe` event holds the
+audio's type, size and salted SHA-256, never the recording. A `speak` event holds the speech itself, so a log grows
+by about 96 KB a second of 24 kHz audio, and the 256 MiB a log may load is about 46 minutes. Speech that holds a
+registered key or key-shaped bytes is not kept, and its call can't be replayed. A transcript is masked as other
+replies are: masking does not look inside the recording, so don't send audio that has secrets spoken in it to a
+log you will share.
 
 ## Agents (API.Agent)
 
@@ -3795,6 +3889,8 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Chat completion | `OpenAIModel`, `OpenAIChatModel` | `@ai_api` | OpenAI |
 | Vision (image input) | `OpenAIModel` + `AiPart->Image` | `@ai_api` | OpenAI |
 | Realtime audio | `Realtime` | `openai` | OpenAI |
+| Speech to text and back | `AiTranscriber`, `AiSynthesizer` | `@ai_api` | The provider's, or None for Ollama |
+| Text to speech on this machine | `LocalSynthesizer` | `@ai_api_local` | None |
 | Image generation | `Image` | `openai` | OpenAI |
 | Text embeddings | `OpenAIEmbedder` | `@ai_api` | OpenAI |
 | Content moderation | `Moderation` | `openai` | OpenAI |

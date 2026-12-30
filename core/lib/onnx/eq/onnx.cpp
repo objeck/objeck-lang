@@ -314,8 +314,8 @@ extern "C" {
                   APITools_SetIntValue(context, 0, 0);
                   return;
                }
-               ep_key = key;
-               requested_ep = value;
+               ep_key = std::move(key);
+               requested_ep = std::move(value);
             }
             else {
                provider_options[key] = value;
@@ -862,6 +862,28 @@ extern "C" {
 #endif
    void onnx_generator_whisper_rules(VMContext& context) {
       generator_whisper_rules(context);
+   }
+
+   // A decoder with cross attention (token_generator.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_start_encoded(VMContext& context) {
+      generator_start_encoded(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_log_probability(VMContext& context) {
+      generator_log_probability(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_prompt_probabilities(VMContext& context) {
+      generator_prompt_probabilities(context);
    }
 
    // Local speech output (voice_generator.h)

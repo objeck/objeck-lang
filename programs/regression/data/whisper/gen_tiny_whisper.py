@@ -53,6 +53,11 @@ are empty tensors of shape [0, heads, 1, size] (optimum.onnx.graph_transformatio
 ._unify_onnx_outputs: the first dynamic axis 0, the others 1). A generator must keep the
 encoder tensors of the first pass and feed those.
 
+hi.flac and hi.mp3 are hi.wav as another encoder writes it, made once with ffmpeg:
+
+    ffmpeg -i hi.wav -map_metadata -1 -fflags +bitexact -flags:a +bitexact -c:a flac hi.flac
+    ffmpeg -i hi.wav -map_metadata -1 -fflags +bitexact -flags:a +bitexact -c:a libmp3lame -b:a 64k hi.mp3
+
     python gen_tiny_whisper.py           # needs the onnx package (and numpy)
     python gen_tiny_whisper.py --check   # and runs them: needs onnxruntime, torch, transformers
 

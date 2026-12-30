@@ -1,0 +1,811 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,json,cipher,misc
+#~
+API.AI speech: AiAudio, the cloud transcribers and synthesizers against a local stub server (no key of
+a provider's, no network beyond loopback), their error replies and bad input, and recording and replaying
+their calls in an AiLog. Every transcriber and synthesizer here is given a loopback endpoint, so a key in
+the environment is never read for one.
+~#
+
+use Collection, Data.JSON, API.AI, System.IO.Net, System.IO.Filesystem, System.Concurrency;
+
+# a request the stub server got
+class Seen {
+	@line : String;
+	@headers : String;
+	@body : Byte[];
+
+	New(line : String, headers : String, body : Byte[]) {
+		@line := line;
+		@headers := headers;
+		@body := body;
+	}
+
+	method : public : GetLine() ~ String {
+		return @line;
+	}
+
+	method : public : GetHeaders() ~ String {
+		return @headers;
+	}
+
+	method : public : GetBody() ~ Byte[] {
+		return @body;
+	}
+}
+
+# a reply to give, in the order they are queued
+class Reply {
+	@code : Int;
+	@type : String;
+	@body : Byte[];
+
+	New(code : Int, type : String, body : Byte[]) {
+		@code := code;
+		@type := type;
+		@body := body;
+	}
+
+	method : public : GetCode() ~ Int {
+		return @code;
+	}
+
+	method : public : GetType() ~ String {
+		return @type;
+	}
+
+	method : public : GetBody() ~ Byte[] {
+		return @body;
+	}
+}
+
+class Stub from Thread {
+	@server : TCPSocketServer;
+	@replies : Vector<Reply>;
+	@seen : Vector<Seen>;
+	@next : Int;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+		@replies := Vector->New()<Reply>;
+		@seen := Vector->New()<Seen>;
+	}
+
+	method : public : Push(code : Int, type : String, body : Byte[]) ~ Nil {
+		@replies->AddBack(Reply->New(code, type, body));
+	}
+
+	method : public : Count() ~ Int {
+		return @seen->Size();
+	}
+
+	method : public : Last() ~ Seen {
+		return @seen->Get(@seen->Size() - 1);
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		open := Vector->New()<TCPSocket>;
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Serve(client);
+			open->AddBack(client);
+		};
+	}
+
+	method : private : Serve(client : TCPSocket) ~ Nil {
+		length := 0;
+		first := client->ReadLine();
+		headers := String->New();
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			headers->Append(line);
+			headers->Append('\n');
+			lower := line->ToLower();
+			if(lower->StartsWith("content-length:")) {
+				length := lower->SubString(15, lower->Size() - 15)->Trim()->ToInt();
+			};
+			line := client->ReadLine();
+		};
+		buffer := Byte->New[length];
+		total := 0;
+		read := 1;
+		while(total < length & read > 0) {
+			read := client->ReadBuffer(total, length - total, buffer);
+			total += read > 0 ? read : 0;
+		};
+		@seen->AddBack(Seen->New(first, headers, buffer));
+
+		if(@next >= @replies->Size()) {
+			return;
+		};
+		reply := @replies->Get(@next);
+		@next += 1;
+		code := reply->GetCode();
+		type := reply->GetType();
+		body := reply->GetBody();
+		size := body->Size();
+		client->WriteString("HTTP/1.1 {$code} X\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+		if(size > 0) {
+			client->WriteBuffer(body);
+		};
+	}
+}
+
+class AiSpeechTest {
+	@checks : static : Int;
+	@failures : static : Int;
+	@stub : static : Stub;
+	@base : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(8)) {
+			"cannot listen"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		@base := "http://127.0.0.1:{$port}";
+		@stub := Stub->New(server);
+		@stub->Execute(Nil);
+
+		Audio();
+		Factory();
+		BadInput();
+		OpenAi();
+		Ollama();
+		Gemini();
+		Errors();
+		Keys();
+		Recording();
+		Secrets();
+
+		Directory->Delete("ai_speech_test.tmp");
+		if(@failures = 0) {
+			"PASS: AI speech ({$@checks} checks)"->PrintLine();
+		}
+		else {
+			"FAIL: AI speech: {$@failures} of {$@checks}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Runtime->Exit(0);
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		Check(name, ok, "");
+	}
+
+	function : Check(name : String, ok : Bool, said : String) ~ Nil {
+		@checks += 1;
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}: {$said}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		return a <> Nil & b <> Nil & a->Equals(b);
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	function : Text(data : Byte[]) ~ String {
+		# each byte as one character, so that a multipart body with audio in it can be searched
+		out := String->New();
+		each(i : data) {
+			c := data[i]->As(Int) and 255;
+			out->Append(c = 0 ? '.' : c->As(Char));
+		};
+		return out;
+	}
+
+	function : Sent() ~ String {
+		return Text(@stub->Last()->GetBody());
+	}
+
+	function : SentJson() ~ JsonElement {
+		return JsonParser->TextToElement(@stub->Last()->GetBody()->ToString());
+	}
+
+	function : At(json : JsonElement, path : String) ~ String {
+		steps := path->Split("/");
+		each(i : steps) {
+			if(json = Nil) {
+				return Nil;
+			};
+			if(json->GetType() = JsonElement->JsonType->ARRAY) {
+				json := json->Get(steps[i]->ToInt());
+			}
+			else {
+				json := json->Get(steps[i]);
+			};
+		};
+		if(json = Nil) {
+			return Nil;
+		};
+		if(json->GetType() = JsonElement->JsonType->STRING) {
+			return json->GetString();
+		};
+		return json->ToString();
+	}
+
+	function : Push(type : String, body : String) ~ Nil {
+		@stub->Push(200, type, body->ToByteArray());
+	}
+
+	function : Endpoint(path : String) ~ AiEndpoint {
+		return AiEndpoint->New("{$@base}{$path}")->SetRetries(0)->SetTimeoutMs(20000);
+	}
+
+	# 'count' samples of one channel at 16 kHz
+	function : Samples(count : Int) ~ Byte[] {
+		data := Byte->New[count * 2];
+		each(i : data) {
+			data[i] := (i % 120)->As(Byte);
+		};
+		return data;
+	}
+
+	function : Clip() ~ AiAudio {
+		return AiAudio->Pcm(Samples(16000), 16000, 1);
+	}
+
+	function : Wav() ~ Byte[] {
+		return Clip()->ToWav();
+	}
+
+	function : Equal(a : Byte[], b : Byte[]) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return false;
+		};
+		if(a->Size() <> b->Size()) {
+			return false;
+		};
+		each(i : a) {
+			if(a[i] <> b[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Base64(data : Byte[]) ~ String {
+		return Cipher.Encrypt->Base64(data)->ReplaceAll("\n", "")->ReplaceAll("\r", "");
+	}
+
+	function : Audio() ~ Nil {
+		"-- AiAudio"->PrintLine();
+		clip := Clip();
+		Check("samples say their rate and length", clip->GetSampleRate() = 16000 & clip->GetChannels() = 1 & clip->GetDurationMs() = 1000
+			& Same(clip->GetMediaType(), "audio/pcm"));
+		wav := clip->ToWav();
+		Check("samples become a WAV file", wav->Size() = 32044);
+		read := AiAudio->New(Nil, wav);
+		Check("a WAV file is told from its bytes", Same(read->GetMediaType(), "audio/wav") & read->GetSampleRate() = 16000
+			& read->GetChannels() = 1 & read->GetDurationMs() = 1000);
+		Check("and is given back as it is", Equal(read->ToWav(), wav));
+
+		# a server streaming a WAV file can't know its sizes
+		streamed := Byte->New[wav->Size()];
+		Runtime->Copy(streamed, 0, wav, 0, wav->Size());
+		each(i : 4) {
+			streamed[4 + i] := 255->As(Byte);
+			streamed[40 + i] := 255->As(Byte);
+		};
+		lying := AiAudio->New("audio/wav", streamed);
+		Check("sizes that lie mean the rest of the file", lying->GetDurationMs() = 1000);
+		Check("and are put right", Equal(lying->ToWav(), wav));
+
+		# cut short in the header, and nonsense in it
+		each(i : 45) {
+			part := Byte->New[i];
+			Runtime->Copy(part, 0, wav, 0, i);
+			cut := AiAudio->New("audio/wav", part);
+			cut->ToWav();
+			cut->GetDurationMs();
+		};
+		Check("a WAV file cut anywhere in its header is read without fault", true);
+		broken := Byte->New[64];
+		Runtime->Copy(broken, 0, wav, 0, 16);
+		each(i : 48) {
+			broken[16 + i] := 255->As(Byte);
+		};
+		odd := AiAudio->New("audio/wav", broken);
+		Check("a header of nonsense says nothing", odd->GetSampleRate() = 0 & odd->GetDurationMs() = 0 & odd->ToWav() = Nil);
+
+		Check("no samples, a half sample, or a rate or channel count out of range is no audio",
+			AiAudio->Pcm(Nil, 16000, 1) = Nil & AiAudio->Pcm(Byte->New[0], 16000, 1) = Nil & AiAudio->Pcm(Byte->New[3], 16000, 1) = Nil
+			& AiAudio->Pcm(Byte->New[2], 0, 1) = Nil & AiAudio->Pcm(Byte->New[2], 16000, 0) = Nil & AiAudio->Pcm(Byte->New[2], 500000, 1) = Nil
+			& AiAudio->Pcm(Byte->New[2], 16000, 2) = Nil);
+
+		Check("an MP3 is told from its bytes", Same(AiAudio->New(Nil, "ID3....."->ToByteArray())->GetMediaType(), "audio/mpeg"));
+		Check("and FLAC and Ogg", Same(AiAudio->New(Nil, "fLaC...."->ToByteArray())->GetMediaType(), "audio/flac")
+			& Same(AiAudio->New(Nil, "OggS...."->ToByteArray())->GetMediaType(), "audio/ogg"));
+		mp3 := AiAudio->New("audio/mpeg", "ID3....."->ToByteArray());
+		Check("another format says no rate or length", mp3->GetSampleRate() = 0 & mp3->GetDurationMs() = 0 & mp3->ToWav() = Nil);
+
+		Directory->Create("ai_speech_test.tmp");
+		Check("samples are saved as a WAV file under .wav", clip->Save("ai_speech_test.tmp/a.wav"));
+		loaded := AiAudio->Load("ai_speech_test.tmp/a.wav");
+		Check("and load as one", loaded <> Nil & Equal(loaded->GetData(), wav));
+		Check("and as samples elsewhere", clip->Save("ai_speech_test.tmp/a.raw") & FileReader->ReadBinaryFile("ai_speech_test.tmp/a.raw")->Size() = 32000);
+		Check("a file that is not there, or empty, or no name, is no audio", AiAudio->Load("ai_speech_test.tmp/none.wav") = Nil
+			& AiAudio->Load(Nil) = Nil);
+		File->Delete("ai_speech_test.tmp/a.wav");
+		File->Delete("ai_speech_test.tmp/a.raw");
+
+		part := clip->ToPart();
+		Check("a chat part holds samples as WAV", Same(part->GetMediaType(), "audio/wav") & Equal(part->GetData(), wav));
+	}
+
+	function : Factory() ~ Nil {
+		"-- the factory"->PrintLine();
+		Check("openai, gemini and ollama transcribers", Same(AiModels->OpenTranscriber("openai:gpt-transcribe")->GetName(), "openai")
+			& Same(AiModels->OpenTranscriber("gemini:gemini-3.8-flash")->GetName(), "gemini")
+			& Same(AiModels->OpenTranscriber("ollama:gemma4:e2b")->GetName(), "ollama"));
+		Check("and synthesizers", Same(AiModels->OpenSynthesizer("openai:m")->GetName(), "openai")
+			& Same(AiModels->OpenSynthesizer("gemini:gemini-3.8-flash-tts")->GetName(), "gemini")
+			& Same(AiModels->OpenSynthesizer("ollama:phonon")->GetName(), "ollama"));
+		Check("an unknown provider, no model or no log is Nil", AiModels->OpenTranscriber("anthropic:x") = Nil
+			& AiModels->OpenTranscriber("openai:") = Nil & AiModels->OpenTranscriber(Nil) = Nil & AiModels->OpenSynthesizer("phonon") = Nil
+			& AiModels->OpenTranscriber("replay:ai_speech_test.tmp/none.log") = Nil);
+	}
+
+	function : BadInput() ~ Nil {
+		"-- requests that are refused before anything is sent"->PrintLine();
+		before := @stub->Count();
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		audio : AiAudio;
+		heard := transcriber->Transcribe(audio);
+		Check("no audio", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		heard := transcriber->Transcribe(AiAudio->New("audio/wav", Nil));
+		Check("empty audio", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		request : AiTranscribeRequest;
+		Check("no request", transcriber->Transcribe(request)->GetKind() = AiStatus->Kind->CONFIG);
+
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT));
+		Check("timestamps of gpt-transcribe", heard->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(heard->GetError(), "timestamps"), heard->GetError());
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTranslate(true)->SetSeed(3));
+		Check("translation and a seed", heard->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(heard->GetError(), "translate, seed"), heard->GetError());
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTemperature(1.5));
+		Check("a temperature over 1", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetKeywords(["a<b"]));
+		Check("a keyword OpenAI refuses", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("model", JsonElement->New("x")));
+		Check("Set can't replace the model", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		said := synthesizer->Speak("   ");
+		Check("no text", said->GetKind() = AiStatus->Kind->CONFIG & said->GetAudio() = Nil, said->GetError());
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetSpeed(5.0));
+		Check("a speed over 4", said->GetKind() = AiStatus->Kind->CONFIG, said->GetError());
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("ogg"));
+		Check("a format no synthesizer names", said->GetKind() = AiStatus->Kind->CONFIG, said->GetError());
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetSeed(1));
+		Check("a seed", said->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(said->GetError(), "seed"), said->GetError());
+
+		ollama := OllamaSynthesizer->New("phonon");
+		ollama->SetEndpoint(Endpoint(""));
+		said := ollama->Speak(AiSpeechRequest->New("hi")->SetSpeed(2.0)->SetInstructions("slow"));
+		Check("ollama has no speed or instructions", said->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(said->GetError(), "instructions, speed"), said->GetError());
+		said := ollama->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3"));
+		Check("or MP3", said->GetKind() = AiStatus->Kind->UNSUPPORTED, said->GetError());
+		hears := OllamaTranscriber->New("m");
+		hears->SetEndpoint(Endpoint(""));
+		heard := hears->Transcribe(AiAudio->New("audio/mpeg", "ID3....."->ToByteArray()));
+		Check("ollama takes WAV alone", heard->GetKind() = AiStatus->Kind->UNSUPPORTED, heard->GetError());
+
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetSpeed(2.0));
+		Check("gemini has no speed", said->GetKind() = AiStatus->Kind->UNSUPPORTED, said->GetError());
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat("flac"));
+		Check("or FLAC", said->GetKind() = AiStatus->Kind->UNSUPPORTED, said->GetError());
+		unnamed := OpenAITranscriber->New("", "test-key");
+		unnamed->SetEndpoint(Endpoint("/v1"));
+		Check("no model", unnamed->Transcribe(Clip())->GetKind() = AiStatus->Kind->CONFIG);
+
+		Check("and nothing was sent", @stub->Count() = before);
+		Check("Supports names what is taken", transcriber->Supports("keywords") & <>transcriber->Supports("timestamps")
+			& transcriber->Supports("set:anything") & <>transcriber->Supports(Nil));
+	}
+
+	function : OpenAi() ~ Nil {
+		"-- OpenAI"->PrintLine();
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		Push("application/json", "{\"text\":\"hello objeck\",\"languages\":[{\"code\":\"en\"}],\"usage\":{\"type\":\"tokens\",\"input_tokens\":12,\"output_tokens\":3}}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->SetPrompt("A support call")->SetKeywords(["Objeck", "obc"]));
+		Check("a transcript", heard->IsOk() & Same(heard->GetText(), "hello objeck"), heard->GetError());
+		Check("its language was given, not found", Same(heard->GetLanguage(), "en") & <>heard->IsLanguageDetected());
+		Check("its usage and model", heard->GetInputTokens() = 12 & heard->GetOutputTokens() = 3 & Same(heard->GetModel(), "gpt-transcribe")
+			& heard->GetHttpStatus() = 200 & heard->GetRaw() <> Nil);
+		line := @stub->Last()->GetLine();
+		Check("POST /v1/audio/transcriptions", Has(line, "POST /v1/audio/transcriptions "), line);
+		headers := @stub->Last()->GetHeaders()->ToLower();
+		Check("the key and multipart", Has(headers, "authorization: bearer test-key") & Has(headers, "multipart/form-data; boundary="), headers);
+		sent := Sent();
+		Check("model, languages, prompt and keywords", Has(sent, "name=\"model\"\r\n\r\ngpt-transcribe")
+			& Has(sent, "name=\"languages[]\"\r\n\r\nen") & <>Has(sent, "name=\"language\"")
+			& Has(sent, "name=\"prompt\"\r\n\r\nA support call") & Has(sent, "name=\"keywords[]\"\r\n\r\nObjeck")
+			& Has(sent, "name=\"keywords[]\"\r\n\r\nobc"));
+		Check("samples go as a WAV file", Has(sent, "filename=\"audio.wav\"") & Has(sent, "Content-Type: audio/wav") & Has(sent, "RIFF"));
+		Check("no response_format or timestamps were asked for", <>Has(sent, "response_format") & <>Has(sent, "timestamp"));
+
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		Push("application/json", "{\"task\":\"transcribe\",\"language\":\"english\",\"duration\":1.5,\"text\":\"hi there\",\"segments\":[{\"id\":0,\"start\":0.0,\"end\":1.5,\"text\":\" hi there\",\"avg_logprob\":-0.25,\"no_speech_prob\":0.01}],\"words\":[{\"word\":\"hi\",\"start\":0.0,\"end\":0.5},{\"word\":\"there\",\"start\":0.5,\"end\":1.25}]}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->WORD)->SetLanguage("en")->SetTemperature(0.2));
+		sent := Sent();
+		Check("whisper asks verbose_json with both granularities", Has(sent, "name=\"response_format\"\r\n\r\nverbose_json")
+			& Has(sent, "name=\"timestamp_granularities[]\"\r\n\r\nsegment") & Has(sent, "name=\"timestamp_granularities[]\"\r\n\r\nword")
+			& Has(sent, "name=\"language\"\r\n\r\nen") & Has(sent, "name=\"temperature\"\r\n\r\n0.2"));
+		Check("segments and words with their times", heard->IsOk() & heard->GetSegments()->Size() = 1 & heard->GetWords()->Size() = 2
+			& heard->GetDurationMs() = 1500, heard->GetError());
+		Check("a language name is given as its code", Same(heard->GetLanguage(), "en"), heard->GetLanguage());
+		named := AiTranscript->New();
+		named->SetLanguage("Haitian Creole", true);
+		Check("a name of two words, in any case", Same(named->GetLanguage(), "ht"), named->GetLanguage());
+		named->SetLanguage("pt-BR", true);
+		Check("what has no known name is kept", Same(named->GetLanguage(), "pt-BR"), named->GetLanguage());
+		named->SetLanguage("", false);
+		Check("an empty value is kept", Same(named->GetLanguage(), ""));
+		named->SetLanguage(Nil, false);
+		Check("and Nil stays Nil", named->GetLanguage() = Nil);
+		if(heard->IsOk() & heard->GetSegments()->Size() = 1 & heard->GetWords()->Size() = 2) {
+			segment := heard->GetSegments()->Get(0);
+			Check("a segment", segment->GetStartMs() = 0 & segment->GetEndMs() = 1500 & Same(segment->GetText(), " hi there")
+				& segment->HasLogProbability() & segment->GetLogProbability() < -0.2 & segment->HasNoSpeechProbability());
+			word := heard->GetWords()->Get(1);
+			Check("a word", word->GetStartMs() = 500 & word->GetEndMs() = 1250 & Same(word->GetText(), "there") & <>word->HasLogProbability());
+		};
+
+		Push("application/json", "{\"text\":\"spoken\"}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT));
+		Check("a reply without the segments asked for fails", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->WORD)->SetSeed(1)->SetLenient(true));
+		dropped := heard->GetDropped();
+		Check("a lenient call leaves out what it can't do and says so", heard->IsOk() & dropped->Size() = 3, "{$(dropped->Size())}");
+		Check("and does not send it", <>Has(Sent(), "timestamp"));
+
+		synthesizer := OpenAISynthesizer->New("speech-model", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		@stub->Push(200, "application/octet-stream", Wav());
+		said := synthesizer->Speak("Hello there");
+		Check("speech", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/wav") & said->GetAudio()->GetDurationMs() = 1000, said->GetError());
+		Check("the default voice is sent and reported", Same(said->GetVoice(), "alloy") & Same(said->GetModel(), "speech-model"));
+		Check("POST /v1/audio/speech", Has(@stub->Last()->GetLine(), "POST /v1/audio/speech "));
+		body := SentJson();
+		Check("model, input, voice and WAV", Same(At(body, "model"), "speech-model") & Same(At(body, "input"), "Hello there")
+			& Same(At(body, "voice"), "alloy") & Same(At(body, "response_format"), "wav") & At(body, "speed") = Nil, Sent());
+
+		@stub->Push(200, "audio/mpeg", "ID3 audio"->ToByteArray());
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetVoice("marin")->SetFormat("MP3")->SetSpeed(1.25)->SetInstructions("calm"));
+		body := SentJson();
+		Check("the options", Same(At(body, "voice"), "marin") & Same(At(body, "response_format"), "mp3") & Same(At(body, "speed"), "1.25")
+			& Same(At(body, "instructions"), "calm"), Sent());
+		Check("MP3 speech", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/mpeg") & Same(said->GetVoice(), "marin"), said->GetError());
+
+		@stub->Push(200, "audio/pcm", Samples(2400));
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm"));
+		Check("raw samples are 24 kHz", said->IsOk() & said->GetAudio()->GetSampleRate() = 24000 & said->GetAudio()->GetDurationMs() = 100, said->GetError());
+	}
+
+	function : Ollama() ~ Nil {
+		"-- Ollama"->PrintLine();
+		transcriber := OllamaTranscriber->New("gemma4:e2b");
+		transcriber->SetEndpoint(Endpoint(""));
+		Push("application/json", "{\"text\":\"guten tag\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("de")->SetPrompt("Names: Objeck"));
+		sent := Sent();
+		Check("a transcript", heard->IsOk() & Same(heard->GetText(), "guten tag") & Same(heard->GetLanguage(), "de"), heard->GetError());
+		Check("POST /v1/audio/transcriptions", Has(@stub->Last()->GetLine(), "POST /v1/audio/transcriptions "));
+		Check("model, language, prompt and file, no key", Has(sent, "name=\"model\"\r\n\r\ngemma4:e2b") & Has(sent, "name=\"language\"\r\n\r\nde")
+			& Has(sent, "name=\"prompt\"\r\n\r\nNames: Objeck") & Has(sent, "filename=\"audio.wav\"")
+			& <>Has(@stub->Last()->GetHeaders()->ToLower(), "authorization"));
+
+		synthesizer := OllamaSynthesizer->New("phonon");
+		synthesizer->SetEndpoint(Endpoint(""));
+		# as Ollama streams a WAV file: sizes it could not know
+		streamed := Wav();
+		each(i : 4) {
+			streamed[4 + i] := 255->As(Byte);
+			streamed[40 + i] := 255->As(Byte);
+		};
+		@stub->Push(200, "audio/wav", streamed);
+		said := synthesizer->Speak("Hello.");
+		Check("speech with its sizes put right", said->IsOk() & Equal(said->GetAudio()->GetData(), Wav()) & said->GetVoice() = Nil, said->GetError());
+		body := SentJson();
+		Check("no voice is sent unless one is named", At(body, "voice") = Nil & Same(At(body, "response_format"), "wav")
+			& Has(@stub->Last()->GetLine(), "POST /v1/audio/speech "), Sent());
+	}
+
+	function : Gemini() ~ Nil {
+		"-- Gemini"->PrintLine();
+		transcriber := GeminiTranscriber->New("gemini-3.8-flash", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1beta"));
+		Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" hello objeck\\n\"}]},\"finishReason\":\"STOP\"}],\"modelVersion\":\"gemini-3.8-flash-001\",\"responseId\":\"r1\",\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":4}}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->SetKeywords(["Objeck"]));
+		Check("a transcript", heard->IsOk() & Same(heard->GetText(), "hello objeck"), heard->GetError());
+		Check("its model, id and usage", Same(heard->GetModel(), "gemini-3.8-flash-001") & Same(heard->GetId(), "r1") & heard->GetInputTokens() = 40);
+		Check("the instruction is on the transcript", Has(heard->GetInstruction(), "Transcribe the speech") & Has(heard->GetInstruction(), "Objeck")
+			& Has(heard->GetInstruction(), "'en'"), heard->GetInstruction());
+		Check("generateContent with the key in its header", Has(@stub->Last()->GetLine(), "POST /v1beta/models/gemini-3.8-flash:generateContent ")
+			& Has(@stub->Last()->GetHeaders()->ToLower(), "x-goog-api-key: test-key"), @stub->Last()->GetLine());
+		body := SentJson();
+		Check("the instruction and the audio are sent", Has(At(body, "contents/0/parts/0/text"), "Transcribe the speech")
+			& Same(At(body, "contents/0/parts/1/inlineData/mimeType"), "audio/wav")
+			& Same(At(body, "contents/0/parts/1/inlineData/data"), Base64(Wav())), Sent()->SubString(0, 200));
+
+		Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hello ob\"}]},\"finishReason\":\"MAX_TOKENS\"}]}");
+		heard := transcriber->Transcribe(Clip());
+		Check("a transcript that was cut off fails", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+
+		synthesizer := GeminiSynthesizer->New("gemini-3.8-flash-tts", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1beta"));
+		wav := Base64(Wav());
+		Push("application/json", "{\"id\":\"int_1\",\"status\":\"completed\",\"model\":\"gemini-3.8-flash-tts\",\"steps\":[{\"type\":\"thought\"},{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"mime_type\":\"audio/wav\",\"data\":\"{$wav}\"}]}],\"usage\":{\"total_input_tokens\":5,\"total_output_tokens\":50}}");
+		said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetInstructions("cheerful")->SetSeed(7));
+		Check("speech", said->IsOk() & Equal(said->GetAudio()->GetData(), Wav()), said->GetError());
+		Check("the default voice, id and usage", Same(said->GetVoice(), "Kore") & Same(said->GetId(), "int_1") & said->GetOutputTokens() = 50);
+		Check("POST interactions with the key", Has(@stub->Last()->GetLine(), "POST /v1beta/interactions ")
+			& Has(@stub->Last()->GetHeaders()->ToLower(), "x-goog-api-key: test-key"), @stub->Last()->GetLine());
+		body := SentJson();
+		Check("text, style, voice, format, seed and no storing", Same(At(body, "input/0/type"), "user_input")
+			& Same(At(body, "input/0/content/0/text"), "Hello there")
+			& Same(At(body, "input/0/content/0/annotations/0/type"), "speech_metadata")
+			& Same(At(body, "input/0/content/0/annotations/0/style"), "cheerful")
+			& Same(At(body, "generation_config/speech_config/0/voice"), "Kore") & Same(At(body, "generation_config/seed"), "7")
+			& Same(At(body, "response_format/type"), "audio") & Same(At(body, "response_format/mime_type"), "audio/wav")
+			& Same(At(body, "store"), "false"), Sent());
+
+		raw := Base64(Samples(2400));
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"mime_type\":\"audio/l16;rate=24000\",\"data\":\"{$raw}\"}]}]}");
+		said := synthesizer->Speak(AiSpeechRequest->New("Hi")->SetVoice("Puck"));
+		Check("raw samples are given a WAV header", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/wav")
+			& said->GetAudio()->GetSampleRate() = 24000 & said->GetAudio()->GetDurationMs() = 100 & Same(said->GetVoice(), "Puck"), said->GetError());
+		Check("no style without instructions", At(SentJson(), "input/0/content/0/annotations") = Nil);
+
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$wav}\"}]}]}");
+		said := synthesizer->Speak(AiSpeechRequest->New("Hi")->SetFormat("pcm"));
+		Check("samples are taken out of a WAV file", said->IsOk() & Equal(said->GetAudio()->GetData(), Clip()->GetData())
+			& Same(said->GetAudio()->GetMediaType(), "audio/pcm"), said->GetError());
+
+		Push("application/json", "{\"status\":\"failed\",\"steps\":[]}");
+		said := synthesizer->Speak("Hi");
+		Check("a failed interaction", said->GetKind() = AiStatus->Kind->PROTOCOL & Has(said->GetError(), "failed"), said->GetError());
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}]}");
+		said := synthesizer->Speak("Hi");
+		Check("a reply with no audio", said->GetKind() = AiStatus->Kind->PROTOCOL, said->GetError());
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"not base64!\"}]}]}");
+		said := synthesizer->Speak("Hi");
+		Check("audio that is not base64", said->GetKind() = AiStatus->Kind->PROTOCOL, said->GetError());
+	}
+
+	function : Errors() ~ Nil {
+		"-- error replies"->PrintLine();
+		key := "sk-fake-aaaaaaaaaaaaaaa";
+		transcriber := OpenAITranscriber->New("gpt-transcribe", key);
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		synthesizer := OpenAISynthesizer->New("m", key);
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"Incorrect key {$key}\",\"type\":\"invalid_request_error\"}}"->ToByteArray());
+		heard := transcriber->Transcribe(Clip());
+		Check("a refused transcription", heard->GetKind() = AiStatus->Kind->HTTP & heard->GetHttpStatus() = 401 & <>Has(heard->GetError(), key)
+			& Has(heard->GetError(), "Incorrect key"), heard->GetError());
+		@stub->Push(400, "application/json", "{\"error\":{\"message\":\"bad voice {$key}\"}}"->ToByteArray());
+		said := synthesizer->Speak("hi");
+		Check("a refused synthesis", said->GetKind() = AiStatus->Kind->HTTP & said->GetHttpStatus() = 400 & <>Has(said->GetError(), key)
+			& said->GetAudio() = Nil, said->GetError());
+		Push("application/json", "{\"error\":{\"message\":\"no\"}}");
+		said := synthesizer->Speak("hi");
+		Check("an error under a success status is not audio", said->GetKind() = AiStatus->Kind->PROTOCOL & Has(said->GetError(), "no"), said->GetError());
+		Push("audio/mpeg", "");
+		said := synthesizer->Speak("hi");
+		Check("nor is nothing", said->GetKind() = AiStatus->Kind->PROTOCOL, said->GetError());
+		Push("text/html", "<html>portal</html>");
+		said := synthesizer->Speak("hi");
+		Check("nor is a web page", said->GetKind() = AiStatus->Kind->PROTOCOL, said->GetError());
+		Push("audio/wav", "garbage");
+		said := synthesizer->Speak("hi");
+		Check("nor is something that is no WAV file", said->GetKind() = AiStatus->Kind->PROTOCOL, said->GetError());
+		Push("application/json", "not json");
+		heard := transcriber->Transcribe(Clip());
+		Check("a transcript that is not JSON", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+		Push("application/json", "{\"no\":\"text\"}");
+		heard := transcriber->Transcribe(Clip());
+		Check("or has no text", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+		Push("application/json", "{\"text\":\"a\",\"text\":\"b\"}");
+		heard := transcriber->Transcribe(Clip());
+		Check("or a member twice", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+
+		nowhere := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		nowhere->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1/v1")->SetRetries(0)->SetTimeoutMs(5000));
+		heard := nowhere->Transcribe(Clip());
+		Check("no server", heard->IsOk() = false & (heard->GetKind() = AiStatus->Kind->TRANSPORT | heard->GetKind() = AiStatus->Kind->TIMEOUT), heard->GetError());
+	}
+
+	function : Keys() ~ Nil {
+		"-- a key goes only where it may"->PrintLine();
+		before := @stub->Count();
+		remote := AiEndpoint->New("http://speech.gateway.invalid/v1")->SetRetries(0)->SetTimeoutMs(5000);
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "sk-remote-1Aa2Bb3Cc4Dd5");
+		transcriber->SetEndpoint(remote);
+		heard := transcriber->Transcribe(Clip());
+		Check("a key does not go over plain http to another machine", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		synthesizer := GeminiSynthesizer->New("m", "AIzaRemote0123456789abcdefg");
+		synthesizer->SetEndpoint(remote);
+		said := synthesizer->Speak("hi");
+		Check("nor does Gemini's", said->GetKind() = AiStatus->Kind->CONFIG, said->GetError());
+		hears := GeminiTranscriber->New("m", "AIzaRemote0123456789abcdefg");
+		hears->SetEndpoint(remote);
+		heard := hears->Transcribe(Clip());
+		Check("nor the transcriber's", heard->GetKind() = AiStatus->Kind->CONFIG, heard->GetError());
+		Check("and nothing was sent", @stub->Count() = before);
+	}
+
+	function : Recording() ~ Nil {
+		"-- record and replay"->PrintLine();
+		path := "ai_speech_test.tmp/speech.log";
+		Directory->Create("ai_speech_test.tmp");
+		File->Delete(path);
+		log := AiLog->New();
+		transcriber := OpenAITranscriber->New("whisper-1", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		transcriber->SetLog(log);
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		synthesizer->SetLog(log);
+
+		Push("application/json", "{\"language\":\"english\",\"duration\":1.0,\"text\":\"first words\",\"segments\":[{\"start\":0.0,\"end\":1.0,\"text\":\"first words\",\"avg_logprob\":-0.5,\"no_speech_prob\":0.125}]}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->SetPrompt("test"));
+		@stub->Push(200, "audio/wav", Wav());
+		said := synthesizer->Speak("Hello there");
+		@stub->Push(429, "application/json", "{\"error\":{\"message\":\"slow down\"}}"->ToByteArray());
+		refused := synthesizer->Speak("Again");
+		Check("recorded", heard->IsOk() & said->IsOk() & <>refused->IsOk() & log->Size() = 3, "{$(log->Size())}");
+		Check("saved", log->Save(path));
+
+		text := FileReader->ReadFile(path);
+		Check("a transcribe and two speak events", Has(text, "\"event\":\"transcribe\"") & Has(text, "\"event\":\"speak\""));
+		Check("the recording is not in the log", <>Has(text, Base64(Wav())) & Has(text, "digest"));
+		Check("the speech is, in hex", Has(text, "\"audio\":\"52494646"));
+		Check("and no key", <>Has(text, "test-key"));
+
+		before := @stub->Count();
+		hears := AiModels->OpenTranscriber("replay:{$path}");
+		speaks := AiModels->OpenSynthesizer("replay:{$path}");
+		Check("replay:path opens both", hears <> Nil & speaks <> Nil);
+		if(hears <> Nil & speaks <> Nil) {
+			again := hears->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->SetPrompt("test"));
+			Check("the transcript replays", again->IsOk() & Same(again->GetText(), "first words") & Same(again->GetLanguage(), "en")
+				& again->IsLanguageDetected() & again->GetSegments()->Size() = 1 & again->GetDurationMs() = 1000, again->GetError());
+			if(again->IsOk() & again->GetSegments()->Size() = 1) {
+				segment := again->GetSegments()->Get(0);
+				Check("with its times and probabilities", segment->GetEndMs() = 1000 & segment->GetLogProbability() < -0.4 & segment->GetNoSpeechProbability() > 0.1);
+			};
+			# speech_log events are taken in order, each by its own reader of the log
+			shared := AiLog->Load(path);
+			hears->SetLog(shared);
+			speaks->SetLog(shared);
+			shared->SetCheckSettings(false);
+			again := hears->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->SetPrompt("test"));
+			spoken := speaks->Speak("Hello there");
+			Check("the speech replays", spoken->IsOk() & Equal(spoken->GetAudio()->GetData(), Wav()) & Same(spoken->GetVoice(), "alloy"), spoken->GetError());
+			failed := speaks->Speak("Again");
+			Check("and the failure", failed->GetKind() = AiStatus->Kind->HTTP & failed->GetHttpStatus() = 429 & Has(failed->GetError(), "slow down"), failed->GetError());
+			Check("the replay is done", shared->IsDone() & shared->GetMismatch() = Nil, shared->GetMismatch());
+
+			fresh := AiModels->OpenTranscriber("replay:{$path}");
+			differs := fresh->Transcribe(AiTranscribeRequest->New(AiAudio->Pcm(Samples(800), 16000, 1))->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->SetPrompt("test"));
+			Check("fresh audio is not answered from the log", differs->GetKind() = AiStatus->Kind->CONFIG & Has(differs->GetError(), "replay stopped"), differs->GetError());
+			fresh := AiModels->OpenTranscriber("replay:{$path}");
+			asked := AiAudio->New(Nil, Wav());
+			differs := fresh->Transcribe(AiTranscribeRequest->New(asked));
+			Check("nor anfresh request", differs->GetKind() = AiStatus->Kind->CONFIG, differs->GetError());
+
+			# the settings are compared unless told otherwise
+			strict := OpenAISynthesizer->New("other-model", "test-key");
+			strict->SetEndpoint(Endpoint("/v1"));
+			held := AiLog->Load(path);
+			strict->SetLog(held);
+			first := OpenAITranscriber->New("whisper-1", "test-key");
+			first->SetEndpoint(Endpoint("/v1"));
+			first->SetLog(held);
+			first->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->SetPrompt("test"));
+			wrong := strict->Speak("Hello there");
+			Check("another model's settings differ", wrong->GetKind() = AiStatus->Kind->CONFIG & Has(wrong->GetError(), "settings"), wrong->GetError());
+		};
+		Check("a replay sends nothing", @stub->Count() = before);
+
+		# a lenient call replays as it was made
+		log := AiLog->New();
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		transcriber->SetLog(log);
+		Push("application/json", "{\"text\":\"lenient\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetSeed(1)->SetLenient(true));
+		log->Save(path);
+		hears := AiModels->OpenTranscriber("replay:{$path}");
+		again := hears->Transcribe(AiTranscribeRequest->New(Clip())->SetSeed(1)->SetLenient(true));
+		Check("a lenient call replays with what it left out", again->IsOk() & Same(again->GetText(), "lenient") & again->GetDropped()->Size() = 1, again->GetError());
+		File->Delete(path);
+	}
+
+	# speech that holds a key is not written to a log, and speech that holds none is
+	function : Secrets() ~ Nil {
+		"-- keys in the speech a server sends"->PrintLine();
+		path := "ai_speech_test.tmp/secrets.log";
+		key := "fake-aaaaaaaaaaaaaaaaaaa";
+		synthesizer := OpenAISynthesizer->New("m", key);
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+
+		kinds := ["plain", "base64", "shaped"];
+		each(i : kinds) {
+			leak := key;
+			if(i = 1) {
+				leak := Base64("user:{$key}"->ToByteArray());
+			}
+			else if(i = 2) {
+				leak := " sk-inaudio0123456789ABCDEF ";
+			};
+			head := AiAudio->Pcm(Samples(600), 24000, 1)->ToWav();
+			held := leak->ToByteArray();
+			speech := Byte->New[head->Size() + held->Size()];
+			Runtime->Copy(speech, 0, head, 0, head->Size());
+			Runtime->Copy(speech, head->Size(), held, 0, held->Size());
+
+			log := AiLog->New();
+			synthesizer->SetLog(log);
+			@stub->Push(200, "audio/mpeg", speech);
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3"));
+			Check("the speech is given ({$(kinds[i])})", said->IsOk() & said->GetAudio()->GetData()->Size() = speech->Size(), said->GetError());
+			log->Save(path);
+			text := FileReader->ReadFile(path);
+			Check("but not kept ({$(kinds[i])})", <>Has(text, "\"audio\"") & Has(text, "\"marked\""));
+			speaks := AiModels->OpenSynthesizer("replay:{$path}");
+			again := speaks->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3"));
+			Check("and the replay says why ({$(kinds[i])})", again->GetKind() = AiStatus->Kind->CONFIG & Has(again->GetError(), "secret"), again->GetError());
+		};
+
+		# several megabytes of noise: the scan must be quick, and must find nothing in it
+		noise := Byte->New[3 * 1024 * 1024];
+		seed := 12345;
+		each(i : noise) {
+			seed := (seed * 1103515245 + 12345) % 2147483648;
+			noise[i] := ((seed >> 16) % 256)->As(Byte);
+		};
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		@stub->Push(200, "audio/mpeg", noise);
+		started := System.Time.Timer->New(true);
+		said := synthesizer->Speak(AiSpeechRequest->New("long")->SetFormat("mp3"));
+		recorded := started->GetElapsedTime();
+		Check("3 MB of speech", said->IsOk() & said->GetAudio()->GetData()->Size() = noise->Size(), said->GetError());
+		started := System.Time.Timer->New(true);
+		log->Save(path);
+		saved := started->GetElapsedTime();
+		started := System.Time.Timer->New(true);
+		speaks := AiModels->OpenSynthesizer("replay:{$path}");
+		loaded := started->GetElapsedTime();
+		started := System.Time.Timer->New(true);
+		again := speaks->Speak(AiSpeechRequest->New("long")->SetFormat("mp3"));
+		replayed := started->GetElapsedTime();
+		Check("is kept, and replays as it was", again->IsOk() & Equal(again->GetAudio()->GetData(), noise), again->GetError());
+		# for the report: the times are not part of the verdict
+		"  call and record {$recorded} ms, save {$saved} ms, load {$loaded} ms, replay {$replayed} ms"->ErrorLine();
+		File->Delete(path);
+	}
+}

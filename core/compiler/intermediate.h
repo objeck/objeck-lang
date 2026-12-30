@@ -263,6 +263,7 @@ class IntermediateEmitter {
   void EmitClassCast(Expression* expression, bool whole_expression = false);
   bool IsOwnClassCast(Expression* expression);
   bool CastsCallResult(MethodCall* method_call);
+  bool CastsToScalar(MethodCall* method_call);
 
   Class* SearchProgramClasses(const std::wstring &klass_name);
 

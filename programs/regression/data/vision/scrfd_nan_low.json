@@ -1,0 +1,14 @@
+{
+ "task": "face-detection",
+ "model": "session_face_nan_low.onnx",
+ "decoder": "scrfd",
+ "image": {
+  "color": "rgb",
+  "scale": 0.00392156862745098,
+  "size": [
+   640,
+   640
+  ],
+  "resize": "stretch"
+ }
+}

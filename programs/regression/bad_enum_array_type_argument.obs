@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object, and a value of the enum or consts
+# EXPECT_ERROR_COUNT: 3
+#~
+An array of an enum is an array of numbers, and a 'T[]' is an array of objects,
+whether a written type argument or a function type names the enum: stored or
+read, the loader refused the program. One value's type named so loads
+(enum_values_boxed_for_type_parameter). The third error is the call that no
+method takes.
+~#
+
+enum Color { RED, GREEN, BLUE }
+
+class BadEnumArrayTypeArgument {
+  function : FreeArr<T>() ~ T[] { r : T[]; return r; }
+  function : GetArr<T>(f : () ~ T[]) ~ T[] { return f(); }
+
+  function : Main(args : String[]) ~ Nil {
+    a := FreeArr()<Color>;
+    b := GetArr(\() ~ Color[] : () => [Color->GREEN]);
+  }
+}

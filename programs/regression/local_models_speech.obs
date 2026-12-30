@@ -1,0 +1,547 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# API.LocalModels.SpeechRecognizer on the tiny Whisper folder of data/whisper (made by
+# gen_tiny_whisper.py there, which describes it): half a second of audio is one byte, said as
+# tones; the encoder finds the tones and the merged decoder writes the bytes, with Whisper's
+# timestamps. The decoder writes '!' when it is fed wrongly -- the caches out of place, the
+# branch flag wrong -- so right text means the generator fed it as ONNX Runtime GenAI and
+# Optimum do. The expected texts, ids, times and windows are those of expected.json, which
+# the script made with ONNX Runtime and transformers' own logits processors; the average log
+# probabilities are from the same run.
+#
+# Also the folders that are refused, the options a model cannot take, audio that cannot be
+# read, and the identity a log records.
+#
+# EXTRA_LIBS: gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub,local_models
+~#
+
+use API.Onnx;
+use API.Models;
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+use System.Concurrency;
+
+class LocalModelsSpeech {
+	@passed : static : Int;
+	@failed : static : Int;
+	@tones : static : Int[];
+	@temp : static : String;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, expected : String) ~ Nil {
+		good := false;
+		if(got <> Nil) {
+			good := got->Equals(expected);
+		};
+		if(<>good) {
+			"  got '{$got}', expected '{$expected}'"->PrintLine();
+		};
+		Report(name, good);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		good := false;
+		if(got <> Nil) {
+			good := got->Has(part);
+		};
+		if(<>good) {
+			"  got '{$got}', expected it to say '{$part}'"->PrintLine();
+		};
+		Report(name, good);
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/whisper/hi.wav")) {
+			"FAIL: data/whisper/hi.wav not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		code := JsonParser->TextToElement(JsonParser->FileToText("data/whisper/audio_code.json"));
+		hertz := code->Get("tone_hertz");
+		@tones := Int->New[hertz->Size()];
+		each(i : @tones) {
+			@tones[i] := hertz->Get(i)->GetInt();
+		};
+
+		recognizer := SpeechRecognizer->New("data/whisper");
+		if(<>recognizer->IsOpen()) {
+			"FAIL: the tiny model did not open: {$(recognizer->GetError())}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		Scenes(recognizer);
+		Options(recognizer);
+		Audio(recognizer);
+		Shared(recognizer);
+		Identity(recognizer);
+		recognizer->Close();
+		Says("closed", recognizer->Transcribe(Read("hi.wav"))->GetError(), "not open");
+		recognizer->Close();
+		Report("closing twice is harmless", <>recognizer->IsOpen());
+
+		Exports();
+		Folders();
+
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Read(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/whisper/{$name}");
+	}
+
+	# the 16 kHz 16 bit audio of a list of bytes, half a second each, as gen_tiny_whisper.py's
+	function : Scene(slots : Int[]) ~ Byte[] {
+		length := 8000;
+		fade := 160;
+		pcm := Byte->New[slots->Size() * length * 2];
+		each(slot : slots) {
+			byte := slots[slot];
+			if(byte <> 0) {
+				for(i := 0; i < length; i += 1;) {
+					envelope := 1.0;
+					edge := i < fade ? i : length - 1 - i;
+					if(edge < fade) {
+						envelope := 0.5 - 0.5 * (3.14159265358979 * edge->ToFloat() / fade->ToFloat())->Cos();
+					};
+					time := (slot * length + i)->ToFloat() / 16000.0;
+					sample := 0.0;
+					for(tone := 0; tone < 8; tone += 1;) {
+						if((byte and (1 << tone)) <> 0) {
+							sample += (2.0 * 3.14159265358979 * @tones[tone]->ToFloat() * time)->Sin();
+						};
+					};
+					value := (sample * 0.1 * envelope * 32767.0 + 0.5)->Floor()->As(Int);
+					at := (slot * length + i) * 2;
+					pcm[at] := (value and 0xff)->As(Byte);
+					pcm[at + 1] := ((value >> 8) and 0xff)->As(Byte);
+				};
+			};
+		};
+		return pcm;
+	}
+
+	function : Slots(text : String, zeros_after : Int, more : Int[]) ~ Int[] {
+		bytes := text->ToByteArray();
+		slots := Int->New[bytes->Size() + zeros_after + more->Size()];
+		each(i : bytes) {
+			value := bytes[i]->As(Int);
+			slots[i] := value and 0xff;
+		};
+		each(i : more) {
+			slots[bytes->Size() + zeros_after + i] := more[i];
+		};
+		return slots;
+	}
+
+	function : Hear(recognizer : SpeechRecognizer, slots : Int[], options : SpeechOptions) ~ SpeechTranscript {
+		audio := AudioInput->New(Scene(slots), 16000, 1, 16, false);
+		leaving {
+			audio->Close();
+		};
+		return recognizer->Transcribe(audio, options);
+	}
+
+	function : Ids(ids : Int[]) ~ String {
+		out := "";
+		each(i : ids) {
+			out += i = 0 ? "{$(ids[i])}" : " {$(ids[i])}";
+		};
+		return out;
+	}
+
+	# every segment as "start-end [ids] text"
+	function : Segments(transcript : SpeechTranscript) ~ String {
+		out := "";
+		segments := transcript->GetSegments();
+		each(i : segments) {
+			segment := segments->Get(i);
+			out += "{$(segment->GetStartMs())}-{$(segment->GetEndMs())} [{$(Ids(segment->GetTokenIds()))}] {$(segment->GetText())};";
+		};
+		return out;
+	}
+
+	function : Near(value : Float, expected : Float) ~ Bool {
+		return (value - expected)->Abs() < 0.0005;
+	}
+
+	function : Scenes(recognizer : SpeechRecognizer) ~ Nil {
+		# one window, one run from its start
+		heard := recognizer->Transcribe(Read("hi.wav"));
+		Report("hi: ok", heard->IsOk());
+		Same("hi: text", heard->GetText(), "Hi!");
+		Same("hi: language", heard->GetLanguage(), "en");
+		Report("hi: detected", heard->IsLanguageDetected() & heard->GetLanguageProbability() > 0.99);
+		Same("hi: segments", Segments(heard), "0-1500 [266 72 105 33 341] Hi!;");
+		Report("hi: duration and windows", heard->GetDurationMs() = 2000 & heard->GetWindows() = 1);
+		Report("hi: tokens", heard->GetPromptTokens() = 3 & heard->GetOutputTokens() = 6 & heard->GetSeed() = 0);
+		first := heard->GetSegments()->Get(0);
+		Report("hi: no speech probability", Near(first->GetNoSpeechProbability(), 0.000043));
+		Report("hi: average log probability {$(first->GetAverageLogProbability())}",
+			Near(first->GetAverageLogProbability(), -0.026692));
+
+		# the second window's text is not fed forward: the same call gives the same again
+		again := recognizer->Transcribe(Read("hi.wav"));
+		Same("hi: again", again->GetText(), "Hi!");
+
+		# French at another rate, C3 A7 one character
+		french := recognizer->Transcribe(Read("french.wav"));
+		Same("french: text", french->GetText(), "ça");
+		Same("french: language", french->GetLanguage(), "fr");
+		Report("french: detected", french->IsLanguageDetected());
+		Same("french: segments", Segments(french), "0-1500 [266 195 167 97 341] ça;");
+
+		# a suppressed token, a late first timestamp held to a second, two runs
+		runs := Hear(recognizer, [0, 0, 0, 97, 35, 98, 0, 0, 116, 111, 32, 109, 101], SpeechOptions->New());
+		Same("runs: text", runs->GetText(), "a*bto me");
+		Same("runs: segments", Segments(runs), "0-3000 [266 97 42 98 416] a*b;4000-6500 [466 116 111 32 109 101 591] to me;");
+
+		# nothing: nothing is skipped, and the scores say why
+		silent := Hear(recognizer, [0, 0, 0, 0, 0, 0, 0, 0], SpeechOptions->New());
+		Same("silence: text", silent->GetText(), "");
+		Same("silence: segments", Segments(silent), "0-4000 [] ;");
+		if(silent->GetSegments()->Size() = 1) {
+			Report("silence: no speech", Near(silent->GetSegments()->Get(0)->GetNoSpeechProbability(), 0.875063));
+		};
+
+		# three windows and a fourth: a run cut by the first window's end, then silences
+		cut := "the cut is here, in this run";
+		long_slots := Slots("first.", 40, Slots(cut, 70, Slots("last", 0, Int->New[0])));
+		long := Hear(recognizer, long_slots, SpeechOptions->New());
+		Report("long: ok", long->IsOk());
+		Report("long: windows {$(long->GetWindows())}", long->GetWindows() = 4);
+		Same("long: text", long->GetText(), "first.the cut is here, in this runlast");
+		texts := "";
+		segments := long->GetSegments();
+		each(i : segments) {
+			segment := segments->Get(i);
+			texts += "{$(segment->GetStartMs())}-{$(segment->GetEndMs())} {$(segment->GetText())};";
+		};
+		Same("long: segments", texts, "0-3000 first.;3000-33000 the cut is here, in ;33000-37000 this run;63000-74000 last;");
+
+		full := Hear(recognizer, Slots("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 0, Int->New[0]),
+			SpeechOptions->New());
+		Report("full: two windows", full->GetWindows() = 2);
+		Report("full: all 64 {$(full->GetText()->Size())}", full->GetText()->Size() = 64);
+	}
+
+	function : Options(recognizer : SpeechRecognizer) ~ Nil {
+		options := SpeechOptions->New()->SetTimestamps(false);
+		plain := recognizer->Transcribe(Read("hi.wav"), options);
+		Same("no timestamps: text", plain->GetText(), "Hi!");
+		Same("no timestamps: the window is the segment", Segments(plain), "0-2000 [72 105 33] Hi!;");
+		Report("no timestamps: prompt", plain->GetPromptTokens() = 4);
+
+		translated := recognizer->Transcribe(Read("french.wav"), SpeechOptions->New()->SetTranslate(true));
+		Same("translate: text", translated->GetText(), "çA");
+		Same("translate: language is the speech's", translated->GetLanguage(), "fr");
+
+		named := recognizer->Transcribe(Read("french.wav"), SpeechOptions->New()->SetLanguage("en"));
+		Report("a named language is not detected", named->IsOk() & <>named->IsLanguageDetected() &
+			named->GetLanguageProbability() < 0.0);
+		Same("a named language", named->GetLanguage(), "en");
+		Same("a language token", recognizer->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetLanguage("<|FR|>"))->GetLanguage(), "fr");
+
+		# refusals
+		german := recognizer->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetLanguage("de"));
+		Report("a language the model does not know", <>german->IsOk() &
+			german->GetFailure() = SpeechTranscript->Failure->OPTION);
+		Says("and why", german->GetError(), "does not know the language 'de'");
+		hot := recognizer->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetTemperature(3.0));
+		Says("a temperature too high", hot->GetError(), "temperature");
+		cold := recognizer->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetDeadlineMs(-1));
+		Says("a deadline below 0", cold->GetError(), "deadline");
+		long_slots := Int->New[600];
+		each(i : long_slots) {
+			long_slots[i] := 97;
+		};
+		late := Hear(recognizer, long_slots, SpeechOptions->New()->SetDeadlineMs(1));
+		Report("a deadline", <>late->IsOk() & late->GetFailure() = SpeechTranscript->Failure->TIMEOUT);
+		Says("and why", late->GetError(), "deadline of 1 ms");
+
+		# the same seed draws the same
+		options := SpeechOptions->New()->SetTemperature(1.0)->SetSeed(7);
+		one := recognizer->Transcribe(Read("hi.wav"), options);
+		two := recognizer->Transcribe(Read("hi.wav"), options);
+		Report("sampling: ok", one->IsOk() & two->IsOk());
+		Report("sampling: the seed is kept", one->GetSeed() = 7);
+		Same("sampling: one seed, one text", two->GetText(), one->GetText());
+	}
+
+	function : Audio(recognizer : SpeechRecognizer) ~ Nil {
+		flac := recognizer->Transcribe(Read("hi.flac"));
+		Same("FLAC: text", flac->GetText(), "Hi!");
+		Same("FLAC: segments", Segments(flac), "0-1500 [266 72 105 33 341] Hi!;");
+
+		mp3 := recognizer->Transcribe(Read("hi.mp3"));
+		Same("MP3: text", mp3->GetText(), "Hi!");
+		Same("MP3: segments", Segments(mp3), "0-1500 [266 72 105 33 341] Hi!;");
+
+		none : Byte[];
+		bad := recognizer->Transcribe(none);
+		Report("no bytes", <>bad->IsOk() & bad->GetFailure() = SpeechTranscript->Failure->AUDIO);
+		Says("text is not audio", recognizer->Transcribe("this is text, not audio at all"->ToByteArray())->GetError(), "not a WAV file");
+		wav := Read("hi.wav");
+		cut := Byte->New[wav->Size() / 2];
+		Runtime->Copy(cut, 0, wav, 0, cut->Size());
+		Says("a WAV file cut short", recognizer->Transcribe(cut)->GetError(), "are there");
+		flac_bytes := Read("hi.flac");
+		cut := Byte->New[flac_bytes->Size() - 200];
+		Runtime->Copy(cut, 0, flac_bytes, 0, cut->Size());
+		Says("a FLAC file cut short", recognizer->Transcribe(cut)->GetError(), "cut short or damaged");
+		audio := AudioInput->New(wav);
+		audio->Close();
+		Says("closed audio", recognizer->Transcribe(audio, Nil)->GetError(), "not open");
+	}
+
+	function : Shared(recognizer : SpeechRecognizer) ~ Nil {
+		one := Listener->New(recognizer);
+		two := Listener->New(recognizer);
+		one->Execute(Nil);
+		two->Execute(Nil);
+		one->Join();
+		two->Join();
+		Report("two threads take turns", one->GetRight() = 5 & two->GetRight() = 5);
+	}
+
+	function : Identity(recognizer : SpeechRecognizer) ~ Nil {
+		identity := recognizer->GetIdentity();
+		hashes := identity->Get("sha256");
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "generation_config.json",
+			"preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
+		each(i : names) {
+			hash := hashes->Get(names[i]);
+			good := false;
+			if(hash <> Nil) {
+				digest := Cipher.Hash->SHA256File("data/whisper/{$(names[i])}");
+				good := hash->GetString()->Equals(digest->ToHexString()->ToLower());
+			};
+			Report("identity: {$(names[i])}", good);
+		};
+		Report("identity: unchanged, and no repository", identity->Get("changed") = Nil & identity->Get("repo") = Nil);
+		Same("provider", recognizer->GetExecutionProvider(), "cpu");
+		Report("multilingual", recognizer->IsMultilingual() & recognizer->GetMelBins() = 80);
+		Same("languages", "{$(recognizer->GetLanguages()->Size())} {$(recognizer->GetLanguages()[0])}", "2 en");
+	}
+
+	function : Refused(name : String, recognizer : SpeechRecognizer, part : String) ~ Nil {
+		Report("{$name}: not open", <>recognizer->IsOpen());
+		Says(name, recognizer->GetError(), part);
+		recognizer->Close();
+	}
+
+	function : With(setting : String, value : String) ~ SpeechRecognizer {
+		config := Map->New()<String, String>;
+		config->Insert(setting, value);
+		return SpeechRecognizer->New("data/whisper", config);
+	}
+
+	# the graphs the generator does not run
+	function : Exports() ~ Nil {
+		# a cached branch that gives the encoder's cache back whole is taken as well
+		full := With("decoder", "variants/full_present.onnx");
+		Report("full presents: open", full->IsOpen());
+		if(full->IsOpen()) {
+			Same("full presents: text", full->Transcribe(Read("hi.wav"))->GetText(), "Hi!");
+		};
+		full->Close();
+
+		Refused("no branch", With("decoder", "variants/bad_decoder_no_branch.onnx"), "use_cache_branch");
+		Refused("no encoder cache", With("decoder", "variants/bad_decoder_no_encoder_past.onnx"), "merged decoder");
+		Refused("no logits", With("decoder", "variants/bad_decoder_no_logits.onnx"), "logits");
+		Refused("a missing present", With("decoder", "variants/bad_decoder_no_present.onnx"), "present");
+		Refused("another input", With("decoder", "variants/bad_decoder_extra_input.onnx"), "cache_position");
+		Refused("another encoder input", With("encoder", "variants/bad_encoder_input.onnx"), "input_features");
+		Refused("another encoder output", With("encoder", "variants/bad_encoder_output.onnx"), "last_hidden_state");
+		Refused("an encoder's output of the wrong rank", With("encoder", "variants/bad_encoder_rank.onnx"), "last_hidden_state");
+		Refused("an encoder of other mel bins", With("encoder", "variants/bad_encoder_mels.onnx"), "input_features");
+
+		# a width the encoder does not give is found when the sequence starts
+		wide := With("decoder", "variants/bad_decoder_hidden_size.onnx");
+		if(wide->IsOpen()) {
+			Says("a decoder of another width", wide->Transcribe(Read("hi.wav"))->GetError(), "wide");
+		}
+		else {
+			Says("a decoder of another width", wide->GetError(), "");
+		};
+		wide->Close();
+
+		Refused("a setting that names nothing", With("decoder", "none.onnx"), "not there");
+		Refused("an empty setting", With("decoder", ""), "names no file");
+	}
+
+	function : Copy(name : String) ~ Nil {
+		File->Delete("{$@temp}/{$name}");
+		File->Copy("data/whisper/{$name}", "{$@temp}/{$name}");
+	}
+
+	function : Write(name : String, text : String) ~ Nil {
+		File->Delete("{$@temp}/{$name}");
+		writer := FileWriter->New("{$@temp}/{$name}");
+		if(writer->IsOpen()) {
+			writer->WriteString(text);
+			writer->Close();
+		};
+	}
+
+	function : Changed(name : String, find : String, replace : String) ~ Nil {
+		text := JsonParser->FileToText("data/whisper/{$name}");
+		Write(name, text->ReplaceAll(find, replace));
+	}
+
+	function : Folders() ~ Nil {
+		Refused("no folder", SpeechRecognizer->New("data/whisper_none"), "does not exist");
+		Refused("an empty name", SpeechRecognizer->New(""), "no model folder");
+		Refused("a file", SpeechRecognizer->New("data/whisper/config.json"), "is a file");
+
+		@temp := "temp_speech_model";
+		Directory->Create(@temp);
+		Directory->Create("{$@temp}/onnx");
+		leaving {
+			Remove();
+		};
+		Refused("an empty folder", SpeechRecognizer->New(@temp), "merged decoder");
+		Write("model.safetensors", "x");
+		Refused("PyTorch weights", SpeechRecognizer->New(@temp), "PyTorch");
+		File->Delete("{$@temp}/model.safetensors");
+		Write("model.bin", "x");
+		Refused("CTranslate2", SpeechRecognizer->New(@temp), "CTranslate2");
+		File->Delete("{$@temp}/model.bin");
+		Write("ggml-base.bin", "x");
+		Refused("whisper.cpp", SpeechRecognizer->New(@temp), "whisper.cpp");
+		File->Delete("{$@temp}/ggml-base.bin");
+
+		Copy("onnx/encoder_model.onnx");
+		File->Copy("data/whisper/onnx/decoder_model_merged.onnx", "{$@temp}/onnx/decoder_model.onnx");
+		Refused("no merged decoder", SpeechRecognizer->New(@temp), "no merged decoder");
+		File->Delete("{$@temp}/onnx/decoder_model.onnx");
+		File->Copy("data/whisper/onnx/decoder_model_merged.onnx", "{$@temp}/onnx/decoder_model_merged_q4.onnx");
+		Refused("only a quantized decoder", SpeechRecognizer->New(@temp), "onnx/decoder_model_merged_q4.onnx");
+		File->Delete("{$@temp}/onnx/decoder_model_merged_q4.onnx");
+		Copy("onnx/decoder_model_merged.onnx");
+
+		Refused("no config.json", SpeechRecognizer->New(@temp), "config.json");
+		Copy("config.json");
+		Refused("no generation_config.json", SpeechRecognizer->New(@temp), "generation_config.json");
+		Copy("generation_config.json");
+		Copy("preprocessor_config.json");
+		Refused("no tokenizer", SpeechRecognizer->New(@temp), "tokenizer.json");
+		Copy("tokenizer.json");
+		Copy("tokenizer_config.json");
+
+		whole := SpeechRecognizer->New(@temp);
+		Report("the folder opens once whole", whole->IsOpen());
+		# a file that changes after the model opened is said to have
+		Changed("config.json", "\"whisper\"", "\"whisper\" ");
+		identity := whole->GetIdentity();
+		Report("identity: a changed file", identity->Get("changed") <> Nil & identity->Get("sha256")->Get("config.json") = Nil);
+		whole->Close();
+
+		Changed("config.json", "\"whisper\"", "\"wav2vec2\"");
+		Refused("another model type", SpeechRecognizer->New(@temp), "wav2vec2");
+		Write("config.json", "[1, 2]");
+		Refused("config.json is no object", SpeechRecognizer->New(@temp), "not a JSON object");
+		Changed("config.json", "\"d_model\": 10", "\"d_model\": -10");
+		Refused("a negative width", SpeechRecognizer->New(@temp), "d_model");
+		Copy("config.json");
+
+		Changed("generation_config.json", "\"suppress_tokens\": [", "\"suppress_tokens\": [9999999,");
+		Refused("a suppressed token outside the vocabulary", SpeechRecognizer->New(@temp), "suppressed token, 9999999");
+		Changed("generation_config.json", "\"suppress_tokens\": [", "\"suppress_tokens\": [\"x\",");
+		Refused("a suppressed token that is no number", SpeechRecognizer->New(@temp), "list of token ids");
+		Changed("generation_config.json", "\"decoder_start_token_id\": 257", "\"decoder_start_token_id\": 256");
+		Refused("another start token", SpeechRecognizer->New(@temp), "startoftranscript");
+		Changed("generation_config.json", "\"no_timestamps_token_id\": 265", "\"no_timestamps_token_id\": 100");
+		Refused("no timestamps token", SpeechRecognizer->New(@temp), "timestamp");
+		Changed("generation_config.json", "\"<|fr|>\": 259", "\"french\": 259");
+		Refused("a language that is no token", SpeechRecognizer->New(@temp), "french");
+
+		# an English-only model
+		Changed("generation_config.json", "\"is_multilingual\": true", "\"is_multilingual\": false");
+		english := SpeechRecognizer->New(@temp);
+		Report("English-only: open", english->IsOpen());
+		if(english->IsOpen()) {
+			Report("English-only: said so", <>english->IsMultilingual() & english->GetLanguages()->Size() = 1);
+			heard := english->Transcribe(Read("hi.wav"));
+			Report("English-only: not detected", heard->IsOk() & <>heard->IsLanguageDetected() & heard->GetPromptTokens() = 1);
+			Same("English-only: language", heard->GetLanguage(), "en");
+			Report("English-only: en is taken",
+				english->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetLanguage("en"))->IsOk());
+			Says("English-only: another language",
+				english->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetLanguage("fr"))->GetError(), "English-only");
+			Says("English-only: no translation",
+				english->Transcribe(Read("hi.wav"), SpeechOptions->New()->SetTranslate(true))->GetError(), "cannot translate");
+		}
+		else {
+			english->GetError()->PrintLine();
+		};
+		english->Close();
+
+		Changed("preprocessor_config.json", "\"chunk_length\": 30", "\"chunk_length\": 10");
+		Refused("other windows", SpeechRecognizer->New(@temp), "30 second");
+		Copy("preprocessor_config.json");
+
+		Write("onnx/decoder_model_merged.onnx", "not a graph");
+		Refused("a decoder that is no graph", SpeechRecognizer->New(@temp), "decoder_model_merged.onnx");
+	}
+
+	function : Remove() ~ Nil {
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "generation_config.json",
+			"preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
+		each(i : names) {
+			File->Delete("{$@temp}/{$(names[i])}");
+		};
+		Directory->Delete("{$@temp}/onnx");
+		Directory->Delete(@temp);
+	}
+}
+
+# transcribes the same file several times
+class Listener from System.Concurrency.Thread {
+	@recognizer : SpeechRecognizer;
+	@right : Int;
+
+	New(recognizer : SpeechRecognizer) {
+		Parent();
+		@recognizer := recognizer;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		for(i := 0; i < 5; i += 1;) {
+			heard := @recognizer->Transcribe(FileReader->ReadBinaryFile("data/whisper/hi.wav"));
+			if(heard->IsOk()) {
+				if(heard->GetText()->Equals("Hi!")) {
+					@right += 1;
+				};
+			};
+		};
+	}
+
+	method : public : GetRight() ~ Int {
+		return @right;
+	}
+}

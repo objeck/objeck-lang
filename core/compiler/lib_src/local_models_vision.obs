@@ -306,6 +306,15 @@ class OneBox implements DetectionDecoder {
 			numbers := across ? second : first;
 			candidates := across ? first : second;
 
+			# a box that is not a number is a broken export's whatever its score: under the
+			# threshold it passed, and a detector of such boxes found nothing. (An infinite one is
+			# refused only where it would be returned, by Detect: a head that takes exp() of a
+			# size can overflow for a candidate that is background)
+			if(<>Vectors->Numbers(values)) {
+				@error := "the model gave numbers that are not finite";
+				return Nil;
+			};
+
 			kept := Vector->New()<ObjectBox>;
 			for(i := 0; i < candidates; i += 1;) {
 				score := best_scores[i];
@@ -419,6 +428,12 @@ class OneBox implements DetectionDecoder {
 				if(per_cell < 1 | per_cell <> anchors | scores->Size() <> cells * per_cell |
 						distances->Size() <> scores->Size() * 4 | points->Size() <> scores->Size() * 10) {
 					@error := "the scrfd outputs of stride {$stride} do not agree with a {$input_width}x{$input_height} input";
+					return Nil;
+				};
+				# every anchor's, under the threshold too: no SCRFD head gives a NaN or an infinite
+				# number, and a graph that does must not read as a picture with no face
+				if(<>(Vectors->Finite(scores) & Vectors->Finite(distances) & Vectors->Finite(points))) {
+					@error := "the model gave numbers that are not finite";
 					return Nil;
 				};
 
@@ -1576,9 +1591,19 @@ embedder->Close();
 
 	# arithmetic on embeddings; not API
 	class : private : Vectors {
-		function : public : Finite(values : Float[]) ~ Bool {
+		function : native : public : Finite(values : Float[]) ~ Bool {
 			each(i : values) {
 				if(<>(values[i] >= -1.0e308 & values[i] <= 1.0e308)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# whether none is NaN; infinities are numbers here
+		function : native : public : Numbers(values : Float[]) ~ Bool {
+			each(i : values) {
+				if(<>(values[i] >= 0.0 | values[i] < 0.0)) {
 					return false;
 				};
 			};

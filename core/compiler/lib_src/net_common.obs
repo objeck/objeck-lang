@@ -197,18 +197,21 @@ bundle Web.HTTP {
 			# "\t-- rest='{$rest}' --"->PrintLine();
 
 			if(rest->StartsWith("//")) {
-				parts := rest->SubString(2, rest->Size() - 2)->Split("/");
-				if(parts->Size() = 0) {
-					ParsePart(rest->SubString(2, rest->Size() - 2), 0, false);
-				}
-				else {
-					each(i : parts) {
-						part := parts[i];
-						if(part <> Nil) {
-							ParsePart(part, i, i = parts->Size() - 1);
-						};
+				rest := rest->SubString(2, rest->Size() - 2);
+				# the authority ends where the path, the query or the fragment begins, whichever is first:
+				# "//host?next=/receipt" has a query and no path. A descriptor in parentheses is not a web
+				# authority and runs to the first '/'
+				end := 0;
+				descriptor := rest->StartsWith('(');
+				while(end < rest->Size()) {
+					next := rest->Get(end);
+					if(next = '/' | (<>descriptor & (next = '?' | next = '#'))) {
+						break;
 					};
+					end += 1;
 				};
+				ParseAuthority(rest->SubString(end));
+				ParseTarget(rest->SubString(end, rest->Size() - end));
 			}
 			else {
 				@path := rest;
@@ -217,98 +220,64 @@ bundle Web.HTTP {
 			return true;
 		}
 
-		method : ParsePart(part : String, index : Int, last : Bool) ~ Nil {
-			# "\t-- part='{$part}', {$index}, {$last} --"->PrintLine();
-
-			# host and port
-			if(index = 0) {
-				# in a web address, a user name and password before the host ("user:pass@host") are not the host:
-				# the last '@' before the query or the fragment ends them. Another scheme's address is left as it is
-				scheme := @scheme->ToLower();
-				if(scheme->Equals("http") | scheme->Equals("https") | scheme->Equals("ws") | scheme->Equals("wss")) {
-					at := -1;
-					scan := 0;
-					while(scan < part->Size()) {
-						next := part->Get(scan);
-						if(next = '?' | next = '#') {
-							break;
-						};
-						if(next = '@') {
-							at := scan;
-						};
-						scan += 1;
-					};
-					if(at > -1) {
-						part := part->SubString(at + 1, part->Size() - at - 1);
+		# host and port
+		method : ParseAuthority(authority : String) ~ Nil {
+			# in a web address, a user name and password before the host ("user:pass@host") are not the host:
+			# the last '@' ends them. Another scheme's address is left as it is
+			scheme := @scheme->ToLower();
+			if(scheme->Equals("http") | scheme->Equals("https") | scheme->Equals("ws") | scheme->Equals("wss")) {
+				at := -1;
+				each(i : authority) {
+					if(authority->Get(i) = '@') {
+						at := i;
 					};
 				};
+				if(at > -1) {
+					authority := authority->SubString(at + 1, authority->Size() - at - 1);
+				};
+			};
 
-				if(part->StartsWith('[') | part->StartsWith('(')) {
-					@host := part;
-				}
-				else {
-					port_index := part->Find(':');
-					if(port_index > -1) {
-						@host := part->SubString(port_index);
-						port_index += 1;
-						port_str := part->SubString(port_index, part->Size() - port_index);
-						@port := port_str->ToInt();
-					}
-
-					query_index := part->Find('?');
-					if(query_index > -1) {
-						query_index += 1;
-						@query := part->SubString(query_index, part->Size() - query_index);
-						@host := part->SubString(query_index - 1);
-					}
-
-					@host := @host ?? part;
-
-					if(@host->EndsWith('/')) {
-						@path := "/";
+			port_index := -1;
+			if(authority->StartsWith('[')) {
+				# an IPv6 literal: its colons are its own, and a port follows the ']'. The host keeps the
+				# brackets, as a Host header writes it; the sockets take them off to connect
+				close := authority->Find(']');
+				if(close > -1 & close + 1 < authority->Size()) {
+					if(authority->Get(close + 1) = ':') {
+						port_index := close + 1;
 					};
 				};
 			}
-			# path, query and fragment
+			else if(<>authority->StartsWith('(')) {
+				port_index := authority->Find(':');
+			};
+
+			if(port_index > -1) {
+				@host := authority->SubString(port_index);
+				port_index += 1;
+				@port := authority->SubString(port_index, authority->Size() - port_index)->ToInt();
+			}
 			else {
-				@path := @path ?? "";
-				@path += '/';
+				@host := authority;
+			};
+		}
 
-				# query and fragment
-				if(last) {
-					sub_part : String;
-					frag_index := part->Find('#');
-					if(frag_index = 0) {
-						sub_part := "";
-						@frag := part->SubString(1, part->Size() - 1);
-					}
-					else if(frag_index > -1) {
-						sub_part := part->SubString(frag_index);
-						frag_index += 1;
-						@frag := part->SubString(frag_index, part->Size() - frag_index);
-					}
-					else {
-						sub_part := part;
-					};
+		# what follows the authority: the path, then "?" and the query, then "#" and the fragment
+		method : ParseTarget(target : String) ~ Nil {
+			frag_index := target->Find('#');
+			if(frag_index > -1) {
+				@frag := target->SubString(frag_index + 1, target->Size() - frag_index - 1);
+				target := target->SubString(frag_index);
+			};
 
-					query_index := sub_part->Find('?');
-					if(query_index > -1) {
-						# add to path
-						if(query_index > 0)	{
-							@path += sub_part->SubString(query_index);
-						};
-						query_index += 1;
+			query_index := target->Find('?');
+			if(query_index > -1) {
+				@query := target->SubString(query_index + 1, target->Size() - query_index - 1);
+				target := target->SubString(query_index);
+			};
 
-						@query := sub_part->SubString(query_index, sub_part->Size() - query_index);
-					}
-					else {
-						@path += sub_part;
-					};
-				}
-				# path
-				else {
-					@path += part;
-				};
+			if(target->Size() > 0) {
+				@path := target;
 			};
 		}
 

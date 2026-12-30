@@ -153,7 +153,9 @@ class LibraryResponseHelpersTest {
     ErrorMock->Set("204 No Content", Nil);
     Check("an OpenAI record call answered with a 204 fails", FailedWith(Models->List(Endpoint()), "Empty response"));
     Check("an OpenAI deletion answered with a 204 fails", FailedWith(File->Delete(Endpoint(), "file-1"), "Empty response"));
-    Check("Speak answered with a 204 fails", FailedWith(API.OpenAI.Audio.Speech->Speak(Endpoint(), "speech-model", "hi", "alloy"), "204"));
+    synthesizer := OpenAISynthesizer->New("speech-model", Nil);
+    synthesizer->SetEndpoint(Endpoint());
+    Check("Speak answered with a 204 fails", FailedWith(synthesizer->Speak("hi"), "204"));
     model := OpenAIChatModel->New("m", Nil);
     model->SetEndpoint(Endpoint());
     Check("a model call answered with a 204 fails with a reason", FailedWith(model->Generate("hi"), "204"));

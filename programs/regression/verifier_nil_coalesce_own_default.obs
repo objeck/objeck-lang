@@ -1,0 +1,152 @@
+#~
+Load-time verifier false refusal: `found := F(x) ?? found;` in a function.
+
+A function has no instance: the word it is given for one is whatever its caller
+had, so the loader holds a caller of another class to a function only when the
+function reads that word. To tell, it looks for the locals that hold nothing but
+the instance (the inliner parks it in one), taking a local out when a store to
+it is of anything else. Here the only store to `found` is of the `??`: the
+call's result and a load of `found` itself, which meet in the temporary of the
+`??`, so the store counted as "a load of `found`" and nothing took the local
+out. It was then taken for the instance, the function "read its instance" at
+the first use of `found`, and every call of the function from a method of
+another class was refused at load, with every JIT mode and at every -opt:
+"Invalid bytecode: ... a method called on an object of another class".
+A local stored only from itself, or from locals stored only from each other,
+holds what it started with, Nil, and is no longer taken for the instance.
+
+Found in API.AI (AiSpeechWire->Interaction), which was rewritten with an `if`.
+~#
+
+use Collection;
+
+class Item {
+  @name : String;
+
+  New(name : String) {
+    @name := name;
+  }
+
+  method : public : Name() ~ String {
+    return @name;
+  }
+}
+
+class Wire {
+  # the last item that Pick keeps
+  function : Last(items : Item[]) ~ Item {
+    found : Item;
+    for(i := 0; i < items->Size(); i += 1;) {
+      found := Pick(items[i]) ?? found;
+    };
+    return found;
+  }
+
+  # the same written as the call '??' stands for
+  function : LastOtherwise(items : Item[]) ~ Item {
+    found : Item;
+    for(i := 0; i < items->Size(); i += 1;) {
+      found := Pick(items[i])->Otherwise(found);
+    };
+    return found;
+  }
+
+  # the first: the local before '??', the call as the default
+  function : First(items : Item[]) ~ Item {
+    found : Item;
+    for(i := 0; i < items->Size(); i += 1;) {
+      found := found ?? Pick(items[i]);
+    };
+    return found;
+  }
+
+  # two locals stored only from each other
+  function : Neither(items : Item[]) ~ String {
+    left : Item;
+    right : Item;
+    for(i := 0; i < items->Size(); i += 1;) {
+      left := right ?? left;
+      right := left ?? right;
+    };
+    if(left = Nil & right = Nil) {
+      return "neither";
+    };
+    return left->Name();
+  }
+
+  # a generic class as the value
+  function : LastNames(items : Item[]) ~ Vector<String> {
+    found : Vector<String>;
+    for(i := 0; i < items->Size(); i += 1;) {
+      found := Names(items[i]) ?? found;
+    };
+    return found;
+  }
+
+  # with '?:' (which never was refused)
+  function : LastChosen(items : Item[]) ~ Item {
+    found : Item;
+    for(i := 0; i < items->Size(); i += 1;) {
+      picked := Pick(items[i]);
+      found := picked <> Nil ? picked : found;
+    };
+    return found;
+  }
+
+  function : private : Pick(item : Item) ~ Item {
+    if(item->Name()->StartsWith("a")) {
+      return item;
+    };
+    return Nil;
+  }
+
+  function : private : Names(item : Item) ~ Vector<String> {
+    if(item->Name()->StartsWith("a")) {
+      names := Vector->New()<String>;
+      names->AddBack(item->Name());
+      return names;
+    };
+    return Nil;
+  }
+}
+
+# calls each from a method: the word a function is given is then an instance of this class
+class Caller {
+  @items : Item[];
+
+  New() {
+    @items := Item->New[4];
+    @items[0] := Item->New("b0");
+    @items[1] := Item->New("a1");
+    @items[2] := Item->New("a2");
+    @items[3] := Item->New("b3");
+  }
+
+  method : public : Run() ~ String {
+    # (a String of its own: '+=' adds to the one it is given)
+    text := String->New();
+    text += Wire->Last(@items)->Name();
+    text += " ";
+    text += Wire->LastOtherwise(@items)->Name();
+    text += " ";
+    text += Wire->First(@items)->Name();
+    text += " ";
+    text += Wire->Neither(@items);
+    text += " ";
+    text += Wire->LastNames(@items)->Get(0);
+    text += " ";
+    text += Wire->LastChosen(@items)->Name();
+    return text;
+  }
+}
+
+class VerifierNilCoalesceOwnDefault {
+  function : Main(args : String[]) ~ Nil {
+    got := Caller->New()->Run();
+    if(<>got->Equals("a2 a2 a1 neither a2 a2")) {
+      "FAIL: {$got}"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS"->PrintLine();
+  }
+}

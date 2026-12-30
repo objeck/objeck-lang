@@ -813,8 +813,7 @@ design. Stages 3 to 6 and 7 to 9 can run side by side; the interpreter and the
 vision-language stage carry the most risk, so their tests are written first.
 
 Later releases: removing the old classes, local Whisper. There is no in-process
-speech-to-text today (only `API.OpenAI.Audio.Transcription` and
-`API.Ollama.Audio->Transcribe`); a local one needs audio features and an
+speech-to-text today (only the cloud transcribers of `API.AI`); a local one needs audio features and an
 encoder-decoder loop, which this generator does not cover.
 
 ### Done means, for every stage

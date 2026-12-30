@@ -5,284 +5,6 @@ Copyright (c) 2024 Randy Hollines
 use Web.HTTP, Collection, System.IO.Filesystem, Data.JSON, API.AI;
 
 #~
-Support for OpenAI audio APIs (-lib openai)
-~#
-bundle API.OpenAI.Audio {
-	#~
-	Speech to text. 'whisper-1', 'gpt-4o-transcribe' and 'gpt-4o-mini-transcribe' shut down on 2027-02-26;
-	use Models->GPT_TRANSCRIBE().
-	~#
-	class Transcription {
-		#~
-		Transcribes audio in its own language
-		@param endpoint where to send it, such as AiEndpoint->OpenAI(); Nil for that
-		@param name file name, with its audio extension
-		@param content audio bytes
-		@param model ID of the model to use
-		@return the transcript, or a failure
-
-```
-audio := System.IO.Filesystem.FileReader->ReadBinaryFile("meeting.wav");
-text := Transcription->Transcribe(AiEndpoint->OpenAI(), "meeting.wav", audio, API.OpenAI.Models->GPT_TRANSCRIBE());
-if(text->IsOk()) {
-  text->Get()->PrintLine();
-};
-```
-		~#
-		function : Transcribe(endpoint : AiEndpoint, name : String, content : Byte[], model : String) ~ AiResult<String> {
-			return Transcribe(endpoint, name, content, model, Nil, Nil, -1.0);
-		}
-
-		#~
-		Transcribes audio in its own language, with a prompt, a format and a temperature
-		@param endpoint where to send it; Nil for AiEndpoint->OpenAI()
-		@param name file name, with its audio extension
-		@param content audio bytes
-		@param model ID of the model to use
-		@param prompt text to guide the model's style or continue a previous audio segment, or Nil
-		@param response_format format of the transcript, 'json', 'text', 'srt', 'verbose_json' or 'vtt'; Nil for the service's default
-		@param temperature sampling temperature between 0 and 1, higher values make the output more random; -1.0 to send none
-		@return the transcript (the whole body for 'text', 'srt' and 'vtt'), or a failure; a temperature outside 0 to 1 fails and nothing is sent
-		~#
-		function : Transcribe(endpoint : AiEndpoint, name : String, content : Byte[], model : String, prompt : String, response_format : String,
-				temperature : Float) ~ AiResult<String> {
-			no_values : Vector<String>;
-			sent := Send(endpoint, name, content, model, prompt, no_values, no_values, response_format, temperature);
-			return ReadText(sent, response_format);
-		}
-
-		#~
-		Transcribes audio, with context for the model. 'keywords' and 'languages' are read by 'gpt-transcribe' only.
-		@param endpoint where to send it; Nil for AiEndpoint->OpenAI()
-		@param name file name, with its audio extension
-		@param content audio bytes
-		@param model ID of the model to use
-		@param prompt text describing the audio, or Nil
-		@param keywords words or names to expect, or Nil; none may hold '<', '>' or a line break
-		@param languages ISO-639-1 codes the audio may be in, or Nil
-		@return the reply as JSON ('text' and, for 'gpt-transcribe', the detected 'languages'), or a failure
-
-```
-keywords := Vector->New()<String>;
-keywords->AddBack("Objeck");
-languages := Vector->New()<String>;
-languages->AddBack("en");
-languages->AddBack("fr");
-reply := Transcription->TranscribeJson(AiEndpoint->OpenAI(), "meeting.wav", audio, "gpt-transcribe", "A support call", keywords, languages);
-if(reply->IsOk()) {
-  reply->Get()->Get("text")->GetString()->PrintLine();
-};
-```
-		~#
-		function : TranscribeJson(endpoint : AiEndpoint, name : String, content : Byte[], model : String, prompt : String, keywords : Vector<String>,
-				languages : Vector<String>) ~ AiResult<JsonElement> {
-			sent := Send(endpoint, name, content, model, prompt, keywords, languages, Nil, -1.0);
-			return API.OpenAI.OpenAIService->Answer(sent, "transcription");
-		}
-
-		function : private : Send(endpoint : AiEndpoint, name : String, content : Byte[], model : String, prompt : String, keywords : Vector<String>,
-				languages : Vector<String>, response_format : String, temperature : Float) ~ AiResult<AiData> {
-			if(name = Nil | content = Nil) {
-				return AiResult->New(AiStatus->Kind->CONFIG, "there is no audio to send: nothing was sent")<AiData>;
-			};
-			if(temperature <> -1.0 & (temperature < 0.0 | temperature > 1.0)) {
-				return AiResult->New(AiStatus->Kind->CONFIG, "the temperature of a transcription is 0 to 1: nothing was sent")<AiData>;
-			};
-
-			encoder := Web.HTTP.Server.MultipartEncoder->New();
-
-			API.OpenAI.OpenAIService->AddField(encoder, "model", model);
-			API.OpenAI.OpenAIService->AddFilePart(encoder, "file", name, content);
-
-			if(prompt <> Nil) {
-				API.OpenAI.OpenAIService->AddField(encoder, "prompt", prompt);
-			};
-
-			if(keywords <> Nil) {
-				each(keyword in keywords) {
-					API.OpenAI.OpenAIService->AddField(encoder, "keywords[]", keyword);
-				};
-			};
-
-			if(languages <> Nil) {
-				each(language in languages) {
-					API.OpenAI.OpenAIService->AddField(encoder, "languages[]", language);
-				};
-			};
-
-			if(response_format <> Nil) {
-				API.OpenAI.OpenAIService->AddField(encoder, "response_format", response_format);
-			};
-
-			if(temperature >= 0.0) {
-				API.OpenAI.OpenAIService->AddField(encoder, "temperature", temperature->ToString());
-			};
-
-			return API.OpenAI.OpenAIService->Upload(endpoint, "/audio/transcriptions", encoder);
-		}
-
-		function : private : ReadText(sent : AiResult<AiData>, response_format : String) ~ AiResult<String> {
-			made : AiResult<String>;
-			if(response_format <> Nil & (response_format->Equals("text") | response_format->Equals("srt") | response_format->Equals("vtt"))) {
-				if(<>sent->IsOk()) {
-					made := AiResult->New(sent->GetKind(), sent->GetError())<String>;
-				}
-				else {
-					# the body is the transcript, so bytes that cannot be read as text are a failure and no transcript
-					text := sent->Get()->GetText();
-					fault := API.OpenAI.OpenAIService->ErrorBody(sent->Get()->GetData());
-					if(text = Nil) {
-						made := AiResult->New(AiStatus->Kind->PROTOCOL, "the transcript holds a NUL byte or bytes that are not UTF-8")<String>;
-					}
-					else if(fault <> Nil) {
-						made := AiResult->New(AiStatus->Kind->PROTOCOL, fault)<String>;
-					}
-					else {
-						made := AiResult->New(text)<String>;
-					};
-				};
-				made->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
-				return made;
-			};
-
-			read := API.OpenAI.OpenAIService->Answer(sent, "transcription");
-			if(<>read->IsOk()) {
-				made := AiResult->New(read->GetKind(), read->GetError())<String>;
-			}
-			else {
-				text := API.OpenAI.OpenAIService->TextMember(read->Get(), "text");
-				if(text = Nil) {
-					made := AiResult->New(AiStatus->Kind->PROTOCOL, "Unexpected response: no 'text'")<String>;
-				}
-				else {
-					made := AiResult->New(text)<String>;
-				};
-			};
-			made->SetTransport(read->GetHttpStatus(), read->GetAttempts());
-			return made;
-		}
-	}
-
-	#~
-	Text to speech. 'tts-1', 'tts-1-hd' and 'gpt-4o-mini-tts' shut down on 2027-01-06, and OpenAI names no
-	replacement model for /audio/speech: its suggestion is the Realtime API (API.OpenAI.Realtime).
-	~#
-	class Speech {
-		#~
-		Generates MP3 audio from the input text
-		@param endpoint where to send it; Nil for AiEndpoint->OpenAI()
-		@param model speech model
-		@param input the text to generate audio for, the maximum length is 4096 characters
-		@param voice voice to use, such as 'alloy', 'coral', 'sage', 'marin' or 'cedar'
-		@return the audio bytes and their media type, or a failure
-
-```
-# a model your account lists for /audio/speech: see the note on this class
-model := args[0];
-audio := Speech->Speak(AiEndpoint->OpenAI(), model, "Hello there", "coral");
-if(audio->IsOk()) {
-  System.IO.Filesystem.FileWriter->WriteFile("hello.mp3", audio->Get()->GetData());
-};
-```
-		~#
-		function : Speak(endpoint : AiEndpoint, model : String, input : String, voice : String) ~ AiResult<AiData> {
-			return Speak(endpoint, model, input, voice, "mp3", 0.0, Nil);
-		}
-
-		#~
-		Generates audio from the input text in a chosen format
-		@param endpoint where to send it; Nil for AiEndpoint->OpenAI()
-		@param model speech model
-		@param input the text to generate audio for, the maximum length is 4096 characters
-		@param voice voice to use
-		@param response_format audio format: 'mp3', 'opus', 'aac', 'flac', 'wav' or 'pcm'
-		@return the audio bytes and their media type, or a failure
-		~#
-		function : Speak(endpoint : AiEndpoint, model : String, input : String, voice : String, response_format : String) ~ AiResult<AiData> {
-			return Speak(endpoint, model, input, voice, response_format, 0.0, Nil);
-		}
-
-		#~
-		Generates audio from the input text, with a speed and instructions on how to speak it
-		@param endpoint where to send it; Nil for AiEndpoint->OpenAI()
-		@param model speech model; 'tts-1' and 'tts-1-hd' do not take instructions
-		@param input the text to generate audio for, the maximum length is 4096 characters
-		@param voice voice to use
-		@param response_format audio format, or Nil for the service's default
-		@param speed speed of the speech, 0.25 to 4.0; 0.0 to send none (the service speaks at 1.0)
-		@param instructions how the voice should sound, or Nil
-		@return the audio bytes and their media type, or a failure; a speed outside the range fails and nothing is sent
-
-```
-audio := Speech->Speak(AiEndpoint->OpenAI(), model, "Hello there", "coral", "mp3", 1.0, "Speak cheerfully");
-```
-		~#
-		function : Speak(endpoint : AiEndpoint, model : String, input : String, voice : String, response_format : String, speed : Float,
-				instructions : String) ~ AiResult<AiData> {
-			if(speed <> 0.0 & (speed < 0.25 | speed > 4.0)) {
-				return AiResult->New(AiStatus->Kind->CONFIG, "the speed of speech is 0.25 to 4.0: nothing was sent")<AiData>;
-			};
-
-			audio_json := API.OpenAI.OpenAIService->NewObject();
-			audio_json->Insert("model", model);
-			audio_json->Insert("input", input);
-			audio_json->Insert("voice", voice);
-
-			if(response_format <> Nil) {
-				audio_json->Insert("response_format", response_format);
-			};
-
-			if(speed <> 0.0) {
-				audio_json->Insert("speed", speed);
-			};
-
-			if(instructions <> Nil) {
-				audio_json->Insert("instructions", instructions);
-			};
-
-			sent := API.OpenAI.OpenAIService->Send(endpoint, "POST", "/audio/speech", audio_json->ToString()->ToByteArray(), "application/json");
-			if(<>sent->IsOk()) {
-				return sent;
-			};
-
-			content := sent->Get()->GetData();
-			fault : String;
-			media_type := sent->Get()->GetMediaType();
-			if(media_type <> Nil) {
-				if(media_type->ToLower()->StartsWith("application/json")) {
-					# audio was asked for, so JSON is not it, whether or not it says why
-					read := API.OpenAI.OpenAIRecords->ParseBody(sent->Get()->GetText());
-					fault := read->IsOk() ? "the reply is JSON, not audio" : read->GetError();
-				};
-			};
-			if(fault = Nil) {
-				fault := API.OpenAI.OpenAIService->ErrorBody(content);
-			};
-			if(fault = Nil) {
-				if(content->Size() = 0) {
-					code := sent->GetHttpStatus();
-					fault := "Empty response (HTTP {$code})";
-				}
-				# no audio is a JSON object
-				else if(System.Utility.StrictJson->IsJsonObject(content)) {
-					fault := "the reply is JSON, not audio";
-				};
-			};
-
-			if(fault <> Nil) {
-				# audio is left as it came, so what an error in its place quotes is struck here
-				rest := API.OpenAI.OpenAIService->Rest(API.OpenAI.OpenAIService->Endpoint(endpoint));
-				failed := AiResult->New(AiStatus->Kind->PROTOCOL, rest->Struck(fault))<AiData>;
-				failed->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
-				return failed;
-			};
-
-			return sent;
-		}
-	}
-}
-
-#~
 Support for what the OpenAI Responses API keeps and streams over a WebSocket (-lib openai): conversations,
 stored responses and ResponsesSocket. Responses themselves are run by API.AI's OpenAIModel.
 ~#
@@ -797,8 +519,8 @@ if(queued->IsOk()) {
 		@param endpoint where to ask; Nil for AiEndpoint->OpenAI()
 		@param id response ID
 		@param interval_ms time between asks, at least 100
-		@param timeout_ms longest total wait: each request has what is left of it. With 0 or less nothing is asked.
-		The lookup of the server's name is the system's and is not cut short
+		@param timeout_ms longest total wait: each request has what is left of it (a poll, a tenth of a second
+		more). With 0 or less nothing is asked. The lookup of the server's name is the system's and is not cut short
 		@return the finished response, or the last one seen when the time ran out (its stop reason is then "other"),
 		or a TIMEOUT failure when the time ran out before any was seen
 		~#
@@ -829,12 +551,16 @@ if(queued->IsOk()) {
 				if(left <= 0) {
 					return reply;
 				};
-				next := Read(endpoint, id, left);
+				# a tenth of a second past what is left, so that the endpoint's own timeout, when it is the
+				# shorter, ends the poll as itself: within a few milliseconds of the deadline it is taken for it
+				next := Read(endpoint, id, left + 100);
 				# one the time ran out on says nothing about the response: the last one seen stands. A socket's
 				# clock may run a few milliseconds ahead of this one. Any other failure is the answer, and so is
-				# a poll that the endpoint's own read timeout ended, shorter than what the wait had left
+				# a poll that the endpoint's own connect or read timeout ended. Which timer fired is what the
+				# error says: a reply that keeps arriving reaches the deadline without the read timeout firing
 				own_ms := endpoint <> Nil ? endpoint->GetTimeoutMs() : 0;
-				if(next->GetKind() = AiStatus->Kind->TIMEOUT & (own_ms <= 0 | own_ms >= left) & Spent(started, slept) >= timeout_ms - 50) {
+				if(next->GetKind() = AiStatus->Kind->TIMEOUT & (own_ms <= 0 | own_ms >= left | Deadlined(next)) &
+						Spent(started, slept) >= timeout_ms - 50) {
 					return reply;
 				};
 				reply := next;
@@ -849,6 +575,12 @@ if(queued->IsOk()) {
 				return 0;
 			};
 			return text->ToInt();
+		}
+
+		# whether a request ended on its deadline, rather than on a connect or read timeout
+		function : private : Deadlined(reply : AiReply) ~ Bool {
+			error := reply->GetError();
+			return error <> Nil & error->Has("deadline of ");
 		}
 
 		# how long a wait has taken: never less than it slept, so it ends without a clock too
@@ -1461,8 +1193,9 @@ if(job->IsOk()) {
 
 #~
 What the OpenAI API does besides running a model: the models it has (Models), files and vector stores,
-batches, images, moderation, decisions, Realtime and Live voice; fine-tuning is in API.OpenAI.Tuning, speech
-in API.OpenAI.Audio and the Conversations API in API.OpenAI.Responses. Text, chat, streaming and function
+batches, images, moderation, decisions, Realtime and Live voice; fine-tuning is in API.OpenAI.Tuning and the
+Conversations API in API.OpenAI.Responses. Speech is API.AI's: AiTranscriber and AiSynthesizer
+(OpenAITranscriber, OpenAISynthesizer). Text, chat, streaming and function
 calling are API.AI's OpenAIModel (the Responses API) and OpenAIChatModel (Chat Completions), and
 embeddings are OpenAIEmbedder. Every call takes the server's address, an AiEndpoint
 (AiEndpoint->OpenAI(), or Nil for that), and says on what it returns whether it worked (AiStatus, AiResult,
@@ -1735,44 +1468,6 @@ bundle API.OpenAI {
 					};
 				};
 			};
-		}
-
-		# the message, when a body that should be data (audio, a transcript) is the API's error reply: a JSON
-		# object whose 'error' is not null; else Nil
-		function : ErrorBody(content : Byte[]) ~ String {
-			if(content = Nil) {
-				return Nil;
-			};
-
-			# audio is not decoded to be looked at
-			if(<>System.Utility.StrictJson->OpensObject(content)) {
-				return Nil;
-			};
-
-			text := JsonParser->BytesToReplyText(content);
-			if(text = Nil) {
-				return Nil;
-			};
-			json := System.Utility.StrictJson->Parse(text);
-			# a member twice leaves no telling whether it reports an error
-			if(json = Nil) {
-				if(System.Utility.StrictJson->Repeated(text) <> Nil) {
-					return "the reply is JSON with a member twice";
-				};
-				return Nil;
-			};
-			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
-				return Nil;
-			};
-			error_json := json->Get("error");
-			if(error_json = Nil) {
-				return Nil;
-			};
-			if(error_json->IsNull()) {
-				return Nil;
-			};
-
-			return ErrorText(error_json);
 		}
 
 		# the words of an error: the 'error' member is an object with a 'message' on the documented path, but a

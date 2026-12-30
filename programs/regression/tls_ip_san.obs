@@ -13,7 +13,8 @@
 # with verification fully on (no OBJECK_TLS_INSECURE_SKIP_VERIFY). Its CN is
 # not a host name, so only the SANs can match:
 #
-#   IP:127.0.0.1, IP:::1   accepted over 127.0.0.1 and ::1, TLS and DTLS;
+#   IP:127.0.0.1, IP:::1   accepted over 127.0.0.1 and ::1, TLS and DTLS, the
+#                          latter also written "[::1]", as a URL writes it;
 #                          refused as "localhost" (it names no DNS name)
 #   IP:127.0.0.2           refused over 127.0.0.1: an address the
 #                          certificate does not carry
@@ -81,6 +82,7 @@ class TlsIpSan {
 		if(port > 0) {
 			Check("TLS: a client of 127.0.0.1 verifies a certificate naming IP:127.0.0.1", TlsVerifies("127.0.0.1", port, "ip-san-both-{$Runtime->GetProcessId()}"));
 			Check("TLS: a client of ::1 verifies a certificate naming IP:::1", TlsVerifies("::1", port, "ip-san-both-{$Runtime->GetProcessId()}"));
+			Check("TLS: and written [::1]", TlsVerifies("[::1]", port, "ip-san-both-{$Runtime->GetProcessId()}"));
 			Check("TLS: a client of 'localhost' refuses a certificate naming only addresses", <>TlsVerifies("localhost", port, "ip-san-both-{$Runtime->GetProcessId()}"));
 		};
 
@@ -96,6 +98,7 @@ class TlsIpSan {
 		if(port > 0) {
 			Check("DTLS: a client of 127.0.0.1 verifies a certificate naming IP:127.0.0.1", DtlsVerifies("127.0.0.1", port, "ip-san-both-{$Runtime->GetProcessId()}"));
 			Check("DTLS: a client of ::1 verifies a certificate naming IP:::1", DtlsVerifies("::1", port, "ip-san-both-{$Runtime->GetProcessId()}"));
+			Check("DTLS: and written [::1]", DtlsVerifies("[::1]", port, "ip-san-both-{$Runtime->GetProcessId()}"));
 		};
 
 		port := StartDtls("ip-san-other-{$Runtime->GetProcessId()}");

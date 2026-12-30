@@ -839,7 +839,7 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
               mark += L'&' + bounds->second[j];
             }
           }
-          marks[i].second = mark;
+          marks[i].second = std::move(mark);
         }
       }
     }
@@ -1926,7 +1926,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
-        if(method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
@@ -1942,7 +1942,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
-        if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
@@ -2043,7 +2043,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
-        if(method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
@@ -2059,7 +2059,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
-        if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4368,7 +4368,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
-        if(method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4384,7 +4384,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
-        if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4590,7 +4590,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
-        if(method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4606,7 +4606,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
-        if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4722,7 +4722,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       // next call
       if(method_call->GetMethod()) {
         Method* method = method_call->GetMethod();
-        if(method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(method->GetReturn()->GetName());
           if(!is_enum) {
@@ -4738,7 +4738,7 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       }
       else if(method_call->GetLibraryMethod()) {
         LibraryMethod* lib_method = method_call->GetLibraryMethod();
-        if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+        if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
           bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
             SearchProgramEnums(lib_method->GetReturn()->GetName());
           if(!is_enum) {
@@ -5430,7 +5430,7 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
     // update is_nested
     if(method_call->GetMethod()) {
       Method* method = method_call->GetMethod();
-      if(method->GetReturn()->GetType() == CLASS_TYPE) {
+      if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
         bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
           SearchProgramEnums(method->GetReturn()->GetName());
         is_nested = !is_enum;
@@ -5441,7 +5441,7 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
     }
     else if(method_call->GetLibraryMethod()) {
       LibraryMethod* lib_method = method_call->GetLibraryMethod();
-      if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+      if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(method_call)) {
         bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
           SearchProgramEnums(lib_method->GetReturn()->GetName());
         is_nested = !is_enum;
@@ -5634,7 +5634,7 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
     // update is_nested
     if(tail_call->GetMethod()) {
       Method* method = tail_call->GetMethod();
-      if(method->GetReturn()->GetType() == CLASS_TYPE) {
+      if(method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(tail_call)) {
         const bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
           SearchProgramEnums(method->GetReturn()->GetName());
         is_nested = !is_enum;
@@ -5645,7 +5645,7 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
     }
     else if(tail_call->GetLibraryMethod()) {
       LibraryMethod* lib_method = tail_call->GetLibraryMethod();
-      if(lib_method->GetReturn()->GetType() == CLASS_TYPE) {
+      if(lib_method->GetReturn()->GetType() == CLASS_TYPE && !CastsToScalar(tail_call)) {
         const bool is_enum = parsed_program->GetLinker()->SearchEnumLibraries(lib_method->GetReturn()->GetName(), parsed_program->GetLibUses()) ||
           SearchProgramEnums(lib_method->GetReturn()->GetName());
         is_nested = !is_enum;
@@ -8852,8 +8852,9 @@ std::wstring IntermediateEmitter::CastTypeTerm(Expression* expression, const std
   if(!type || type->GetType() != frontend::CLASS_TYPE || type->GetDimension() > 0 || !type->HasGenerics() || type->IsAsserted()) {
     return L"";
   }
+  // (DeclaredClass looks a name up in the class being emitted)
   std::wstring named;
-  if(DeclaredClass(type, current_class, named) || named != class_name) {
+  if(!current_class || DeclaredClass(type, current_class, named) || named != class_name) {
     return L"";
   }
 
@@ -9083,6 +9084,32 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
   }
 
   return size;
+}
+
+/****************************
+ * Whether a call returns a type
+ * parameter and its result is cast to a
+ * scalar. A 'T' that a written type
+ * argument or a function value makes an
+ * enum is a number, though the method is
+ * declared to return an object:
+ * 'Free()<Color>->As(Int)->PrintLine()'
+ * was refused when it was loaded.
+ * (A scalar cast on a call to any other
+ * method is the receiver's, which the
+ * parser copies to the call:
+ * 'e->As(Int)->ToString()'.)
+ ****************************/
+bool IntermediateEmitter::CastsToScalar(MethodCall* method_call)
+{
+  frontend::Type* cast_type = method_call->GetCastType();
+  if(!cast_type || cast_type->GetType() == frontend::CLASS_TYPE) {
+    return false;
+  }
+
+  frontend::Type* rtrn = method_call->GetMethod() ? method_call->GetMethod()->GetReturn() :
+    (method_call->GetLibraryMethod() ? method_call->GetLibraryMethod()->GetReturn() : nullptr);
+  return rtrn && !rtrn->GetMethodGeneric().empty();
 }
 
 /****************************

@@ -1091,14 +1091,21 @@ static void yolo_image_inf(VMContext& context) {
       for(int64_t i = 0; i < num_candidates; ++i) {
          const float* p = data_ptr + i * num_channels;
          float cx = p[0], cy = p[1], w = p[2], h = p[3];
+         // a box that is not a number is a broken export's whatever its score: under the
+         // threshold it passed, and a detector of such boxes found nothing. An infinite one is
+         // refused only where it would be returned (below): a head that takes exp() of a size
+         // can overflow for a candidate that is background
+         if(std::isnan(cx) || std::isnan(cy) || std::isnan(w) || std::isnan(h)) {
+            throw output_refused(not_finite);
+         }
 
          // each class (and objectness) is a probability, as a standard Ultralytics export gives
          // it, and is used as it is
-         // one that is NaN or +Inf is no probability, and a broken export's; -Inf is below any
+         // one that is NaN or infinite, -Inf too, is no probability, and a broken export's
          int best = 0; float bestp = 0.f;
          for(int j = 0; j < nc; ++j) {
             const float pj = p[idx_cls0 + j];
-            if(std::isnan(pj) || pj == std::numeric_limits<float>::infinity()) {
+            if(!std::isfinite(pj)) {
                throw output_refused(not_finite);
             }
             if(pj > bestp) { 
@@ -1107,7 +1114,7 @@ static void yolo_image_inf(VMContext& context) {
             }
          }
          float obj = has_obj ? p[idx_obj] : 1.f;
-         if(std::isnan(obj) || obj == std::numeric_limits<float>::infinity()) {
+         if(!std::isfinite(obj)) {
             throw output_refused(not_finite);
          }
          float score = obj * bestp;

@@ -506,11 +506,15 @@ class JsonBytesTest {
 	}
 
 	function : OpenAiTranscribe(body : Byte[]) ~ Bool {
-		return API.OpenAI.Audio.Transcription->Transcribe(OpenAiEndpoint(), "a.wav", "pcm"->ToByteArray(), "gpt-transcribe")->IsOk();
+		transcriber := API.AI.OpenAITranscriber->New("gpt-transcribe", Nil);
+		transcriber->SetEndpoint(OpenAiEndpoint());
+		return transcriber->Transcribe(API.AI.AiAudio->New("audio/wav", "pcm"->ToByteArray()))->IsOk();
 	}
 
 	function : OpenAiTranscribeJson(body : Byte[]) ~ Bool {
-		return API.OpenAI.Audio.Transcription->TranscribeJson(OpenAiEndpoint(), "a.wav", "pcm"->ToByteArray(), "gpt-transcribe", Nil, Nil, Nil)->IsOk();
+		transcriber := API.AI.OllamaTranscriber->New("m");
+		transcriber->SetEndpoint(OpenAiEndpoint());
+		return transcriber->Transcribe(API.AI.AiAudio->Pcm("pcm!"->ToByteArray(), 16000, 1))->IsOk();
 	}
 
 	function : Replies() ~ Nil {

@@ -12,7 +12,7 @@ where its behaviour lives now: API.OpenAI's services and API.AI's OpenAI models.
   * File->Retrieve returned the error body of a failed download as the file
   * a transcript asked for as plain text crashed the reader, which expected JSON
 ~#
-use API.AI, API.OpenAI, API.OpenAI.Audio;
+use API.AI, API.OpenAI;
 use Data.JSON;
 use Collection, System.IO.Net;
 
@@ -320,9 +320,12 @@ class OpenAIFixesTest {
 	}
 
 	function : TestTextTranscript() ~ Nil {
-		audio := "not really audio"->ToByteArray();
-		text := Transcription->Transcribe(@endpoint, "a.wav", audio, "gpt-transcribe", Nil, "text", -1.0);
-		Check("a plain text transcript is returned as it is", text->IsOk() & text->Get()->Equals("plain words"));
+		request := AiTranscribeRequest->New(AiAudio->New("audio/wav", "not really audio"->ToByteArray()));
+		request->Set("response_format", JsonElement->New("text"));
+		transcriber := OpenAITranscriber->New("gpt-transcribe", Nil);
+		transcriber->SetEndpoint(@endpoint);
+		text := transcriber->Transcribe(request);
+		Check("a plain text transcript is returned as it is", text->IsOk() & text->GetText()->Equals("plain words"));
 	}
 
 	function : MakeServerCert(cert : String, key : String) ~ Bool {

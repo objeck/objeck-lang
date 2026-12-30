@@ -111,6 +111,12 @@ goes on. Remove an entry in the change that fixes it.
 | The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
 | The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 
+## Speech adapters (`API.AI`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| There is no adapter for Google's `gemini-transcribe-1` speech recognition model; `GeminiTranscriber` asks a chat model to transcribe | The words of a Gemini transcript can be reworded, and it has no timestamps | Transcribe with OpenAI, Ollama or `LocalTranscriber` |
+
 ## AI models (`API.AI`)
 
 | Issue | What a user sees | Workaround |

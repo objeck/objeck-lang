@@ -1,0 +1,114 @@
+#~
+Arrays of a generic class that are what a function value's parameter says, and
+the defaults of '??' that are what the receiver says, are still taken (see
+bad_generic_function_value_array_literal, bad_generic_function_value_raw_cell
+and bad_otherwise_array_element for what is refused).
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  @tag : Int;
+  New() { Parent(); @tag := 7; }
+  method : public : Tag() ~ Int { return @tag; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+}
+
+class Holder<T : Animal> {
+  @count : (Cell[]<T>) ~ Int;
+  @one : (Cell<T>) ~ Int;
+  @cell : Cell<T>;
+
+  New(v : T) {
+    @cell := Cell->New(v)<T>;
+    @count := \(Cell[]<T>) ~ Int : (cells) => cells->Size();
+    @one := \(Cell<T>) ~ Int : (cell) => 1;
+  }
+
+  method : public : Total() ~ Int {
+    typed : Cell[]<T> := [@cell];
+    return @count([@cell, @cell]) + @count([@cell, Nil]) + @count([@self->Mine()]) + @count(typed) + @one(@cell);
+  }
+
+  method : public : Mine() ~ Cell<T> {
+    return @cell;
+  }
+}
+
+class GenericFunctionValueArrays {
+  function : Tags(cells : Cell[]<Dog>) ~ Int {
+    total := 0;
+    if(cells <> Nil) {
+      each(i : cells) {
+        if(cells[i] <> Nil) {
+          total += cells[i]->Get()->Tag();
+        };
+      };
+    };
+    return total;
+  }
+
+  function : Tag(cell : Cell<Dog>) ~ Int {
+    return cell <> Nil ? cell->Get()->Tag() : 0;
+  }
+
+  function : Check(name : String, got : Int, want : Int) ~ Nil {
+    if(got <> want) {
+      "FAIL {$name}: {$got}, not {$want}"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    dog := Cell->New(Dog->New())<Dog>;
+    spare := Cell->New(Dog->New())<Dog>;
+    typed : Cell[]<Dog> := [dog];
+    none : Cell[]<Dog> := Nil;
+
+    tags : (Cell[]<Dog>) ~ Int := \(Cell[]<Dog>) ~ Int : (cells) => Tags(cells);
+    Check("literal", tags([dog, spare]), 14);
+    Check("literal with Nil last", tags([dog, Nil]), 7);
+    Check("literal with Nil first", tags([Nil, dog]), 7);
+    Check("variable", tags(typed), 7);
+    Check("new array", tags(Cell->New[2]<Dog>), 0);
+    Check("new Base array", tags(Base->New[2]), 0);
+    Check("Nil", tags(Nil), 0);
+    Check("default literal", tags(none ?? [dog, spare]), 14);
+    Check("default variable", tags(none ?? typed), 7);
+    Check("receiver", tags(typed ?? [spare, dog]), 7);
+    Check("choice", tags(args->Size() = 0 ? typed : [spare]), 7);
+
+    tag : (Cell<Dog>) ~ Int := Tag(Cell<Dog>) ~ Int;
+    held : Base := dog;
+    Check("value", tag(dog), 7);
+    Check("cast with arguments", tag(held->As(Cell<Dog>)), 7);
+    Check("Nil value", tag(Nil), 0);
+
+    Check("in a generic class", Holder->New(Dog->New())<Dog>->Total(), 7);
+
+    dogs : Dog[] := Nil;
+    animals : Animal[] := Nil;
+    Check("Dog literal", (dogs ?? [Dog->New(), Nil])->Size(), 2);
+    Check("Animal literal", (animals ?? [Cat->New(), Dog->New()])->Size(), 2);
+    Check("Cat literal for Animals", (animals->Otherwise([Cat->New()]))->Size(), 1);
+    Check("new Base array default", (dogs ?? Base->New[3])->Size(), 3);
+    Check("new Dog array default", (dogs ?? Dog->New[4])->Size(), 4);
+    grid : Int[,] := Nil;
+    cells := grid ?? Int->New[2,3];
+    cells[1,2] := 5;
+    Check("two dimensions", cells[1,2], 5);
+
+    "PASS"->PrintLine();
+  }
+}

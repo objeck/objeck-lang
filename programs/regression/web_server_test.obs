@@ -155,12 +155,18 @@ class WebServerTest {
 	~#
 	method : Send(verb : String, path : String, extra : String, body : String) ~ Reply {
 		port := @port;
+		return SendTo("127.0.0.1:{$port}", verb, path, extra, body);
+	}
+
+	# sent to the server with this as its Host line
+	method : SendTo(host : String, verb : String, path : String, extra : String, body : String) ~ Reply {
+		port := @port;
 		sock := TCPSocket->New("127.0.0.1", port);
 		if(<>sock->IsOpen()) {
 			return Nil;
 		};
 
-		req := "{$verb} {$path} HTTP/1.1\r\nHost: 127.0.0.1:{$port}\r\n";
+		req := "{$verb} {$path} HTTP/1.1\r\nHost: {$host}\r\n";
 		if(extra <> Nil) {
 			req += extra;
 		};
@@ -260,6 +266,9 @@ class WebServerTest {
 		Check("GetRequestUrl", BodyOf(Get("/url")), "/url");
 		Check("GetRemoteAddress", BodyOf(Get("/remote")), "127.0.0.1");
 		Check("GetLocalAddress", BodyOf(Get("/local")), "127.0.0.1:{$port}");
+		# the colons of an IPv6 literal are the address: the host ends at its ']'
+		Check("GetLocalAddress IPv6", BodyOf(SendTo("[::1]:{$port}", "GET", "/local", Nil, Nil)), "[::1]:{$port}");
+		Check("GetLocalAddress IPv6, no port", BodyOf(SendTo("[2001:db8::1]", "GET", "/local", Nil, Nil)), "[2001:db8::1]:{$port}");
 
 		# Request: headers
 		Check("GetHeader", BodyOf(Send("GET", "/header", "X-Test: probe-value\r\n", Nil)), "probe-value");

@@ -1,8 +1,10 @@
 # Speech support: design
 
-For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: stage S3
-([what is built](#built-s3-audio-input-and-whisper-rules)), and stages V1 to V4 of
-[local speech output](#local-speech-output).
+For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: stages S1, S2 and V5
+([interfaces, cloud adapters and local voice](#built-s1-s2-and-v5-the-interfaces-cloud-adapters-and-local-voice)),
+S3 ([audio input and rules](#built-s3-audio-input-and-whisper-rules)), S4, S5 and S7
+([recognizer and formats](#built-s4-s5-the-local-recognizer-and-s7)), and stages V1 to V4 of
+[local speech output](#local-speech-output). S6 is partly done (parity on Windows x64).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
 Whisper model behind the first, as `LocalTextModel` sits behind `AiModel`, and a local voice model behind the
@@ -15,7 +17,7 @@ second.
 | OpenAI speech output | Its speech models shut down on 2027-01-06 with no replacement for `/audio/speech`. Keep the adapter for compatible servers and say so; Gemini and Ollama give real output. Realtime is not presented as speech output |
 | Gemini as a transcriber | Included, documented as a chat model following a prompt, not speech recognition. The instruction is recorded |
 | Old `API.OpenAI.Audio` and `API.Ollama.Audio` | Removed |
-| Local audio input | WAV and raw PCM, then MP3 through the shipped LAME, and FLAC through a vendored public-domain decoder |
+| Local audio input | WAV and raw PCM, then MP3 and FLAC through vendored public-domain decoders (dr_mp3, dr_flac). The approval was for MP3 through the shipped LAME; changed on 2026-12-30, with approval, since LAME's Windows build has no decoder |
 | Generated speech in a log | Stored inline |
 | Local speech output | Included (added 2026-12-28): Phonon 31M, English only. See below |
 | Not in this release | Streaming transcription or speech, neutral live voice, word timestamps (local), diarization, voice activity detection, beam search and temperature fallback, chunking cloud uploads, Ogg, Opus, M4A and AAC decoding |
@@ -185,7 +187,7 @@ resident after a 40-second sentence).
 | V5 | `AiSynthesizer` adapter and log |
 | V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
-V1 to V4 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
+V1 to V5 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
 Hugging Face `tokenizers` 0.22.2 and 0.23.3 for Phonon 31M's `tokenizer.json` over about 235,000 generated
 texts; 1.0.1 agrees on the texts of 3,000 characters or less and gives up on some longer ones. The pattern
 subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in
@@ -205,6 +207,37 @@ temperature 0.3 with a seed (`programs/tests/local_models/voice_parity.obs`).
 Whether `TextTokenizer` accepts Whisper's `tokenizer.json`; whether a second source file in `ai_api` can use its
 private classes; the exact tensor names of the merged decoder; each provider's accepted formats and size limits.
 
+## Built: S1, S2 and V5, the interfaces, cloud adapters and local voice
+
+`ai_speech.obs` is the second source of `ai_api.obl` (it can use the private classes of `ai_api.obs`). It holds
+`AiAudio`, `AiSegment`, `AiTranscribeRequest`, `AiTranscript`, `AiTranscriber`, `AiSpeechRequest`, `AiSpeech`,
+`AiSynthesizer`, the OpenAI, Gemini and Ollama adapters and the two replay classes. `AiModels->OpenTranscriber`
+and `OpenSynthesizer` are in `ai_api.obs`. `API.OpenAI.Audio` and `API.Ollama.Audio` are removed.
+`LocalSynthesizer` is in `ai_api_local.obs`. Tests: `ai_speech_test` (the adapters against a loopback stub,
+errors, keys, record and replay, speech that holds a key) and `ai_speech_local_test` (the tiny voice model).
+
+**A transcriber from another library** extends `AiTranscriber`: `New` names what it takes with `Parent([...])`
+(`language`, `prompt`, `keywords`, `timestamps`, `word_timestamps`, `translate`, `temperature`, `seed`, `set`
+or `set:name`), and it has `GetName`, `GetSettings` and `Exchange(request)`. The base class does the rest:
+refusing or leaving out what is not named, the log, replay and the elapsed time.
+
+**Where the adapters differ from the table above, or go beyond it**
+
+- No cloud adapter takes `translate`. Timestamps are asked of OpenAI-shaped models whose name does not begin
+  `gpt-`; a reply without the segments or words asked for fails.
+- The Ollama transcriber also takes a temperature and `Set`, as its endpoint does. It takes WAV and raw samples.
+- A request with no voice is sent `alloy` to OpenAI and `Kore` to Gemini; Ollama is sent none.
+- The Gemini synthesizer uses the Interactions API with `"store": false`. `aac` and `flac` are `UNSUPPORTED`.
+- A replayed call is compared with the request as it was made, before a lenient one left anything out.
+- The provider shapes are from the providers' documentation. On 2026-12-30 both synthesizers (`gpt-4o-mini-tts`,
+  `gemini-3.8-flash-tts`) and the OpenAI (`gpt-transcribe`, `whisper-1` with word times) and Gemini
+  (`gemini-3.8-flash`) transcribers were run against the providers with one English sentence. The Ollama adapters
+  and compatible servers have not been.
+
+`LocalSynthesizer` was run on Phonon 31M (Windows x64) through record and replay. Its settings name the SHA-256
+of the graphs, their weights, the describing files and the voices, not the seed it drew, so a recording replays
+in another process; a request's own seed is compared with the request.
+
 ## Built: S3, audio input and Whisper rules
 
 Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them. Every function returns
@@ -215,8 +248,7 @@ it: `New(wav)` or `New(data, rate, channels, bits, is_float)`, then `Features(fi
 `Tensor` named `input_features`. The handle's samples are never changed, the bytes are copied before the thread
 is parked, and the mel filters are made again for each window. The rules are reached through
 `TokenGenerator->SetWhisperRules`: the generator applies them to the scores of every step, after the repetition
-penalty and before the draw, with the tokens given to `Start` as the prompt. Nothing runs a Whisper decoder
-with them until S4 gives the generator its cross-attention cache.
+penalty and before the draw, with the tokens given to `Start` as the prompt.
 
 **`audio_input.h`** (namespace `audio_input`)
 
@@ -342,3 +374,76 @@ when its caches are fed wrongly. The merged decoder's cached branch reads the au
 `expected.json` holds what ONNX Runtime decodes for six scenes (one of three windows) with `transformers`'
 features and logits processors; `variants/` has one graph that returns the encoder's cache whole and ten to
 refuse. `hi.wav` and `french.wav` decoded by `audio_input.h` give the expected tokens through ONNX Runtime.
+
+## Built: S4, S5 (the local recognizer) and S7
+
+**S4, the token generator** (`token_generator.h`). A decoder with `encoder_hidden_states` must be the merged
+decoder of Optimum's layout; the two-file layout, shared buffers and a missing encoder cache are refused when the
+generator is made. `TokenGenerator->Start(ids, encoded)` takes the encoder's rows. The first pass feeds them and
+keeps `present.*.encoder.*`; cached passes feed that cache as views, ask only for the decoder's presents and
+check their lengths. `GetLogProbability` is the chosen token's log probability after the rules and penalties,
+and `GetPromptProbabilities(ids)` the probabilities at the first prompt position, which language detection and
+the no-speech score read.
+
+**S5, `SpeechRecognizer`** (`local_models_speech.obs`), with `SpeechOptions`, `SpeechTranscript` and
+`SpeechSegment`. `LocalTranscriber` (`ai_api_local.obs`) puts it behind `AiTranscriber`:
+
+- It takes `language`, `translate`, `timestamps`, `temperature`, `seed` and `set:deadline_ms` (the request has no
+  deadline of its own). The base class refuses a prompt, keywords and word timestamps.
+- The model always runs with timestamps, so long audio is cut at them; the reply has segments only when the
+  request asks for times. The reply's text is trimmed.
+- Failures: unreadable audio, a temperature over 2, a bad deadline, an endpoint, a closed or unopened model are
+  `CONFIG`; an unknown language, or translation on an English-only model, `UNSUPPORTED`; the deadline `TIMEOUT`;
+  a failed run `PROTOCOL`.
+- A WAV file goes to the decoder as it is, so one cut short is refused (the cloud adapters send what
+  `AiAudio->ToWav` mends); only sizes a streaming writer left 0 are filled in first.
+- `AiModels` does not open it, as it does not open `LocalSynthesizer`: `ai_api` does not link ONNX Runtime.
+  `replay:` answers its recordings. Tested in `ai_speech_local_test`.
+
+Known limits: silence can yield a stray word (the scores are reported, nothing is dropped); decoded audio is
+held whole in memory.
+
+- Folder: `onnx/encoder_model.onnx` and `onnx/decoder_model_merged.onnx`, or the pair the `encoder` and
+  `decoder` settings name. A quantized graph is never picked by itself. The configuration files, the token ids
+  and the graphs' inputs and outputs are checked before the model is used.
+- Prompt: `<|startoftranscript|>`, language, task, and `<|notimestamps|>` without timestamps; an English-only
+  model has no language or task.
+- Windows: `openai/whisper`'s seek and segment rules, with greedy decoding by default. Each window's features are
+  computed by themselves (see the first note under S3).
+- A temperature above 0 draws from the scores; there is one draw per token and no `best_of`.
+- `avg_logprob` is the mean over the tokens the model gave, the end token included.
+
+**S7, MP3 and FLAC** (`audio_formats.h`). The format is told by the bytes. Both decoders are vendored
+([third party](third_party_dependencies.md#audio-decoders)) and behave the same on every platform. A FLAC file
+that decodes to another length than it states is refused. MP3 is decoded by `dr_mp3`, one Layer III frame at a
+time, with LAME's gapless delay and padding removed. A change of sample rate is refused; a change between one
+and two channels is read, each frame's channels averaged. MP3 states no sure length, so a cut file is read as
+far as it goes, and junk after the last frame can cost that frame.
+
+Both are held to the limits of S3, and to one more: audio is held decoded, so past 10 minutes a compressed file
+may decode to at most 1024 samples at 16 kHz for each of its bytes. Speech is under 20 a byte and libFLAC's
+digital silence about 600; without the rule a FLAC file of
+a few kilobytes could take 920 MB.
+
+**Tests.** `programs/regression/local_models_speech.obs` on the tiny model: the six scenes, options, FLAC and
+MP3, bad audio, deadline, threads, identity, the export variants and folders that must be refused, and an
+English-only variant. `core/lib/onnx/eq/test/test_audio_formats.cpp` (in CI beside the other native tests, and
+under the sanitizers): FLAC against the WAV it encodes, cut and damaged files; MP3 lengths and tones, tags,
+rate and channel changes, truncation, garbage, files with no sound, oversized files and random damage. Both
+pass on Windows x64 and Linux x64, and the native test with MSVC and MSYS2.
+
+**Parity on real models** (2026-12-30, Windows x64, CPU, ONNX Runtime 1.22.1 on both sides; reference: ONNX
+Runtime greedy decoding with transformers 5.23.0's logits processors and feature extractor and
+`openai/whisper`'s window rules). The audio was Windows' English voices, silence, and French text read by an
+English voice, up to 60 seconds, at 16 kHz and 44.1 kHz, WAV and FLAC.
+
+| Model (`onnx-community`, commit) | Mel bins | Jobs the same | Largest difference: mel / `avg_logprob` / no-speech / language probability |
+|---|---|---|---|
+| `whisper-tiny.en` (`794207f`), English only | 80 | 10 of 10 | 2.9e-5 / 1.7e-5 / 3.6e-6 / none detected |
+| `whisper-base` (`27a07b4`), multilingual | 80 | 15 of 15 | 2.9e-5 / 1.5e-5 / 7.4e-7 / 4.0e-7 |
+| `whisper-large-v3-turbo` (`20ccdf3`), q4 encoder and decoder | 128 | 15 of 15 | 3.1e-5 / 6.1e-5 / 6.3e-14 / 1.5e-4 |
+
+Each job compares the language, the text, the number of windows and output tokens, and every segment's times,
+text and token ids. Four MP3 files (32 and 128 kbit/s, 16 and 44.1 kHz) transcribed by `whisper-base` also
+gave the same segments, ids and length as the reference over ffmpeg's decoding of them. Not measured: recorded human speech, real non-English speech, features computed over
+the whole recording (as `transformers`' long-form `generate` does), a GPU, macOS and ARM64.

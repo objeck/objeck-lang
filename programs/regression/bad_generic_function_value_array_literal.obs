@@ -1,0 +1,61 @@
+# EXPECT_COMPILE_ERROR: Cannot use an array of 'System.Base' as an array of 'Cell'
+# EXPECT_ERROR_COUNT: 3
+#~
+A mixed array literal passed through a function value is refused, as it is in
+a call by name. The parameter's type arguments were dropped when the elements
+were matched, so 'f([dog_cell, cat_cell])' compiled for a 'f : (Cell[]<Dog>)'
+and the function read the Cat of the second cell as a Dog. A function value
+has no later check of its arguments, as a call by name has. Three calls: a
+function variable, one a call returns, and one in a generic class. (The third
+line of the count is a library's generic class, 'Vector[]<String>'.)
+~#
+
+use Collection;
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  @tag : Int;
+  New() { Parent(); @tag := 7; }
+  method : public : Tag() ~ Int { return @tag; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+}
+
+class BadGenericFunctionValueArrayLiteral {
+  function : Tags(cells : Cell[]<Dog>) ~ Nil {
+    cells[cells->Size() - 1]->Get()->Tag()->PrintLine();
+  }
+
+  function : Sizes(rows : Vector[]<String>) ~ Nil {
+    rows[rows->Size() - 1]->Get(0)->Size()->PrintLine();
+  }
+
+  function : Pick() ~ (Cell[]<Dog>) ~ Nil {
+    return \(Cell[]<Dog>) ~ Nil : (cells) => Tags(cells);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    dog := Cell->New(Dog->New())<Dog>;
+    cat := Cell->New(Cat->New())<Cat>;
+    strings := Vector->New()<String>;
+    numbers := Vector->New()<IntRef>;
+
+    tags : (Cell[]<Dog>) ~ Nil := \(Cell[]<Dog>) ~ Nil : (cells) => Tags(cells);
+    tags([dog, cat]);
+    Pick()([dog, cat]);
+
+    sizes : (Vector[]<String>) ~ Nil := \(Vector[]<String>) ~ Nil : (rows) => Sizes(rows);
+    sizes([strings, numbers]);
+  }
+}

@@ -708,7 +708,7 @@ class LocalModelsVisionSegmentPose {
 		loose->Close();
 
 		each(description in ["pose_bad_logits.json", "pose_bad_points.json", "pose_bad_count.json",
-				"pose_bad_classes.json", "pose_bad_nan.json"]) {
+				"pose_bad_classes.json", "pose_bad_nan.json", "pose_bad_nan_low.json", "pose_bad_inf_low.json"]) {
 			bad := Estimator(description);
 			Report("{$description} gives nothing", bad->Estimate(Bytes("scene"), 0.5) = Nil);
 			part := "probabilit";
@@ -718,12 +718,19 @@ class LocalModelsVisionSegmentPose {
 			else if(description->Equals("pose_bad_classes.json")) {
 				part := "2 classes";
 			}
-			else if(description->Equals("pose_bad_nan.json")) {
+			else if(description->Equals("pose_bad_nan.json") | description->Equals("pose_bad_nan_low.json") |
+					description->Equals("pose_bad_inf_low.json")) {
 				part := "not a number";
 			};
 			Says("{$description}: why", bad->GetError(), part);
 			bad->Close();
 		};
+
+		# an infinite size of a candidate under the threshold changes nothing
+		wide := Estimator("pose_wide_low.json");
+		found := wide->Estimate(Bytes("scene"), 0.5);
+		Report("an infinite size under the threshold is let pass", found <> Nil & found->Size() = 2);
+		wide->Close();
 
 		NoEstimator("pose_bad_decoder.json", "openpose");
 		NoEstimator("pose_no_decoder.json", "\"decoder\"");

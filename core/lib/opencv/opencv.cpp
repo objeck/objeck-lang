@@ -1,8 +1,7 @@
 #include "opencv.h"
 #include "image_input.h"
 #include "class_map.h"
-
-namespace fs = std::filesystem;
+#include "image_output.h"
 
 #include <atomic>
 #include <fstream>
@@ -39,56 +38,6 @@ static cv::Mat opencv_read_file(const std::wstring& path) {
    }
 #endif
    return cv::imread(UnicodeToBytes(path), cv::IMREAD_COLOR);
-}
-
-static bool opencv_new_file(const fs::path& path, const std::vector<uchar>& bytes) {
-   std::ofstream file(path, std::ios::binary);
-   file.write((const char*)bytes.data(), (std::streamsize)bytes.size());
-   // a small picture is still in the stream's buffer: a disk that is full says so here
-   file.close();
-   return !file.fail();
-}
-
-// Writes over a file that is there without emptying it first: the room a longer picture needs
-// is taken before any of the old one is written over, so a disk that fills leaves the old
-// picture as it was. It stays the same file, with its links and permissions. A file system
-// that writes a changed block elsewhere (APFS, Btrfs) can still run out part way
-static bool opencv_replace_file(const fs::path& path, const std::vector<uchar>& bytes) {
-   std::error_code error;
-   const std::uintmax_t old_size = fs::file_size(path, error);
-   std::fstream file;
-   if(!error) {
-      file.open(path, std::ios::in | std::ios::out | std::ios::binary);
-   }
-   // one that cannot be read cannot be opened without emptying it
-   if(!file.is_open()) {
-      return opencv_new_file(path, bytes);
-   }
-
-   const char* data = (const char*)bytes.data();
-   const std::uintmax_t size = bytes.size();
-   if(size > old_size) {
-      file.seekp((std::streamoff)old_size);
-      file.write(data + old_size, (std::streamsize)(size - old_size));
-      file.flush();
-      if(file.fail()) {
-         file.close();
-         fs::resize_file(path, old_size, error);
-         return false;
-      }
-   }
-
-   file.seekp(0);
-   file.write(data, (std::streamsize)std::min(size, old_size));
-   file.close();
-   if(file.fail()) {
-      return false;
-   }
-   if(size < old_size) {
-      fs::resize_file(path, size, error);
-      return !error;
-   }
-   return true;
 }
 
 // false when nothing was written; throws, as cv::imwrite does, for an extension that names

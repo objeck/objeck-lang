@@ -1,0 +1,39 @@
+# EXPECT_COMPILE_ERROR: Cannot use an array of 'System.Base' as an array of 'Dog'
+# EXPECT_ERROR_COUNT: 3
+#~
+The default of '??' and 'Otherwise()' on an array is held to the receiver's
+class as the branches of a '?:' are. It was converted as one object is, which
+holds no element to anything: 'none ?? [cat, dog]' was a Dog[] that held a
+Cat, and 'none ?? cats' of an Animal[] variable stopped the loader with
+"Invalid bytecode". The three: a mixed literal, the same given to a call, and
+a mixed literal of generic cells through 'Otherwise()'.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  @tag : Int;
+  New() { Parent(); @tag := 7; }
+  method : public : Tag() ~ Int { return @tag; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class BadOtherwiseArrayElement {
+  function : Tags(dogs : Dog[]) ~ Nil {
+    dogs[0]->Tag()->PrintLine();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    none : Dog[] := Nil;
+    first := none ?? [Cat->New(), Dog->New()];
+    Tags(none ?? [Cat->New(), Dog->New()]);
+    second := none->Otherwise([Dog->New(), Cat->New()]);
+    first->Size()->PrintLine();
+    second->Size()->PrintLine();
+  }
+}

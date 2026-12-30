@@ -2498,7 +2498,7 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
           ProcessError(L"Type parameter '" + generic_param->GetName() + L"' is declared twice");
         }
         method_generic_bounds[generic_param->GetName()] = bound ? bound->GetName() : L"System.Base";
-        method_generic_more_bounds[generic_param->GetName()] = more_bounds;
+        method_generic_more_bounds[generic_param->GetName()] = std::move(more_bounds);
         // (each with the parameter it bounds: 'F<T : Compare<U>, U>' passed for the F-bounded form)
         for(size_t j = 0; j < generic_param->GetBoundArguments().size(); ++j) {
           method_bound_arguments.push_back(std::make_pair(generic_param->GetName() + L":" + generic_param->GetBoundArguments()[j].first,

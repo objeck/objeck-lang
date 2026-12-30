@@ -1,5 +1,7 @@
 # EXTRA_LIBS: openai,gemini,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 2400
+# DIFF_TIMEOUT: 900
+# reason: the s0 interpreter run takes 175 s on a 16-core desktop, past the 180 s limit on a CI runner
 #~
 Conservation of what a stream says (gates 78, 79 and 82; about 15 minutes on Linux, because each of the three scripted
 streams per reader changes, removes and replaces by another kind every leaf of it, and every read is a TLS connection: the script of every member (Wide)

@@ -75,7 +75,7 @@ $OBC -src lib_src/query_odbc.obs -tar lib -lib gen_collect,odbc,net,regex,csv,xm
 $OBC -src lib_src/llm_util.obs -lib gen_collect,json,regex -tar lib -opt s3 -dest ../lib/llm_util.obl
 # One provider-neutral way to call a chat model (API.AI): AiModel and its provider models, the request and
 # reply types, AiEndpoint and Redactor. Before agent, which builds its loop on it
-$OBC -src lib_src/ai_api.obs -lib net,json,cipher,misc,llm_util,regex -tar lib -opt s3 -dest ../lib/ai_api.obl
+$OBC -src lib_src/ai_api.obs,lib_src/ai_speech.obs -lib net,json,cipher,misc,llm_util,regex -tar lib -opt s3 -dest ../lib/ai_api.obl
 # An Ollama server's own services (model management, speech, decision models, cloud search and usage). After ai_api, whose endpoint and requests it uses
 $OBC -src lib_src/ollama.obs -lib ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ollama.obl
 # What the Gemini API does besides running a model (files, caches, batches, File Search, webhooks, stored interactions, the corpus calls). After ai_api, whose endpoint and requests it uses
@@ -97,7 +97,7 @@ $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -
 # Models that run on this machine (BERT-family embeddings and classification) and model
 # management (lock file, cache). A library of its own, after nlp, onnx and ai_hub, so none
 # of them has to link another
-$OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/local_models_tokenizer.obs,lib_src/local_models_pattern.obs,lib_src/local_models_normalizer.obs,lib_src/local_models_unicode.obs,lib_src/local_models_template.obs,lib_src/local_models_template_run.obs,lib_src/local_models_text.obs,lib_src/local_models_image.obs,lib_src/local_models_vision.obs,lib_src/local_models_segment_pose.obs,lib_src/local_models_vlm.obs,lib_src/local_models_voice.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
+$OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/local_models_tokenizer.obs,lib_src/local_models_pattern.obs,lib_src/local_models_normalizer.obs,lib_src/local_models_unicode.obs,lib_src/local_models_template.obs,lib_src/local_models_template_run.obs,lib_src/local_models_text.obs,lib_src/local_models_image.obs,lib_src/local_models_vision.obs,lib_src/local_models_segment_pose.obs,lib_src/local_models_vlm.obs,lib_src/local_models_voice.obs,lib_src/local_models_speech.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
 # A model folder's object detector as Query.Structured.Vision's Detector. A library of its own,
 # after query_vision and local_models, so query_vision does not link the local models
 $OBC -src lib_src/query_vision_local.obs -tar lib -lib gen_collect,models,opencv,onnx,cipher,json,net,regex,csv,xml,misc,query,query_vision,nlp,ai_hub,local_models -opt s3 -dest ../lib/query_vision_local.obl

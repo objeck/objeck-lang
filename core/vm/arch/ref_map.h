@@ -4819,7 +4819,7 @@
             // not hold the instance, and in most methods that is every local (a
             // parameter's store is one), so this pass usually settles it.
             // holds_self is 0 for a local with no store, 1 while every store could
-            // be the instance, 2 once one could not.
+            // be the instance, 2 once one could not, 3 once one is known to be.
             static const long STORES_SELF = -3;
             static const long STORES_OTHER = -1;
             scratch_holds_self.assign(slots, 0);
@@ -4878,13 +4878,34 @@
                 }
               }
             }
+            // What is left has only stores of the instance and of loads of one another,
+            // and holds the instance when one of those stores is of the instance, or of
+            // a load of a local that holds it (3). The rest are locals stored only from
+            // each other, which hold what they started with, Nil: 'found := F(x) ?? found'
+            // in a function, where 'found' has no other store, stores a load of 'found'
+            // to 'found' (the call's result and that load meet in the temporary of the
+            // '??'). Taken for the instance, the function "read its instance" at the
+            // first use of 'found', and every call of it from another class was refused.
+            size_t holders = 0;
+            for(bool changed = candidates > 0; changed; ) {
+              changed = false;
+              for(size_t i = 0; i < num_stores; ++i) {
+                const LocalUse& st = stores[i];
+                if(st.id >= 0 && holds_self[st.id] == 1 &&
+                   (stored[i] == STORES_SELF || (stored[i] >= 0 && holds_self[stored[i]] == 3))) {
+                  holds_self[st.id] = 3;
+                  ++holders;
+                  changed = true;
+                }
+              }
+            }
             // (the loads are looked at only when a local does hold the instance)
-            if(candidates > 0) {
+            if(holders > 0) {
               const size_t num_loads = local_loads.size();
               const LocalUse* loads = local_loads.data();
               for(size_t i = 0; i < num_loads; ++i) {
                 const LocalUse& ld = loads[i];
-                if(ld.id >= 0 && ld.id < (long)slots && holds_self[ld.id] == 1) {
+                if(ld.id >= 0 && ld.id < (long)slots && holds_self[ld.id] == 3) {
                   const int v = Find(ld.value);
                   if(!is_self[v]) {
                     is_self[v] = 1;

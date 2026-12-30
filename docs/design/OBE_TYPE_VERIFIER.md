@@ -209,7 +209,9 @@ qualified name is taken for a class; and a function (the language's static
 method) is called with whatever instance its caller has, which the inliner
 also parks in a local, so only a callee that *reads* its instance (a field
 through it, a store, an argument, a return, a trap that reads it, or a call to
-a method that does) holds its callers to its class.
+a method that does) holds its callers to its class. A local counts as the
+parked instance only when a store of the instance reaches it: locals stored
+only from each other (`found := F(x) ?? found;`) hold Nil.
 
 **What was open** until section 0: everything the builder could not give a static class:
 

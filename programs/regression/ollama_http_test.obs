@@ -2,7 +2,7 @@
 # TIMEOUT: 180
 #~
 Ollama over the wire: API.AI's OllamaModel (chat and generate, whole and streamed) and what API.Ollama keeps
-(model management, speech and transcription, decision models, the cloud services), against a mock on loopback
+(model management, decision models, the cloud services), and API.AI's OllamaSynthesizer and OllamaTranscriber, against a mock on loopback
 that speaks Ollama's shapes over http and https (no model, no key, no network beyond the machine). The mock is
 written on raw sockets, so the test sees the request exactly as sent (method, path, headers, body) and chooses
 how a reply is framed: chunked newline-delimited JSON with lines split across chunks, a stream that stops
@@ -216,7 +216,9 @@ class Mock {
 				Whole(output, "200 OK", "{\"status\":\"queued\"}");
 			}
 			else {
-				audio := [82, 73, 70, 70, 0, 1, 255, 0];
+				# a WAV file of two samples, with zero bytes and a 255 among them
+				audio := [82, 73, 70, 70, 40, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1, 0,
+					64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0, 100, 97, 116, 97, 4, 0, 0, 0, 0, 1, 255, 0];
 				bytes := Byte->New[audio->Size()];
 				each(i : bytes) {
 					bytes[i] := audio[i]->As(Byte);
@@ -1044,14 +1046,15 @@ class OllamaHttpTest {
 		Check("a trailing dot spells another host: no key", <>Carries("https://ollama.com.") & <>Carries("https://ollama.com.."));
 		Check("another port is another origin", <>Carries("https://ollama.com:8443") & <>Carries("https://ollama.com:80") & <>Carries("https://ollama.com:44") & <>Carries("https://ollama.com:4430"));
 		Check("an empty or odd port is not 443", <>Carries("https://ollama.com:") & <>Carries("https://ollama.com:443x") & <>Carries("https://ollama.com:+443"));
-		Check("a port after a later colon is read as the client reads it", <>Carries("https://ollama.com?region=us:8443"));
+		Check("a colon in the query is not a port: the request goes to ollama.com", Carries("https://ollama.com?region=us:8443"));
 		Check("http is not https", <>Carries("http://ollama.com") & <>Carries("http://ollama.com:443"));
 		Check("user information is not the host", <>Carries("https://ollama.com@evil.example") & <>Carries("https://ollama.com:443@evil.example/") & <>Carries("https://evil.example@ollama.com") & <>Carries("https://user:pw@ollama.com"));
 		Check("a look-alike is another host", <>Carries("https://ollama.com.evil.example") & <>Carries("https://evilollama.com") & <>Carries("https://api.ollama.com") & <>Carries("https://ollama.co") & <>Carries("https://ollama.com-evil.example"));
 		Check("a backslash does not let another host through", <>Carries("https://ollama.com\\@evil.example/") & <>Carries("https://evil.example\\.ollama.com"));
 		Check("an IPv6 literal is not", <>Carries("https://[::1]") & <>Carries("https://[::ffff:ollama.com]:443") & <>Carries("https://[ollama.com]"));
 		Check("nothing, a scheme alone or text around it is not", <>Carries("") & <>Carries("https://") & <>Carries("ollama.com") & <>Carries(" https://ollama.com") & <>Carries("https://ollama.com "));
-		Check("a fragment is not part of the host", <>Carries("https://ollama.com#.evil.example"));
+		Check("a fragment is not part of the host", Carries("https://ollama.com#.evil.example") & Carries("https://ollama.com#@evil.example"));
+		Check("nor does a query or a fragment name the host", <>Carries("https://evil.example?x=@ollama.com") & <>Carries("https://evil.example#@ollama.com"));
 
 		# the library's own calls ask the same: with the environment's key set, a host that is not ollama.com
 		# has no key, and a cloud call sends nothing (.example names no host)
@@ -1621,35 +1624,33 @@ class OllamaHttpTest {
 	function : TestAudio() ~ Nil {
 		"-- speech and transcription"->PrintLine();
 		server := Server();
-		spoken := Audio->Speech(server, "phonon", "Hello.", "default", "wav");
+		spoken := Say(server, "default");
 		Check("the request", Sent("POST", "/v1/audio/speech") & Has(Mock->Last()->GetText(), "\"input\":\"Hello.\"") & Has(Mock->Last()->GetText(), "\"voice\":\"default\"") & Has(Mock->Last()->GetText(), "\"response_format\":\"wav\""));
 		audio : Byte[];
 		if(spoken->IsOk()) {
-			audio := spoken->Get()->GetData();
+			audio := spoken->GetAudio()->GetData();
 		};
-		Check("binary audio, zeros and all", audio <> Nil & audio->Size() = 8 & audio[4] = 0 & audio[6] = 255);
+		Check("binary audio, zeros and all", audio <> Nil & audio->Size() = 48 & audio[44] = 0 & audio[46] = 255);
 
-		spoken := Audio->Speech(server, "phonon", "Hello.", "nobody", Nil);
+		spoken := Say(server, "nobody");
 		Check("a refused voice", <>spoken->IsOk() & spoken->GetHttpStatus() = 400);
 		Check("with the /v1 error message", Has(spoken->GetError(), "unknown voice; available: default"));
 
-		spoken := Audio->Speech(server, "phonon", "Hello.", "said-error", Nil);
+		spoken := Say(server, "said-error");
 		Check("an error under a success status is no audio", <>spoken->IsOk());
-		Check("and says what", Same(spoken->GetError(), "the voice broke"));
-		Check("JSON is no audio", <>Audio->Speech(server, "phonon", "Hello.", "said-json", Nil)->IsOk());
-		Check("no audio is a JSON object", <>Audio->Speech(server, "phonon", "Hello.", "said-quiet", Nil)->IsOk());
-		spoken := Audio->Speech(server, "phonon", "Hello.", "said-late", Nil);
+		Check("and says what", Has(spoken->GetError(), "the voice broke"));
+		Check("JSON is no audio", <>Say(server, "said-json")->IsOk());
+		Check("no audio is a JSON object", <>Say(server, "said-quiet")->IsOk());
+		spoken := Say(server, "said-late");
 		Check("nor is an error behind blanks, labelled as audio", <>spoken->IsOk());
-		Check("and it says what", Same(spoken->GetError(), "speech failed"));
+		Check("and it says what", Has(spoken->GetError(), "speech failed"));
 
-		writer := FileWriter->New("ollama_http_test.wav");
-		writer->WriteString("RIFFdata");
-		writer->Close();
-
-		heard := Audio->Transcribe(server, "gemma4:e2b", File->New("ollama_http_test.wav"), "de", "Objeck", Nil);
-		Check("a transcript", heard->IsOk() & Same(heard->Get(), "spoken words"));
+		clip := AiAudio->Pcm("data"->ToByteArray(), 16000, 1);
+		request := AiTranscribeRequest->New(clip)->SetLanguage("de")->SetPrompt("Objeck");
+		heard := Hear(server, "gemma4:e2b", request);
+		Check("a transcript", heard->IsOk() & Same(heard->GetText(), "spoken words"));
 		type := Mock->Last()->GetHeader("content-type");
-		body := Mock->Last()->GetText();
+		body := Flat(Mock->Last()->GetBody());
 		Check("multipart", Sent("POST", "/v1/audio/transcriptions") & Has(type, "multipart/form-data; boundary="));
 		if(type <> Nil & type->Find("boundary=") > -1) {
 			at := type->Find("boundary=") + 9;
@@ -1657,16 +1658,43 @@ class OllamaHttpTest {
 			Check("parts are framed by the boundary", body->StartsWith("--" + boundary + "\r\n") & body->EndsWith("\r\n--" + boundary + "--\r\n"));
 		};
 		Check("model, language, prompt", Has(body, "name=\"model\"\r\n\r\ngemma4:e2b\r\n") & Has(body, "name=\"language\"\r\n\r\nde\r\n") & Has(body, "name=\"prompt\"\r\n\r\nObjeck\r\n"));
-		Check("the file", Has(body, "name=\"file\"; filename=\"ollama_http_test.wav\"") & Has(body, "\r\n\r\nRIFFdata\r\n"));
+		Check("the file", Has(body, "name=\"file\"; filename=\"audio.wav\"") & Has(body, "\r\n\r\nRIFF") & Has(body, "data\r\n--"));
 
-		heard := Audio->Transcribe(server, "gemma4:e2b", File->New("ollama_http_test.wav"), Nil, Nil, "text");
-		Check("a text response is returned as is", heard->IsOk() & Same(heard->Get(), "plain words"));
-		heard := Audio->Transcribe(server, "broken", File->New("ollama_http_test.wav"), Nil, Nil, "text");
-		Check("an error is no text transcript", <>heard->IsOk() & heard->Get() = Nil);
-		Check("and the error is given", Same(heard->GetError(), "transcription failed"));
-		heard := Audio->Transcribe(server, "twice", File->New("ollama_http_test.wav"), Nil, Nil, "text");
-		Check("an error with a member twice is no transcript", <>heard->IsOk() & heard->Get() = Nil);
-		File->Delete("ollama_http_test.wav");
+		heard := Hear(server, "gemma4:e2b", AsText(clip));
+		Check("a text response is returned as is", heard->IsOk() & Same(heard->GetText(), "plain words"));
+		heard := Hear(server, "broken", AsText(clip));
+		Check("an error is no text transcript", <>heard->IsOk() & heard->GetText()->Size() = 0);
+		Check("and the error is given", Has(heard->GetError(), "transcription failed"));
+		heard := Hear(server, "twice", AsText(clip));
+		Check("an error with a member twice is no transcript", <>heard->IsOk() & heard->GetText()->Size() = 0);
+	}
+
+	function : Say(endpoint : AiEndpoint, voice : String) ~ AiSpeech {
+		synthesizer := OllamaSynthesizer->New("phonon");
+		synthesizer->SetEndpoint(endpoint);
+		return synthesizer->Speak(AiSpeechRequest->New("Hello.")->SetVoice(voice));
+	}
+
+	function : Hear(endpoint : AiEndpoint, model : String, request : AiTranscribeRequest) ~ AiTranscript {
+		transcriber := OllamaTranscriber->New(model);
+		transcriber->SetEndpoint(endpoint);
+		return transcriber->Transcribe(request);
+	}
+
+	function : AsText(clip : AiAudio) ~ AiTranscribeRequest {
+		request := AiTranscribeRequest->New(clip);
+		request->Set("response_format", JsonElement->New("text"));
+		return request;
+	}
+
+	# bytes as text to search, a zero byte written as a dot so that nothing ends early
+	function : Flat(data : Byte[]) ~ String {
+		out := String->New();
+		each(i : data) {
+			c := data[i]->As(Int) and 255;
+			out->Append(c = 0 ? '.' : c->As(Char));
+		};
+		return out;
 	}
 
 	function : TestCloud() ~ Nil {
@@ -2126,26 +2154,29 @@ class OllamaHttpTest {
 		"-- a key quoted in an accepted transcription, or a refused upload"->PrintLine();
 		key := "sk-dummy-echo-77";
 		server := Keyed(key);
-		writer := FileWriter->New("ollama_http_test.wav");
-		writer->WriteString("RIFFdata");
-		writer->Close();
-		file := File->New("ollama_http_test.wav");
+		clip := AiAudio->Pcm("data"->ToByteArray(), 16000, 1);
+		plain := AiTranscribeRequest->New(clip);
 
-		heard := Audio->Transcribe(server, "echo", file);
-		Check("struck from a transcript", heard->IsOk() & Same(heard->Get(), "heard [redacted]"));
-		heard := Audio->Transcribe(server, "echo", file, Nil, Nil, "text");
-		Check("from a text reply", heard->IsOk() & Same(heard->Get(), "heard [redacted]"));
-		heard := Audio->Transcribe(server, "echo", file, Nil, Nil, "verbose_json");
-		text := heard->Get();
+		heard := Hear(server, "echo", plain);
+		Check("struck from a transcript", heard->IsOk() & Same(heard->GetText(), "heard [redacted]"));
+		heard := Hear(server, "echo", AsText(clip));
+		Check("from a text reply", heard->IsOk() & Same(heard->GetText(), "heard [redacted]"));
+		verbose := AiTranscribeRequest->New(clip);
+		verbose->Set("response_format", JsonElement->New("verbose_json"));
+		heard := Hear(server, "echo", verbose);
+		raw := heard->GetRaw();
+		text : String;
+		if(raw <> Nil) {
+			text := raw->ToString();
+		};
 		Check("from the whole of a verbose reply", text <> Nil & text->Find(key) < 0 & Has(text, "heard [redacted]") & Has(text, "\"segments\":["));
-		heard := Audio->Transcribe(server, "echo-encoded", file);
-		text := heard->Get();
+		heard := Hear(server, "echo-encoded", plain);
+		text := heard->GetText();
 		Check("and spelled with percent escapes", text <> Nil & text->Find("echo%2D77") < 0 & text->Find("echo-77") < 0 & Has(text, "[redacted]"));
 
 		# a placeholder for a local server is no key to take out of an answer's words
-		heard := Audio->Transcribe(Keyed("ollama"), "echo", file);
-		Check("a placeholder key is left in a transcript", heard->IsOk() & Same(heard->Get(), "heard ollama"));
-		File->Delete("ollama_http_test.wav");
+		heard := Hear(Keyed("ollama"), "echo", plain);
+		Check("a placeholder key is left in a transcript", heard->IsOk() & Same(heard->GetText(), "heard ollama"));
 
 		writer := FileWriter->New("ollama_http_test.gguf");
 		writer->WriteString("abc");

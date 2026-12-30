@@ -60,19 +60,24 @@ copy_if_any() {
     local dest="$1" f
     shift
     for f in "$@"; do
-        if [ -f "$f" ]; then cp "$f" "$dest"; fi
+        if [ -f "$f" ]; then replace_file "$f" "$dest"; fi
     done
 }
 
 # a running server holds obr and the native libraries: macOS kills a process whose code is
-# written over, and Linux refuses to write a running program. So each new one is copied beside
-# the old and renamed over it, which leaves the old file to the server until it ends
+# written over, and Linux refuses to write a running program. It reads the libraries and its
+# index too, and must not find one half written. So each new file is copied beside
+# the old and renamed over it, which leaves the old file to the server until it ends. It is
+# copied into a folder of this run's own: with a name that two runs share, one could rename
+# into place what the other was still copying
 replace_file() {
-    local src="$1" dest="$2${1##*/}"
-    if ! cp "$src" "$dest.new" || ! mv -f "$dest.new" "$dest"; then
-        rm -f "$dest.new"
+    local src="$1" dest="$2${1##*/}" held
+    held=$(mktemp -d "$2.update.XXXXXX") || return 1
+    if ! cp "$src" "$held/${1##*/}" || ! mv -f "$held/${1##*/}" "$dest"; then
+        rm -rf "$held"
         return 1
     fi
+    rmdir "$held"
 }
 
 # update runtime
@@ -83,7 +88,7 @@ if [ -f "$OBJECK_DIR/bin/obd" ]; then
     replace_file "$OBJECK_DIR/bin/obd" "$LSP_HOME/bin/"
     chmod +x "$LSP_HOME/bin/obd"
 fi
-cp "$OBJECK_DIR"/lib/*.obl "$LSP_HOME/lib/"
+for f in "$OBJECK_DIR"/lib/*.obl; do replace_file "$f" "$LSP_HOME/lib/"; done
 copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.pem
 copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.ini
 echo "   Done."
@@ -102,8 +107,8 @@ fi
 
 # update server
 echo "[3/3] Updating LSP server from $SERVER_DIR..."
-cp "$SERVER_DIR/objeck_lsp.obe" "$LSP_HOME/"
-cp "$SERVER_DIR/objk_apis.json" "$LSP_HOME/"
+replace_file "$SERVER_DIR/objeck_lsp.obe" "$LSP_HOME/"
+replace_file "$SERVER_DIR/objk_apis.json" "$LSP_HOME/"
 echo "   Done."
 
 echo ""

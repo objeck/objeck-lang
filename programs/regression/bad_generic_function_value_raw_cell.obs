@@ -1,0 +1,48 @@
+# EXPECT_COMPILE_ERROR: Undefined function/method call: 'take(..)'
+# EXPECT_ERROR_COUNT: 2
+#~
+A cell cast to its class alone, 'held->As(Cell)', holds nobody knows what. A
+call by name of a 'Cell<Dog>' parameter refuses it; a call through a function
+value took it, alone and in an array, and the Cat was read as a Dog.
+~#
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  @tag : Int;
+  New() { Parent(); @tag := 7; }
+  method : public : Tag() ~ Int { return @tag; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+}
+
+class BadGenericFunctionValueRawCell {
+  function : Tag(cell : Cell<Dog>) ~ Nil {
+    cell->Get()->Tag()->PrintLine();
+  }
+
+  function : Tags(cells : Cell[]<Dog>) ~ Nil {
+    cells[0]->Get()->Tag()->PrintLine();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    held : Base := Cell->New(Cat->New())<Cat>;
+    plain := held->As(Cell);
+
+    take : (Cell<Dog>) ~ Nil := Tag(Cell<Dog>) ~ Nil;
+    take(plain);
+
+    all : (Cell[]<Dog>) ~ Nil := \(Cell[]<Dog>) ~ Nil : (cells) => Tags(cells);
+    all([plain]);
+  }
+}

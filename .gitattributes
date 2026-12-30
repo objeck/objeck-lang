@@ -55,3 +55,6 @@ tools/cicd/fixtures/obu_verify/** -text
 *.gz binary
 *.tar binary
 *.onnx binary
+# the audio the speech recognition tests read
+*.flac binary
+*.mp3 binary

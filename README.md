@@ -1,13 +1,18 @@
 <p align="center">
-  <img src='https://github.com/objeck/objeck-lang/blob/master/core/lib/code_doc/templates/resources/objeck-logo-alt.png' height="125px"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="core/lib/code_doc/templates/resources/objeck-logo-alt.png">
+    <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="90" alt="Objeck">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://www.objeck.org"><img src="docs/web/images/objeck-hero.svg" width="100%" alt="Object-oriented, functional and fast: an open source programming language. Nicknamed Gila: a pixel-art Gila monster curls around a gold dot, with mountains and the Denver skyline behind."/></a>
 </p>
 
 <p align="center">
 <strong>An agentic language and runtime</strong><br/>
-Tools, agents, MCP and local models are built in. Object-oriented, functional and fast.
+Tools, agents, MCP and local models are built in.
 </p>
-
-<hr/>
 
 <p align="center">
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/codeql.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/codeql.yml/badge.svg" alt="GitHub CodeQL"></a>
@@ -723,14 +728,15 @@ key-rotation procedure: [`docs/release_integrity.md`](docs/release_integrity.md)
 Full details for every release are in the [CHANGELOG](CHANGELOG.md).
 
 ### v2026.12.1
-  * **Probabilistic programs as syntax** &mdash; `model Name(params) ~ Result { x := sample Dist(args); observe ...; return x; }` declares a function that makes random choices and states what it saw, and `infer Name(args) using enumerate()` (or `importance(runs, seed)`, `rejection(runs, seed)`) returns a `Posterior`: the distribution of what the model returned among the runs that agree with the observations. Nine distributions are built in and any class with `Draw` and `Observe` is one too. `model`, `sample`, `observe` and `infer` are contextual words, so existing programs compile to the same `.obe`. See the [language reference](docs/FEATURES.md#probabilistic-models), the [guide](docs/AI.md#probabilistic-programs-systemai) and `probabilistic_53.obs`.
-  * **Record and replay for models and agents** &mdash; an `AiLog` records every call to a model (`model->SetLog(log)`) and an agent's model replies and tool results (`agent->SetLog(log)`); replaying the log repeats them with no model, no tool and no key, and a run that differs from the recording stops as `replay_mismatch` and says where. Keys are masked before they are recorded. See [Record and replay](docs/AI.md#record-and-replay).
-  * **AI libraries on the current APIs** &mdash; OpenAI, Gemini and Ollama gain streaming, function calling and tool loops, plus conversations, file search and realtime where the provider has them; `Web.HTTP.HttpStream` reads a response line by line. Some OpenAI and Gemini classes and constants were removed. A reply, streamed or whole, that has a field of the wrong type, a tool call without its id, name or arguments, a stream out of order, an error event or a status that says it is incomplete is now an error, not a partial success.
-  * **No key over an unverified connection** &mdash; the AI libraries, agent backends and model hub refuse to send an API key while the VM does not verify TLS certificates, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.
-  * **Stricter JSON (check your code)** &mdash; `JsonParser` now refuses missing and trailing commas, bare words and content after the document. `StreamParser` reports the right tokens and refuses what is not JSON; its levels are one lower than before. Strings that need escaping are written much faster.
-  * **OpenGL** &mdash; `Game.OpenGL` opens a 4.1 core context where the driver has one, falls back to 3.3, and adds tessellation.
-  * **Games** &mdash; Checkers, Draughts Arena and Lifter One ship in the release packages, under `examples/games`.
-  * **Compiler fixes** &mdash; a constructor can build its own class through its own overload; `Parent(...)` from an ordinary method passes the instance, and from a `function` it is now a compile error.
+  * **One API for every model** &mdash; `API.AI` (library `ai_api`) gives Claude, OpenAI, Gemini, Ollama and local models the same requests, replies, streaming and tool loops, and `AiModels->Open("provider:model")` picks one by name. The `anthropic` and `nlp_onnx` libraries are gone, the provider libraries no longer ask models anything, and a reply with a missing or wrong field is now an error, not a partial success.
+  * **Local models** &mdash; `API.LocalModels` runs an ONNX model folder on your machine: text generation (Phi-3 on the GPU through DirectML), pictures in a conversation, image classification, object detection, faces, segmentation, pose and English speech output. A lock file pins each downloaded file, and `LocalTextModel` makes a local model an `AiModel`.
+  * **Probabilistic programs as syntax** &mdash; `model Name(params) ~ Result { x := sample Dist(args); observe ...; return x; }` declares a function that makes random choices and states what it saw, and `infer Name(args) using enumerate()` (or `importance`, `rejection`) returns the distribution of what it returned. These are contextual words, so existing programs compile to the same `.obe`.
+  * **Record and replay for models and agents** &mdash; an `AiLog` records every call to a model and an agent's model replies and tool results; replaying it repeats them with no model, no tool and no key, and says where a run differs. Keys are masked before they are recorded.
+  * **Security** &mdash; no API key is sent over a TLS connection the VM does not verify, key headers are dropped on a cross-origin redirect, and the web server refuses an oversized `Content-Length`, which allowed request smuggling.
+  * **Stricter generics and overloads (check your code)** &mdash; a cast and `TypeOf` check type arguments while the program runs, the better-matching overload wins whatever order they are declared in, and generic code that would fail at run time or load is now refused. A constructor can build its own class, and `Parent(...)` from a `function` is a compile error.
+  * **Stricter JSON (check your code)** &mdash; `JsonParser` refuses missing and trailing commas, bare words and content after the document, `StreamParser` reports the right tokens and levels (one lower than before), and `JsonElement->IsInt()` says whether a number fits an `Int`.
+  * **OpenGL and games** &mdash; `Game.OpenGL` opens a 4.1 core context where the driver has one and adds tessellation, and Checkers, Draughts Arena and Lifter One ship under `examples/games`.
+  * **Testing and release** &mdash; each change is built and tested on Linux and Windows (x64 and ARM64) and macOS (ARM64), and before a release the code also gets an independent review and a Coverity scan.
 
 ### v2026.12.0 ✅
   * **Faster interpreter and generated code** &mdash; interpreted code (`--jit=off`, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated `a + b` over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; `String->Equals` and `String->Compare` are native VM traps.

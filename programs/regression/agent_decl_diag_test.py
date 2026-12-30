@@ -221,10 +221,10 @@ OK = [
     # the ',' between type arguments is not the end of a list entry (it was: 'Expected expression, found '->'')
     ("list entries with type arguments, nested ones, and a '<' that compares",
      {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nclass Factory<K : Compare, V> {\n\tNew() {}\n\tmethod : public : MakeTool() ~ AgentTool {\n\t\treturn AgentTools->Calculator();\n\t}\n"
-                  "}\n\n"
+                  "\tmethod : public : MakeClock() ~ AgentTool {\n\t\treturn AgentTools->CurrentTime();\n\t}\n}\n\n"
                   "agent One(script : Vector<AiReply>) {\n" + OKB + "\ttools : Factory->New()<String, IntRef>->MakeTool();\n}\n\n"
                   "agent Two(script : Vector<AiReply>, n : Int) {\n" + OKB +
-                  "\ttools : Factory->New()<String, Vector<Pair<IntRef, String>>>->MakeTool(), Tools, Factory->New()<String, IntRef>->MakeTool();\n"
+                  "\ttools : Factory->New()<String, Vector<Pair<IntRef, String>>>->MakeTool(), Tools, Factory->New()<String, IntRef>->MakeClock();\n"
                   "\tallow : n < 3 ? \"calculator\" : \"none\", Map->New()<String, IntRef>->Size() = 0 ? \"add\" : \"none\";\n}\n\n" + TOOLS +
                   "\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AiReply>;\n\t\tscript->AddBack(AiReply->Say(\"one\"));\n"
                   "\t\tOne->Build(script)->Run(\"go\")->GetText()->PrintLine();\n" + SCRIPT + "\t\tresult := Two->Build(script, 1)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},

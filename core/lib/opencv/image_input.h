@@ -571,7 +571,8 @@ static int image_tiff_orientation(const unsigned char* tiff, size_t length) {
    if(directory < 8 || directory > length - 2) {
       return 1;
    }
-   const int count = number16(tiff + directory);
+   // no more entries than the block can hold, whatever the file says
+   const int count = (int)std::min((size_t)number16(tiff + directory), (length - directory - 2) / 12);
    for(int i = 0; i < count; ++i) {
       const size_t entry = directory + 2 + (size_t)i * 12;
       if(entry + 12 > length) {

@@ -1130,6 +1130,28 @@ class LocalModelsStore {
 		Check("locations: metadata with the key location is no file", found <> Nil & found->Size() = 2
 			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("tensors/block.raw"));
 
+		# the graph is read as the message it is. A value_info has the tag a tensor's external
+		# data has, so that of a tensor named "location" named a file that is not there
+		found := ModelStore->Locations("data/model_store/embedded.onnx");
+		Check("locations: a tensor named location, in a graph with its weights inside, names no file",
+			found <> Nil & found->Size() = 0);
+		# every place a tensor can be, one of them after more bytes than are read at a time
+		places := ["initializer", "sparse_values", "sparse_indices", "attribute", "attribute_list",
+			"attribute_sparse", "attribute_sparse_list", "subgraph", "subgraph_list", "function",
+			"function_default", "initialization", "algorithm"];
+		found := ModelStore->Locations("data/model_store/everywhere.onnx");
+		everywhere := found <> Nil & found->Size() = places->Size();
+		if(everywhere) {
+			each(i : places) {
+				listed := false;
+				each(entry in found) {
+					listed := listed | entry->Equals("{$(places[i])}.bin");
+				};
+				everywhere := everywhere & listed;
+			};
+		};
+		Check("locations: a tensor kept outside is found wherever a model can put one", everywhere);
+
 		# one of over 4096 bytes is refused, not passed over
 		long := String->New();
 		for(i := 0; i < 4097; i += 1;) {

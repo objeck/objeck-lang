@@ -215,7 +215,7 @@ class TypeDescTable {
           made->name = cls < 0 ? NameId(name) : 0;
           if(open) {
             made->kind = TEMPLATE_NODE;
-            made->args = args;
+            made->args = std::move(args);
             made->cache = new std::atomic<uint64_t>(0);
           }
           else {

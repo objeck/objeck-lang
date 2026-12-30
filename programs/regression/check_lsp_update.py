@@ -4,6 +4,10 @@ libraries of an installed language server: a server that is running holds them, 
 macOS kills a process whose code is written over. A hard link to each old file
 stands for the server's hold on it: it has to keep the old bytes.
 
+Two updates may run at once: neither may rename into place what the other is still
+copying. A "cp" of the test's own, first on PATH, runs a whole second update in the
+middle of the first one's copy of obr.
+
 POSIX only; Windows updates with update_lsp.cmd.
 """
 import os
@@ -12,7 +16,25 @@ import subprocess
 import sys
 import tempfile
 
-HELD = ["bin/obr", "bin/obd", "lib/native/libobjk_diags.so", "lib/native/libobjk_diags.dylib"]
+HELD = ["bin/obr", "bin/obd", "lib/native/libobjk_diags.so", "lib/native/libobjk_diags.dylib",
+        "lib/lang.obl", "lib/cacert.pem", "lib/config.ini", "objeck_lsp.obe", "objk_apis.json"]
+
+# the server's own files are taken from the server folder, the rest from the installation
+SERVER_FILES = ["objeck_lsp.obe", "objk_apis.json"]
+
+# in the first update's copy of obr: part of it is written, a second update runs from start to
+# end, and the copy goes on into the file it has open
+SLOW_CP = """#!/bin/bash
+if [ -n "$OVERLAP" ] && [ "$1" = "$OVERLAP" ]; then
+    exec 3> "$2"
+    printf 'part of ' >&3
+    OVERLAP= bash "$SCRIPT" "$INSTALL" "$SERVER" > /dev/null 2>&1 || exit 1
+    printf 'a copy that is not finished' >&3
+    cat "$LSP_OBR" > "$SEEN"
+    exec 3>&-
+fi
+exec "$REAL_CP" "$@"
+"""
 
 
 def write(path, text):
@@ -40,12 +62,9 @@ def main():
         install = os.path.join(root, "objeck")
         server = os.path.join(root, "server")
         for name in HELD:
-            write(os.path.join(install, name), "new " + name)
+            write(os.path.join(server if name in SERVER_FILES else install, name), "new " + name)
             write(os.path.join(lsp, name), "old " + name)
             os.link(os.path.join(lsp, name), os.path.join(root, os.path.basename(name) + ".held"))
-        write(os.path.join(install, "lib", "lang.obl"), "new library")
-        write(os.path.join(server, "objeck_lsp.obe"), "new server")
-        write(os.path.join(server, "objk_apis.json"), "{}")
 
         env = dict(os.environ, HOME=home)
         done = subprocess.run(["bash", script, install, server], env=env, capture_output=True, text=True)
@@ -61,7 +80,24 @@ def main():
         for name in ["bin/obr", "bin/obd"]:
             if not os.access(os.path.join(lsp, name), os.X_OK):
                 failures.append(name + " is not executable")
-        left = [f for _, _, files in os.walk(lsp) for f in files if f.endswith(".new")]
+        # the same again, with a second update in the middle of it
+        slow = os.path.join(root, "slow", "cp")
+        write(slow, SLOW_CP)
+        os.chmod(slow, 0o755)
+        seen = os.path.join(root, "seen")
+        env.update(PATH=os.path.dirname(slow) + os.pathsep + env["PATH"], REAL_CP=shutil.which("cp"),
+                   OVERLAP=os.path.join(install, "bin", "obr"), SCRIPT=script, INSTALL=install,
+                   SERVER=server, LSP_OBR=os.path.join(lsp, "bin", "obr"), SEEN=seen)
+        done = subprocess.run(["bash", script, install, server], env=env, capture_output=True, text=True)
+        if done.returncode != 0:
+            failures.append("an update beside another failed: " + done.stdout + done.stderr)
+        if not os.path.exists(seen) or read(seen) != "new bin/obr":
+            failures.append("an update installed what another was still copying")
+        if read(os.path.join(lsp, "bin", "obr")) != "new bin/obr" or not os.access(os.path.join(lsp, "bin", "obr"), os.X_OK):
+            failures.append("bin/obr is not whole and executable after two updates at once")
+
+        left = [f for _, folders, files in os.walk(lsp) for f in folders + files
+                if f.endswith(".new") or f.startswith(".update.")]
         if left:
             failures.append("left behind: " + ", ".join(left))
 

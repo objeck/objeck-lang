@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net,net_server
+# TIMEOUT: 180
 #~
 What Web.HTTP.Server refuses over HTTPS, and that the refusal is the only answer
 and reaches the client.
@@ -16,8 +17,15 @@ The HTTPS handler closed with Close() after refusing, and a close with request
 bytes still unread resets the connection, which throws away a reply the client has
 not read yet. Each of 413, 414, 431, 400 and a closing 200 is asked for with
 40000 more bytes behind it, more than one TLS record, so that some are unread when
-the server is done: the reply was lost nearly every time. One loss in ten tries is
-allowed for the network's own.
+the server is done: the reply was lost nearly every time. It arrives in every one
+of ten tries: the server ends its side first and reads what is left, so nothing on
+loopback loses it.
+
+Every one of these exchanges ends with the server closing the connection. A read
+that runs into the client's own receive timeout while the server still counts a
+connection open is a failure, not the end of the reply. (With none open, the
+server has closed it and the close was lost on the way, which Windows loopback
+behind a packet filter does now and then; that is noted, not failed.)
 
 The certificate is self-signed (openssl on PATH, as websocket_secure_frames
 makes it), so the test turns certificate checking off for its own process with
@@ -77,16 +85,18 @@ class SecureServer from Thread {
 class HttpServerRefusalsTest {
 	@port : static : Int;
 	@failed : static : Int;
+	@unclosed : static : Int;
 
 	function : Fail(message : String) ~ Nil {
 		"  FAIL: {$message}"->PrintLine();
 		@failed += 1;
 	}
 
-	# Sends the request in one write and reads until the server closes, or has
-	# been silent for 5 s. Nil when there is no connection. A pause lets the
-	# reply, and whatever follows it, arrive before the first read, which is when
-	# a reset throws the reply away.
+	# Sends the request in one write and reads until the server closes. Nil when
+	# there is no connection. A pause lets the reply, and whatever follows it,
+	# arrive before the first read, which is when a reset throws the reply away.
+	# The server closes at once, or within its 5 s drain: the 20 s allowed are for
+	# a loaded machine, and once a connection has been left open the rest wait 2 s
 	function : Exchange(request : String, pause : Int) ~ String {
 		bytes := request->ToByteArray();
 		reply := ByteBuffer->New();
@@ -96,7 +106,7 @@ class HttpServerRefusalsTest {
 		if(<>socket->IsOpen()) {
 			return Nil;
 		};
-		socket->SetRecvTimeout(5000);
+		socket->SetRecvTimeout(@unclosed = 0 ? 20000 : 2000);
 		socket->WriteBuffer(0, bytes->Size(), bytes);
 		if(pause > 0) {
 			Thread->Sleep(pause);
@@ -106,6 +116,17 @@ class HttpServerRefusalsTest {
 		while(read > 0) {
 			reply->Append(read, buffer);
 			read := socket->ReadBuffer(0, buffer->Size(), buffer);
+		};
+		why := TCPSecureSocket->GetLastError();
+		if(why <> Nil & why->ToLower()->Has("timed out")) {
+			asked := request->SubString(Int->Min(request->Size(), 16));
+			if(WebServer->GetActiveConnections() > 0) {
+				Fail("the server did not close the connection after '{$asked}...'");
+				@unclosed += 1;
+			}
+			else {
+				"  note: the server closed the connection and the client never saw it, after '{$asked}...'"->PrintLine();
+			};
 		};
 		socket->Close();
 
@@ -211,7 +232,7 @@ class HttpServerRefusalsTest {
 			};
 		};
 
-		if(lost > 1) {
+		if(lost > 0) {
 			Fail("{$name}: the {$wanted} reply was lost in {$lost} of {$tries} tries");
 		};
 	}

@@ -1925,7 +1925,8 @@ classifier->Close();
 
 		# the settings with a task class's own names ('names', in lower case) spelled as given here,
 		# since they are read in any case, as a session's settings are. Where one is given exactly
-		# and in another case too, the exact one is read
+		# and in another case too, the exact one is read and the other left out: it is the class's
+		# as well, and passed on it would reach the execution provider, which may refuse it
 		function : public : Spelled(config : Map<String, String>, names : String[]) ~ Map<String, String> {
 			if(config = Nil) {
 				return Nil;
@@ -1935,12 +1936,14 @@ classifier->Close();
 			each(pair in pairs) {
 				key := pair->GetFirst();
 				folded := key->ToLower();
+				shadowed := false;
 				each(i : names) {
 					if(folded->Equals(names[i]) & <>key->Equals(names[i])) {
-						key := config->Has(names[i]) ? key : names[i];
+						shadowed := config->Has(names[i]);
+						key := names[i];
 					};
 				};
-				if(<>spelled->Has(key)) {
+				if(<>shadowed & <>spelled->Has(key)) {
 					spelled->Insert(key, pair->GetSecond());
 				};
 			};

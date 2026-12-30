@@ -103,7 +103,8 @@ def segmentation_graphs():
          [image], [value_info("logits", ["batch", 3, 4, 4])], [("nan", floats(float("nan")))])
 
 
-def pose(name, transposed=False, logits=False, bad_points=False, edge=False, nan_point=False):
+def pose(name, transposed=False, logits=False, bad_points=False, edge=False, nan_point=False,
+         low=None):
     """candidates as rows: cx, cy, w, h, the person's score, then x, y, score of 3 points"""
     size = 32
     nodes, constants = rectangle(size)
@@ -140,6 +141,9 @@ def pose(name, transposed=False, logits=False, bad_points=False, edge=False, nan
     if nan_point:
         # a point that is sure of itself and nowhere
         rest[0][5] = np.nan
+    if low is not None:
+        # (column, number) of the candidate that is below any threshold
+        rest[1][low[0]] = low[1]
     constants += [("half", floats(0.5).reshape(1, 1)), ("one", floats(1).reshape(1, 1)),
                   ("nine", floats(0.9).reshape(1, 1)), ("eight", floats(0.8).reshape(1, 1)),
                   ("tenth", floats(0.1).reshape(1, 1)), ("rest", rest), ("zero_axis", ints(0))]
@@ -315,6 +319,9 @@ def descriptions():
     for name in ("pose_square", "pose_turned", "pose_outside"):
         write_json(name + ".json", dict(found, model=name + ".onnx"))
     write_json("pose_bad_nan.json", dict(found, model="bad_pose_nan.onnx"))
+    write_json("pose_bad_nan_low.json", dict(found, model="bad_pose_nan_low.onnx"))
+    write_json("pose_bad_inf_low.json", dict(found, model="bad_pose_inf_low.onnx"))
+    write_json("pose_wide_low.json", dict(found, model="pose_wide_low.onnx"))
     write_json("pose_bad_logits.json", dict(found, model="bad_pose_logits.onnx"))
     write_json("pose_bad_points.json", dict(found, model="bad_pose_points.onnx"))
     write_json("pose_bad_count.json", dict(found, keypoints=points + ["a", "b"]))
@@ -459,6 +466,11 @@ def main():
     pose("bad_pose_points", bad_points=True)
     pose("pose_edge", edge=True)
     pose("bad_pose_nan", nan_point=True)
+    # under the threshold: a box or a point that is not a number is refused all the same, and
+    # an infinite size is let pass
+    pose("bad_pose_nan_low", low=(0, np.nan))
+    pose("bad_pose_inf_low", low=(7, -np.inf))
+    pose("pose_wide_low", low=(2, np.inf))
     fixed_poses()
     heatmap_graphs()
     two_inputs()

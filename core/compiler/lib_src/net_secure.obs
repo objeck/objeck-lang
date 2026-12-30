@@ -958,12 +958,6 @@ if(html <> Nil) {
 					location += query;
 				};
 
-				frag := url->GetFragment();
-				if(frag <> Nil) {
-					location += '#';
-					location += frag;
-				};
-
 				port := url->GetPort();
 				if(port < 0) {
 					port := 443;
@@ -1566,12 +1560,6 @@ if(response <> Nil & response->GetCode() = 200) {
 					location += query;
 				};
 
-				frag := url->GetFragment();
-				if(frag <> Nil) {
-					location += '#';
-					location += frag;
-				};
-
 				port := url->GetPort();
 				if(port < 0) {
 					port := 443;
@@ -1949,12 +1937,6 @@ if(client->Connect()) {
 				if(query <> Nil) {
 					location += '?';
 					location += query;
-				};
-
-				frag := @url->GetFragment();
-				if(frag <> Nil) {
-					location += '#';
-					location += frag;
 				};
 
 				port := @url->GetPort();
@@ -2408,6 +2390,8 @@ if(client->Connect()) {
 			};
 
 			@status_msg := "WebSocket connection lost: the peer closed or a read failed before a whole frame arrived";
+			# a message that was not finished never will be
+			@fragments := Nil;
 			@socket->Close();
 			return false;
 		}
@@ -2418,6 +2402,7 @@ if(client->Connect()) {
 			@status_msg := "WebSocket ping timed out: no Pong answered it within {$@ping_ms} ms";
 			# nothing more is read: what was queued is handed out, then the reads end with this status standing
 			@peer_closed := true;
+			@fragments := Nil;
 			@socket->Close();
 			return false;
 		}
@@ -2430,6 +2415,7 @@ if(client->Connect()) {
 
 			@status_msg := "WebSocket ping failed: a write did not complete";
 			@peer_closed := true;
+			@fragments := Nil;
 			@socket->Close();
 			return false;
 		}
@@ -2463,6 +2449,7 @@ if(client->Connect()) {
 			@status_code := 1009;
 			@status_msg := "WebSocket ping refused: too many messages or bytes were waiting unread";
 			@peer_closed := true;
+			@fragments := Nil;
 			@socket->Close();
 		}
 
@@ -2487,6 +2474,7 @@ if(client->Connect()) {
 			# masked by the server, see ReadFrame
 			if((payload_length and 0x80) <> 0) {
 				@status_msg := "WebSocket frame refused: masked by the server";
+				@fragments := Nil;
 				@socket->Close();
 				return false;
 			};
@@ -2494,6 +2482,7 @@ if(client->Connect()) {
 			# 126 and 127 are not the extended-length markers here
 			if(payload_length > 125) {
 				@status_msg := "WebSocket frame refused: a control frame longer than 125 bytes";
+				@fragments := Nil;
 				@socket->Close();
 				return false;
 			};
@@ -2686,9 +2675,12 @@ if(client->Connect()) {
 						System.IO.Console->Print("read - length: ")->PrintLine(payload_length);
 					};
 
+					# what has arrived of this message, held here too: CloseSocket releases @fragments, and may
+					# be called while a read is under way
+					message_parts := @fragments;
 					held := 0;
-					if(@fragments <> Nil) {
-						held := @fragments->Size();
+					if(message_parts <> Nil) {
+						held := message_parts->Size();
 					};
 
 					# A message PingSocket could not keep is refused on its header, before the payload is
@@ -2705,7 +2697,7 @@ if(client->Connect()) {
 					# the cap on one frame is 2 GiB. A message sent in fragments has no
 					# declared size, so it is held to FragmentLimits->MAX_BYTES in all.
 					limit := 2147483647;
-					if(<>final | @fragments <> Nil) {
+					if(<>final | message_parts <> Nil) {
 						limit := SecureWebSocket->FragmentLimits->MAX_BYTES->As(Int);
 					};
 					if(payload_length < 0 | payload_length > limit - held) {
@@ -2724,17 +2716,18 @@ if(client->Connect()) {
 					};
 
 					# a whole message in one frame is handed over as it is
-					if(final & @fragments = Nil) {
+					if(final & message_parts = Nil) {
 						return buffer;
 					};
 
-					if(@fragments = Nil) {
-						@fragments := ByteBuffer->New();
+					if(message_parts = Nil) {
+						message_parts := ByteBuffer->New();
+						@fragments := message_parts;
 					};
-					@fragments->Append(buffer);
+					message_parts->Append(buffer);
 
 					if(final) {
-						message := @fragments->ToByteArray();
+						message := message_parts->ToByteArray();
 						@fragments := Nil;
 						return message;
 					};
@@ -3095,6 +3088,8 @@ if(client->Connect()) {
 				frame[7] := (reason and 0xff) xor frame[3];
 				@socket->WriteBuffer(frame);
 				@socket->Close();
+				# what had arrived of a message is of no use now, and can be large
+				@fragments := Nil;
 			};
 		}
 

@@ -1,0 +1,229 @@
+# EXTRA_LIBS: net,cipher
+#~
+What WebSocket and SecureWebSocket ask a server for, read by scripted servers on loopback that
+answer 404: the request target and the Host line are all that is looked at.
+
+  * A URL's fragment is the client's own: it is not part of the request target.
+  * An IPv6 literal, "[::1]:port", is a host and a port, and the Host line keeps the brackets.
+
+The certificate is self-signed (openssl on PATH, as websocket_secure_frames makes it). SecureWebSocket
+takes no certificate to pin, so the test turns certificate checking off for its own process with
+OBJECK_TLS_INSECURE_SKIP_VERIFY: the name check for "[::1]" is tls_ip_san's and http_client_fixes'.
+A machine with no IPv6 loopback skips the [::1] checks and says so. No key and no network beyond
+loopback.
+~#
+use System.IO.Net, System.IO.Filesystem, System.Concurrency, Web.HTTP;
+
+# the request target and Host line of the last request a server read
+class Seen {
+	@target : static : String;
+	@host : static : String;
+
+	function : Target(line : String) ~ Nil {
+		@target := "";
+		@host := "";
+		if(line <> Nil) {
+			first := line->Find(' ');
+			last := line->FindLast(' ');
+			if(first > 0 & last > first) {
+				@target := line->SubString(first + 1, last - first - 1);
+			};
+		};
+	}
+
+	function : Header(line : String) ~ Nil {
+		if(line->ToLower()->StartsWith("host:")) {
+			@host := line->SubString(5, line->Size() - 5)->Trim();
+		};
+	}
+
+	function : GetTarget() ~ String {
+		return @target;
+	}
+
+	function : GetHost() ~ String {
+		return @host;
+	}
+}
+
+class PlainServer from Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Seen->Target(client->ReadLine());
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				Seen->Header(line);
+				line := client->ReadLine();
+			};
+			client->WriteString("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+			# the client closes first: closing this side first on Windows loopback can lose the reply
+			client->SetRecvTimeout(2000);
+			drain := Byte->New[256];
+			while(client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+			client->Close();
+		};
+	}
+}
+
+class SecureServer from Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Seen->Target(client->ReadLine());
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				Seen->Header(line);
+				line := client->ReadLine();
+			};
+			client->WriteString("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+			client->SetRecvTimeout(2000);
+			drain := Byte->New[256];
+			while(client->ReadBuffer(0, drain->Size(), drain) > 0) {
+			};
+			client->Close();
+		};
+	}
+}
+
+class WebSocketUrlTargetsTest {
+	@failures : static : Int;
+
+	function : Same(a : String, b : String) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return a = Nil & b = Nil;
+		};
+		return a->Equals(b);
+	}
+
+	# the server read this target and Host line, and its 404 came back
+	function : Check(status : Int, target : String, host : String, url : String) ~ Nil {
+		got_target := Seen->GetTarget();
+		got_host := Seen->GetHost();
+		if(status <> 404 | <>Same(got_target, target) | <>Same(got_host, host)) {
+			"  [FAIL] {$url}: status {$status}, asked for '{$got_target}' of '{$got_host}', not '{$target}' of '{$host}'"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Ws(authority : String, port : Int, rest : String, target : String) ~ Nil {
+		url := "ws://{$authority}:{$port}{$rest}";
+		Seen->Target(Nil);
+		socket := WebSocket->New(Url->New(url));
+		socket->SetOpenTimeout(10000);
+		socket->Connect();
+		status := socket->GetStatusCode();
+		socket->CloseSocket(1000);
+		Check(status, target, "{$authority}:{$port}", url);
+	}
+
+	function : Wss(authority : String, port : Int, rest : String, target : String) ~ Nil {
+		url := "wss://{$authority}:{$port}{$rest}";
+		Seen->Target(Nil);
+		socket := SecureWebSocket->New(Url->New(url));
+		socket->SetOpenTimeout(10000);
+		socket->Connect();
+		status := socket->GetStatusCode();
+		socket->CloseSocket(1000);
+		Check(status, target, "{$authority}:{$port}", url);
+	}
+
+	function : MakeServerCert(cert : String, key : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = IP:127.0.0.1,IP:::1\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"/CN=objeck-websocket-url-test\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		# read at the first TLS connect of the process
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+
+		name := "websocket-url-targets-{$Runtime->GetProcessId()}";
+		pem := "{$name}-cert.pem";
+		key := "{$name}-key.pem";
+		if(<>MakeServerCert(pem, key)) {
+			"FAIL: openssl could not make the test certificate -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		secure := TCPSecureSocketServer->New(pem, key, "", "127.0.0.1", 0);
+		if(<>server->Listen(16) | <>secure->Listen()) {
+			"FAIL: a server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		PlainServer->New(server)->Execute(Nil);
+		SecureServer->New(secure)->Execute(Nil);
+
+		Ws("127.0.0.1", server->GetPort(), "/ws#top", "/ws");
+		Ws("127.0.0.1", server->GetPort(), "/ws?x=1#top", "/ws?x=1");
+		Wss("127.0.0.1", secure->GetPort(), "/ws#top", "/ws");
+		Wss("127.0.0.1", secure->GetPort(), "/ws?x=1#top", "/ws?x=1");
+
+		server6 := TCPSocketServer->New("::1", 0);
+		secure6 := TCPSecureSocketServer->New(pem, key, "", "::1", 0);
+		if(server6->Listen(16) & secure6->Listen()) {
+			PlainServer->New(server6)->Execute(Nil);
+			SecureServer->New(secure6)->Execute(Nil);
+			Ws("[::1]", server6->GetPort(), "/ws?x=1", "/ws?x=1");
+			Wss("[::1]", secure6->GetPort(), "/ws?x=1", "/ws?x=1");
+		}
+		else {
+			"  note: no IPv6 loopback here, so the [::1] requests were not made"->PrintLine();
+		};
+
+		File->Delete(pem);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: websocket_url_targets, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: websocket_url_targets"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

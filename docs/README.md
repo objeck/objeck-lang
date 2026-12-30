@@ -98,7 +98,7 @@ Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/READM
 
 Written before the work, and kept afterwards as the record of why it looks the way it does.
 
-AI work for 2026.12.1 (**partly built**; the plan's status line says which stages): the [staged plan](PLAN_AI_2026_12_1.md), [generic models and model management](DESIGN_GENERIC_MODELS.md) and [the AI API](DESIGN_AI_API.md). [Speech](DESIGN_SPEECH.md) is designed and approved, not yet built.
+AI work for 2026.12.1 (**partly built**; the plan's status line says which stages): the [staged plan](PLAN_AI_2026_12_1.md), [generic models and model management](DESIGN_GENERIC_MODELS.md) and [the AI API](DESIGN_AI_API.md). [Speech](DESIGN_SPEECH.md): the shared interfaces, cloud adapters, local transcription and local speech output are built; parity and platform checks are not complete.
 
 ### Language and compiler
 

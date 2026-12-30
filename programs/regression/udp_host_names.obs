@@ -89,6 +89,8 @@ class UdpHostNames {
 		RoundTrip("127.0.0.1");
 		RoundTrip("localhost");
 		RoundTrip("::1");
+		# as a URL writes it: the brackets come off before the name is resolved
+		RoundTrip("[::1]");
 		CharRead();
 
 		socket := UDPSocket->New("no-such-host.invalid", 9);

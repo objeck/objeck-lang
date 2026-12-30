@@ -219,7 +219,7 @@ class AskGemini {
 
 ## OpenAI
 
-`OpenAIModel` speaks the Responses API, the one OpenAI's own features are in. `OpenAIChatModel` speaks Chat Completions, which compatible servers (vLLM, llama.cpp, LM Studio and others) speak too. Both send whole and streamed requests. What OpenAI does beside running a model (speech, images, files, batches, tuning) is in [the `openai` library](openai.md).
+`OpenAIModel` speaks the Responses API, the one OpenAI's own features are in. `OpenAIChatModel` speaks Chat Completions, which compatible servers (vLLM, llama.cpp, LM Studio and others) speak too. Both send whole and streamed requests. Speech is `AiTranscriber` and `AiSynthesizer` of this library ([Speech](../AI.md#speech)). What else OpenAI does beside running a model (images, files, batches, tuning) is in [the `openai` library](openai.md).
 
 ```ruby
 use API.AI;
@@ -561,7 +561,7 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 | Class | What you do with it |
 |---|---|
 | `AiModel` | ask: `Generate`, `Stream`, `Supports`, `SetOptions`, `SetEndpoint`, `SetLog` |
-| `AiModels` | open a model or an embedder by name |
+| `AiModels` | open a model, an embedder, a transcriber or a synthesizer by name |
 | `AiRequest`, `AiOptions` | say what to ask and how |
 | `AiReply` | read the answer or the error |
 | `AiConversation`, `AiMessage`, `AiPart` | the messages and replies and what is in them |
@@ -569,9 +569,10 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 | `AiToolSpec`, `AiHostedTool`, `AiToolCall` | describe tools and read the calls |
 | `AiStream` | read a reply in pieces |
 | `OpenAIEmbedder`, `GeminiEmbedder`, `OllamaEmbedder`, `AiEmbedder`, `AiEmbedRequest`, `AiEmbeddings` | turn texts and media into vectors |
+| `AiTranscriber`, `AiSynthesizer`, `AiAudio`, `OpenAITranscriber`, `GeminiSynthesizer` and the other adapters | [speech](../AI.md#speech) to text and back |
 | `StructuredCall`, `StructuredOutcome` | ask for JSON of a given shape, and again until it fits |
 | `AiEndpoint`, `AiLog`, `Redactor` | addresses and keys, record and replay, masking |
-| `AiRest`, `AiData` | a provider's other services (model management, files, speech) with the endpoint's keys, retries and masking; the `ollama` library is built on them |
+| `AiRest`, `AiData` | a provider's other services (model management, files) with the endpoint's keys, retries and masking; the `ollama` library is built on them |
 
 ## More
 

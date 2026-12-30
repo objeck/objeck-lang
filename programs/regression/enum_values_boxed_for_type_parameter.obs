@@ -9,6 +9,14 @@ compile errors now (bad_enum_array_type_parameter, bad_enum_value_type_parameter
 bad_consts_value_type_parameter, bad_enum_array_runtime_copy), as an Int is
 and as a written 'Vector<Color>' is. Held here: what an enum array and an enum
 value are still good for, and the boxed forms the errors name.
+
+A value given to a 'T', an array, and a function value that returns one for a
+'T' are refused: the last loads, and crashes where the body uses the result as
+an object (bad_enum_function_return_type_parameter). One value's type named by a
+written type argument, or taken by a function value, loads and runs:
+'Free()<Color>' for a 'Free<T>() ~ T'. A chain on such a result,
+'Free()<Color>->As(Int)->PrintLine()', never did load: the method is declared
+to return an object, so the number was not taken for the cast's receiver.
 ~#
 use Collection;
 
@@ -29,6 +37,10 @@ class EnumValuesBoxedForTypeParameter {
   function : First<T>(a : T[]) ~ T { return a[0]; }
   function : Count<T>(a : T[]) ~ Int { return a->Size(); }
   function : Id<T>(a : T) ~ T { return a; }
+  function : Free<T>() ~ T { r : T; return r; }
+  function : Take<T>(f : (T) ~ Nil) ~ Nil { y : T; f(y); }
+  function : Seen(c : Color) ~ Nil { @seen := c->As(Int); }
+  @seen : static : Int;
   function : Reds(a : Color[]) ~ Int {
     count := 0;
     each(i : a) {
@@ -61,6 +73,18 @@ class EnumValuesBoxedForTypeParameter {
     held := Vector->New()<IntRef>;
     held->AddBack(Color->GREEN->As(Int));
     Check("a Vector of the boxed values", held->Get(0)->Get() = 1);
+
+    # named by a written type argument: the Nil a 'T' starts as is the first value
+    r := Free()<Color>;
+    Check("a written type argument", r = Color->RED);
+    Check("a consts written", Free()<Limit>->As(Int) = 0);
+    Check("a chain on a written result", Free()<Color>->As(Int)->ToString()->Equals("0"));
+    Check("a chain on a written result, parenthesized", (Free()<Color>->As(Int))->Abs() = 0);
+
+    # taken by a function value
+    @seen := -1;
+    Take(\(Color) ~ Nil : (c) => Seen(c));
+    Check("a function type's parameter", @seen = 0);
 
     # objects, as before
     words := ["a", "b"];

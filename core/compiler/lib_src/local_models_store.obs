@@ -1052,17 +1052,33 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 		}
 
 		# The files an ONNX graph keeps tensors in: the value of each "location" entry of its
-		# external data, as written, and each value once, however many tensors are in the file (a
-		# caller reads and hashes what it is given, and weights run to gigabytes). Such an entry is
-		# field 13 of a tensor (byte 6A, a length) and holds two strings, the key "location" (byte
-		# 0A) and its value (byte 12), in either order. It is looked for wherever it stands, so
-		# tensors of subgraphs and functions are found too. A word in a comment (a doc string that
-		# says README.md) is none, and neither is the graph's metadata, whose pairs are another
-		# field. Nil when the graph cannot be read, or holds a path of over 4096 bytes
+		# tensors' external data, as written, and each value once, however many tensors are in the
+		# file (a caller reads and hashes what it is given, and weights run to gigabytes). The graph
+		# is read as the protobuf message it is, so only a tensor's external data counts: the same
+		# tag stands elsewhere, as in a graph's value_info, whose entry for a tensor named
+		# "location" named no file. One that does not read as a model with a graph is scanned for
+		# such entries wherever they stand, which misses none. Nil when the graph cannot be read,
+		# or holds a path of over 4096 bytes
 		#~
 		@hidden
 		~#
 		function : public : Locations(graph : String) ~ Vector<String> {
+			model := OnnxMessages->New(graph, 4096);
+			if(<>model->IsOpen()) {
+				return Nil;
+			};
+			whole := model->Read();
+			model->Close();
+			if(whole) {
+				return model->Found();
+			};
+			return Scanned(graph);
+		}
+
+		# the "location" entries of bytes that do not read as a model, wherever they stand. Such
+		# an entry is field 13 of a tensor (byte 6A, a length) and holds two strings, the key
+		# "location" (byte 0A) and its value (byte 12), in either order
+		function : private : Scanned(graph : String) ~ Vector<String> {
 			found := Vector->New()<String>;
 			listed := Map->New()<String, String>;
 			longest := 4096;
@@ -1552,6 +1568,283 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				listed += name;
 			};
 			return listed;
+		}
+	}
+
+	# Reads an ONNX model's protobuf encoding far enough to find the files its tensors are kept
+	# in: the messages that can hold a tensor are entered, by the field numbers of onnx.proto, and
+	# everything else, weights included, is passed over unread
+	class : private : OnnxMessages {
+		# the kinds of message
+		@MODEL : static : Int;
+		@GRAPH : static : Int;
+		@NODE : static : Int;
+		@ATTRIBUTE : static : Int;
+		@SPARSE : static : Int;
+		@TENSOR : static : Int;
+		@FUNCTION : static : Int;
+		@TRAINING : static : Int;
+		@ENTRY : static : Int;
+
+		@reader : FileReader;
+		@size : Int;
+		# the next byte, and the part of the file that is held
+		@at : Int;
+		@held_at : Int;
+		@held : Int;
+		@buffer : Byte[];
+		@longest : Int;
+		@graphs : Int;
+		@long : Bool;
+		@found : Vector<String>;
+		@listed : Map<String, String>;
+
+		New(path : String, longest : Int) {
+			@MODEL := 0;
+			@GRAPH := 1;
+			@NODE := 2;
+			@ATTRIBUTE := 3;
+			@SPARSE := 4;
+			@TENSOR := 5;
+			@FUNCTION := 6;
+			@TRAINING := 7;
+			@ENTRY := 8;
+
+			@longest := longest;
+			@buffer := Byte->New[16384];
+			@found := Vector->New()<String>;
+			@listed := Map->New()<String, String>;
+			@size := File->Size(path);
+			@reader := FileReader->New(path);
+		}
+
+		method : public : IsOpen() ~ Bool {
+			return @reader->IsOpen();
+		}
+
+		method : public : Close() ~ Nil {
+			@reader->Close();
+		}
+
+		# whether the whole file read as a model that has a graph
+		method : public : Read() ~ Bool {
+			return @size > 0 & Message(@MODEL, @size, 0) & @graphs > 0;
+		}
+
+		# Nil when a tensor's path is over the longest that is read
+		method : public : Found() ~ Vector<String> {
+			return @long ? Nil : @found;
+		}
+
+		# the fields of one message, to 'end'
+		method : private : Message(kind : Int, end : Int, depth : Int) ~ Bool {
+			# (protobuf's own limit of nesting)
+			if(depth > 100) {
+				return false;
+			};
+			key : String;
+			place : Int;
+			length := -1;
+			while(@at < end) {
+				tag := Varint(end);
+				if(tag < 8) {
+					return false;
+				};
+				field := tag / 8;
+				wire := tag % 8;
+				if(wire = 0) {
+					if(Varint(end) < 0) {
+						return false;
+					};
+				}
+				else if(wire = 1) {
+					@at += 8;
+				}
+				else if(wire = 5) {
+					@at += 4;
+				}
+				else if(wire = 2) {
+					count := Varint(end);
+					if(count < 0 | count > end - @at) {
+						return false;
+					};
+					next := @at + count;
+					if(kind = @ENTRY) {
+						# the last of a repeated field is the one that counts
+						if(field = 1) {
+							key := count = 8 ? Text(count) : "";
+						}
+						else if(field = 2) {
+							place := @at;
+							length := count;
+						};
+					}
+					else {
+						child := Child(kind, field);
+						if(child >= 0) {
+							if(kind = @MODEL & child = @GRAPH) {
+								@graphs += 1;
+							};
+							if(<>Message(child, next, depth + 1)) {
+								return false;
+							};
+						};
+					};
+					@at := next;
+				}
+				else {
+					return false;
+				};
+				if(@at > end) {
+					return false;
+				};
+			};
+
+			if(key <> Nil & length > 0) {
+				if(key->Equals("location")) {
+					return Keep(place, length);
+				};
+			};
+			return true;
+		}
+
+		# the kind of message a field holds, among those that can lead to a tensor; -1 for others
+		method : private : Child(kind : Int, field : Int) ~ Int {
+			if(kind = @MODEL) {
+				if(field = 7) {
+					return @GRAPH;
+				};
+				if(field = 20) {
+					return @TRAINING;
+				};
+				if(field = 25) {
+					return @FUNCTION;
+				};
+			}
+			else if(kind = @GRAPH) {
+				if(field = 1) {
+					return @NODE;
+				};
+				if(field = 5) {
+					return @TENSOR;
+				};
+				if(field = 15) {
+					return @SPARSE;
+				};
+			}
+			else if(kind = @NODE) {
+				if(field = 5) {
+					return @ATTRIBUTE;
+				};
+			}
+			else if(kind = @ATTRIBUTE) {
+				if(field = 5 | field = 10) {
+					return @TENSOR;
+				};
+				if(field = 6 | field = 11) {
+					return @GRAPH;
+				};
+				if(field = 22 | field = 23) {
+					return @SPARSE;
+				};
+			}
+			else if(kind = @SPARSE) {
+				if(field = 1 | field = 2) {
+					return @TENSOR;
+				};
+			}
+			else if(kind = @TENSOR) {
+				if(field = 13) {
+					return @ENTRY;
+				};
+			}
+			else if(kind = @FUNCTION) {
+				if(field = 7) {
+					return @NODE;
+				};
+				if(field = 11) {
+					return @ATTRIBUTE;
+				};
+			}
+			else if(kind = @TRAINING) {
+				if(field = 1 | field = 2) {
+					return @GRAPH;
+				};
+			};
+			return -1;
+		}
+
+		# notes the path of 'length' bytes at 'place'
+		method : private : Keep(place : Int, length : Int) ~ Bool {
+			if(length > @longest) {
+				@long := true;
+				return true;
+			};
+			back := @at;
+			@at := place;
+			path := Text(length);
+			@at := back;
+			if(path = Nil) {
+				return false;
+			};
+			if(<>@listed->Has(path)) {
+				@listed->Insert(path, path);
+				@found->AddBack(path);
+			};
+			return true;
+		}
+
+		# the string of the next 'count' bytes, which are not passed
+		method : private : Text(count : Int) ~ String {
+			bytes := Byte->New[count];
+			start := @at;
+			each(i : bytes) {
+				value := Next();
+				if(value < 0) {
+					return Nil;
+				};
+				bytes[i] := value->As(Byte);
+			};
+			@at := start;
+			return String->New(bytes, 0, count);
+		}
+
+		# seven bits a byte, the low ones first; -1 when it does not end before 'end'
+		method : private : Varint(end : Int) ~ Int {
+			value := 0;
+			scale := 1;
+			for(i := 0; i < 9 & @at < end; i += 1;) {
+				part := Next();
+				if(part < 0) {
+					return -1;
+				};
+				value += (part % 128) * scale;
+				if(part < 128) {
+					return value;
+				};
+				scale *= 128;
+			};
+			return -1;
+		}
+
+		# the next byte, from 0 to 255; -1 where there is none to read
+		method : private : Next() ~ Int {
+			if(@at < @held_at | @at >= @held_at + @held) {
+				@reader->Rewind();
+				@held := 0;
+				@held_at := @at;
+				if(<>@reader->Seek(@at)) {
+					return -1;
+				};
+				read := @reader->ReadBuffer(0, @buffer->Size(), @buffer);
+				if(read < 1) {
+					return -1;
+				};
+				@held := read;
+			};
+			value : Int := @buffer[@at - @held_at];
+			@at += 1;
+			return value < 0 ? value + 256 : value;
 		}
 	}
 

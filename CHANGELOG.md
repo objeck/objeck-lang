@@ -45,7 +45,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `AnthropicModel` with it. Guide: docs/libraries/ai_api.md#claude; example `anthropic.obs`.
 - **`API.Ollama` no longer asks models anything; a model on an Ollama server is `OllamaModel` in `ai_api`
   (`API.AI`), which now sends everything the old classes did.** The library `ollama` keeps what is Ollama's
-  own: model management, speech and transcription, decisions and Ollama Cloud's services, and links `ai_api`.
+  own: model management, decisions and Ollama Cloud's services, and links `ai_api` (its speech calls moved,
+  see the entry on the speech classes below).
   A `-lib` list that names `ollama` is now `ollama,ai_api,llm_util,regex,net,json,cipher,misc` (or
   `ollama,@ai_api`); a program that only asks models needs `@ai_api` alone. Nothing old is kept beside the new
   names.
@@ -63,7 +64,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `Logprob` | `AiLogprob`, with `AiOptions->SetLogprobs` |
   | `Model->Embed`, `Embeddings`, `EmbedInput` | `OllamaEmbedder->New(model)->Embed(texts)` |
   | `Model->List()` and the other management calls, returning `Nil` or `Bool` | `Model->List(AiEndpoint->Ollama())`: every call takes the endpoint first and returns an `AiResult<T>` or an `AiStatus` |
-  | `Audio->...(...)`, `Cloud->...(...)`, `decision->Ask()` | the same, with the endpoint first; `AiEndpoint->OllamaCloud()` for `Cloud` |
+  | `Cloud->...(...)`, `decision->Ask()` | the same, with the endpoint first; `AiEndpoint->OllamaCloud()` for `Cloud` |
+  | `Audio->Speech`, `Audio->Transcribe` | `OllamaSynthesizer`, `OllamaTranscriber` in `ai_api` |
   | `EndPoint->SetHost(url)`, `SetApiKey`, `SetCertificate`, `SetTimeout` | `AiEndpoint->New(url)->SetKey(key)->SetCertificate(path)->SetTimeoutMs(ms)`; `SetEndpoint` on a model |
   | `EndPoint->GetLastError()`, `GetRetryAfter` | `GetError()`, `GetKind()`, `GetHttpStatus()` on what the call returns |
   | `Reply->GetTokensPerSecond`, the durations | `eval_count`, `eval_duration` and the rest in `reply->GetRaw()` |
@@ -177,7 +179,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `GeminiModel` and `GeminiInteractionModel`.
 - **`API.OpenAI` no longer asks models anything; an OpenAI model is `OpenAIModel` or `OpenAIChatModel` in
   `ai_api` (`API.AI`).** `OpenAIModel` speaks the Responses API, `OpenAIChatModel` Chat Completions (which
-  compatible servers speak), whole and streamed. The library `openai` keeps what is OpenAI's own: speech,
+  compatible servers speak), whole and streamed. The library `openai` keeps what is OpenAI's own:
   realtime and live sessions, images, files, vector stores, batches, tuning, moderation, models, decision
   requests, conversations, stored responses and the Responses WebSocket, and links `ai_api`. A `-lib` list
   that names `openai` is now `openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc`; a program that
@@ -202,8 +204,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `TokenUsage` | `reply->GetInputTokens()`, `GetOutputTokens()`, `GetCacheReadTokens()`, `GetReasoningTokens()`; `GetRaw()` |
   | `McpToolBridge->ToOpenAiJson()`, `ToFunctionType`, `GetFunctions()` | `GetTools()` with `AiToolSpec->New`, then `Run`; or `McpAgentTools` for an agent |
 
-  Also gone: `Audio.Transcription->Translate`, the older `Image->Create` and `Edit` forms and `Image->Size`
-  (use `Generate` and `Edit` with `ImageOptions`), and `Speech->Speak` with a speed and no options.
+  Also gone: the older `Image->Create` and `Edit` forms and `Image->Size` (use `Generate` and `Edit` with
+  `ImageOptions`).
 
   What behaves differently:
   - The key from `OPENAI_API_KEY` or `openai_api_key.dat` goes to `https://api.openai.com` only.
@@ -211,8 +213,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     background response that is queued or in progress is a success with the stop reason `other`.
   - A refused or filtered reply is a `REFUSED` failure, and a refused or cut-off one hands over no tool call.
   - A list is read to its end (`has_more`); one that says there is more and gives no way to it is an error.
-  - A value out of range (a transcription temperature, a speech speed, an image count or compression, a
-    negative chunk or search size) fails with `CONFIG` and nothing is sent.
+  - A value out of range (an image count or compression, a negative chunk or search size) fails with `CONFIG`
+    and nothing is sent.
   - `File->LoadOrCreate` uploads nothing when the files cannot be listed, and `LoadByName` with no match is a
     failure. A fine-tuning checkpoint's `GetId` and `GetJobId` were each the other's.
   - A server's echo of a key of 8 characters or more is struck from successful replies too (not from a
@@ -544,8 +546,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
   Tests: `ai_embedder_test`, `rag_adapters_local_test`, `rag_ollama_test` (were `rag_adapters_ollama_test`),
   `llm_util_structured_test`, `rag_pipeline_test`, `check_ai_ambient_key.py`.
+- **Removed: `API.OpenAI.Audio`, `API.Ollama.Audio` and `OpenAIService->ErrorBody`.** Speech is now
+  `AiTranscriber` and `AiSynthesizer` in `ai_api` (`API.AI`). Nothing old is kept beside the new names.
+
+  | Before | Now (`API.AI`) |
+  |---|---|
+  | `API.OpenAI.Audio` `Transcription->Transcribe` | `OpenAITranscriber->New(model, key)->Transcribe(AiAudio->Load(path))`, or `AiModels->OpenTranscriber("openai:model")` |
+  | `API.OpenAI.Audio` `Speech->Speak` | `OpenAISynthesizer->New(model, key)->Speak(AiSpeechRequest->New(text))` |
+  | `API.Ollama.Audio` `Transcribe`, `Speech` | `OllamaTranscriber->New(model)`, `OllamaSynthesizer->New(model)` |
+
+  `Audio.Transcription->Translate` has no cloud successor: translation is `LocalTranscriber`'s alone.
+  A failure is read from the result (`GetError()`, `GetKind()`, `GetHttpStatus()`).
 - **OpenAI, removed:** `Assistant`, `Thread`, `Contents`, `Message`, `Run`, `Chat.Conversation`, `Image->Variation`, `Models->O3`, `O3_MINI` and `O4_MINI`, and the DALL-E-only `Size` values.
-- **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve`, `Translate` and `Speak` return `Nil` on HTTP errors; requests are retried twice by default.
+- **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve` returns `Nil` on HTTP errors; requests are retried twice by default.
 - **Gemini, removed:** `API.Google.Gemini.Tuning`, `Model->BuildContentResponse`, and the 1.5, 2.0 and `GEMINI_PRO*` model constants.
 - **Gemini, changed:** the API is `v1beta` (was `v1`) and the key is sent in a header; `GetFirstPart` returns the first part; a failed `Chat->SendPart` returns `Nil`; `Part` subclasses must implement `ToJson`; embeddings use `gemini-embedding-2`, so stored vectors from before cannot be compared with new ones.
 - **Gemini file upload** uses the resumable protocol. A gateway set with `EndPoint->SetBaseUrl` must hand out upload URLs on its own host.
@@ -1035,8 +1048,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   stopped and the seed. A stream never splits a character or a stop string. It replaces `Phi3Session`,
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
-  token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder. On DirectML a graph that uses
+  token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. It also runs the
+  merged decoder of an encoder-decoder model (below). On DirectML a graph that uses
   `GroupQueryAttention` is run without its KV cache, because with one that grows the provider gives wrong
   output and no error (a cache written in place is kept: see below). With no session setting, a graph that does not open on the default provider is opened on the
   CPU. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
@@ -1095,12 +1108,37 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   and what it does not handle is left as written. Guide: docs/libraries/local_models.md; test
   `local_models_normalizer`.
 
-- **Audio input for speech models** (`API.Onnx`, library `onnx`). `AudioInput` decodes a WAV file or raw PCM
+- **Audio input for speech models** (`API.Onnx`, library `onnx`). `AudioInput` decodes a WAV, FLAC or MP3
+  file (FLAC and MP3 with the vendored `dr_flac` and `dr_mp3`, the same on every platform) or raw PCM
   to one channel at 16 kHz in the native library, resampled as torchaudio does it, and `Features` gives the
   log-mel input of a 30 second window as Hugging Face's Whisper feature extractor computes it.
   `TokenGenerator->SetWhisperRules` applies a Whisper decoder's suppressed tokens and timestamp rules as
-  `transformers` does. They are the parts of a local Whisper model: there is no speech recognition yet.
-  Guide: docs/libraries/onnx.md; tests `onnx_audio_input` and `onnx_generator_whisper_rules`.
+  `transformers` does. Guide: docs/libraries/onnx.md; tests `onnx_audio_input` and
+  `onnx_generator_whisper_rules`.
+
+- **Encoder-decoder models and log probabilities in `API.Onnx.TokenGenerator`.** `Start(ids, encoded)` takes an
+  encoder's rows and runs the merged decoder of Optimum's layout, keeping its cross-attention cache;
+  `GetLogProbability` gives the chosen token's log probability and `GetPromptProbabilities(ids)` the
+  probabilities at the first prompt position.
+
+- **Speech recognition on this machine** (`API.LocalModels`, library `local_models`). `SpeechRecognizer`
+  transcribes, or translates into English, with a Whisper folder as `onnx-community` publishes it, on the CPU:
+  WAV, FLAC, MP3 or raw PCM, long audio in 30 second windows, segments with timestamps and scores, and
+  language detection. No prompt, keywords or word timestamps. Guide: docs/libraries/local_models.md; test
+  `local_models_speech`.
+
+- **Speech to text and text to speech behind one interface** (`API.AI`, library `ai_api`). `AiTranscriber` and
+  `AiSynthesizer`, with `AiAudio`, typed requests and results, adapters for OpenAI (and compatible servers),
+  Gemini and Ollama, `AiModels->OpenTranscriber` and `OpenSynthesizer`, and record and replay in `AiLog` (a
+  recording never holds the audio that was transcribed). An option an adapter cannot send fails with
+  `UNSUPPORTED` before anything is sent, unless the request is lenient. The Gemini transcriber is a chat model
+  given a fixed instruction. A transcript's language is a short code (`en`), also where the provider sends a
+  name. The OpenAI and Gemini adapters have been run against the providers; the Ollama one and compatible
+  servers have not. Guide: docs/AI.md#speech; test `ai_speech_test`.
+
+- **`LocalSynthesizer` and `LocalTranscriber`** (`API.AI`, library `ai_api_local`): `VoiceSynthesizer` as an
+  `AiSynthesizer` and `SpeechRecognizer` as an `AiTranscriber`, with record and replay. Test
+  `ai_speech_local_test`.
 
 - **Local speech output** (`API.LocalModels`, library `local_models`). `VoiceSynthesizer` speaks English
   text with Gradium's Phonon 31M on the CPU: the text is normalised, spoken in chunks of sentences, and
@@ -1165,6 +1203,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`found := F(x) ?? found;` in a function loads.** A function whose local is stored only from a `??` (or
+  `Otherwise()`) with that same local on one side, as in a loop that keeps the last value found, compiled and
+  was then refused at load wherever a method of another class called it: "a method called on an object of
+  another class". The bytecode was right; the loader took a local stored only from itself for the caller's
+  instance (`core/vm/arch/ref_map.h`). Such a local holds `Nil` and is no longer counted. Nothing `obc` writes
+  changes. Test `verifier_nil_coalesce_own_default.obs`.
+
 - **A JSON number too large for an `Int` is no longer taken as a whole number.** The schema checks of typed
   `Ask`, of agent tools and of MCP tools accepted `99999999999999999999` as an integer, and `GetInt` then
   gave 0, past any `minimum`. It is refused now, as is `1.5e0`. `JsonElement->IsWholeInt` is new.
@@ -1185,8 +1230,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   unloading (seen with QNN on Windows ARM64) no longer loses redirected output.
 - **An array literal of one generic class with different type arguments is a `Base[]`,** as any other mix is. It was
   typed as the last element's array and the program failed to load; cast an element to use it.
-- **An enum or `consts` value, or an array of them, given to a method's type parameter is a compile error.** It
-  compiled and the program failed to load. Box the values (`IntRef`).
+- **An enum or `consts` value, an array of them, or a function value that returns one, given to a method's type
+  parameter is a compile error.** It compiled and the program failed to load or crashed. Box the values (`IntRef`).
+  A type named by a written type argument, as in `Free()<Color>`, still compiles, and a chain on the result loads.
 - **Breaking: on a value cast to a generic class alone, `b->As(Cell)`, a method that takes the type parameter or
   returns a type made from it is a compile error.** With a bounded parameter it put a `Cat` in a `Cell<Dog>`. Cast
   with the type arguments, `As(Cell<Dog>)`, to write.
@@ -1262,6 +1308,33 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`StoredResponse->Wait` reports the endpoint's own read timeout** instead of returning the last queued reply,
   `GetUrl` returns a copy, the two obsolete date forms of `Retry-After` are honoured, and a secret with non-ASCII
   characters is kept out of the log when it appears in reply media.
+- **Breaking: a mixed generic array passed through a function value, or an array of another element class or number
+  of dimensions given as a `??` or `Otherwise()` default, is a compile error,** as in a named call. It let a `Cat`
+  be read as a `Dog`.
+- **A failed image save over an existing file leaves the old picture on Linux and macOS too.**
+- **A YOLO or SCRFD model that gives non-finite scores or NaN boxes, even below the threshold, is refused**
+  instead of reporting that nothing was found.
+- **Locking an ONNX model with embedded weights and a tensor named `location` no longer fails,** two
+  `update_lsp.sh` runs do not install each other's half-copied files, and a local model's `model` setting given
+  in two spellings is not passed on to the execution provider.
+- **A batch upload with bytes that are not valid UTF-8 is checked for credentials like any other,** so it cannot
+  send one over plain HTTP to a hosted server.
+- **A URL or redirect target with a query or fragment and no path, such as `//host?next=/receipt`, is split
+  correctly.**
+- **`StoredResponse->Wait` returns the last reply it saw when its own time runs out while a reply is still
+  arriving,** instead of failing with `TIMEOUT`.
+- **A streamed Responses reply whose finished response adds a message the stream did not carry is delivered**
+  instead of failing with a protocol error.
+- **The AI log also withholds a registered secret with characters outside the Basic Multilingual Plane** when
+  reply media echoes it.
+- **WebSocket and SecureWebSocket release a partly received message** when the connection ends or `CloseSocket`
+  is called, and a write on a closed socket reports that socket's own reason.
+- **`JsonElement->IsInt()` says whether a number is whole and fits a 64-bit integer,** so `GetInt()` gives its
+  exact value; `GetInt()` gives 0 for one that does not fit.
+- **The HTTP and WebSocket clients no longer send a URL's fragment to the server;** write a `#` that belongs in a
+  query as `%23`.
+- **A URL with a bracketed IPv6 address and a port, such as `http://[::1]:8080`, works,** sockets accept `[::1]`
+  as well as `::1`, and a web server's `Request->GetLocalAddress` reports an IPv6 `Host` header correctly.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.
@@ -2119,9 +2192,9 @@ found by review, not by a provider. What they do not promise:
 - The OpenAI Responses reader does not read the audio events of the Realtime family (`response.audio.delta`,
   `response.audio.done`, `response.audio_transcript.*`): they are let by as events of a type it does not recognise. `Realtime->Respond`
   (a WebSocket exchange) reads only the text, transcript and audio deltas and the `response.done` of its own response, and
-  checks their kinds and that the events belong to one response; every other event of the connection is let by unread. Its
-  audio and file-content calls (`Speak`, `Transcribe`, `File->GetContent`) hand on the bytes or text of the body as the
-  server sent them, so there is no record whose members a reader could drop.
+  checks their kinds and that the events belong to one response; every other event of the connection is let by unread. The
+  file-content call (`File->GetContent`) hands on the bytes of the body as the server sent them, so there is no record whose
+  members a reader could drop. The speech adapters are covered by scripted bodies only (`ai_speech_test`).
 
 ### Known limitations of retry waits
 

@@ -493,7 +493,7 @@ class SecureScriptedServer {
 				client->ReadByte();
 			}
 			else if(path->Equals("/late-401")) {
-				System.Concurrency.Thread->Sleep(WebSocketSecureFramesTest->Delay());
+				WebSocketSecureFramesTest->Wait(WebSocketSecureFramesTest->Delay());
 				client->WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
 			}
 			else if(path->Equals("/cut-before-blank")) {
@@ -673,13 +673,24 @@ class WebSocketSecureFramesTest {
 		return @delay;
 	}
 
+	# a sleep can end 200 ms late (macOS delays the timers of a low priority process), more than
+	# the window the reply has to land in: sleep short of the time and watch the clock for the rest
+	function : Wait(ms : Int) ~ Nil {
+		until := Runtime->GetProperty("runtime.uptime_ms")->ToInt() + ms;
+		if(ms > 150) {
+			System.Concurrency.Thread->Sleep(ms - 150);
+		};
+		while(Runtime->GetProperty("runtime.uptime_ms")->ToInt() < until) {};
+	}
+
 	# a rejection that arrives inside the last 50 ms of the time limit is reported as itself, not as a
 	# timeout. How long the server waits is moved until one arrives there: the connection's own time
-	# is in the limit too
+	# is in the limit too. It is moved by how far off the last one was: on a slow machine that time
+	# is long and uneven, and small fixed steps ran out of tries
 	function : LateRefusal() ~ Nil {
 		@delay := 952;
 		said := "";
-		for(i := 0; i < 12; i += 1;) {
+		for(i := 0; i < 30; i += 1;) {
 			ws := Open("/late-401");
 			ws->SetOpenTimeout(1000);
 			timer := System.Time.Timer->New(true);
@@ -693,9 +704,11 @@ class WebSocketSecureFramesTest {
 			};
 			if(status <> 401) {
 				@delay -= 15;
+				# the server takes one connection at a time, and may still be waiting out this one
+				System.Concurrency.Thread->Sleep(500);
 			}
 			else if(elapsed < 0.955) {
-				@delay += 6;
+				@delay += ((0.975 - elapsed) * 1000.0)->As(Int);
 			}
 			else {
 				return;

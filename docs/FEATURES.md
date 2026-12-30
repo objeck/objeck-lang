@@ -500,6 +500,10 @@ default replaces only a failure: `size` above is `-1` when `maybe` is `Nil` and
 `0.0`. For a guarded object, `??` takes the default when the chain failed or
 yielded `Nil`.
 
+A default is held to the same types as an assignment. For an array that means
+the same element class and number of dimensions: a `Dog[]` is no default for an
+`Animal[]`, since a `Cat` written through the result would land in the `Dog[]`.
+
 The receiver of `?->` is something that can be `Nil`. An enum or a `consts` value is
 a number, so `tone?->ToString()` is a compile error; write `tone->ToString()`.
 

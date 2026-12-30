@@ -3737,6 +3737,11 @@ vision->Close();
 	position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a
 	present.* output. A graph with any other input is refused, with the input's name.
 
+	A decoder with cross attention (Whisper's) takes encoder_hidden_states too: the rows of a
+	FeatureRows made from the encoder, given to Start. Only the merged decoder of Optimum's
+	layout is run, with use_cache_branch and caches of its own and of the encoder's values.
+	API.LocalModels.SpeechRecognizer is the class that runs one.
+
 	The KV cache grows with the sequence. For a session opened with the "kv_share_buffer"
 	setting, on the CPU or DirectML, it is written in place instead (see SharesKvBuffer):
 	how a graph built for onnxruntime-genai's past_present_share_buffer keeps its cache on
@@ -3772,6 +3777,9 @@ session->Close();
 		@fn_onnx_generator_next : static : String;
 		@fn_onnx_generator_close : static : String;
 		@fn_onnx_generator_whisper_rules : static : String;
+		@fn_onnx_generator_start_encoded : static : String;
+		@fn_onnx_generator_log_probability : static : String;
+		@fn_onnx_generator_prompt_probabilities : static : String;
 		@generator : Int;
 		@error : String;
 		@seed : Int;
@@ -4011,6 +4019,111 @@ session->Close();
 		}
 
 		#~
+		Starts a sequence for a decoder with cross attention: the prompt's ids, and the encoder's
+		output the decoder reads, copied into the generator (the FeatureRows may be closed after).
+		The KV caches are emptied and the draws start again from the seed.
+		@param ids the prompt, at least one id
+		@param encoded the encoder's output, [1, frames, width]
+		@return true when Next can be called
+		~#
+		method : public : Start(ids : Int[], encoded : FeatureRows) ~ Bool {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return false;
+			};
+			if(ids = Nil) {
+				@error := "no prompt";
+				return false;
+			};
+			if(encoded = Nil) {
+				@error := "no encoder rows";
+				return false;
+			};
+
+			array_args := Base->New[5];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(ids);
+			array_args[4] := IntRef->New(encoded->GetHandle());
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_start_encoded = Nil) { @fn_onnx_generator_start_encoded := "onnx_generator_start_encoded"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_start_encoded, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		#~
+		The log probability of the token Next gave last: the log softmax of the scores it was chosen
+		from, after the repetition penalty and Whisper's rules, before the temperature. The average
+		of these over a reply is what Whisper reports as avg_logprob.
+		@return the log probability, 0 or less; 1.0 when no token has been chosen since Start
+		~#
+		method : public : GetLogProbability() ~ Float {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return 1.0;
+			};
+
+			array_args := Base->New[3];
+			array_args[0] := FloatRef->New(0.0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_log_probability = Nil) { @fn_onnx_generator_log_probability := "onnx_generator_log_probability"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_log_probability, array_args);
+
+			error := array_args[1]->As(String);
+			if(error <> Nil) {
+				@error := error;
+				return 1.0;
+			};
+			return array_args[0]->As(FloatRef)->Get();
+		}
+
+		#~
+		The probabilities the first pass of the sequence gave at its first position, before any
+		rule: for a Whisper decoder whose prompt starts with <|startoftranscript|>, those of the
+		language tokens and of <|nospeech|>. Only a decoder with cross attention keeps them, after
+		the first Next.
+		@param ids token ids
+		@return a probability for each id, or Nil on failure (see GetError)
+		~#
+		method : public : GetPromptProbabilities(ids : Int[]) ~ Float[] {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return Nil;
+			};
+			if(ids = Nil) {
+				@error := "no token ids";
+				return Nil;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := FloatArrayRef->New();
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(ids);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_prompt_probabilities = Nil) { @fn_onnx_generator_prompt_probabilities := "onnx_generator_prompt_probabilities"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_prompt_probabilities, array_args);
+
+			error := array_args[1]->As(String);
+			if(error <> Nil) {
+				@error := error;
+				return Nil;
+			};
+			return array_args[0]->As(FloatArrayRef)->Get();
+		}
+
+		#~
 		Starts a sequence with pictures in it, for a generator made with an embedding graph.
 		The KV cache is emptied and the draws start again from the seed.
 		@param ids the prompt, at least one id. Where the embedding graph gives rows of ids alone,
@@ -4154,14 +4267,17 @@ session->Close();
 	}
 
 	#~
-	Audio decoded by the native library for a speech model: a WAV file or raw PCM becomes one
-	channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a long
-	recording never becomes a large Float[]. Features gives the log-mel input of one 30 second
+	Audio decoded by the native library for a speech model: a WAV, FLAC or MP3 file or raw PCM
+	becomes one channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a
+	long recording never becomes a large Float[]. Features gives the log-mel input of one 30 second
 	window of it, as Hugging Face's WhisperFeatureExtractor computes it.
 
 	WAV files of integer samples (8, 16, 24 or 32 bits) and floating point samples (32 or 64) are
-	read, of up to 32 channels, 1000 to 384000 Hz and 4 hours. Close frees the samples. Threads
-	may read one object's features at once; none may be reading when it is closed.
+	read, FLAC files and MP3 (MPEG Layer III) files. Every kind is held to 32 channels, 1000 to
+	384000 Hz and 4 hours. A FLAC or MP3 file of more than 10 minutes that decodes to over 1024
+	samples at 16 kHz for each of its bytes, as hours of digital silence can, is refused too.
+	Ogg, Opus, M4A and AAC are not read. Close frees the samples.
+	Threads may read one object's features at once; none may be reading when it is closed.
 
 	```
 	audio := AudioInput->New(System.IO.Filesystem.FileReader->ReadBinaryFile("speech.wav"));
@@ -4189,7 +4305,7 @@ session->Close();
 		@duration_ms : Int;
 
 		#~
-		Decodes a WAV file. Test IsOpen before using it.
+		Decodes a WAV, FLAC or MP3 file, told apart by how it starts. Test IsOpen before using it.
 		@param wav the file's bytes
 		~#
 		New(wav : Byte[]) {
@@ -4295,7 +4411,7 @@ session->Close();
 		}
 
 		#~
-		The source's sample size.
+		The source's sample size; 16 for MP3, which its decoder gives as 16 bit samples.
 		@return bits a sample
 		~#
 		method : public : GetBits() ~ Int {

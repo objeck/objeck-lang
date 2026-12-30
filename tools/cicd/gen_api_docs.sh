@@ -114,6 +114,7 @@ set -o pipefail
   "$SRC/ollama.obs" \
   "$SRC/llm_util.obs" \
   "$SRC/ai_api.obs" \
+  "$SRC/ai_speech.obs" \
   "$SRC/agent.obs" \
   "$SRC/actor_agents.obs" \
   "$SRC/mcp.obs" \
@@ -142,6 +143,7 @@ set -o pipefail
   "$SRC/local_models_segment_pose.obs" \
   "$SRC/local_models_vlm.obs" \
   "$SRC/local_models_voice.obs" \
+  "$SRC/local_models_speech.obs" \
   "$SRC/ml_clip.obs" \
   "$SRC/ai_hub.obs" \
   "$SRC/lame.obs" \

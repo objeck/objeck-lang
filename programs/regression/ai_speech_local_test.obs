@@ -1,0 +1,534 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+API.AI's local speech adapters. LocalSynthesizer, the AiSynthesizer over a local voice model, on the
+tiny voice model of data/voice (see local_models_voice.obs, which tests the model's sound), and
+LocalTranscriber, the AiTranscriber over a local Whisper model, on the tiny model of data/whisper
+(see local_models_speech.obs, which tests what it hears): what each takes of a request and refuses,
+its reply, recording a call in an AiLog and replaying it, and closing. Both run on the CPU.
+
+# EXTRA_LIBS: @ai_api_local
+~#
+
+use API.AI, API.LocalModels, Data.JSON, Collection, System.IO.Filesystem;
+
+class AiSpeechLocalTest {
+	@passed : static : Int;
+	@failed : static : Int;
+	@folder : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/voice/flow.onnx")) {
+			"FAIL: data/voice/flow.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		@folder := "ai_speech_local_test_{$Runtime->GetProcessId()}";
+		Build();
+		synthesizer := LocalSynthesizer->New(@folder);
+		if(<>synthesizer->IsOpen()) {
+			error := synthesizer->GetError();
+			"FAIL: the tiny voice model did not open: {$error}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Speaks(synthesizer);
+		Refuses(synthesizer);
+		Records(synthesizer);
+		Closes(synthesizer);
+		Remove();
+
+		if(<>File->Exists("data/whisper/hi.wav")) {
+			"FAIL: data/whisper/hi.wav not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		transcriber := LocalTranscriber->New("data/whisper");
+		if(<>transcriber->IsOpen()) {
+			error := transcriber->GetError();
+			"FAIL: the tiny Whisper model did not open: {$error}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		Hears(transcriber);
+		Rejects(transcriber);
+		Logs(transcriber);
+		Shuts(transcriber);
+		EnglishOnly();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		Check(name, ok, "");
+	}
+
+	function : Check(name : String, ok : Bool, said : String) ~ Nil {
+		if(ok) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}: {$said}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Refused(name : String, said : AiSpeech, kind : AiStatus->Kind, part : String) ~ Nil {
+		error := said->GetError();
+		Check(name, <>said->IsOk() & said->GetAudio() = Nil & said->GetKind() = kind & error <> Nil & error->Find(part) > -1, error);
+	}
+
+	function : Same(a : AiSpeech, b : AiSpeech) ~ Bool {
+		if(<>a->IsOk() | <>b->IsOk()) {
+			return false;
+		};
+		x := a->GetAudio()->GetData();
+		y := b->GetAudio()->GetData();
+		if(x->Size() <> y->Size()) {
+			return false;
+		};
+		each(i : x) {
+			if(x[i] <> y[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Ask(text : String) ~ AiSpeechRequest {
+		return AiSpeechRequest->New(text)->SetSeed(11);
+	}
+
+	function : Speaks(synthesizer : LocalSynthesizer) ~ Nil {
+		Check("its name", synthesizer->GetName()->Equals("local"));
+		Check("its voices", synthesizer->GetVoices()->Size() = 2);
+		said := synthesizer->Speak("hi.");
+		Check("speech", said->IsOk(), said->GetError());
+		if(said->IsOk()) {
+			audio := said->GetAudio();
+			Check("a WAV file at the model's rate", audio->GetMediaType()->Equals("audio/wav") & audio->GetSampleRate() = 4000 & audio->GetDurationMs() > 0);
+			Check("its voice and model", said->GetVoice()->Equals("default") & said->GetModel()->Equals(@folder));
+			raw := said->GetRaw();
+			Check("the seed, frames and cap", raw <> Nil & raw->Has("seed") & raw->Has("frames") & raw->Has("capped"));
+		};
+		pcm := synthesizer->Speak(AiSpeechRequest->New("hi.")->SetFormat("pcm"));
+		Check("raw samples", pcm->IsOk() & pcm->GetAudio()->GetMediaType()->Equals("audio/pcm"), pcm->GetError());
+		Check("one synthesizer keeps the seed it drew", Same(said, synthesizer->Speak("hi.")));
+		Check("a seed gives the same audio", Same(synthesizer->Speak(Ask("hi.")), synthesizer->Speak(Ask("hi."))));
+		Check("another seed other audio", <>Same(synthesizer->Speak(Ask("hi.")), synthesizer->Speak(Ask("hi.")->SetSeed(12))));
+		Check("the request's seed is not kept", Same(said, synthesizer->Speak("hi.")));
+
+		second := synthesizer->Speak(Ask("hi.")->SetVoice("second"));
+		named := synthesizer->Speak(Ask("hi.")->SetVoice("SECOND"));
+		Check("a voice by id or name", second->IsOk() & second->GetVoice()->Equals("second") & Same(second, named), second->GetError());
+		Check("the request's voice is not kept", synthesizer->Speak("hi.")->GetVoice()->Equals("default"));
+		cold := synthesizer->Speak(Ask("hi.")->Set("temperature", JsonElement->New(0.0)));
+		other_seed := synthesizer->Speak(Ask("hi.")->SetSeed(12)->Set("temperature", JsonElement->New(0.0)));
+		Check("at temperature 0 the seed does not matter", Same(cold, other_seed), cold->GetError());
+		Check("the request's temperature is not kept", <>Same(synthesizer->Speak(Ask("hi.")), synthesizer->Speak(Ask("hi.")->SetSeed(12))));
+	}
+
+	function : Refuses(synthesizer : LocalSynthesizer) ~ Nil {
+		Refused("speed", synthesizer->Speak(Ask("hi.")->SetSpeed(2.0)), AiStatus->Kind->UNSUPPORTED, "speed");
+		Refused("instructions", synthesizer->Speak(Ask("hi.")->SetInstructions("slowly")), AiStatus->Kind->UNSUPPORTED, "instructions");
+		Refused("another setting", synthesizer->Speak(Ask("hi.")->Set("top_p", JsonElement->New(1))), AiStatus->Kind->UNSUPPORTED, "set:top_p");
+		Refused("mp3", synthesizer->Speak(Ask("hi.")->SetFormat("mp3")), AiStatus->Kind->UNSUPPORTED, "wav or pcm");
+		Refused("a temperature over 4", synthesizer->Speak(Ask("hi.")->Set("temperature", JsonElement->New(9.0))), AiStatus->Kind->CONFIG, "between 0 and 4");
+		Refused("a temperature that is no number", synthesizer->Speak(Ask("hi.")->Set("temperature", JsonElement->New("warm"))), AiStatus->Kind->CONFIG, "not a number");
+		Refused("an unknown voice", synthesizer->Speak(Ask("hi.")->SetVoice("nobody")), AiStatus->Kind->CONFIG, "nobody");
+		Refused("no text", synthesizer->Speak(""), AiStatus->Kind->CONFIG, "no text");
+		Refused("punctuation alone", synthesizer->Speak(" ... ?! "), AiStatus->Kind->CONFIG, "nothing to speak");
+		lenient := synthesizer->Speak(Ask("hi.")->SetSpeed(2.0)->SetLenient(true));
+		Check("a lenient request leaves it out", lenient->IsOk() & lenient->GetDropped()->Size() = 1, lenient->GetError());
+		synthesizer->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1"));
+		Refused("an endpoint", synthesizer->Speak(Ask("hi.")), AiStatus->Kind->CONFIG, "no endpoint");
+		synthesizer->SetEndpoint(Nil);
+	}
+
+	function : Records(synthesizer : LocalSynthesizer) ~ Nil {
+		path := "{$@folder}/speech.log";
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		said := synthesizer->Speak("hi.");
+		refused := synthesizer->Speak(Ask("hi.")->SetVoice("nobody"));
+		Check("recorded", said->IsOk() & <>refused->IsOk() & log->Size() = 2 & log->Save(path));
+		synthesizer->SetLog(Nil);
+
+		settings := synthesizer->GetSettings();
+		identity := JsonParser->TextToElement(settings)->Get("identity");
+		Check("the settings say which model", identity <> Nil & identity->Get("sha256") <> Nil & identity->Get("sha256")->Has("onnx/model.onnx")
+			& identity->Get("sha256")->Has("voices/second.bin") & <>identity->Has("changed"), settings);
+		Check("and no folder of this machine", settings->Find(":/") < 0 & settings->Find("\\") < 0, settings);
+
+		# another synthesizer of the folder draws another seed, and replays the recording
+		another := LocalSynthesizer->New(@folder);
+		held := AiLog->Load(path);
+		another->SetLog(held);
+		again := another->Speak("hi.");
+		failed := another->Speak(Ask("hi.")->SetVoice("nobody"));
+		Check("replayed by the model", Same(said, again) & <>failed->IsOk() & held->IsDone() & held->GetMismatch() = Nil, held->GetMismatch());
+		another->Close();
+
+		replay := AiModels->OpenSynthesizer("replay:{$path}");
+		Check("replayed without it", Same(said, replay->Speak("hi.")));
+		File->Delete(path);
+	}
+
+	function : Closes(synthesizer : LocalSynthesizer) ~ Nil {
+		synthesizer->Close();
+		Check("closed", <>synthesizer->IsOpen() & synthesizer->GetError() <> Nil);
+		Refused("a closed synthesizer", synthesizer->Speak("hi."), AiStatus->Kind->CONFIG, "closed");
+		synthesizer->Close();
+		none := LocalSynthesizer->New("{$@folder}/none");
+		Check("a folder that is not there", <>none->IsOpen() & none->GetError() <> Nil & none->GetVoices()->Size() = 0);
+		Refused("and speaks nothing", none->Speak("hi."), AiStatus->Kind->CONFIG, "did not open");
+		none->Close();
+	}
+
+	function : Clip(name : String) ~ AiAudio {
+		return AiAudio->Load("data/whisper/{$name}");
+	}
+
+	function : Unheard(name : String, heard : AiTranscript, kind : AiStatus->Kind, part : String) ~ Nil {
+		error := heard->GetError();
+		Check(name, <>heard->IsOk() & heard->GetText()->Size() = 0 & heard->GetKind() = kind & error <> Nil
+			& error->Find(part) > -1, error);
+	}
+
+	function : Says(name : String, heard : AiTranscript, text : String) ~ Nil {
+		said := heard->IsOk() ? heard->GetText() : heard->GetError();
+		Check(name, heard->IsOk() & heard->GetText()->Equals(text), said);
+	}
+
+	function : Ask(clip : AiAudio) ~ AiTranscribeRequest {
+		return AiTranscribeRequest->New(clip);
+	}
+
+	# hi.wav's samples over and over: enough 30 second windows to pass a short deadline
+	function : Long(times : Int) ~ AiAudio {
+		one := Clip("hi.wav")->Samples();
+		all := Byte->New[one->Size() * times];
+		for(i := 0; i < times; i += 1;) {
+			Runtime->Copy(all, i * one->Size(), one, 0, one->Size());
+		};
+		return AiAudio->Pcm(all, 16000, 1);
+	}
+
+	function : Hears(transcriber : LocalTranscriber) ~ Nil {
+		Check("its name", transcriber->GetName()->Equals("local"));
+		heard := transcriber->Transcribe(Clip("hi.wav"));
+		Says("a WAV file", heard, "Hi!");
+		Check("the language is detected", heard->GetLanguage()->Equals("en") & heard->IsLanguageDetected());
+		Check("the length and model", heard->GetDurationMs() = 2000 & heard->GetModel()->Equals("whisper"), heard->GetModel());
+		Check("the tokens", heard->GetInputTokens() = 3 & heard->GetOutputTokens() = 6);
+		Check("no segments unless asked for", heard->GetSegments()->Size() = 0 & heard->GetWords()->Size() = 0);
+		raw := heard->GetRaw();
+		Check("the windows and language probability", raw <> Nil & raw->Has("windows") & raw->Has("language_probability") & <>raw->Has("seed"));
+
+		timed := transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT));
+		Says("with times", timed, "Hi!");
+		if(timed->GetSegments()->Size() = 1) {
+			one := timed->GetSegments()->Get(0);
+			Check("a segment's times and text", one->GetStartMs() = 0 & one->GetEndMs() = 1500 & one->GetText()->Equals("Hi!"));
+			Check("and its scores", one->HasLogProbability() & one->GetLogProbability() < 0.0 & one->GetLogProbability() > -0.1
+				& one->HasNoSpeechProbability() & one->GetNoSpeechProbability() < 0.001);
+		}
+		else {
+			Check("one segment", false);
+		};
+
+		Says("FLAC", transcriber->Transcribe(Clip("hi.flac")), "Hi!");
+		Says("MP3", transcriber->Transcribe(Clip("hi.mp3")), "Hi!");
+		Says("another rate", transcriber->Transcribe(Clip("french.wav")), "ça");
+		samples := Clip("hi.wav")->Samples();
+		Says("raw samples", transcriber->Transcribe(AiAudio->Pcm(samples, 16000, 1)), "Hi!");
+		stereo := Byte->New[samples->Size() * 2];
+		for(i := 0; i < samples->Size(); i += 2;) {
+			Runtime->Copy(stereo, i * 2, samples, i, 2);
+			Runtime->Copy(stereo, i * 2 + 2, samples, i, 2);
+		};
+		Says("raw stereo samples", transcriber->Transcribe(AiAudio->Pcm(stereo, 16000, 2)), "Hi!");
+
+		# what a server streaming a WAV file leaves in its sizes
+		Says("a WAV file of unstated sizes", transcriber->Transcribe(AiAudio->New("audio/wav", Sizes("hi.wav", 255))), "Hi!");
+		Says("a WAV file of sizes left 0", transcriber->Transcribe(AiAudio->New("audio/wav", Sizes("hi.wav", 0))), "Hi!");
+
+		french := transcriber->Transcribe(Ask(Clip("french.wav"))->SetTranslate(true));
+		Says("a translation", french, "çA");
+		Check("and the speech's language", french->GetLanguage()->Equals("fr"));
+		named := transcriber->Transcribe(Ask(Clip("french.wav"))->SetLanguage("en"));
+		Check("a named language is not detected", named->IsOk() & <>named->IsLanguageDetected() & named->GetLanguage()->Equals("en")
+			& <>named->GetRaw()->Has("language_probability"), named->GetError());
+
+		drawn := transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTemperature(1.0)->SetSeed(7));
+		again := transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTemperature(1.0)->SetSeed(7));
+		Check("one seed, one text", drawn->IsOk() & again->IsOk() & drawn->GetText()->Equals(again->GetText()), drawn->GetError());
+		Check("the seed is told", drawn->IsOk() & drawn->GetRaw()->Get("seed")->GetInt() = 7);
+		Says("a deadline that is met", transcriber->Transcribe(Ask(Clip("hi.wav"))->Set("deadline_ms", JsonElement->New(600000))), "Hi!");
+	}
+
+	# a 44 byte header WAV file with its two sizes set to a byte repeated
+	function : Sizes(name : String, value : Int) ~ Byte[] {
+		data := Clip(name)->GetData();
+		made := Byte->New[data->Size()];
+		Runtime->Copy(made, 0, data, 0, data->Size());
+		at := 12;
+		while(at + 8 < made->Size() & <>(made[at] = 'd' & made[at + 1] = 'a' & made[at + 2] = 't' & made[at + 3] = 'a')) {
+			at += 1;
+		};
+		for(i := 0; i < 4; i += 1;) {
+			made[4 + i] := value->As(Byte);
+			made[at + 4 + i] := value->As(Byte);
+		};
+		return made;
+	}
+
+	function : Rejects(transcriber : LocalTranscriber) ~ Nil {
+		Unheard("a prompt", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetPrompt("Objeck")), AiStatus->Kind->UNSUPPORTED, "prompt");
+		Unheard("keywords", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetKeywords(["Objeck"])), AiStatus->Kind->UNSUPPORTED, "keywords");
+		Unheard("word times", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTimestamps(AiTranscribeRequest->Timestamps->WORD)),
+			AiStatus->Kind->UNSUPPORTED, "word_timestamps");
+		Unheard("another setting", transcriber->Transcribe(Ask(Clip("hi.wav"))->Set("beam_size", JsonElement->New(5))),
+			AiStatus->Kind->UNSUPPORTED, "set:beam_size");
+		lenient := transcriber->Transcribe(Ask(Clip("hi.wav"))->SetPrompt("Objeck")
+			->SetTimestamps(AiTranscribeRequest->Timestamps->WORD)->SetLenient(true));
+		Check("a lenient request leaves them out", lenient->IsOk() & lenient->GetDropped()->Size() = 2
+			& lenient->GetSegments()->Size() = 1 & lenient->GetWords()->Size() = 0, lenient->GetError());
+
+		Unheard("a language it does not know", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetLanguage("de")),
+			AiStatus->Kind->UNSUPPORTED, "does not know the language 'de'");
+		Unheard("a temperature over 2", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTemperature(3.0)), AiStatus->Kind->CONFIG, "between 0 and 2");
+		Unheard("a temperature below 0", transcriber->Transcribe(Ask(Clip("hi.wav"))->SetTemperature(-1.0)), AiStatus->Kind->CONFIG, "temperature");
+		Unheard("a deadline below 0", transcriber->Transcribe(Ask(Clip("hi.wav"))->Set("deadline_ms", JsonElement->New(-1))),
+			AiStatus->Kind->CONFIG, "deadline_ms");
+		Unheard("a deadline that is no number", transcriber->Transcribe(Ask(Clip("hi.wav"))->Set("deadline_ms", JsonElement->New("soon"))),
+			AiStatus->Kind->CONFIG, "deadline_ms");
+		Unheard("a deadline that is not whole", transcriber->Transcribe(Ask(Clip("hi.wav"))->Set("deadline_ms", JsonElement->New(1.5))),
+			AiStatus->Kind->CONFIG, "deadline_ms");
+		Unheard("a deadline passed", transcriber->Transcribe(Ask(Long(150))->Set("deadline_ms", JsonElement->New(1))),
+			AiStatus->Kind->TIMEOUT, "deadline of 1 ms");
+
+		nothing : AiAudio;
+		Unheard("no audio", transcriber->Transcribe(nothing), AiStatus->Kind->CONFIG, "no audio");
+		Unheard("empty audio", transcriber->Transcribe(AiAudio->New("audio/wav", Byte->New[0])), AiStatus->Kind->CONFIG, "empty");
+		text := "this is text, not audio at all"->ToByteArray();
+		Unheard("text is not audio", transcriber->Transcribe(AiAudio->New("audio/wav", text)), AiStatus->Kind->CONFIG, "cannot be read");
+		wav := Clip("hi.wav")->GetData();
+		cut := Byte->New[wav->Size() / 2];
+		Runtime->Copy(cut, 0, wav, 0, cut->Size());
+		Unheard("a WAV file cut short", transcriber->Transcribe(AiAudio->New("audio/wav", cut)), AiStatus->Kind->CONFIG, "are there");
+		Unheard("raw samples at a rate too low", transcriber->Transcribe(AiAudio->Pcm(Byte->New[1000], 500, 1)),
+			AiStatus->Kind->CONFIG, "cannot be read");
+		Unheard("bytes of no stated rate", transcriber->Transcribe(AiAudio->New("audio/pcm", Byte->New[1000])),
+			AiStatus->Kind->CONFIG, "cannot be read");
+
+		transcriber->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1"));
+		Unheard("an endpoint", transcriber->Transcribe(Clip("hi.wav")), AiStatus->Kind->CONFIG, "no endpoint");
+		transcriber->SetEndpoint(Nil);
+		Says("and after the failures", transcriber->Transcribe(Clip("hi.wav")), "Hi!");
+	}
+
+	function : Logs(transcriber : LocalTranscriber) ~ Nil {
+		path := "{$@folder}.log";
+		log := AiLog->New();
+		transcriber->SetLog(log);
+		request := Ask(Clip("hi.wav"))->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT);
+		heard := transcriber->Transcribe(request);
+		refused := transcriber->Transcribe(Ask(Clip("hi.wav"))->SetLanguage("de"));
+		Check("recorded", heard->IsOk() & <>refused->IsOk() & log->Size() = 2 & log->Save(path));
+		transcriber->SetLog(Nil);
+
+		settings := transcriber->GetSettings();
+		identity := JsonParser->TextToElement(settings)->Get("identity");
+		Check("the settings say which model", identity <> Nil & identity->Get("sha256") <> Nil
+			& identity->Get("sha256")->Has("onnx/encoder_model.onnx") & identity->Get("sha256")->Has("onnx/decoder_model_merged.onnx")
+			& <>identity->Has("changed"), settings);
+		Check("and no folder of this machine", settings->Find(":/") < 0 & settings->Find("\\") < 0, settings);
+
+		another := LocalTranscriber->New("data/whisper");
+		held := AiLog->Load(path);
+		another->SetLog(held);
+		again := another->Transcribe(request);
+		failed := another->Transcribe(Ask(Clip("hi.wav"))->SetLanguage("de"));
+		Says("replayed by the model", again, "Hi!");
+		Check("with its failure", <>failed->IsOk() & failed->GetKind() = AiStatus->Kind->UNSUPPORTED & held->IsDone()
+			& held->GetMismatch() = Nil, held->GetMismatch());
+		another->Close();
+
+		replay := AiModels->OpenTranscriber("replay:{$path}");
+		again := replay->Transcribe(request);
+		Says("replayed without it", again, "Hi!");
+		Check("with its segment and scores", again->GetSegments()->Size() = 1 & again->GetSegments()->Get(0)->GetEndMs() = 1500
+			& again->GetSegments()->Get(0)->HasNoSpeechProbability() & again->GetLanguage()->Equals("en") & again->IsLanguageDetected());
+		unrecorded := AiModels->OpenTranscriber("replay:{$path}")->Transcribe(Ask(Clip("french.wav"))
+			->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT));
+		Check("different audio is not answered from it", <>unrecorded->IsOk(), unrecorded->GetText());
+		File->Delete(path);
+	}
+
+	function : Shuts(transcriber : LocalTranscriber) ~ Nil {
+		transcriber->Close();
+		Check("closed", <>transcriber->IsOpen() & transcriber->GetError() <> Nil);
+		Unheard("a closed transcriber", transcriber->Transcribe(Clip("hi.wav")), AiStatus->Kind->CONFIG, "closed");
+		transcriber->Close();
+		none := LocalTranscriber->New("{$@folder}_none");
+		Check("a folder that is not there", <>none->IsOpen() & none->GetError() <> Nil);
+		Unheard("and hears nothing", none->Transcribe(Clip("hi.wav")), AiStatus->Kind->CONFIG, "did not open");
+		none->Close();
+	}
+
+	# the tiny model said to be English-only, with a session setting
+	function : EnglishOnly() ~ Nil {
+		folder := "{$@folder}_english";
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "preprocessor_config.json",
+			"tokenizer.json", "tokenizer_config.json"];
+		Directory->Create(folder);
+		Directory->Create("{$folder}/onnx");
+		each(i : names) {
+			File->Copy("data/whisper/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		generation := JsonParser->FileToText("data/whisper/generation_config.json");
+		Write("{$folder}/generation_config.json", generation->ReplaceAll("\"is_multilingual\": true", "\"is_multilingual\": false"));
+
+		config := Map->New()<String, String>;
+		config->Insert("intra_op_threads", "1");
+		english := LocalTranscriber->New(folder, config);
+		Check("English-only: open", english->IsOpen(), english->GetError());
+		if(english->IsOpen()) {
+			heard := english->Transcribe(Clip("hi.wav"));
+			Check("English-only: not detected", heard->IsOk() & <>heard->IsLanguageDetected() & heard->GetLanguage()->Equals("en"), heard->GetError());
+			Unheard("English-only: no translation", english->Transcribe(Ask(Clip("hi.wav"))->SetTranslate(true)),
+				AiStatus->Kind->UNSUPPORTED, "cannot translate");
+			Unheard("English-only: no other language", english->Transcribe(Ask(Clip("hi.wav"))->SetLanguage("fr")),
+				AiStatus->Kind->UNSUPPORTED, "English-only");
+			settings := english->GetSettings();
+			Check("the session's settings are told", settings->Find("intra_op_threads") > -1, settings);
+		};
+		english->Close();
+
+		File->Delete("{$folder}/generation_config.json");
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		Directory->Delete("{$folder}/onnx");
+		Directory->Delete(folder);
+	}
+
+	function : Build() ~ Nil {
+		Directory->Create(@folder);
+		Directory->Create("{$@folder}/onnx");
+		Directory->Create("{$@folder}/voices");
+		File->Copy("data/voice/flow.onnx", "{$@folder}/onnx/model.onnx");
+		File->Copy("data/voice/decoder.onnx", "{$@folder}/onnx/mimi_decoder.onnx");
+		File->Copy("data/voice/voice.bin", "{$@folder}/voices/default.bin");
+
+		# the second voice is the first with its 4 frames twice
+		one := FileReader->ReadBinaryFile("data/voice/voice.bin");
+		two := Byte->New[128];
+		for(row := 0; row < 4; row += 1;) {
+			Runtime->Copy(two, row * 32, one, row * 16, 16);
+			Runtime->Copy(two, row * 32 + 16, one, row * 16, 16);
+		};
+		FileWriter->WriteFile("{$@folder}/voices/second.bin", two);
+		Write("{$@folder}/voices/voices.jsonl", "{\"voice_id\":\"second\",\"name\":\"Second\"}\n");
+
+		Write("{$@folder}/tokenizer.json", Tokenizer());
+		Write("{$@folder}/config.json", Config("gradium_phonon_tts"));
+		Write("{$@folder}/generation_config.json", Generation(0));
+		Write("{$@folder}/processor_config.json", Processor("0.0"));
+	}
+
+	function : Remove() ~ Nil {
+		names := ["onnx/model.onnx", "onnx/mimi_decoder.onnx", "voices/default.bin", "voices/second.bin",
+			"voices/voices.jsonl", "tokenizer.json", "config.json", "generation_config.json", "processor_config.json"];
+		each(i : names) {
+			File->Delete("{$@folder}/{$names[i]}");
+		};
+		Directory->Delete("{$@folder}/onnx");
+		Directory->Delete("{$@folder}/voices");
+		Directory->Delete(@folder);
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Tokenizer() ~ String {
+		mark := String->New();
+		mark->Append(0x2581->As(Char));
+		characters := Characters();
+
+		vocab := String->New("[[\"<unk>\",0.0],[\"<s>\",0.0],[\"</s>\",0.0],[\"<pad>\",0.0]");
+		vocab->Append(",[\"<|audio_bos|>\",0.0],[\"<|audio_prompt|>\",0.0],[\"<|audio_latent|>\",0.0]");
+		vocab->Append(",[\"{$mark}\",-2.0]");
+		each(i : characters) {
+			letter := String->New();
+			letter->Append(characters->Get(i));
+			vocab->Append(",[\"{$letter}\",-1.0]");
+		};
+		vocab->Append("]");
+
+		added := String->New("[");
+		names := ["<|audio_bos|>", "<|audio_prompt|>", "<|audio_latent|>"];
+		each(i : names) {
+			if(i > 0) {
+				added->Append(",");
+			};
+			id := i + 4;
+			added->Append("{\"id\":{$id},\"content\":\"");
+			added->Append(names[i]);
+			added->Append("\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}");
+		};
+		added->Append("]");
+
+		space := "{\"type\":\"Metaspace\",\"replacement\":\"{$mark}\",\"prepend_scheme\":\"always\",\"split\":true}";
+		json := String->New("{\"version\":\"1.0\",\"added_tokens\":");
+		json->Append(added);
+		json->Append(",\"normalizer\":null,\"pre_tokenizer\":");
+		json->Append(space);
+		json->Append(",\"decoder\":");
+		json->Append(space);
+		json->Append(",\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":false,\"vocab\":");
+		json->Append(vocab);
+		json->Append("}}");
+		return json;
+	}
+
+	# one token a character: the specials of a Phonon folder, the word mark, punctuation, the
+	# digits and the letters. A character's id is its place in this list, after the mark's 7
+	function : Characters() ~ String {
+		return ".,!?0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		File->Delete(path);
+		writer := FileWriter->New(path);
+		if(writer->IsOpen()) {
+			writer->WriteString(text);
+			writer->Close();
+		};
+	}
+
+	function : Config(model_type : String) ~ String {
+		return "{\"model_type\":\"{$model_type}\",\"vocab_size\":74,\"frame_rate\":1000.0,\"audio_bos_token_id\":4,\"audio_prompt_token_id\":5,\"audio_latent_token_id\":6,\"mimi\":{\"sample_rate\":4000}}";
+	}
+
+	function : Generation(least : Int) ~ String {
+		return "{\"do_sample\":true,\"temperature\":0.5,\"eos_threshold\":4.0,\"min_frames_before_eos\":{$least}}";
+	}
+
+	function : Processor(fade : String) ~ String {
+		return "{\"frames_after_eos\":1,\"frames_after_eos_short_text\":3,\"short_text_max_words\":4,\"fade_in_duration\":{$fade}}";
+	}
+}

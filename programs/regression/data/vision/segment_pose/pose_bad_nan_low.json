@@ -1,0 +1,31 @@
+{
+ "task": "pose-estimation",
+ "model": "bad_pose_nan_low.onnx",
+ "decoder": "yolo-v8-pose",
+ "keypoints": [
+  "top_left",
+  "bottom_right",
+  "middle"
+ ],
+ "skeleton": [
+  [
+   0,
+   2
+  ],
+  [
+   2,
+   1
+  ]
+ ],
+ "image": {
+  "size": [
+   32,
+   32
+  ],
+  "resize": "letterbox",
+  "pad": 114,
+  "filter": "nearest",
+  "color": "rgb",
+  "scale": 0.00392156862745098
+ }
+}

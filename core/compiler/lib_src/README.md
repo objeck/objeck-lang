@@ -58,7 +58,8 @@ Full class and method reference: <https://www.objeck.org/api/latest/>
 | `ollama.obs` | `ollama` | [Ollama](../../../docs/libraries/ollama.md) |
 | `llm_util.obs` | `llm_util` | [LLM utilities](../../../docs/libraries/llm_util.md) |
 | `ai_api.obs` | `ai_api` (the provider-neutral model, request, reply and endpoint, and the four provider adapters) | [agents](../../../docs/libraries/agent.md) |
-| `ai_api_local.obs` | `ai_api_local` (`LocalTextModel`, a model on this machine as an `AiModel`) | [local models](../../../docs/libraries/local_models.md) |
+| `ai_speech.obs` | `ai_api` (speech: `AiAudio`, `AiTranscriber`, `AiSynthesizer` and the cloud adapters) | [ai_api](../../../docs/libraries/ai_api.md) |
+| `ai_api_local.obs` | `ai_api_local` (`LocalTextModel`, a model on this machine as an `AiModel`, and `LocalSynthesizer`, a voice as an `AiSynthesizer`) | [local models](../../../docs/libraries/local_models.md) |
 | `agent.obs`, `agent_json.obs`, `mcp_agent.obs` | `agent`, `agent_json`, `mcp_agent` | [agents](../../../docs/libraries/agent.md) |
 | `mcp.obs` | `mcp` | [MCP](../../../docs/libraries/mcp.md) |
 | `rag.obs`, `rag_adapters.obs` | `rag`, `rag_adapters` | [RAG](../../../docs/libraries/rag.md) |

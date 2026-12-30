@@ -51593,8 +51593,8 @@ class OGc2433<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
     ('r25_c_neither_fits_refused_lib',
      r'''''',
      r'''P6n->Pick(first : "x", second : "y")->PrintLine();''',
-     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position",
-     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position"),
+     "No overload of 'Pick' takes arguments of these types under these names",
+     "No overload of 'Pick' takes arguments of these types under these names"),
     ('r25_c_neither_fits_refused_own',
      r'''class Q6n2580 { @s : String;
   New(first : Int, second : String) { @s := "new_int_string"; }
@@ -51616,8 +51616,8 @@ class OGc2433<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
   method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
 }''',
      r'''Q6n2580->Pick(first : "x", second : "y")->PrintLine();''',
-     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position",
-     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position"),
+     "No overload of 'Pick' takes arguments of these types under these names",
+     "No overload of 'Pick' takes arguments of these types under these names"),
     ('r25_c_unknown_name_refused_lib',
      r'''''',
      r'''P6n->Pick(first : 1, third : "x")->PrintLine();''',

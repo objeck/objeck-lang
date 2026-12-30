@@ -167,6 +167,17 @@ void UnloadNativeLibrariesAtExit();
 //
 // Verifying a server's certificate when the client connects by IP address.
 //
+// A URL and a Host header write an IPv6 address in brackets, "[::1]"; the
+// resolver and a certificate's name check want it without them. Only brackets
+// around a name that holds a ':' come off: no host name holds either
+inline std::string UnbracketedHost(const std::string& host)
+{
+  if(host.size() > 2 && host.front() == '[' && host.back() == ']' && host.find(':') != std::string::npos) {
+    return host.substr(1, host.size() - 2);
+  }
+  return host;
+}
+
 // mbedTLS checks the name a client gives mbedtls_ssl_set_hostname against the
 // certificate. From 3.5 an IP address there is matched against the
 // certificate's iPAddress subjectAltNames; before 3.5 it is matched only

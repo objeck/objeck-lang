@@ -1,0 +1,47 @@
+# IsInt() says whether a number is whole and fits, so GetInt() gives its exact value.
+use Data.JSON;
+
+class JsonIsInt {
+  @fails : static : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    whole := ["0", "-0", "5", "-3", "5.0", "1e5", "9223372036854775807", "-9223372036854775808"];
+    each(i : whole) {
+      Check(whole[i], true);
+    };
+
+    unfit := ["2.5", "1e-1", "9223372036854775808", "-9223372036854775809", "99999999999999999999",
+      "1e19", "1e400", "\"5\"", "true", "null", "[1]", "{}"];
+    each(i : unfit) {
+      Check(unfit[i], false);
+    };
+
+    # a number built by hand is judged the same way
+    Judge("New(7)", JsonElement->New(7)->IsInt(), true);
+    Judge("New(2.5)", JsonElement->New(2.5)->IsInt(), false);
+
+    if(@fails = 0) {
+      "PASS"->PrintLine();
+    }
+    else {
+      System.Runtime->Exit(1);
+    };
+  }
+
+  function : Check(spelled : String, expected : Bool) ~ Nil {
+    root := JsonParser->TextToElement("{\"v\":{$spelled}}");
+    if(root = Nil) {
+      Judge("{$spelled} (not parsed)", false, true);
+    }
+    else {
+      Judge(spelled, root->Get("v")->IsInt(), expected);
+    };
+  }
+
+  function : Judge(name : String, got : Bool, expected : Bool) ~ Nil {
+    if(got <> expected) {
+      "FAIL: {$name}: IsInt() was {$got}"->PrintLine();
+      @fails += 1;
+    };
+  }
+}

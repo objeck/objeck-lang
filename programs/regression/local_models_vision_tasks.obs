@@ -695,6 +695,24 @@ class LocalModelsVisionTasks {
 		Says("is refused by both numbers", more->GetError(), "neither dimension");
 		more->Close();
 
+		# a NaN box of a candidate under the threshold, and an infinite one there, which alone
+		# is let pass
+		low := Detector("yolo_nan_low.json");
+		Report("a NaN box under the threshold is refused", low->Detect(scene, 0.5) = Nil);
+		Says("and said of it", low->GetError(), "not finite");
+		low->Close();
+		low := Detector("yolo_inf_box_low.json");
+		boxes := low->Detect(scene, 0.5);
+		Report("an infinite box of background is let pass", boxes <> Nil & boxes->Size() = 1);
+		low->Close();
+		spoiled := ["scrfd_nan_low.json", "scrfd_neg_inf.json"];
+		each(i : spoiled) {
+			faces := FaceDetector->New("data/vision", Cpu(spoiled[i]));
+			Report("{$(spoiled[i])} is refused", faces->Detect(scene, 0.5) = Nil);
+			Says("and said of the faces", faces->GetError(), "not finite");
+			faces->Close();
+		};
+
 		NoDetector("yolo_iou.json", "iou");
 		NoDetector("bad_agnostic.json", "class_agnostic");
 		NoDetector("null_agnostic.json", "class_agnostic");
@@ -1079,7 +1097,75 @@ class LocalModelsVisionTasks {
 		};
 	}
 
+	# a task class's own setting given in two spellings: the one spelled as it is named is read,
+	# and the other is the class's too, so it does not reach the execution provider, which may
+	# refuse a setting it does not know. The cpu provider says on the error stream what it was
+	# given and ignored, so this opens the models in a process of its own and reads that
+	function : OtherSpellings() ~ Nil {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "local_models_vision_tasks.obe";
+		};
+		if(<>File->Exists(obe)) {
+			Report("run this test from the folder that holds local_models_vision_tasks.obe", false);
+			return;
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		output := "{$(Runtime->GetTempDir())}/local_models_spellings_{$(Runtime->GetProcessId())}.txt";
+		command := "\"{$vm}\" \"{$obe}\" spellings > \"{$output}\" 2>&1";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		status := Runtime->Command(command);
+		text := FileReader->ReadFile(output);
+		text := text ?? "";
+		File->Delete(output);
+
+		Report("two spellings: the models open", status = 0 & text->Has("vision opened") & text->Has("bert opened"));
+		kept := <>text->Has("takes no options");
+		Report("two spellings: neither reaches the execution provider", kept);
+		if(<>kept | status <> 0) {
+			text->PrintLine();
+		};
+	}
+
+	function : Spellings() ~ Nil {
+		config := Cpu(Nil);
+		config->Insert("model", "bytes.onnx");
+		config->Insert("MODEL", "absent.onnx");
+		config->Insert("Model", "absent.onnx");
+		config->Insert("DESCRIPTION", "absent.json");
+		config->Insert("description", "bytes.json");
+		classifier := ImageClassifier->New("data/vision", config);
+		if(classifier->IsOpen()) {
+			"vision opened"->PrintLine();
+		}
+		else {
+			classifier->GetError()->PrintLine();
+		};
+		classifier->Close();
+
+		config := Cpu(Nil);
+		config->Insert("model", "model.onnx");
+		config->Insert("MODEL", "absent.onnx");
+		labels := TextClassifier->New("data/bert/classifier/bert_one_label", config);
+		if(labels->IsOpen()) {
+			"bert opened"->PrintLine();
+		}
+		else {
+			labels->GetError()->PrintLine();
+		};
+		labels->Close();
+	}
+
 	function : Main(args : String[]) ~ Nil {
+		if(args->Size() = 1 & args[0]->Equals("spellings")) {
+			Spellings();
+			return;
+		};
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
 			return;
@@ -1098,6 +1184,7 @@ class LocalModelsVisionTasks {
 		Faces();
 		Fallback();
 		Edges();
+		OtherSpellings();
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {

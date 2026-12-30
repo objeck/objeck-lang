@@ -9,7 +9,7 @@ completion tools and streaming, audio, images, vector stores, models, decisions,
 Live and Responses WebSockets, and error replies.
 The cut-stream check needs a net library whose SSEStream sees the end of a closed stream.
 ~#
-use API.AI, API.OpenAI, API.OpenAI.Responses, API.OpenAI.Audio;
+use API.AI, API.OpenAI, API.OpenAI.Responses;
 use Data.JSON;
 use Collection, Web.HTTP, System.IO.Net;
 
@@ -99,36 +99,61 @@ class MockReply {
 	}
 }
 
+# one connection, on its own thread: a reply that stalls or trickles for seconds keeps no other
+# request waiting, so no check has to sleep until the stub is free again
+class MockConnection from System.Concurrency.Thread {
+	@server : MockServer;
+	@client : TCPSocket;
+
+	New(server : MockServer, client : TCPSocket) {
+		Parent();
+		@server := server;
+		@client := client;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		if(@server->Serve(@client)) {
+			# the reply cut short: close, after time for it to arrive
+			System.Concurrency.Thread->Sleep(500);
+			@client->Close();
+		}
+		else {
+			@server->Keep(@client);
+		};
+	}
+}
+
 class MockServer from System.Concurrency.Thread {
 	@server : TCPSocketServer;
+	@open_clients : Vector<TCPSocket>;
+	@open_lock : System.Concurrency.ThreadMutex;
 
 	New(server : TCPSocketServer) {
 		Parent();
 		@server := server;
+		@open_clients := Vector->New()<TCPSocket>;
+		@open_lock := System.Concurrency.ThreadMutex->New("open_clients");
 	}
 
 	method : public : Run(arg : System.Base) ~ Nil {
-		# the server never closes first: closing on the client can lose a reply still on the
-		# way, and waiting for it to close can stall the next request. The process ends soon.
-		open_clients := Vector->New()<TCPSocket>;
 		while(true) {
 			client := @server->Accept();
 			if(client = Nil) {
 				return;
 			};
-
-			if(Serve(client)) {
-				# the reply cut short: close, after time for it to arrive
-				System.Concurrency.Thread->Sleep(500);
-				client->Close();
-			}
-			else {
-				open_clients->AddBack(client);
-			};
+			MockConnection->New(@self, client)->Execute(Nil);
 		};
 	}
 
-	method : Serve(client : TCPSocket) ~ Bool {
+	# the server never closes first: closing on the client can lose a reply still on the
+	# way, and waiting for it to close can stall the next request. The process ends soon.
+	method : public : Keep(client : TCPSocket) ~ Nil {
+		critical(@open_lock) {
+			@open_clients->AddBack(client);
+		};
+	}
+
+	method : public : Serve(client : TCPSocket) ~ Bool {
 		line := client->ReadLine();
 		if(line = Nil) {
 			return false;
@@ -2032,8 +2057,9 @@ class OpenAIFeaturesTest {
 		Check("an edited image's URL is struck", url <> Nil & <>Has(url, key), image->GetError());
 		Check("and the reply as received", image->IsOk() & <>Has(image->Get()->GetJson()->ToString(), key));
 
-		text := Transcription->Transcribe(Endpoint(key), "echo-key.wav", "pcm"->ToByteArray(), "gpt-transcribe");
-		Check("a transcript is struck", text->IsOk() & <>Has(text->Get(), key), text->GetError());
+		# the model's name is what the gateway goes by
+		text := Transcript("gpt-transcribe-echo-key", Nil, key);
+		Check("a transcript is struck", text->IsOk() & <>Has(text->GetText(), key), text->GetError());
 	}
 
 	# a JSON Lines file is read for a hosted server's credential before it goes over plain http to
@@ -2062,6 +2088,38 @@ class OpenAIFeaturesTest {
 		# and to this machine the credential may go
 		made := API.OpenAI.File->Create(Endpoint("test-key"), "echo-key-batch.jsonl", "batch", batch);
 		Check("over loopback the batch file is sent", made->IsOk(), made->GetError());
+
+		# a byte that is not UTF-8 (0x92, a Windows-1252 quote) or a NUL, anywhere in the file, does not stop
+		# the lines being read: the credential would cross the network before the server refused anything
+		spoiled := "{\"custom_id\":\"c\",\"body\":{\"input\":\"it"->ToByteArray();
+		closed := "s\"}}\n"->ToByteArray();
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", Spoiled(batch, spoiled, 146, closed));
+		Check("nor one with a stray byte in another line", made->GetKind() = AiStatus->Kind->CONFIG &
+			Has(made->GetError(), "hosted server's credential"), made->GetError());
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", Spoiled(
+			"{\"body\":{\"tools\":[{\"type\":\"mcp\",\"server_url\":\"https://mcp.example.com\",\"authorization\":\"batch-token-5521\"}],\"input\":\"it"->ToByteArray(),
+			Byte->New[0], 146, "s\"}}\n"->ToByteArray()));
+		Check("nor one with a stray byte in the credential's own line", made->GetKind() = AiStatus->Kind->CONFIG, made->GetError());
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", Spoiled(batch, spoiled, 0, closed));
+		Check("nor one with a NUL byte", made->GetKind() = AiStatus->Kind->CONFIG, made->GetError());
+		# a character cut off by the end of its line does not take the line end with it
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", Spoiled(spoiled, Byte->New[0], 226,
+			"\n{$tool_line}"->ToByteArray()));
+		Check("nor one with a character cut short before the line", made->GetKind() = AiStatus->Kind->CONFIG, made->GetError());
+
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", Spoiled(spoiled, Byte->New[0], 146, closed));
+		Check("a file with a stray byte and no credential goes on its way", <>made->IsOk() & made->GetKind() <> AiStatus->Kind->CONFIG,
+			made->GetError());
+	}
+
+	# 'first', then 'second', then one byte of the given value, then 'last'
+	function : Spoiled(first : Byte[], second : Byte[], value : Int, last : Byte[]) ~ Byte[] {
+		bytes := Byte->New[first->Size() + second->Size() + 1 + last->Size()];
+		Runtime->Copy(bytes, 0, first, 0, first->Size());
+		Runtime->Copy(bytes, first->Size(), second, 0, second->Size());
+		bytes[first->Size() + second->Size()] := value->As(Byte);
+		Runtime->Copy(bytes, first->Size() + second->Size() + 1, last, 0, last->Size());
+		return bytes;
 	}
 
 	function : TestStored() ~ Nil {
@@ -2105,7 +2163,6 @@ class OpenAIFeaturesTest {
 		Check("Wait keeps the last reply when an error body outlasts the time", waited->IsOk() &
 			Same(waited->GetRawStopReason(), "queued") & @sick >= 2 & elapsed >= 0.8 & elapsed < 2.5,
 			"{$@sick} {$elapsed} {$waited->GetError()}");
-		System.Concurrency.Thread->Sleep(3000);
 
 		# an error's body that does not come is a timeout with no overall limit too
 		# and is not asked again, whatever retries the endpoint allows, as a whole call is not
@@ -2113,21 +2170,17 @@ class OpenAIFeaturesTest {
 		got := StoredResponse->Retrieve(slow, "resp_slow_error");
 		Check("a service call reports a stalled error body as a timeout", got->GetKind() = AiStatus->Kind->TIMEOUT &
 			got->GetHttpStatus() = 503 & got->GetAttempts() = 1, "{$got->GetAttempts()} {$got->GetError()}");
-		System.Concurrency.Thread->Sleep(3000);
 		got := StoredResponse->Retrieve(slow, "resp_half");
 		Check("and a successful body that stops short", got->GetKind() = AiStatus->Kind->TIMEOUT & Has(got->GetError(), "cut off"),
 			got->GetError());
-		System.Concurrency.Thread->Sleep(3000);
 		model := Model("m-slow-error");
 		model->SetEndpoint(Endpoint()->SetTimeoutMs(300));
 		streamed := Drain(model->Stream(AiRequest->New("hi")));
 		Check("and so does a stream", streamed->GetKind() = AiStatus->Kind->TIMEOUT & streamed->GetHttpStatus() = 503 &
 			streamed->GetAttempts() = 1, "{$streamed->GetAttempts()} {$streamed->GetError()}");
-		System.Concurrency.Thread->Sleep(3000);
 		whole := model->Generate("hi");
 		Check("and a whole call", whole->GetKind() = AiStatus->Kind->TIMEOUT & whole->GetAttempts() = 1,
 			"{$whole->GetAttempts()} {$whole->GetError()}");
-		System.Concurrency.Thread->Sleep(3000);
 
 		# a gateway that takes the connection and says nothing: the open waits no longer than it was told
 		mute := System.IO.Net.TCPSocketServer->New(0);
@@ -2153,21 +2206,18 @@ class OpenAIFeaturesTest {
 		elapsed := timer->GetElapsedTime();
 		Check("a late poll does not hold Wait past its time", elapsed >= 1.35 & elapsed < 1.9, "{$elapsed} s");
 		Check("and the last reply seen is handed back", waited->IsOk() & Same(waited->GetRawStopReason(), "queued"), waited->GetError());
-		System.Concurrency.Thread->Sleep(3000);
 		before := @requests->Size();
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_hang", 100, 500);
 		elapsed := timer->GetElapsedTime();
 		Check("nor does a late first answer", elapsed < 0.95 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
 		Check("which was asked for, and waited for", elapsed >= 0.45 & @requests->Size() = before + 1, "{$elapsed} s");
-		System.Concurrency.Thread->Sleep(3500);
 		before := @requests->Size();
 		timer := System.Time.Timer->New(true);
 		waited := StoredResponse->Wait(Endpoint(), "resp_trickle", 100, 600);
 		elapsed := timer->GetElapsedTime();
 		Check("nor one that comes a byte at a time", elapsed < 1.1 & <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT, "{$elapsed} s");
 		Check("which was waited for too", elapsed >= 0.55, "{$elapsed} s");
-		System.Concurrency.Thread->Sleep(3500);
 		before := @requests->Size();
 		waited := StoredResponse->Wait(Endpoint(), "resp_q", 100, 0);
 		Check("with no time to wait nothing is sent", <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT & @requests->Size() = before);
@@ -2464,18 +2514,17 @@ class OpenAIFeaturesTest {
 		Check("a key sent back as the error's code is not quoted", <>reply->IsOk() & <>Has(reply->GetError(), "sk-code-5Rt8w1"), reply->GetError());
 
 		# a reply that is JSON stays JSON when it quotes the key, however it spells it (gate 77)
-		audio_bytes := "pcm"->ToByteArray();
 		eq_key := "abcdefghijkl";
-		eq_reply := Transcription->TranscribeJson(Endpoint(eq_key), "a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
+		eq_reply := Transcript("m-echo-quoted", Nil, eq_key);
 		Check("a transcript that quotes the key is still a reply", eq_reply->IsOk(), eq_reply->GetError());
 		if(eq_reply->IsOk()) {
-			json := eq_reply->Get();
+			json := eq_reply->GetRaw();
 			Check("and its text", Same(At(json, "text"), "He said \"hello\". [redacted]"), At(json, "text"));
 			Check("and a list in it", Same(At(json, "list/0"), "[redacted]"));
 			Check("and the address in it has no key parameter", At(json, "url")->Find(eq_key) < 0);
 			Check("and the name that was the key", json->Get("list")->Get(1)->Get("[redacted]") <> Nil);
 		};
-		eq_refused := Transcription->TranscribeJson(Endpoint(eq_key), "a.wav", audio_bytes, "m-echo-quoted-refused", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
+		eq_refused := Transcript("m-echo-quoted-refused", Nil, eq_key);
 		eq_error := eq_refused->GetError();
 		Check("a refusal that quotes the key says so without it", <>eq_refused->IsOk() & Has(eq_error, "[redacted]") & <>Has(eq_error, eq_key), eq_error);
 		Check("and keeps the address without its key parameter", Has(eq_error, "api_key=[redacted]"), eq_error);
@@ -2504,34 +2553,60 @@ class OpenAIFeaturesTest {
 		Check("and why", Has(long_reply->GetError(), "longer than the limit"), long_reply->GetError());
 	}
 
-	function : Transcript(model : String, format : String, key : String) ~ AiResult<String> {
-		return Transcription->Transcribe(Endpoint(key), "a.wav", "pcm"->ToByteArray(), model, "", format, -1.0);
+	function : Clip() ~ AiAudio {
+		return AiAudio->New("audio/wav", "pcm"->ToByteArray());
 	}
 
-	function : Spoken(model : String, key : String) ~ AiResult<AiData> {
-		return Speech->Speak(Endpoint(key), model, "Hello", "coral", "mp3", 1.0, "");
+	function : Transcript(model : String, format : String, key : String) ~ AiTranscript {
+		return Transcript(model, format, Endpoint(key));
 	}
 
-	function : Refuses(name : String, text : AiResult<String>, part : String) ~ Nil {
+	function : Transcript(model : String, format : String, endpoint : AiEndpoint) ~ AiTranscript {
+		request := AiTranscribeRequest->New(Clip());
+		if(format <> Nil) {
+			request->Set("response_format", JsonElement->New(format));
+		};
+		transcriber := OpenAITranscriber->New(model, Nil);
+		transcriber->SetEndpoint(endpoint);
+		return transcriber->Transcribe(request);
+	}
+
+	function : Spoken(model : String, key : String) ~ AiSpeech {
+		return Spoken(model, Endpoint(key));
+	}
+
+	function : Spoken(model : String, endpoint : AiEndpoint) ~ AiSpeech {
+		synthesizer := OpenAISynthesizer->New(model, Nil);
+		synthesizer->SetEndpoint(endpoint);
+		return synthesizer->Speak(AiSpeechRequest->New("Hello")->SetVoice("coral")->SetFormat("mp3")->SetSpeed(1.0));
+	}
+
+	function : Refuses(name : String, text : AiTranscript, part : String) ~ Nil {
 		Check(name, <>text->IsOk() & Has(text->GetError(), part), text->GetError());
 	}
 
-	function : RefusesAudio(name : String, audio : AiResult<AiData>, part : String) ~ Nil {
+	function : RefusesAudio(name : String, audio : AiSpeech, part : String) ~ Nil {
 		Check(name, <>audio->IsOk() & Has(audio->GetError(), part), audio->GetError());
 	}
 
 	function : TestMedia() ~ Nil {
 		"-- audio and images --"->PrintLine();
-		audio := "pcm"->ToByteArray();
-		reply := Transcription->TranscribeJson(Endpoint(), "a.wav", audio, "gpt-transcribe", "A call", Strings("Objeck", "obc"), Strings("en", "fr"));
+		asked := AiTranscribeRequest->New(Clip());
+		languages := JsonElement->New(JsonElement->JsonType->ARRAY);
+		languages->Add(JsonElement->New("en"));
+		languages->Add(JsonElement->New("fr"));
+		asked->SetPrompt("A call")->SetKeywords(Strings("Objeck", "obc"))->Set("languages", languages);
+		transcriber := OpenAITranscriber->New("gpt-transcribe", Nil);
+		transcriber->SetEndpoint(Endpoint());
+		reply := transcriber->Transcribe(asked);
 		Sends("POST", "/v1/audio/transcriptions");
 		form := Last()->GetBody();
 		Check("multipart", Has(Last()->GetHeader("content-type"), "multipart/form-data; boundary="));
 		Check("keywords are repeated", Has(form, "name=\"keywords[]\"\r\n\r\nObjeck") & Has(form, "name=\"keywords[]\"\r\n\r\nobc"));
 		Check("languages are repeated", Has(form, "name=\"languages[]\"\r\n\r\nen") & Has(form, "name=\"languages[]\"\r\n\r\nfr"));
-		Check("file and model", Has(form, "filename=\"a.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
+		Check("file and model", Has(form, "filename=\"audio.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
 		plain := Transcript("m-good-text", "text", "test-key");
-		Check("a plain text reply is the text", plain->IsOk() & Same(plain->Get(), "hello there"), plain->GetError());
+		Check("a plain text reply is the text", plain->IsOk() & Same(plain->GetText(), "hello there"), plain->GetError());
 		plain := Transcript("m-bad-text", "text", "test-key");
 		Check("bytes that are not UTF-8 are no text", <>plain->IsOk(), plain->GetError());
 		formats := ["text", "srt", "vtt"];
@@ -2553,10 +2628,10 @@ class OpenAIFeaturesTest {
 		Refuses("and a transcript too, spelled with an escape", Transcript("m-said-word", "text", "error"), "Rejected");
 		# a short credential given as a header alone, with no key
 		gateway := AiEndpoint->New(@url)->AddHeader("Authorization", "Bearer abc123")->SetRetries(0);
-		plain := Transcription->Transcribe(gateway, "a.wav", "pcm"->ToByteArray(), "m-said-header", "", "text", -1.0);
+		plain := Transcript("m-said-header", "text", gateway);
 		Refuses("an error that quotes a short header credential", plain, "Rejected");
 		Check("which is struck from it, inside a word too", <>Has(plain->GetError(), "abc123"), plain->GetError());
-		spoken := Speech->Speak(gateway, "m-said-header", "Hello", "coral", "mp3", 1.0, "");
+		spoken := Spoken("m-said-header", gateway);
 		RefusesAudio("and from speech's", spoken, "Rejected");
 		Check("struck there too", <>Has(spoken->GetError(), "abc123"), spoken->GetError());
 		# and a vector store's
@@ -2569,21 +2644,23 @@ class OpenAIFeaturesTest {
 		Check("an error with a member twice is no transcript", <>plain->IsOk(), plain->GetError());
 		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());
 		plain := Transcript("m-said-empty", "text", "EMPTY");
-		Check("a stand-in key is not struck from a transcript", plain->IsOk() & Has(plain->Get(), "EMPTY"), plain->Get());
+		Check("a stand-in key is not struck from a transcript", plain->IsOk() & Has(plain->GetText(), "EMPTY"), plain->GetText());
 		# a stand-in written with two spaces is one still
 		spaced := AiEndpoint->New(@url)->AddHeader("Authorization", "Bearer  test")->SetRetries(0);
-		plain := Transcription->Transcribe(spaced, "a.wav", "pcm"->ToByteArray(), "m-said-spaced", "", "text", -1.0);
-		Check("nor is a stand-in header written with two spaces", plain->IsOk() & Has(plain->Get(), "Bearer  test, a test"),
-			plain->IsOk() ? plain->Get() : plain->GetError());
+		plain := Transcript("m-said-spaced", "text", spaced);
+		Check("nor is a stand-in header written with two spaces", plain->IsOk() & Has(plain->GetText(), "Bearer  test, a test"),
+			plain->IsOk() ? plain->GetText() : plain->GetError());
 		RefusesAudio("no audio is a JSON object", Spoken("m-said-quiet", "test-key"), "not audio");
-		Check("transcript", reply->IsOk() & Same(At(reply->Get(), "text"), "hello objeck") & Same(At(reply->Get(), "languages/0/code"), "en"), reply->GetError());
-		text := Transcription->Transcribe(Endpoint(), "a.wav", audio, "gpt-transcribe");
-		Check("transcript text", text->IsOk() & Same(text->Get(), "hello objeck"), text->GetError());
+		Check("transcript", reply->IsOk() & Same(reply->GetText(), "hello objeck") & Same(reply->GetLanguage(), "en") & reply->IsLanguageDetected(), reply->GetError());
+		text := Transcript("gpt-transcribe", Nil, "test-key");
+		Check("transcript text", text->IsOk() & Same(text->GetText(), "hello objeck"), text->GetError());
 
-		speech := Speech->Speak(Endpoint(), "speech-model", "Hello", "coral", "mp3", 1.0, "Speak cheerfully");
+		synthesizer := OpenAISynthesizer->New("speech-model", Nil);
+		synthesizer->SetEndpoint(Endpoint());
+		speech := synthesizer->Speak(AiSpeechRequest->New("Hello")->SetVoice("coral")->SetFormat("mp3")->SetSpeed(1.0)->SetInstructions("Speak cheerfully"));
 		Sends("POST", "/v1/audio/speech");
 		Is(Sent(), "instructions", "Speak cheerfully");
-		Check("audio bytes", speech->IsOk() & speech->Get()->GetData()->Size() = 9, speech->GetError());
+		Check("audio bytes", speech->IsOk() & speech->GetAudio()->GetData()->Size() = 9, speech->GetError());
 
 		options := ImageOptions->New()->SetSize("1536x1024")->SetQuality("high")->SetOutputFormat("webp")->SetOutputCompression(80);
 		options->SetBackground("opaque")->SetModeration("low")->SetCount(2);

@@ -5,7 +5,7 @@ closed local port (no key, no network).
 
 Defects this guards:
 - OpenAI Files->Retrieve chained QuickGet(...)->GetContent(), Files->Create read
-  response->GetCode(), and Speech->Speak read response->GetType(), all with no
+  response->GetCode(), and speech read response->GetType(), all with no
   Nil check, so a refused connection ended the program instead of returning the
   library's failure value with the reason.
 - WebDownloader's worker threads (Downloader) chained QuickGet(...)->GetContent().
@@ -60,8 +60,10 @@ class LibraryNilResponseTest {
     Check("Create fails", <>created->IsOk() & created->Get() = Nil);
     Check("Create records the error", NoAnswer(created));
 
-    audio := API.OpenAI.Audio.Speech->Speak(closed, "speech-model", "hi", "alloy", "mp3");
-    Check("Speak returns Nil", audio->Get() = Nil);
+    synthesizer := API.AI.OpenAISynthesizer->New("speech-model", Nil);
+    synthesizer->SetEndpoint(closed);
+    audio := synthesizer->Speak("hi");
+    Check("Speak returns Nil", audio->GetAudio() = Nil);
     Check("Speak records the error", NoAnswer(audio));
   }
 

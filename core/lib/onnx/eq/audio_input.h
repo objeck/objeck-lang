@@ -401,22 +401,30 @@ struct ResampleWork {
    size_t largest_block = 0;   // the most source frames held at once
 };
 
-inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std::string& error,
-                          uint32_t to_rate = TARGET_RATE, ResampleWork* work = nullptr) {
+//
+// The resampler over `frames` mono frames at `rate` that `read` gives:
+// read(first, count, to, error) writes the frames [first, first + count), which lie inside the
+// audio, or returns false with a reason. A block asks for frames at or after those the block
+// before it asked for, less a few, so a decoder that only runs forward can serve it
+// (audio_formats.h). `rate` and `frames` have been checked by the caller.
+//
+template <typename Reader>
+inline bool resample_frames(uint32_t rate, uint64_t frames, Reader&& read, std::vector<float>& samples, std::string& error,
+                            uint32_t to_rate = TARGET_RATE, ResampleWork* work = nullptr) {
    samples.clear();
    if(work) {
       *work = ResampleWork();
    }
-   if(!view.data || view.frames < 1 || view.rate < MIN_RATE || view.rate > MAX_RATE || view.channels < 1 ||
-      to_rate < MIN_RATE || to_rate > MAX_RATE || view.frames > MAX_SECONDS * view.rate) {
+   if(frames < 1 || rate < MIN_RATE || rate > MAX_RATE || to_rate < MIN_RATE || to_rate > MAX_RATE ||
+      frames > MAX_SECONDS * rate) {
       error = "The audio was not checked before it was resampled";
       return false;
    }
 
    const size_t BLOCK = 4096;
-   const uint64_t divisor = std::gcd(view.rate, to_rate);
-   const uint64_t from = view.rate / divisor, to = to_rate / divisor;
-   const uint64_t total = resampled_length(view.frames, view.rate, to_rate);
+   const uint64_t divisor = std::gcd(rate, to_rate);
+   const uint64_t from = rate / divisor, to = to_rate / divisor;
+   const uint64_t total = resampled_length(frames, rate, to_rate);
    if(total > MAX_SAMPLES) {
       // only at a rate above 16 kHz; checked before any size is cut to a size_t of 32 bits
       error = "The audio would be " + std::to_string(total) + " samples at " + std::to_string(to_rate) +
@@ -431,7 +439,7 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
          input.resize(BLOCK);
          for(uint64_t done = 0; done < total; done += BLOCK) {
             const size_t count = (size_t)std::min<uint64_t>(BLOCK, total - done);
-            if(!read_mono(view, done, count, input.data(), error)) {
+            if(!read(done, count, input.data(), error)) {
                samples.clear();
                return false;
             }
@@ -469,7 +477,6 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
       }
 
       // block by block, so that only the input a block needs is decoded
-      const uint64_t frames = view.frames;
       for(uint64_t done = 0; done < total; done += BLOCK) {
          const size_t count = (size_t)std::min<uint64_t>(BLOCK, total - done);
          // What the block's kernels reach, and no more: a kernel is laid on a whole period of
@@ -495,8 +502,8 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
             work->decoded += real_end - real_first;
          }
          if(real_end > real_first &&
-            !read_mono(view, real_first - (uint64_t)width, (size_t)(real_end - real_first),
-                       input.data() + (size_t)(real_first - input_first), error)) {
+            !read(real_first - (uint64_t)width, (size_t)(real_end - real_first),
+                  input.data() + (size_t)(real_first - input_first), error)) {
             samples.clear();
             return false;
          }
@@ -525,6 +532,23 @@ inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std:
       return false;
    }
    return true;
+}
+
+inline bool resample_mono(const PcmView& view, std::vector<float>& samples, std::string& error,
+                          uint32_t to_rate = TARGET_RATE, ResampleWork* work = nullptr) {
+   samples.clear();
+   if(work) {
+      *work = ResampleWork();
+   }
+   if(!view.data || view.channels < 1) {
+      error = "The audio was not checked before it was resampled";
+      return false;
+   }
+   return resample_frames(view.rate, view.frames,
+                          [&view](uint64_t first, size_t count, double* to, std::string& reason) {
+                             return read_mono(view, first, count, to, reason);
+                          },
+                          samples, error, to_rate, work);
 }
 
 //

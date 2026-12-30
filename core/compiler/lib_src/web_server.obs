@@ -135,9 +135,18 @@ bundle Web.Server {
 
 			host := @http_request->GetHeader("host");
 			if(host <> Nil & <>host->IsEmpty()) {
-				colon := host->Find(':');
-				if(colon > 0) {
-					host := host->SubString(colon);
+				# the port of an IPv6 literal, "[::1]:8080", follows its ']': the colons inside are the address
+				if(host->StartsWith('[')) {
+					close := host->Find(']');
+					if(close > -1) {
+						host := host->SubString(close + 1);
+					};
+				}
+				else {
+					colon := host->Find(':');
+					if(colon > 0) {
+						host := host->SubString(colon);
+					};
 				};
 
 				return "{$host}:{$port}";

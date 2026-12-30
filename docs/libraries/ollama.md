@@ -7,7 +7,7 @@ Run a language model on your own machine and use it from an Objeck program: chat
 Two libraries take part:
 
 - **Asking a model** is `OllamaModel` and `OllamaEmbedder` of [`API.AI`](ai_api.md), the classes every provider uses.
-- **Looking after the server** (listing, pulling and creating models, speech, Ollama Cloud's search and account) is `API.Ollama`.
+- **Looking after the server** (listing, pulling and creating models, Ollama Cloud's search and account) is `API.Ollama`.
 
 | | To ask a model | To manage the server as well |
 |---|---|---|
@@ -214,7 +214,7 @@ $ obr list.obe
 no response from the Ollama server at http://localhost:11434
 ```
 
-`Model` also has `Running`, `Show`, `Version`, `Pull`, `Push`, `Create`, `Copy`, `Delete` and the blob calls. The long ones have a streamed form (`PullStream`, `PushStream`, `CreateStream`) that reports progress. `Audio->Speech` and `Audio->Transcribe` use the server's audio endpoints, and `Cloud` has Ollama Cloud's web search, web fetch, usage and balance.
+`Model` also has `Running`, `Show`, `Version`, `Pull`, `Push`, `Create`, `Copy`, `Delete` and the blob calls. The long ones have a streamed form (`PullStream`, `PushStream`, `CreateStream`) that reports progress. Speech and transcription through the server's audio endpoints are `API.AI`'s `OllamaSynthesizer` and `OllamaTranscriber` (see [Speech](../AI.md#speech)), and `Cloud` has Ollama Cloud's web search, web fetch, usage and balance.
 
 ## Moving from the old classes
 
@@ -243,7 +243,7 @@ no response from the Ollama server at http://localhost:11434
 | `OllamaModel` | ask: `Generate`, `Stream`, `SetNumCtx`, `SetOption`, `SetKeepAlive`, `SetEndpoint` |
 | `OllamaEmbedder` | turn texts and images into vectors |
 | `Model` | manage the server's models |
-| `Audio`, `Decision` | speech, transcription and structured decisions |
+| `Decision` | structured decisions |
 | `Cloud` | Ollama Cloud: web search and fetch, usage and balance |
 
 ## More

@@ -16,6 +16,8 @@
 //   use_cache_branch                   BOOL  [1], when declared: true once there is a cache
 //   past_key_values.<name>             FP32 or FP16 [1, heads, past, size], with a
 //                                      present.<name> output for each
+//   encoder_hidden_states              FP32 or FP16 [1, rows, width]: a decoder with
+//                                      cross attention, such as Whisper's (below)
 //   logits                             FP32 or FP16 [1, n, vocabulary] or, for a graph that
 //                                      gives the last position only, [1, 1, vocabulary]; required
 //
@@ -23,6 +25,14 @@
 // whole sequence run again for each token.
 // So does a session whose attention gives wrong results with a growing cache (DirectML's
 // GroupQueryAttention, graph_scan.h).
+//
+// A decoder with cross attention reads an encoder's output, the rows of a FeatureRows
+// that the sequence is started with. Only the merged decoder of Optimum's layout is run:
+// use_cache_branch, a cache for the decoder's own tokens and one for the encoder's values
+// (the past_key_values names with ".encoder." in them). The encoder's cache is taken from
+// the first pass and after that only fed: what a cached pass gives for it, an empty tensor
+// or the same values again, is not asked for. The probabilities the first pass gave at the
+// sequence's first position can be read (Whisper's language and no-speech tokens).
 //
 // With an embedding graph (a vision-language model) the decoder takes, in place of
 // input_ids,
@@ -154,6 +164,20 @@ struct TokenGeneratorState {
 
    bool keep_cache = true;            // false: run the whole sequence for every token
 
+   // a decoder with cross attention (see the top of the file)
+   bool reads_encoder = false;
+   ONNXTensorElementDataType encoder_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+   int64_t encoder_width = 0;         // of encoder_hidden_states; 0 when the graph does not say
+   std::vector<char> past_cross;      // in the order of past_names: 1 for a tensor of the encoder's cache
+   std::vector<uint8_t> encoded;      // the encoder's rows of this sequence, in encoder_type
+   int64_t encoded_rows = 0;
+   int64_t encoded_width = 0;
+   std::vector<float> opening;        // the first pass's logits at the sequence's first position
+
+   // what the last token was chosen from, after the penalty and the rules
+   std::vector<float> chosen_from;
+   int64_t chosen = -1;
+
    // with an embedding graph: the decoder's inputs_embeds, and the rows made so far
    EmbedderGraph embedder;
    ONNXTensorElementDataType embeds_type = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
@@ -233,7 +257,19 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
          return "the graph's input '" + name + "' is not a tensor";
       }
 
-      if(embedded && name == "inputs_embeds") {
+      if(name == "encoder_hidden_states") {
+         if(!is_cache_type(type) || shape.size() != 3) {
+            return "the graph's 'encoder_hidden_states' is not FP32 or FP16 [batch, sequence, width]";
+         }
+         if(shape[0] > 0 && shape[0] != 1) {
+            return "the graph's 'encoder_hidden_states' has a fixed batch of " + std::to_string(shape[0]) +
+               "; one sequence is run at a time";
+         }
+         generator.reads_encoder = true;
+         generator.encoder_type = type;
+         generator.encoder_width = shape[2] > 0 ? shape[2] : 0;
+      }
+      else if(embedded && name == "inputs_embeds") {
          if(!is_cache_type(type) || shape.size() != 3) {
             return "the graph's 'inputs_embeds' is not FP32 or FP16 [batch, sequence, width]";
          }
@@ -345,6 +381,35 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    if(generator.past_names.empty()) {
       generator.shared = false;   // there is no cache to write in place
    }
+
+   // cross attention: only Optimum's merged decoder
+   size_t cross = 0;
+   for(const std::string& name : generator.past_names) {
+      const bool from_encoder = name.find(".encoder.") != std::string::npos;
+      generator.past_cross.push_back(from_encoder ? 1 : 0);
+      cross += from_encoder ? 1 : 0;
+   }
+   if(!generator.reads_encoder) {
+      // a decoder that has no encoder's output cannot fill a cache of it (decoder_with_past)
+      if(cross) {
+         return "the graph has a cache of an encoder's values and no 'encoder_hidden_states' to make it from: "
+            "a merged decoder is run, not a decoder_with_past";
+      }
+   }
+   else {
+      if(embedded) {
+         return "a decoder with cross attention is not fed by an embedding graph";
+      }
+      if(generator.shared) {
+         return "a decoder with cross attention is not run with a KV buffer written in place: open its session "
+            "without kv_share_buffer";
+      }
+      if(!generator.has_branch || !cross || cross == generator.past_names.size()) {
+         return "the graph reads 'encoder_hidden_states' and is not the merged decoder of Optimum's layout: it needs "
+            "use_cache_branch and past_key_values for the decoder and for the encoder";
+      }
+   }
+
    if(generator.shared) {
       // what may be fixed and, on DirectML, what has to be: kv_buffer.h
       lengths.kv_length = generator.fixed_length;
@@ -519,9 +584,10 @@ static std::string grow_shared_buffers(TokenGeneratorState& generator, int64_t n
    return std::string();
 }
 
-// The logits of the last position of a run that was fed so many tokens. An empty result, or
-// why they are not what a decoder gives.
-static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<float>& logits) {
+// The logits of one position of a run that was fed so many tokens: the last one, or with
+// 'first' the first, which a graph that gives the last position only does not give. An empty
+// result, or why they are not what a decoder gives.
+static std::string read_position_logits(Ort::Value& value, int64_t fed, bool first, std::vector<float>& logits) {
    if(!value.IsTensor()) {
       return "the graph did not give its outputs";
    }
@@ -533,7 +599,11 @@ static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<
       return "the graph's 'logits' came back with a shape that is not [1, sequence, vocabulary] or [1, 1, vocabulary]";
    }
    const size_t vocabulary = (size_t)shape[2];
-   const size_t offset = (size_t)(shape[1] - 1) * vocabulary;
+   if(first && shape[1] != fed) {
+      logits.clear();
+      return std::string();
+   }
+   const size_t offset = first ? 0 : (size_t)(shape[1] - 1) * vocabulary;
    logits.resize(vocabulary);
    if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
       const float* data = value.GetTensorData<float>() + offset;
@@ -549,6 +619,10 @@ static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<
       return "the graph's 'logits' came back as neither FP32 nor FP16";
    }
    return std::string();
+}
+
+static std::string read_last_logits(Ort::Value& value, int64_t fed, std::vector<float>& logits) {
+   return read_position_logits(value, fed, false, logits);
 }
 
 // Whether a run wrote outside a buffer: empty, or which. The buffers are then given up, so
@@ -676,7 +750,7 @@ static std::string take_token(TokenGeneratorState& generator, std::vector<float>
    std::string unpicked;
    token = pick_token(generator, logits, unpicked);
    if(token < 0) {
-      return unpicked.empty() ? "the model gave no logit that is a number" : unpicked;
+      return unpicked.empty() ? std::string("the model gave no logit that is a number") : std::move(unpicked);
    }
    // a graph or provider that has gone wrong: the token chosen among the scores that are left
    // means nothing, and a stop token would end an empty reply as if it were finished
@@ -687,6 +761,8 @@ static std::string take_token(TokenGeneratorState& generator, std::vector<float>
       return "the model gave a logit that is not a number (NaN or +Inf)";
    }
    generator.tokens.push_back(token);
+   generator.chosen = token;
+   generator.chosen_from.swap(logits);
    return std::string();
 }
 
@@ -753,6 +829,9 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       return step_shared(generator, token);
    }
    const size_t cache_count = generator.past_names.size();
+   if(generator.reads_encoder && generator.encoded.empty()) {
+      return "the sequence was not started with an encoder's output";
+   }
    const bool use_cache = cache_count > 0 && generator.keep_cache;
    const bool from_rows = generator.embedder.session != nullptr;
    const int64_t total = (int64_t)generator.tokens.size();
@@ -810,9 +889,24 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       inputs.push_back(Ort::Value::CreateTensor(memory, &branch, sizeof(branch), branch_shape, 1,
                                                 ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL));
    }
+   const int64_t encoded_shape[] = { 1, generator.encoded_rows, generator.encoded_width };
+   if(generator.reads_encoder) {
+      in_names.push_back("encoder_hidden_states");
+      inputs.push_back(Ort::Value::CreateTensor(memory, generator.encoded.data(), generator.encoded.size(), encoded_shape,
+                                                3, generator.encoder_type));
+   }
    for(size_t k = 0; k < cache_count; ++k) {
       in_names.push_back(generator.past_names[k].c_str());
-      if(past > 0) {
+      if(past > 0 && generator.past_cross[k]) {
+         // the encoder's cache is made by the first pass and only fed after it: a view of it
+         Ort::Value& held = generator.cache[k];
+         const std::vector<int64_t> held_shape = held.GetTensorTypeAndShapeInfo().GetShape();
+         const size_t element = generator.past_types[k] == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4;
+         inputs.push_back(Ort::Value::CreateTensor(memory, held.GetTensorMutableRawData(),
+                                                   held.GetTensorTypeAndShapeInfo().GetElementCount() * element,
+                                                   held_shape.data(), held_shape.size(), generator.past_types[k]));
+      }
+      else if(past > 0) {
          inputs.push_back(std::move(generator.cache[k]));
       }
       else {
@@ -822,9 +916,15 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    }
 
    const size_t kept = use_cache ? cache_count : 0;
+   std::vector<size_t> asked;   // the caches this run gives
+   for(size_t k = 0; k < kept; ++k) {
+      if(past == 0 || !generator.past_cross[k]) {
+         asked.push_back(k);
+      }
+   }
    std::vector<const char*> out_names;
    out_names.push_back("logits");
-   for(size_t k = 0; k < kept; ++k) {
+   for(const size_t k : asked) {
       out_names.push_back(generator.present_names[k].c_str());
    }
 
@@ -841,24 +941,41 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       return unread;
    }
 
+   // what the first position of the sequence was given, for the probabilities read from it
+   if(generator.reads_encoder && past == 0 && generator.opening.empty()) {
+      const std::string refused = read_position_logits(outputs[0], fed, true, generator.opening);
+      if(!refused.empty()) {
+         return refused;
+      }
+   }
+
    // the cache for the next pass
-   for(size_t k = 0; k < kept; ++k) {
-      Ort::Value& value = outputs[k + 1];
+   for(size_t i = 0; i < asked.size(); ++i) {
+      const size_t k = asked[i];
+      Ort::Value& value = outputs[i + 1];
+      const int64_t length = generator.past_cross.empty() || !generator.past_cross[k] ? total : generator.encoded_rows;
       if(!value.IsTensor()) {
          return "the graph's output '" + generator.present_names[k] + "' is not a tensor";
       }
       auto present = value.GetTensorTypeAndShapeInfo();
       const std::vector<int64_t> present_shape = present.GetShape();
       if(present.GetElementType() != generator.past_types[k] || present_shape.size() != 4 || present_shape[0] != 1 ||
-         present_shape[1] != generator.past_heads[k] || present_shape[2] != total ||
+         present_shape[1] != generator.past_heads[k] || present_shape[2] != length ||
          present_shape[3] != generator.past_sizes[k]) {
          return "the graph's output '" + generator.present_names[k] + "' does not hold the cache of " +
-            std::to_string(total) + " tokens";
+            std::to_string(length) + (length == total ? " tokens" : " of the encoder's rows");
       }
    }
-   generator.cache.clear();
-   for(size_t k = 0; k < kept; ++k) {
-      generator.cache.push_back(std::move(outputs[k + 1]));
+   if(past == 0) {
+      generator.cache.clear();
+      for(size_t k = 0; k < kept; ++k) {
+         generator.cache.push_back(std::move(outputs[k + 1]));
+      }
+   }
+   else {
+      for(size_t i = 0; i < asked.size(); ++i) {
+         generator.cache[asked[i]] = std::move(outputs[i + 1]);
+      }
    }
    generator.cached = use_cache ? total : 0;
 
@@ -1012,6 +1129,18 @@ static void generator_new_embedded(VMContext& context) {
    make_generator(context, session, embedder, keep_cache);
 }
 
+// what a new sequence starts without
+static void clear_sequence(TokenGeneratorState& generator) {
+   generator.cache.clear();
+   generator.cached = 0;
+   generator.encoded.clear();
+   generator.encoded_rows = 0;
+   generator.encoded_width = 0;
+   generator.opening.clear();
+   generator.chosen_from.clear();
+   generator.chosen = -1;
+}
+
 // context: [0]=out 1 when started, [1]=out error, [2]=generator, [3]=the prompt's ids
 static void generator_start(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
@@ -1031,6 +1160,10 @@ static void generator_start(VMContext& context) {
    generator->started = false;
    if(generator->embedder.session) {
       generator_error(context, "the generator takes embeddings: start it with its image features and their positions");
+      return;
+   }
+   if(generator->reads_encoder) {
+      generator_error(context, "the decoder reads an encoder's output: start it with the encoder's rows");
       return;
    }
    const size_t count = id_array ? APITools_GetArraySize(id_array) : 0;
@@ -1055,8 +1188,7 @@ static void generator_start(VMContext& context) {
       if(error.empty()) {
          generator->tokens.assign(ids, ids + count);
          generator->prompt_length = count;
-         generator->cache.clear();
-         generator->cached = 0;
+         clear_sequence(*generator);
          generator->random.seed(generator->seed);
          generator->started = true;
          APITools_SetIntValue(context, 0, 1);
@@ -1288,8 +1420,7 @@ static void generator_start_embedded(VMContext& context) {
       if(error.empty()) {
          generator->tokens = prompt;
          generator->prompt_length = prompt.size();
-         generator->cache.clear();
-         generator->cached = 0;
+         clear_sequence(*generator);
          generator->embeds.clear();
          generator->embedded = 0;
          generator->random.seed(generator->seed);
@@ -1408,9 +1539,14 @@ static void generator_next(VMContext& context) {
       error = e.what();
    }
 
+   // never hand back the -1 it started as, even when what failed had nothing to say
+   if(error.empty() && token < 0) {
+      error = "no token was made";
+   }
+
    if(!error.empty()) {
       generator->started = false;   // the cache may be gone
-      generator->cache.clear();
+      clear_sequence(*generator);
       generator->embeds.clear();
       generator->embedded = 0;
       generator_error(context, error);
@@ -1478,6 +1614,173 @@ static void generator_whisper_rules(VMContext& context) {
    if(!error.empty()) {
       generator_error(context, error);
    }
+}
+
+// context: [0]=out 1 when started, [1]=out error, [2]=generator, [3]=the prompt's ids,
+// [4]=the encoder's rows, a features handle
+static void generator_start_encoded(VMContext& context) {
+   APITools_SetIntValue(context, 0, 0);
+
+   APITOOLS_ARG(TokenGeneratorState, generator, GENERATOR_KIND, 2);
+   APITOOLS_ARRAY(id_array, 3, APITOOLS_INT_ARRAY);
+   APITOOLS_ARG(FeatureRowsState, encoded, FEATURE_KIND, 4);
+   if(!generator) {
+      generator_error(context, "the generator is not open");
+      return;
+   }
+   std::unique_lock<std::mutex> guard(generator->lock, std::try_to_lock);
+   if(!guard.owns_lock()) {
+      generator_error(context, "the generator is in use by another thread");
+      return;
+   }
+
+   generator->started = false;
+   if(!generator->reads_encoder) {
+      generator_error(context, "the decoder does not read an encoder's output");
+      return;
+   }
+   if(!encoded || encoded->rows < 1 || encoded->width < 1) {
+      generator_error(context, "the encoder's rows are not open");
+      return;
+   }
+   if(generator->encoder_width > 0 && encoded->width != generator->encoder_width) {
+      generator_error(context, "the encoder's rows are " + std::to_string(encoded->width) + " wide and the decoder takes " +
+                      std::to_string(generator->encoder_width));
+      return;
+   }
+   const size_t count = id_array ? APITools_GetArraySize(id_array) : 0;
+   if(!count) {
+      generator_error(context, "the prompt has no tokens");
+      return;
+   }
+
+   std::string error;
+   try {
+      const int64_t* ids = reinterpret_cast<const int64_t*>(id_array + ARRAY_HEADER_OFFSET);
+      for(size_t i = 0; i < count && error.empty(); ++i) {
+         if(ids[i] < 0 || (generator->vocabulary > 0 && ids[i] >= generator->vocabulary)) {
+            error = "the prompt has the token id " + std::to_string(ids[i]) + ", which the model does not have";
+         }
+      }
+      if(error.empty()) {
+         generator->tokens.assign(ids, ids + count);
+         generator->prompt_length = count;
+         clear_sequence(*generator);
+         generator->encoded.resize(encoded->values.size() * embedding_element_size(generator->encoder_type));
+         floats_to(encoded->values.data(), generator->encoder_type, encoded->values.size(), generator->encoded.data());
+         generator->encoded_rows = encoded->rows;
+         generator->encoded_width = encoded->width;
+         generator->random.seed(generator->seed);
+         generator->started = true;
+         APITools_SetIntValue(context, 0, 1);
+      }
+   }
+   catch(const std::exception& e) {
+      error = e.what();
+   }
+
+   if(!error.empty()) {
+      generator_error(context, error);
+   }
+}
+
+// context: [0]=out the log probability, [1]=out error, [2]=generator
+static void generator_log_probability(VMContext& context) {
+   APITools_SetFloatValue(context, 0, 0.0);
+
+   APITOOLS_ARG(TokenGeneratorState, generator, GENERATOR_KIND, 2);
+   if(!generator) {
+      generator_error(context, "the generator is not open");
+      return;
+   }
+   std::unique_lock<std::mutex> guard(generator->lock, std::try_to_lock);
+   if(!guard.owns_lock()) {
+      generator_error(context, "the generator is in use by another thread");
+      return;
+   }
+   if(generator->chosen < 0 || (size_t)generator->chosen >= generator->chosen_from.size()) {
+      generator_error(context, "no token has been chosen since the sequence started");
+      return;
+   }
+
+   // log softmax of the chosen token, over the scores it was chosen from
+   const std::vector<float>& scores = generator->chosen_from;
+   double largest = -std::numeric_limits<double>::infinity();
+   for(const float score : scores) {
+      largest = std::max(largest, (double)score);
+   }
+   double sum = 0.0;
+   for(const float score : scores) {
+      sum += std::exp((double)score - largest);
+   }
+   APITools_SetFloatValue(context, 0, (double)scores[(size_t)generator->chosen] - largest - std::log(sum));
+}
+
+// context: [0]=out the probabilities (a FloatArrayRef; Nil inside on failure), [1]=out error,
+// [2]=generator, [3]=token ids
+static void generator_prompt_probabilities(VMContext& context) {
+   APITOOLS_ARRAY_HOLDER(result_holder, 0, APITOOLS_FLOAT_ARRAY);
+   result_holder[0] = 0;
+
+   APITOOLS_ARG(TokenGeneratorState, generator, GENERATOR_KIND, 2);
+   APITOOLS_ARRAY(id_array, 3, APITOOLS_INT_ARRAY);
+   APITOOLS_ARGS_OK;
+   if(!generator) {
+      generator_error(context, "the generator is not open");
+      return;
+   }
+   std::unique_lock<std::mutex> guard(generator->lock, std::try_to_lock);
+   if(!guard.owns_lock()) {
+      generator_error(context, "the generator is in use by another thread");
+      return;
+   }
+   if(generator->opening.empty()) {
+      generator_error(context, "there are no scores of the first position: only a decoder with cross attention keeps "
+                      "them, from the first pass of a graph that gives every position");
+      return;
+   }
+   const size_t count = id_array ? APITools_GetArraySize(id_array) : 0;
+   if(!count) {
+      generator_error(context, "no token ids were asked about");
+      return;
+   }
+
+   const std::vector<float>& scores = generator->opening;
+   double largest = -std::numeric_limits<double>::infinity();
+   for(const float score : scores) {
+      if(std::isnan(score) || score == std::numeric_limits<float>::infinity()) {
+         generator_error(context, "the model gave a logit that is not a number (NaN or +Inf)");
+         return;
+      }
+      largest = std::max(largest, (double)score);
+   }
+   if(!std::isfinite(largest)) {
+      generator_error(context, "the model gave no logit that is a number");
+      return;
+   }
+   double sum = 0.0;
+   for(const float score : scores) {
+      sum += std::exp((double)score - largest);
+   }
+   std::vector<double> probabilities(count);
+   const int64_t* ids = reinterpret_cast<const int64_t*>(id_array + ARRAY_HEADER_OFFSET);
+   for(size_t i = 0; i < count; ++i) {
+      if(ids[i] < 0 || ids[i] >= (int64_t)scores.size()) {
+         generator_error(context, "the token id " + std::to_string(ids[i]) + " is not one the model has");
+         return;
+      }
+      probabilities[i] = std::exp((double)scores[(size_t)ids[i]] - largest) / sum;
+   }
+
+   size_t* const output = APITools_MakeFloatArray(context, count);
+   // the holder is read again: a collection may have moved it
+   size_t* const holder = APITools_GetValueHolder(context, 0, APITOOLS_FLOAT_ARRAY);
+   if(!output || !holder) {
+      generator_error(context, "no memory for the probabilities");
+      return;
+   }
+   std::memcpy(output + ARRAY_HEADER_OFFSET, probabilities.data(), count * sizeof(double));
+   holder[0] = (size_t)output;
 }
 
 // context: [0]=generator

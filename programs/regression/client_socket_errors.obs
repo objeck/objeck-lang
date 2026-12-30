@@ -15,6 +15,11 @@
 # kept past the cleanup that follows a failure (closing the socket included).
 # On POSIX a write to a peer that hung up no longer ends the process (SIGPIPE).
 #
+# A write on a socket that is not open reports that socket's own reason: why it
+# failed to open, or that it is not open. It kept whatever the thread recorded
+# last, so a closed socket said "connection refused" after another socket's
+# connect had been refused.
+#
 # Ports: a server takes a random port and closes it again, so the port is
 # known to be free a moment later (nothing listens on it: refused). Each stage
 # takes its own, just before it needs it: the stages take 20 seconds between
@@ -75,6 +80,8 @@ class ClientSocketErrors {
 		CheckTls(StageFreePort());
 		"stage: closed writes"->ErrorLine();
 		CheckClosedWrites(StageFreePort());
+		"stage: whose reason"->ErrorLine();
+		CheckWhoseReason(StageFreePort());
 
 		if(@failed > 0) {
 			"FAIL: {$@failed} client socket error check(s) failed"->PrintLine();
@@ -374,6 +381,127 @@ class ClientSocketErrors {
 		count := udp->WriteBuffer(bytes);
 		reason := UDPSocket->GetLastError();
 		Check("closed udp: a byte buffer write fails and says why ('{$reason}')", count < 0 & IsReason(reason));
+	}
+
+	# the reason a write reports is the written socket's own, never another's
+	function : CheckWhoseReason(port : Int) ~ Nil {
+		server := StartServer();
+		Check("whose: a server listens", server <> Nil);
+		if(server = Nil) {
+			return;
+		};
+		bytes := "lost"->ToByteArray();
+
+		# a socket that was closed, written after another one's connect was refused
+		closed := ClosedSocket();
+		tls_closed := TCPSecureSocket->New("", port);
+		udp_closed := UDPSocket->New("127.0.0.1", port);
+		udp_closed->Close();
+
+		refused := TCPSocket->New("127.0.0.1", port);
+		reason := TCPSocket->GetLastError();
+		Check("whose: the other connect is refused ('{$reason}')", <>refused->IsOpen() & Has(reason, "refused"));
+		closed->WriteString("lost");
+		after := TCPSocket->GetLastError();
+		Check("whose: a closed socket does not report another's refusal ('{$after}')", IsReason(after) & <>Has(after, "refused"));
+
+		unresolved := TCPSocket->New("no-such-host.invalid", port);
+		unresolved_reason := TCPSocket->GetLastError();
+		Check("whose: a name that does not resolve ('{$unresolved_reason}')", IsReason(unresolved_reason) & <>Has(unresolved_reason, "refused"));
+
+		# each failed socket keeps its own, whatever failed or worked since
+		refused->WriteString("lost");
+		after := TCPSocket->GetLastError();
+		Check("whose: the refused socket reports its refusal ('{$after}')", Same(after, reason));
+		unresolved->WriteByte('x');
+		after := TCPSocket->GetLastError();
+		Check("whose: the unresolved socket reports its own ('{$after}')", Same(after, unresolved_reason));
+
+		ok := TCPSocket->New("127.0.0.1", @server_port);
+		Check("whose: a later call works", ok->IsOpen() & TCPSocket->GetLastError() = Nil);
+		ok->Close();
+		refused->WriteBuffer(bytes);
+		after := TCPSocket->GetLastError();
+		Check("whose: the refusal is still the socket's after a call that worked ('{$after}')", Same(after, reason));
+		refused->Close();
+		refused->Close();
+		unresolved->WriteBuffer(bytes);
+		refused->WriteString("lost");
+		after := TCPSocket->GetLastError();
+		Check("whose: and after Close() ('{$after}')", Same(after, reason));
+
+		# with a connect timeout, which the failed socket still reports after the timeout is set again
+		timed := TCPSocket->New("127.0.0.1", port, 10000);
+		reason := TCPSocket->GetLastError();
+		unresolved->WriteByte('x');
+		timed->SetConnectTimeout(5000);
+		timed->WriteByte('x');
+		after := TCPSocket->GetLastError();
+		Check("whose: a refused connect with a timeout ('{$after}')", Has(reason, "refused") & Same(after, reason));
+		timed->Close();
+
+		no_address := TCPSocket->New(Nil, port);
+		reason := TCPSocket->GetLastError();
+		unresolved->WriteByte('x');
+		no_address->WriteByte('x');
+		after := TCPSocket->GetLastError();
+		Check("whose: a socket given no address ('{$after}')", IsReason(reason) & Same(after, reason));
+		unresolved->Close();
+		no_address->Close();
+
+		# the same over TLS. 'tls_closed' never opened either: its reason is the empty address
+		tls_empty_reason : String;
+		tls_closed->WriteByte('x');
+		tls_empty_reason := TCPSecureSocket->GetLastError();
+		tls_refused := TCPSecureSocket->New("127.0.0.1", port);
+		reason := TCPSecureSocket->GetLastError();
+		tls_closed->WriteByte('x');
+		after := TCPSecureSocket->GetLastError();
+		Check("whose tls: an unopened socket does not report another's refusal ('{$after}')",
+			Same(after, tls_empty_reason) & <>Has(after, "refused"));
+		tls_unresolved := TCPSecureSocket->New("no-such-host.invalid", port);
+		unresolved_reason := TCPSecureSocket->GetLastError();
+		tls_refused->WriteBuffer(bytes);
+		after := TCPSecureSocket->GetLastError();
+		Check("whose tls: the refused socket reports its refusal ('{$after}')", Has(reason, "refused") & Same(after, reason));
+		tls_unresolved->WriteByte('x');
+		after := TCPSecureSocket->GetLastError();
+		Check("whose tls: the unresolved socket reports its own ('{$after}')", Same(after, unresolved_reason));
+		tls_refused->Close();
+		tls_unresolved->Close();
+		tls_refused->WriteByte('x');
+		after := TCPSecureSocket->GetLastError();
+		Check("whose tls: and after Close() ('{$after}')", Same(after, reason));
+		tls_closed->Close();
+
+		# and over UDP and DTLS
+		bad := UDPSocket->New("not-an-address", port);
+		reason := UDPSocket->GetLastError();
+		udp_closed->WriteByte('x');
+		after := UDPSocket->GetLastError();
+		Check("whose udp: a closed socket does not report another's bad address ('{$after}')", IsReason(after) & <>Same(after, reason));
+		bad->WriteByte('x');
+		after := UDPSocket->GetLastError();
+		Check("whose udp: the socket that never opened reports its own ('{$after}')", Same(after, reason));
+		bad->Close();
+		bad->WriteBuffer(bytes);
+		after := UDPSocket->GetLastError();
+		Check("whose udp: and after Close() ('{$after}')", Same(after, reason));
+
+		dtls := DTLSSocket->New("no-such-host.invalid", port);
+		reason := DTLSSocket->GetLastError();
+		tls_unresolved->WriteByte('x');
+		udp_closed->WriteByte('x');
+		dtls->WriteByte('x');
+		after := DTLSSocket->GetLastError();
+		Check("whose dtls: the socket that never opened reports its own ('{$after}')", IsReason(reason) & Same(after, reason));
+		dtls->Close();
+
+		server->Close();
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		return a <> Nil & b <> Nil & a->Equals(b);
 	}
 
 	# connected, which clears the thread's last failure, then closed

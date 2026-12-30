@@ -15,6 +15,8 @@ holds where a model's requests go: the address (http or https), the key, the cer
 headers, the timeout and the retries, per model and not for the process. Redactor takes API keys out
 of text. The models speak to the providers directly, so this library needs no provider client library.
 AiEmbedder turns texts into vectors the same way: OpenAIEmbedder, GeminiEmbedder and OllamaEmbedder.
+AiTranscriber turns speech into text and AiSynthesizer text into speech (ai_speech.obs):
+AiModels->OpenTranscriber and OpenSynthesizer open a provider's.
 StructuredCall asks a model for JSON that matches a schema and retries with the problems; a single
 reply is read and checked with AiReply->GetJson. API.Agent builds its tool-use loop on this library.
 Compile with -lib ai_api,llm_util,regex,net,json,cipher,misc (the alias ai_api of configobjk.ini names them all).
@@ -6937,6 +6939,95 @@ class Lengths from AiEmbedder {
 			return marks;
 		}
 
+		#~
+		@hidden
+		~#
+		# Whether bytes, such as the speech a server made, hold a key: a registered one, or one of 'more', of 4
+		# characters or more, as it is or in base64, or a token shaped as a key. Stand-ins are not looked for.
+		# Bytes are not turned into text: what follows a NUL, or is no UTF-8, is looked through too
+		function : InBytes(data : Byte[], more : Vector<String>) ~ Bool {
+			if(data = Nil) {
+				return false;
+			};
+
+			needles := Vector->New()<ByteArrayRef>;
+			first := Bool->New[256];
+			Needles(@secrets, needles, first);
+			Needles(@short, needles, first);
+			Needles(@forms, needles, first);
+			if(more <> Nil) {
+				Needles(more, needles, first);
+				forms := Vector->New()<String>;
+				each(i : more) {
+					if(more->Get(i)->Size() >= 4) {
+						Forms(more->Get(i), forms);
+					};
+				};
+				Needles(forms, needles, first);
+			};
+
+			size := data->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := data[i]->As(Int) and 255;
+				if(first[c]) {
+					each(j : needles) {
+						needle := needles->Get(j)->Get();
+						if(i + needle->Size() <= size) {
+							same := true;
+							for(k := 0; k < needle->Size() & same; k += 1;) {
+								same := data[i + k] = needle[k];
+							};
+							if(same) {
+								return true;
+							};
+						};
+					};
+				};
+				# "sk-" and "AIza", followed by 16 characters of a key
+				if(c = 's' | c = 'A') {
+					prefix := 0;
+					if(c = 's' & i + 2 < size) {
+						if((data[i + 1]->As(Int) and 255) = 'k' & (data[i + 2]->As(Int) and 255) = '-') {
+							prefix := 3;
+						};
+					}
+					else if(c = 'A' & i + 3 < size) {
+						if((data[i + 1]->As(Int) and 255) = 'I' & (data[i + 2]->As(Int) and 255) = 'z' & (data[i + 3]->As(Int) and 255) = 'a') {
+							prefix := 4;
+						};
+					};
+					if(prefix > 0) {
+						starts := true;
+						if(i > 0) {
+							starts := <>KeyChar((data[i - 1]->As(Int) and 255)->As(Char));
+						};
+						end := i + prefix;
+						while(starts & end < size & end - i - prefix < 16 & KeyChar((data[end]->As(Int) and 255)->As(Char))) {
+							end += 1;
+						};
+						if(starts & end - i - prefix >= 16) {
+							return true;
+						};
+					};
+				};
+			};
+			return false;
+		}
+
+		function : private : Needles(list : Vector<String>, needles : Vector<ByteArrayRef>, first : Bool[]) ~ Nil {
+			if(list = Nil) {
+				return;
+			};
+			each(i : list) {
+				word := list->Get(i);
+				if(word->Size() >= 4) {
+					bytes := word->ToByteArray();
+					needles->AddBack(ByteArrayRef->New(bytes));
+					first[bytes[0]->As(Int) and 255] := true;
+				};
+			};
+		}
+
 		# for each position where a key starts, how far it reaches; Nil when the text holds none.
 		# Everything is looked for in the text as it is: a key taken out first would hide another
 		# that holds it or runs into it. 'more' is looked for as registered keys are, or Nil
@@ -8581,13 +8672,17 @@ model := ScriptedModel->New(script);
 		}
 
 		# the same of a file to be uploaded, by each line of JSON Lines: a batch's requests hand a server
-		# what their tools name
+		# what their tools name. A byte that is no part of UTF-8 is left out, and the lines are read
+		# whatever else the file holds: one stray byte would otherwise send the whole file unread
 		function : ExposesLines(endpoint : AiEndpoint, content : Byte[]) ~ String {
 			refusal := AiKeys->Refusal(endpoint);
 			if(refusal = Nil) {
 				return Nil;
 			};
 			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				text := JsonParser->BytesToReplyText(TextBytes(content));
+			};
 			if(text = Nil) {
 				return Nil;
 			};
@@ -8601,6 +8696,44 @@ model := ScriptedModel->New(script);
 				};
 			};
 			return Nil;
+		}
+
+		# a copy of the bytes without those that are no part of a character of UTF-8, a NUL among them.
+		# What is left of a file written as UTF-16 is its ASCII text
+		function : private : TextBytes(content : Byte[]) ~ Byte[] {
+			kept := Byte->New[content->Size()];
+			size := 0;
+			# where the character being read began in 'kept', and what it still wants
+			start := 0;
+			state := 0;
+			i := 0;
+			while(i < content->Size()) {
+				next := JsonParser->NextTextState(state, content[i]->As(Int) and 255);
+				if(next >= 0) {
+					if(state = 0) {
+						start := size;
+					};
+					kept[size] := content[i];
+					size += 1;
+					state := next;
+					i += 1;
+				}
+				else if(state = 0) {
+					i += 1;
+				}
+				else {
+					# a character cut short: it goes, and this byte is read again as the start of one
+					size := start;
+					state := 0;
+				};
+			};
+			if(state > 0) {
+				size := start;
+			};
+
+			made := Byte->New[size];
+			Runtime->Copy(made, 0, kept, 0, size);
+			return made;
 		}
 
 		# whether JSON hands a hosted server a credential: a list of "tools" or of MCP servers, at any depth,
@@ -8772,6 +8905,7 @@ model := ScriptedModel->New(script);
 					else {
 						content := stream->ReadBody();
 						cut := TimedOut(stream->GetError());
+						late := cut ? stream->GetError() : Nil;
 						stream->Close();
 						granted := stream->GetHeader("x-goog-upload-url");
 						answer := JsonParser->BytesToReplyText(content);
@@ -8808,7 +8942,7 @@ model := ScriptedModel->New(script);
 							};
 							# the time ran out while the body of the error was being read: that is what happened
 							if(cut) {
-								outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "{$who} answered HTTP {$status} and its body did not come in time")->Sent(status, retries + 1);
+								outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "{$who} answered HTTP {$status} and its body did not come in time: {$late}")->Sent(status, retries + 1);
 							};
 							outcome->Wire(Nil, answer <> Nil ? Redactor->Scrub(answer, found) : Nil);
 							outcome->SetUploadAddress(granted);
@@ -9836,6 +9970,15 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
+		@hidden
+		~#
+		# the key an adapter found itself (AiKeys->Find), a constructor's among it, in place of the one found here
+		method : public : Carry(key : String) ~ AiRest {
+			@key := key;
+			return @self;
+		}
+
+		#~
 		Leaves an ending off the endpoint's address, for the paths a provider serves beside it: with
 		"/v1beta" off, a path "/upload/v1beta/files" follows what stood before. The key is the one the
 		address was given
@@ -10776,8 +10919,8 @@ model := ScriptedModel->New(script);
 			if(<>(authority->Equals(home) | authority->Equals("{$home}:443"))) {
 				return false;
 			};
-			# and it is where the request goes: the HTTP clients take the host and the port from Web.HTTP.Url, which
-			# reads a port after a later colon too (https://host?region=us:8443)
+			# and it is where the request goes: the HTTP clients take the host and the port from Web.HTTP.Url, so both
+			# readings of the address have to agree before the key is sent
 			parsed := Url->New(url);
 			if(<>parsed->Parsed() | parsed->GetHost() = Nil) {
 				return false;
@@ -13683,6 +13826,74 @@ if(model <> Nil) {
 			return Nil;
 		}
 
+		#~
+		Opens a speech recognizer
+		@param name "provider:model", for openai, gemini or ollama, or "replay:path"
+		@return the transcriber, or Nil for any other provider, a name with no model, or a log that can't be read
+		~#
+		function : OpenTranscriber(name : String) ~ AiTranscriber {
+			provider := ProviderOf(name);
+			model := ModelOf(name);
+			if(provider = Nil | model = Nil) {
+				return Nil;
+			};
+
+			if(provider->Equals("openai")) {
+				return OpenAITranscriber->New(model);
+			};
+			if(provider->Equals("gemini")) {
+				return GeminiTranscriber->New(model);
+			};
+			if(provider->Equals("ollama")) {
+				return OllamaTranscriber->New(model);
+			};
+			if(provider->Equals("replay")) {
+				log := AiLog->Load(model);
+				if(log = Nil) {
+					return Nil;
+				};
+				log->SetCheckSettings(false);
+				replay := AiReplayTranscriber->New();
+				replay->SetLog(log);
+				return replay;
+			};
+			return Nil;
+		}
+
+		#~
+		Opens a speech synthesizer
+		@param name "provider:model", for openai, gemini or ollama, or "replay:path"
+		@return the synthesizer, or Nil for any other provider, a name with no model, or a log that can't be read
+		~#
+		function : OpenSynthesizer(name : String) ~ AiSynthesizer {
+			provider := ProviderOf(name);
+			model := ModelOf(name);
+			if(provider = Nil | model = Nil) {
+				return Nil;
+			};
+
+			if(provider->Equals("openai")) {
+				return OpenAISynthesizer->New(model);
+			};
+			if(provider->Equals("gemini")) {
+				return GeminiSynthesizer->New(model);
+			};
+			if(provider->Equals("ollama")) {
+				return OllamaSynthesizer->New(model);
+			};
+			if(provider->Equals("replay")) {
+				log := AiLog->Load(model);
+				if(log = Nil) {
+					return Nil;
+				};
+				log->SetCheckSettings(false);
+				replay := AiReplaySynthesizer->New();
+				replay->SetLog(log);
+				return replay;
+			};
+			return Nil;
+		}
+
 		function : private : ProviderOf(name : String) ~ String {
 			if(name = Nil) {
 				return Nil;
@@ -15972,6 +16183,13 @@ reply->GetText()->PrintLine();
 			};
 			json := @events->GetResponse();
 			Close();
+			# text only the finished response holds follows the pieces handed out, so they add up to the reply's
+			if(error = Nil & json <> Nil & @said) {
+				unsent := @events->Unsent();
+				if(unsent <> Nil) {
+					@out->Add(AiPart->Text(unsent));
+				};
+			};
 			@out->Flush();
 
 			# the response of the event that ended the stream is the body, also when it says the response failed
@@ -17741,7 +17959,7 @@ reply->GetText()->PrintLine();
 					Fail("The finished response's items are not the ones that were streamed");
 				}
 				else if(<>type->Equals("response.failed") & @text->Size() > 0 & <>SaysWhatWasStreamed()) {
-					# the text read piece by piece is the reply, and the whole must say the same
+					# the text read piece by piece is the reply's, and the whole must begin with it
 					Fail("The finished response did not hold the text that was streamed");
 				}
 				# the last event is not the end of the body: one cut after it is not whole
@@ -19349,14 +19567,31 @@ reply->GetText()->PrintLine();
 			return true;
 		}
 
-		# whether the finished response holds exactly the text the pieces added up to
+		# whether the text of the finished response begins with what the pieces added up to. More may follow:
+		# that of a message the stream never carried (ItemsAgree holds those that were streamed to their pieces)
 		method : private : SaysWhatWasStreamed() ~ Bool {
 			whole := OpenAIRecords->OutputText(@response);
 			if(whole = Nil) {
 				return false;
 			};
 
-			return whole->Equals(@text);
+			return whole->StartsWith(@text);
+		}
+
+		# the text of the finished response that follows what the pieces added up to, or Nil for none
+		method : public : Unsent() ~ String {
+			if(@failed | @response = Nil) {
+				return Nil;
+			};
+			whole := OpenAIRecords->OutputText(@response);
+			if(whole = Nil) {
+				return Nil;
+			};
+			if(whole->Size() <= @text->Size() | <>whole->StartsWith(@text)) {
+				return Nil;
+			};
+
+			return whole->SubString(@text->Size(), whole->Size() - @text->Size());
 		}
 
 		# whether the status of a finished response says what its event does, exactly: "completed" for
@@ -29459,7 +29694,8 @@ if(log->GetMismatch() <> Nil) {
 					done := true;
 					each(i : @kinds) {
 						kind := @kinds->Get(i);
-						if((kind->Equals("model") | kind->Equals("value") | kind->Equals("embed")) & <>@taken[i]) {
+						if((kind->Equals("model") | kind->Equals("value") | kind->Equals("embed") | kind->Equals("transcribe") |
+							kind->Equals("speak")) & <>@taken[i]) {
 							done := false;
 						};
 					};
@@ -29782,6 +30018,34 @@ if(log->GetMismatch() <> Nil) {
 			}
 			else if(kind->Equals("refused")) {
 				return Wrong(event, "", ["stop=s"]);
+			}
+			else if(kind->Equals("transcribe")) {
+				wrong := Wrong(event, "", ["settings=s", "asked=s", "text=s", "language=s", "detected=t", "segments=a", "words=a",
+					"duration=n", "instruction=s", "input_tokens=n", "output_tokens=n", "served=s", "id=s", "dropped=a", "failure=s",
+					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				lists := ["segments", "words"];
+				each(i : lists) {
+					list := event->Get(lists[i]);
+					if(list <> Nil) {
+						for(j := 0; j < list->Size(); j += 1;) {
+							if(<>AiJs->IsObject(list->Get(j))) {
+								return "'{$(lists[i])}[{$j}]' is not an object";
+							};
+							wrong := Wrong(list->Get(j), "{$(lists[i])}[{$j}].", ["start=n", "end=n", "text=s"]);
+							if(wrong <> Nil) {
+								return wrong;
+							};
+						};
+					};
+				};
+			}
+			else if(kind->Equals("speak")) {
+				return Wrong(event, "", ["settings=s", "asked=s", "audio=s", "media_type=s", "rate=n", "channels=n", "voice=s",
+					"input_tokens=n", "output_tokens=n", "served=s", "id=s", "dropped=a", "failure=s", "kind=s", "http_status=n",
+					"attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t", "marked=t"]);
 			}
 			else if(kind->Equals("embed")) {
 				wrong := Wrong(event, "", ["settings=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
@@ -32008,19 +32272,33 @@ if(log->GetMismatch() <> Nil) {
 				}
 				else if(c >= 0xe0 & c <= 0xef) {
 					more := 2;
+				}
+				else if(c >= 0xf0 & c <= 0xf4) {
+					more := 3;
 				};
 				if(more > 0 & i + more < data->Size()) {
-					value := c and (more = 1 ? 0x1f : 0x0f);
+					value := c and (more = 1 ? 0x1f : (more = 2 ? 0x0f : 0x07));
 					whole := true;
 					for(j := 1; j <= more; j += 1;) {
 						next := data[i + j]->As(Int) and 255;
 						whole := whole & (next and 0xc0) = 0x80;
 						value := (value << 6) or (next and 0x3f);
 					};
+					# four bytes that say less than U+10000, or more than there is, are no character
+					if(more = 3) {
+						whole := whole & value >= 0x10000 & value <= 0x10ffff;
+					};
 					if(whole) {
 						c := value;
 						i += more;
 					};
+				};
+				# past U+FFFF, a string of UTF-16 holds a surrogate pair, as the secret it is matched against does
+				if(c > 0xffff & String->IsUtf16Storage()) {
+					c -= 0x10000;
+					text[size] := (0xd800 + (c >> 10))->As(Char);
+					size += 1;
+					c := 0xdc00 + (c and 0x3ff);
 				};
 				text[size] := c = 0 ? ' ' : c->As(Char);
 				size += 1;
@@ -32895,7 +33173,7 @@ if(log->GetMismatch() <> Nil) {
 				event : JsonElement;
 				why : String;
 				if(@unordered) {
-					event := UnorderedEmbed(asked);
+					event := UnorderedOf("embed", asked);
 					if(event = Nil) {
 						why := "no embedding call of the recording that is not used yet asked this, with these settings";
 						Fail(why);
@@ -32938,6 +33216,200 @@ if(log->GetMismatch() <> Nil) {
 			return made;
 		}
 
+		#~
+		@hidden
+		~#
+		# the salted hash of a recording's audio: a log holds what tells one recording from another, never the sound
+		method : public : AudioDigest(data : Byte[]) ~ String {
+			return Digest(data);
+		}
+
+		#~
+		@hidden
+		~#
+		# a speech call that is about to go out, as a replay compares it: see AskEmbed
+		method : public : AskSpeech(asked : JsonElement) ~ Vector<String> {
+			made := Vector->New()<String>;
+			critical(@lock) {
+				# a speech call sends no credential in its body, and an earlier call's are not its own
+				@call_secrets := Nil;
+				gave_up := @gave_up;
+				text := Scrubbed(Masked(asked)->ToString());
+				made->AddBack(@gave_up <> gave_up ? "deep" : "");
+				made->AddBack(text);
+				made->AddBack(@runs->ToString());
+			};
+			return made;
+		}
+
+		#~
+		@hidden
+		~#
+		# a speech call that came back: written as one "transcribe" or "speak" event. 'answer' holds what the
+		# call gave, and 'audio' the speech of a "speak" event, or Nil. False when it could not be, as for Answer
+		method : public : AnswerSpeech(kind : String, asked : Vector<String>, name : String, settings : String, answer : JsonElement, audio : Byte[]) ~ Bool {
+			written := true;
+			critical(@lock) {
+				if(@replaying) {
+					written := true;
+				}
+				else if(@running | <>asked->Get(2)->Equals(@runs->ToString())) {
+					written := false;
+				}
+				else {
+					@call_secrets := Nil;
+					SettingsOf(name, settings);
+					event := AiJs->Object();
+					event->Insert("event", kind);
+					event->Insert("settings", @settings);
+					event->Insert("asked", asked->Get(1));
+					members := answer->GetNames();
+					each(i : members) {
+						member := members->Get(i);
+						event->Insert(member, answer->Get(member));
+					};
+					event->Insert("time", Stamp());
+
+					# as for an embedding call: what a replay hands back must be as the provider gave it
+					given := AiJs->Object();
+					members := event->GetNames();
+					each(i : members) {
+						member := members->Get(i);
+						if(<>(member->Equals("asked") | member->Equals("settings"))) {
+							given->Insert(member, event->Get(member));
+						};
+					};
+					links := @links;
+					named := @named;
+					kept := Masked(given);
+					linked := @links <> links;
+					renamed := @named <> named;
+					# a masked number is another number
+					before := String->New();
+					Digits(given, before);
+					after := String->New();
+					Digits(kept, after);
+					changed := <>before->Equals(after);
+					if(changed) {
+						bare := AiJs->Object();
+						held := ["event", "settings", "asked", "served", "id", "http_status", "attempts", "ms", "time"];
+						each(i : held) {
+							if(event->Has(held[i])) {
+								bare->Insert(held[i], event->Get(held[i]));
+							};
+						};
+						event := bare;
+					};
+
+					masked := Masked(event);
+					# the audio is bytes, not text: it is looked through as it is, and held as hex, or not at all
+					marked := false;
+					if(audio <> Nil & <>changed) {
+						marked := Redactor->InBytes(audio, Nil);
+						if(<>marked) {
+							masked->Insert("audio", audio->ToHexString());
+						};
+					};
+					if(asked->Get(0)->Size() > 0 | linked | renamed | changed | marked) {
+						masked->Insert("deep", true);
+					};
+					if(linked) {
+						masked->Insert("link", true);
+					};
+					if(renamed) {
+						masked->Insert("named", true);
+					};
+					if(changed) {
+						masked->Insert("number", true);
+					};
+					if(marked) {
+						masked->Insert("marked", true);
+					};
+					Push(masked->ToString());
+				};
+			};
+			return written;
+		}
+
+		# the numbers a value holds, in the order they are in
+		function : private : Digits(json : JsonElement, out : String) ~ Nil {
+			if(json = Nil) {
+				return;
+			};
+			if(AiJs->IsObject(json)) {
+				names := json->GetNames();
+				each(i : names) {
+					Digits(json->Get(names->Get(i)), out);
+				};
+			}
+			else if(AiJs->IsArray(json)) {
+				for(i := 0; i < json->Size(); i += 1;) {
+					Digits(json->Get(i), out);
+				};
+			}
+			else if(json->GetType() = JsonElement->JsonType->NUMBER) {
+				out->Append(json->ToString());
+				out->Append(' ');
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# the recorded event of a speech call, never Nil: when the call is not the one recorded, a failure of
+		# the kind CONFIG in the event's form
+		method : public : ReplaySpeech(kind : String, name : String, settings : String, asked : JsonElement, doing : String) ~ JsonElement {
+			made : JsonElement;
+			critical(@lock) {
+				@call_secrets := Nil;
+				SettingsOf(name, settings);
+				told := Scrubbed(Masked(asked)->ToString());
+				event : JsonElement;
+				why : String;
+				if(@unordered) {
+					event := UnorderedOf(kind, told);
+					if(event = Nil) {
+						why := "no '{$kind}' call of the recording that is not used yet asked this, with these settings";
+						Fail(why);
+					}
+					else if(event->Has("deep")) {
+						refused := Withheld(event);
+						why := "{$refused}, so it can't be replayed";
+						Fail(why);
+						event := Nil;
+					};
+				}
+				else {
+					event := Take(kind, doing);
+					if(event <> Nil) {
+						if(<>AiJs->Same(AiJs->Text(event, "asked"), told)) {
+							Fail("a '{$kind}' call asks something other than the recording has");
+							event := Nil;
+						}
+						else if(<>@loose & <>SameAsked(event)) {
+							Fail("a '{$kind}' call: the model or its settings differ from the recording");
+							event := Nil;
+						}
+						else if(event->Has("deep")) {
+							refused := Withheld(event) ?? "a text of this call was escaped too many times over to mask, or masks to what another text does";
+							Fail("{$refused}, so it can't be replayed");
+							event := Nil;
+						};
+					};
+					why := @mismatch;
+				};
+
+				made := event;
+				if(made = Nil) {
+					why := Redactor->Scrub(why ?? "the call is not the one recorded");
+					made := AiJs->Object();
+					made->Insert("failure", "the replay stopped: {$why}");
+					made->Insert("kind", "CONFIG");
+				};
+			};
+			return made;
+		}
+
 		# why the answer of an event can't be handed back, when the event says more than that it is "deep", or Nil
 		function : private : Withheld(event : JsonElement) ~ String {
 			if(event->Has("link")) {
@@ -32960,12 +33432,12 @@ if(log->GetMismatch() <> Nil) {
 			return SameSettings(AiJs->Text(event, "settings") ?? "none", @settings ?? "none");
 		}
 
-		method : private : UnorderedEmbed(asked : String) ~ JsonElement {
+		method : private : UnorderedOf(kind : String, asked : String) ~ JsonElement {
 			if(@matched = Nil) {
 				Resolve();
 			};
 			each(i : @kinds) {
-				if(<>@taken[i] & @kinds->Get(i)->Equals("embed")) {
+				if(<>@taken[i] & @kinds->Get(i)->Equals(kind)) {
 					event := JsonParser->TextToElement(@events->Get(i));
 					if(Flaw(event) = Nil & (<>event->Has("deep") | Withheld(event) <> Nil)) {
 						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event))) {

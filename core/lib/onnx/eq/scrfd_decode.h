@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <vector>
 
 // A single face detection, in ORIGINAL image coordinates.
@@ -52,8 +51,10 @@ struct ScrfdPreproc {
 // matched to strides by row count descending, since stride 8 has the most rows.
 // 'complete', when given, says whether all three strides had their three tensors:
 // without them the outputs are not an SCRFD detector's, and no candidate means
-// nothing about the image. 'finite', when given, is false where a score is NaN or +Inf, or a
-// candidate's box or landmarks are not finite: such a candidate is not returned.
+// nothing about the image. 'finite', when given, is false where any anchor's score, box or
+// landmarks are NaN or infinite, under the threshold too: no SCRFD head gives such a number
+// (a score is a sigmoid's, a box and a landmark are a convolution's output), and a graph that
+// gives them must not read as a picture with no face. Such a candidate is not returned.
 inline std::vector<FaceDet> scrfd_decode_candidates(
    const std::vector<ScrfdTensor>& tensors,
    int input_w, int input_h,
@@ -119,7 +120,14 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
             for(int a = 0; a < anchors; ++a, ++idx) {
                const float score = sc[idx];
                // NaN is below no threshold, so it would pass for a detection
-               if(std::isnan(score) || score == std::numeric_limits<float>::infinity()) {
+               bool numbers = std::isfinite(score);
+               for(int k = 0; k < 4; ++k) {
+                  numbers = numbers && std::isfinite(bb[idx*4 + k]);
+               }
+               for(int k = 0; k < 10; ++k) {
+                  numbers = numbers && std::isfinite(kp[idx*10 + k]);
+               }
+               if(!numbers) {
                   if(finite) {
                      *finite = false;
                   }

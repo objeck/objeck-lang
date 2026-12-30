@@ -2551,7 +2551,7 @@ void ContextAnalyzer::CheckBoundArguments(const std::vector<std::pair<std::wstri
     for(size_t j = 0; j < written.size(); ++j) {
       if(!IsBoundArgumentKnown(written[j], klass, method)) {
         ProcessError(node, (bound_argument_error.empty() ? L"Undefined class or enum: '" + FormatTypeString(unknown_bound_argument) + L"'" :
-                            bound_argument_error) + L", in the bound '" + FormatTypeString(bound_text) + L"<..>'");
+                            std::move(bound_argument_error)) + L", in the bound '" + FormatTypeString(bound_text) + L"<..>'");
         return;
       }
     }
@@ -2969,7 +2969,8 @@ bool ContextAnalyzer::OverrideReturnShape(Type* virtual_type, Type* impl_type, C
   // implemented '~ Pair<U, Dog>', as a '~ Source<Animal>' is '~ Source<Dog>')
   Class* same_klass = nullptr; LibraryClass* same_lib_klass = nullptr;
   if(resolved) {
-    GetProgramOrLibraryClass(impl_named, same_klass, same_lib_klass);
+    // (both stay null for a name that is no class, and every argument is then invariant)
+    (void)GetProgramOrLibraryClass(impl_named, same_klass, same_lib_klass);
   }
   for(size_t i = 0; i < virtual_args.size(); ++i) {
     GenericVariance variance = GENERIC_INVARIANT;
@@ -5004,15 +5005,7 @@ void ContextAnalyzer::AnalyzeStatements(StatementList* statement_list, const int
 void ContextAnalyzer::AnalyzeStatement(Statement* statement, const int depth)
 {
   ResolveSiteScope site_scope(resolve_site, statement);
-  // (a choice of two unrelated classes that nothing in the statement took as a parent of both)
-  struct PendingChoiceScope {
-    ContextAnalyzer* analyzer; size_t mark; int depth; int uncaught;
-    ~PendingChoiceScope() {
-      if(std::uncaught_exceptions() == uncaught) {
-        analyzer->FlushPendingChoices(mark, depth);
-      }
-    }
-  } pending_choice_scope = { this, pending_choices.size(), depth, std::uncaught_exceptions() };
+  const size_t choices_mark = pending_choices.size();
   if(statement) {
     CheckStack(statement);
    switch(statement->GetStatementType()) {
@@ -5146,6 +5139,11 @@ void ContextAnalyzer::AnalyzeStatement(Statement* statement, const int depth)
       break;
     }
   }
+
+  // (a choice of two unrelated classes that nothing in the statement took as a parent of both is
+  // refused here. Not from a destructor: a statement nested too deep throws (CheckStack), and one
+  // left by a throw has nothing more to report.)
+  FlushPendingChoices(choices_mark, depth);
 }
 
 /****************************
@@ -5610,13 +5608,22 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
     else if(recv_type->GetType() != NIL_TYPE && default_type->GetType() != NIL_TYPE && (recv_type->GetDimension() > 0) != IsWholeArray(default_expr)) {
       ProcessError(static_cast<Expression*>(method_call), L"'Otherwise()' type mismatch between receiver and default: one is an array");
     }
+    // nor arrays of different dimensions, as the branches of a '?:' are not:
+    // 'none ?? Int->New[2,3]' was an Int[] that was an Int[,]
+    else if(recv_type->GetType() != NIL_TYPE && default_type->GetType() != NIL_TYPE && recv_type->GetDimension() > 0 &&
+            recv_type->GetDimension() != default_type->GetDimension()) {
+      ProcessError(static_cast<Expression*>(method_call), L"'Otherwise()' type mismatch between receiver and default: arrays of different dimensions");
+    }
     else if(recv_type->GetType() == CLASS_TYPE && default_type->GetType() == CLASS_TYPE) {
       // (one object or the other: a choice, see ChoiceOf)
       if(recv_type->GetDimension() == 0 && IsScalar(default_expr)) {
         NoteChoice(method_call, nullptr, receiver_choice, recv_type, default_expr, default_type, depth + 1);
       }
+      // Two arrays are of one class, as the branches of a '?:' are: the
+      // default was converted as one object is, which holds no element to
+      // anything, and 'dogs ?? [Cat->New()]' was a Dog[] that held a Cat.
       else {
-        AnalyzeClassCast(recv_type, default_expr, depth + 1);
+        AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(recv_type), default_type, default_expr, depth + 1);
       }
     }
     else if(recv_type->GetType() == NIL_TYPE) {
@@ -6076,7 +6083,7 @@ void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int dep
   if(choice.converted || choice.second_given) {
     choice.second_was.Restore(ChoiceConversionNode(choice.second));
   }
-  if(choice.first_given) {
+  if(choice.first && choice.first_given) {
     choice.first_was.Restore(ChoiceConversionNode(choice.first));
   }
   choices[key].first_given = false;
@@ -8523,7 +8530,7 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
       for(size_t j = 0; j < declarations.size(); ++j) {
         params.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
       }
-      candidates.push_back(params);
+      candidates.push_back(std::move(params));
       owners.push_back(methods[i]);
     }
   }
@@ -9784,7 +9791,13 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
                 // taken either: through the parameter another class could be
                 // stored into it. An array literal is taken where each of its
                 // elements is the parameter's class: nothing else holds it.
-                if(ArrayLiteralFits(calling_param, to_type->GetName(), depth + 1, to_type)) {
+                //
+                // (by name, the parameter's type arguments are held to the
+                // elements afterwards, with the callee's type parameters
+                // replaced. A function value has no later check: without them
+                // '[dog_cell, cat_cell]', a Base[] by its own type, was taken
+                // for a Cell[]<Dog>, and the Cat read out of it as a Dog.)
+                if(ArrayLiteralFits(calling_param, to_type->GetName(), depth + 1, by_name ? to_type : method_type)) {
                   return 1;
                 }
                 // (a function value has no later check by name, so a new
@@ -9794,7 +9807,12 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
                 }
                 return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
               }
-              else if(calling_type->HasGenerics() && method_type->HasGenerics() &&
+              // (a function value's array is of the parameter's type
+              // arguments too where only one of the two has them: a cell cast
+              // to its class alone, 'x->As(Cell)', says nothing of what it
+              // holds. By name the check afterwards says so.)
+              else if((by_name ? calling_type->HasGenerics() && method_type->HasGenerics() :
+                       calling_type->HasGenerics() || method_type->HasGenerics()) &&
                       !CheckGenericEqualTypes(calling_type, method_type, calling_param, true, false)) {
                 return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
               }
@@ -9881,9 +9899,15 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
               // class is; with other ones it stays a match that fits less
               // well. Both were 1 before, so of 'Take(Cell<Dog>)' and
               // 'Take(Cell<Cat>)' neither was picked and the call was refused.
-              if(to_klass == from_klass && calling_type->HasGenerics() && method_type->HasGenerics()) {
+              //
+              // A function value also asks for them where only one of the two
+              // has any: a 'Cell<Dog>' parameter took 'x->As(Cell)', a cell of
+              // anything, which a call by name refuses in the check afterwards.
+              const bool by_name = klass || lib_klass;
+              if(to_klass == from_klass && (by_name ? calling_type->HasGenerics() && method_type->HasGenerics() :
+                                            calling_type->HasGenerics() || method_type->HasGenerics())) {
                 if(!CheckGenericEqualTypes(calling_type, method_type, calling_param, true, false)) {
-                  return !klass && !lib_klass ? -1 : MATCH_ARGUMENTS_DIFFER;
+                  return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
                 }
                 return 0;
               }
@@ -10237,16 +10261,26 @@ bool ContextAnalyzer::IsGenericMethod(Method* method)
  * by matching a parameter type
  * against an argument's: 'T',
  * 'T[]' and 'C<.., T, ..>'
+ *
+ * 'is_value' where 'arg' is the type of
+ * a value given to the parameter, and
+ * not what a function value or a written
+ * type argument says of it. An enum that
+ * cannot be bound is bound all the same
+ * and said in 'enum_error', which the
+ * caller reports after the bounds: an
+ * enum meets none, and that says more.
  ****************************/
 bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimension, std::map<std::wstring, Type*> &bindings,
-                                         std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error)
+                                         std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error,
+                                         std::wstring &enum_error, const bool is_value)
 {
   const std::wstring &name = param->GetMethodGeneric();
   if(!name.empty()) {
     // every bound: the one the parameter was erased to, and those after it
     std::vector<std::wstring> all_bounds = param->GetMethodGenericBounds();
     all_bounds.insert(all_bounds.begin(), param->GetName());
-    bounds[name] = all_bounds;
+    bounds[name] = std::move(all_bounds);
     if(arg->GetType() == NIL_TYPE) {
       return true;
     }
@@ -10255,21 +10289,21 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
       return false;
     }
     // An enum or consts value is a number while the program runs, and an array of
-    // them an array of numbers. Bound to 'T' it was handed over as an object: the
+    // them an array of numbers. Given to a 'T' it was handed over as an object: the
     // loader refused the program ("an argument of another type than the parameter
     // is declared", "an integer literal used as a reference"), as it would refuse
-    // an Int. A type argument that is written was already refused ("Generic must
-    // be a class type").
+    // an Int. So was an array of them that a function value or a written type
+    // argument names. One value's type named so, 'Free()<Color>' or a
+    // '() ~ Color' for a '() ~ T', loads and runs.
     // (a class is asked for first: it is cached on the type, and the search for an enum is not)
     Class* arg_klass = nullptr;
     LibraryClass* arg_lib_klass = nullptr;
-    if(!GetProgramOrLibraryClass(arg, arg_klass, arg_lib_klass)) {
+    if((is_value || arg_dimension > 0) && !GetProgramOrLibraryClass(arg, arg_klass, arg_lib_klass)) {
       Type* named = TypeFactory::Instance()->MakeType(arg);
       named->SetDimension(0);
       if(ResolveClassEnumType(named) && HasProgramOrLibraryEnum(named->GetName())) {
-        error = L"Type parameter '" + name + L"' takes an object, and a value of the enum or consts '" + FormatTypeString(named->GetName()) +
+        enum_error = L"Type parameter '" + name + L"' takes an object, and a value of the enum or consts '" + FormatTypeString(named->GetName()) +
           L"' is a number; box it (IntRef)";
-        return false;
       }
     }
     if(arg_dimension < param->GetDimension()) {
@@ -10324,7 +10358,7 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
     if(param_funcs.size() == arg_funcs.size()) {
       for(size_t i = 0; i < param_funcs.size(); ++i) {
         if(param_funcs[i] && arg_funcs[i] && param_funcs[i]->HasMethodGeneric() &&
-           !UnifyMethodGeneric(param_funcs[i], arg_funcs[i], arg_funcs[i]->GetDimension(), bindings, bounds, error)) {
+           !UnifyMethodGeneric(param_funcs[i], arg_funcs[i], arg_funcs[i]->GetDimension(), bindings, bounds, error, enum_error, false)) {
           return false;
         }
       }
@@ -10332,7 +10366,7 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
     Type* param_rtrn = param->GetFunctionReturn();
     Type* arg_rtrn = arg->GetFunctionReturn();
     if(param_rtrn && arg_rtrn && param_rtrn->HasMethodGeneric()) {
-      return UnifyMethodGeneric(param_rtrn, arg_rtrn, arg_rtrn->GetDimension(), bindings, bounds, error);
+      return UnifyMethodGeneric(param_rtrn, arg_rtrn, arg_rtrn->GetDimension(), bindings, bounds, error, enum_error, true);
     }
     return true;
   }
@@ -10343,7 +10377,7 @@ bool ContextAnalyzer::UnifyMethodGeneric(Type* param, Type* arg, int arg_dimensi
   if(param_generics.size() == arg_generics.size()) {
     for(size_t i = 0; i < param_generics.size(); ++i) {
       if(param_generics[i]->HasMethodGeneric() &&
-         !UnifyMethodGeneric(param_generics[i], arg_generics[i], arg_generics[i]->GetDimension(), bindings, bounds, error)) {
+         !UnifyMethodGeneric(param_generics[i], arg_generics[i], arg_generics[i]->GetDimension(), bindings, bounds, error, enum_error, is_value)) {
         return false;
       }
     }
@@ -10558,11 +10592,13 @@ void ContextAnalyzer::BindWrittenMethodGenerics(MethodCall* method_call, Type* d
       const std::vector<Type*> written = method_call->GetConcreteTypes();
       std::map<std::wstring, std::vector<std::wstring> > bounds;
       std::wstring error;
+      std::wstring enum_error;
       bool unified = true;
       if(!declared_rtrn->GetMethodGeneric().empty()) {
         // 'Make(a)<Dog>' for a '~ T': the whole of it
         if(written.size() == 1) {
-          unified = UnifyMethodGeneric(declared_rtrn, written[0], written[0]->GetDimension() + declared_rtrn->GetDimension(), bindings, bounds, error);
+          unified = UnifyMethodGeneric(declared_rtrn, written[0], written[0]->GetDimension() + declared_rtrn->GetDimension(), bindings, bounds, error,
+                                       enum_error, false);
           method_call->SetWrittenResult(true);
         }
       }
@@ -10570,12 +10606,16 @@ void ContextAnalyzer::BindWrittenMethodGenerics(MethodCall* method_call, Type* d
         const std::vector<Type*> declared_args = declared_rtrn->GetGenerics();
         for(size_t i = 0; unified && i < written.size(); ++i) {
           if(declared_args[i]->HasMethodGeneric()) {
-            unified = UnifyMethodGeneric(declared_args[i], written[i], written[i]->GetDimension(), bindings, bounds, error);
+            unified = UnifyMethodGeneric(declared_args[i], written[i], written[i]->GetDimension(), bindings, bounds, error, enum_error, false);
           }
         }
       }
       if(unified) {
         unified = BindingsMeetBounds(bindings, bounds, error);
+      }
+      if(unified && !enum_error.empty()) {
+        error = enum_error;
+        unified = false;
       }
       if(!unified) {
         ProcessPrimaryError(static_cast<Expression*>(method_call), error);
@@ -10699,6 +10739,7 @@ bool ContextAnalyzer::InferMethodGenerics(Method* method, const std::vector<Expr
   std::vector<Type*> nil_params;
   // new arrays of Base given for a 'T[]', matched after the other arguments
   std::vector<std::pair<Type*, Type*> > new_base_arrays;
+  std::wstring enum_error;
   std::vector<Declaration*> declarations = method->GetDeclarations()->GetDeclarations();
   for(size_t i = 0; i < declarations.size() && i < arguments.size(); ++i) {
     Type* param = declarations[i]->GetEntry() ? declarations[i]->GetEntry()->GetType() : nullptr;
@@ -10722,17 +10763,23 @@ bool ContextAnalyzer::InferMethodGenerics(Method* method, const std::vector<Expr
       new_base_arrays.push_back(std::make_pair(param, arg));
       continue;
     }
-    if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error)) {
+    if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error, enum_error, true)) {
       return false;
     }
   }
 
-  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error)) {
+  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error, enum_error)) {
     return false;
   }
 
   // every binding meets its bound
   if(!BindingsMeetBounds(bindings, bounds, error)) {
+    return false;
+  }
+
+  // (after the bounds, see UnifyMethodGeneric)
+  if(!enum_error.empty()) {
+    error = enum_error;
     return false;
   }
 
@@ -10845,6 +10892,7 @@ bool ContextAnalyzer::InferLibraryMethodGenerics(LibraryMethod* method, const st
   std::map<std::wstring, std::vector<std::wstring> > bounds;
   std::vector<Type*> nil_params;
   std::vector<std::pair<Type*, Type*> > new_base_arrays;
+  std::wstring enum_error;
   std::vector<Type*> params = method->GetDeclarationTypes();
   for(size_t i = 0; i < arguments.size() && i + offset < params.size(); ++i) {
     Type* param = params[i + offset];
@@ -10872,16 +10920,22 @@ bool ContextAnalyzer::InferLibraryMethodGenerics(LibraryMethod* method, const st
       new_base_arrays.push_back(std::make_pair(param, arg));
       continue;
     }
-    if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error)) {
+    if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error, enum_error, true)) {
       return false;
     }
   }
 
-  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error)) {
+  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error, enum_error)) {
     return false;
   }
 
   if(!BindingsMeetBounds(bindings, bounds, error)) {
+    return false;
+  }
+
+  // (after the bounds, see UnifyMethodGeneric)
+  if(!enum_error.empty()) {
+    error = enum_error;
     return false;
   }
 
@@ -12358,7 +12412,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
       }
       if(!open_error.empty()) {
         match->SetUnbound();
-        generic_errors[candidate] = open_error;
+        generic_errors[candidate] = std::move(open_error);
       }
       matches.push_back(match);
     }
@@ -12419,7 +12473,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
-        probe_candidates.push_back(candidate);
+        probe_candidates.push_back(std::move(candidate));
       }
     }
     for(size_t i = 0; i < matches.size(); ++i) {
@@ -12453,7 +12507,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
           all_candidates.push_back(probe_candidates[i]);
         }
       }
-      probe_candidates = all_candidates;
+      probe_candidates = std::move(all_candidates);
     }
     return nullptr;
   }
@@ -12546,7 +12600,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   Method* method = selector.GetSelection();
   if(selector.ChoseLibraryParents()) {
     outside_call = method_call;
-    outside_closeness = own_closeness;
+    outside_closeness = std::move(own_closeness);
     calling_params->SetExpressions(expr_params);
     defer_to_library_parent = true;
     return nullptr;
@@ -12650,7 +12704,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
     }
   }
 
-  unbound_generic_errors = generic_errors;
+  unbound_generic_errors = std::move(generic_errors);
   return method;
 }
 
@@ -13275,7 +13329,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
       }
       if(!open_error.empty()) {
         match->SetUnbound();
-        generic_errors[candidate] = open_error;
+        generic_errors[candidate] = std::move(open_error);
       }
       matches.push_back(match);
     }
@@ -13322,7 +13376,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
-        probe_candidates.push_back(candidate);
+        probe_candidates.push_back(std::move(candidate));
       }
     }
     return nullptr;
@@ -13432,7 +13486,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
     }
   }
 
-  unbound_generic_errors = generic_errors;
+  unbound_generic_errors = std::move(generic_errors);
   return lib_method;
 }
 
@@ -13599,7 +13653,7 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
     }
     none_fits = fitting.empty();
     if(!fitting.empty() && fitting.size() < plans.size()) {
-      plans = fitting;
+      plans = std::move(fitting);
     }
   }
 
@@ -18861,7 +18915,7 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
  * after the others.
  ****************************/
 bool ContextAnalyzer::BindNewBaseArrays(const std::vector<std::pair<Type*, Type*> > &arrays, std::map<std::wstring, Type*> &bindings,
-                                        std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error)
+                                        std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error, std::wstring &enum_error)
 {
   for(size_t i = 0; i < arrays.size(); ++i) {
     Type* param = arrays[i].first;
@@ -18870,7 +18924,7 @@ bool ContextAnalyzer::BindNewBaseArrays(const std::vector<std::pair<Type*, Type*
     if(found != bindings.end() && arg->GetDimension() - param->GetDimension() == found->second->GetDimension()) {
       continue;
     }
-    if(!UnifyMethodGeneric(param, arg, arg->GetDimension(), bindings, bounds, error)) {
+    if(!UnifyMethodGeneric(param, arg, arg->GetDimension(), bindings, bounds, error, enum_error, true)) {
       return false;
     }
   }
@@ -19440,7 +19494,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
   // kept with the array's dimension, the type arguments were left out of the check, and a Child<IntRef>
   // was stored there)
   Type* whole_left = left;
-  if(left && left->GetDimension() > 0 && left->HasGenerics() && expression && IsScalar(expression)) {
+  if(left && left->GetDimension() > 0 && left->HasGenerics() && IsScalar(expression)) {
     whole_left = TypeFactory::Instance()->MakeType(left);
     whole_left->SetDimension(0);
   }
@@ -22289,8 +22343,9 @@ bool ContextAnalyzer::FunctionArgumentsFit(Type* to, Type* from, bool exact)
     exact = true;
   }
 
+  // (both stay null for a name that is no class, and its parameters are then invariant)
   Class* outer_klass = nullptr; LibraryClass* outer_lib_klass = nullptr;
-  GetProgramOrLibraryClass(to->GetName(), outer_klass, outer_lib_klass);
+  (void)GetProgramOrLibraryClass(to->GetName(), outer_klass, outer_lib_klass);
 
   for(size_t i = 0; i < to_args.size(); ++i) {
     if(!to_args[i] || !from_args[i] || to_args[i]->GetType() != CLASS_TYPE || from_args[i]->GetType() != CLASS_TYPE) {
@@ -22557,7 +22612,8 @@ Type* ContextAnalyzer::ResolveGenericType(Type* candidate_type, MethodCall* meth
       const bool is_class_parameter = !candidate_type->IsResolved() &&
         ((klass && klass->GenericIndex(declared_name) > -1) || (lib_klass && lib_klass->GenericIndex(declared_name) > -1));
       if(!is_class_parameter) {
-        ResolveClassEnumType(candidate_type, DeclaredTypeContext(candidate_type, klass));
+        // (a name that resolves to nothing keeps the spelling it was written with)
+        (void)ResolveClassEnumType(candidate_type, DeclaredTypeContext(candidate_type, klass));
       }
       const std::wstring generic_name = candidate_type->GetName();
       if(klass) {
@@ -22752,7 +22808,8 @@ Type* ContextAnalyzer::ResolveGenericType(Type* candidate_type, MethodCall* meth
   // bundle the program's uses listed first, and its 'Level(t : Tint)' missed
   // the callee's own enum.
   if(!candidate_type->IsResolved()) {
-    ResolveClassEnumType(candidate_type, DeclaredTypeContext(candidate_type, klass));
+    // (as above: one that resolves to nothing is returned as written, and named where it is used)
+    (void)ResolveClassEnumType(candidate_type, DeclaredTypeContext(candidate_type, klass));
   }
 
   return candidate_type;

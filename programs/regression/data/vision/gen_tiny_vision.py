@@ -375,29 +375,62 @@ def unfinite_detections():
         head[0, :, 0] = [16, 16, 8, 8, 0.9, 0.0]
         head[0, spoiled[0], 0] = spoiled[1]
         constant(name, head, "images", 32)
-    # the three strides of the 640 x 640 the session makes, each with two anchors a cell
     for name, kind, value in (("session_face_nan", "score", np.nan), ("session_face_inf_box", "box", np.inf)):
-        outputs, constants, nodes = [], [], [node("ReduceMean", ["input.1"], "seen", keepdims=0),
-                                             node("Mul", ["seen", "nothing"], "none")]
-        constants.append(("nothing", floats(0).reshape(())))
-        for stride, count in ((8, 12800), (16, 3200), (32, 800)):
-            for part, columns in (("score", 1), ("box", 4), ("mark", 10)):
-                out = "out_%s%d" % (part, stride)
-                # the first anchor's row, then zeros that the graph makes, to keep the file small
-                first = np.zeros((1, columns), dtype=np.float32)
-                if stride == 8:
-                    if part == "score":
-                        first[0, 0] = 0.9
-                    elif part == "box":
-                        first[0] = 1
-                    if part == kind:
-                        first[0, 0] = value
-                constants += [(out + "_first", first), (out + "_rest", ints(count - 1, columns))]
-                nodes += [node("ConstantOfShape", [out + "_rest"], out + "_zeros"),
-                          node("Concat", [out + "_first", out + "_zeros"], out + "_values", axis=0),
-                          node("Add", [out + "_values", "none"], out)]
-                outputs.append(value_info(out, [count, columns]))
-        save(name, nodes, [value_info("input.1", [1, 3, 640, 640])], outputs, constants)
+        unfinite_face(name, 0.9, kind, value)
+
+
+def unfinite_face(name, score, kind, value):
+    """SCRFD's nine outputs for the 640 x 640 the session makes, each stride with two anchors a
+    cell: 'value' where the first anchor's 'kind' starts, else a face of 'score' there."""
+    outputs, constants, nodes = [], [], [node("ReduceMean", ["input.1"], "seen", keepdims=0),
+                                         node("Mul", ["seen", "nothing"], "none")]
+    constants.append(("nothing", floats(0).reshape(())))
+    for stride, count in ((8, 12800), (16, 3200), (32, 800)):
+        for part, columns in (("score", 1), ("box", 4), ("mark", 10)):
+            out = "out_%s%d" % (part, stride)
+            # the first anchor's row, then zeros that the graph makes, to keep the file small
+            first = np.zeros((1, columns), dtype=np.float32)
+            if stride == 8:
+                if part == "score":
+                    first[0, 0] = score
+                elif part == "box":
+                    first[0] = 1
+                if part == kind:
+                    first[0, 0] = value
+            constants += [(out + "_first", first), (out + "_rest", ints(count - 1, columns))]
+            nodes += [node("ConstantOfShape", [out + "_rest"], out + "_zeros"),
+                      node("Concat", [out + "_first", out + "_zeros"], out + "_values", axis=0),
+                      node("Add", [out + "_values", "none"], out)]
+            outputs.append(value_info(out, [count, columns]))
+    save(name, nodes, [value_info("input.1", [1, 3, 640, 640])], outputs, constants)
+
+
+def unfinite_below_threshold():
+    """A NaN box or a -Inf score of a candidate that no threshold would keep: it is a broken
+    export's all the same, and a detector of such numbers must not answer that it found nothing.
+    An infinite box there is let pass by the YOLO decoders (a size taken through exp() can
+    overflow for background), beside one good box."""
+    def head(*rows):
+        values = np.zeros((1, 6, 8), dtype=np.float32)
+        for column, numbers in enumerate(rows):
+            values[0, :, column] = numbers
+        return values
+
+    constant("session_yolo_nan_low", head([np.nan, 16, 8, 8, 0.1, 0.0]), "images", 32)
+    constant("session_yolo_neg_inf", head([16, 16, 8, 8, -np.inf, 0.0]), "images", 32)
+    constant("session_yolo_inf_box_low", head([16, 16, 8, 8, 0.9, 0.0], [16, 16, np.inf, 8, 0.1, 0.0]),
+             "images", 32)
+    unfinite_face("session_face_nan_low", 0.1, "box", np.nan)
+    unfinite_face("session_face_neg_inf", 0.9, "score", -np.inf)
+
+    image = dict(PLAIN, scale=1.0 / 255.0, size=[32, 32], resize="stretch")
+    for name in ("nan_low", "inf_box_low"):
+        write_json("yolo_%s.json" % name, {"task": "object-detection", "model": "session_yolo_%s.onnx" % name,
+                                           "decoder": "yolo-v8", "image": image,
+                                           "labels": ["square", "other"]})
+    for name in ("nan_low", "neg_inf"):
+        write_json("scrfd_%s.json" % name, {"task": "face-detection", "model": "session_face_%s.onnx" % name,
+                                            "decoder": "scrfd", "image": dict(image, size=[640, 640])})
 
 
 def typed(name, values, kind, input_name, side):
@@ -1157,6 +1190,7 @@ def main():
     old_vision_types()
     old_vision_pixels()
     unfinite_detections()
+    unfinite_below_threshold()
     suppressed_heads()
     sized_descriptions()
     old_generator()

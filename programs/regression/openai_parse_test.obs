@@ -19,7 +19,7 @@ Embedding and moderation fixtures avoid exponent notation (real bodies often
 carry values such as -4.0583e-05); add such cases once the JSON lexer reads them.
 ~#
 
-use Collection, Data.JSON, API.AI, API.OpenAI, API.OpenAI.Audio, System.IO.Net;
+use Collection, Data.JSON, API.AI, API.OpenAI, System.IO.Net;
 
 #~
 A loopback server that answers one reply a connection, in the order they were queued
@@ -159,26 +159,54 @@ class OpenAIParseTest {
     Check("also when it comes back as the error's code", <>list->IsOk() & list->GetError()->Find(key) < 0);
 
     Push(200, "text/plain", "proxy says {$key}");
-    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m", Nil, "text", -1.0);
-    Check("a page that is not JSON is struck too", heard->IsOk() & Struck(heard->Get(), key));
+    heard := Heard(key, "text");
+    Check("a page that is not JSON is struck too", heard->IsOk() & Struck(heard->GetText(), key));
 
     Push(200, "application/json", "{\"text\":\"{$key}\"}");
-    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
-    Check("a reply that worked is struck too", heard->IsOk() & Struck(heard->Get(), key));
+    heard := Heard(key, Nil);
+    Check("a reply that worked is struck too", heard->IsOk() & Struck(heard->GetText(), key));
     Push(200, "application/json", "{\"error\":null,\"text\":\"{$key}\"}");
-    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
-    Check("also one that says its error is null", heard->IsOk() & Struck(heard->Get(), key));
+    heard := Heard(key, Nil);
+    Check("also one that says its error is null", heard->IsOk() & Struck(heard->GetText(), key));
 
     data := "config {$key}";
     Push(200, "text/plain", data);
     file := API.OpenAI.File->Retrieve(Endpoint(key), "file-1");
     Check("a file's bytes are left as they came", file->IsOk() & Bytes(file->Get(), data));
     Push(200, "audio/mpeg", data);
-    speech := Speech->Speak(Endpoint(key), "m", "hi", "alloy");
-    Check("so is speech", speech->IsOk() & Bytes(speech->Get(), data));
+    synthesizer := OpenAISynthesizer->New("m", Nil);
+    synthesizer->SetEndpoint(Endpoint(key));
+    speech := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3"));
+    Check("so is speech", speech->IsOk() & Same(speech->GetAudio()->GetData(), data->ToByteArray()));
     Push(404, "text/plain", data);
     file := API.OpenAI.File->Retrieve(Endpoint(key), "file-1");
     Check("a failed download is still struck", <>file->IsOk() & file->GetError()->Find(key) < 0);
+  }
+
+  # a transcript of a few bytes, asked for in the given format or in the default one
+  function : Heard(key : String, format : String) ~ AiTranscript {
+    request := AiTranscribeRequest->New(AiAudio->New("audio/wav", "x"->ToByteArray()));
+    if(format <> Nil) {
+      request->Set("response_format", JsonElement->New(format));
+    };
+    transcriber := OpenAITranscriber->New("m", Nil);
+    transcriber->SetEndpoint(Endpoint(key));
+    return transcriber->Transcribe(request);
+  }
+
+  function : Same(got : Byte[], sent : Byte[]) ~ Bool {
+    if(got = Nil | sent = Nil) {
+      return false;
+    };
+    if(got->Size() <> sent->Size()) {
+      return false;
+    };
+    each(i : sent) {
+      if(got[i] <> sent[i]) {
+        return false;
+      };
+    };
+    return true;
   }
 
   function : Bytes(data : AiData, text : String) ~ Bool {
@@ -462,12 +490,12 @@ class OpenAIParseTest {
     Check("a successful /images/edits reply is struck of the key", image->IsOk() & Struck(url, key));
 
     Push(200, "application/json", "{\"text\":\"{$key}\"}");
-    heard := Transcription->Transcribe(Endpoint(key), "a.wav", "x"->ToByteArray(), "m");
-    Check("a successful /audio/transcriptions reply is struck of the key", heard->IsOk() & Struck(heard->Get(), key));
+    heard := Heard(key, Nil);
+    Check("a successful /audio/transcriptions reply is struck of the key", heard->IsOk() & Struck(heard->GetText(), key));
 
     Push(200, "application/json", "{\"text\":\"open studio\"}");
-    heard := Transcription->Transcribe(Endpoint("studio"), "a.wav", "x"->ToByteArray(), "m");
-    Check("a short stand-in key leaves a transcript as it was said", heard->IsOk() & Same(heard->Get(), "open studio"));
+    heard := Heard("studio", Nil);
+    Check("a short stand-in key leaves a transcript as it was said", heard->IsOk() & Same(heard->GetText(), "open studio"));
   }
 
   # whether a response body reads

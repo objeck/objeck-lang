@@ -452,6 +452,12 @@ class OnnxDeprecatedSessions {
 		NotDetected("session_yolo_nan", picture);
 		NotDetected("session_yolo_inf", picture);
 		NotDetected("session_yolo_inf_box", picture);
+		# and a candidate under the threshold is held to it too: a detector of such numbers does
+		# not answer that it found nothing. -Inf is no probability either. Only an infinite box
+		# there is let pass, beside the box that is found
+		NotDetected("session_yolo_nan_low", picture);
+		NotDetected("session_yolo_neg_inf", picture);
+		Found("session_yolo_inf_box_low", picture, ["square", "other"], 0.9, "square");
 		# an end-to-end or NMS export, [1, boxes, 6], is not a raw head
 		NotDetected("session_yolo_nms_named", picture);
 		NotDetected("session_yolo_nms_many", picture);
@@ -478,6 +484,8 @@ class OnnxDeprecatedSessions {
 		NoFaces("session_face_fp64", picture);
 		NoFaces("session_face_nan", picture);
 		NoFaces("session_face_inf_box", picture);
+		NoFaces("session_face_nan_low", picture);
+		NoFaces("session_face_neg_inf", picture);
 		NoEmbedding("session_arc_fp64", picture);
 
 		Segmented("session_deeplab", picture);

@@ -240,7 +240,7 @@ static void image_run(VMContext& context) {
                   made[0] = (int64_t)(run + 1);
                }
                out_types[i] = elem_type_name(info.GetElementType());
-               out_shapes[i] = made;
+               out_shapes[i] = std::move(made);
                const size_t at = out_data[i].size();
                out_data[i].resize(at + count);
                if(!read_output_block(outputs[i], info.GetElementType(), out_data[i].data() + at, count, out_names[i])) {

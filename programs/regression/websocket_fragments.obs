@@ -14,7 +14,8 @@ Here a fragmented message arrives whole and in one read, with Pings and Pongs
 between its fragments, and also when PingSocket is what reads them. Every frame
 that breaks the protocol fails the connection with a reason, and nothing after it
 is delivered. A message in fragments is held to FragmentLimits->MAX_BYTES in all
-(status 1009).
+(status 1009). A connection that ends with part of a message read, cut off or
+closed by CloseSocket, no longer holds that part.
 
 The certificate is self-signed (openssl on PATH, as websocket_secure_frames
 makes it), so the test turns certificate checking off for its own process with
@@ -310,6 +311,23 @@ class Script {
 			# one frame past the size that is read as it arrives, then another message
 			Frame(0x82, Filled(41943040, 5));
 			Frame(0x81, "after");
+		}
+		else if(path->Equals("/part-pinged")) {
+			# the first fragment of a message that never ends, then the Pong: the client keeps the fragment
+			opcode := Int->New[1];
+			ping := ClientFrame(opcode);
+			if(ping <> Nil) {
+				Frame(0x02, Filled(7340032, 6));
+				Frame(0x8a, ping);
+			};
+		}
+		else if(path->Equals("/part-cut")) {
+			Frame(0x02, Filled(7340032, 7));
+			# the Pong says the fragment has been read: the connection then ends in the middle of the message
+			# with nothing left unread on either side
+			Frame(0x89, "read?");
+			PongIs("read?");
+			return;
 		}
 		else if(path->Equals("/claimed")) {
 			# a header that declares 1 GiB, then three bytes and the end
@@ -699,6 +717,65 @@ class WebSocketFragmentsTest {
 		};
 	}
 
+	# the MiB of the runtime's heap once what nothing refers to has been collected. Garbage is made until
+	# the count has twice grown by less than what was just allocated, that is, until two collections have
+	# run: a fixed amount costs hundreds of collections, and minutes on a machine with busy processors
+	function : HeldMemory() ~ Int {
+		collections := 0;
+		last := Allocated();
+		for(i := 0; i < 200 & collections < 2; i += 1;) {
+			garbage := Byte->New[4194304];
+			garbage[0] := 1;
+			garbage := Nil;
+			now := Allocated();
+			if(now < last + 4194304) {
+				collections += 1;
+			};
+			last := now;
+		};
+		return last >= 0 ? last / 1048576 : -1;
+	}
+
+	function : Allocated() ~ Int {
+		text := Runtime->GetProperty("runtime.memory.allocated");
+		return text <> Nil ? text->ToInt() : -1;
+	}
+
+	# six clients that ended with 7 MiB of a message read are kept, as a program keeps a client it has
+	# closed: they hold none of it
+	function : Released(path : String) ~ Nil {
+		before := HeldMemory();
+		kept := Client->New[6];
+		each(i : kept) {
+			client := Open(path);
+			if(client = Nil) {
+				return;
+			};
+			if(path->Equals("/part-cut")) {
+				if(client->Binary() <> Nil) {
+					Fail("{$path}: half a message was delivered");
+				};
+			}
+			else {
+				if(<>client->Ping()) {
+					why := client->Why();
+					Fail("{$path}: PingSocket failed: {$why}");
+				};
+				client->Close();
+			};
+			kept[i] := client;
+		};
+		grew := HeldMemory() - before;
+		if(before >= 0 & grew > 20) {
+			Fail("{$path}: {$grew} MiB held by six clients that are done with their messages");
+		};
+		each(i : kept) {
+			if(kept[i] <> Nil) {
+				kept[i]->Close();
+			};
+		};
+	}
+
 	function : Run(plain : TCPSocketServer, secure : TCPSecureSocketServer, port : Int) ~ Nil {
 		@port := port;
 		@tls := secure <> Nil;
@@ -710,6 +787,8 @@ class WebSocketFragmentsTest {
 		WhilePinging();
 		Errors();
 		Large();
+		Released("/part-pinged");
+		Released("/part-cut");
 
 		client := Open("/quit");
 		if(client <> Nil) {

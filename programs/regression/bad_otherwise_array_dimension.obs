@@ -1,0 +1,18 @@
+# EXPECT_COMPILE_ERROR: 'Otherwise()' type mismatch between receiver and default: arrays of different dimensions
+# EXPECT_ERROR_COUNT: 2
+#~
+The default of '??' on an array has as many dimensions as the receiver, as the
+branches of a '?:' do. 'none ?? Int->New[2,3]' compiled, and the Int[,] was
+read as an Int[].
+~#
+
+class BadOtherwiseArrayDimension {
+  function : Main(args : String[]) ~ Nil {
+    numbers : Int[] := Nil;
+    names : String[] := Nil;
+    first := numbers ?? Int->New[2,3];
+    second := names ?? String->New[2,3];
+    first->Size()->PrintLine();
+    second->Size()->PrintLine();
+  }
+}

@@ -1418,7 +1418,8 @@ void Library::LoadClasses()
     const int types_slot = ReadInt();
     const int num_variance = ReadInt();
     for(int i = 0; i < num_variance; ++i) {
-      ReadByte();
+      // read to keep the reader's place
+      (void)ReadByte();
     }
 
     // read class and instance entries

@@ -1,6 +1,44 @@
 {
 	"version": "2026.12.1",
 	"class-details": {
+		"API.AI.AiAudio": {
+			"description": "Sound with its media type: what a transcriber is given and a synthesizer gives back. WAV data and raw samples (Pcm) say their sample rate, channels and length; other formats report 0, for unknown.",
+			"functions": {
+				"GetChannels": {
+					"descriptions": ["**Gets the channel count**\n\n```method : public : GetChannels() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetData": {
+					"descriptions": ["**Gets the bytes**\n\n```method : public : GetData() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"GetDurationMs": {
+					"descriptions": ["**Gets the length**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetMediaType": {
+					"descriptions": ["**Gets the media type**\n\n```method : public : GetMediaType() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSampleRate": {
+					"descriptions": ["**Gets the sample rate**\n\n```method : public : GetSampleRate() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Load": {
+					"descriptions": ["**Reads an audio file**\n\n```function : Load(path:String) ~ AiAudio```\n\n\n\npath: String\n\nreturn: AiAudio"]
+				},
+				"New": {
+					"descriptions": ["**Sound held in memory**\n\n```New(media_type:String, data:Byte[])```\n\n\n\nmedia_type: String\n\ndata: Byte[]"]
+				},
+				"Pcm": {
+					"descriptions": ["**Raw samples: 16-bit little-endian, the channels of each moment side by side**\n\n```function : Pcm(data:Byte[], rate:Int, channels:Int) ~ AiAudio```\n\n\n\ndata: Byte[]\n\nrate: Int\n\nchannels: Int\n\nreturn: AiAudio"]
+				},
+				"Save": {
+					"descriptions": ["**Writes the sound to a file: a WAV file as ToWav gives it, raw samples as a WAV file when the name ends in \".wav\", and anything else as it is**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+				},
+				"ToPart": {
+					"descriptions": ["**Gets the sound as a part of a chat message, to send it to an AiModel that hears**\n\n```method : public : ToPart() ~ AiPart```\n\n\n\nreturn: AiPart"]
+				},
+				"ToWav": {
+					"descriptions": ["**Gets the sound as a WAV file**\n\n```method : public : ToWav() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				}
+			}
+		},
 		"API.AI.AiChat": {
 			"description": "A conversation with a model that keeps its own history. Each Send adds the message and the model's reply; a call that fails adds nothing, so it can be sent again. When a reply asks for tools, answer every call with AddToolResult and then call Send().",
 			"functions": {
@@ -400,15 +438,6 @@
 		"API.AI.AiLog": {
 			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. What a call sends as a credential in its body, a hosted tool's token or header and a value under a credential's name, is taken out of that call's record in the same way and of no other call's; a replay works it out from the request. A model's answer, with the body it came in, is written as the program got it, so a replay gives the same words and tool arguments: a key of fewer than 8 characters or a value only guessed to be a secret that an answer says is in the file, where a key of 8 characters or more, one given to Redactor->Add and key-shaped text are marked, and a call whose answer was marked can't be replayed. A labelled line or a member's name marks nothing in an answer. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nA credential in a link is taken out too, registered or not: the user and password before the host and the value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the like, such as api_key). A prompt that held one replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
-				"Add": {
-					"descriptions": ["**Appends text to a buffer**\n\n```function : Add(buffer:String, value:String) ~ Nil```\n\n\n\nbuffer: String\n\nvalue: String\n\nreturn: Nil"]
-				},
-				"BoolOf": {
-					"descriptions": ["**Reads a member of a JSON object as a boolean**\n\n```function : BoolOf(json:JsonElement, name:String) ~ Bool```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Bool"]
-				},
-				"FloatOf": {
-					"descriptions": ["**Reads a member of a JSON object as a float**\n\n```function : FloatOf(json:JsonElement, name:String) ~ Float```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Float"]
-				},
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -417,9 +446,6 @@
 				},
 				"GetVersion": {
 					"descriptions": ["**The version of the format the log was read from**\n\n```method : public : GetVersion() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"IntOf": {
-					"descriptions": ["**Reads a member of a JSON object as an integer**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
 				},
 				"IsDone": {
 					"descriptions": ["**Says whether a replay has used every event**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -468,12 +494,6 @@
 				},
 				"Size": {
 					"descriptions": ["**The number of recorded events: model calls, embedding calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"Strings": {
-					"descriptions": ["**Reads a JSON array as a list of text values; entries that are Nil or null are skipped**\n\n```function : Strings(elem:JsonElement) ~ Vector&lt;String&gt;```\n\n\n\nelem: JsonElement\n\nreturn: Vector&lt;String&gt;"]
-				},
-				"Text": {
-					"descriptions": ["**Reads a JSON value as text: a string as is, any other value in its JSON form**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Reads a member of a JSON object as text**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
 				},
 				"ToString": {
 					"descriptions": ["**The log as text**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
@@ -602,6 +622,12 @@
 				},
 				"OpenEmbedder": {
 					"descriptions": ["**Opens an embedding model**\n\n```function : OpenEmbedder(name:String) ~ AiEmbedder```\n\n\n\nname: String\n\nreturn: AiEmbedder"]
+				},
+				"OpenSynthesizer": {
+					"descriptions": ["**Opens a speech synthesizer**\n\n```function : OpenSynthesizer(name:String) ~ AiSynthesizer```\n\n\n\nname: String\n\nreturn: AiSynthesizer"]
+				},
+				"OpenTranscriber": {
+					"descriptions": ["**Opens a speech recognizer**\n\n```function : OpenTranscriber(name:String) ~ AiTranscriber```\n\n\n\nname: String\n\nreturn: AiTranscriber"]
 				}
 			}
 		},
@@ -1097,6 +1123,41 @@
 				}
 			}
 		},
+		"API.AI.AiSegment": {
+			"description": "A piece of a transcript with its times: a segment (a phrase or a sentence) or a word",
+			"functions": {
+				"GetEndMs": {
+					"descriptions": ["**Gets where it ends**\n\n```method : public : GetEndMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLogProbability": {
+					"descriptions": ["**Gets the average log probability**\n\n```method : public : GetLogProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetNoSpeechProbability": {
+					"descriptions": ["**Gets the no-speech probability**\n\n```method : public : GetNoSpeechProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetStartMs": {
+					"descriptions": ["**Gets where it begins**\n\n```method : public : GetStartMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets what is said**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"HasLogProbability": {
+					"descriptions": ["**Says whether the average log probability is known**\n\n```method : public : HasLogProbability() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"HasNoSpeechProbability": {
+					"descriptions": ["**Says whether the no-speech probability is known**\n\n```method : public : HasNoSpeechProbability() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(start_ms:Int, end_ms:Int, text:String)```\n\n\n\nstart_ms: Int\n\nend_ms: Int\n\ntext: String"]
+				},
+				"SetLogProbability": {
+					"descriptions": ["**Says how likely the model found its own words**\n\n```method : public : SetLogProbability(logprob:Float) ~ Nil```\n\n\n\nlogprob: Float\n\nreturn: Nil"]
+				},
+				"SetNoSpeechProbability": {
+					"descriptions": ["**Says how likely it is that nothing was said here**\n\n```method : public : SetNoSpeechProbability(probability:Float) ~ Nil```\n\n\n\nprobability: Float\n\nreturn: Nil"]
+				}
+			}
+		},
 		"API.AI.AiSource": {
 			"description": "A reply while it is arriving: what a model that streams gives AiReply->Streaming. The models of this library that stream read their connection through one; a model of your own does the same. It is read by one thread.",
 			"functions": {
@@ -1108,6 +1169,118 @@
 				},
 				"Next": {
 					"descriptions": ["**Waits for the next piece: a text, thinking, tool call or media part**\n\n```method : public : virutal : Next() ~ AiPart```\n\n\n\nreturn: AiPart"]
+				}
+			}
+		},
+		"API.AI.AiSpeech": {
+			"description": "The speech a synthesizer made; or, for a call that failed, why. Check IsOk() first.",
+			"functions": {
+				"Failed": {
+					"descriptions": ["**The result of a call that failed**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiSpeech```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiSpeech"]
+				},
+				"GetAudio": {
+					"descriptions": ["**Gets the speech**\n\n```method : public : GetAudio() ~ AiAudio```\n\n\n\nreturn: AiAudio"]
+				},
+				"GetDropped": {
+					"descriptions": ["**Gets what a lenient call left out**\n\n```method : public : GetDropped() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetElapsedMs": {
+					"descriptions": ["**Gets how long the call took**\n\n```method : public : GetElapsedMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetId": {
+					"descriptions": ["**Gets the reply's id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetInputTokens": {
+					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetModel": {
+					"descriptions": ["**Gets the model that answered**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetOutputTokens": {
+					"descriptions": ["**Gets the tokens written**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetRaw": {
+					"descriptions": ["**Gets the provider's answer, for a provider that answers in JSON**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetVoice": {
+					"descriptions": ["**Gets the voice that spoke: the one asked for, or the adapter's default when it had to send one**\n\n```method : public : GetVoice() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a call that worked**\n\n```New(audio:AiAudio)```\n\n\n\naudio: AiAudio"]
+				},
+				"SetRaw": {
+					"descriptions": ["**Keeps the provider's answer**\n\n```method : public : SetRaw(raw:JsonElement) ~ Nil```\n\n\n\nraw: JsonElement\n\nreturn: Nil"]
+				},
+				"SetServed": {
+					"descriptions": ["**Says which model answered**\n\n```method : public : SetServed(model:String, id:String) ~ Nil```\n\n\n\nmodel: String\n\nid: String\n\nreturn: Nil"]
+				},
+				"SetUsage": {
+					"descriptions": ["**Sets the tokens the call used**\n\n```method : public : SetUsage(input_tokens:Int, output_tokens:Int) ~ Nil```\n\n\n\ninput_tokens: Int\n\noutput_tokens: Int\n\nreturn: Nil"]
+				},
+				"SetVoice": {
+					"descriptions": ["**Says which voice spoke**\n\n```method : public : SetVoice(voice:String) ~ Nil```\n\n\n\nvoice: String\n\nreturn: Nil"]
+				}
+			}
+		},
+		"API.AI.AiSpeechRequest": {
+			"description": "What to say and how. A synthesizer takes only what it can do: a call that asks for more fails with kind UNSUPPORTED and nothing is sent, unless SetLenient(true).",
+			"functions": {
+				"Get": {
+					"descriptions": ["**Gets a provider setting added with Set**\n\n```method : public : Get(name:String) ~ JsonElement```\n\n\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"GetFormat": {
+					"descriptions": ["**Gets the format asked for**\n\n```method : public : GetFormat() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetInstructions": {
+					"descriptions": ["**Gets how to say it**\n\n```method : public : GetInstructions() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetNames": {
+					"descriptions": ["**Gets the names of the provider settings added with Set**\n\n```method : public : GetNames() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetSeed": {
+					"descriptions": ["**Gets the seed**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSpeed": {
+					"descriptions": ["**Gets the speed**\n\n```method : public : GetSpeed() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets what to say**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetVoice": {
+					"descriptions": ["**Gets the voice**\n\n```method : public : GetVoice() ~ String```\n\n\n\nreturn: String"]
+				},
+				"HasSeed": {
+					"descriptions": ["**Says whether a seed was set**\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"HasSpeed": {
+					"descriptions": ["**Says whether a speed was set**\n\n```method : public : HasSpeed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsLenient": {
+					"descriptions": ["**Says whether unsupported settings are left out**\n\n```method : public : IsLenient() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(text:String)```\n\n\n\ntext: String"]
+				},
+				"Set": {
+					"descriptions": ["**Adds a setting of the provider's own, sent as it is**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiSpeechRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiSpeechRequest"]
+				},
+				"SetFormat": {
+					"descriptions": ["**Names the format of the audio: \"wav\" (the default), \"pcm\", \"mp3\", \"opus\", \"aac\" or \"flac\", of which a provider makes some**\n\n```method : public : SetFormat(format:String) ~ AiSpeechRequest```\n\n\n\nformat: String\n\nreturn: AiSpeechRequest"]
+				},
+				"SetInstructions": {
+					"descriptions": ["**Says how to say it, i.e. \"cheerful and slow\"**\n\n```method : public : SetInstructions(instructions:String) ~ AiSpeechRequest```\n\n\n\ninstructions: String\n\nreturn: AiSpeechRequest"]
+				},
+				"SetLenient": {
+					"descriptions": ["**Leaves out what a synthesizer does not support in place of failing the call; the reply's GetDropped lists what was left out**\n\n```method : public : SetLenient(lenient:Bool) ~ AiSpeechRequest```\n\n\n\nlenient: Bool\n\nreturn: AiSpeechRequest"]
+				},
+				"SetSeed": {
+					"descriptions": ["**Sets the seed of the sampling**\n\n```method : public : SetSeed(seed:Int) ~ AiSpeechRequest```\n\n\n\nseed: Int\n\nreturn: AiSpeechRequest"]
+				},
+				"SetSpeed": {
+					"descriptions": ["**Sets how fast to speak**\n\n```method : public : SetSpeed(speed:Float) ~ AiSpeechRequest```\n\n\n\nspeed: Float\n\nreturn: AiSpeechRequest"]
+				},
+				"SetVoice": {
+					"descriptions": ["**Names the voice**\n\n```method : public : SetVoice(voice:String) ~ AiSpeechRequest```\n\n\n\nvoice: String\n\nreturn: AiSpeechRequest"]
 				}
 			}
 		},
@@ -1157,6 +1330,41 @@
 				},
 				"Next": {
 					"descriptions": ["**Gets the next piece**\n\n```method : public : Next() ~ AiPart```\n\n\n\nreturn: AiPart"]
+				}
+			}
+		},
+		"API.AI.AiSynthesizer": {
+			"description": "A speech synthesizer: text in, speech out. AiModels->OpenSynthesizer opens a provider's, and a library makes its own by extending this class (GetName, GetSettings and Exchange). The calls are recorded and replayed by an AiLog, as a model's are; a log holds the speech itself, 96 KB a second for 24 kHz mono.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Makes one call: this is what a library writes, and Speak is what a program calls**\n\n```method : private : virutal : Exchange(request:AiSpeechRequest) ~ AiSpeech```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: AiSpeech"]
+				},
+				"GetEndpoint": {
+					"descriptions": ["**Gets where requests go**\n\n```method : public : GetEndpoint() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"GetLog": {
+					"descriptions": ["**Gets the log**\n\n```method : public : GetLog() ~ AiLog```\n\n\n\nreturn: AiLog"]
+				},
+				"GetName": {
+					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the speech is made with besides the request: the provider, the model and the settings, as one line of JSON, never a key; or Nil for the provider's name alone. A recording keeps it and a replay compares it.**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a synthesizer that takes text alone**\n\n```New()```\n\n", "**Constructor for a synthesizer that takes more**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
+				},
+				"SetEndpoint": {
+					"descriptions": ["**Sets where requests go, as AiModel->SetEndpoint does: the address, certificate, headers, timeout and retries, and the key when the endpoint has one**\n\n```method : public : SetEndpoint(endpoint:AiEndpoint) ~ AiSynthesizer```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiSynthesizer"]
+				},
+				"SetLog": {
+					"descriptions": ["**Records the calls that follow in a log, or replays them from it**\n\n```method : public : SetLog(log:AiLog) ~ AiSynthesizer```\n\n\n\nlog: AiLog\n\nreturn: AiSynthesizer"]
+				},
+				"Speak": {
+					"descriptions": ["**Speaks a text**\n\n```method : public : Speak(text:String) ~ AiSpeech```\n\n\n\ntext: String\n\nreturn: AiSpeech", "**Speaks as asked**\n\n```method : public : Speak(request:AiSpeechRequest) ~ AiSpeech```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: AiSpeech"]
+				},
+				"Supports": {
+					"descriptions": ["**Says whether the synthesizer takes a thing that only some do: voice, instructions, speed, format (one other than WAV), seed, or \"set:name\" for a setting added with Set (\"set\" takes any). A call that asks for one it does not take fails with kind UNSUPPORTED.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -1230,6 +1438,192 @@
 				},
 				"SetTextInput": {
 					"descriptions": ["**Makes the tool take free text in place of JSON arguments: a custom tool. A call of it has the arguments {\"input\": the text} (AiToolCall->GetInput), and the tool's schema becomes that of such arguments. It is sent only by a model that supports \"grammar_tools\".**\n\n```method : public : SetTextInput() ~ AiToolSpec```\n\n\n\nreturn: AiToolSpec"]
+				}
+			}
+		},
+		"API.AI.AiTranscribeRequest": {
+			"description": "What to transcribe and how. A transcriber takes only what it can do: a call that asks for more fails with kind UNSUPPORTED and nothing is sent, unless SetLenient(true).",
+			"functions": {
+				"Get": {
+					"descriptions": ["**Gets a provider setting added with Set**\n\n```method : public : Get(name:String) ~ JsonElement```\n\n\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"GetAudio": {
+					"descriptions": ["**Gets the recording**\n\n```method : public : GetAudio() ~ AiAudio```\n\n\n\nreturn: AiAudio"]
+				},
+				"GetKeywords": {
+					"descriptions": ["**Gets the words that may occur**\n\n```method : public : GetKeywords() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetLanguage": {
+					"descriptions": ["**Gets the language that is spoken**\n\n```method : public : GetLanguage() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetNames": {
+					"descriptions": ["**Gets the names of the provider settings added with Set**\n\n```method : public : GetNames() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetPrompt": {
+					"descriptions": ["**Gets the prompt**\n\n```method : public : GetPrompt() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSeed": {
+					"descriptions": ["**Gets the seed**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTemperature": {
+					"descriptions": ["**Gets the temperature**\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetTimestamps": {
+					"descriptions": ["**Gets which times are asked for**\n\n```method : public : GetTimestamps() ~ AiTranscribeRequest-&gt;Timestamps```\n\n\n\nreturn: AiTranscribeRequest-&gt;Timestamps"]
+				},
+				"HasSeed": {
+					"descriptions": ["**Says whether a seed was set**\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"HasTemperature": {
+					"descriptions": ["**Says whether a temperature was set**\n\n```method : public : HasTemperature() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsLenient": {
+					"descriptions": ["**Says whether unsupported settings are left out**\n\n```method : public : IsLenient() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsTranslate": {
+					"descriptions": ["**Says whether a translation into English is asked for**\n\n```method : public : IsTranslate() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(audio:AiAudio)```\n\n\n\naudio: AiAudio"]
+				},
+				"Set": {
+					"descriptions": ["**Adds a setting of the provider's own, sent as it is**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiTranscribeRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetKeywords": {
+					"descriptions": ["**Names words that may occur, such as product names, so that they are spelled right**\n\n```method : public : SetKeywords(keywords:String[]) ~ AiTranscribeRequest```\n\n\n\nkeywords: String[]\n\nreturn: AiTranscribeRequest", "**Names words that may occur**\n\n```method : public : SetKeywords(keywords:Vector&lt;String&gt;) ~ AiTranscribeRequest```\n\n\n\nkeywords: Vector&lt;String&gt;\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetLanguage": {
+					"descriptions": ["**Says which language is spoken**\n\n```method : public : SetLanguage(language:String) ~ AiTranscribeRequest```\n\n\n\nlanguage: String\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetLenient": {
+					"descriptions": ["**Leaves out what a transcriber does not support in place of failing the call; the transcript's GetDropped lists what was left out**\n\n```method : public : SetLenient(lenient:Bool) ~ AiTranscribeRequest```\n\n\n\nlenient: Bool\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetPrompt": {
+					"descriptions": ["**Says what the recording is about, to guide the words chosen**\n\n```method : public : SetPrompt(prompt:String) ~ AiTranscribeRequest```\n\n\n\nprompt: String\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetSeed": {
+					"descriptions": ["**Sets the seed of the sampling**\n\n```method : public : SetSeed(seed:Int) ~ AiTranscribeRequest```\n\n\n\nseed: Int\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ AiTranscribeRequest```\n\n\n\ntemperature: Float\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetTimestamps": {
+					"descriptions": ["**Asks for times: NONE (the default), SEGMENT or WORD, which gives those of the segments too**\n\n```method : public : SetTimestamps(timestamps:AiTranscribeRequest-&gt;Timestamps) ~ AiTranscribeRequest```\n\n\n\ntimestamps: AiTranscribeRequest-&gt;Timestamps\n\nreturn: AiTranscribeRequest"]
+				},
+				"SetTranslate": {
+					"descriptions": ["**Asks for the words in English, whatever language is spoken**\n\n```method : public : SetTranslate(translate:Bool) ~ AiTranscribeRequest```\n\n\n\ntranslate: Bool\n\nreturn: AiTranscribeRequest"]
+				}
+			}
+		},
+		"API.AI.AiTranscriber": {
+			"description": "A speech recognizer: audio in, text out. AiModels->OpenTranscriber opens a provider's, and a library makes its own by extending this class (GetName, GetSettings and Exchange). The calls are recorded and replayed by an AiLog, as a model's are.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Makes one call: this is what a library writes, and Transcribe is what a program calls**\n\n```method : private : virutal : Exchange(request:AiTranscribeRequest) ~ AiTranscript```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: AiTranscript"]
+				},
+				"GetEndpoint": {
+					"descriptions": ["**Gets where requests go**\n\n```method : public : GetEndpoint() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"GetLog": {
+					"descriptions": ["**Gets the log**\n\n```method : public : GetLog() ~ AiLog```\n\n\n\nreturn: AiLog"]
+				},
+				"GetName": {
+					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what transcripts are made with besides the request: the provider, the model and the settings, as one line of JSON, never a key; or Nil for the provider's name alone. A recording keeps it and a replay compares it.**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a transcriber that takes audio alone**\n\n```New()```\n\n", "**Constructor for a transcriber that takes more**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
+				},
+				"SetEndpoint": {
+					"descriptions": ["**Sets where requests go, as AiModel->SetEndpoint does: the address, certificate, headers, timeout and retries, and the key when the endpoint has one**\n\n```method : public : SetEndpoint(endpoint:AiEndpoint) ~ AiTranscriber```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiTranscriber"]
+				},
+				"SetLog": {
+					"descriptions": ["**Records the calls that follow in a log, or replays them from it**\n\n```method : public : SetLog(log:AiLog) ~ AiTranscriber```\n\n\n\nlog: AiLog\n\nreturn: AiTranscriber"]
+				},
+				"Supports": {
+					"descriptions": ["**Says whether the transcriber takes a thing that only some do: language, prompt, keywords, timestamps, word_timestamps, translate, temperature, seed, or \"set:name\" for a setting added with Set (\"set\" takes any). A call that asks for one it does not take fails with kind UNSUPPORTED.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
+				},
+				"Transcribe": {
+					"descriptions": ["**Transcribes a recording**\n\n```method : public : Transcribe(audio:AiAudio) ~ AiTranscript```\n\n\n\naudio: AiAudio\n\nreturn: AiTranscript", "**Transcribes a recording as asked**\n\n```method : public : Transcribe(request:AiTranscribeRequest) ~ AiTranscript```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: AiTranscript"]
+				}
+			}
+		},
+		"API.AI.AiTranscript": {
+			"description": "What a transcriber heard; or, for a call that failed, why. Check IsOk() first.",
+			"functions": {
+				"AddSegment": {
+					"descriptions": ["**Adds a segment, in the order they are said**\n\n```method : public : AddSegment(segment:AiSegment) ~ Nil```\n\n\n\nsegment: AiSegment\n\nreturn: Nil"]
+				},
+				"AddWord": {
+					"descriptions": ["**Adds a word, in the order they are said**\n\n```method : public : AddWord(word:AiSegment) ~ Nil```\n\n\n\nword: AiSegment\n\nreturn: Nil"]
+				},
+				"Failed": {
+					"descriptions": ["**The result of a call that failed**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiTranscript```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiTranscript"]
+				},
+				"GetDropped": {
+					"descriptions": ["**Gets what a lenient call left out**\n\n```method : public : GetDropped() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetDurationMs": {
+					"descriptions": ["**Gets the length of the recording**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetElapsedMs": {
+					"descriptions": ["**Gets how long the call took**\n\n```method : public : GetElapsedMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetId": {
+					"descriptions": ["**Gets the reply's id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetInputTokens": {
+					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetInstruction": {
+					"descriptions": ["**Gets the instruction a chat model was asked to transcribe with, for a transcriber that is one (GeminiTranscriber)**\n\n```method : public : GetInstruction() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLanguage": {
+					"descriptions": ["**Gets the language of the speech as a short code, such as \"en\", whichever provider heard it. A value with no code that is known here is returned as it came.**\n\n```method : public : GetLanguage() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetModel": {
+					"descriptions": ["**Gets the model that answered**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetOutputTokens": {
+					"descriptions": ["**Gets the tokens written**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetRaw": {
+					"descriptions": ["**Gets the provider's answer as it was sent**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetSegments": {
+					"descriptions": ["**Gets the segments, when times were asked for**\n\n```method : public : GetSegments() ~ Vector&lt;AiSegment&gt;```\n\n\n\nreturn: Vector&lt;AiSegment&gt;"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets what was heard**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetWords": {
+					"descriptions": ["**Gets the words, when word times were asked for**\n\n```method : public : GetWords() ~ Vector&lt;AiSegment&gt;```\n\n\n\nreturn: Vector&lt;AiSegment&gt;"]
+				},
+				"IsLanguageDetected": {
+					"descriptions": ["**Says whether the model found the language itself**\n\n```method : public : IsLanguageDetected() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a call that worked: set what was heard with SetText and the rest**\n\n```New()```\n\n"]
+				},
+				"SetDurationMs": {
+					"descriptions": ["**Sets the length of the recording**\n\n```method : public : SetDurationMs(duration_ms:Int) ~ Nil```\n\n\n\nduration_ms: Int\n\nreturn: Nil"]
+				},
+				"SetLanguage": {
+					"descriptions": ["**Sets the language of the speech. A name a provider sends (\"english\") is kept as its code (\"en\")**\n\n```method : public : SetLanguage(language:String, detected:Bool) ~ Nil```\n\n\n\nlanguage: String\n\ndetected: Bool\n\nreturn: Nil"]
+				},
+				"SetRaw": {
+					"descriptions": ["**Keeps the provider's answer**\n\n```method : public : SetRaw(raw:JsonElement) ~ Nil```\n\n\n\nraw: JsonElement\n\nreturn: Nil"]
+				},
+				"SetServed": {
+					"descriptions": ["**Says which model answered**\n\n```method : public : SetServed(model:String, id:String) ~ Nil```\n\n\n\nmodel: String\n\nid: String\n\nreturn: Nil"]
+				},
+				"SetText": {
+					"descriptions": ["**Sets what was heard**\n\n```method : public : SetText(text:String) ~ Nil```\n\n\n\ntext: String\n\nreturn: Nil"]
+				},
+				"SetUsage": {
+					"descriptions": ["**Sets the tokens the call used**\n\n```method : public : SetUsage(input_tokens:Int, output_tokens:Int) ~ Nil```\n\n\n\ninput_tokens: Int\n\noutput_tokens: Int\n\nreturn: Nil"]
 				}
 			}
 		},
@@ -1370,6 +1764,72 @@
 				}
 			}
 		},
+		"API.AI.GeminiSynthesizer": {
+			"description": "Speaks with a Gemini speech model, over the Interactions API. The key is found as GeminiModel finds it.\n\nThe voice is \"Kore\" unless the request names one of Gemini's voices. It takes a voice, instructions (the style to say it in), a seed, the formats wav (the default), pcm (24 kHz), mp3 and opus, and Set, whose members join the request body. It takes no speed: ask for one in the instructions. The service is told not to keep the request.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiSpeechRequest) ~ JsonElement```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the text and reads the audio**\n\n```method : private : Exchange(request:AiSpeechRequest) ~ AiSpeech```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: AiSpeech"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the speech is made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				}
+			}
+		},
+		"API.AI.GeminiTranscriber": {
+			"description": "Transcribes with a Gemini chat model: the recording goes with a fixed instruction to write down what is said. It is a chat model that follows the instruction, not a speech recognition service: it can leave words out, reword them or answer something it hears, and it gives no timestamps. AiTranscript->GetInstruction says what it was told, and a log keeps it. The key is found as GeminiModel finds it.\n\nIt takes a language, a prompt, keywords (all added to the instruction), a temperature, a seed and Set.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Sends the recording with the instruction and reads the answer**\n\n```method : private : Exchange(request:AiTranscribeRequest) ~ AiTranscript```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: AiTranscript"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what transcripts are made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Instruction": {
+					"descriptions": ["**Gets the instruction a request is sent with**\n\n```method : public : Instruction(request:AiTranscribeRequest) ~ String```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				}
+			}
+		},
+		"API.AI.LocalSynthesizer": {
+			"description": "A voice model in a folder on this machine, Phonon 31M English, as an AiSynthesizer of API.AI: it runs on the CPU through ONNX Runtime with API.LocalModels' VoiceSynthesizer, and nothing is sent anywhere. Compile with -lib ai_api_local.\n\nWhat it takes of an AiSpeechRequest: the voice, by its id or name; a seed, which gives the same audio for a text and voice on the same ONNX Runtime and thread count; the format \"wav\", the default, or \"pcm\"; and Set(\"temperature\", value), how much the speech varies from 0 to 4. Instructions and a speed are UNSUPPORTED. The model speaks English only. An endpoint does not apply: a call with one set fails.\n\nA request that names no voice is spoken in the folder's default.bin; a folder without one needs a voice named. The reply's raw JSON has the seed the noise came from, the frames, and \"capped\", true when a sentence reached the model's length limit and was cut there.\n\nCalls are taken one at a time: threads can share a synthesizer. Close it when it is no longer needed.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the model. A call afterwards fails.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the folder did not open.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetNormalizer": {
+					"descriptions": ["**The text normaliser the text passes through before it is spoken, to turn it off or to read dates day first.**\n\n```method : public : GetNormalizer() ~ TextNormalizer```\n\n\n\nreturn: TextNormalizer"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says which model and defaults a call is made with: \"identity\" holds the SHA-256 of the two graphs, the files they name for their weights, the files that describe the model, and the voices. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the folder opened, the identity says so.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetVoices": {
+					"descriptions": ["**The voices of the folder.**\n\n```method : public : GetVoices() ~ Vector&lt;VoiceInfo&gt;```\n\n\n\nreturn: Vector&lt;VoiceInfo&gt;"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the folder opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the voice model of a folder. Test IsOpen before using it; a folder that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the voice model of a folder with VoiceSynthesizer's session settings.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				}
+			}
+		},
 		"API.AI.LocalTextModel": {
 			"description": "A text model in a folder on this machine, such as Phi-3 Mini or Qwen2.5 in ONNX form, as an AiModel: Generate, Stream, AiChat, StructuredCall, AiLog and API.Agent use it as they use a provider's model. It runs through ONNX Runtime with API.LocalModels' TextGenerator; nothing is sent anywhere. Compile with -lib ai_api_local (the alias",
 			"functions": {
@@ -1405,6 +1865,26 @@
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ LocalTextModel```\n\n\n\ntemperature: Float\n\nreturn: LocalTextModel"]
+				}
+			}
+		},
+		"API.AI.LocalTranscriber": {
+			"description": "A Whisper model in a folder on this machine, as an AiTranscriber of API.AI: it runs on the CPU through ONNX Runtime with API.LocalModels' SpeechRecognizer, which says which folders it reads, and nothing is sent anywhere. Compile with -lib ai_api_local.\n\nWhat it takes of an AiTranscribeRequest: the language; translation into English; segment times; a temperature from 0 to 2, above which each token is drawn; a seed for those draws; and Set(\"deadline_ms\", value), the most milliseconds the call may take (0 for no limit, not counting a wait for another thread's call). A prompt, keywords and word times are UNSUPPORTED. So are a language the model does not know and, on an English-only model, translation and any language but \"en\". An endpoint does not apply: a call with one set fails.\n\nThe audio is a WAV, FLAC or MP3 file, or raw samples (AiAudio->Pcm). Audio that cannot be read is CONFIG, a call past its deadline TIMEOUT, and a run of the model that fails PROTOCOL.\n\nThe text is what was heard, without the space Whisper puts before the first word. With no language named, a multilingual model detects it. The segments are given when the request asks for times; each has its average log probability and the probability that it holds no speech. Nothing is dropped as silence, and silence can be heard as a stray word: judge a segment by those two scores. The reply's raw JSON has \"windows\", the 30 second windows run, with \"language_probability\" for a detected language and \"seed\" for a temperature above 0.\n\nCalls are taken one at a time: threads can share a transcriber. Close it when it is no longer needed.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the model. A call afterwards fails.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the folder did not open.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says which model a call is made with: \"identity\" holds the SHA-256 of the two graphs, the files they name for their weights and the files that describe the model. They are read once, the first time this is asked, which is when a call is recorded or replayed; if one had changed by then since the folder opened, the identity says so.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the folder opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the Whisper model of a folder. Test IsOpen before using it; a folder that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the Whisper model of a folder with SpeechRecognizer's settings: \"encoder\" and \"decoder\" name the graphs, relative to the folder; every other entry is a session option.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				}
 			}
 		},
@@ -1481,6 +1961,61 @@
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ OllamaModel```\n\n\n\ntemperature: Float\n\nreturn: OllamaModel"]
+				}
+			}
+		},
+		"API.AI.OllamaSynthesizer": {
+			"description": "Speaks with an Ollama server's OpenAI compatible /v1/audio/speech, with a speech model. It takes a voice (else the model's own), the formats wav (the default) and pcm (24 kHz) and Set. The key is found as OllamaTranscriber finds it.",
+			"functions": {
+				"Add": {
+					"descriptions": ["**Appends text to a buffer**\n\n```function : Add(buffer:String, value:String) ~ Nil```\n\n\n\nbuffer: String\n\nvalue: String\n\nreturn: Nil"]
+				},
+				"BoolOf": {
+					"descriptions": ["**Reads a member of a JSON object as a boolean**\n\n```function : BoolOf(json:JsonElement, name:String) ~ Bool```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Bool"]
+				},
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiSpeechRequest) ~ JsonElement```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the text and reads the audio**\n\n```method : private : Exchange(request:AiSpeechRequest) ~ AiSpeech```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: AiSpeech"]
+				},
+				"FloatOf": {
+					"descriptions": ["**Reads a member of a JSON object as a float**\n\n```function : FloatOf(json:JsonElement, name:String) ~ Float```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Float"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the speech is made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IntOf": {
+					"descriptions": ["**Reads a member of a JSON object as an integer**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				},
+				"Strings": {
+					"descriptions": ["**Reads a JSON array as a list of text values; entries that are Nil or null are skipped**\n\n```function : Strings(elem:JsonElement) ~ Vector&lt;String&gt;```\n\n\n\nelem: JsonElement\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"Text": {
+					"descriptions": ["**Reads a JSON value as text: a string as is, any other value in its JSON form**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Reads a member of a JSON object as text**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
+				}
+			}
+		},
+		"API.AI.OllamaTranscriber": {
+			"description": "Transcribes with an Ollama server's OpenAI compatible /v1/audio/transcriptions, with a speech or an audio capable model. The server takes WAV: other audio is refused before it is sent. It takes a language, a prompt, a temperature and Set. The server on this machine wants no key; Ollama Cloud's is the endpoint's, else OLLAMA_API_KEY, which goes to https://ollama.com alone.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Sends the recording and reads the answer**\n\n```method : private : Exchange(request:AiTranscribeRequest) ~ AiTranscript```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: AiTranscript"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what transcripts are made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
 				}
 			}
 		},
@@ -1571,6 +2106,43 @@
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature; unset by default because some models only accept their own**\n\n```method : public : SetTemperature(temperature:Float) ~ OpenAIModel```\n\n\n\ntemperature: Float\n\nreturn: OpenAIModel"]
+				}
+			}
+		},
+		"API.AI.OpenAISynthesizer": {
+			"description": "Speaks with OpenAI's speech endpoint (POST /audio/speech) and with servers that speak it. OpenAI has announced that its own speech models shut down on 2027-01-06, so after that date this is for compatible servers. The key is found as OpenAITranscriber finds it.\n\nThe voice is \"alloy\" unless the request names one, since the endpoint wants one. It takes a voice, instructions, a speed (0.25 to 4), the formats wav (the default), pcm (24 kHz), mp3, opus, aac and flac, and Set.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiSpeechRequest) ~ JsonElement```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the text and reads the audio**\n\n```method : private : Exchange(request:AiSpeechRequest) ~ AiSpeech```\n\n\n\nrequest: AiSpeechRequest\n\nreturn: AiSpeech"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the speech is made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				}
+			}
+		},
+		"API.AI.OpenAITranscriber": {
+			"description": "Transcribes with OpenAI's service (POST /audio/transcriptions) and with servers that speak it. The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory; those two are used only for https://api.openai.com, so for a compatible server pass the key or set it on the endpoint. The recording is at most 25 MB at OpenAI.\n\nIt takes a language, a prompt and a temperature (0 to 1); a gpt-transcribe model takes keywords and no timestamps, and a whisper model, or a compatible server's own, takes segment and word timestamps. It translates nothing. AiTranscribeRequest->Set adds other form fields.\n\nOpenAI has announced that whisper-1 and the gpt-4o transcription models shut down on 2027-02-26.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Sends the recording and reads the answer**\n\n```method : private : Exchange(request:AiTranscribeRequest) ~ AiTranscript```\n\n\n\nrequest: AiTranscribeRequest\n\nreturn: AiTranscript"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what transcripts are made with**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
 				}
 			}
 		},
@@ -4504,6 +5076,131 @@
 				}
 			}
 		},
+		"API.LocalModels.SpeechOptions": {
+			"description": "How a SpeechRecognizer transcribes. A new one detects the language, writes what was said in that language, gives timestamps and is greedy: the same audio gives the same text. There is no prompt and no list of words to listen for, and the text of one 30 second window is not fed to the next.",
+			"functions": {
+				"SetDeadlineMs": {
+					"descriptions": ["**The most time a call may take. It is looked at between tokens and windows, so a call can run over by the time of one of them. A call that runs out of time fails.**\n\n```method : public : SetDeadlineMs(deadline_ms:Int) ~ SpeechOptions```\n\n\n\ndeadline_ms: Int\n\nreturn: SpeechOptions"]
+				},
+				"SetLanguage": {
+					"descriptions": ["**The language that is spoken, as Whisper's code for it (\"en\", \"fr\"); without it a multilingual model detects it from the first 30 seconds. An English-only model takes \"en\" only.**\n\n```method : public : SetLanguage(language:String) ~ SpeechOptions```\n\n\n\nlanguage: String\n\nreturn: SpeechOptions"]
+				},
+				"SetSeed": {
+					"descriptions": ["**The seed of the draws. The same seed, audio, model and ONNX Runtime give the same text.**\n\n```method : public : SetSeed(seed:Int) ~ SpeechOptions```\n\n\n\nseed: Int\n\nreturn: SpeechOptions"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Above 0, each token is drawn from the model's distribution in place of the likeliest being taken.**\n\n```method : public : SetTemperature(temperature:Float) ~ SpeechOptions```\n\n\n\ntemperature: Float\n\nreturn: SpeechOptions"]
+				},
+				"SetTimestamps": {
+					"descriptions": ["**Whether the model gives the times of its segments. Without them each 30 second window is one segment, and speech that a window cuts is cut there.**\n\n```method : public : SetTimestamps(timestamps:Bool) ~ SpeechOptions```\n\n\n\ntimestamps: Bool\n\nreturn: SpeechOptions"]
+				},
+				"SetTranslate": {
+					"descriptions": ["**Writes the speech in English, whatever language it is in. A multilingual model only.**\n\n```method : public : SetTranslate(translate:Bool) ~ SpeechOptions```\n\n\n\ntranslate: Bool\n\nreturn: SpeechOptions"]
+				}
+			}
+		},
+		"API.LocalModels.SpeechRecognizer": {
+			"description": "Turns speech into text with a Whisper model that runs on this machine, on the CPU.\n\nThe model folder is Hugging Face's Optimum layout, as the onnx-community repositories are: an encoder and a merged decoder (onnx/encoder_model.onnx and onnx/decoder_model_merged.onnx, or the files the \"encoder\" and \"decoder\" settings name, such as a quantized pair), with config.json, generation_config.json, preprocessor_config.json and tokenizer.json. Other exports (a decoder and a decoder_with_past, whisper.cpp, CTranslate2, PyTorch weights) are not read.\n\nThe audio is a WAV, FLAC or MP3 file, or raw PCM given through API.Onnx.AudioInput. Audio longer than 30 seconds is read window by window, each starting where the last timestamp of the one before said. There is no second attempt at a window at a higher temperature and nothing is skipped as silence: each segment carries the scores a program needs to judge it. Word timestamps are not given.\n\nA recognizer may be used by several threads; they take turns.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the sessions.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the folder did not open.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetExecutionProvider": {
+					"descriptions": ["**The execution provider the sessions were asked to run on.**\n\n```method : public : GetExecutionProvider() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetIdentity": {
+					"descriptions": ["**What a log records to say which model ran: \"sha256\", the hash of each of the folder's files that the model is made of, and for a model ModelCache fetched its \"repo\", \"commit\" and the two graphs. A file that has changed since the model opened is left out and \"changed\" is true. The hashes are taken on the first call, which reads the whole model.**\n\n```method : public : GetIdentity() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetLanguages": {
+					"descriptions": ["**The codes of the languages the model knows.**\n\n```method : public : GetLanguages() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"GetMelBins": {
+					"descriptions": ["**The model's mel bins.**\n\n```method : public : GetMelBins() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsMultilingual": {
+					"descriptions": ["**Whether the model knows languages besides English, and can translate into it.**\n\n```method : public : IsMultilingual() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the folder opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"encoder\" and \"decoder\" name the graphs, relative to the folder; every other entry is a session option (see API.Onnx.Session), such as \"intra_op_threads\". The provider is the CPU unless \"ep\" says otherwise, and the CPU is the only one these classes have been tested on.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"Transcribe": {
+					"descriptions": ["**Transcribes a WAV, FLAC or MP3 file with the default options.**\n\n```method : public : Transcribe(audio:Byte[]) ~ SpeechTranscript```\n\n\n\naudio: Byte[]\n\nreturn: SpeechTranscript", "**Transcribes a WAV, FLAC or MP3 file.**\n\n```method : public : Transcribe(audio:Byte[], options:SpeechOptions) ~ SpeechTranscript```\n\n\n\naudio: Byte[]\n\noptions: SpeechOptions\n\nreturn: SpeechTranscript", "**Transcribes audio that is already decoded, as raw PCM is. The audio stays open.**\n\n```method : public : Transcribe(audio:AudioInput, options:SpeechOptions) ~ SpeechTranscript```\n\n\n\naudio: AudioInput\n\noptions: SpeechOptions\n\nreturn: SpeechTranscript"]
+				}
+			}
+		},
+		"API.LocalModels.SpeechSegment": {
+			"description": "One stretch of speech in a SpeechTranscript: with timestamps, what the model marked with a start and an end; without them, one 30 second window.",
+			"functions": {
+				"GetAverageLogProbability": {
+					"descriptions": ["**The average log probability of the tokens of the window the segment is in, Whisper's avg_logprob: 0 or less, and below about -1 the text is doubtful.**\n\n```method : public : GetAverageLogProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetEndMs": {
+					"descriptions": ["**When the segment ends, from the start of the audio.**\n\n```method : public : GetEndMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetNoSpeechProbability": {
+					"descriptions": ["**The probability the model gave to the window the segment is in holding no speech, from 0 to 1; -1 when the model has no such token. Nothing is left out for it: a program that wants silence dropped can drop segments where this is high (openai/whisper takes above 0.6 with an average log probability below -1).**\n\n```method : public : GetNoSpeechProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetStartMs": {
+					"descriptions": ["**When the segment starts, from the start of the audio.**\n\n```method : public : GetStartMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetText": {
+					"descriptions": ["**What was said, with the space Whisper puts before a word. Empty for a stretch in which the model wrote nothing.**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetTokenIds": {
+					"descriptions": ["**The token ids the model gave for the segment, its timestamps among them; none for a segment whose text is empty.**\n\n```method : public : GetTokenIds() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				}
+			}
+		},
+		"API.LocalModels.SpeechTranscript": {
+			"description": "What a SpeechRecognizer heard. Test IsOk first.",
+			"functions": {
+				"GetDurationMs": {
+					"descriptions": ["**The length of the audio.**\n\n```method : public : GetDurationMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetFailure": {
+					"descriptions": ["**The kind of failure.**\n\n```method : public : GetFailure() ~ SpeechTranscript-&gt;Failure```\n\n\n\nreturn: SpeechTranscript-&gt;Failure"]
+				},
+				"GetLanguage": {
+					"descriptions": ["**Whisper's code for the language that was spoken (\"en\", \"fr\").**\n\n```method : public : GetLanguage() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLanguageProbability": {
+					"descriptions": ["**The probability of the detected language among the languages the model knows.**\n\n```method : public : GetLanguageProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetOutputTokens": {
+					"descriptions": ["**The tokens the model gave, end tokens and timestamps included.**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetPromptTokens": {
+					"descriptions": ["**The tokens of the prompts, over all the windows.**\n\n```method : public : GetPromptTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSeed": {
+					"descriptions": ["**The seed of the draws, for a temperature above 0.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSegments": {
+					"descriptions": ["**The segments, in order. Their times never go past the audio's end by more than the model's own timestamps do.**\n\n```method : public : GetSegments() ~ Vector&lt;SpeechSegment&gt;```\n\n\n\nreturn: Vector&lt;SpeechSegment&gt;"]
+				},
+				"GetText": {
+					"descriptions": ["**Everything that was said, the segments' tokens read as one text, with the space Whisper puts before the first word.**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetWindows": {
+					"descriptions": ["**The 30 second windows that were run.**\n\n```method : public : GetWindows() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsLanguageDetected": {
+					"descriptions": ["**Whether the language was detected from the audio, not given by the caller or fixed by an English-only model.**\n\n```method : public : IsLanguageDetected() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsOk": {
+					"descriptions": ["**Whether the call worked.**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
+				}
+			}
+		},
 		"API.LocalModels.TextClassifier": {
 			"description": "Text classification with a fine-tuned BERT-family model, as Python's pipeline(\"text-classification\"): a sentiment model, a topic classifier, a malware classifier fine-tuned on Colab.\n\nThe model is a Hugging Face model folder (what save_pretrained writes, with an ONNX export beside it), or a Hub repository's files downloaded as they are:\n\n- the model: model.onnx, else onnx/model.onnx; or the file the \"model\" option names, relative to the folder;\n- the tokenizer: tokenizer.json (WordPiece), else vocab.txt with tokenizer_config.json's do_lower_case (true when absent, as BertTokenizer defaults);\n- the labels: config.json's id2label, else LABEL_0, LABEL_1, ...\n\nThe model's own signature decides what is sent: input_ids always, attention_mask and token_type_ids only when declared (DistilBERT and RoBERTa exports have no token_type_ids). The output is logits FP32[batch, labels].\n\nScores follow transformers: SIGMOID when config.json's problem_type is multi_label_classification or there is one label, else SOFTMAX. SetFunction overrides it.\n\nTexts longer than the maximum length are truncated, and the Prediction says so. The maximum length is the smallest of 512, the model's max_position_embeddings and the tokenizer's model_max_length, or the model's fixed sequence axis. Each batch is padded to its longest text. With an fp32 model a text's scores do not depend on which texts share its batch. With a dynamically quantized one (model_quantized.onnx, model_int8.onnx) they do, slightly: activations are quantized with a scale taken from the whole batch. SetBatchSize(1) gives what Python's pipeline gives one text at a time.\n\nWith no session options, the build's default provider runs the model, and the CPU when that provider cannot open it: see IsCpuFallback. Any option other than \"model\" is a session option, e.g. \"ep\" to \"cpu\".",
 			"functions": {
@@ -5895,17 +6592,6 @@
 				}
 			}
 		},
-		"API.Ollama.Audio": {
-			"description": "Speech synthesis and transcription over the server's OpenAI compatible /v1/audio endpoints, with a speech model (e.g. \"phonon\") or an audio capable one (e.g. \"gemma4\")",
-			"functions": {
-				"Speech": {
-					"descriptions": ["**Speaks a text, as a WAV file (16-bit, mono, 24 kHz) in the model's own voice**\n\n```function : Speech(endpoint:AiEndpoint, model:String, input:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nreturn: AiResult&lt;AiData&gt;", "**Speaks a text**\n\n```function : Speech(endpoint:AiEndpoint, model:String, input:String, voice:String, response_format:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nresponse_format: String\n\nreturn: AiResult&lt;AiData&gt;\n\n```\nspoken := Audio->Speech(AiEndpoint->Ollama(), \"phonon\", \"Good morning.\", \"default\", \"pcm\");\n```"]
-				},
-				"Transcribe": {
-					"descriptions": ["**Transcribes speech**\n\n```function : Transcribe(endpoint:AiEndpoint, model:String, file:File) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\nfile: File\n\nreturn: AiResult&lt;String&gt;", "**Transcribes speech, naming the language or giving a hint**\n\n```function : Transcribe(endpoint:AiEndpoint, model:String, file:File, language:String, prompt:String, response_format:String) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\nfile: File\n\nlanguage: String\n\nprompt: String\n\nresponse_format: String\n\nreturn: AiResult&lt;String&gt;\n\n```\nheard := Audio->Transcribe(AiEndpoint->Ollama(), \"gemma4:e2b\", file, \"de\", \"Names: Objeck\", Nil);\n```"]
-				}
-			}
-		},
 		"API.Ollama.Cloud": {
 			"description": "Ollama Cloud services: web search and fetch, usage and balance. Give them AiEndpoint->OllamaCloud() with a key (SetKey, or OLLAMA_API_KEY, which is read for https://ollama.com alone), or a gateway's endpoint.",
 			"functions": {
@@ -6411,7 +7097,7 @@
 			}
 		},
 		"API.Onnx.AudioInput": {
-			"description": "Audio decoded by the native library for a speech model: a WAV file or raw PCM becomes one channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a long recording never becomes a large Float[]. Features gives the log-mel input of one 30 second window of it, as Hugging Face's WhisperFeatureExtractor computes it.\n\nWAV files of integer samples (8, 16, 24 or 32 bits) and floating point samples (32 or 64) are read, of up to 32 channels, 1000 to 384000 Hz and 4 hours. Close frees the samples. Threads may read one object's features at once; none may be reading when it is closed.",
+			"description": "Audio decoded by the native library for a speech model: a WAV, FLAC or MP3 file or raw PCM becomes one channel at 16 kHz, resampled as torchaudio does it, and is held there, so that a long recording never becomes a large Float[]. Features gives the log-mel input of one 30 second window of it, as Hugging Face's WhisperFeatureExtractor computes it.\n\nWAV files of integer samples (8, 16, 24 or 32 bits) and floating point samples (32 or 64) are read, FLAC files and MP3 (MPEG Layer III) files. Every kind is held to 32 channels, 1000 to 384000 Hz and 4 hours. A FLAC or MP3 file of more than 10 minutes that decodes to over 1024 samples at 16 kHz for each of its bytes, as hours of digital silence can, is refused too. Ogg, Opus, M4A and AAC are not read. Close frees the samples. Threads may read one object's features at once; none may be reading when it is closed.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Frees the samples.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -6420,7 +7106,7 @@
 					"descriptions": ["**The log-mel features of the 30 seconds that start at a sample, the rest of the window silence where the audio ends first.**\n\n```method : public : Features(first:Int, mels:Int) ~ Tensor```\n\n\n\nfirst: Int\n\nmels: Int\n\nreturn: Tensor"]
 				},
 				"GetBits": {
-					"descriptions": ["**The source's sample size.**\n\n```method : public : GetBits() ~ Int```\n\n\n\nreturn: Int"]
+					"descriptions": ["**The source's sample size; 16 for MP3, which its decoder gives as 16 bit samples.**\n\n```method : public : GetBits() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetChannels": {
 					"descriptions": ["**The source's channels, which were averaged into one.**\n\n```method : public : GetChannels() ~ Int```\n\n\n\nreturn: Int"]
@@ -6444,7 +7130,7 @@
 					"descriptions": ["**Whether the audio was decoded and is held.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Decodes a WAV file. Test IsOpen before using it.**\n\n```New(wav:Byte[])```\n\n\n\nwav: Byte[]", "**Decodes raw PCM: the samples of a WAV file with no header, little-endian, the channels interleaved. Test IsOpen before using it.**\n\n```New(data:Byte[], rate:Int, channels:Int, bits:Int, is_float:Bool)```\n\n\n\ndata: Byte[]\n\nrate: Int\n\nchannels: Int\n\nbits: Int\n\nis_float: Bool"]
+					"descriptions": ["**Decodes a WAV, FLAC or MP3 file, told apart by how it starts. Test IsOpen before using it.**\n\n```New(wav:Byte[])```\n\n\n\nwav: Byte[]", "**Decodes raw PCM: the samples of a WAV file with no header, little-endian, the channels interleaved. Test IsOpen before using it.**\n\n```New(data:Byte[], rate:Int, channels:Int, bits:Int, is_float:Bool)```\n\n\n\ndata: Byte[]\n\nrate: Int\n\nchannels: Int\n\nbits: Int\n\nis_float: Bool"]
 				}
 			}
 		},
@@ -7027,13 +7713,19 @@
 			}
 		},
 		"API.Onnx.TokenGenerator": {
-			"description": "A text decoder run one token at a time, with the KV cache kept in the native library: the low level of API.LocalModels' TextGenerator, which is what a program should use. It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the context length are the caller's.\n\nA vision-language model's decoder takes embeddings in place of ids. Give the generator its embedding graph too, and start it with the FeatureRows of the pictures and the prompt's positions their rows belong to.\n\nThe graph says what it is fed: input_ids, and where it declares them attention_mask, position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a present.* output. A graph with any other input is refused, with the input's name.\n\nThe KV cache grows with the sequence. For a session opened with the \"kv_share_buffer\" setting, on the CPU or DirectML, it is written in place instead (see SharesKvBuffer): how a graph built for onnxruntime-genai's past_present_share_buffer keeps its cache on DirectML.",
+			"description": "A text decoder run one token at a time, with the KV cache kept in the native library: the low level of API.LocalModels' TextGenerator, which is what a program should use. It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the context length are the caller's.\n\nA vision-language model's decoder takes embeddings in place of ids. Give the generator its embedding graph too, and start it with the FeatureRows of the pictures and the prompt's positions their rows belong to.\n\nThe graph says what it is fed: input_ids, and where it declares them attention_mask, position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a present.* output. A graph with any other input is refused, with the input's name.\n\nA decoder with cross attention (Whisper's) takes encoder_hidden_states too: the rows of a FeatureRows made from the encoder, given to Start. Only the merged decoder of Optimum's layout is run, with use_cache_branch and caches of its own and of the encoder's values. API.LocalModels.SpeechRecognizer is the class that runs one.\n\nThe KV cache grows with the sequence. For a session opened with the \"kv_share_buffer\" setting, on the CPU or DirectML, it is written in place instead (see SharesKvBuffer): how a graph built for onnxruntime-genai's past_present_share_buffer keeps its cache on DirectML.",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Frees the KV cache. The session it was made on stays open.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetError": {
 					"descriptions": ["**Why the generator was not made, or why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLogProbability": {
+					"descriptions": ["**The log probability of the token Next gave last: the log softmax of the scores it was chosen from, after the repetition penalty and Whisper's rules, before the temperature. The average of these over a reply is what Whisper reports as avg_logprob.**\n\n```method : public : GetLogProbability() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetPromptProbabilities": {
+					"descriptions": ["**The probabilities the first pass of the sequence gave at its first position, before any rule: for a Whisper decoder whose prompt starts with <|startoftranscript|>, those of the language tokens and of <|nospeech|>. Only a decoder with cross attention keeps them, after the first Next.**\n\n```method : public : GetPromptProbabilities(ids:Int[]) ~ Float[]```\n\n\n\nids: Int[]\n\nreturn: Float[]"]
 				},
 				"GetSeed": {
 					"descriptions": ["**The seed of the draws: the one given, or the one drawn.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
@@ -7054,7 +7746,7 @@
 					"descriptions": ["**Whether the KV cache is written in place: the session was opened with the \"kv_share_buffer\" setting, on the CPU or DirectML, and the graph has a KV cache. Each past input and its present output are then one buffer, which is right only for a graph built for it (com.microsoft GroupQueryAttention, as onnxruntime-genai's model builder writes it). A graph whose KV length is fixed, as it is on DirectML, holds that many tokens of prompt and reply together: Start fails for a longer prompt, and Next when the buffer is full.**\n\n```method : public : SharesKvBuffer() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"Start": {
-					"descriptions": ["**Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nreturn: Bool", "**Starts a sequence with pictures in it, for a generator made with an embedding graph. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[], features:FeatureRows[], positions:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nfeatures: FeatureRows[]\n\npositions: Int[]\n\nreturn: Bool"]
+					"descriptions": ["**Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nreturn: Bool", "**Starts a sequence for a decoder with cross attention: the prompt's ids, and the encoder's output the decoder reads, copied into the generator (the FeatureRows may be closed after). The KV caches are emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[], encoded:FeatureRows) ~ Bool```\n\n\n\nids: Int[]\n\nencoded: FeatureRows\n\nreturn: Bool", "**Starts a sequence with pictures in it, for a generator made with an embedding graph. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[], features:FeatureRows[], positions:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nfeatures: FeatureRows[]\n\npositions: Int[]\n\nreturn: Bool"]
 				},
 				"UsesKvCache": {
 					"descriptions": ["**Whether a KV cache is used, so that each token is run by itself. Without one the whole sequence is run again for every token: for a graph with no cache, when it was turned off, and for a graph with GroupQueryAttention on DirectML that is not written in place (SharesKvBuffer), since a cache that grows would give wrong text there.**\n\n```method : public : UsesKvCache() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -7712,25 +8404,6 @@
 				},
 				"ToString": {
 					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.OpenAI.Audio.Speech": {
-			"description": "Text to speech. 'tts-1', 'tts-1-hd' and 'gpt-4o-mini-tts' shut down on 2027-01-06, and OpenAI names no replacement model for /audio/speech: its suggestion is the Realtime API (API.OpenAI.Realtime).",
-			"functions": {
-				"Speak": {
-					"descriptions": ["**Generates MP3 audio from the input text**\n\n```function : Speak(endpoint:AiEndpoint, model:String, input:String, voice:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nreturn: AiResult&lt;AiData&gt;\n\n```\n# a model your account lists for /audio/speech: see the note on this class\nmodel := args[0];\naudio := Speech->Speak(AiEndpoint->OpenAI(), model, \"Hello there\", \"coral\");\nif(audio->IsOk()) {\n  System.IO.Filesystem.FileWriter->WriteFile(\"hello.mp3\", audio->Get()->GetData());\n};\n```", "**Generates audio from the input text in a chosen format**\n\n```function : Speak(endpoint:AiEndpoint, model:String, input:String, voice:String, response_format:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nresponse_format: String\n\nreturn: AiResult&lt;AiData&gt;", "**Generates audio from the input text, with a speed and instructions on how to speak it**\n\n```function : Speak(endpoint:AiEndpoint, model:String, input:String, voice:String, response_format:String, speed:Float, instructions:String) ~ AiResult&lt;AiData&gt;```\n\n\n\nendpoint: AiEndpoint\n\nmodel: String\n\ninput: String\n\nvoice: String\n\nresponse_format: String\n\nspeed: Float\n\ninstructions: String\n\nreturn: AiResult&lt;AiData&gt;\n\n```\naudio := Speech->Speak(AiEndpoint->OpenAI(), model, \"Hello there\", \"coral\", \"mp3\", 1.0, \"Speak cheerfully\");\n```"]
-				}
-			}
-		},
-		"API.OpenAI.Audio.Transcription": {
-			"description": "Speech to text. 'whisper-1', 'gpt-4o-transcribe' and 'gpt-4o-mini-transcribe' shut down on 2027-02-26; use Models->GPT_TRANSCRIBE().",
-			"functions": {
-				"Transcribe": {
-					"descriptions": ["**Transcribes audio in its own language**\n\n```function : Transcribe(endpoint:AiEndpoint, name:String, content:Byte[], model:String) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nreturn: AiResult&lt;String&gt;\n\n```\naudio := System.IO.Filesystem.FileReader->ReadBinaryFile(\"meeting.wav\");\ntext := Transcription->Transcribe(AiEndpoint->OpenAI(), \"meeting.wav\", audio, API.OpenAI.Models->GPT_TRANSCRIBE());\nif(text->IsOk()) {\n  text->Get()->PrintLine();\n};\n```", "**Transcribes audio in its own language, with a prompt, a format and a temperature**\n\n```function : Transcribe(endpoint:AiEndpoint, name:String, content:Byte[], model:String, prompt:String, response_format:String, temperature:Float) ~ AiResult&lt;String&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nprompt: String\n\nresponse_format: String\n\ntemperature: Float\n\nreturn: AiResult&lt;String&gt;"]
-				},
-				"TranscribeJson": {
-					"descriptions": ["**Transcribes audio, with context for the model. 'keywords' and 'languages' are read by 'gpt-transcribe' only.**\n\n```function : TranscribeJson(endpoint:AiEndpoint, name:String, content:Byte[], model:String, prompt:String, keywords:Vector&lt;String&gt;, languages:Vector&lt;String&gt;) ~ AiResult&lt;JsonElement&gt;```\n\n\n\nendpoint: AiEndpoint\n\nname: String\n\ncontent: Byte[]\n\nmodel: String\n\nprompt: String\n\nkeywords: Vector&lt;String&gt;\n\nlanguages: Vector&lt;String&gt;\n\nreturn: AiResult&lt;JsonElement&gt;\n\n```\nkeywords := Vector->New()<String>;\nkeywords->AddBack(\"Objeck\");\nlanguages := Vector->New()<String>;\nlanguages->AddBack(\"en\");\nlanguages->AddBack(\"fr\");\nreply := Transcription->TranscribeJson(AiEndpoint->OpenAI(), \"meeting.wav\", audio, \"gpt-transcribe\", \"A support call\", keywords, languages);\nif(reply->IsOk()) {\n  reply->Get()->Get(\"text\")->GetString()->PrintLine();\n};\n```"]
 				}
 			}
 		},
@@ -10165,6 +10838,9 @@
 				},
 				"Insert": {
 					"descriptions": ["**Insert an element**\n\n```method : public : Insert(name:String, elem:JsonElement) ~ Bool```\n\n\n\nname: String\n\nelem: JsonElement\n\nreturn: Bool", "**Inserts a value**\n\n```method : public : Insert(name:String, value:String) ~ Bool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Bool\n\n```\nobj := Data.JSON.JsonElement->New(Data.JSON.JsonElement->JsonType->OBJECT);\nobj->Insert(\"lang\", \"Objeck\");\nobj->Insert(\"version\", \"2026\");\nobj->ToString()->PrintLine();\n```", "**Inserts a value**\n\n```method : public : Insert(name:String, value:Int) ~ Bool```\n\n\n\nname: String\n\nvalue: Int\n\nreturn: Bool", "**Inserts a value**\n\n```method : public : Insert(name:String, value:Float) ~ Bool```\n\n\n\nname: String\n\nvalue: Float\n\nreturn: Bool", "**Inserts a value**\n\n```method : public : Insert(name:String, value:Bool) ~ Bool```\n\n\n\nname: String\n\nvalue: Bool\n\nreturn: Bool"]
+				},
+				"IsInt": {
+					"descriptions": ["**Whether this is a whole number that fits a 64-bit integer, so that GetInt() gives its exact value. It is judged from the digits as written: 5, 5.0 and 1e5 are; 2.5, 99999999999999999999 and 1e19 are not, and neither is a string, even one that holds digits.**\n\n```method : public : IsInt() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nroot := Data.JSON.JsonParser->TextToElement(\"{\\\"count\\\":99999999999999999999}\");\ncount := root->Get(\"count\");\nif(count->IsInt()) {\n  count->GetInt()->PrintLine();\n}\nelse {\n  count->ToString()->PrintLine();  # 99999999999999999999\n};\n```"]
 				},
 				"IsNull": {
 					"descriptions": ["**Checks for 'null' JSON value**\n\n```method : public : IsNull() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nelem := Data.JSON.JsonParser->TextToElement(\"null\");\nif(elem->IsNull()) {\n  \"Null value\"->PrintLine();\n};\n```", "**Checks for 'null' JSON value**\n\n```function : IsNull(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
@@ -28467,10 +29143,10 @@
 			"description": "Provides elapsed time",
 			"functions": {
 				"End": {
-					"descriptions": ["**Ends the timer**\n\n```method : public : End() ~ Nil```\n\n\n\nreturn: Nil\n\n```\ntimer->End();\n```"]
+					"descriptions": ["**Ends the timer. On a timer that is not running, one already ended or never started, it does nothing: the time of the last run stays.**\n\n```method : public : End() ~ Nil```\n\n\n\nreturn: Nil\n\n```\ntimer->End();\n```"]
 				},
 				"GetElapsedTime": {
-					"descriptions": ["**The seconds from Start() to End(). The first call on a running timer ENDS it, as End() does: later calls return that same time until Start() is called again, so a loop that waits for the value to grow never ends. To watch time pass, use a new timer, or the milliseconds the program has run, Runtime->GetProperty(\"runtime.uptime_ms\"). Do not call End() after this method: End() on a timer that is not running leaves a meaningless time.**\n\n```method : public : GetElapsedTime() ~ Float```\n\n\n\nreturn: Float\n\n```\nsecs := timer->GetElapsedTime();\n\"Time: {$secs} seconds\"->PrintLine();\n```"]
+					"descriptions": ["**The seconds from Start() to End(). The first call on a running timer ENDS it, as End() does: later calls return that same time until Start() is called again, so a loop that waits for the value to grow never ends. To watch time pass, use a new timer, or the milliseconds the program has run, Runtime->GetProperty(\"runtime.uptime_ms\").**\n\n```method : public : GetElapsedTime() ~ Float```\n\n\n\nreturn: Float\n\n```\nsecs := timer->GetElapsedTime();\n\"Time: {$secs} seconds\"->PrintLine();\n```"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(start:Bool)```\n\n\n\nstart: Bool"]
@@ -28720,7 +29396,7 @@
 					"descriptions": ["**Bytes the last GetToFile wrote.**\n\n```method : public : GetDownloadSize() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetError": {
-					"descriptions": ["**Why the last request ended on a time limit**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the last request ended on a time limit, or why it gave no response: a request that returned Nil because it was never sent, or its connection or the head of the reply failed, says so here (GetErrorCode() is 0 then). A GetToFile that returned Nil for a connection that failed says why**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetErrorCode": {
 					"descriptions": ["**Which time limit the last request ended on**\n\n```method : public : GetErrorCode() ~ Int```\n\n\n\nreturn: Int"]
@@ -28886,7 +29562,7 @@
 					"descriptions": ["**Bytes the last GetToFile wrote.**\n\n```method : public : GetDownloadSize() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetError": {
-					"descriptions": ["**Why the last request ended on a time limit**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Why the last request ended on a time limit, or why it gave no response: a request that returned Nil because it was never sent, or its connection or the head of the reply failed, says so here (GetErrorCode() is 0 then). A GetToFile that returned Nil for a connection that failed says why**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetErrorCode": {
 					"descriptions": ["**Which time limit the last request ended on**\n\n```method : public : GetErrorCode() ~ Int```\n\n\n\nreturn: Int"]
@@ -30167,6 +30843,12 @@
 		}
 	},
 	"class-bundle-names": {
+		"AiAudio": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiChat": [
 			{
 				"bundle": "API.AI",
@@ -30287,7 +30969,25 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiSegment": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiSource": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiSpeech": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiSpeechRequest": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30305,6 +31005,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiSynthesizer": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiToolCall": [
 			{
 				"bundle": "API.AI",
@@ -30312,6 +31018,24 @@
 			}
 		],
 		"AiToolSpec": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiTranscribeRequest": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiTranscriber": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiTranscript": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30341,7 +31065,31 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"GeminiSynthesizer": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"GeminiTranscriber": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"LocalSynthesizer": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api_local.obl"
+			}
+		],
 		"LocalTextModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api_local.obl"
+			}
+		],
+		"LocalTranscriber": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api_local.obl"
@@ -30354,6 +31102,18 @@
 			}
 		],
 		"OllamaModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OllamaSynthesizer": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OllamaTranscriber": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30372,6 +31132,18 @@
 			}
 		],
 		"OpenAIModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OpenAISynthesizer": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OpenAITranscriber": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30903,6 +31675,30 @@
 				"file": "local_models.obl"
 			}
 		],
+		"SpeechOptions": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"SpeechRecognizer": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"SpeechSegment": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"SpeechTranscript": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"TextClassifier": [
 			{
 				"bundle": "API.LocalModels",
@@ -31138,12 +31934,6 @@
 			}
 		],
 		"AccountBalance": [
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"Audio": [
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
@@ -31536,18 +32326,6 @@
 		"VectorStoreFile": [
 			{
 				"bundle": "API.OpenAI",
-				"file": "openai.obl"
-			}
-		],
-		"Speech": [
-			{
-				"bundle": "API.OpenAI.Audio",
-				"file": "openai.obl"
-			}
-		],
-		"Transcription": [
-			{
-				"bundle": "API.OpenAI.Audio",
 				"file": "openai.obl"
 			}
 		],
@@ -35292,6 +36070,18 @@
 				{ "name": "UNSUPPORTED", "value": "7", "description": "" }
 			]
 		},
+		"API.AI.AiTranscribeRequest#Timestamps": {
+			"name": "Timestamps",
+			"bundle": "API.AI",
+			"class": "API.AI.AiTranscribeRequest",
+			"kind": "enum",
+			"description": "Which times a transcript carries: none, those of its segments, or those of its words too",
+			"items": [
+				{ "name": "NONE", "value": "0", "description": "" },
+				{ "name": "SEGMENT", "value": "1", "description": "" },
+				{ "name": "WORD", "value": "2", "description": "" }
+			]
+		},
 		"API.Agent.AgentTool#Mode": {
 			"name": "Mode",
 			"bundle": "API.Agent",
@@ -35336,6 +36126,20 @@
 				{ "name": "CLS", "value": "0", "description": "The hidden state of the first token, [CLS]." },
 				{ "name": "MEAN", "value": "1", "description": "The mean of the hidden states of the real tokens, padding excluded." },
 				{ "name": "POOLER", "value": "2", "description": "The model's pooler_output: tanh of a dense layer over [CLS], as BERT was pretrained." }
+			]
+		},
+		"API.LocalModels.SpeechTranscript#Failure": {
+			"name": "Failure",
+			"bundle": "API.LocalModels",
+			"class": "API.LocalModels.SpeechTranscript",
+			"kind": "enum",
+			"description": "Why a call failed. AUDIO: the audio cannot be read. OPTION: an option the model cannot do. TIMEOUT: the deadline passed. MODEL: the model is not open or a run of it failed.",
+			"items": [
+				{ "name": "NONE", "value": "0", "description": "" },
+				{ "name": "AUDIO", "value": "1", "description": "" },
+				{ "name": "OPTION", "value": "2", "description": "" },
+				{ "name": "TIMEOUT", "value": "3", "description": "" },
+				{ "name": "MODEL", "value": "4", "description": "" }
 			]
 		},
 		"API.LocalModels.TextClassifier#Function": {
@@ -37616,17 +38420,21 @@
 		"After": ["API.AI.AiReply"],
 		"Answer": ["API.AI.AiLog"],
 		"AnswerEmbed": ["API.AI.AiLog"],
+		"AnswerSpeech": ["API.AI.AiLog"],
 		"Append": ["API.AI.AiLog"],
 		"Ask": ["API.AI.AiLog"],
 		"AskEmbed": ["API.AI.AiLog"],
+		"AskSpeech": ["API.AI.AiLog"],
 		"Asked": ["API.AI.StructuredOutcome"],
 		"Asks": ["API.AI.AiLog"],
+		"AudioDigest": ["API.AI.AiLog"],
 		"Beside": ["API.LocalModels.ModelStore"],
 		"Beyond": ["System.AI.ProbTrace"],
 		"BlockTable": ["API.AI.AnthropicModel"],
 		"ByHand": ["API.AI.AiModel"],
 		"BytesToText": ["Web.HTTP.KeyGuard"],
 		"Cancel": ["API.MCP.McpCall"],
+		"Carry": ["API.AI.AiRest"],
 		"CheckOutcome": ["API.AI.AiLog"],
 		"ChooseTable": ["System.AI.ProbTrace"],
 		"ChunkTable": ["API.AI.OpenAIChatModel"],
@@ -37636,6 +38444,7 @@
 		"ComparesFiles": ["API.AI.AiEmbedder"],
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
+		"Count": ["API.LocalModels.SpeechTranscript"],
 		"Credentials": ["API.AI.AiRest", "API.AI.OpenAIModel"],
 		"Declaring": ["API.Agent.ToolRegistry"],
 		"Decode": ["API.LocalModels.ImagePreprocessor"],
@@ -37647,13 +38456,14 @@
 		"EndSession": ["API.MCP.McpService"],
 		"Ends": ["API.AI.AiPart"],
 		"EnterWorker": ["API.Agent.AgentScope"],
-		"Errs": ["API.AI.AiLog"],
+		"Errs": ["API.AI.OllamaSynthesizer"],
 		"EventTable": ["API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.OpenAIModel"],
 		"Expect": ["API.AI.AiReply"],
 		"Factors": ["API.LocalModels.ImagePreprocessor"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
+		"Failed": ["API.LocalModels.SpeechTranscript"],
 		"Fault": ["API.OpenAI.ImageOptions"],
-		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
+		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest", "API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest"],
 		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
 		"Finished": ["API.OpenAI.Responses.ResponsesSocket"],
@@ -37717,6 +38527,7 @@
 		"HoldLink": ["API.AI.ScriptedModel"],
 		"HoldsDecoder": ["API.LocalModels.TextGenerator"],
 		"HoldsSpecial": ["API.LocalModels.TextTokenizer"],
+		"InBytes": ["API.AI.Redactor"],
 		"Input": ["API.LocalModels.ImagePreprocessor"],
 		"InputFrom": ["API.OpenCV.Image"],
 		"Into": ["API.AI.AiHostedTool"],
@@ -37738,6 +38549,7 @@
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOriginAllowed": ["API.MCP.McpService"],
 		"IsOwn": ["API.AI.AiOptions"],
+		"IsPcm": ["API.AI.AiAudio"],
 		"IsPlain": ["API.AI.AiReply"],
 		"IsPlainHeader": ["API.AI.AiRest"],
 		"IsPlanar": ["API.LocalModels.ImagePreprocessor"],
@@ -37780,6 +38592,7 @@
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
 		"Name": ["API.LocalModels.ObjectBox"],
+		"NameOf": ["API.AI.LocalTextModel"],
 		"Named": ["API.LocalModels.ModelStore"],
 		"NamedSecrets": ["API.AI.ScriptedModel"],
 		"New": ["API.AI.AiStream", "API.LocalModels.CachedModel", "API.LocalModels.ImageInput", "API.LocalModels.SegmentRegion", "API.LocalModels.SegmentationMask", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
@@ -37816,7 +38629,7 @@
 		"Place": ["API.AI.AiLog"],
 		"Placed": ["API.LocalModels.ImagePreprocessor"],
 		"PostJson": ["API.Google.Gemini.OAuthEndPoint"],
-		"Problem": ["API.AI.AiMessage", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
+		"Problem": ["API.AI.AiMessage", "API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest", "API.LocalModels.ImagePreprocessor", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
 		"PromptInputs": ["API.LocalModels.TextGenerator"],
 		"ProviderAlone": ["API.AI.AiLog"],
@@ -37842,8 +38655,9 @@
 		"Replay": ["API.AI.AiLog"],
 		"ReplayEmbed": ["API.AI.AiLog"],
 		"ReplayRefused": ["API.Agent.Agent"],
+		"ReplaySpeech": ["API.AI.AiLog"],
 		"ReplyOf": ["API.AI.AiLog"],
-		"ReplyTable": ["API.AI.AiLog"],
+		"ReplyTable": ["API.AI.OllamaSynthesizer"],
 		"ReserveForTest": ["API.MCP.McpService"],
 		"Restored": ["API.AI.AiLog"],
 		"Retext": ["API.AI.AiPart"],
@@ -37855,6 +38669,7 @@
 		"Runnable": ["API.AI.Redactor"],
 		"Running": ["API.AI.AiLog"],
 		"Salted": ["API.AI.AiLog"],
+		"Samples": ["API.AI.AiAudio"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sends": ["API.AI.AiReply", "API.AI.AiRest"],
 		"Sent": ["API.AI.AiLog", "API.AI.AiRest"],
@@ -37868,14 +38683,16 @@
 		"SetDeadlineAt": ["API.Agent.AgentCancel"],
 		"SetDeadlineMs": ["API.Agent.AgentCancel"],
 		"SetDeep": ["System.AI.Posterior"],
-		"SetDropped": ["API.AI.AiReply"],
-		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply"],
+		"SetDropped": ["API.AI.AiReply", "API.AI.AiSpeech", "API.AI.AiTranscript"],
+		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply", "API.AI.AiSpeech", "API.AI.AiTranscript"],
 		"SetErrors": ["System.AI.Posterior"],
 		"SetHalf": ["API.LocalModels.ClassScores"],
 		"SetHalt": ["API.AI.AiRequest"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
+		"SetInstruction": ["API.AI.AiTranscript"],
 		"SetItem": ["API.AI.AiMessage"],
+		"SetLanguage": ["API.LocalModels.SpeechTranscript"],
 		"SetMaxLength": ["API.LocalModels.TextOptions"],
 		"SetNoDraw": ["API.LocalModels.TextOptions"],
 		"SetOpenTimeout": ["Web.HTTP.SecureWebSocket", "Web.HTTP.WebSocket"],
@@ -37886,7 +38703,7 @@
 		"SetRegion": ["API.LocalModels.ImageInput"],
 		"SetRelativeError": ["System.AI.ProbOutcome"],
 		"SetReply": ["System.ML.Rag.RagAnswer"],
-		"SetResult": ["API.AI.AiMessage"],
+		"SetResult": ["API.AI.AiMessage", "API.LocalModels.SpeechTranscript"],
 		"SetSameOriginRedirects": ["Web.HTTP.HttpClient", "Web.HTTP.HttpsClient"],
 		"SetScaled": ["System.AI.ProbOutcome"],
 		"SetService": ["API.MCP.McpHttpHandler"],
@@ -37895,6 +38712,7 @@
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.AI.AiLog", "API.LocalModels.ImagePreprocessor"],
 		"Settle": ["API.AI.AiLog"],
+		"Shape": ["API.AI.AiAudio"],
 		"ShapeTable": ["API.MCP.McpClient"],
 		"Since": ["API.AI.AiRequest"],
 		"Sized": ["API.AI.AiEmbedder"],
@@ -37903,6 +38721,7 @@
 		"Spans": ["API.AI.Redactor"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
+		"Stamp": ["API.AI.LocalTextModel"],
 		"StandIn": ["API.AI.ScriptedModel"],
 		"Start": ["API.LocalModels.PoseEstimator"],
 		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
@@ -37948,7 +38767,7 @@
 		"With": ["API.AI.AiRequest"],
 		"WithOptions": ["API.AI.AiLog"],
 		"Within": ["API.AI.AiRest"],
-		"Without": ["Web.HTTP.KeyGuard"],
+		"Without": ["API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest", "Web.HTTP.KeyGuard"],
 		"WorkerChild": ["API.Agent.AgentScope"],
 		"WrittenText": ["API.LocalModels.PoseEstimator"]
 	}

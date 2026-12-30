@@ -243,7 +243,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          cache.present = PRESENT + name.substr(PAST.size());
          cache.heads = shape[1];
          cache.size = shape[3];
-         generator.caches.push_back(cache);
+         generator.caches.push_back(std::move(cache));
       }
       else {
          return "the flow graph wants the input '" + name + "', which the voice generator does not supply";
@@ -747,7 +747,7 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
       speech.audio->assign(decoded, decoded + samples);
    }
    if(speech.latents) {
-      *speech.latents = latents;
+      *speech.latents = std::move(latents);
    }
 
    // straight from the decoder's tensor: the PCM is the one copy of the audio made here

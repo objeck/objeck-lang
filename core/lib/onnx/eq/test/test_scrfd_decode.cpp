@@ -214,7 +214,7 @@ int main() {
       // where one number is put: the score, a box distance or a landmark of the first anchor
       struct Spoiled { int where; float value; bool broken; const char* what; };
       const Spoiled cases[] = {
-         {0, nan, true, "a NaN score"}, {0, inf, true, "a +Inf score"}, {0, -inf, false, "a -Inf score"},
+         {0, nan, true, "a NaN score"}, {0, inf, true, "a +Inf score"}, {0, -inf, true, "a -Inf score"},
          {1, nan, true, "a NaN box"}, {1, inf, true, "an infinite box"},
          {2, nan, true, "a NaN landmark"}, {2, -inf, true, "an infinite landmark"}
       };
@@ -235,16 +235,32 @@ int main() {
          CHECK(finite == !spoiled.broken, spoiled.what);
       }
 
-      // below the threshold nothing is read but the score
+      // an anchor under the threshold is held to it too: a graph whose numbers are all
+      // broken must not read as a picture with no face
+      for(const Spoiled& spoiled : cases) {
+         StrideBuffers s8(8), s16(16), s32(32);
+         s8.score[0] = 0.1f;
+         (spoiled.where == 0 ? s8.score : spoiled.where == 1 ? s8.bbox : s8.kps)[0] = spoiled.value;
+
+         std::vector<ScrfdTensor> tensors;
+         append(tensors, s8, 8);
+         append(tensors, s16, 16);
+         append(tensors, s32, 32);
+         bool finite = true;
+         CHECK(scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, nullptr, &finite).empty(), spoiled.what);
+         CHECK(!finite, spoiled.what);
+      }
+
+      // (the last stride's too)
       StrideBuffers s8(8), s16(16), s32(32);
-      s8.bbox[0] = nan;
+      s32.kps.back() = nan;
       std::vector<ScrfdTensor> tensors;
       append(tensors, s8, 8);
       append(tensors, s16, 16);
       append(tensors, s32, 32);
-      bool finite = false;
+      bool finite = true;
       scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, nullptr, &finite);
-      CHECK(finite, "the box of an anchor under the threshold is not read");
+      CHECK(!finite, "the last anchor's last landmark is read");
    }
 
    if(failures == 0) {

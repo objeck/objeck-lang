@@ -1,21 +1,21 @@
 # OpenAI
 
-**In plain words:** OpenAI's own services beside its models: turn speech into text and back, draw images, keep files and search them, run requests in a batch and check text for harm. You need an API key, a password that identifies your paid account. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** OpenAI's own services beside its models: draw images, keep files and search them, run requests in a batch, check text for harm and talk with a model by voice. You need an API key, a password that identifies your paid account. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Asking an OpenAI model (a question, a stream, a chat, your functions, images and embeddings) is done with [`API.AI`](ai_api.md#openai): `OpenAIModel`, `OpenAIChatModel` and `OpenAIEmbedder`. This library has what only OpenAI offers.
+Asking an OpenAI model (a question, a stream, a chat, your functions, images and embeddings) is done with [`API.AI`](ai_api.md#openai): `OpenAIModel`, `OpenAIChatModel` and `OpenAIEmbedder`. Turning speech into text and back is `API.AI`'s too: [`OpenAITranscriber` and `OpenAISynthesizer`](../AI.md#speech). This library has what only OpenAI offers.
 
 | | |
 |---|---|
-| `use` | `API.OpenAI` (also `API.OpenAI.Audio`, `API.OpenAI.Responses`, `API.OpenAI.Tuning`), and `API.AI` |
+| `use` | `API.OpenAI` (also `API.OpenAI.Responses`, `API.OpenAI.Tuning`), and `API.AI` |
 | Compile with | `-lib openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc` |
 | Needs | an API key in `OPENAI_API_KEY`, or in `openai_api_key.dat` |
 
 ## Example
 
-Check a text, then say it aloud into a file:
+Check a text, then say it aloud into a file with `API.AI`'s synthesizer:
 
 ```ruby
-use API.AI, API.OpenAI, API.OpenAI.Audio, System.IO.Filesystem;
+use API.AI, API.OpenAI;
 
 class CheckAndSpeak {
   function : Main(args : String[]) ~ Nil {
@@ -34,12 +34,14 @@ class CheckAndSpeak {
     };
 
     # a model your account lists for /audio/speech: tts-1 and gpt-4o-mini-tts shut down on 2027-01-06
-    spoken := Speech->Speak(endpoint, args[0], text, "marin", "mp3");
-    if(<>spoken->IsOk()) {
-      spoken->GetError()->ErrorLine();
+    synthesizer := OpenAISynthesizer->New(args[0]);
+    synthesizer->SetEndpoint(endpoint);
+    said := synthesizer->Speak(AiSpeechRequest->New(text)->SetVoice("marin")->SetFormat("mp3"));
+    if(<>said->IsOk()) {
+      said->GetError()->ErrorLine();
       return;
     };
-    FileWriter->WriteFile("meeting.mp3", spoken->Get()->GetData());
+    said->GetAudio()->Save("meeting.mp3");
   }
 }
 ```
@@ -57,7 +59,6 @@ Every call takes the endpoint first (`Nil` for `AiEndpoint->OpenAI()`). One that
 
 | Class | What you do with it |
 |---|---|
-| `Transcription`, `Speech` | speech to text and text to speech |
 | `Realtime`, `LiveSession` | talk with a model over a WebSocket |
 | `Image`, `ImageOptions` | draw and edit pictures |
 | `File`, `VectorStore`, `VectorStoreFile` | keep files and search them; offer a store with `AiHostedTool->FileSearch(ids)` |

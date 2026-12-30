@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: Type parameter 'T' takes an object, and a value of the enum or consts
+#~
+A function value that returns an enum, given for a '() ~ T', loads, and the body
+then holds a number where it takes an object: stored in a Vector<T> and printed,
+the program crashed.
+~#
+use Collection;
+
+enum Color { RED, GREEN, BLUE }
+
+class BadEnumFunctionReturnTypeParameter {
+  function : Desc<T>(f : () ~ T) ~ String {
+    v := Vector->New()<T>;
+    v->AddBack(f());
+    return v->ToString();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Desc(\() ~ Color : () => Color->GREEN)->PrintLine();
+  }
+}

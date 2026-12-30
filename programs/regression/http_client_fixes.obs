@@ -8,16 +8,46 @@ Web.HTTP's clients against scripted servers on loopback, plain and TLS.
   * A reply body that stops part way is given up after one read timeout. It took two: the read
     that brought part of the body was followed by another that waited as long again.
   * A redirect to "//host:port/path" goes to that host and path, not to a path on the same server.
+  * The host and port of an address end at its path, query or fragment, whichever comes first: a
+    redirect to "//host?next=/receipt" asked for "/receipt?next=".
   * A request that gives no response says why in GetError(), which was Nil for a reply head that
     could not be read.
+  * A URL's fragment is the client's own: it is not part of the request target. It was sent, and
+    "/a#b" is refused as a bad request by this repository's own server.
+  * An IPv6 literal, "[::1]:8080", is a host and a port. The port was left in the host, and the
+    brackets went to the resolver.
 
 The certificate is self-signed (openssl on PATH, as websocket_secure_frames makes it) and is
-pinned by the client. No key and no network beyond 127.0.0.1.
+pinned by the client, with verification on, for 127.0.0.1 and ::1. No key and no network beyond
+loopback. A machine with no IPv6 loopback skips those checks and says so.
 ~#
 use System.IO.Net, System.IO.Filesystem, System.Concurrency, Web.HTTP;
 
 # what a path is answered with; Nil for a reply whose body stops part way
 class Script {
+	# the request target and Host line of the last request a server read
+	@target : static : String;
+	@host : static : String;
+
+	function : Saw(target : String) ~ Nil {
+		@target := target;
+		@host := "";
+	}
+
+	function : SawHeader(line : String) ~ Nil {
+		if(line->ToLower()->StartsWith("host:")) {
+			@host := line->SubString(5, line->Size() - 5)->Trim();
+		};
+	}
+
+	function : GetTarget() ~ String {
+		return @target;
+	}
+
+	function : GetHost() ~ String {
+		return @host;
+	}
+
 	function : Reply(path : String, port : Int) ~ String {
 		if(path->Equals("/ok")) {
 			return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
@@ -25,7 +55,30 @@ class Script {
 		if(path->Equals("/moved")) {
 			return "HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{$port}/there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 		};
-		if(path->Equals("/there")) {
+		# redirects to targets that have fragments, and to an IPv6 literal
+		if(path->Equals("/moved-anchor")) {
+			return "HTTP/1.1 302 Found\r\nLocation: /there#sec\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		if(path->Equals("/moved-anchor-query")) {
+			return "HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{$port}/there?x=1#sec\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		if(path->Equals("/moved-ipv6")) {
+			return "HTTP/1.1 302 Found\r\nLocation: //[::1]:{$port}/there\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		# a redirect with a query, or a fragment, and no path
+		if(path->Equals("/moved-query")) {
+			return "HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{$port}?next=/receipt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		if(path->Equals("/moved-fragment")) {
+			return "HTTP/1.1 302 Found\r\nLocation: //127.0.0.1:{$port}#/receipt\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		};
+		if(path->Equals("/?next=/receipt")) {
+			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nquery";
+		};
+		if(path->Equals("/")) {
+			return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nroot";
+		};
+		if(path->Equals("/there") | path->Equals("/there?x=1")) {
 			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nthere";
 		};
 		if(path->Equals("/bad-head")) {
@@ -72,8 +125,10 @@ class PlainHandler from Thread {
 
 	method : public : Run(param : System.Base) ~ Nil {
 		path := Script->Path(@client->ReadLine());
+		Script->Saw(path);
 		line := @client->ReadLine();
 		while(line <> Nil & line->Size() > 0) {
+			Script->SawHeader(line);
 			line := @client->ReadLine();
 		};
 		stall := Script->Stall(path);
@@ -105,8 +160,10 @@ class SecureHandler from Thread {
 
 	method : public : Run(param : System.Base) ~ Nil {
 		path := Script->Path(@client->ReadLine());
+		Script->Saw(path);
 		line := @client->ReadLine();
 		while(line <> Nil & line->Size() > 0) {
+			Script->SawHeader(line);
 			line := @client->ReadLine();
 		};
 		stall := Script->Stall(path);
@@ -194,6 +251,121 @@ class HttpClientFixesTest {
 		host := url->GetHost();
 		query := url->GetQuery();
 		Check(host <> Nil & host->Equals("example.test") & query <> Nil & query->Equals("mail=a@b"), "an '@' of a query is not a user's: '{$host}' '{$query}'");
+
+		Parts("http://download.example?next=/receipt", "download.example", -1, Nil, "next=/receipt", Nil);
+		Parts("http://download.example:81?next=/receipt", "download.example", 81, Nil, "next=/receipt", Nil);
+		Parts("https://h.test?a=1/2/3#f/g", "h.test", -1, Nil, "a=1/2/3", "f/g");
+		Parts("http://h.test#top/next", "h.test", -1, Nil, Nil, "top/next");
+		Parts("http://h.test:81#top", "h.test", 81, Nil, Nil, "top");
+		Parts("http://h.test/a?u=http://x/y", "h.test", -1, "/a", "u=http://x/y", Nil);
+		Parts("http://h.test/a#b/c", "h.test", -1, "/a", Nil, "b/c");
+		Parts("http://h.test/a/b?x=1#f", "h.test", -1, "/a/b", "x=1", "f");
+		Parts("http://h.test//a//b/", "h.test", -1, "//a//b/", Nil, Nil);
+		Parts("http://h.test/", "h.test", -1, "/", Nil, Nil);
+		Parts("http://h.test", "h.test", -1, Nil, Nil, Nil);
+		Parts("http://[::1]?q=/z", "[::1]", -1, Nil, "q=/z", Nil);
+		Parts("http://u:p@h.test?q=a@b/c", "h.test", -1, Nil, "q=a@b/c", Nil);
+		Parts("file:///a/b", "", -1, "/a/b", Nil, Nil);
+
+		Parts("http://[::1]:8080", "[::1]", 8080, Nil, Nil, Nil);
+		Parts("http://[::1]:8080/a?b=1#c", "[::1]", 8080, "/a", "b=1", "c");
+		Parts("http://[::1]/p", "[::1]", -1, "/p", Nil, Nil);
+		Parts("https://[::1]", "[::1]", -1, Nil, Nil, Nil);
+		Parts("https://u:p@[fe80::2]:444?x=1", "[fe80::2]", 444, Nil, "x=1", Nil);
+		Parts("ws://[2001:db8::1]:9/s", "[2001:db8::1]", 9, "/s", Nil, Nil);
+		Parts("http://[::1]:8080#f", "[::1]", 8080, Nil, Nil, "f");
+	}
+
+	# the request target the last server read is 'target'
+	function : Asked(target : String, what : String) ~ Nil {
+		got := Script->GetTarget();
+		Check(Same(got, target), "{$what}: asked for '{$got}', not '{$target}'");
+	}
+
+	# nor is a fragment sent: not by a request, not after a redirect
+	function : Fragments(port : Int) ~ Nil {
+		base := "http://127.0.0.1:{$port}";
+		client := HttpClient->New();
+		client->SetReadTimeout(5000);
+
+		client->Get(Url->New("{$base}/ok#top"));
+		Asked("/ok", "GET with a fragment");
+		client->Get(Url->New("{$base}/there?x=1#top"));
+		Asked("/there?x=1", "GET with a query and a fragment");
+		client->Post(Url->New("{$base}/ok#top"), "x"->ToByteArray(), "text/plain");
+		Asked("/ok", "POST with a fragment");
+		client->Put(Url->New("{$base}/there?x=1#top"), "x"->ToByteArray(), "text/plain");
+		Asked("/there?x=1", "PUT with a query and a fragment");
+		client->Get(Url->New("{$base}/moved-anchor"));
+		Asked("/there", "a redirect to a path with a fragment");
+		client->Post(Url->New("{$base}/moved-anchor-query"), "x"->ToByteArray(), "text/plain");
+		Asked("/there?x=1", "a POST redirected to a target with a fragment");
+
+		stream := HttpStream->New("GET", Url->New("{$base}/ok#top"));
+		stream->SetReadTimeout(5000);
+		stream->Send(Nil, Nil);
+		stream->ReadBody();
+		stream->Close();
+		Asked("/ok", "a stream of a URL with a fragment");
+	}
+
+	function : SecureFragments(port : Int) ~ Nil {
+		base := "https://127.0.0.1:{$port}";
+		client := HttpsClient->New();
+		client->SetReadTimeout(5000);
+
+		client->Get(Url->New("{$base}/ok#top"), "text/plain", @pem);
+		Asked("/ok", "TLS: GET with a fragment");
+		client->Post(Url->New("{$base}/there?x=1#top"), "x"->ToByteArray(), "text/plain", @pem);
+		Asked("/there?x=1", "TLS: POST with a query and a fragment");
+		client->Get(Url->New("{$base}/moved-anchor"), "text/plain", @pem);
+		Asked("/there", "TLS: a redirect to a path with a fragment");
+		client->Get(Url->New("{$base}/moved-anchor-query"), "text/plain", @pem);
+		Asked("/there?x=1", "TLS: a redirect to a target with a fragment");
+	}
+
+	# the Host line the last server read names ::1 and the port, and the reply arrived
+	function : Reached(body : String, expected : String, port : Int, what : String) ~ Nil {
+		host := Script->GetHost();
+		Check(body->Equals(expected) & host <> Nil & host->Equals("[::1]:{$port}"), "{$what}: body '{$body}', Host '{$host}'");
+	}
+
+	function : Ipv6(port : Int) ~ Nil {
+		base := "http://[::1]:{$port}";
+		client := HttpClient->New();
+		client->SetReadTimeout(5000);
+
+		Reached(Body(client->Get(Url->New("{$base}/ok"))), "ok", port, "GET [::1]");
+		Reached(Body(client->Post(Url->New("{$base}/ok"), "x"->ToByteArray(), "text/plain")), "ok", port, "POST [::1]");
+		Reached(Body(client->Get(Url->New("{$base}/moved-ipv6"))), "there", port, "a redirect to //[::1]:port");
+	}
+
+	function : SecureIpv6(port : Int) ~ Nil {
+		base := "https://[::1]:{$port}";
+		client := HttpsClient->New();
+		client->SetReadTimeout(5000);
+
+		# verification is on: the certificate's IP:::1 is what these pass by
+		Reached(Body(client->Get(Url->New("{$base}/ok"), "text/plain", @pem)), "ok", port, "TLS: GET [::1]");
+		Reached(Body(client->Post(Url->New("{$base}/ok"), "x"->ToByteArray(), "text/plain", @pem)), "ok", port, "TLS: POST [::1]");
+		Reached(Body(client->Get(Url->New("{$base}/moved-ipv6"), "text/plain", @pem)), "there", port, "TLS: a redirect to //[::1]:port");
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return a = Nil & b = Nil;
+		};
+		return a->Equals(b);
+	}
+
+	function : Parts(address : String, host : String, port : Int, path : String, query : String, fragment : String) ~ Nil {
+		url := Url->New(address);
+		got_host := url->GetHost();
+		got_path := url->GetPath();
+		got_query := url->GetQuery();
+		got_fragment := url->GetFragment();
+		Check(Same(got_host, host) & url->GetPort() = port & Same(got_path, path) & Same(got_query, query) & Same(got_fragment, fragment),
+			"{$address}: host '{$got_host}' path '{$got_path}' query '{$got_query}' fragment '{$got_fragment}'");
 	}
 
 	function : Body(response : Response) ~ String {
@@ -219,6 +391,16 @@ class HttpClientFixesTest {
 		response := client->Get(Url->New("{$base}/moved"));
 		body := Body(response);
 		Check(body->Equals("there"), "a //host/path redirect is followed to it: '{$body}'");
+
+		response := client->Get(Url->New("{$base}/moved-query"));
+		body := Body(response);
+		Check(body->Equals("query"), "a //host?query redirect asks for / with that query: '{$body}'");
+		response := client->Post(Url->New("{$base}/moved-query"), "x"->ToByteArray(), "text/plain");
+		body := Body(response);
+		Check(body->Equals("query"), "and after a POST: '{$body}'");
+		response := client->Get(Url->New("{$base}/moved-fragment"));
+		body := Body(response);
+		Check(body->Equals("root"), "a //host#fragment redirect asks for /: '{$body}'");
 
 		response := client->Get(Url->New("{$base}/bad-head"));
 		error := client->GetError();
@@ -265,6 +447,13 @@ class HttpClientFixesTest {
 		response := client->Get(Url->New("{$base}/moved"), "text/plain", @pem);
 		body := Body(response);
 		Check(body->Equals("there"), "TLS: a //host/path redirect is followed to it: '{$body}'");
+
+		response := client->Get(Url->New("{$base}/moved-query"), "text/plain", @pem);
+		body := Body(response);
+		Check(body->Equals("query"), "TLS: a //host?query redirect asks for / with that query: '{$body}'");
+		response := client->Get(Url->New("{$base}/moved-fragment"), "text/plain", @pem);
+		body := Body(response);
+		Check(body->Equals("root"), "TLS: a //host#fragment redirect asks for /: '{$body}'");
 
 		response := client->Get(Url->New("{$base}/bad-head"), "text/plain", @pem);
 		error := client->GetError();
@@ -321,7 +510,7 @@ class HttpClientFixesTest {
 		name := "http-client-fixes-{$Runtime->GetProcessId()}";
 		@pem := "{$name}-cert.pem";
 		key := "{$name}-key.pem";
-		if(<>MakeServerCert(@pem, key, "/CN=objeck-http-client-test", "IP:127.0.0.1")) {
+		if(<>MakeServerCert(@pem, key, "/CN=objeck-http-client-test", "IP:127.0.0.1,IP:::1")) {
 			"FAIL: openssl could not make the test certificate -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
@@ -338,6 +527,20 @@ class HttpClientFixesTest {
 		Addresses();
 		Plain(server->GetPort());
 		Secure(secure->GetPort());
+		Fragments(server->GetPort());
+		SecureFragments(secure->GetPort());
+
+		server6 := TCPSocketServer->New("::1", 0);
+		secure6 := TCPSecureSocketServer->New(@pem, key, "", "::1", 0);
+		if(server6->Listen(16) & secure6->Listen()) {
+			PlainServer->New(server6)->Execute(Nil);
+			SecureServer->New(secure6)->Execute(Nil);
+			Ipv6(server6->GetPort());
+			SecureIpv6(secure6->GetPort());
+		}
+		else {
+			"  note: no IPv6 loopback here, so the [::1] requests were not made"->PrintLine();
+		};
 
 		File->Delete(@pem);
 		File->Delete(key);

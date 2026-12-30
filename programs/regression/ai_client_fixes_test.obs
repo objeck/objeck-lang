@@ -16,6 +16,10 @@ network beyond 127.0.0.1.
   * StoredResponse->Wait took a poll that the endpoint's own read timeout ended, just before its
     own time ran out, as the wait running out, and returned a success.
   * A Retry-After in either of the two obsolete date forms was not read, so nothing was retried.
+  * StoredResponse->Wait took its own time running out, on a poll whose reply was still arriving, for
+    the endpoint's read timeout and lost the last queued reply.
+  * A Responses stream that held a second message only in its finished response failed, after the
+    first had been handed out.
 ~#
 use API.AI, API.OpenAI.Responses, Data.JSON, Collection, System.Concurrency, System.IO.Net, System.IO.Filesystem;
 
@@ -94,11 +98,24 @@ class Handler from Thread {
 			@client->Close();
 			return;
 		};
+		if((request->Has("/resp_flow") | request->Has("/resp_busy")) & StubState->Poll() > 1) {
+			# a later poll's answer, or the body of its error, comes a byte at a time: it is never
+			# silent, and it outlasts the wait
+			head := request->Has("/resp_busy") ? "503 Service Unavailable" : "200 OK";
+			@client->WriteString("HTTP/1.1 {$head}\r\nContent-Type: application/json\r\nContent-Length: 400\r\nConnection: close\r\n\r\n");
+			sent := 1;
+			for(i := 0; i < 60 & sent > 0; i += 1;) {
+				Thread->Sleep(100);
+				sent := @client->WriteBuffer(" "->ToByteArray());
+			};
+			@client->Close();
+			return;
+		};
 
 		status := "200 OK";
 		extra := "";
 		reply := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
-		if(request->Has("/resp_mid")) {
+		if(request->Has("/resp_mid") | request->Has("/resp_flow") | request->Has("/resp_busy")) {
 			reply := "{\"id\":\"resp_mid\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"queued\",\"background\":true,\"output\":[]}";
 		}
 		else if(request->Has("/messages")) {
@@ -109,7 +126,8 @@ class Handler from Thread {
 		}
 		else if((request->Has("/rfc850/") | request->Has("/asctime/")) & StubState->Busy() = 1) {
 			status := "503 Service Unavailable";
-			after := request->Has("/rfc850/") ? "Sunday, 06-Nov-94 08:49:37 GMT" : "Sun Nov  6 08:49:37 1994";
+			# three seconds after the Date: longer than the wait used when a Retry-After is not read
+			after := request->Has("/rfc850/") ? "Sunday, 06-Nov-94 08:49:39 GMT" : "Sun Nov  6 08:49:39 1994";
 			extra := "Date: Sun, 06 Nov 1994 08:49:36 GMT\r\nRetry-After: {$after}\r\n";
 			reply := "{\"error\":{\"message\":\"busy\"}}";
 		};
@@ -272,6 +290,50 @@ class AiClientFixesTest {
 		return "{$said}|{$reply->GetText()}";
 	}
 
+	function : Message(id : String, text : String) ~ String {
+		return "{\"type\":\"message\",\"id\":\"{$id}\",\"role\":\"assistant\",\"content\":[{$Block(text)}]}";
+	}
+
+	# 'streamed' as one delta of the first message, then a finished response with these output items
+	function : Finished(streamed : String, items : String) ~ String {
+		events := Event("response.created", "\"response\":{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}");
+		events += Event("response.output_text.delta", "\"delta\":\"{$streamed}\",\"item_id\":\"one\",\"output_index\":0,\"content_index\":0");
+		events += Event("response.completed", "\"response\":{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{$items}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}");
+		return Read(events);
+	}
+
+	# the pieces handed out joined, then the reply's text
+	function : Read(events : String) ~ String {
+		stream := OpenAIModel->New("m", Nil)->ParseStream(events);
+		said := "";
+		while(stream->HasNext()) {
+			part := stream->Next();
+			if(part <> Nil) {
+				if(part->GetKind() = AiPart->Kind->TEXT) {
+					said += part->GetText();
+				};
+			};
+		};
+		reply := stream->GetReply();
+		if(<>reply->IsOk()) {
+			return "failed: {$reply->GetError()}";
+		};
+		return "{$said}|{$reply->GetText()}";
+	}
+
+	function : FinalBlocks() ~ Nil {
+		got := Finished("A", "{$Message(\"one\", \"A\")},{$Message(\"two\", \"B\")}");
+		Check(got->Equals("AB|AB"), "a message only the finished response holds is handed out after the rest: '{$got}'");
+		got := Finished("A", "{$Message(\"one\", \"AC\")},{$Message(\"two\", \"B\")}");
+		Check(got->StartsWith("failed: "), "text past what an unfinished part streamed is still not guessed at: '{$got}'");
+		got := Finished("A", "{$Message(\"one\", \"X\")},{$Message(\"two\", \"B\")}");
+		Check(got->StartsWith("failed: "), "a finished text that contradicts the streamed one is refused: '{$got}'");
+		got := Finished("A", "{$Message(\"two\", \"B\")}");
+		Check(got->StartsWith("failed: "), "as is one without the streamed message: '{$got}'");
+		got := Finished("A", "{$Message(\"two\", \"B\")},{$Message(\"one\", \"A\")}");
+		Check(got->StartsWith("failed: "), "and one that puts other text ahead of what was streamed: '{$got}'");
+	}
+
 	function : StreamPieces() ~ Nil {
 		got := Pieces("Once ", "upon", Block("Once upon"));
 		Check(got->Equals("Once upon|Once upon"), "the words a part opens with are a piece: '{$got}'");
@@ -341,13 +403,35 @@ class AiClientFixesTest {
 		Check(reported, "a poll that outlasts the endpoint's own timeout is a TIMEOUT, not the last queued reply");
 	}
 
+	# the wait's own time runs out on a poll whose reply is still arriving: the last queued reply
+	# stands, as it does for a poll nothing answered. The endpoint's read timeout, shorter than the
+	# wait, never fires: a byte comes every 100 ms
+	function : FlowingPoll() ~ Nil {
+		names := ["resp_flow", "resp_busy"];
+		each(i : names) {
+			StubState->ResetPolls();
+			endpoint := AiEndpoint->New("{$@url}/v1")->SetKey("k-local-only-12345")->SetTimeoutMs(1500)->SetRetries(0);
+			timer := System.Time.Timer->New(true);
+			waited := StoredResponse->Wait(endpoint, names[i], 100, 2500);
+			elapsed := timer->GetElapsedTime();
+			state := waited->GetRawStopReason();
+			Check(waited->IsOk() & state <> Nil & state->Equals("queued"),
+				"{$names[i]}: a flowing poll the wait ran out on leaves the last reply: {$waited->GetKindName()} '{$waited->GetError()}'");
+			Check(elapsed >= 2.3, "{$names[i]}: and the wait took its time: {$elapsed} s");
+		};
+	}
+
 	function : RetryDates() ~ Nil {
 		forms := ["rfc850", "asctime"];
 		each(i : forms) {
 			StubState->ResetBusy();
 			endpoint := AiEndpoint->New("{$@url}/{$forms[i]}/v1")->SetRetries(2);
+			timer := System.Time.Timer->New(true);
 			reply := Chat(Nil, endpoint)->Generate("hi");
-			Check(reply->IsOk() & reply->GetAttempts() = 2, "{$forms[i]}: a Retry-After date in this form is waited out: {$reply->GetAttempts()} '{$reply->GetError()}'");
+			elapsed := timer->GetElapsedTime();
+			Check(reply->IsOk() & reply->GetAttempts() = 2, "{$forms[i]}: a Retry-After date in this form is sent again: {$reply->GetAttempts()} '{$reply->GetError()}'");
+			# only a lower bound: a slow machine takes longer, never less. A date that is not read waits 1 s
+			Check(elapsed >= 2.8, "{$forms[i]}: and after the three seconds it asks for: {$elapsed} s");
 		};
 	}
 
@@ -364,10 +448,12 @@ class AiClientFixesTest {
 		BrokenKeys();
 		AnthropicOrder();
 		StreamPieces();
+		FinalBlocks();
 		RawTools();
 		AddressCopy();
 		RetryDates();
 		OwnTimeout();
+		FlowingPoll();
 
 		if(@failures > 0) {
 			"FAIL: ai_client_fixes_test, {$@failures} wrong"->PrintLine();

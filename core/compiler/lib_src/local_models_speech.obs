@@ -1,0 +1,1571 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Speech recognition with a Whisper model that runs on this machine: a model folder in the
+# layout Hugging Face's Optimum exports (onnx-community), an encoder and a merged decoder.
+# The audio is decoded and turned into features, the tokens are chosen and Whisper's rules
+# applied natively (API.Onnx.AudioInput, TokenGenerator); the folder's configuration, the
+# prompts, the 30 second windows, the segments and the language are here.
+~~#
+use API.Onnx;
+use API.Models;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+use System.Concurrency;
+
+bundle API.LocalModels {
+	#~
+	How a SpeechRecognizer transcribes. A new one detects the language, writes what was said in
+	that language, gives timestamps and is greedy: the same audio gives the same text.
+	There is no prompt and no list of words to listen for, and the text of one 30 second window
+	is not fed to the next.
+
+	```
+	options := SpeechOptions->New()->SetLanguage("fr")->SetTranslate(true);
+	```
+	~#
+	class SpeechOptions {
+		@language : String;
+		@translate : Bool;
+		@timestamps : Bool;
+		@temperature : Float;
+		@seed : Int;
+		@has_seed : Bool;
+		@deadline_ms : Int;
+
+		New() {
+			@timestamps := true;
+		}
+
+		#~
+		The language that is spoken, as Whisper's code for it ("en", "fr"); without it a
+		multilingual model detects it from the first 30 seconds. An English-only model takes
+		"en" only.
+		@param language the code, or Nil to detect it
+		@return self
+		~#
+		method : public : SetLanguage(language : String) ~ SpeechOptions {
+			@language := language;
+			return @self;
+		}
+
+		#~
+		Writes the speech in English, whatever language it is in. A multilingual model only.
+		@param translate true to translate
+		@return self
+		~#
+		method : public : SetTranslate(translate : Bool) ~ SpeechOptions {
+			@translate := translate;
+			return @self;
+		}
+
+		#~
+		Whether the model gives the times of its segments. Without them each 30 second window is
+		one segment, and speech that a window cuts is cut there.
+		@param timestamps true, as a new object has it
+		@return self
+		~#
+		method : public : SetTimestamps(timestamps : Bool) ~ SpeechOptions {
+			@timestamps := timestamps;
+			return @self;
+		}
+
+		#~
+		Above 0, each token is drawn from the model's distribution in place of the likeliest
+		being taken.
+		@param temperature from 0 to 2
+		@return self
+		~#
+		method : public : SetTemperature(temperature : Float) ~ SpeechOptions {
+			@temperature := temperature;
+			return @self;
+		}
+
+		#~
+		The seed of the draws. The same seed, audio, model and ONNX Runtime give the same text.
+		@param seed the seed
+		@return self
+		~#
+		method : public : SetSeed(seed : Int) ~ SpeechOptions {
+			@seed := seed;
+			@has_seed := true;
+			return @self;
+		}
+
+		#~
+		The most time a call may take. It is looked at between tokens and windows, so a call can
+		run over by the time of one of them. A call that runs out of time fails.
+		@param deadline_ms milliseconds; 0 for no limit
+		@return self
+		~#
+		method : public : SetDeadlineMs(deadline_ms : Int) ~ SpeechOptions {
+			@deadline_ms := deadline_ms;
+			return @self;
+		}
+
+		method : public : GetLanguage() ~ String {
+			return @language;
+		}
+
+		method : public : IsTranslate() ~ Bool {
+			return @translate;
+		}
+
+		method : public : HasTimestamps() ~ Bool {
+			return @timestamps;
+		}
+
+		method : public : GetTemperature() ~ Float {
+			return @temperature;
+		}
+
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		method : public : HasSeed() ~ Bool {
+			return @has_seed;
+		}
+
+		method : public : GetDeadlineMs() ~ Int {
+			return @deadline_ms;
+		}
+	}
+
+	#~
+	One stretch of speech in a SpeechTranscript: with timestamps, what the model marked with a
+	start and an end; without them, one 30 second window.
+	~#
+	class SpeechSegment {
+		@start_ms : Int;
+		@end_ms : Int;
+		@text : String;
+		@ids : Int[];
+		@average_log_probability : Float;
+		@no_speech_probability : Float;
+
+		New(start_ms : Int, end_ms : Int, text : String, ids : Int[], average_log_probability : Float,
+				no_speech_probability : Float) {
+			@start_ms := start_ms;
+			@end_ms := end_ms;
+			@text := text;
+			@ids := ids;
+			@average_log_probability := average_log_probability;
+			@no_speech_probability := no_speech_probability;
+		}
+
+		#~
+		When the segment starts, from the start of the audio.
+		@return milliseconds
+		~#
+		method : public : GetStartMs() ~ Int {
+			return @start_ms;
+		}
+
+		#~
+		When the segment ends, from the start of the audio.
+		@return milliseconds
+		~#
+		method : public : GetEndMs() ~ Int {
+			return @end_ms;
+		}
+
+		#~
+		What was said, with the space Whisper puts before a word. Empty for a stretch in which
+		the model wrote nothing.
+		@return the text
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		The token ids the model gave for the segment, its timestamps among them; none for a
+		segment whose text is empty.
+		@return the ids
+		~#
+		method : public : GetTokenIds() ~ Int[] {
+			return @ids;
+		}
+
+		#~
+		The average log probability of the tokens of the window the segment is in, Whisper's
+		avg_logprob: 0 or less, and below about -1 the text is doubtful.
+		@return the average
+		~#
+		method : public : GetAverageLogProbability() ~ Float {
+			return @average_log_probability;
+		}
+
+		#~
+		The probability the model gave to the window the segment is in holding no speech, from
+		0 to 1; -1 when the model has no such token. Nothing is left out for it: a program that
+		wants silence dropped can drop segments where this is high (openai/whisper takes above
+		0.6 with an average log probability below -1).
+		@return the probability
+		~#
+		method : public : GetNoSpeechProbability() ~ Float {
+			return @no_speech_probability;
+		}
+	}
+
+	#~
+	What a SpeechRecognizer heard. Test IsOk first.
+	~#
+	class SpeechTranscript {
+		#~
+		Why a call failed. AUDIO: the audio cannot be read. OPTION: an option the model cannot
+		do. TIMEOUT: the deadline passed. MODEL: the model is not open or a run of it failed.
+		~#
+		enum Failure {
+			NONE,
+			AUDIO,
+			OPTION,
+			TIMEOUT,
+			MODEL
+		}
+
+		@failure : SpeechTranscript->Failure;
+		@error : String;
+		@text : String;
+		@language : String;
+		@detected : Bool;
+		@language_probability : Float;
+		@segments : Vector<SpeechSegment>;
+		@duration_ms : Int;
+		@prompt_tokens : Int;
+		@output_tokens : Int;
+		@windows : Int;
+		@seed : Int;
+
+		New() {
+			@failure := SpeechTranscript->Failure->NONE;
+			@text := "";
+			@language_probability := -1.0;
+			@segments := Vector->New()<SpeechSegment>;
+		}
+
+		New : private (failure : SpeechTranscript->Failure, error : String) {
+			@failure := failure;
+			@error := error;
+			@text := "";
+			@language_probability := -1.0;
+			@segments := Vector->New()<SpeechSegment>;
+		}
+
+		#~
+		@hidden
+		~#
+		function : public : Failed(failure : SpeechTranscript->Failure, error : String) ~ SpeechTranscript {
+			return SpeechTranscript->New(failure, error);
+		}
+
+		#~
+		Whether the call worked.
+		@return true when there is a transcript
+		~#
+		method : public : IsOk() ~ Bool {
+			return @error = Nil;
+		}
+
+		#~
+		The kind of failure.
+		@return NONE when the call worked
+		~#
+		method : public : GetFailure() ~ SpeechTranscript->Failure {
+			return @failure;
+		}
+
+		#~
+		Why the call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Everything that was said, the segments' tokens read as one text, with the space Whisper
+		puts before the first word.
+		@return the text; empty when nothing was heard or the call failed
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		Whisper's code for the language that was spoken ("en", "fr").
+		@return the code
+		~#
+		method : public : GetLanguage() ~ String {
+			return @language;
+		}
+
+		#~
+		Whether the language was detected from the audio, not given by the caller or fixed by
+		an English-only model.
+		@return true when detected
+		~#
+		method : public : IsLanguageDetected() ~ Bool {
+			return @detected;
+		}
+
+		#~
+		The probability of the detected language among the languages the model knows.
+		@return from 0 to 1; -1 when the language was not detected
+		~#
+		method : public : GetLanguageProbability() ~ Float {
+			return @language_probability;
+		}
+
+		#~
+		The segments, in order. Their times never go past the audio's end by more than the
+		model's own timestamps do.
+		@return the segments
+		~#
+		method : public : GetSegments() ~ Vector<SpeechSegment> {
+			return @segments;
+		}
+
+		#~
+		The length of the audio.
+		@return milliseconds
+		~#
+		method : public : GetDurationMs() ~ Int {
+			return @duration_ms;
+		}
+
+		#~
+		The tokens of the prompts, over all the windows.
+		@return the count
+		~#
+		method : public : GetPromptTokens() ~ Int {
+			return @prompt_tokens;
+		}
+
+		#~
+		The tokens the model gave, end tokens and timestamps included.
+		@return the count
+		~#
+		method : public : GetOutputTokens() ~ Int {
+			return @output_tokens;
+		}
+
+		#~
+		The 30 second windows that were run.
+		@return the count
+		~#
+		method : public : GetWindows() ~ Int {
+			return @windows;
+		}
+
+		#~
+		The seed of the draws, for a temperature above 0.
+		@return the seed; 0 for a greedy transcript
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetLanguage(language : String, detected : Bool, probability : Float) ~ Nil {
+			@language := language;
+			@detected := detected;
+			@language_probability := probability;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetResult(text : String, duration_ms : Int, windows : Int, seed : Int) ~ Nil {
+			@text := text;
+			@duration_ms := duration_ms;
+			@windows := windows;
+			@seed := seed;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Count(prompt_tokens : Int, output_tokens : Int) ~ Nil {
+			@prompt_tokens += prompt_tokens;
+			@output_tokens += output_tokens;
+		}
+	}
+
+	#~
+	Turns speech into text with a Whisper model that runs on this machine, on the CPU.
+
+	The model folder is Hugging Face's Optimum layout, as the onnx-community repositories are:
+	an encoder and a merged decoder (onnx/encoder_model.onnx and
+	onnx/decoder_model_merged.onnx, or the files the "encoder" and "decoder" settings name, such
+	as a quantized pair), with config.json, generation_config.json, preprocessor_config.json
+	and tokenizer.json. Other exports (a decoder and a decoder_with_past, whisper.cpp,
+	CTranslate2, PyTorch weights) are not read.
+
+	The audio is a WAV, FLAC or MP3 file, or raw PCM given through API.Onnx.AudioInput. Audio
+	longer than 30 seconds is read window by window, each starting where the last timestamp of the
+	one before said. There is no second attempt at a window at a higher temperature and nothing is
+	skipped as silence: each segment carries the scores a program needs to judge it. Word
+	timestamps are not given.
+
+	A recognizer may be used by several threads; they take turns.
+
+	```
+	recognizer := SpeechRecognizer->New("models/whisper-base");
+	if(<>recognizer->IsOpen()) {
+	   recognizer->GetError()->ErrorLine();
+	   return;
+	};
+	leaving { recognizer->Close(); };
+	heard := recognizer->Transcribe(System.IO.Filesystem.FileReader->ReadBinaryFile("meeting.wav"));
+	if(heard->IsOk()) {
+	   each(segment in heard->GetSegments()) {
+	      "{$(segment->GetStartMs())}: {$(segment->GetText())}"->PrintLine();
+	   };
+	}
+	else {
+	   heard->GetError()->ErrorLine();
+	};
+	```
+	~#
+	class SpeechRecognizer {
+		@folder : String;           # ending in '/'
+		@error : String;
+		@open : Bool;
+		@lock : ThreadMutex;
+		@encoder : Session;
+		@decoder : Session;
+		@tokenizer : TextTokenizer;
+		@encoder_file : String;     # the graphs, as named under the folder
+		@decoder_file : String;
+		@provider : String;
+
+		# what the folder says
+		@mels : Int;
+		@kv_heads : Int;
+		@head_size : Int;
+		@max_length : Int;
+		@sot : Int;
+		@end : Int;
+		@no_timestamps : Int;
+		@no_speech : Int;           # -1: the model has none
+		@transcribe : Int;
+		@translate : Int;
+		@max_initial_timestamp : Int;
+		@suppress : Int[];
+		@begin_suppress : Int[];
+		@multilingual : Bool;
+		@languages : Vector<String>;       # codes
+		@language_ids : Map<String, IntRef>;
+
+		@stamps : Map<String, String>;     # the folder's files as the model opened them
+		@snapshot : JsonElement;
+		@stale : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+			if(<>@open) {
+				Release();
+			};
+		}
+
+		#~
+		Opens the model of a folder with settings. "encoder" and "decoder" name the graphs,
+		relative to the folder; every other entry is a session option (see API.Onnx.Session),
+		such as "intra_op_threads". The provider is the CPU unless "ep" says otherwise, and the
+		CPU is the only one these classes have been tested on.
+		@param folder the folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+			if(<>@open) {
+				Release();
+			};
+		}
+
+		method : private : Fail(error : String) ~ Bool {
+			@error := error;
+			return false;
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@lock := ThreadMutex->New("speech");
+			if(folder = Nil) {
+				@error := "no model folder";
+				return;
+			};
+			# an empty name would be the current directory
+			if(folder->Size() = 0) {
+				@error := "no model folder";
+				return;
+			};
+			if(<>Directory->Exists(folder)) {
+				@error := "the model folder '{$folder}' does not exist";
+				if(File->Exists(folder)) {
+					@error := "the model folder '{$folder}' is a file, not a folder: give the folder that holds it";
+				};
+				return;
+			};
+			@folder := folder->Clone();
+			if(<>@folder->EndsWith('/') & <>@folder->EndsWith('\\')) {
+				@folder->Append('/');
+			};
+
+			options := Map->New()<String, String>;
+			encoder_named : String;
+			decoder_named : String;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					value := config->Find(key);
+					if(value = Nil) {
+						@error := "the setting '{$key}' has no value";
+						return;
+					};
+					name := key->ToLower();
+					if(name->Equals("encoder")) {
+						encoder_named := value;
+					}
+					else if(name->Equals("decoder")) {
+						decoder_named := value;
+					}
+					else if(name->Equals("ep")) {
+						if(value->Size() > 0) {
+							options->Insert("ep", value);
+						};
+					}
+					else {
+						options->Insert(key, value);
+					};
+				};
+			};
+			if(options->Find("ep") = Nil) {
+				options->Insert("ep", "cpu");
+			};
+			provider := options->Find("ep");
+			@provider := provider->ToLower();
+
+			if(<>Graphs(encoder_named, decoder_named)) {
+				return;
+			};
+			if(<>Settings()) {
+				return;
+			};
+			if(<>Stamped()) {
+				return;
+			};
+
+			@encoder := Session->New("{$@folder}{$@encoder_file}", options);
+			if(<>@encoder->IsOpen()) {
+				@error := "'{$@encoder_file}' did not open (the reason is on standard error)";
+				return;
+			};
+			@decoder := Session->New("{$@folder}{$@decoder_file}", options);
+			if(<>@decoder->IsOpen()) {
+				@error := "'{$@decoder_file}' did not open (the reason is on standard error)";
+				return;
+			};
+			if(<>CheckEncoder() | <>CheckDecoder()) {
+				return;
+			};
+
+			# a generator is made now, so that a folder that opens can be transcribed with
+			generator := MakeGenerator(SpeechOptions->New(), true);
+			if(generator = Nil) {
+				return;
+			};
+			generator->Close();
+			@open := true;
+		}
+
+		# the graph files: those named, else the two names Optimum writes, else why not
+		method : private : Graphs(encoder : String, decoder : String) ~ Bool {
+			encoder_file := Find(encoder, "encoder", ["onnx/encoder_model.onnx", "encoder_model.onnx"]);
+			if(encoder_file = Nil) {
+				return false;
+			};
+			decoder_file := Find(decoder, "decoder", ["onnx/decoder_model_merged.onnx", "decoder_model_merged.onnx"]);
+			if(decoder_file = Nil) {
+				return false;
+			};
+			@encoder_file := encoder_file;
+			@decoder_file := decoder_file;
+			return true;
+		}
+
+		method : private : Find(named : String, setting : String, defaults : String[]) ~ String {
+			if(named <> Nil) {
+				if(named->IsEmpty()) {
+					@error := "the \"{$setting}\" setting names no file";
+					return Nil;
+				};
+				if(<>File->Exists("{$@folder}{$named}")) {
+					@error := "the \"{$setting}\" setting names '{$@folder}{$named}', which is not there";
+					return Nil;
+				};
+				return named;
+			};
+			each(i : defaults) {
+				if(File->Exists("{$@folder}{$(defaults[i])}")) {
+					return defaults[i];
+				};
+			};
+
+			# say what is there in its place
+			elsewhere := Other();
+			if(elsewhere <> Nil) {
+				@error := elsewhere;
+				return Nil;
+			};
+			found := Vector->New()<String>;
+			folders := ["", "onnx/"];
+			each(i : folders) {
+				path := "{$@folder}{$(folders[i])}";
+				if(Directory->Exists(path)) {
+					names := Directory->List(path);
+					each(j : names) {
+						if(names[j]->EndsWith(".onnx") & names[j]->StartsWith(setting->Equals("encoder") ? "encoder" : "decoder_model_merged")) {
+							found->AddBack("{$(folders[i])}{$(names[j])}");
+						};
+					};
+				};
+			};
+			if(found->Size() > 0) {
+				listed := "";
+				each(i : found) {
+					listed += i = 0 ? found->Get(i) : ", {$(found->Get(i))}";
+				};
+				@error := "no {$(defaults[0])} in '{$@folder}'; name one of these with the \"{$setting}\" setting: {$listed}";
+				return Nil;
+			};
+			@error := "no {$(defaults[0])} in '{$@folder}': the folder of a Whisper model in Optimum's layout holds an encoder and a merged decoder";
+			return Nil;
+		}
+
+		# the reason, for a folder that holds another kind of Whisper model; else Nil
+		method : private : Other() ~ String {
+			held := ["onnx/decoder_model.onnx", "decoder_model.onnx", "onnx/decoder_with_past_model.onnx", "decoder_with_past_model.onnx"];
+			each(i : held) {
+				if(File->Exists("{$@folder}{$(held[i])}") & <>File->Exists("{$@folder}onnx/decoder_model_merged.onnx") &
+						<>File->Exists("{$@folder}decoder_model_merged.onnx")) {
+					return "'{$@folder}' holds {$(held[i])} and no merged decoder; export with a merged decoder (decoder_model_merged.onnx)";
+				};
+			};
+			if(File->Exists("{$@folder}model.safetensors") | File->Exists("{$@folder}pytorch_model.bin")) {
+				return "'{$@folder}' holds PyTorch weights and no ONNX graphs: export it with Optimum, or take an onnx-community folder";
+			};
+			if(File->Exists("{$@folder}model.bin")) {
+				return "'{$@folder}' holds a model.bin, as CTranslate2 (faster-whisper) models do; only Optimum's ONNX layout is read";
+			};
+			if(Directory->Exists(@folder)) {
+				names := Directory->List(@folder);
+				each(i : names) {
+					if(names[i]->StartsWith("ggml-") & names[i]->EndsWith(".bin")) {
+						return "'{$@folder}' holds a whisper.cpp model ({$(names[i])}); only Optimum's ONNX layout is read";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# a JSON object of the folder; Nil with no error when it is not there
+		method : private : Read(name : String) ~ JsonElement {
+			path := "{$@folder}{$name}";
+			if(<>File->Exists(path)) {
+				return Nil;
+			};
+			if(File->Size(path) > 16 * 1024 * 1024) {
+				@error := "'{$path}' is larger than 16 MiB";
+				return Nil;
+			};
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				@error := "cannot read '{$path}'";
+				return Nil;
+			};
+			if(text->Size() > 1 & text->Get(0)->As(Int) = 65279) {
+				text := text->SubString(1, text->Size() - 1);
+			};
+			root := JsonParser->TextToElement(text);
+			if(root = Nil) {
+				@error := "'{$path}' is not a JSON object";
+				return Nil;
+			};
+			if(root->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "'{$path}' is not a JSON object";
+				return Nil;
+			};
+			return root;
+		}
+
+		function : private : Member(element : JsonElement, name : String) ~ JsonElement {
+			if(element = Nil) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->NULL) {
+				return Nil;
+			};
+			return value;
+		}
+
+		# a whole number from 0 to 1048576; 'otherwise' when it is not there, and @error set when it
+		# is something else
+		method : private : Whole(element : JsonElement, file : String, name : String, otherwise : Int) ~ Int {
+			value := Member(element, name);
+			if(value = Nil) {
+				return otherwise;
+			};
+			if(value->GetType() = JsonElement->JsonType->NUMBER & value->IsWholeInt()) {
+				number := value->GetInt();
+				if(number >= 0 & number <= 1048576) {
+					return number;
+				};
+			};
+			@error := "{$file}: {$name} is not a whole number from 0 to 1048576";
+			return otherwise;
+		}
+
+		# an array of token ids; Nil when it is not there
+		method : private : Ids(element : JsonElement, file : String, name : String) ~ Int[] {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->ARRAY) {
+				size := value->Size();
+				if(size <= 1048576) {
+					ids := Int->New[size];
+					good := true;
+					each(i : ids) {
+						one := value->Get(i);
+						if(one = Nil) {
+							good := false;
+						}
+						else if(one->GetType() <> JsonElement->JsonType->NUMBER | <>one->IsWholeInt()) {
+							good := false;
+						}
+						else {
+							ids[i] := one->GetInt();
+						};
+					};
+					if(good) {
+						return ids;
+					};
+				};
+			};
+			@error := "{$file}: {$name} is not a list of token ids";
+			return Nil;
+		}
+
+		# config.json, generation_config.json, preprocessor_config.json and tokenizer.json
+		method : private : Settings() ~ Bool {
+			config := Read("config.json");
+			if(config = Nil) {
+				if(@error = Nil) {
+					@error := "no config.json in '{$@folder}'";
+				};
+				return false;
+			};
+			type := Member(config, "model_type");
+			if(type = Nil) {
+				return Fail("config.json has no model_type");
+			};
+			if(<>type->GetString()->Equals("whisper")) {
+				return Fail("config.json's model_type is '{$(type->GetString())}': speech recognition here runs Whisper (whisper)");
+			};
+			generation := Read("generation_config.json");
+			if(generation = Nil) {
+				if(@error = Nil) {
+					@error := "no generation_config.json in '{$@folder}'";
+				};
+				return false;
+			};
+			preprocessor := Read("preprocessor_config.json");
+			if(@error <> Nil) {
+				return false;
+			};
+
+			@mels := Whole(preprocessor, "preprocessor_config.json", "feature_size", Whole(config, "config.json", "num_mel_bins", 80));
+			rate := Whole(preprocessor, "preprocessor_config.json", "sampling_rate", 16000);
+			seconds := Whole(preprocessor, "preprocessor_config.json", "chunk_length", 30);
+			hop := Whole(preprocessor, "preprocessor_config.json", "hop_length", 160);
+			transform := Whole(preprocessor, "preprocessor_config.json", "n_fft", 400);
+			hidden := Whole(config, "config.json", "d_model", 0);
+			@kv_heads := Whole(config, "config.json", "decoder_attention_heads", 0);
+			@max_length := Whole(generation, "generation_config.json", "max_length",
+				Whole(config, "config.json", "max_target_positions", 448));
+			positions := Whole(config, "config.json", "max_target_positions", 448);
+			@sot := Whole(generation, "generation_config.json", "decoder_start_token_id",
+				Whole(config, "config.json", "decoder_start_token_id", -1));
+			@end := Whole(generation, "generation_config.json", "eos_token_id", Whole(config, "config.json", "eos_token_id", -1));
+			@max_initial_timestamp := Whole(generation, "generation_config.json", "max_initial_timestamp_index", -1);
+			@suppress := Ids(generation, "generation_config.json", "suppress_tokens");
+			@begin_suppress := Ids(generation, "generation_config.json", "begin_suppress_tokens");
+			if(@error <> Nil) {
+				return false;
+			};
+			if(@mels < 1 | @mels > 256 | rate <> 16000 | seconds <> 30 | hop <> 160 | transform <> 400) {
+				return Fail("preprocessor_config.json is not Whisper's: 16000 Hz, 30 second windows, n_fft 400, hop_length 160 and 80 or 128 mel bins");
+			};
+			if(@kv_heads < 1 | hidden < @kv_heads) {
+				return Fail("config.json has no usable d_model and decoder_attention_heads");
+			};
+			@head_size := hidden / @kv_heads;
+			if(@max_length < 8 | positions < 8) {
+				return Fail("the model's max_length is too short to transcribe with");
+			};
+			@max_length := @max_length->Min(positions);
+			if(@sot < 0 | @end < 0) {
+				return Fail("generation_config.json has no decoder_start_token_id and eos_token_id");
+			};
+
+			if(<>File->Exists("{$@folder}tokenizer.json")) {
+				return Fail("no tokenizer.json in '{$@folder}'");
+			};
+			@tokenizer := TextTokenizer->New(@folder);
+			if(<>@tokenizer->IsOpen()) {
+				return Fail(@tokenizer->GetError());
+			};
+			if(@tokenizer->GetId("<|startoftranscript|>") <> @sot) {
+				return Fail("tokenizer.json's <|startoftranscript|> is not generation_config.json's decoder_start_token_id");
+			};
+			@no_timestamps := Whole(generation, "generation_config.json", "no_timestamps_token_id",
+				@tokenizer->GetId("<|notimestamps|>")->Max(0));
+			if(@error <> Nil) {
+				return false;
+			};
+			if(@no_timestamps <= @end | @tokenizer->GetId("<|0.00|>") <> @no_timestamps + 1) {
+				return Fail("the model's no-timestamps and timestamp tokens are not Whisper's");
+			};
+			@no_speech := @tokenizer->GetId("<|nospeech|>");
+			if(@no_speech < 0) {
+				@no_speech := @tokenizer->GetId("<|nocaptions|>");
+			};
+			return Languages(generation);
+		}
+
+		method : private : Languages(generation : JsonElement) ~ Bool {
+			@languages := Vector->New()<String>;
+			@language_ids := Map->New()<String, IntRef>;
+			flag := Member(generation, "is_multilingual");
+			map := Member(generation, "lang_to_id");
+			@multilingual := map <> Nil;
+			if(flag <> Nil) {
+				@multilingual := flag->GetType() = JsonElement->JsonType->TRUE;
+			};
+			if(<>@multilingual) {
+				@languages->AddBack("en");
+				return true;
+			};
+
+			if(map = Nil) {
+				return Fail("generation_config.json says the model is multilingual and has no lang_to_id");
+			};
+			if(map->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Fail("generation_config.json: lang_to_id is not an object");
+			};
+			names := map->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				id := Whole(map, "generation_config.json", name, -1);
+				if(@error <> Nil) {
+					return false;
+				};
+				if(name->Size() < 5 | <>name->StartsWith("<|") | <>name->EndsWith("|>") | id < 0) {
+					return Fail("generation_config.json: lang_to_id has the entry '{$name}', which is not a language token");
+				};
+				code := name->SubString(2, name->Size() - 4);
+				@languages->AddBack(code);
+				@language_ids->Insert(code, IntRef->New(id));
+			};
+			if(@languages->Size() = 0) {
+				return Fail("generation_config.json: lang_to_id is empty");
+			};
+
+			tasks := Member(generation, "task_to_id");
+			@transcribe := Whole(tasks, "generation_config.json", "transcribe", @tokenizer->GetId("<|transcribe|>")->Max(0));
+			@translate := Whole(tasks, "generation_config.json", "translate", @tokenizer->GetId("<|translate|>")->Max(0));
+			if(@error <> Nil) {
+				return false;
+			};
+			if(@transcribe < 1 | @translate < 1) {
+				return Fail("the model has no transcribe and translate tokens");
+			};
+			return true;
+		}
+
+		method : private : CheckEncoder() ~ Bool {
+			info := @encoder->GetModelInfo();
+			if(info = Nil) {
+				return Fail("'{$@encoder_file}' cannot be described");
+			};
+			inputs := info->GetInputs();
+			good := inputs->Size() = 1;
+			if(good) {
+				input := inputs->Get(0);
+				shape := input->GetShape();
+				good := input->GetName()->Equals("input_features") & shape->Size() = 3;
+				if(good) {
+					good := (shape[1] < 0 | shape[1] = @mels) & (shape[2] < 0 | shape[2] = 3000);
+				};
+			};
+			if(<>good) {
+				return Fail("'{$@encoder_file}' is not a Whisper encoder: its one input is input_features [batch, {$@mels}, 3000]");
+			};
+			outputs := info->GetOutputs();
+			each(i : outputs) {
+				output := outputs->Get(i);
+				if(output->GetName()->Equals("last_hidden_state")) {
+					if(output->GetShape()->Size() = 3) {
+						return true;
+					};
+				};
+			};
+			return Fail("'{$@encoder_file}' has no output last_hidden_state [batch, frames, width]");
+		}
+
+		method : private : CheckDecoder() ~ Bool {
+			info := @decoder->GetModelInfo();
+			if(info = Nil) {
+				return Fail("'{$@decoder_file}' cannot be described");
+			};
+			names := info->GetInputNames();
+			needed := ["input_ids", "encoder_hidden_states", "use_cache_branch"];
+			each(i : needed) {
+				found := false;
+				each(j : names) {
+					if(names[j]->Equals(needed[i])) {
+						found := true;
+					};
+				};
+				if(<>found) {
+					return Fail("'{$@decoder_file}' is not a merged Whisper decoder: it has no input '{$(needed[i])}'");
+				};
+			};
+			return true;
+		}
+
+		# a generator of the decoder with the model's rules; Nil with the reason in @error
+		method : private : MakeGenerator(options : SpeechOptions, at_open : Bool) ~ TokenGenerator {
+			generator : TokenGenerator;
+			if(options->HasSeed()) {
+				generator := TokenGenerator->New(@decoder, @kv_heads, @head_size, options->GetTemperature(), 0, 1.0, 1.0, options->GetSeed());
+			}
+			else {
+				generator := TokenGenerator->New(@decoder, @kv_heads, @head_size, options->GetTemperature(), 0, 1.0, 1.0);
+			};
+			if(<>generator->IsOpen()) {
+				@error := "'{$@decoder_file}': {$(generator->GetError())}";
+				return Nil;
+			};
+			if(<>generator->SetWhisperRules(@suppress, @begin_suppress, @end, @no_timestamps, @max_initial_timestamp,
+					options->HasTimestamps())) {
+				error := generator->GetError();
+				generator->Close();
+				@error := "generation_config.json: {$error}";
+				return Nil;
+			};
+			return generator;
+		}
+
+		#~
+		Whether the folder opened.
+		@return true when Transcribe can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		Why the folder did not open.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Whether the model knows languages besides English, and can translate into it.
+		@return true for a multilingual model
+		~#
+		method : public : IsMultilingual() ~ Bool {
+			return @multilingual;
+		}
+
+		#~
+		The codes of the languages the model knows.
+		@return the codes; "en" alone for an English-only model
+		~#
+		method : public : GetLanguages() ~ String[] {
+			if(<>@open) {
+				return String->New[0];
+			};
+			codes := String->New[@languages->Size()];
+			each(i : codes) {
+				codes[i] := @languages->Get(i);
+			};
+			return codes;
+		}
+
+		#~
+		The model's mel bins.
+		@return 80, or 128 for large-v3 and its turbo
+		~#
+		method : public : GetMelBins() ~ Int {
+			return @mels;
+		}
+
+		#~
+		The execution provider the sessions were asked to run on.
+		@return "cpu" unless the settings named another
+		~#
+		method : public : GetExecutionProvider() ~ String {
+			return @provider;
+		}
+
+		#~
+		Frees the sessions.
+		~#
+		method : public : Close() ~ Nil {
+			if(@lock = Nil) {
+				return;
+			};
+			critical(@lock) {
+				Release();
+			};
+		}
+
+		method : private : Release() ~ Nil {
+			@open := false;
+			if(@encoder <> Nil) {
+				@encoder->Close();
+				@encoder := Nil;
+			};
+			if(@decoder <> Nil) {
+				@decoder->Close();
+				@decoder := Nil;
+			};
+		}
+
+		#~
+		Transcribes a WAV, FLAC or MP3 file with the default options.
+		@param audio the file's bytes
+		@return the transcript; test its IsOk
+		~#
+		method : public : Transcribe(audio : Byte[]) ~ SpeechTranscript {
+			return Transcribe(audio, SpeechOptions->New());
+		}
+
+		#~
+		Transcribes a WAV, FLAC or MP3 file.
+		@param audio the file's bytes
+		@param options how
+		@return the transcript; test its IsOk
+		~#
+		method : public : Transcribe(audio : Byte[], options : SpeechOptions) ~ SpeechTranscript {
+			decoded := AudioInput->New(audio);
+			if(<>decoded->IsOpen()) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->AUDIO, decoded->GetError());
+			};
+			transcript := Transcribe(decoded, options);
+			decoded->Close();
+			return transcript;
+		}
+
+		#~
+		Transcribes audio that is already decoded, as raw PCM is. The audio stays open.
+		@param audio the audio
+		@param options how; Nil for the defaults
+		@return the transcript; test its IsOk
+		~#
+		method : public : Transcribe(audio : AudioInput, options : SpeechOptions) ~ SpeechTranscript {
+			if(options = Nil) {
+				options := SpeechOptions->New();
+			};
+			if(audio = Nil) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->AUDIO, "no audio");
+			};
+			if(<>audio->IsOpen()) {
+				reason := audio->GetError();
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->AUDIO, reason ?? "the audio is not open");
+			};
+			if(@lock = Nil) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the recognizer is not open");
+			};
+
+			transcript : SpeechTranscript;
+			critical(@lock) {
+				transcript := Run(audio, options);
+			};
+			return transcript;
+		}
+
+		method : private : Run(audio : AudioInput, options : SpeechOptions) ~ SpeechTranscript {
+			if(<>@open) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the recognizer is not open");
+			};
+			temperature := options->GetTemperature();
+			if(<>(temperature >= 0.0 & temperature <= 2.0)) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->OPTION, "the temperature is not between 0 and 2");
+			};
+			if(options->GetDeadlineMs() < 0) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->OPTION, "the deadline is below 0");
+			};
+			language : String;
+			named := options->GetLanguage();
+			if(named <> Nil) {
+				language := named->ToLower();
+				if(language->Size() > 4 & language->StartsWith("<|") & language->EndsWith("|>")) {
+					language := language->SubString(2, language->Size() - 4);
+				};
+				known := <>@multilingual & language->Equals("en");
+				if(@multilingual) {
+					known := @language_ids->Find(language) <> Nil;
+				};
+				if(<>known) {
+					if(<>@multilingual) {
+						return SpeechTranscript->Failed(SpeechTranscript->Failure->OPTION,
+							"the model is English-only: it cannot take the language '{$named}'");
+					};
+					return SpeechTranscript->Failed(SpeechTranscript->Failure->OPTION, "the model does not know the language '{$named}'");
+				};
+			};
+			if(options->IsTranslate() & <>@multilingual) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->OPTION, "the model is English-only: it cannot translate");
+			};
+
+			@error := Nil;
+			generator := MakeGenerator(options, false);
+			if(generator = Nil) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, @error);
+			};
+			transcript := Windows(generator, audio, options, language);
+			generator->Close();
+			return transcript;
+		}
+
+		# the windows of the audio, one after another; 'language' is Nil to detect it
+		method : private : Windows(generator : TokenGenerator, audio : AudioInput, options : SpeechOptions, language : String)
+				~ SpeechTranscript {
+			temperature := options->GetTemperature();
+			started := Now();
+			transcript := SpeechTranscript->New();
+			detected := false;
+			probability := -1.0;
+			if(<>@multilingual) {
+				language := "en";
+			};
+
+			total := audio->GetSampleCount();   # at 16 kHz
+			said := Vector->New()<IntRef>;     # the ids of every segment that has text
+			seek := 0;
+			windows := 0;
+			while(seek < total) {
+				if(Late(started, options)) {
+					return Timeout(options);
+				};
+
+				features := audio->Features(seek, @mels);
+				if(features = Nil) {
+					return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, audio->GetError());
+				};
+				inputs := Vector->New()<Tensor>;
+				inputs->AddBack(features);
+				rows := FeatureRows->New(@encoder, inputs, "last_hidden_state");
+				if(<>rows->IsOpen()) {
+					return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "'{$@encoder_file}' did not run: {$(rows->GetError())}");
+				};
+				windows += 1;
+
+				if(language = Nil) {
+					scores := Scores(generator, rows);
+					if(scores = Nil) {
+						rows->Close();
+						return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the language cannot be detected: {$@error}");
+					};
+					best := 0;
+					sum := 0.0;
+					each(i : scores) {
+						sum += scores[i];
+						if(scores[i] > scores[best]) {
+							best := i;
+						};
+					};
+					language := @languages->Get(best);
+					probability := sum > 0.0 ? scores[best] / sum : 0.0;
+					detected := true;
+				};
+
+				prompt := Prompt(language, options);
+				ready := generator->Start(prompt, rows);
+				rows->Close();   # the generator holds its own copy
+				if(<>ready) {
+					return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, generator->GetError());
+				};
+				ids := Vector->New()<IntRef>;
+				log_sum := 0.0;
+				log_count := 0;
+				no_speech := -1.0;
+				room := @max_length - prompt->Size();
+				done := false;
+				while(<>done & log_count < room) {
+					if(Late(started, options)) {
+						return Timeout(options);
+					};
+					token := generator->Next();
+					if(token < 0) {
+						return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, generator->GetError());
+					};
+					if(log_count = 0 & @no_speech >= 0) {
+						# what the first pass gave at <|startoftranscript|>
+						values := generator->GetPromptProbabilities([@no_speech]);
+						if(values <> Nil) {
+							no_speech := values[0];
+						};
+					};
+					log_sum += generator->GetLogProbability();
+					log_count += 1;
+					if(token = @end) {
+						done := true;
+					}
+					else {
+						ids->AddBack(IntRef->New(token));
+					};
+				};
+				transcript->Count(prompt->Size(), log_count);
+				average := log_count > 0 ? log_sum / log_count->ToFloat() : 0.0;
+
+				seek += Segments(transcript, said, ids, seek, total, options->HasTimestamps(), average, no_speech);
+			};
+
+			text := Text(said);
+			if(text = Nil) {
+				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the tokens cannot be read back: {$(@tokenizer->GetError())}");
+			};
+			seed := temperature > 0.0 ? generator->GetSeed() : 0;
+			transcript->SetLanguage(language, detected, probability);
+			transcript->SetResult(text, total / 16, windows, seed);
+			return transcript;
+		}
+
+		# the probability the first pass gives to each language, or Nil with why in @error
+		method : private : Scores(generator : TokenGenerator, rows : FeatureRows) ~ Float[] {
+			if(<>generator->Start([@sot], rows)) {
+				@error := generator->GetError();
+				return Nil;
+			};
+			if(generator->Next() < 0) {
+				@error := generator->GetError();
+				return Nil;
+			};
+			ids := Int->New[@languages->Size()];
+			each(i : ids) {
+				ids[i] := @language_ids->Find(@languages->Get(i))->Get();
+			};
+			scores := generator->GetPromptProbabilities(ids);
+			if(scores = Nil) {
+				@error := generator->GetError();
+			};
+			return scores;
+		}
+
+		method : private : Prompt(language : String, options : SpeechOptions) ~ Int[] {
+			prompt := Vector->New()<IntRef>;
+			prompt->AddBack(IntRef->New(@sot));
+			if(@multilingual) {
+				prompt->AddBack(@language_ids->Find(language));
+				prompt->AddBack(IntRef->New(options->IsTranslate() ? @translate : @transcribe));
+			};
+			if(<>options->HasTimestamps()) {
+				prompt->AddBack(IntRef->New(@no_timestamps));
+			};
+			ids := Int->New[prompt->Size()];
+			each(i : ids) {
+				ids[i] := prompt->Get(i)->Get();
+			};
+			return ids;
+		}
+
+		# Cuts a window's tokens into segments as openai/whisper does, and gives the samples to the
+		# next window's start: where the last pair of timestamps ended, or the whole window
+		method : private : Segments(transcript : SpeechTranscript, said : Vector<IntRef>, ids : Vector<IntRef>, seek : Int,
+				total : Int, timestamps : Bool, average : Float, no_speech : Float) ~ Int {
+			window := (total - seek)->Min(480000);
+			begin := @no_timestamps + 1;
+			count := ids->Size();
+
+			# where a timestamp follows a timestamp, one segment ends and the next begins
+			cuts := Vector->New()<IntRef>;
+			for(i := 1; i < count; i += 1;) {
+				if(ids->Get(i - 1)->Get() >= begin & ids->Get(i)->Get() >= begin) {
+					cuts->AddBack(IntRef->New(i));
+				};
+			};
+			# a single timestamp at the end: nothing was said after it
+			single_ending := false;
+			if(count >= 2) {
+				single_ending := ids->Get(count - 1)->Get() >= begin & ids->Get(count - 2)->Get() < begin;
+			};
+
+			step := window;
+			if(timestamps & cuts->Size() > 0) {
+				if(single_ending) {
+					cuts->AddBack(IntRef->New(count));
+				};
+				head := 0;
+				each(c : cuts) {
+					tail := cuts->Get(c)->Get();
+					start := (ids->Get(head)->Get() - begin)->Max(0) * 320;
+					stop := (ids->Get(tail - 1)->Get() - begin)->Max(0) * 320;
+					Add(transcript, said, ids, head, tail, seek + start, seek + stop, average, no_speech);
+					head := tail;
+				};
+				if(<>single_ending) {
+					step := (ids->Get(head - 1)->Get() - begin)->Max(0) * 320;
+				};
+			}
+			else {
+				duration := window;
+				last := -1;
+				each(i : ids) {
+					if(ids->Get(i)->Get() >= begin) {
+						last := ids->Get(i)->Get();
+					};
+				};
+				if(last > begin) {
+					duration := (last - begin) * 320;
+				};
+				Add(transcript, said, ids, 0, count, seek, seek + duration, average, no_speech);
+			};
+			# a step of nothing would read the same window for ever
+			return step > 0 ? step : window;
+		}
+
+		# one segment of the ids [head, tail), at samples [start, stop)
+		method : private : Add(transcript : SpeechTranscript, said : Vector<IntRef>, ids : Vector<IntRef>, head : Int, tail : Int,
+				start : Int, stop : Int, average : Float, no_speech : Float) ~ Nil {
+			slice := Vector->New()<IntRef>;
+			for(i := head; i < tail; i += 1;) {
+				slice->AddBack(ids->Get(i));
+			};
+			text := Text(slice);
+			# as openai/whisper: an instant and a blank hold nothing
+			blank := start = stop;
+			if(text <> Nil) {
+				blank := blank | text->Trim()->Size() = 0;
+			};
+			kept := Int->New[blank ? 0 : slice->Size()];
+			each(i : kept) {
+				kept[i] := slice->Get(i)->Get();
+				said->AddBack(slice->Get(i));
+			};
+			transcript->GetSegments()->AddBack(SpeechSegment->New(start / 16, stop / 16, blank | text = Nil ? "" : text, kept,
+				average, no_speech));
+		}
+
+		# the text of the ids that are not special or timestamps
+		method : private : Text(ids : Vector<IntRef>) ~ String {
+			words := Vector->New()<IntRef>;
+			each(i : ids) {
+				if(ids->Get(i)->Get() < @end) {
+					words->AddBack(ids->Get(i));
+				};
+			};
+			if(words->Size() = 0) {
+				return "";
+			};
+			values := Int->New[words->Size()];
+			each(i : values) {
+				values[i] := words->Get(i)->Get();
+			};
+			return @tokenizer->Decode(values, true);
+		}
+
+		function : private : Now() ~ Int {
+			text := Runtime->GetProperty("runtime.uptime_ms");
+			if(text = Nil | text->IsEmpty()) {
+				return 0;
+			};
+			return text->ToInt();
+		}
+
+		function : private : Late(started : Int, options : SpeechOptions) ~ Bool {
+			return options->GetDeadlineMs() > 0 & Now() - started >= options->GetDeadlineMs();
+		}
+
+		function : private : Timeout(options : SpeechOptions) ~ SpeechTranscript {
+			return SpeechTranscript->Failed(SpeechTranscript->Failure->TIMEOUT,
+				"the transcription passed its deadline of {$(options->GetDeadlineMs())} ms");
+		}
+
+		#~
+		What a log records to say which model ran: "sha256", the hash of each of the folder's
+		files that the model is made of, and for a model ModelCache fetched its "repo",
+		"commit" and the two graphs. A file that has changed since the model opened is left out
+		and "changed" is true. The hashes are taken on the first call, which reads the whole
+		model.
+		@return the identity; Nil when the recognizer is not open
+		~#
+		method : public : GetIdentity() ~ JsonElement {
+			if(<>@open) {
+				return Nil;
+			};
+			hashes := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := @stamps->GetKeys()<String>;
+			each(name in names) {
+				path := "{$@folder}{$name}";
+				before := @stamps->Find(name);
+				same := false;
+				if(File->Exists(path)) {
+					if(before->Equals(Stamp(path))) {
+						digest := Cipher.Hash->SHA256File(path);
+						if(digest <> Nil) {
+							hashes->Insert(name, digest->ToHexString()->ToLower());
+							same := before->Equals(Stamp(path));
+						};
+					};
+				};
+				if(<>same) {
+					@stale := "'{$name}' has changed since the model was opened";
+				};
+			};
+			identity := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@snapshot <> Nil) {
+				identity->Insert("repo", @snapshot->Get("repo"));
+				identity->Insert("commit", @snapshot->Get("commit"));
+				graphs := JsonElement->New(JsonElement->JsonType->ARRAY);
+				graphs->Add(@encoder_file);
+				graphs->Add(@decoder_file);
+				identity->Insert("graphs", graphs);
+			};
+			identity->Insert("sha256", hashes);
+			if(@stale <> Nil) {
+				identity->Insert("changed", JsonElement->New(JsonElement->JsonType->TRUE));
+			};
+			return identity;
+		}
+
+		# Notes, as the model opens, what its files hold: the two graphs, the files a graph keeps its
+		# weights in, and the descriptions
+		method : private : Stamped() ~ Bool {
+			@stamps := Map->New()<String, String>;
+			graphs := [@encoder_file, @decoder_file];
+			each(i : graphs) {
+				See(graphs[i]);
+				slash := graphs[i]->FindLast('/');
+				above := slash < 0 ? "" : graphs[i]->SubString(slash + 1);
+				places := ModelStore->Locations("{$@folder}{$(graphs[i])}");
+				if(places = Nil) {
+					return Fail("'{$(graphs[i])}' cannot be read as an ONNX graph");
+				};
+				each(place in places) {
+					beside := ModelStore->Beside("", place);
+					if(beside = Nil) {
+						return Fail("'{$(graphs[i])}' keeps weights outside its folder");
+					};
+					See("{$above}{$beside}");
+				};
+			};
+			described := ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
+			each(i : described) {
+				See(described[i]);
+			};
+			@snapshot := Snapshot(File->GetFullName(@folder) ?? @folder);
+			return true;
+		}
+
+		method : private : See(name : String) ~ Nil {
+			path := "{$@folder}{$name}";
+			if(File->Exists(path)) {
+				@stamps->Insert(name, Stamp(path));
+			};
+		}
+
+		# what tells a file from another one at the same place: its size and its bytes, all of them up to
+		# 16 MiB and 64 blocks spread over a larger one
+		function : private : Stamp(path : String) ~ String {
+			size := File->Size(path);
+			if(size <= 0) {
+				return "{$size}";
+			};
+			digest : Byte[];
+			if(size <= 16 * 1024 * 1024) {
+				digest := Cipher.Hash->SHA256File(path);
+			}
+			else {
+				reader := FileReader->New(path);
+				if(reader->IsOpen()) {
+					block := 4096;
+					taken := Byte->New[64 * block];
+					position := 0;
+					for(i := 0; i < 64; i += 1;) {
+						at := (size - block) * i / 63;
+						# Seek moves from where the reader is
+						reader->Seek(at - position);
+						read := reader->ReadBuffer(i * block, block, taken);
+						position := read > 0 ? at + read : at;
+					};
+					reader->Close();
+					digest := Cipher.Hash->SHA256(taken);
+				};
+			};
+			hex := digest = Nil ? "unreadable" : digest->ToHexString();
+			return "{$size} {$hex}";
+		}
+
+		# the repository and commit of a ModelCache snapshot that has its manifest, else Nil
+		function : private : Snapshot(folder : String) ~ JsonElement {
+			folder := folder->ReplaceAll("\\", "/");
+			if(folder->EndsWith('/')) {
+				folder := folder->SubString(folder->Size() - 1);
+			};
+			at := folder->Find("/snapshots/");
+			if(at < 0) {
+				return Nil;
+			};
+			repo_dir := folder->SubString(at);
+			rest := folder->SubString(at + 11, folder->Size() - at - 11);
+			end := rest->Find('/');
+			commit := end < 0 ? rest : rest->SubString(end);
+			path := "{$repo_dir}/manifests/{$commit}.json";
+			if(<>File->Exists(path)) {
+				return Nil;
+			};
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				return Nil;
+			};
+			manifest := JsonParser->TextToElement(text);
+			if(manifest = Nil) {
+				return Nil;
+			};
+			if(manifest->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			repo := manifest->Get("repo");
+			named := manifest->Get("commit");
+			if(repo = Nil | named = Nil) {
+				return Nil;
+			};
+			if(repo->GetType() <> JsonElement->JsonType->STRING | named->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			if(<>named->GetString()->Equals(commit)) {
+				return Nil;
+			};
+			return manifest;
+		}
+	}
+}

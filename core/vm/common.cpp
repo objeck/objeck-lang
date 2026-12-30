@@ -6280,7 +6280,7 @@ static const int SOCKET_CLOSED_ERROR = EBADF;
 // its failure, 0 when it worked. Every trap that reaches the system records
 // one, so the error always belongs to the thread's latest socket call; a trap
 // on a socket that is not open does nothing, and leaves the reason it is not.
-// A write is the exception when no reason is recorded (RecordClosedWrite).
+// A write is the exception: it records the socket's own reason (RecordClosedWrite).
 //
 static inline void RecordSocketError(int error)
 {
@@ -6321,34 +6321,38 @@ static inline void ClearDtlsError()
 }
 
 //
-// A write on a socket that is not open (closed, or never opened) sends nothing,
-// which is a failure and needs a reason: WriteString answers nothing at all. A
-// reason already recorded is kept, as it is why the socket is not open (a
-// connect that failed). Close() records none, so without this a write after it
-// left GetLastError() at Nil.
+// Why a socket failed to open is kept in a word of its object that nothing reads once
+// the open has failed, so that a write on it can say so whatever the thread has done
+// since. The high half marks the word: no connect timeout and no handle looks like it.
+// Objeck's targets (amd64, arm64) are all 64-bit.
 //
-static inline void RecordClosedWrite()
+static_assert(sizeof(size_t) == 8, "a socket's failed open is packed into one word");
+static const size_t FAILED_OPEN_MARK = 0x5EC0FA10;
+
+static inline size_t PackFailedOpen(int code, bool resolver)
 {
-  if(socket_last_error.code == 0) {
+  return ((FAILED_OPEN_MARK | (resolver ? 1 : 0)) << 32) | (size_t)(uint32_t)code;
+}
+
+static inline bool IsFailedOpen(size_t word)
+{
+  return (word >> 33) == (FAILED_OPEN_MARK >> 1);
+}
+
+//
+// A write on a socket that is not open (closed, or never opened) sends nothing,
+// which is a failure and needs a reason: WriteString answers nothing at all. The
+// reason is the socket's own: why it failed to open, held in 'word' (instance[3]
+// of a TCPSocket, instance[0] of a UDP socket), else that it is not open. The
+// thread's last failure may be another socket's, and was reported as this one's.
+//
+static inline void RecordClosedWrite(size_t word)
+{
+  if(IsFailedOpen(word)) {
+    socket_last_error = { (int)(uint32_t)word, ((word >> 32) & 1) != 0 };
+  }
+  else {
     socket_last_error = { SOCKET_CLOSED_ERROR, false };
-  }
-}
-
-static inline void RecordClosedTlsWrite()
-{
-  if(tls_last_error == 0) {
-    tls_last_error = MBEDTLS_ERR_NET_INVALID_CONTEXT;
-    tls_last_verify_flags = 0;
-    tls_socket_error = { 0, false };
-  }
-}
-
-static inline void RecordClosedDtlsWrite()
-{
-  if(dtls_last_error == 0) {
-    dtls_last_error = MBEDTLS_ERR_NET_INVALID_CONTEXT;
-    dtls_last_verify_flags = 0;
-    dtls_socket_error = { 0, false };
   }
 }
 
@@ -6476,7 +6480,7 @@ bool TrapProcessor::SockTcpConnect(StackProgram* program, size_t* inst, size_t* 
     // failed address's closesocket() had reset it (Nil on Windows) and the park
     // and anything else since had had their turn.
     SocketError error;
-    const SOCKET sock = IPSocket::Open(addr.c_str(), static_cast<int>(port), static_cast<int>(timeout_ms), error, deadline_ms);
+    const SOCKET sock = IPSocket::Open(UnbracketedHost(addr).c_str(), static_cast<int>(port), static_cast<int>(timeout_ms), error, deadline_ms);
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     instance[4] = (size_t)deadline_ms;
@@ -6487,12 +6491,15 @@ bool TrapProcessor::SockTcpConnect(StackProgram* program, size_t* inst, size_t* 
 	       << (long)sock << L") #" << std::endl;
 #endif
     SetSocketHandle(instance, (size_t)sock);
+    // the timeout has been read: the word now says why the connect failed, if it did
+    instance[3] = (long)sock > -1 ? 0 : PackFailedOpen(error.code, error.resolver);
     NativeTestNote("tcp-open " + std::to_string((size_t)sock));
   }
   else if(instance) {
     // no address: not open (the handle was left at 0, which read as open)
     SetSocketHandle(instance, (size_t)-1);
     RecordSocketError(SOCKET_INVALID_ARGUMENT);
+    instance[3] = PackFailedOpen(SOCKET_INVALID_ARGUMENT, false);
   }
 
   return true;
@@ -6856,7 +6863,7 @@ bool TrapProcessor::SockTcpOutString(StackProgram* program, size_t* inst, size_t
     RecordSocketError(error);
   }
   else if(instance && SocketHandle(instance) <= -1) {
-    RecordClosedWrite();
+    RecordClosedWrite(instance[3]);
   }
 
   return true;
@@ -7272,12 +7279,57 @@ static Socket* SocketCtxDetach(size_t* instance)
   std::lock_guard<std::mutex> guard(tls_context_lock);
   size_t context;
   Socket* sctx = HandleSlot::Close(ContextHandle((Socket*)nullptr), HandleSlot::Take(&instance[0]), &context) ? (Socket*)context : nullptr;
-  instance[1] = instance[2] = instance[3] = 0;
+  // instance[1] and [2] are left: 0 beside a context, else why the open failed
+  instance[3] = 0;
   if(sctx) {
     sctx->closed = true;
     ++sctx->users;
   }
   return sctx;
+}
+
+// Why a TLS or DTLS open failed, kept in the two words of the object that hold nothing
+// (@bio and @cert), after SocketCtxInstall has cleared them
+static void RememberFailedOpen(size_t* instance, int error, uint32_t verify_flags, const SocketError& reason)
+{
+  if(error != 0) {
+    std::lock_guard<std::mutex> guard(tls_context_lock);
+    instance[1] = PackFailedOpen(error, reason.resolver);
+    instance[2] = ((size_t)verify_flags << 32) | (size_t)(uint32_t)reason.code;
+  }
+}
+
+// as RecordClosedWrite, for TLS and DTLS: the socket's own failed open, else not open
+static void ClosedContextReason(const size_t* instance, int& error, uint32_t& verify_flags, SocketError& reason)
+{
+  size_t first = 0;
+  size_t second = 0;
+  if(instance) {
+    std::lock_guard<std::mutex> guard(tls_context_lock);
+    first = instance[1];
+    second = instance[2];
+  }
+
+  if(IsFailedOpen(first)) {
+    error = (int)(uint32_t)first;
+    verify_flags = (uint32_t)(second >> 32);
+    reason = { (int)(uint32_t)second, ((first >> 32) & 1) != 0 };
+  }
+  else {
+    error = MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    verify_flags = 0;
+    reason = { 0, false };
+  }
+}
+
+static inline void RecordClosedTlsWrite(const size_t* instance)
+{
+  ClosedContextReason(instance, tls_last_error, tls_last_verify_flags, tls_socket_error);
+}
+
+static inline void RecordClosedDtlsWrite(const size_t* instance)
+{
+  ClosedContextReason(instance, dtls_last_error, dtls_last_verify_flags, dtls_socket_error);
 }
 
 #ifdef _WIN32
@@ -7619,13 +7671,16 @@ bool TrapProcessor::SockTcpSslConnect(StackProgram* program, size_t* inst, size_
     if(old_sctx) {
       SocketCtxFinish(old_sctx);
     }
-    const bool is_open = IPSecureSocket::Open(addr.c_str(), static_cast<int>(port), pem_file, sctx, connect_ms, deadline_ms, read_ms);
+    const bool is_open = IPSecureSocket::Open(UnbracketedHost(addr).c_str(), static_cast<int>(port), pem_file, sctx, connect_ms, deadline_ms, read_ms);
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     // The old context is freed whatever happens next. A failed open used to
     // leave instance[0] pointing at it and instance[3] still claiming open, so
     // the next read, write or Close used, or freed, the context a second time.
     SocketCtxInstall(instance, is_open ? sctx : nullptr);
+    if(!is_open) {
+      RememberFailedOpen(instance, tls_last_error, tls_last_verify_flags, tls_socket_error);
+    }
     if(is_open) {
 
 #ifdef _DEBUG
@@ -7750,7 +7805,7 @@ bool TrapProcessor::SockTcpSslOutString(StackProgram* program, size_t* inst, siz
       MemoryManager::EndBlocking();
     }
     else {
-      RecordClosedTlsWrite();
+      RecordClosedTlsWrite(instance);
     }
   }
 
@@ -8561,10 +8616,11 @@ bool TrapProcessor::SockTcpSetSendTimeout(StackProgram* program, size_t* inst, s
 
 bool TrapProcessor::SockTcpSetConnTimeout(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
-  // Store timeout in instance[3]; SockTcpConnect reads it before connecting
+  // Store timeout in instance[3]; SockTcpConnect reads it before connecting. A socket
+  // whose connect failed keeps why there instead (RecordClosedWrite)
   const int ms = (int)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(instance) {
+  if(instance && !IsFailedOpen(instance[3])) {
     instance[3] = (size_t)ms;
   }
   return true;
@@ -9457,8 +9513,10 @@ static void UdpClose(size_t* instance)
     // Forgotten once closed. The handle and the freed address were left in
     // place, so a second Close() deleted the address again (heap corruption),
     // and a read or write after Close() used a handle the system may have
-    // given to something else.
-    instance[0] = 0;
+    // given to something else. One that never opened keeps why in @sock.
+    if(!IsFailedOpen(instance[0])) {
+      instance[0] = 0;
+    }
     if(ep) {
       ep->closed = true;
       alone = ep->users == 0;
@@ -9758,16 +9816,20 @@ bool TrapProcessor::SockUdpCreate(StackProgram* program, size_t* inst, size_t*& 
     SocketError error;
     PushInt((size_t)instance, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    UdpEndpoint* ep = UdpOpen(addr_str.c_str(), static_cast<int>(port), error);
+    UdpEndpoint* ep = UdpOpen(UnbracketedHost(addr_str).c_str(), static_cast<int>(port), error);
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
 
     socket_last_error = error;
     UdpInstall(instance, ep);
+    if(!ep) {
+      instance[0] = PackFailedOpen(error.code, error.resolver);
+    }
   }
   else if(instance) {
     // no address
     RecordSocketError(SOCKET_INVALID_ARGUMENT);
+    instance[0] = PackFailedOpen(SOCKET_INVALID_ARGUMENT, false);
   }
 
   return true;
@@ -9968,7 +10030,7 @@ bool TrapProcessor::SockUdpOutCharAry(StackProgram* program, size_t* inst, size_
   }
   else {
     if(!ep) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance ? instance[0] : 0);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -9992,7 +10054,7 @@ bool TrapProcessor::SockUdpOutByte(StackProgram* program, size_t* inst, size_t*&
   }
   else {
     if(!ep) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance ? instance[0] : 0);
     }
     PushInt(0, op_stack, stack_pos);
   }
@@ -10024,7 +10086,7 @@ bool TrapProcessor::SockUdpOutByteAry(StackProgram* program, size_t* inst, size_
   }
   else {
     if(!ep) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance ? instance[0] : 0);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -10102,7 +10164,7 @@ bool TrapProcessor::SockUdpOutString(StackProgram* program, size_t* inst, size_t
     RecordSocketError(error);
   }
   else if(!ep) {
-    RecordClosedWrite();
+    RecordClosedWrite(instance ? instance[0] : 0);
   }
 
   return true;
@@ -12536,7 +12598,7 @@ bool TrapProcessor::SockTcpOutByte(StackProgram* program, size_t* inst, size_t* 
   }
   else {
     if(instance && SocketHandle(instance) <= -1) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance[3]);
     }
     PushInt(0, op_stack, stack_pos);
   }
@@ -12568,7 +12630,7 @@ bool TrapProcessor::SockTcpOutByteAry(StackProgram* program, size_t* inst, size_
   }
   else {
     if(instance && SocketHandle(instance) <= -1) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance[3]);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -12598,7 +12660,7 @@ bool TrapProcessor::SockTcpOutCharAry(StackProgram* program, size_t* inst, size_
   }
   else {
     if(instance && SocketHandle(instance) <= -1) {
-      RecordClosedWrite();
+      RecordClosedWrite(instance[3]);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -12786,7 +12848,7 @@ bool TrapProcessor::SockTcpSslOutByte(StackProgram* program, size_t* inst, size_
   }
   else {
     if(!sctx) {
-      RecordClosedTlsWrite();
+      RecordClosedTlsWrite(instance);
     }
     PushInt(0, op_stack, stack_pos);
   }
@@ -12819,7 +12881,7 @@ bool TrapProcessor::SockTcpSslOutByteAry(StackProgram* program, size_t* inst, si
   }
   else {
     if(!sctx) {
-      RecordClosedTlsWrite();
+      RecordClosedTlsWrite(instance);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -12849,7 +12911,7 @@ bool TrapProcessor::SockTcpSslOutCharAry(StackProgram* program, size_t* inst, si
   }
   else {
     if(!sctx) {
-      RecordClosedTlsWrite();
+      RecordClosedTlsWrite(instance);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -12997,7 +13059,7 @@ bool TrapProcessor::Http2Connect(StackProgram* program, size_t* inst, size_t*& o
     // instance ref is re-rooted on the op_stack and re-read after the wait.
     PushInt((size_t)instance, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    const bool is_open = IPSecureSocket::OpenH2(host.c_str(), port, pem_file, ctx->tls);
+    const bool is_open = IPSecureSocket::OpenH2(UnbracketedHost(host).c_str(), port, pem_file, ctx->tls);
     if(is_open) {
       ctx->session = h2_make_session(ctx);
 
@@ -13574,6 +13636,8 @@ static bool h3_run_loop(Http3SessionCtx* ctx) {
 static Http3SessionCtx* h3_open_session(const std::string& host, const int port) {
   Http3SessionCtx* ctx = new Http3SessionCtx();
   ctx->host = host;
+  // the name to resolve and to check the certificate against
+  const std::string name = UnbracketedHost(host);
 
   // Resolve hostname and create non-blocking UDP socket
   char portstr[16];
@@ -13581,7 +13645,7 @@ static Http3SessionCtx* h3_open_session(const std::string& host, const int port)
   struct addrinfo hints = {}, *res = nullptr;
   hints.ai_family   = AF_UNSPEC;
   hints.ai_socktype = SOCK_DGRAM;
-  if(getaddrinfo(host.c_str(), portstr, &hints, &res) != 0) {
+  if(getaddrinfo(name.c_str(), portstr, &hints, &res) != 0) {
     delete ctx; return nullptr;
   }
 
@@ -13660,8 +13724,8 @@ static Http3SessionCtx* h3_open_session(const std::string& host, const int port)
   SSL_set_connect_state(ctx->ssl);
   static const uint8_t alpn_h3[] = { 2, 'h', '3' };
   SSL_set_alpn_protos(ctx->ssl, alpn_h3, sizeof(alpn_h3));
-  SSL_set_tlsext_host_name(ctx->ssl, host.c_str());
-  if(verify_peer && SSL_set1_host(ctx->ssl, host.c_str()) != 1) {
+  SSL_set_tlsext_host_name(ctx->ssl, name.c_str());
+  if(verify_peer && SSL_set1_host(ctx->ssl, name.c_str()) != 1) {
     delete ctx; return nullptr;
   }
 
@@ -14143,13 +14207,16 @@ bool TrapProcessor::SockDtlsConnect(StackProgram* program, size_t* inst, size_t*
     if(old_sctx) {
       SocketCtxFinish(old_sctx);
     }
-    const bool is_open = IPDtlsSocket::Open(addr.c_str(), static_cast<int>(port), pem_file, sctx, verify);
+    const bool is_open = IPDtlsSocket::Open(UnbracketedHost(addr).c_str(), static_cast<int>(port), pem_file, sctx, verify);
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     // The old context is freed whatever happens next. A failed open used to
     // leave instance[0] pointing at it and instance[3] still claiming open, so
     // the next read, write or Close used, or freed, the context a second time.
     SocketCtxInstall(instance, is_open ? sctx : nullptr);
+    if(!is_open) {
+      RememberFailedOpen(instance, dtls_last_error, dtls_last_verify_flags, dtls_socket_error);
+    }
     if(is_open) {
 
 #ifdef _DEBUG
@@ -14269,7 +14336,7 @@ bool TrapProcessor::SockDtlsOutString(StackProgram* program, size_t* inst, size_
       MemoryManager::EndBlocking();
     }
     else {
-      RecordClosedDtlsWrite();
+      RecordClosedDtlsWrite(instance);
     }
   }
 
@@ -14866,7 +14933,7 @@ bool TrapProcessor::SockDtlsOutByte(StackProgram* program, size_t* inst, size_t*
   }
   else {
     if(!sctx) {
-      RecordClosedDtlsWrite();
+      RecordClosedDtlsWrite(instance);
     }
     PushInt(0, op_stack, stack_pos);
   }
@@ -14902,7 +14969,7 @@ bool TrapProcessor::SockDtlsOutByteAry(StackProgram* program, size_t* inst, size
   }
   else {
     if(!sctx) {
-      RecordClosedDtlsWrite();
+      RecordClosedDtlsWrite(instance);
     }
     PushInt(-1, op_stack, stack_pos);
   }
@@ -14932,7 +14999,7 @@ bool TrapProcessor::SockDtlsOutCharAry(StackProgram* program, size_t* inst, size
   }
   else {
     if(!sctx) {
-      RecordClosedDtlsWrite();
+      RecordClosedDtlsWrite(instance);
     }
     PushInt(-1, op_stack, stack_pos);
   }

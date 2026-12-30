@@ -20,9 +20,15 @@ the three build workflows.
 | OpenCV | x64: `opencv_world4120.dll` from the OpenCV 4.12.0 Windows release, pinned as `$opencvVersion` in the workflows that download it (`ci-build.yml`, `release-build.yml`, `release-publish.yml`); ARM64: the modular `opencv_*4.dll` from vcpkg `opencv4:arm64-windows` (4.12.0 committed in `core/lib/opencv/win/arm64`, reinstalled by `release-build.yml`), with its codec DLLs from vcpkg | apt `libopencv-dev` | 4.12.0, static, `tools/deps/build_macos_deps.sh` | `libobjk_opencv`, `libobjk_onnx` preprocessing |
 | ONNX Runtime | x64: NuGet `Microsoft.ML.OnnxRuntime.DirectML` 1.22.1 (`core/lib/onnx/vs/packages.config`); ARM64: a QNN build vendored in `core/lib/onnx/eq/qnn/win/onnx/arm64/bin` | 1.22.1, Microsoft's CPU-only build (NuGet `Microsoft.ML.OnnxRuntime`) vendored in `core/lib/onnx/eq/cuda/lib/x64/lib` (x64) and `core/lib/onnx/eq/cuda/lib/arm64/lib` (ARM64) | 1.30.0 Microsoft prebuilt, shipped as `lib/native/libonnxruntime.1.dylib` (`tools/deps/build_macos_deps.sh`) | `libobjk_onnx` |
 | LAME | `libmp3lame.dll` shipped in `bin\` | apt `libmp3lame-dev` | 3.100, shared (LGPL), shipped as `lib/native/libmp3lame.0.dylib` (`tools/deps/build_macos_deps.sh`) | `libobjk_lame` |
+| dr_flac, dr_mp3 | vendored (`core/lib/onnx/eq/third_party`) | vendored | vendored | `libobjk_onnx` (FLAC and MP3 input, [below](#audio-decoders)) |
 | ODBC | Windows SDK | apt `unixodbc-dev` | libiodbc 3.52.12, static, `tools/deps/build_macos_deps.sh` | `libobjk_odbc` |
 | zlib | vendored (`core/lib/zlib`, see `windows_vcpkg_msbuild` for why the vcpkg one must not shadow it) | vendored | vendored | compression traps |
 | VC runtime | `vcruntime140*.dll`, `msvcp140*.dll`, `concrt140.dll` copied from the toolset (`deploy_windows.cmd`) | — | — | every Windows binary |
+
+## Audio decoders
+
+- **FLAC.** `dr_flac.h` 0.13.5 from [mackron/dr_libs](https://github.com/mackron/dr_libs), commit `dfbebc36e7a17a0f9511798c1bd77d96f0e74413`, unchanged (SHA-256 `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`). Public domain (the Unlicense) or MIT No Attribution, at the user's choice; both texts are at the end of the file. It is built without its file and Ogg code. It parses untrusted input, so an update is a security update: replace the file, and record the new commit and hash here.
+- **MP3.** `dr_mp3.h` 0.7.5 (marked unreleased) from the same repository and commit, unchanged (SHA-256 `bd539c0cafee96a73b6075607aa3caae375ca1eda7eeb8479b87b33b16212570`), under the same choice of licences. It is built without its file code and without Layer I and II. It parses untrusted input too: update it as dr_flac is updated. LAME is not used to read MP3 (its decoder is missing from the `libmp3lame.dll` shipped for Windows); `libobjk_lame` still encodes with LAME.
 
 ## mbedTLS and threads
 

@@ -13,14 +13,15 @@
 		{
 			"version": "v2026.12.1",
 			"items": [
-				"Probabilistic programs as syntax: model, sample, observe and infer (infer Name(args) using enumerate(), importance(runs, seed) or rejection(runs, seed)) return a Posterior, the distribution of what a model returned among the runs that agree with the observations; see probabilistic_53.obs.",
-				"Record and replay for models and agents: an AiLog records every call to a model and an agent's model replies and tool results, and replaying it repeats them with no model, no tool and no key; a run that differs from the recording stops as replay_mismatch.",
-				"AI libraries brought up to the providers' current APIs: streaming for OpenAI, Gemini and Ollama, function calling, conversations, file search and realtime. Some OpenAI and Gemini classes were removed.",
-				"Security: no API key is sent over a TLS connection the VM does not verify, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.",
-				"JSON: the parsers now refuse what is not JSON (a change in behaviour), the stream parser reports the right tokens and levels, and strings that need escaping are written much faster.",
-				"Game.OpenGL opens a 4.1 core context where the driver has one, and adds tessellation.",
-				"Three games in the release packages, under examples/games: Checkers, Draughts Arena and Lifter One.",
-				"Compiler fixes: a constructor can build its own class through its own overload; Parent(...) from an ordinary method passes the instance, and from a function it is now a compile error."
+				"One API for every model: API.AI (library ai_api) gives Claude, OpenAI, Gemini, Ollama and local models the same requests, replies, streaming and tool loops, and AiModels->Open(\"provider:model\") picks one by name. The anthropic and nlp_onnx libraries are gone, the provider libraries no longer ask models anything, and a reply with a missing or wrong field is now an error, not a partial success.",
+				"Local models: API.LocalModels runs an ONNX model folder on your machine: text generation (Phi-3 on the GPU through DirectML), pictures in a conversation, image classification, object detection, faces, segmentation, pose and English speech output. A lock file pins each downloaded file, and LocalTextModel makes a local model an AiModel.",
+				"Probabilistic programs as syntax: model Name(params) ~ Result { x := sample Dist(args); observe ...; return x; } declares a function that makes random choices and states what it saw, and infer Name(args) using enumerate() (or importance, rejection) returns the distribution of what it returned. These are contextual words, so existing programs compile to the same .obe.",
+				"Record and replay for models and agents: an AiLog records every call to a model and an agent's model replies and tool results; replaying it repeats them with no model, no tool and no key, and says where a run differs. Keys are masked before they are recorded.",
+				"Security: no API key is sent over a TLS connection the VM does not verify, key headers are dropped on a cross-origin redirect, and the web server refuses an oversized Content-Length, which allowed request smuggling.",
+				"Stricter generics and overloads (check your code): a cast and TypeOf check type arguments while the program runs, the better-matching overload wins whatever order they are declared in, and generic code that would fail at run time or load is now refused. A constructor can build its own class, and Parent(...) from a function is a compile error.",
+				"Stricter JSON (check your code): JsonParser refuses missing and trailing commas, bare words and content after the document, StreamParser reports the right tokens and levels (one lower than before), and JsonElement->IsInt() says whether a number fits an Int.",
+				"OpenGL and games: Game.OpenGL opens a 4.1 core context where the driver has one and adds tessellation, and Checkers, Draughts Arena and Lifter One ship under examples/games.",
+				"Testing and release: each change is built and tested on Linux and Windows (x64 and ARM64) and macOS (ARM64), and before a release the code also gets an independent review and a Coverity scan."
 			]
 		},
 		{

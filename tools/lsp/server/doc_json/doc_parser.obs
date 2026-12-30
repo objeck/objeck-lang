@@ -981,6 +981,9 @@ class BundleSnippet from Snippet {
 		if(source->Equals("net_common") | source->Equals("net_secure")) {
 			return "net";
 		};
+		if(source->Equals("ai_speech")) {
+			return "ai_api";
+		};
 
 		return "";
 	}

@@ -1972,6 +1972,36 @@ obj->ToString()->PrintLine();
 			return 0;
 		}
 
+		#~
+		Whether this is a whole number that fits a 64-bit integer, so that GetInt() gives its exact value. It is judged
+		from the digits as written: 5, 5.0 and 1e5 are; 2.5, 99999999999999999999 and 1e19 are not, and neither is a
+		string, even one that holds digits.
+		@return true for a whole number that fits
+
+		```
+		root := Data.JSON.JsonParser->TextToElement("{\"count\":99999999999999999999}");
+		count := root->Get("count");
+		if(count->IsInt()) {
+		  count->GetInt()->PrintLine();
+		}
+		else {
+		  count->ToString()->PrintLine();  # 99999999999999999999
+		};
+		```
+		~#
+		method : public : IsInt() ~ Bool {
+			if(@type <> JsonType->NUMBER | @value = Nil) {
+				return false;
+			};
+
+			whole := Int->New[2];
+			if(TruncateNumber(@value, whole)) {
+				return whole[1] = 1;
+			};
+
+			return false;
+		}
+
 		# Truncates a number spelled -?digits(.digits)?([eE][+-]?digits)? toward zero without
 		# leaving integer arithmetic. The result goes in result[0]; it is 0 when the value does
 		# not fit 64 bits, which is what String->ToInt() answers for an integer spelling. result[1]

@@ -1,5 +1,5 @@
 /***************************************************************************
- * The entry points over audio_input.h: decoded audio held behind a handle,
+ * The entry points over audio_input.h and audio_formats.h: decoded audio held behind a handle,
  * and the log-mel features of a 30 second window of it. API.Onnx.AudioInput
  * is the class that calls them.
  *
@@ -16,7 +16,9 @@
 #ifndef __AUDIO_ENTRIES_H__
 #define __AUDIO_ENTRIES_H__
 
-#include "audio_input.h"
+#define DR_FLAC_IMPLEMENTATION
+#define DR_MP3_IMPLEMENTATION
+#include "audio_formats.h"
 
 #include <climits>
 #include <cstring>
@@ -74,7 +76,8 @@ static void audio_open(VMContext& context, bool is_wav) {
       bool decoded;
       {
          APITools_Parked parked(context);
-         decoded = is_wav ? audio_input::decode_wav(bytes.data(), bytes.size(), *audio, error)
+         // a file says what it is (WAV, FLAC or MP3); raw PCM is as the caller states
+         decoded = is_wav ? audio_input::decode_file(bytes.data(), bytes.size(), *audio, error)
                           : audio_input::decode_pcm(bytes.data(), bytes.size(), rate, channels, bits, is_float, *audio, error);
       }
       if(decoded) {

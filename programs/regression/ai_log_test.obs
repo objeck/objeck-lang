@@ -618,6 +618,7 @@ class AiLogTest {
     TestLinkNames();
     TestLinksEmbedded();
     TestNumbersMasked();
+    TestMediaSecrets();
     TestMaskedWire();
     TestNamedValues();
     TestLogprobTokens();
@@ -1990,6 +1991,35 @@ class AiLogTest {
       };
     };
     return true;
+  }
+
+  # media that echoes a registered secret is not written, whatever letters the secret has: the bytes are
+  # read as UTF-8 of two, three and four (a surrogate pair where strings are UTF-16)
+  function : TestMediaSecrets() ~ Nil {
+    "-- a registered secret inside a reply's media"->PrintLine();
+    points := [0xE9, 0x20AC, 0x1F511, 0x10FFFD];
+    each(i : points) {
+      secret := "media-";
+      secret->Append(String->FromCodePoint(points[i]));
+      secret->Append("-held-009{$i}");
+      Redactor->Add(secret);
+      Check("media holding a secret with U+{$(points[i]->ToHexString())} is not written", <>Written("PNG {$secret} end"->ToByteArray()));
+    };
+    plain := "PNG media-";
+    plain->Append(String->FromCodePoint(0x1F511));
+    plain->Append("-nothing-held end");
+    Check("media holding none is written", Written(plain->ToByteArray()));
+  }
+
+  # whether the log of a reply with this image holds the image's bytes
+  function : Written(data : Byte[]) ~ Bool {
+    reply := AiReply->Say("drawn");
+    reply->AddPart(AiPart->Image("image/png", data));
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("draw it");
+    return Has(log->ToString(), data->ToHexString());
   }
 
   function : TestNumbersMasked() ~ Nil {
