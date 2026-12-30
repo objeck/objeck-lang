@@ -1813,6 +1813,14 @@ if(client->Connect()) {
 			MAX_FRAMES := 256,
 			MAX_BYTES := 8388608
 		}
+
+		#~
+		The most bytes a message received in fragments may hold in all: a longer one fails the
+		connection (status 1009). A message sent as one frame is not held to this.
+		~#
+		consts FragmentLimits {
+			MAX_BYTES := 67108864
+		}
 		@socket : TCPSecureSocket;
 		@header : Byte[];
 		@text_error : String;
@@ -1822,6 +1830,8 @@ if(client->Connect()) {
 		@waiting_pong : Bool;
 		@peer_closed : Bool;
 		@pending_bytes : Int;
+		# the part of a fragmented message that has arrived, Nil between messages
+		@fragments : ByteBuffer;
 		# the payload of the Ping PingSocket is waiting on, and of the last Ping or Pong read
 		@ping_payload : Byte[];
 		@control_payload : Byte[];
@@ -2074,6 +2084,7 @@ if(client->Connect()) {
 						@pong_seen := false;
 						@waiting_pong := false;
 						@peer_closed := false;
+						@fragments := Nil;
 						return true;
 					};
 
@@ -2219,7 +2230,8 @@ if(client->Connect()) {
 		}
 
 		#~
-		Reads binary input from the web socket
+		Reads binary input from the web socket. A message sent in fragments (RFC 6455 section 5.4) is returned whole,
+		in one read, up to FragmentLimits->MAX_BYTES; Pings between its fragments are answered.
 		@return binary input read, Nil otherwise
 		~#
 		method : public : ReadSocketBinary() ~ Byte[] {
@@ -2473,72 +2485,120 @@ if(client->Connect()) {
 			return ReadWire();
 		}
 
-		# Reads the next message off the wire. A Pong is not a message: it is noted in @pong_seen.
+		# Reads the next message off the wire. A message may arrive in fragments (RFC 6455 section 5.4): a
+		# data frame without FIN, then continuation frames up to one with FIN, with control frames between
+		# them. What has arrived of such a message is kept in @fragments rather than here, since the Pong
+		# PingSocket waits for may come between two fragments. A Pong is not a message: it is noted in
+		# @pong_seen.
 		method : ReadWire() ~ Byte[] {
-			if(@socket <> Nil) {
+			if(@socket = Nil) {
+				return Nil;
+			};
+
+			done := false;
+			do {
 				# read header
 				if(<>ReadExact(2, @header)) {
 					return Nil;
 				};
-				opcode := (@header[0] and 0xff)->As(Byte);
+				first : Int := @header[0];
+				payload_length : Int := @header[1];
+				final := (first and 0x80) <> 0;
+				opcode := first and 0x0f;
 
 				if(@is_debug){
 					System.IO.Console->Print("read - opt+len: ")->PrintLine(@header->ToHexString());
 				};
 
-				# Pings and Pongs may arrive in any number between two messages (RFC 6455
-				# section 5.5): each is read whole, a Ping is answered, and the frame after
-				# it is looked at again. One Ping was allowed for: after a second one its
-				# header fell through to the cases below, nothing was returned, and the
-				# next read began inside that Ping's payload.
-				while(opcode = 0x89 | opcode = 0x8a) {
-					if(<>ReadControlPayload(opcode = 0x89)) {
+				# no extension was negotiated (the handshake refuses one), so these bits are clear (section 5.2)
+				if((first and 0x70) <> 0) {
+					return FailRead("WebSocket frame refused: a reserved bit is set");
+				};
+
+				# A server never masks (RFC 6455 section 5.1: the client fails the
+				# connection if it does). The mask bit is the length byte's top
+				# bit, so a masked frame also read as a negative length for the
+				# allocation below.
+				if((payload_length and 0x80) <> 0) {
+					return FailRead("WebSocket frame refused: masked by the server");
+				};
+
+				# Control frames: a Close (8), Ping (9) or Pong (10)
+				if(opcode >= 0x8) {
+					if(opcode > 0xa) {
+						return FailRead("WebSocket frame refused: a reserved opcode");
+					};
+					# a control frame is never split into fragments (section 5.5): a Close,
+					# Ping or Pong opcode without the FIN bit is not a frame to wait on
+					if(<>final) {
+						return FailRead("WebSocket frame refused: a fragmented control frame");
+					};
+					# 126 and 127 are not extended lengths for a control frame
+					if(payload_length > 125) {
+						return FailRead("WebSocket frame refused: a control frame longer than 125 bytes");
+					};
+
+					if(opcode = 0x8) {
+						close := Byte->New[payload_length];
+						if(payload_length > 0) {
+							if(<>ReadExact(payload_length, close)) {
+								return Nil;
+							};
+						};
+
+						# the status code is the first two bytes of the close frame's
+						# payload, and both it and the reason are optional (RFC 6455
+						# section 5.5.1); 1005 is "no status code was present"
+						if(close->Size() >= 2) {
+							@status_code := DecodeInt(close, 0, 2);
+							# the reason is UTF-8 on its own: decoded together with
+							# the two code bytes in front of it, it came out garbled
+							# whenever those bytes were not text (1001 is 0x03 0xE9)
+							@status_msg := "";
+							if(close->Size() > 2) {
+								reason := Byte->New[close->Size() - 2];
+								each(k : reason) {
+									reason[k] := close[k + 2];
+								};
+								@status_msg := String->New(reason);
+							};
+						}
+						else {
+							@status_code := 1005;
+							@status_msg := "";
+						};
+						# a message that was not finished never will be
+						@fragments := Nil;
+						@socket->Close();
+						@peer_closed := true;
+
+						return Nil;
+					};
+
+					# Pings and Pongs may arrive in any number, between two messages or two fragments
+					# (section 5.5): each is read whole, a Ping is answered, and the frame after it is
+					# looked at again
+					if(<>ReadControlPayload(opcode = 0x9)) {
 						return Nil;
 					};
 
 					# PingSocket is waiting for this Pong, not for the message after it
 					# A Pong nobody asked for (section 5.5.3 allows one) is not the answer: only the echo of the Ping's payload is
-					if(opcode = 0x8a & @waiting_pong & EchoesPing()) {
+					if(opcode = 0xa & @waiting_pong & EchoesPing()) {
 						@pong_seen := true;
 						return Byte->New[0];
 					};
-
-					# read header
-					if(<>ReadExact(2, @header)) {
-						return Nil;
+				}
+				# Data frames: a continuation (0), text (1) or binary (2)
+				else {
+					if(opcode > 0x2) {
+						return FailRead("WebSocket frame refused: a reserved opcode");
 					};
-					opcode := (@header[0] and 0xff)->As(Byte);
-
-					if(@is_debug){
-						System.IO.Console->Print("read - opt+len: ")->PrintLine(@header->ToHexString());
+					if(opcode = 0x0 & @fragments = Nil) {
+						return FailRead("WebSocket frame refused: a continuation frame with no message to continue");
 					};
-				};
-
-				# a control frame is never split into fragments (section 5.5): a Close,
-				# Ping or Pong opcode without the FIN bit is not a frame to wait on
-				if(opcode = 0x08 | opcode = 0x09 | opcode = 0x0a) {
-					@status_msg := "WebSocket frame refused: a fragmented control frame";
-					@socket->Close();
-					return Nil;
-				};
-
-				if(opcode = 0x81 | opcode = 0x82 | opcode = 0x88) {
-					payload_length : Int := @header[1];
-					# A server never masks (RFC 6455 section 5.1: the client fails the
-					# connection if it does). The mask bit is the length byte's top
-					# bit, so a masked frame also read as a negative length for the
-					# allocation below.
-					if((payload_length and 0x80) <> 0) {
-						@status_msg := "WebSocket frame refused: masked by the server";
-						@socket->Close();
-						return Nil;
-					};
-
-					# a Close is a control frame: 126 and 127 are not extended lengths for it
-					if(opcode = 0x88 & payload_length > 125) {
-						@status_msg := "WebSocket frame refused: a control frame longer than 125 bytes";
-						@socket->Close();
-						return Nil;
+					if(opcode <> 0x0 & @fragments <> Nil) {
+						return FailRead("WebSocket frame refused: a new message before the last one ended");
 					};
 
 					if(payload_length = 126) {
@@ -2569,62 +2629,74 @@ if(client->Connect()) {
 						System.IO.Console->Print("read - length: ")->PrintLine(payload_length);
 					};
 
-					# The 8-byte length is the peer's to choose: one with the top bit set
-					# decodes negative, and the read below counts in a 32-bit int, so
-					# the cap is 2 GiB (it was 4 GiB, with no lower bound).
+					held := 0;
+					if(@fragments <> Nil) {
+						held := @fragments->Size();
+					};
+
 					# A message PingSocket could not keep is refused on its header, before the payload is
 					# allocated or waited for: it could never fit, so there is no point in reading it
-					if(@waiting_pong & opcode <> 0x88 & <>Fits(payload_length)) {
-						FailOverflow();
-						return Nil;
-					};
-
-					if(payload_length >= 0 & payload_length <= 2147483647) {
-						# read payload
-						buffer := Byte->New[payload_length];
-						if(payload_length > 0) {
-							if(<>ReadExact(payload_length, buffer)) {
-								return Nil;
-							};
-						};
-
-						if(opcode = 0x88) {
-							# the status code is the first two bytes of the close frame's
-							# payload, and both it and the reason are optional (RFC 6455
-							# section 5.5.1); 1005 is "no status code was present"
-							if(buffer->Size() >= 2) {
-								@status_code := DecodeInt(buffer, 0, 2);
-								# the reason is UTF-8 on its own: decoded together with
-								# the two code bytes in front of it, it came out garbled
-								# whenever those bytes were not text (1001 is 0x03 0xE9)
-								@status_msg := "";
-								if(buffer->Size() > 2) {
-									reason := Byte->New[buffer->Size() - 2];
-									each(k : reason) {
-										reason[k] := buffer[k + 2];
-									};
-									@status_msg := String->New(reason);
-								};
-							}
-							else {
-								@status_code := 1005;
-								@status_msg := "";
-							};
-							@socket->Close();
-							@peer_closed := true;
-
+					if(@waiting_pong) {
+						if(<>Fits(payload_length) | <>Fits(held + payload_length)) {
+							FailOverflow();
 							return Nil;
 						};
+					};
 
-						if(@is_debug){
-							System.IO.Console->Print("read - buffer: '")->Print(buffer->ToHexString())->PrintLine("'\n===");
+					# The 8-byte length is the peer's to choose: one with the top bit set
+					# decodes negative, and the read below counts in a 32-bit int, so
+					# the cap on one frame is 2 GiB. A message sent in fragments has no
+					# declared size, so it is held to FragmentLimits->MAX_BYTES in all.
+					limit := 2147483647;
+					if(<>final | @fragments <> Nil) {
+						limit := SecureWebSocket->FragmentLimits->MAX_BYTES->As(Int);
+					};
+					if(payload_length < 0 | payload_length > limit - held) {
+						@status_code := 1009;
+						return FailRead("WebSocket message refused: longer than the limit of {$limit} bytes");
+					};
+
+					# read payload
+					buffer := Byte->New[payload_length];
+					if(payload_length > 0) {
+						if(<>ReadExact(payload_length, buffer)) {
+							return Nil;
 						};
+					};
 
+					if(@is_debug){
+						System.IO.Console->Print("read - buffer: '")->Print(buffer->ToHexString())->PrintLine("'\n===");
+					};
+
+					# a whole message in one frame is handed over as it is
+					if(final & @fragments = Nil) {
 						return buffer;
 					};
-				};
-			};
 
+					if(@fragments = Nil) {
+						@fragments := ByteBuffer->New();
+					};
+					@fragments->Append(buffer);
+
+					if(final) {
+						message := @fragments->ToByteArray();
+						@fragments := Nil;
+						return message;
+					};
+				};
+			}
+			while(<>done);
+
+			return Nil;
+		}
+
+		# Fails the connection for what the server sent: it is closed, nothing more is read, and the
+		# reason stays in GetStatusMessage()
+		method : FailRead(reason : String) ~ Byte[] {
+			@status_msg := reason;
+			@fragments := Nil;
+			@peer_closed := true;
+			@socket->Close();
 			return Nil;
 		}
 

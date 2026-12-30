@@ -27,7 +27,8 @@ goes on. Remove an entry in the change that fixes it.
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
 | After a failed socket write, `GetLastError` is `Nil` or an older error | The reason for the failure is missing | Check `IsOK` and reconnect |
 | A string written to a socket after `Close` is dropped while `IsOK` still answers true | No error for data that never left | Do not write after `Close` |
-| A server's 413 reply reaches the client as "no valid HTTP status line" | The wrong reason for a refused upload | Send less |
+| A client still uploading a large body the server refuses is reset and loses the 413 | "no valid HTTP status line" in place of the reason | Send less |
+| An HTTPS upload is slow: the VM reads TLS a byte at a time (`SockTcpSslInByteAry`) | Several large uploads at once may pass the request's time limit on a slow machine | Allow more time |
 | `Get` returns `Nil` with a `Nil` `GetError` when the connection, TLS or a reply header fails | No reason to report | None |
 | The WebSocket client never answers the server's close frame | The server waits out its close timeout | Call `Close` |
 | A stalled reply body with a 5000 ms read timeout is given up after 10000 ms | A wait twice as long as set | Set half the wait |

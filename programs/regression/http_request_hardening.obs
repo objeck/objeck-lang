@@ -10,6 +10,11 @@ use Collection, System.IO.Net, Web.HTTP.Server;
 # "..", encoded separators, a double-encoded form, a backslash, a NUL, an overlong
 # UTF-8 "." and a broken escape (400). The same request without the defect is
 # served, so a limit that refuses everything cannot pass.
+#
+# A Content-Length too long for an Int is refused too: ToInt() answers 0 past
+# 2^63-1, so the body was taken for the next request and served (smuggling).
+# There is one response and the connection is closed. A valid length, however
+# many zeros lead it, frames the body and the request after it is served.
 ~#
 class HardeningHandler from HttpRequestHandler {
 	New() { Parent(); }
@@ -122,6 +127,68 @@ class HttpRequestHardeningTest {
 		};
 	}
 
+	# everything the server answers until it closes, or has been silent for 5 s
+	function : Whole(request : String) ~ String {
+		socket := TCPSocket->New("127.0.0.1", @port);
+		if(socket->IsOpen() = false) {
+			return "no connection";
+		};
+		socket->SetRecvTimeout(5000);
+		bytes := request->ToByteArray();
+		socket->WriteBuffer(0, bytes->Size(), bytes);
+
+		reply := ByteBuffer->New();
+		buffer := Byte->New[4096];
+		read := socket->ReadBuffer(0, buffer->Size(), buffer);
+		while(read > 0) {
+			reply->Append(read, buffer);
+			read := socket->ReadBuffer(0, buffer->Size(), buffer);
+		};
+		socket->Close();
+
+		if(reply->Size() = 0) {
+			return "";
+		};
+		return reply->ToByteArray()->ToString();
+	}
+
+	function : Posted(length : String, rest : String) ~ String {
+		return Whole("POST /e HTTP/1.1\r\nHost: localhost\r\nContent-Length: {$length}\r\n\r\n{$rest}");
+	}
+
+	# one refusal, the connection closed, and the request in the "body" not run
+	function : BadLength(length : String) ~ Nil {
+		reply := Posted(length, "GET /hidden HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+		refused := reply->StartsWith("HTTP/1.1 400 ") | reply->StartsWith("HTTP/1.1 413 ");
+		again := reply->Find(1, "HTTP/1.1 ") > -1;
+		closes := reply->Find("Connection: close") > -1;
+		if(<>refused | <>closes | again | reply->Find("/hidden") > -1) {
+			Fail("Content-Length '{$length}': got '{$reply}'");
+		};
+	}
+
+	function : GoodLength(length : String, body : String) ~ Nil {
+		reply := Posted(length, "{$body}GET /after HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+		if(reply->Find("post") < 0 | reply->Find("/after") < 0) {
+			Fail("a valid Content-Length '{$length}': got '{$reply}'");
+		};
+	}
+
+	function : Lengths() ~ Nil {
+		BadLength("99999999999999999999");
+		BadLength("9223372036854775808");
+		BadLength("9223372036854775807");
+		BadLength("18446744073709551621");
+		BadLength("000000000000000000009223372036854775808");
+		BadLength("abc");
+		BadLength("-1");
+		BadLength("+5");
+
+		GoodLength("4", "data");
+		GoodLength("0", "");
+		GoodLength("0000000000000000000000000004", "data");
+	}
+
 	function : Uni(code : Int) ~ String {
 		marks := Char->New[1];
 		marks[0] := code->As(Char);
@@ -226,6 +293,8 @@ class HttpRequestHardeningTest {
 		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nX-A{$nul}B: v\r\nConnection: close\r\n\r\n"), bad, "a NUL in a header name");
 		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close{$nul}\r\n\r\n"), bad, "a NUL ending a header line");
 		Expect(SendNul("GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{$nul}\r\n"), bad, "a NUL on the line that would end the headers");
+
+		Lengths();
 
 		# the server is still serving after all of that
 		Expect(Get("/after", ""), "{$ok}/after", "a request after the refusals");

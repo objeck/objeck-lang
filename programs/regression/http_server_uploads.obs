@@ -1,0 +1,334 @@
+# EXTRA_LIBS: net,net_server
+# TIMEOUT: 180
+#~
+Request bodies on Web.HTTP.Server: large ones arrive whole and several at once,
+and a slow one is still held to the time a request has.
+
+The server read a body one byte per socket read, about 2 MB/s for one upload and
+far less for several: 16 uploads of 4 MB at once all ran out the 30 s a request
+has and were answered 400. Here the handler must get every one of them, and each
+body is checked by its size and a checksum, zero bytes included. What the server
+received is what is counted: a reply that does come back must say the same, but
+a connection dropped after the body arrived is not this test's subject.
+
+The one-byte reads were there so that the clock was looked at between bytes. A
+read of many bytes waits for all of them, and every byte that arrives starts the
+socket's receive timeout over, so the deadline is put on the socket instead: a
+client that sends a byte twice a second is still cut off after about 30 s, and
+one that stops half way through is refused.
+~#
+use Collection, System.IO.Net, System.Concurrency, Web.HTTP.Server;
+
+class Uploads {
+	@bodies : static : Vector<String>;
+	@lock : static : ThreadMutex;
+
+	function : Setup() ~ Nil {
+		@lock := ThreadMutex->New("uploads");
+		@bodies := Vector->New()<String>;
+	}
+
+	function : Add(description : String) ~ Nil {
+		critical(@lock) {
+			@bodies->AddBack(description);
+		};
+	}
+
+	function : Handled() ~ Int {
+		handled := 0;
+		critical(@lock) {
+			handled := @bodies->Size();
+		};
+		return handled;
+	}
+
+	# how many of the bodies from 'first' on were described as 'wanted'
+	function : Matching(first : Int, wanted : String) ~ Int {
+		count := 0;
+		critical(@lock) {
+			for(i := first; i < @bodies->Size(); i += 1;) {
+				if(@bodies->Get(i)->Equals(wanted)) {
+					count += 1;
+				};
+			};
+		};
+		return count;
+	}
+
+	function : Checksum(bytes : Byte[]) ~ Int {
+		sum := 0;
+		each(i : bytes) {
+			b : Int := bytes[i];
+			sum := (sum * 31 + (b and 0xff) + 1) and 0xffffff;
+		};
+		return sum;
+	}
+}
+
+class UploadHandler from HttpRequestHandler {
+	New() { Parent(); }
+
+	method : ProcessGet(request : Request, response : Response) ~ Bool {
+		response->SetCodeContent(200, "up");
+		return false;
+	}
+
+	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		body := request->GetContentBytes();
+		size := 0;
+		sum := 0;
+		if(body <> Nil) {
+			size := body->Size();
+			sum := Uploads->Checksum(body);
+		};
+		description := "got {$size} {$sum};";
+		Uploads->Add(description);
+		response->SetCodeContent(200, description);
+		return false;
+	}
+}
+
+class UploadServer from Thread {
+	New() { Parent(); }
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		WebServer->Serve(UploadHandler->New()->GetClass(), "127.0.0.1", 0);
+	}
+}
+
+# one upload on its own connection; the reply is kept for the main thread
+class Uploader from Thread {
+	@port : Int;
+	@request : Byte[];
+	@reply : String;
+
+	New(port : Int, request : Byte[]) {
+		Parent();
+		@port := port;
+		@request := request;
+	}
+
+	method : public : GetReply() ~ String {
+		return @reply;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		socket := TCPSocket->New("127.0.0.1", @port);
+		if(<>socket->IsOpen()) {
+			@reply := "no connection";
+			return;
+		};
+		socket->SetRecvTimeout(60000);
+		socket->WriteBuffer(0, @request->Size(), @request);
+		@reply := HttpServerUploadsTest->ReadReply(socket);
+		socket->Close();
+	}
+}
+
+# a byte of the body every half second until the connection is closed under it
+class Dripper from Thread {
+	@socket : TCPSocket;
+	@stop : Bool;
+
+	New(socket : TCPSocket) {
+		Parent();
+		@socket := socket;
+	}
+
+	method : public : Stop() ~ Nil {
+		@stop := true;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		one := Byte->New[1];
+		one[0] := 'a';
+		for(i := 0; i < 150 & <>@stop; i += 1;) {
+			if(@socket->WriteBuffer(0, 1, one) <> 1) {
+				return;
+			};
+			Thread->Sleep(500);
+		};
+	}
+}
+
+class HttpServerUploadsTest {
+	@port : static : Int;
+	@failed : static : Int;
+
+	function : Fail(message : String) ~ Nil {
+		"  FAIL: {$message}"->PrintLine();
+		@failed += 1;
+	}
+
+	# the status line and the body of one reply, "" when nothing came. The reply's
+	# own length ends it, so nothing waits for the connection to be closed
+	function : ReadReply(socket : TCPSocket) ~ String {
+		status := socket->ReadLine();
+		if(status = Nil | status->Size() = 0) {
+			return "";
+		};
+
+		length := 0;
+		line := socket->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			colon := line->Find(':');
+			if(colon > 0 & line->SubString(colon)->ToLower()->Equals("content-length")) {
+				length := line->SubString(colon + 1, line->Size() - colon - 1)->Trim()->ToInt();
+			};
+			line := socket->ReadLine();
+		};
+
+		body := "";
+		if(length > 0 & length < 4096) {
+			buffer := Byte->New[length];
+			if(socket->ReadBuffer(0, length, buffer) = length) {
+				body := buffer->ToString();
+			};
+		};
+		return "{$status} |{$body}";
+	}
+
+	function : Request(body : Byte[]) ~ Byte[] {
+		size := body->Size();
+		head := "POST /u HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {$size}\r\n\r\n"->ToByteArray();
+		request := Byte->New[head->Size() + size];
+		Runtime->Copy(request, 0, head, 0, head->Size());
+		if(size > 0) {
+			Runtime->Copy(request, head->Size(), body, 0, size);
+		};
+		return request;
+	}
+
+	function : Body(size : Int) ~ Byte[] {
+		body := Byte->New[size];
+		each(i : size) {
+			body[i] := ((i * 7 + i / 256) and 0xff)->As(Byte);
+		};
+		return body;
+	}
+
+	# 'count' uploads of the same body at once, each answered with what arrived
+	function : AtOnce(count : Int, size : Int) ~ Nil {
+		body := Body(size);
+		request := Request(body);
+		sum := Uploads->Checksum(body);
+		wanted := "got {$size} {$sum};";
+
+		handled := Uploads->Handled();
+		uploaders := Uploader->New[count];
+		each(i : count) {
+			uploaders[i] := Uploader->New(@port, request);
+		};
+		each(i : count) {
+			uploaders[i]->Execute(Nil);
+		};
+
+		wrong := "";
+		each(i : count) {
+			uploaders[i]->Join();
+			reply := uploaders[i]->GetReply();
+			if(reply->Size() > 0 & reply->Find(wanted) < 0) {
+				wrong := reply;
+			};
+		};
+
+		arrived := Uploads->Matching(handled, wanted);
+		if(arrived <> count) {
+			Fail("{$count} uploads of {$size} bytes: {$arrived} reached the handler whole");
+		};
+		if(wrong->Size() > 0) {
+			Fail("{$count} uploads of {$size} bytes: one was answered '{$wrong}'");
+		};
+	}
+
+	# half a body, then nothing: refused once one receive timeout (5 s) has passed,
+	# not two, and no handler sees it. A second try allows for one the network delays
+	function : Stalled() ~ Nil {
+		handled := Uploads->Handled();
+		reply := "";
+		seconds := 0.0;
+		for(try := 0; try < 2 & (reply->Find(" 400 ") < 0 | seconds > 9.0); try += 1;) {
+			socket := TCPSocket->New("127.0.0.1", @port);
+			if(<>socket->IsOpen()) {
+				Fail("stalled body: no connection");
+				return;
+			};
+			socket->SetRecvTimeout(40000);
+			socket->WriteString("POST /u HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nhalf of it");
+			timer := System.Time.Timer->New(true);
+			reply := ReadReply(socket);
+			seconds := timer->GetElapsedTime();
+			socket->Close();
+		};
+
+		if(reply->Find(" 400 ") < 0 | seconds > 9.0) {
+			Fail("stalled body: got '{$reply}' after {$seconds} s, expected a 400 after about 5");
+		};
+		if(Uploads->Handled() <> handled) {
+			Fail("stalled body: the handler ran");
+		};
+	}
+
+	function : Dripped() ~ Nil {
+		handled := Uploads->Handled();
+		socket := TCPSocket->New("127.0.0.1", @port);
+		if(<>socket->IsOpen()) {
+			Fail("dripped body: no connection");
+			return;
+		};
+		socket->SetRecvTimeout(60000);
+		socket->WriteString("POST /u HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\n");
+
+		timer := System.Time.Timer->New(true);
+		dripper := Dripper->New(socket);
+		dripper->Execute(Nil);
+		reply := ReadReply(socket);
+		seconds := timer->GetElapsedTime();
+		error := TCPSocket->GetLastError();
+		dripper->Stop();
+		dripper->Join();
+		socket->Close();
+
+		if(seconds < 20.0 | seconds > 55.0) {
+			Fail("dripped body: the server gave up after {$seconds} s, expected about 30; it said '{$reply}', socket error: {$error}");
+		};
+		if(Uploads->Handled() <> handled) {
+			Fail("dripped body: the handler ran");
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Uploads->Setup();
+		UploadServer->New()->Execute(Nil);
+
+		waited := 0;
+		while(WebServer->GetBoundPort() = 0 & waited < 10000) {
+			Thread->Sleep(25);
+			waited += 25;
+		};
+		@port := WebServer->GetBoundPort();
+		if(@port = 0) {
+			"FAIL: the test server never started listening"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		# sizes around the first read and the growth of the body's array
+		sizes := [0, 1, 65535, 65536, 65537, 262145, 1000003];
+		each(i : sizes) {
+			AtOnce(1, sizes[i]);
+		};
+		AtOnce(16, 4194304);
+		Stalled();
+		Dripped();
+
+		WebServer->Stop();
+
+		if(@failed = 0) {
+			"PASS: HTTP server uploads"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failed} HTTP server upload check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

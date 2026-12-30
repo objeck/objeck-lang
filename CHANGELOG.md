@@ -1205,6 +1205,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   says there is no model folder. The detectors and the face embedder say when a folder has no `objeck_model.json`.
 - **`VoiceSynthesizer->Speak` speaks a very long unbroken word,** and works with any `SetMaxFrames`.
 - **`update_lsp.sh` no longer writes over a running language server's programs and libraries.**
+- **Security: `Web.HTTP.Server` refuses a `Content-Length` too large for an `Int`** with 413. It was read as zero, and
+  the body was run as a second request (request smuggling).
+- **`WebSocket` and `SecureWebSocket` return a fragmented message whole** (up to 64 MiB) and close the connection on
+  a protocol error. A fragment was lost, or its bytes were read as frames.
+- **`Web.HTTP.Server` reads a request body in blocks,** not byte by byte, so several large uploads at once no longer
+  time out.
+- **The HTTPS server closes gracefully after its last reply,** so a client no longer loses a 400, 413, 414 or 431 to a
+  connection reset.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

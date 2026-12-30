@@ -1,0 +1,706 @@
+# EXTRA_LIBS: net,cipher
+#~
+Messages a WebSocket server sends in fragments (RFC 6455 section 5.4), read by
+WebSocket and by SecureWebSocket, which has its own copy of the client.
+
+The client handled only whole frames (0x81, 0x82, 0x88). A first fragment
+(FIN clear) was not one of them: its two header bytes were consumed, its payload
+was left in the stream and Nil was returned with the connection open, so the next
+read took the payload for a frame header. A server, or whoever chose the content
+of a message, could so hand the caller a "message" of its own making, and a
+plain three-fragment message was lost.
+
+Here a fragmented message arrives whole and in one read, with Pings and Pongs
+between its fragments, and also when PingSocket is what reads them. Every frame
+that breaks the protocol fails the connection with a reason, and nothing after it
+is delivered. A message in fragments is held to FragmentLimits->MAX_BYTES in all
+(status 1009).
+
+The certificate is self-signed (openssl on PATH, as websocket_secure_frames
+makes it), so the test turns certificate checking off for its own process with
+OBJECK_TLS_INSECURE_SKIP_VERIFY. Every connection is on 127.0.0.1.
+~#
+use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency, Web.HTTP, Cipher;
+
+# the server side of one connection, the same over TCP and TLS
+class Script {
+	@input : System.IO.InputStream;
+	@output : System.IO.OutputStream;
+
+	New(input : System.IO.InputStream, output : System.IO.OutputStream) {
+		@input := input;
+		@output := output;
+	}
+
+	method : ReadN(count : Int) ~ Byte[] {
+		bytes := Byte->New[count];
+		one := Byte->New[1];
+		each(i : count) {
+			if(@input->ReadBuffer(0, 1, one) <> 1) {
+				return Nil;
+			};
+			bytes[i] := one[0];
+		};
+		return bytes;
+	}
+
+	# one line of the request, without its CR LF
+	method : ReadLine() ~ String {
+		line := "";
+		one := Byte->New[1];
+		while(@input->ReadBuffer(0, 1, one) = 1) {
+			c : Int := one[0];
+			if(c = 10) {
+				return line;
+			};
+			if(c <> 13) {
+				line->Append(c->As(Char));
+			};
+		};
+		return Nil;
+	}
+
+	method : Write(bytes : Byte[]) ~ Nil {
+		@output->WriteBuffer(0, bytes->Size(), bytes);
+	}
+
+	# the handshake; answers the path asked for
+	method : public : Open() ~ String {
+		request := ReadLine();
+		if(request = Nil) {
+			return "";
+		};
+
+		path := "";
+		first := request->Find(' ');
+		last := request->FindLast(' ');
+		if(first > 0 & last > first) {
+			path := request->SubString(first + 1, last - first - 1);
+		};
+
+		key := "";
+		line := ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			colon := line->Find(':');
+			if(colon > 0 & line->SubString(colon)->ToLower()->Equals("sec-websocket-key")) {
+				key := line->SubString(colon + 1, line->Size() - colon - 1)->Trim();
+			};
+			line := ReadLine();
+		};
+
+		combined := "";
+		combined->Append(key);
+		combined->Append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+		accept := Cipher.Encrypt->Base64(Cipher.Hash->SHA1(combined->ToByteArray()));
+		Write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n"->ToByteArray());
+
+		return path;
+	}
+
+	# one unmasked frame; 'first' is its first byte, FIN, RSV and opcode together
+	method : Frame(first : Int, payload : Byte[]) ~ Nil {
+		length := payload->Size();
+		head := 2;
+		if(length >= 65536) {
+			head := 10;
+		}
+		else if(length >= 126) {
+			head := 4;
+		};
+
+		frame := Byte->New[head + length];
+		frame[0] := first->As(Byte);
+		if(head = 2) {
+			frame[1] := length->As(Byte);
+		}
+		else if(head = 4) {
+			frame[1] := 126;
+			frame[2] := ((length >> 8) and 0xff)->As(Byte);
+			frame[3] := (length and 0xff)->As(Byte);
+		}
+		else {
+			frame[1] := 127;
+			each(i : 8) {
+				frame[2 + i] := ((length >> ((7 - i) * 8)) and 0xff)->As(Byte);
+			};
+		};
+		if(length > 0) {
+			Runtime->Copy(frame, head, payload, 0, length);
+		};
+		Write(frame);
+	}
+
+	method : Frame(first : Int, text : String) ~ Nil {
+		Frame(first, text->ToByteArray());
+	}
+
+	function : public : Bytes(values : Int[]) ~ Byte[] {
+		bytes := Byte->New[values->Size()];
+		each(i : values) {
+			bytes[i] := values[i]->As(Byte);
+		};
+		return bytes;
+	}
+
+	method : Raw(values : Int[]) ~ Nil {
+		Write(Bytes(values));
+	}
+
+	# a client frame of under 126 bytes, unmasked; its opcode goes in opcode[0]
+	method : ClientFrame(opcode : Int[]) ~ Byte[] {
+		head := ReadN(2);
+		if(head = Nil) {
+			return Nil;
+		};
+		first : Int := head[0];
+		opcode[0] := first and 0x0f;
+		second : Int := head[1];
+		length := second and 0x7f;
+		mask := ReadN(4);
+		payload := ReadN(length);
+		if(mask = Nil | payload = Nil) {
+			return Nil;
+		};
+		each(i : length) {
+			payload[i] := (payload[i] xor mask[i % 4])->As(Byte);
+		};
+		return payload;
+	}
+
+	# reads until the client is gone
+	method : public : Hold() ~ Nil {
+		one := Byte->New[1];
+		while(@input->ReadBuffer(0, 1, one) = 1) {
+		};
+	}
+
+	method : PongIs(wanted : String) ~ Bool {
+		opcode := Int->New[1];
+		payload := ClientFrame(opcode);
+		return payload <> Nil & opcode[0] = 0xa & payload->Size() = wanted->Size() & payload->ToString()->Equals(wanted);
+	}
+
+	function : public : Filled(size : Int, seed : Int) ~ Byte[] {
+		bytes := Byte->New[size];
+		each(i : size) {
+			bytes[i] := ((seed + i % 251) and 0xff)->As(Byte);
+		};
+		return bytes;
+	}
+
+	method : public : Play(path : String) ~ Nil {
+		if(path->Equals("/three")) {
+			Frame(0x01, "Hel");
+			Frame(0x00, "lo ");
+			Frame(0x80, "world");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/forged")) {
+			# the first fragment's payload is itself a whole text frame saying "FORGED"
+			Frame(0x01, Bytes([0x81, 0x06, 0x46, 0x4f, 0x52, 0x47, 0x45, 0x44]));
+			Frame(0x80, " tail");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/pings")) {
+			Frame(0x01, "one ");
+			Frame(0x89, "p1");
+			Frame(0x00, "two ");
+			Frame(0x8a, "nobody asked");
+			Frame(0x89, "p2");
+			Frame(0x80, "three");
+			verdict := "pongs wrong";
+			if(PongIs("p1")) {
+				if(PongIs("p2")) {
+					verdict := "pongs ok";
+				};
+			};
+			Frame(0x81, verdict);
+		}
+		else if(path->Equals("/empty")) {
+			none := Byte->New[0];
+			Frame(0x02, none);
+			Frame(0x00, none);
+			Frame(0x80, "x");
+			Frame(0x01, none);
+			Frame(0x80, none);
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/large")) {
+			Frame(0x02, Filled(70000, 1));
+			Frame(0x80, Filled(200, 2));
+			Frame(0x02, Filled(300, 3));
+			Frame(0x00, Filled(70000, 4));
+			Frame(0x80, Filled(5, 5));
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/utf8")) {
+			Frame(0x01, Bytes([0xc3]));
+			Frame(0x80, Bytes([0xa9]));
+		}
+		else if(path->Equals("/ping-split")) {
+			# the Pong PingSocket waits for comes between two fragments
+			opcode := Int->New[1];
+			ping := ClientFrame(opcode);
+			if(ping <> Nil) {
+				Frame(0x01, "ping ");
+				Frame(0x8a, ping);
+				Frame(0x80, "split");
+				Frame(0x81, "next");
+			};
+		}
+		else if(path->Equals("/ping-whole")) {
+			# a whole fragmented message arrives before the Pong
+			opcode := Int->New[1];
+			ping := ClientFrame(opcode);
+			if(ping <> Nil) {
+				Frame(0x01, "kept ");
+				Frame(0x80, "whole");
+				Frame(0x8a, ping);
+				Frame(0x81, "next");
+			};
+		}
+		else if(path->Equals("/orphan")) {
+			Frame(0x80, "tail");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/interrupted")) {
+			Frame(0x01, "a");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/restarted")) {
+			Frame(0x02, "a");
+			Frame(0x02, "b");
+			Frame(0x80, "after");
+		}
+		else if(path->Equals("/reserved-data")) {
+			Frame(0x83, "a");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/reserved-control")) {
+			Frame(0x8b, "a");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/reserved-bit")) {
+			Frame(0xc1, "a");
+			Frame(0x81, "after");
+		}
+		else if(path->Equals("/fragmented-pong")) {
+			Frame(0x01, "a");
+			Frame(0x0a, "b");
+			Frame(0x80, "after");
+		}
+		else if(path->Equals("/long-first")) {
+			# one byte over 64 MiB, declared and never sent
+			Raw([0x02, 127, 0, 0, 0, 0, 0x04, 0, 0, 1]);
+		}
+		else if(path->Equals("/long-total")) {
+			# 3 bytes, then a continuation that would make 64 MiB and one byte
+			Frame(0x02, "abc");
+			Raw([0x80, 127, 0, 0, 0, 0, 0x03, 0xff, 0xff, 0xfe]);
+		}
+		else if(path->Equals("/close-between")) {
+			Frame(0x01, "a");
+			Raw([0x88, 0x05, 0x03, 0xe9, 0x62, 0x79, 0x65]);
+		}
+		else if(path->Equals("/end-between")) {
+			Frame(0x01, "a");
+			return;
+		};
+
+		Hold();
+	}
+}
+
+class ScriptedServer from Thread {
+	@plain : TCPSocketServer;
+	@secure : TCPSecureSocketServer;
+
+	New(plain : TCPSocketServer, secure : TCPSecureSocketServer) {
+		Parent();
+		@plain := plain;
+		@secure := secure;
+	}
+
+	# connections one at a time until one asks for /quit
+	method : public : Run(arg : System.Base) ~ Nil {
+		running := true;
+		while(running) {
+			if(@plain <> Nil) {
+				client := @plain->Accept();
+				if(client = Nil) {
+					return;
+				};
+				# Hold() waits for the client's close; a lost one must not stall the next connection
+				client->SetRecvTimeout(5000);
+				script := Script->New(client, client);
+				path := script->Open();
+				running := <>path->Equals("/quit");
+				if(running) {
+					script->Play(path);
+				}
+				else {
+					# let the client read the reply and close first
+					script->Hold();
+				};
+				client->Close();
+			}
+			else {
+				client := @secure->Accept();
+				if(client = Nil) {
+					return;
+				};
+				# Hold() waits for the client's close; a lost one must not stall the next connection
+				client->SetRecvTimeout(5000);
+				script := Script->New(client, client);
+				path := script->Open();
+				running := <>path->Equals("/quit");
+				if(running) {
+					script->Play(path);
+				}
+				else {
+					# let the client read the reply and close first
+					script->Hold();
+				};
+				client->Close();
+			};
+		};
+	}
+}
+
+# a WebSocket or a SecureWebSocket
+class Client {
+	@plain : WebSocket;
+	@secure : SecureWebSocket;
+
+	New(tls : Bool, port : Int, path : String) {
+		if(tls) {
+			@secure := SecureWebSocket->New(Url->New("wss://127.0.0.1:{$port}{$path}"));
+		}
+		else {
+			@plain := WebSocket->New(Url->New("ws://127.0.0.1:{$port}{$path}"));
+		};
+	}
+
+	method : public : Connect() ~ Bool {
+		return @secure <> Nil ? @secure->Connect() : @plain->Connect();
+	}
+
+	method : public : Binary() ~ Byte[] {
+		if(@secure <> Nil) {
+			return @secure->ReadSocketBinary();
+		};
+		return @plain->ReadSocketBinary();
+	}
+
+	method : public : Text() ~ String {
+		if(@secure <> Nil) {
+			return @secure->ReadSocketText();
+		};
+		return @plain->ReadSocketText();
+	}
+
+	method : public : Ping() ~ Bool {
+		return @secure <> Nil ? @secure->PingSocket() : @plain->PingSocket();
+	}
+
+	method : public : Status() ~ Int {
+		return @secure <> Nil ? @secure->GetStatusCode() : @plain->GetStatusCode();
+	}
+
+	method : public : Why() ~ String {
+		if(@secure <> Nil) {
+			return @secure->GetStatusMessage();
+		};
+		return @plain->GetStatusMessage();
+	}
+
+	method : public : Close() ~ Nil {
+		if(@secure <> Nil) {
+			@secure->CloseSocket();
+		}
+		else {
+			@plain->CloseSocket();
+		};
+	}
+}
+
+class WebSocketFragmentsTest {
+	@port : static : Int;
+	@tls : static : Bool;
+	@failed : static : Int;
+
+	function : Fail(what : String) ~ Nil {
+		scheme := @tls ? "wss" : "ws";
+		"  FAIL: {$scheme} {$what}"->PrintLine();
+		@failed += 1;
+	}
+
+	function : Open(path : String) ~ Client {
+		client := Client->New(@tls, @port, path);
+		if(<>client->Connect()) {
+			why := client->Why();
+			Fail("{$path}: the handshake was refused: {$why}");
+			return Nil;
+		};
+		return client;
+	}
+
+	function : ExpectText(client : Client, path : String, wanted : String) ~ Nil {
+		got := client->Text();
+		if(got = Nil) {
+			Fail("{$path}: no message, expected '{$wanted}'");
+		}
+		else if(<>got->Equals(wanted)) {
+			Fail("{$path}: got '{$got}', expected '{$wanted}'");
+		};
+	}
+
+	function : ExpectBytes(client : Client, path : String, wanted : Byte[]) ~ Nil {
+		got := client->Binary();
+		if(got = Nil) {
+			size := wanted->Size();
+			Fail("{$path}: no message, expected {$size} bytes");
+			return;
+		};
+
+		if(got->Size() <> wanted->Size()) {
+			size := got->Size();
+			expected := wanted->Size();
+			Fail("{$path}: {$size} bytes, expected {$expected}");
+			return;
+		};
+
+		each(i : wanted) {
+			if(got[i] <> wanted[i]) {
+				Fail("{$path}: byte {$i} differs");
+				return;
+			};
+		};
+	}
+
+	function : Messages() ~ Nil {
+		client := Open("/three");
+		if(client <> Nil) {
+			ExpectText(client, "/three", "Hello world");
+			ExpectText(client, "/three", "after");
+			client->Close();
+		};
+
+		client := Open("/forged");
+		if(client <> Nil) {
+			whole := ByteBuffer->New();
+			whole->Append(Script->Bytes([0x81, 0x06]));
+			whole->Append("FORGED tail"->ToByteArray());
+			# one message, holding what looks like a frame as the bytes they are
+			ExpectBytes(client, "/forged", whole->ToByteArray());
+			ExpectText(client, "/forged", "after");
+			client->Close();
+		};
+
+		client := Open("/pings");
+		if(client <> Nil) {
+			ExpectText(client, "/pings", "one two three");
+			ExpectText(client, "/pings", "pongs ok");
+			client->Close();
+		};
+
+		client := Open("/empty");
+		if(client <> Nil) {
+			ExpectText(client, "/empty", "x");
+			empty := client->Binary();
+			if(empty = Nil) {
+				Fail("/empty: a message of empty fragments was not delivered");
+			}
+			else if(empty->Size() <> 0) {
+				Fail("/empty: a message of empty fragments came with data");
+			};
+			ExpectText(client, "/empty", "after");
+			client->Close();
+		};
+
+		client := Open("/large");
+		if(client <> Nil) {
+			first := ByteBuffer->New();
+			first->Append(Script->Filled(70000, 1));
+			first->Append(Script->Filled(200, 2));
+			ExpectBytes(client, "/large", first->ToByteArray());
+			second := ByteBuffer->New();
+			second->Append(Script->Filled(300, 3));
+			second->Append(Script->Filled(70000, 4));
+			second->Append(Script->Filled(5, 5));
+			ExpectBytes(client, "/large", second->ToByteArray());
+			ExpectText(client, "/large", "after");
+			client->Close();
+		};
+
+		# a character split between two fragments
+		client := Open("/utf8");
+		if(client <> Nil) {
+			got := client->Text();
+			if(got = Nil) {
+				Fail("/utf8: a character split between two fragments was refused");
+			}
+			else if(got->Size() <> 1 | got->Get(0)->As(Int) <> 233) {
+				Fail("/utf8: the split character came back wrong");
+			};
+			client->Close();
+		};
+	}
+
+	function : WhilePinging() ~ Nil {
+		client := Open("/ping-split");
+		if(client <> Nil) {
+			if(<>client->Ping()) {
+				why := client->Why();
+				Fail("/ping-split: PingSocket failed: {$why}");
+			};
+			ExpectText(client, "/ping-split", "ping split");
+			ExpectText(client, "/ping-split", "next");
+			client->Close();
+		};
+
+		client := Open("/ping-whole");
+		if(client <> Nil) {
+			if(<>client->Ping()) {
+				why := client->Why();
+				Fail("/ping-whole: PingSocket failed: {$why}");
+			};
+			ExpectText(client, "/ping-whole", "kept whole");
+			ExpectText(client, "/ping-whole", "next");
+			client->Close();
+		};
+	}
+
+	# the connection fails, says why, and hands over nothing that came after
+	function : Refused(path : String, reason : String, status : Int) ~ Nil {
+		client := Open(path);
+		if(client = Nil) {
+			return;
+		};
+
+		each(i : 2) {
+			got := client->Binary();
+			if(got <> Nil) {
+				size := got->Size();
+				Fail("{$path}: read {$i} delivered {$size} bytes");
+			};
+		};
+
+		why := client->Why();
+		if(why = Nil) {
+			Fail("{$path}: no reason");
+		}
+		else if(why->Find(reason) < 0) {
+			Fail("{$path}: the reason is '{$why}', expected '{$reason}'");
+		};
+
+		if(status > 0 & client->Status() <> status) {
+			code := client->Status();
+			Fail("{$path}: status {$code}, expected {$status}");
+		};
+		client->Close();
+	}
+
+	function : Errors() ~ Nil {
+		Refused("/orphan", "a continuation frame with no message to continue", 0);
+		Refused("/interrupted", "a new message before the last one ended", 0);
+		Refused("/restarted", "a new message before the last one ended", 0);
+		Refused("/reserved-data", "a reserved opcode", 0);
+		Refused("/reserved-control", "a reserved opcode", 0);
+		Refused("/reserved-bit", "a reserved bit is set", 0);
+		Refused("/fragmented-pong", "a fragmented control frame", 0);
+		Refused("/long-first", "longer than the limit", 1009);
+		Refused("/long-total", "longer than the limit", 1009);
+		Refused("/close-between", "bye", 1001);
+
+		client := Open("/end-between");
+		if(client <> Nil) {
+			if(client->Binary() <> Nil) {
+				Fail("/end-between: half a message was delivered");
+			};
+			client->Close();
+		};
+	}
+
+	function : Run(plain : TCPSocketServer, secure : TCPSecureSocketServer, port : Int) ~ Nil {
+		@port := port;
+		@tls := secure <> Nil;
+
+		server := ScriptedServer->New(plain, secure);
+		server->Execute(Nil);
+
+		Messages();
+		WhilePinging();
+		Errors();
+
+		client := Open("/quit");
+		if(client <> Nil) {
+			client->Close();
+		};
+		server->Join();
+	}
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "websocket-fragments-{$Runtime->GetProcessId()}";
+		pem := "{$name}-cert.pem";
+		key := "{$name}-key.pem";
+		if(<>MakeServerCert(pem, key, "/CN=objeck-websocket-fragments-test", "IP:127.0.0.1")) {
+			"FAIL: openssl could not make the test certificate -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		plain_port := plain->GetPort();
+		secure := TCPSecureSocketServer->New(pem, key, "", "127.0.0.1", 0);
+		if(<>plain->Listen(16) | <>secure->Listen()) {
+			"FAIL: a scripted server could not listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Run(plain, Nil, plain_port);
+		Run(Nil, secure, secure->GetPort());
+
+		plain->Close();
+		secure->Close();
+		File->Delete(pem);
+		File->Delete(key);
+
+		if(@failed = 0) {
+			"PASS: WebSocket fragmented messages"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failed} WebSocket fragment check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

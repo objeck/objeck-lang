@@ -2991,44 +2991,79 @@ bundle Web.HTTP.Server {
 		# The request body, under the same deadline as the rest of the request. Nil when
 		# the peer stops, times out or runs out the deadline before all of it arrives.
 		#
-		# One byte per read, on purpose. A read of more waits until all of them have
-		# arrived, and each byte that does arrive starts the socket timeout over, so a
-		# sender dripping one byte every few seconds would hold a read of 256 KB for
-		# days and the clock would never be looked at. Reading a byte at a time looks at
-		# it after every byte (about 2 MB/s, so a body of the default limit fits in the deadline).
-		# ReadBuffer rather than ReadByte, because a body may hold a zero byte and
-		# ReadByte answers zero for end of stream too. The body is gathered as it
-		# arrives, so a Content-Length of 16 MB that never delivers costs nothing.
+		# A read of many bytes waits until all of them have arrived, and each byte that
+		# does arrive starts the receive timeout over, so the time the request has left
+		# is put on the socket itself (SetDeadline), which a dripping sender cannot push
+		# back. The body was read one byte per read for that reason, which was so slow
+		# that a few uploads at once ran out the deadline. The array grows as the bytes
+		# arrive, so a Content-Length of 16 MB that never delivers costs nothing.
 		function : ReadBody(length : Int, socket : System.IO.InputStream, clock : Int[]) ~ Byte[] {
-			body := ByteBuffer->New();
-			piece := Byte->New[4096];
-			filled := 0;
+			piece := 65536;
+			body := Byte->New[length < piece ? length : piece];
+
+			if(clock[0] > 0) {
+				ticks := clock[0] - WebServer->Tick();
+				if(ticks < 0) {
+					return Nil;
+				};
+				# half a second to a tick, and the tick under way
+				SetReadDeadline(socket, (ticks + 1) * 500);
+			};
+
 			total := 0;
 			while(total < length) {
-				if(clock[0] > 0 & WebServer->Tick() > clock[0]) {
+				if(total = body->Size()) {
+					size := body->Size() * 2;
+					if(size > length) {
+						size := length;
+					};
+					grown := Byte->New[size];
+					Runtime->Copy(grown, 0, body, 0, total);
+					body := grown;
+				};
+
+				wanted := body->Size() - total;
+				if(wanted > piece * 4) {
+					wanted := piece * 4;
+				};
+				read := socket->ReadBuffer(total, wanted, body);
+				# fewer than were asked for: the peer stopped, timed out or the deadline passed.
+				# Asking again would give a silent peer a second receive timeout
+				if(read < wanted) {
+					SetReadDeadline(socket, 0);
 					return Nil;
 				};
+				total += read;
+			};
+			SetReadDeadline(socket, 0);
 
-				read := socket->ReadBuffer(filled, 1, piece);
-				if(read < 1) {
-					return Nil;
-				};
+			return body;
+		}
 
-				filled += 1;
-				total += 1;
-				if(filled = piece->Size()) {
-					body->Append(piece);
-					filled := 0;
-				};
+		# SetDeadline() of the socket behind the stream; 0 takes it off
+		function : private : SetReadDeadline(socket : System.IO.InputStream, ms : Int) ~ Nil {
+			if(socket->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				socket->As(System.IO.Net.TCPSecureSocket)->SetDeadline(ms);
+			}
+			else if(socket->TypeOf(System.IO.Net.TCPSocket)) {
+				socket->As(System.IO.Net.TCPSocket)->SetDeadline(ms);
+			};
+		}
+
+		# A Content-Length of digits as a byte count, or -1 for one with more digits than
+		# any body has. ToInt() answers 0 for a number past 2^63-1, which read as "no
+		# body" and left the body in the stream, to be served as the next request.
+		function : private : DeclaredLength(digits : String) ~ Int {
+			first := 0;
+			while(first < digits->Size() - 1 & digits->Get(first) = '0') {
+				first += 1;
 			};
 
-			if(filled > 0) {
-				tail := Byte->New[filled];
-				Runtime->Copy(tail, 0, piece, 0, filled);
-				body->Append(tail);
+			if(digits->Size() - first > 18) {
+				return -1;
 			};
 
-			return body->ToByteArray();
+			return digits->SubString(first, digits->Size() - first)->ToInt();
 		}
 
 		# The connection persists unless the client or the version says otherwise: an
@@ -3179,7 +3214,7 @@ bundle Web.HTTP.Server {
 				if(content_length_str->IsNumeric() = false) {
 					return ParsedRequest->New("400 Bad Request");
 				};
-				content_length := content_length_str->ToInt();
+				content_length := DeclaredLength(content_length_str);
 				if(content_length < 0 | content_length > BodyLimit(config)) {
 					return ParsedRequest->New("413 Content Too Large");
 				};
@@ -3888,6 +3923,7 @@ class RequestHandler from HttpsRequestHandler {
 		@keep_alive : Bool;
 		@header_status : Int;
 		@clock : Int[];
+		@wait_for_peer_close : Bool;
 
 		#~
 		Constructor
@@ -3932,10 +3968,18 @@ class RequestHandler from HttpsRequestHandler {
 					served += 1;
 				};
 
-				# Connection: close makes this endpoint responsible for ending the TLS
-				# session after the framed response. Waiting for the peer here deadlocks
-				# clients that correctly use EOF as their final framing fallback.
-				@client->Close();
+				if(@wait_for_peer_close) {
+					# Close() with request bytes still unread (a 413, 414 or 431 refuses before
+					# reading them) resets the connection, and the client loses the reply.
+					# CloseGracefully() ends the sending side first, so a client that reads until
+					# the end of the connection sees it, then drains what the peer still sends.
+					# The deadline bounds the drain against a peer that keeps sending.
+					@client->SetDeadline(5000);
+					@client->CloseGracefully(1000);
+				}
+				else {
+					@client->Close();
+				};
 				WebServer->ConnectionClosed();
 			};
 		}
@@ -3945,6 +3989,7 @@ class RequestHandler from HttpsRequestHandler {
 		@return true if the connection should stay open for another request
 		~#
 		method : ServeOne(allow_persistence : Bool) ~ Bool {
+			@wait_for_peer_close := false;
 			# get request: the first byte of the next one may take the whole keep-alive idle time,
 			# but once it arrives the client has a shorter time between the pieces of the request
 			@clock := Int->New[1];
@@ -4055,6 +4100,7 @@ class RequestHandler from HttpsRequestHandler {
 				# body are sent whatever the code (see ResponseFormat).
 				code := ResponseFormat->StatusCode(response);
 				@client->WriteString(ResponseFormat->Header(response, code, @keep_alive));
+				if(@keep_alive = false) { @wait_for_peer_close := true; };
 
 				content := response->GetContent();
 				if(content <> Nil & <>is_head & ResponseFormat->HasBody(code)) {
@@ -4068,6 +4114,7 @@ class RequestHandler from HttpsRequestHandler {
 		method : WriteEmptyResponse(status : String) ~ Nil {
 			connection_value := @keep_alive ? "keep-alive" : "close";
 			@client->WriteString("HTTP/1.1 {$status}\r\nContent-Length: 0\r\nConnection: {$connection_value}\r\n\r\n");
+			if(@keep_alive = false) { @wait_for_peer_close := true; };
 		}
 
 		#~
@@ -4207,6 +4254,8 @@ class RequestHandler from HttpsRequestHandler {
 					# and own the first teardown. The one-second grace period is
 					# deliberate rather than the 30s idle keep-alive timeout:
 					# Connection: close still promises this side will close promptly.
+					# The deadline bounds the drain against a peer that keeps sending.
+					@client->SetDeadline(5000);
 					@client->CloseGracefully(1000);
 				}
 				else {

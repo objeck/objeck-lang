@@ -1,0 +1,303 @@
+# EXTRA_LIBS: net,net_server
+#~
+What Web.HTTP.Server refuses over HTTPS, and that the refusal is the only answer
+and reaches the client.
+
+A Content-Length past 2^63-1 passes IsNumeric() and ToInt() answers 0 for it, so
+the server took the request for one with no body and served whatever followed
+in the stream as the next request (request smuggling). Each case sends a POST
+with such a length and a GET for /hidden as its "body" in one write: there is
+one response, 400 or 413, the connection is closed and the handler never sees
+/hidden. A length that is valid, however many zeros lead it, frames the body,
+and the request pipelined after the body is served. The check is shared with the
+plain handler; http_request_hardening sends the same over HTTP.
+
+The HTTPS handler closed with Close() after refusing, and a close with request
+bytes still unread resets the connection, which throws away a reply the client has
+not read yet. Each of 413, 414, 431, 400 and a closing 200 is asked for with
+40000 more bytes behind it, more than one TLS record, so that some are unread when
+the server is done: the reply was lost nearly every time. One loss in ten tries is
+allowed for the network's own.
+
+The certificate is self-signed (openssl on PATH, as websocket_secure_frames
+makes it), so the test turns certificate checking off for its own process with
+OBJECK_TLS_INSECURE_SKIP_VERIFY. Every connection is on 127.0.0.1.
+~#
+use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency, Web.HTTP.Server;
+
+class Served {
+	@hidden : static : Int;
+
+	function : Answer(path : String, body : Byte[], response : Response) ~ Nil {
+		if(path->Find("hidden") > -1) {
+			@hidden += 1;
+		};
+
+		size := 0;
+		if(body <> Nil) {
+			size := body->Size();
+		};
+		response->SetCodeContent(200, "{$path}={$size};");
+	}
+
+	function : Hidden() ~ Int {
+		return @hidden;
+	}
+}
+
+class SecureHandler from HttpsRequestHandler {
+	New() { Parent(); }
+
+	method : ProcessGet(request : Request, response : Response) ~ Bool {
+		Served->Answer(request->GetPath(), Nil, response);
+		return false;
+	}
+
+	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		Served->Answer(request->GetPath(), request->GetContentBytes(), response);
+		return false;
+	}
+}
+
+class SecureServer from Thread {
+	@pem : String;
+	@key : String;
+
+	New(pem : String, key : String) {
+		Parent();
+		@pem := pem;
+		@key := key;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		WebServer->ServeSecure(SecureHandler->New()->GetClass(), "127.0.0.1", 0, @pem, @key, "");
+	}
+}
+
+class HttpServerRefusalsTest {
+	@port : static : Int;
+	@failed : static : Int;
+
+	function : Fail(message : String) ~ Nil {
+		"  FAIL: {$message}"->PrintLine();
+		@failed += 1;
+	}
+
+	# Sends the request in one write and reads until the server closes, or has
+	# been silent for 5 s. Nil when there is no connection. A pause lets the
+	# reply, and whatever follows it, arrive before the first read, which is when
+	# a reset throws the reply away.
+	function : Exchange(request : String, pause : Int) ~ String {
+		bytes := request->ToByteArray();
+		reply := ByteBuffer->New();
+		buffer := Byte->New[4096];
+
+		socket := TCPSecureSocket->New("127.0.0.1", @port);
+		if(<>socket->IsOpen()) {
+			return Nil;
+		};
+		socket->SetRecvTimeout(5000);
+		socket->WriteBuffer(0, bytes->Size(), bytes);
+		if(pause > 0) {
+			Thread->Sleep(pause);
+		};
+
+		read := socket->ReadBuffer(0, buffer->Size(), buffer);
+		while(read > 0) {
+			reply->Append(read, buffer);
+			read := socket->ReadBuffer(0, buffer->Size(), buffer);
+		};
+		socket->Close();
+
+		text := "";
+		if(reply->Size() > 0) {
+			text := reply->ToByteArray()->ToString();
+		};
+		return text;
+	}
+
+	function : Responses(text : String) ~ Int {
+		count := 0;
+		at := text->Find("HTTP/1.1 ");
+		while(at > -1) {
+			count += 1;
+			at := text->Find(at + 1, "HTTP/1.1 ");
+		};
+		return count;
+	}
+
+	function : Status(text : String) ~ String {
+		if(text->Size() < 12) {
+			return text;
+		};
+		return text->SubString(9, 3);
+	}
+
+	function : Post(length : String, body : String) ~ String {
+		return "POST /e HTTP/1.1\r\nHost: localhost\r\nContent-Length: {$length}\r\n\r\n{$body}";
+	}
+
+	# a length that does not frame a body: one refusal, and what follows is not a request
+	function : BadLength(length : String, or_413 : Bool) ~ Nil {
+		hidden := "GET /hidden HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+		before := Served->Hidden();
+		reply := Exchange(Post(length, hidden), 0);
+		if(reply = Nil) {
+			Fail("'{$length}': no connection");
+			return;
+		};
+
+		count := Responses(reply);
+		status := Status(reply);
+		if(count <> 1) {
+			Fail("'{$length}': {$count} responses, expected 1");
+		};
+		if(<>(status->Equals("400") | (or_413 & status->Equals("413")))) {
+			Fail("'{$length}': status '{$status}'");
+		};
+		if(reply->Find("Connection: close") < 0) {
+			Fail("'{$length}': the refusal does not close the connection");
+		};
+		if(Served->Hidden() <> before) {
+			Fail("'{$length}': the request hidden in the body was run");
+		};
+	}
+
+	# a valid length frames the body, and the request after the body is served
+	function : GoodLength(length : String, body : String) ~ Nil {
+		after := "GET /after HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+		reply := Exchange(Post(length, "{$body}{$after}"), 0);
+		if(reply = Nil) {
+			Fail("'{$length}': no connection");
+			return;
+		};
+
+		size := body->Size();
+		count := Responses(reply);
+		if(count <> 2 | reply->Find("/e={$size};") < 0 | reply->Find("/after=0;") < 0) {
+			Fail("'{$length}': a valid length was not honoured: {$count} responses: {$reply}");
+		};
+	}
+
+	function : Lengths() ~ Nil {
+		BadLength("99999999999999999999", true);
+		BadLength("9223372036854775808", true);
+		BadLength("9223372036854775807", true);
+		BadLength("18446744073709551621", true);
+		BadLength("1000000000000000000", true);
+		BadLength("000000000000000000009223372036854775808", true);
+		BadLength("abc", false);
+		BadLength("-1", false);
+		BadLength("+5", false);
+		BadLength("0x10", false);
+
+		GoodLength("5", "hello");
+		GoodLength("0", "");
+		GoodLength("00", "");
+		GoodLength("0000000000000000000000000005", "hello");
+	}
+
+	# the refusal reaches the client
+	function : Arrives(name : String, request : String, wanted : String) ~ Nil {
+		tries := 10;
+		lost := 0;
+		each(i : tries) {
+			reply := Exchange(request, 20);
+			if(reply = Nil) {
+				lost += 1;
+			}
+			else if(<>Status(reply)->Equals(wanted)) {
+				lost += 1;
+			};
+		};
+
+		if(lost > 1) {
+			Fail("{$name}: the {$wanted} reply was lost in {$lost} of {$tries} tries");
+		};
+	}
+
+	function : Filler(count : Int) ~ String {
+		text := Char->New[count];
+		each(i : count) {
+			text[i] := 'a';
+		};
+		return String->New(text);
+	}
+
+	function : Refusals() ~ Nil {
+		rest := Filler(40000);
+		many := Filler(9000);
+		Arrives("body too large", "POST /e HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n{$rest}", "413");
+		Arrives("request line too long", "GET /{$many} HTTP/1.1\r\nHost: localhost\r\n\r\n{$rest}", "414");
+		Arrives("header too long", "GET / HTTP/1.1\r\nHost: localhost\r\nX-Big: {$many}\r\n\r\n{$rest}", "431");
+		Arrives("bad header line", "GET / HTTP/1.1\r\nHost: localhost\r\nbad header line\r\n\r\n{$rest}", "400");
+		Arrives("closing response", "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n{$rest}", "200");
+	}
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "http-refusals-{$Runtime->GetProcessId()}";
+		pem := "{$name}-cert.pem";
+		key := "{$name}-key.pem";
+		if(<>MakeServerCert(pem, key, "/CN=objeck-http-refusals-test", "IP:127.0.0.1")) {
+			"FAIL: openssl could not make the test certificate -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+
+		SecureServer->New(pem, key)->Execute(Nil);
+		waited := 0;
+		while(WebServer->GetBoundPort() = 0 & waited < 10000) {
+			Thread->Sleep(25);
+			waited += 25;
+		};
+		@port := WebServer->GetBoundPort();
+		if(@port = 0) {
+			"FAIL: the test server never started listening"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Lengths();
+		Refusals();
+
+		WebServer->Stop();
+		File->Delete(pem);
+		File->Delete(key);
+
+		if(@failed = 0) {
+			"PASS: HTTP server refusals"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failed} HTTP server refusal check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}
