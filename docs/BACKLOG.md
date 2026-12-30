@@ -15,23 +15,16 @@ goes on. Remove an entry in the change that fixes it.
 | A 32 MB or larger WebSocket frame is allocated on its 8-byte length before any of it arrives, up to 2 GB | A hostile server can make the client run out of memory | None |
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
 | A custom `http` address with no key sends the request with no key, and a key with a line break inside is dropped | A 401 from the server where a CONFIG error was expected | Check the key |
-| `OpenAIModel` fails the reply when a tool's arguments are empty or not an object; `OpenAIChatModel` hands back `Nil` | The two adapters differ | None |
 | The MCP client reports a timeout or a dropped connection as `HTTP 0 from <url>` | An unclear message | None |
 | A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
 | An `McpService` given two methods of one name lists both and calls the second | The first cannot be called | Use different names |
-| `LocalTextModel->SetChatTemplate` returns false with `GetError` Nil for a template it cannot use | No reason is given | Check the template |
 | A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
-| `update_lsp.sh` copies over a running server, which macOS then kills | The editor's language server stops | Close the editor first |
 | A declared agent with `tools` but no `-lib mcp_agent` says only `Undefined class: 'API.MCP.McpAgentTools'` | An unclear compile error | Add `-lib mcp_agent` |
-| `VoiceSynthesizer->Speak` fails on a very long unbroken word, or with `SetMaxFrames` over about 600, with an ONNX Runtime error | The whole text is lost, good sentences too | `SetMaxFrames(500)`; break long words |
-| A failed `ModelStore->Add` or `Update` leaves an empty snapshot folder that `Remove` refuses | An entry of 0 bytes in `ModelCache->List` | Fetch again, then remove |
 | A lock file saved with a byte order mark is called damaged | `ModelStore` does not open a hand-edited file | Save without a BOM |
-| `TextClassifier->SetMaxLength` accepts more than the model's positions | Long texts then fail | Keep to the model's length |
 | `LocalTextModel->Generate(Nil)` answers, where `TextGenerator` refuses an empty prompt | An unexpected reply | Pass a prompt |
 | `AiLog->Save("")` leaves the log in a temporary file in the current folder | A file with conversation text stays behind; the error names it | Pass a path |
 | `ChatTemplate->SetDate(2026, 2, 30)` is accepted | A date that does not exist is written into the prompt | Pass a real date |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
-| `TextGenerator->New` of a folder that does not exist, and `TextTokenizer->New("")`, name the wrong problem | An unclear message | Check the path |
 | After a failed socket write, `GetLastError` is `Nil` or an older error | The reason for the failure is missing | Check `IsOK` and reconnect |
 | A string written to a socket after `Close` is dropped while `IsOK` still answers true | No error for data that never left | Do not write after `Close` |
 | A server's 413 reply reaches the client as "no valid HTTP status line" | The wrong reason for a refused upload | Send less |
@@ -130,7 +123,6 @@ goes on. Remove an entry in the change that fixes it.
 | The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
-| The older `openai` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
 | The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
 | The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 
@@ -144,19 +136,15 @@ goes on. Remove an entry in the change that fixes it.
 | A streamed reply whose body ends only when the connection closes (no chunks, no length) is taken as whole once its finish reason has arrived, though the end of the body was not read | A connection cut just after the finish reason, or an error the server sent late, goes unnoticed | A server that frames its answer with chunks or a length, as the providers' own do |
 | A streamed interaction hands out its pieces as they arrive, and its reply joins the steps in the order of their indices | When steps arrive out of order, what `Next()` gave reads in another order than `GetReply()->GetText()` | Use the text of `GetReply()` |
 | `gemini_http_test`: the raw `stream` checks would also pass for a wrong wire type or a stream that fails after its first piece | A regression there could go unnoticed | None |
-| A Gemini stream that fails (a broken answer, a cut, a bad event) keeps no answer body in a recorded call | What the provider sent, its token counts too, cannot be read back | Record the same request without streaming |
 | A recorded Gemini reply body keeps a key that the service sent back split across two parts | Only if the service echoes your key in pieces; the reply text is masked | Treat logs as sensitive |
 | `ParseStream` refuses a two-answer Gemini recording when one answer's token count arrives before the other answer ends | A complete answer fails to replay | None |
 | A live Gemini stream ignores an extra answer sent after `[DONE]` | Only from a broken service or gateway; the call reports success | None |
-| `GeminiModel->ParseStream` is not told how many candidates were asked for | A recording that lacks a later candidate altogether is read as a success, where the live call failed | Use the live call's reply |
 | `GeminiModel->ParseStream` expects the candidate count the model defaults to now, not the one the recorded call asked for | On a model that defaults to two, a complete one-answer recording made with an override fails as incomplete. Expecting one instead would read a cut two-answer recording as a success | Parse on a model with no default candidate count |
-| `AnthropicModel` and `OllamaModel`: a raw `messages`, `system` or `stream` set on the model replaces what the request says | The request's own turns or instructions are not the ones sent | Set those on the request, not raw on the model |
 | `AnthropicModel`: text that follows a tool call in one reply is listed ahead of the call, unless the reply also has thinking, citations or another kind of block | `GetParts()` and the next turn's history carry the text in another order than it was sent | `GetRaw()` keeps the order |
 | A Gemini thought part that carries inline image data is read as an empty thinking part | The image is not in `GetParts()` or `GetMedia()` | Read its bytes from `GetRaw()` |
 | `CachedContent->Create` leaves out a `cachedContent` member set raw on the model, without saying so | The new cache is not built on the one named | Put the text to be cached in the request |
 | A whole reply with fewer candidates than `SetCandidateCount` asked for succeeds, while a stream of the same answer fails | `Generate` and `Stream` differ on the same answer | Count the answers when the number matters: `GetCandidates()` holds those after the first |
 | `GeminiEmbedder` embeds one text or medium to a vector, and `SetTask` has `QUERY`, `DOCUMENT` and `NONE` only | No one vector for an image with its caption, and no classification, clustering or similarity task type, which the removed `Model->EmbedContent` had | Embed the parts one at a time, or derive a class from `AiEmbedder` that posts to `:embedContent` |
-| A short credential in a header of the endpoint (`AddHeader`) that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Give it as the model's key, which is left in replies when under 8 characters |
 | A tool schema written by hand (the raw `tools` option) that is only a literal, such as `{"const":{"password":"..."}}`, is not read as a schema, so a value under a credential's name in it is taken for a credential sent | That value is struck from the answer of that call, such as one explaining what input is allowed | Give the literal a `type`, or declare the tool with `AiToolSpec` |
 | A Chat Completions choice with audio is sent back by the audio's ID, and the check is the provider's name, which every OpenAI-compatible endpoint shares | A conversation carried to another endpoint sends the first one's audio ID in place of the transcript, and the turn can be refused | Keep a conversation with audio output on one endpoint |
 | `AiEndpoint->GetUrl()` gives the string the endpoint holds, so changing that string in place changes the address; an open `ResponsesSocket` does not see it | The socket goes on sending to the address it was opened with | Do not edit the string; make another endpoint and open another socket |
@@ -172,7 +160,6 @@ goes on. Remove an entry in the change that fixes it.
 | A version 2 tape whose address secret ends in punctuation (`.`, `,`, `)`, `]` and the like) fails strict replay | The run stops with `replay_mismatch` | Record again, or `SetCheckSettings(false)` |
 | A version 2 tape whose address secret was already recorded as `[redacted]]` fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
 | The test that re-saves an old tape accepts any reply text | Nothing visible | |
-| A decoded address secret that is a word of the protocol (`%6Dessage`) or a short number is struck from the answer before it is parsed | The call fails as a protocol error | Give the credential with `AddHeader` |
 | Two endpoint header values that differ only in a secret inside a URL are recorded the same | A replay can return the other route's reply | Keep the two in separate logs |
 | A secret of one character, or a decoded one glued to other letters, is not struck | It can stay in a reply or a log | Register it with `Redactor->Add` |
 | A header value the server echoes back is stored in the reply's text | The value is in the log file | Do not send secrets in headers with ordinary names |
@@ -200,7 +187,7 @@ goes on. Remove an entry in the change that fixes it.
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
 | A tool argument named `token` beside a number named `logprob` is taken for a log probability | The value is saved in the log as written | Name the argument otherwise |
 | `local_models_chat_template` exited 1 once under `OBJECK_GC_VERIFY=1 --gc-threshold=1m --jit=1`; 160 later runs on Windows and 800 on macOS passed. Two copies sharing one scratch folder, since fixed, give the same exit | A rare memory or JIT fault is not ruled out | Rerun with the whole output saved |
-| A tool call whose arguments are not an object is a successful reply with `Nil` arguments, in all four adapters, and goes back in history as `{}` | A program that runs tools itself can run one with no arguments | Check `GetArguments()` for `Nil`; the agent already does |
+| A tool call whose arguments are not an object is a successful reply with `Nil` arguments, except `OpenAIModel`, which fails the reply (the adapters differ), and goes back in history as `{}` | A program that runs tools itself can run one with no arguments | Check `GetArguments()` for `Nil`; the agent already does |
 | Another provider's tool calls replayed to Gemini 3 or later carry no `thoughtSignature`, which the API asks for | The request is refused | Keep a conversation with tool calls on one provider |
 | A key that is percent-encoded and also split between two stream pieces is struck from the finished reply but not from the pieces as they are handed out | The encoded key can be read from the pieces | Read the finished reply where a server might echo the key |
 | A Gemini reply with `"content": null` is accepted whole and refused when streamed | The two calls differ for the same answer | None needed; no such reply has been seen |
@@ -208,14 +195,11 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel->New` asks the ONNX library for its provider before it looks at the folder; with `libobjk_onnx` or a library it needs missing, the VM ends the program | No `IsOpen()` or `GetError()` to report it | Install the ONNX libraries the release ships |
 | An `Agent` with a log identifies a `LocalTextModel` before the time of the call starts, the first time | That call can take some seconds longer than its limit | None needed; it is done once for a model |
 | A stream whose reply ends at a stop token learns it from a step that gives no text, so `Close()` straight after the last piece reports `TRANSPORT` | A program that counts pieces and closes loses the reply | Ask `HasNext()` until it is false, or `GetReply()` |
-| The `LocalTextModel` path that opens with CoreML and else on the cpu has not run on a Mac | The open could behave otherwise than written | Name `ep` |
 | `LocalTextModel` looks at a file over 16 MiB in 64 blocks of it when the model opens, and hashes all of it at the first recorded or replayed call | A file rewritten between the two, with the same size and the same bytes in those blocks, is named as the model in memory | Do not change a model folder while it is open |
 | `LocalTextModel` hashes its files once, at the first recorded or replayed call; only `SetChatTemplate` looks at the special-token files again | A file edited after that is not noticed; the model in memory and the log's identity stay as they were | Open the model again after changing its folder |
 | With a `ModelCacheDirectory` of the caller's, CoreML keys the compiled graph by the model's path | A graph replaced in place can run as it was compiled before, under the new file's identity in a log | Clear the directory when a model's files change, or name none |
 | ONNX Runtime passes over a `session_config.` key it does not know, and only the switches this library lists are checked for `0` or `1` | A misspelled key, or a new ORT switch, is taken and does nothing | Check the key against `onnxruntime_session_options_config_keys.h` |
 | The test of an empty `ModelCacheDirectory` does not make CoreML's open fail, and does not say which provider ran | On a Mac where CoreML opens the fixture, the cpu retry is not exercised | Exercised on a CoreML-default build without CoreML |
-| `File->ModifiedTime`, `CreateTime` and `AccessedTime` end the VM for a time of 0 and for a file that is not there | A program that asks cannot go on | Ask `File->Exists` first; a time of 0 cannot be asked about |
-| `File->Seek` moves from where the reader is, and its documentation says it seeks to a point | A second seek lands elsewhere | `Rewind()` first, or seek by the difference |
 | A chat template that writes the digits `LocalTextModel` stands in for a message passes its check for a message that is those digits | The message is not read by the template; the prompt holds its words all the same | None needed |
 | Finding the weight files a graph names reads the whole graph, which for one that holds its weights (786 MB) took 5 s, and 69 s with `--jit=off` | The first recorded or replayed call is slow | None needed; it is done once for a model |
 | A `LocalTextModel` log records the session's settings as given, thread counts and any paths among them | It replays strictly only with the same values | `AiLog->SetCheckSettings(false)` |
@@ -232,7 +216,6 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 | A gateway that puts a credential of its own in a `response.failed` reply (an upstream token the program never gave) has it in `GetResponseBody()` of a recorded call: only known credentials are struck from the live body | An application that prints the body prints it | Do not print the body of a failed call where others can read it |
 | A log compares a Chat Completions turn by its raw completion and provider, not by the endpoint it came from, which decides whether `reasoning_content` is sent back | A replayed tool continuation whose earlier reply was rebuilt with `ParseBody` can answer from the log where a live call would send other reasoning | Build the conversation from live or replayed replies |
-| With `ep` `tensorrt` on a build that also has CUDA, what TensorRT cannot take of a graph runs on CUDA, and a `LocalTextModel` records `tensorrt` alone (`onnx.cpp`) | A log does not say the run was mixed, and a strict replay takes it for one on TensorRT | Name `cuda` where the log must be exact |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)
 
@@ -257,7 +240,6 @@ goes on. Remove an entry in the change that fixes it.
 | The test of `session_config.custom.Mode` beside `custom.mode` checks only that the session opens | A change that dropped both entries would pass | None needed |
 | `TextGenerator` reads its own `model`, `description` and `kv_cache` settings by exact spelling, while session options are read in any case (predates the buffer work) | `MODEL=` is not read: the folder's own decoder answers, after at most a warning that the option was ignored | Spell them in lower case |
 | The DirectML tests step two generators in turn on one thread; two threads never run on one session at the same time | A fault only two overlapping runs show would pass | None |
-| `TokenGenerator->New` does not release the generator or its hold on the session if the handle table fails to allocate (`token_generator.h`) | Memory is kept until the program ends; only when it is out of memory | None needed |
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 | With a decoder that strips the end of a text (`Strip` after `Fuse`), a special token after a stripped character is placed before it when a stop string with that token is looked for | Such a stop string, one that spells the stripped character before the token, is missed | Leave the character out of the stop string |
@@ -269,7 +251,6 @@ goes on. Remove an entry in the change that fixes it.
 | Phi-3 Vision's `cpu-int4` export on DirectML fails at the first token with ONNX Runtime's own error (`GroupQueryAttention`, "The parameter is incorrect") | An unclear message | `ep` set to `cpu`, or the `directml` export |
 | ONNX Runtime 1.22.1 runs no decoder in its own format (`.ort`) on DirectML that was tried: an `Equal` node fails with "The parameter is incorrect" | The first reply fails | Use the `.onnx` file, or `ep` set to `cpu` |
 | `Phi3VisionSession` cuts a FP32 pixel value off to FP16 where the new classes round to the nearest (`common.h`) | Pixel values differ from numpy's in the last bit | Use `TextGenerator` |
-| No test has a text decoder with `GroupQueryAttention`: the tiny one is a vision-language model's. The flag that runs such a graph without its cache on DirectML is read the same way for both | A change that kept the cache for a text model alone would pass the tests | None needed |
 | `ModelStore` does not hold `generation_config.json`, `genai_config.json`, `processor_config.json`, a chat template file or a vision-language model's graphs to the lock file when they are in a locked folder but not locked | A file added or changed by hand is read unchecked | Lock every file the model reads |
 | When CoreML cannot open a graph and `ep` names no provider, the native library opens it on the cpu with the session's settings but without its `free_dimension.*` overrides (`onnx.cpp`) | A dimension the caller fixed is left open; needs a CoreML open that fails | Name `ep` |
 | Of scores that tie at the `top_k` cut only `k` tokens are kept, those of the lower ids, where `transformers` keeps every token tied with the last (`phi3_sampling.h`; no released version had `top_k`) | A tied token past `k` is never drawn, so a seeded reply can differ from what `transformers` draws | Raise `top_k` |
@@ -321,7 +302,6 @@ goes on. Remove an entry in the change that fixes it.
 | The shared-normalizer test does not show that its threads overlap | The workers are not started together, so it could pass with them run one after another | None |
 | A contrived pre-tokenizer multiplies its pieces without limit | A `Sequence` of 40 `Metaspace` steps that alternate two replacement characters, each adding its prefix and splitting, makes over 100 million pieces from one letter. Nesting depth is bounded, the number of pieces is not | Do not load such a file |
 | Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
-| A very wide `Sequence` of regular-expression `Replace` steps is accepted and slow | 10,000 steps that map `a` to `a` read a 100,000 character input about a billion positions in all; each step is within the pattern and growth limits | Do not load such a file |
 | Streaming loses a character a contrived decoder chain keeps | With `ByteLevel` then `Metaspace` whose replacement is U+FFFD and `prepend_scheme: always`, `Decode` of the tokens `Ã` and `©` gives `é`; a `TokenizerStream` gives nothing: the window closes on the provisional U+FFFD that Metaspace removes | Use `Decode` |
 | `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
 | `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
@@ -375,7 +355,6 @@ goes on. Remove an entry in the change that fixes it.
 | A lock entry with the right hash but a wrong size leaves the download cached | Only after editing the lock by hand | Correct the size |
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
-| `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
 
 ## Vision
 
@@ -390,7 +369,6 @@ goes on. Remove an entry in the change that fixes it.
 | `DeepLabSession` builds its mask and overlay as if the output were `[1, classes, height, width]`; an `[1, height, width, classes]` one gives the right classes | A wrong mask image | Export the classes first |
 | No test decodes an EXIF-turned PNG end to end; only its header is checked, and the JPEG | A build of OpenCV that leaves a PNG unturned would give boxes of another size than the row's | |
 | On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
-| The face smoke test `test_face_detector.obs` checks each landmark only to be near its box | A detector that put all five at the box's centre would pass it | `parity_vision.obs` compares the positions |
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
 | The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
 | The SCRFD layout check takes output groups with more rows than the input has anchors, and reads the first of them (`scrfd_decode.h`) | A padded or miswired export gives detections, or none, where it should be refused | |
@@ -432,7 +410,6 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | Phi-3 Vision on the CPU runs a whole prompt in one pass, so memory grows fast with its length: 7.5 GB at 2,000 words, 12 GB at 4,000, over 80 GB at 20,000. The context it allows is 87,381 tokens. The KV cache alone is about 0.8 MB a token; feeding the prompt in pieces (`token_generator.h`) would bound the rest | The machine swaps, or the run fails after a long wait | Keep prompts short, or lower `max_position_embeddings` in the folder's `config.json` |
 | A model folder given as the path of a file says "does not exist" | Misleading message | Give the folder |
-| `ObjectDetector`, `FaceDetector` and `FaceEmbedder` on an empty or wrong folder report a missing `decoder` or `align` setting, not a missing `objeck_model.json` | Misleading message | Check the folder |
 | A session that ONNX Runtime does not open says only "the reason was written to the error stream" in `GetError` | The reason is not in the program's error text | Read the error stream |
 | An unknown or misspelled session option key, such as `EP`, is ignored | The default provider runs | Spell `ep` as documented |
 | A `TextGenerator` folder whose graph is `onnx/model_q4.onnx` is not found without the `model` setting | A refused open that says so | Pass `model` |
@@ -468,7 +445,6 @@ goes on. Remove an entry in the change that fixes it.
 | `GetRequestBody()` masks prose that reads like a credential, `Bearer instrument` among it | A recorded prompt that defines such a phrase loses it in the kept request; what is sent and the reply are right | Keep your own copy of the prompt |
 | A short header credential written with two spaces (`Bearer  test`) is not taken for a stand-in | A reply that quotes that header has the phrase struck | Use one space |
 | An endpoint's credential header changed while a call is in flight is struck from that call's reply, though it was never sent | Only if the reply holds the new value's words | None needed in normal use |
-| No test puts the new header value in the reply of the call during which it changed | It would fail today, see the row above | None needed by a user |
 | A key a service echoes in two halves over two Responses text blocks is masked in the reply but stays in two pieces in `GetResponseBody()` | Only with a recorded call and a service that echoes your key | Do not print `GetResponseBody()` where others can read it |
 | A Chat Completions turn that holds both written text and different spoken audio is sent back as the audio reference alone | Written words the audio did not say drop out of the model's history; OpenAI is not known to reply with both | Add the text to the next message yourself |
 | A redirect written as `//other.host/path` is read as a path on the same server | The request is sent there again, to a wrong path; nothing goes to the other host. Only with a gateway that writes it so | Set the endpoint to the new address |

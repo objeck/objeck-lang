@@ -64,11 +64,25 @@ copy_if_any() {
     done
 }
 
+# a running server holds obr and the native libraries: macOS kills a process whose code is
+# written over, and Linux refuses to write a running program. So each new one is copied beside
+# the old and renamed over it, which leaves the old file to the server until it ends
+replace_file() {
+    local src="$1" dest="$2${1##*/}"
+    if ! cp "$src" "$dest.new" || ! mv -f "$dest.new" "$dest"; then
+        rm -f "$dest.new"
+        return 1
+    fi
+}
+
 # update runtime
 echo "[1/3] Updating runtime from $OBJECK_DIR..."
-cp "$OBJECK_DIR/bin/obr" "$LSP_HOME/bin/"
+replace_file "$OBJECK_DIR/bin/obr" "$LSP_HOME/bin/"
 chmod +x "$LSP_HOME/bin/obr"
-[ -f "$OBJECK_DIR/bin/obd" ] && cp "$OBJECK_DIR/bin/obd" "$LSP_HOME/bin/" && chmod +x "$LSP_HOME/bin/obd"
+if [ -f "$OBJECK_DIR/bin/obd" ]; then
+    replace_file "$OBJECK_DIR/bin/obd" "$LSP_HOME/bin/"
+    chmod +x "$LSP_HOME/bin/obd"
+fi
 cp "$OBJECK_DIR"/lib/*.obl "$LSP_HOME/lib/"
 copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.pem
 copy_if_any "$LSP_HOME/lib/" "$OBJECK_DIR"/lib/*.ini
@@ -78,7 +92,9 @@ echo "   Done."
 echo "[2/3] Updating native libraries from $OBJECK_DIR..."
 if [ -d "$OBJECK_DIR/lib/native" ]; then
     mkdir -p "$LSP_HOME/lib/native"
-    copy_if_any "$LSP_HOME/lib/native/" "$OBJECK_DIR"/lib/native/*.so "$OBJECK_DIR"/lib/native/*.dylib
+    for f in "$OBJECK_DIR"/lib/native/*.so "$OBJECK_DIR"/lib/native/*.dylib; do
+        if [ -f "$f" ]; then replace_file "$f" "$LSP_HOME/lib/native/"; fi
+    done
     echo "   Done."
 else
     echo "   Skipped (no native directory found)."

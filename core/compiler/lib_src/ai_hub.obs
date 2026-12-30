@@ -272,10 +272,17 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 
 		#~
 		Sets the token sent to the Hub for gated and private repositories; Nil sends none.
-		@param token the token
+		@param token the token; blanks and line ends around it, as a line of a file has, are not
+		part of it, and a blank one is as Nil
 		~#
 		method : public : SetToken(token : String) ~ Nil {
-			@token := token;
+			@token := Nil;
+			if(token <> Nil) {
+				bare := token->Trim();
+				if(bare->Size() > 0) {
+					@token := bare;
+				};
+			};
 		}
 
 		#~

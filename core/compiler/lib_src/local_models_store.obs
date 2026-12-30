@@ -1761,7 +1761,8 @@ each(entry in cache->List()) {
 		reason names them); when a folder of the repository that would be gone through is a
 		link; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
 		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
-		refusal.
+		refusal. A snapshot that holds no file and has no manifest, as a download that failed
+		can leave one, is removed.
 		@param repo the repository, e.g. Xenova/bert-base-uncased
 		@param commit the commit, 40 hex digits
 		@return true when removed
@@ -1783,15 +1784,23 @@ each(entry in cache->List()) {
 				return false;
 			};
 			path := HubManifest->PathOf(repo_dir, commit);
-			manifest := HubManifest->Read(path);
-			if(manifest = Nil) {
-				@error := "'{$repo}' at {$commit} has no Objeck manifest that can be read, so it is not removed: fetch it again, then remove it";
-				return false;
+			# a failed download can leave folders with no file in them, and writes no manifest:
+			# there is nothing to lose
+			empty := false;
+			if(<>File->Exists(path)) {
+				empty := HoldsNothing(snapshot);
 			};
-			others := Others(manifest, repo, commit);
-			if(others <> Nil) {
-				@error := "the manifest '{$path}' names {$others}, not '{$repo}' at {$commit}: it is not this snapshot's, so nothing is removed. Fetch the snapshot again, then remove it";
-				return false;
+			if(<>empty) {
+				manifest := HubManifest->Read(path);
+				if(manifest = Nil) {
+					@error := "'{$repo}' at {$commit} has no Objeck manifest that can be read, so it is not removed: fetch it again, then remove it";
+					return false;
+				};
+				others := Others(manifest, repo, commit);
+				if(others <> Nil) {
+					@error := "the manifest '{$path}' names {$others}, not '{$repo}' at {$commit}: it is not this snapshot's, so nothing is removed. Fetch the snapshot again, then remove it";
+					return false;
+				};
 			};
 
 			# refs are moved under this lock
@@ -1801,7 +1810,7 @@ each(entry in cache->List()) {
 				@error := "cannot take the lock of '{$repo}' in '{$locks}'";
 				return false;
 			};
-			removed := RemoveHeld(repo_dir, repo, commit, snapshot, path);
+			removed := RemoveHeld(repo_dir, repo, commit, snapshot, path, empty);
 			HubClient->DropLock(locks, held);
 			return removed;
 		}
@@ -1809,7 +1818,7 @@ each(entry in cache->List()) {
 		# Remove, with the repository's lock held. The snapshot is first moved out of the way,
 		# in one step: that fails, with nothing touched, while Windows has a file in it open,
 		# and what is then looked at and deleted is out of the way of any download
-		method : RemoveHeld(repo_dir : String, repo : String, commit : String, snapshot : String, path : String) ~ Bool {
+		method : RemoveHeld(repo_dir : String, repo : String, commit : String, snapshot : String, path : String, empty : Bool) ~ Bool {
 			process := Runtime->GetProcessId();
 			number := Int->Random(1000000000);
 			aside := HubClient->Join(repo_dir, "removing-{$process}-{$number}");
@@ -1818,7 +1827,11 @@ each(entry in cache->List()) {
 				return false;
 			};
 
-			unlisted := Unlisted(aside, path, repo, commit);
+			unlisted : String;
+			# looked at again now that it is out of the way: a file may have arrived
+			if(<>empty | <>HoldsNothing(aside)) {
+				unlisted := Unlisted(aside, path, repo, commit);
+			};
 			if(unlisted <> Nil) {
 				@error := "'{$repo}' at {$commit} is not removed, since its manifest does not list all it holds: {$unlisted}. Move those away, or fetch them again with the client so that they are listed";
 				PutBack(aside, snapshot);
@@ -1838,6 +1851,14 @@ each(entry in cache->List()) {
 				return false;
 			};
 			return true;
+		}
+
+		# whether a folder holds no file and no link, only folders at most
+		method : HoldsNothing(folder : String) ~ Bool {
+			files := Vector->New()<String>;
+			links := Vector->New()<String>;
+			Walk(folder, "", files, links);
+			return files->Size() = 0 & links->Size() = 0;
 		}
 
 		# what a manifest names when it is not this repository at this commit, in words; Nil

@@ -116,7 +116,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		~#
 		New(folder : String) {
 			Init();
+			# an empty name reads the current directory's file; with none there it names no folder
 			if(folder = Nil) {
+				Fail("no model folder");
+			}
+			else if(folder->Size() = 0 & <>File->Exists("tokenizer.json")) {
 				Fail("no model folder");
 			}
 			else if(Load(folder)) {

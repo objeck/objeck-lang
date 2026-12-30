@@ -684,6 +684,23 @@ class LocalModelsVisionTasks {
 		failing->Close();
 	}
 
+	# ------------------------------------------------------------------------ folders
+	# an empty folder, or one that is not a model's, is named as lacking objeck_model.json
+	function : EmptyFolder() ~ Nil {
+		folder := "local_models_test_vision_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		objects := ObjectDetector->New(folder);
+		Report("an empty folder: no object detector", <>objects->IsOpen());
+		Says("for want of objeck_model.json", objects->GetError(), "there is no objeck_model.json in '{$folder}'");
+		faces := FaceDetector->New(folder);
+		Report("no face detector", <>faces->IsOpen());
+		Says("the same way", faces->GetError(), "there is no objeck_model.json in '{$folder}'");
+		embedder := FaceEmbedder->New(folder);
+		Report("no face embedder", <>embedder->IsOpen());
+		Says("the same again", embedder->GetError(), "there is no objeck_model.json in '{$folder}'");
+		Directory->Delete(folder);
+	}
+
 	# ------------------------------------------------------------------------ faces
 	function : Faces() ~ Nil {
 		scene := Bytes("scene");
@@ -981,6 +998,7 @@ class LocalModelsVisionTasks {
 		Refusals();
 		Embedding();
 		Detection();
+		EmptyFolder();
 		Faces();
 		Fallback();
 		Edges();

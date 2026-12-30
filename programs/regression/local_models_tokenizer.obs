@@ -451,6 +451,10 @@ class Test {
 		Check("refused: no folder", <>tokenizer->IsOpen() & tokenizer->GetError() <> Nil);
 		nothing : String := Nil;
 		Check("refused: Nil", <>TextTokenizer->New(nothing)->IsOpen());
+		# an empty name, with no tokenizer.json in the current directory, names no folder
+		unnamed := TextTokenizer->New("");
+		why := unnamed->GetError();
+		Check("refused: an empty name", <>unnamed->IsOpen() & why <> Nil & why->Has("no model folder"));
 		Check("refused: no tokenizer.json", <>TextTokenizer->New(@folder)->IsOpen());
 
 		# the good file opens, so each refusal below is of the part that was changed

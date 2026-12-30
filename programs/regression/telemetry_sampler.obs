@@ -146,8 +146,11 @@ class TelemetrySamplerTest {
 		real := GpuSampler->New();
 		got := real->Sample();
 		if(got <> Nil) {
-			Check("this host has a GPU: utilization is a percentage", got->Get("gpu_util_percent") >= 0.0 & got->Get("gpu_util_percent") <= 100.0);
-			Check("this host has a GPU: memory is positive", got->Get("gpu_mem_used_mb") > 0.0);
+			# (a value nvidia-smi answers '[N/A]' for, all four on a Jetson, is NaN)
+			util := got->Get("gpu_util_percent");
+			used := got->Get("gpu_mem_used_mb");
+			Check("this host has a GPU: utilization is a percentage or not reported", util <> util | util >= 0.0 & util <= 100.0);
+			Check("this host has a GPU: memory is positive or not reported", used <> used | used > 0.0);
 			"  info: nvidia-smi answered here: {$got->ToString()}"->ErrorLine();
 		}
 		else {

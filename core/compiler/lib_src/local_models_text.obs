@@ -998,6 +998,11 @@ reply->GetText()->PrintLine();
 				@error := "no model folder";
 				return;
 			};
+			# said of the folder, not of the first file looked for in it
+			if(<>Directory->Exists(folder)) {
+				@error := "the model folder '{$folder}' does not exist";
+				return;
+			};
 			@folder := folder->Clone();
 			if(<>@folder->EndsWith('/') & <>@folder->EndsWith('\\')) {
 				@folder->Append('/');

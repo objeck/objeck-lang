@@ -95,6 +95,7 @@ reply->GetText()->PrintLine();
 		@stale : String;             # why the files can't say which model this is, or Nil
 		@identity : JsonElement;
 		@template_hash : String;     # of a template of the caller's
+		@template_error : String;    # why the last SetChatTemplate returned false
 		@max_tokens : Int;
 		@has_max_tokens : Bool;
 		@temperature : Float;
@@ -102,7 +103,9 @@ reply->GetText()->PrintLine();
 
 		#~
 		Opens the model of a folder. Test IsOpen before using it; a model that did not open fails
-		every call with why.
+		every call with why. The ONNX library of the release (libobjk_onnx) and the libraries it
+		uses have to be installed: with one missing, the program ends here with the VM's load
+		error, which IsOpen and GetError cannot report.
 		@param folder the model folder, see API.LocalModels.TextGenerator
 		~#
 		New(folder : String) {
@@ -294,14 +297,18 @@ reply->GetText()->PrintLine();
 		}
 
 		#~
-		Says why the model did not open. Why a call failed is on the reply the call returned.
+		Says why the model did not open, or why the last SetChatTemplate returned false. Why a
+		request failed is on the reply the call returned.
 		@return the reason, or Nil
 		~#
 		method : public : GetError() ~ String {
 			if(@refused <> Nil) {
 				return @refused;
 			};
-			return @generator->IsOpen() ? Nil : @generator->GetError();
+			if(@generator->IsOpen() | (@closed & @template_error <> Nil)) {
+				return @template_error;
+			};
+			return @generator->GetError();
 		}
 
 		#~
@@ -349,17 +356,35 @@ reply->GetText()->PrintLine();
 		TextGenerator->SetChatTemplate
 		@param source the Jinja source
 		@return false when the model is not open, the template is refused, or a file of the folder's special
-		 tokens, which the template is given, has changed since the open; the one before is kept
+		 tokens, which the template is given, has changed since the open; the one before is kept and
+		 GetError says why
 		~#
 		method : public : SetChatTemplate(source : String) ~ Bool {
 			set := false;
 			critical(@lock) {
-				if(<>Reread()) {
+				# a model that did not open keeps the reason it has
+				if(<>@generator->IsOpen()) {
+					@template_error := "the local model is not open";
+					if(@closed) {
+						@template_error := "the local model is closed";
+					};
+				}
+				else if(Reread()) {
+					@template_error := @stale;
+				}
+				else {
 					template := @generator->LoadChatTemplate(source);
+					if(template = Nil) {
+						@template_error := @generator->GetError();
+					}
 					# the files again: they may have changed while they were read
-					if(template <> Nil & <>Reread()) {
+					else if(Reread()) {
+						@template_error := @stale;
+					}
+					else {
 						@generator->UseChatTemplate(template);
 						@template_hash := HashText(source);
+						@template_error := Nil;
 						set := true;
 					};
 				};

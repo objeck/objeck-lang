@@ -1197,6 +1197,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   compile time before, work.
 - **Inside a generic class too, a value cast to the class alone takes no type parameter:** `x := b->As(Cell);
   x->Set(@v)` put a `Dog` in a `Cell<Cat>` and is a compile error.
+- **`HubClient->SetToken` trims blanks and line ends from a token,** and treats a blank one as none.
+- **`ModelCache->Remove` removes the empty snapshot** a failed `ModelStore->Add` or `Update` can leave.
+- **`LocalTextModel->SetChatTemplate` gives the reason** in `GetError` when it returns false.
+- **`TextClassifier->SetMaxLength` refuses a length past the model's positions;** long texts failed later.
+- **A model folder that does not exist is named as missing** by `TextGenerator->New`, and `TextTokenizer->New("")`
+  says there is no model folder. The detectors and the face embedder say when a folder has no `objeck_model.json`.
+- **`VoiceSynthesizer->Speak` speaks a very long unbroken word,** and works with any `SetMaxFrames`.
+- **`update_lsp.sh` no longer writes over a running language server's programs and libraries.**
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

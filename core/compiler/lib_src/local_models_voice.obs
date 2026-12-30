@@ -599,7 +599,8 @@ bundle API.LocalModels {
 
 		#~
 		Limits the frames a chunk of text may take (80 ms each for Phonon). A chunk that reaches
-		the limit is cut there, and the reply says so.
+		the limit is cut there, and the reply says so. A chunk never takes more than 500 frames
+		(40 seconds), which is all Phonon's decoder has positions for, whatever the limit.
 		@param frames the limit, at most 4096; 0 for a budget by the text's length
 		@return true when it is set
 		~#
@@ -655,6 +656,9 @@ bundle API.LocalModels {
 			size := 0;
 			frames := 0;
 			capped := false;
+			# the decoder has positions for 500 frames: a chunk that made more could not be decoded,
+			# and the whole text would be lost
+			limit := @max_frames > 500 ? 500 : @max_frames;
 			each(i : chunks) {
 				chunk := chunks->Get(i);
 				sentences[i] := chunk;
@@ -665,7 +669,10 @@ bundle API.LocalModels {
 				written := @tokenizer->Decode(ids);
 				words := written->SplitWhitespace();
 				tail := words->Size() <= @short_words ? @frames_after_short : @frames_after;
-				audio := @generator->Speak(ids, tail, @max_frames);
+				# with no limit named the budget goes by the chunk's length, which past 100 tokens (a
+				# long run with nothing to say, left on its word) reaches the 500 too
+				most := (limit = 0 & ids->Size() > 100) ? 500 : limit;
+				audio := @generator->Speak(ids, tail, most);
 				if(audio = Nil) {
 					@error := @generator->GetError();
 					return Nil;
@@ -751,28 +758,35 @@ bundle API.LocalModels {
 		}
 
 		# Joins 'parts' with spaces, as many in one as 50 tokens hold, and adds each to 'out'. A
-		# part that is longer by itself is left whole. False with the reason in @error
+		# part that is longer by itself is left whole, or cut when it is far longer (see Cut).
+		# False with the reason in @error
 		method : private : Join(parts : String[], out : Vector<String>) ~ Bool {
 			held : String;
 			each(i : parts) {
-				part := parts[i];
-				if(held = Nil) {
-					held := part->Clone();
-				}
-				else {
-					longer := held->Clone();
-					longer->Append(" ");
-					longer->Append(part);
-					ids := Ids(longer);
-					if(ids = Nil) {
-						return false;
-					};
-					if(ids->Size() <= 50) {
-						held := longer;
+				cut := Cut(parts[i]);
+				if(cut = Nil) {
+					return false;
+				};
+				each(k : cut) {
+					part := cut->Get(k);
+					if(held = Nil) {
+						held := part->Clone();
 					}
 					else {
-						out->AddBack(held);
-						held := part->Clone();
+						longer := held->Clone();
+						longer->Append(" ");
+						longer->Append(part);
+						ids := Ids(longer);
+						if(ids = Nil) {
+							return false;
+						};
+						if(ids->Size() <= 50) {
+							held := longer;
+						}
+						else {
+							out->AddBack(held);
+							held := part->Clone();
+						};
 					};
 				};
 			};
@@ -780,6 +794,56 @@ bundle API.LocalModels {
 				out->AddBack(held);
 			};
 			return true;
+		}
+
+		# A word of more than 100 tokens (a key, an address, a run of one letter) as pieces of at
+		# most 50: left whole, its speech can pass the frames the decoder holds. Any other part is
+		# itself. Nil with the reason in @error
+		method : private : Cut(part : String) ~ Vector<String> {
+			pieces := Vector->New()<String>;
+			ids := Ids(part);
+			if(ids = Nil) {
+				return Nil;
+			};
+			if(ids->Size() <= 100) {
+				pieces->AddBack(part);
+				return pieces;
+			};
+
+			start := 0;
+			code := 0;
+			while(start < part->Size()) {
+				size := part->Size() - start;
+				if(size > 200) {
+					size := 200;
+				};
+				ids := Ids(part->SubString(start, size));
+				if(ids = Nil) {
+					return Nil;
+				};
+				while(size > 1 & ids->Size() > 50) {
+					size := size * 3 / 4;
+					ids := Ids(part->SubString(start, size));
+					if(ids = Nil) {
+						return Nil;
+					};
+				};
+				end := start + size;
+				if(end < part->Size()) {
+					# not between the two halves of a character
+					code := part->Get(end - 1)->As(Int);
+					if(code >= 0xD800 & code <= 0xDBFF) {
+						end += 1;
+					};
+					# what is left has nothing to say by itself: it stays with this piece
+					if(<>Says(part->SubString(end, part->Size() - end))) {
+						end := part->Size();
+					};
+				};
+				pieces->AddBack(part->SubString(start, end - start));
+				start := end;
+			};
+			return pieces;
 		}
 
 		# The sentences that say something: a sentence ends at '.', '!', '?' or an ellipsis, with
@@ -814,17 +878,21 @@ bundle API.LocalModels {
 			return sentences;
 		}
 
-		function : private : Keep(sentence : String, sentences : Vector<String>) ~ Nil {
-			# a letter or a digit: punctuation alone is not spoken
+		# a letter or a digit: punctuation alone is not spoken
+		function : private : Says(text : String) ~ Bool {
 			says := false;
 			code := 0;
 			c := ' ';
-			each(i : sentence) {
-				c := sentence->Get(i);
+			each(i : text) {
+				c := text->Get(i);
 				code := c->As(Int);
 				says := says | c->IsDigit() | c->IsChar() | (code >= 0xC0 & (code < 0x2000 | code > 0x2BFF));
 			};
-			if(says) {
+			return says;
+		}
+
+		function : private : Keep(sentence : String, sentences : Vector<String>) ~ Nil {
+			if(Says(sentence)) {
 				words := sentence->SplitWhitespace();
 				spaced := String->New();
 				each(j : words) {

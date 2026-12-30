@@ -356,7 +356,19 @@ class LocalModelsAiModel {
 		model->SetChatTemplate("{{ raise_exception('roles must alternate') }}");
 		Fails("a template that refuses", model->Generate("H"), AiStatus->Kind->CONFIG, "roles must alternate");
 		Report("a bad template is refused", <>model->SetChatTemplate("{% include 'x' %}"));
+		Report("with a reason", model->GetError() <> Nil);
+		Report("the model stays open", model->IsOpen());
+		Report("a template taken", model->SetChatTemplate(Template()));
+		Report("leaves no reason", model->GetError() = Nil);
 		model->Close();
+		Report("closed: no template is taken", <>model->SetChatTemplate(Template()));
+		Says("and says it is closed", model->GetError(), "closed");
+		gone := LocalTextModel->New("data/no_such_folder");
+		Report("a folder that is not there does not open", <>gone->IsOpen());
+		Says("and is named", gone->GetError(), "'data/no_such_folder' does not exist");
+		Report("nor takes a template", <>gone->SetChatTemplate(Template()));
+		Says("keeping its reason", gone->GetError(), "does not exist");
+		gone->Close();
 
 		# a folder with no template takes completions only
 		folder := Scratch("local_models_test_ai_plain", ["model.onnx", "tokenizer.json", "tokenizer_config.json",

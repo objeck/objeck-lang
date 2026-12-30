@@ -344,6 +344,11 @@ class LocalModelsTextClassifier {
 		short := classifier->Classify(@texts[3]);
 		Check("batches: a 16-token limit truncates the long sentence", short <> Nil & short->IsTruncated());
 
+		# config.json gives the model 64 positions: a longer limit would fail at the first long text
+		Check("batches: SetMaxLength takes the model's 64 positions", classifier->SetMaxLength(64) & classifier->GetMaxLength() = 64);
+		Check("batches: SetMaxLength refuses 65", <>classifier->SetMaxLength(65) & classifier->GetMaxLength() = 64);
+		Check("batches: and says how many there are", classifier->GetError() <> Nil & classifier->GetError()->Has("64 tokens"));
+
 		classifier->Close();
 	}
 
@@ -437,6 +442,26 @@ class LocalModelsTextClassifier {
 		unlimited := TextClassifier->New(folder, options);
 		Check("settings: transformers' no-limit number opens", unlimited->IsOpen() & unlimited->GetMaxLength() > 4);
 		unlimited->Close();
+
+		# a model with relative positions reads past max_position_embeddings, so it is not held to it
+		config := FileReader->ReadFile("{$source}/config.json");
+		relative := config->ReplaceAll("\"max_position_embeddings\": 64,", "\"max_position_embeddings\": 64, \"relative_attention\": true,");
+		Write("{$folder}/config.json", relative, false);
+		File->Delete(path);
+		past := TextClassifier->New(folder, options);
+		Check("settings: relative positions, a length past max_position_embeddings is taken", past->IsOpen() & past->SetMaxLength(65));
+		past->Close();
+		Write("{$folder}/config.json", config, false);
+
+		# RoBERTa numbers a text's tokens from the padding id on: of 64 positions, 62 are a text's
+		roberta := config->ReplaceAll("\"model_type\": \"bert\"", "\"model_type\": \"roberta\"");
+		roberta := roberta->ReplaceAll("\"pad_token_id\": 0", "\"pad_token_id\": 1");
+		Write("{$folder}/config.json", roberta, false);
+		offset := TextClassifier->New(folder, options);
+		Check("settings: RoBERTa opens at the positions a text has", offset->IsOpen() & offset->GetMaxLength() = 62);
+		Check("settings: RoBERTa takes no more than those", offset->SetMaxLength(62) & <>offset->SetMaxLength(63));
+		offset->Close();
+		Write("{$folder}/config.json", config, false);
 
 		damaged := ["{\"model_max_length\": 4", "", "[4]", "{\"model_max_length\": 4} x"];
 		each(i : damaged) {

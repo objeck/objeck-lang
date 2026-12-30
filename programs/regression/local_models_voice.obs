@@ -183,6 +183,15 @@ class LocalModelsVoice {
 		return sum;
 	}
 
+	# one word of a letter, repeated
+	function : Word(letter : Char, size : Int) ~ String {
+		word := String->New();
+		for(i := 0; i < size; i += 1;) {
+			word->Append(letter);
+		};
+		return word;
+	}
+
 	function : Words(text : String) ~ Int {
 		words := text->SplitWhitespace();
 		return words->Size();
@@ -379,6 +388,26 @@ class LocalModelsVoice {
 			[Repeat("bbbb", 10), Repeat("bbbb", 2)]);
 
 		Chunked("what says nothing is left out", synthesizer, "... hi. !!", ["hi."]);
+
+		# a word of more than 100 tokens is spoken in pieces of at most 50, each a chunk
+		long_word := Word('a', 230);
+		reply := synthesizer->Speak("hi. {$long_word}. go!");
+		Report("a very long word is spoken", reply <> Nil);
+		if(reply <> Nil) {
+			chunks := reply->GetSentences();
+			Report("in several chunks", chunks->Size() >= 7);
+			whole := String->New();
+			fits := true;
+			each(i : chunks) {
+				words := chunks[i]->SplitWhitespace();
+				each(j : words) {
+					whole->Append(words[j]);
+				};
+				fits := fits & chunks[i]->Size() <= 60;
+			};
+			Report("of at most 50 tokens", fits);
+			Same("with none of it lost", whole, "hi.{$long_word}.go!");
+		};
 		# a chunk's text goes to the model without the audio tokens written in it
 		reply := synthesizer->Speak("<|audio_bos|>hi.");
 		Report("an audio token in the text", reply <> Nil);
@@ -500,6 +529,28 @@ class LocalModelsVoice {
 		reply := synthesizer->Speak("hi.");
 		Count("which is enough", reply->GetFrames(), Frames("hi."));
 		Report("and not cut", <>reply->IsCapped());
+
+		# Phonon's decoder has positions for 500 frames: a limit past them does not ask for more.
+		# The one word here, 90 tokens, speaks for more than 500
+		long_word := Word('z', 89);
+		synthesizer->SetMaxFrames(600);
+		reply := synthesizer->Speak(long_word);
+		Report("a limit past the decoder's positions", reply <> Nil);
+		Count("cuts a chunk at the 500 it holds", reply->GetFrames(), 500);
+		Report("and says so too", reply->IsCapped());
+		synthesizer->SetMaxFrames(0);
+
+		# the same with no limit named: a long run with nothing to say stays with the word before
+		# it, one chunk of over 300 tokens, and the budget by that length is past the 500 frames
+		trailed := Word('z', 40);
+		trailed->Append(Word(',', 300));
+		reply := synthesizer->Speak(trailed);
+		Report("a budget by the text past the decoder's positions", reply <> Nil);
+		if(reply <> Nil) {
+			Count("in one chunk", reply->GetSentences()->Size(), 1);
+			frames := reply->GetFrames();
+			Report("is held to them: {$frames}", frames <= 500);
+		};
 	}
 
 	function : Wav(synthesizer : VoiceSynthesizer) ~ Nil {

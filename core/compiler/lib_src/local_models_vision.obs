@@ -1699,6 +1699,9 @@ embedder->Close();
 				if(kind = Nil) {
 					known := face = Nil ? "yolo-v8" : "scrfd";
 					@error := "nothing says how the graph's outputs are read: \"decoder\" of objeck_model.json (\"{$known}\"), or a DetectionDecoder of the program's own";
+					if(description = Nil) {
+						@error := "there is no objeck_model.json in '{$folder}': {$@error}";
+					};
 					return;
 				};
 				if(face = Nil & kind->Equals("yolo-v8")) {
@@ -2219,6 +2222,9 @@ embedder->Close();
 			align := ImageSettings->Member(description, "align");
 			if(align = Nil) {
 				@error := "nothing says where the model sees a face's landmarks: \"align\" of objeck_model.json, \"arcface\" or ten numbers";
+				if(description = Nil) {
+					@error := "there is no objeck_model.json in '{$folder}': {$@error}";
+				};
 				return;
 			};
 			arcface := false;

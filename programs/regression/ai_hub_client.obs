@@ -65,6 +65,7 @@ class Seen {
 	@bare : Int;
 	@corrupt : Bool;
 	@resolve_auth : Bool;
+	@token : String;
 	@fail_path : String;
 	@spoil : String;
 	@was_there : Bool;
@@ -74,6 +75,10 @@ class Seen {
 
 	New() {
 	}
+
+	# the last authorization header that came
+	method : public : SetToken(token : String) ~ Nil { @token := token; }
+	method : public : GetToken() ~ String { return @token; }
 
 	# the next request for config.json fails, after noting whether path is still there
 	method : public : FailNext(path : String) ~ Nil {
@@ -534,6 +539,7 @@ class FakeHub from Thread {
 					header := client->ReadLine();
 					if(header <> Nil & header->ToLower()->StartsWith("authorization:")) {
 						auth := true;
+						@seen->SetToken(header->Trim());
 					};
 				}
 				while(header <> Nil & header->Size() > 0);
@@ -772,6 +778,20 @@ class AiHubClient {
 		single->Download("test-org/tiny-model", "config.json");
 		Check("token: sent with a file download from the Hub", seen->GetResolveAuth());
 		Check("token: NOT sent to the CDN, another origin", seen->GetCdn() = 1 & <>seen->GetCdnAuth());
+
+		# a token read from a file has its line end: it is sent without it, not dropped
+		lined := HubClient->New("{$root}/lined");
+		lined->SetEndpoint(endpoint);
+		lined->SetToken(" hf_secret\r\n");
+		lined->SetOffline(false);
+		lined->Download("test-org/tiny-model", "config.json");
+		sent := seen->GetToken();
+		Check("token: blanks and a line end around it are left off", seen->GetResolveAuth() & sent <> Nil & sent->Equals("authorization: Bearer hf_secret"));
+		lined->SetToken(" \n");
+		lined->SetOffline(false);
+		File->Delete("{$root}/lined/models--test-org--tiny-model/snapshots/{$Fixture->Commit()}/config.json");
+		lined->Download("test-org/tiny-model", "config.json");
+		Check("token: a blank one is none", <>seen->GetResolveAuth());
 
 		# --- the cache serves a second snapshot ---
 		before := seen->GetResolve() + seen->GetCdn();

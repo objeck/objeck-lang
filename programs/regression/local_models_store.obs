@@ -362,6 +362,7 @@ class LocalModelsStore {
 			Ways();
 			Held();
 			Updates();
+			Emptied();
 		};
 
 		Finish();
@@ -1233,6 +1234,25 @@ class LocalModelsStore {
 		File->Delete(stray);
 		Check("update check: without it the commit moves", store->Update("m") & store->GetCommit("m")->Equals(Repo->Second()));
 		@served->SetMoved(false);
+	}
+
+	# an Add or Update that failed can leave a snapshot of folders with no file in them
+	method : Emptied() ~ Nil {
+		@served->SetMoved(false);
+		@served->SetFail("{$Repo->First()}/cpu/model.onnx");
+		store := ModelStore->New("{$@root}/project/emptied.lock.json", Hub("emptied"));
+		Check("emptied: an Add that downloads nothing fails", store->Add("m", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]) = Nil);
+		cache := ModelCache->New("{$@root}/emptied");
+		entries := cache->List();
+		Check("emptied: and leaves an entry of 0 bytes", entries->Size() = 1 & entries->Get(0)->GetBytes() = 0);
+		snapshot := Snapshot("emptied");
+		Check("emptied: which Remove takes away", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot) & cache->List()->Size() = 0);
+		@served->SetFail(Nil);
+
+		# a folder with a file and no manifest is not one of these
+		Directory->CreatePath("{$snapshot}/cpu");
+		Write("{$snapshot}/cpu/model.onnx", "mine");
+		Check("emptied: a file with no manifest stays", <>cache->Remove("lock-org/model", Repo->First()) & Holds("{$snapshot}/cpu/model.onnx", "mine"));
 	}
 
 	# --- helpers ---

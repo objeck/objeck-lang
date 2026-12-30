@@ -1129,6 +1129,7 @@ classifier->Close();
 		@function : TextClassifier->Function;
 		@max_len : Int;
 		@fixed_len : Int;
+		@positions : Int;   # the longest text the model has positions for, 0 when it sets no limit
 		@batch_size : Int;
 		@batch_limit : Int;
 		@ids_name : String;
@@ -1207,8 +1208,16 @@ classifier->Close();
 			@max_len := 512;
 			if(config <> Nil) {
 				positions := config->Get("max_position_embeddings");
-				if(positions <> Nil & positions->GetInt() > 1 & positions->GetInt() < @max_len) {
-					@max_len := positions->GetInt();
+				if(positions <> Nil & positions->GetInt() > 1) {
+					usable := positions->GetInt() - SkippedPositions(config);
+					if(usable > 1) {
+						if(usable < @max_len) {
+							@max_len := usable;
+						};
+						if(AbsolutePositions(config)) {
+							@positions := usable;
+						};
+					};
 				};
 			};
 			tokenizer_config := model_folder->ReadJson(settings[1]);
@@ -1257,6 +1266,43 @@ classifier->Close();
 				Close();
 				return;
 			};
+		}
+
+		# the positions before a text's first: RoBERTa and the models built on it number a text's
+		# tokens from the padding id on, so that many of the table's positions are never a text's
+		function : private : SkippedPositions(config : JsonElement) ~ Int {
+			model_type := config->Get("model_type");
+			if(model_type = Nil) {
+				return 0;
+			};
+			if(model_type->GetType() <> JsonElement->JsonType->STRING) {
+				return 0;
+			};
+			kind := model_type->GetString();
+			if(<>kind->Equals("roberta") & <>kind->Equals("xlm-roberta") & <>kind->Equals("camembert")) {
+				return 0;
+			};
+			pad := config->Get("pad_token_id");
+			if(pad <> Nil) {
+				if(pad->GetType() = JsonElement->JsonType->NUMBER) {
+					return pad->GetInt() + 1;
+				};
+			};
+			return 2;
+		}
+
+		# whether a text past max_position_embeddings has no position to take. A model with
+		# relative positions (DeBERTa) reads longer texts than that
+		function : private : AbsolutePositions(config : JsonElement) ~ Bool {
+			relative := config->Get("relative_attention");
+			if(relative <> Nil & relative->GetType() = JsonElement->JsonType->TRUE) {
+				return false;
+			};
+			kind := config->Get("position_embedding_type");
+			if(kind <> Nil & kind->GetType() = JsonElement->JsonType->STRING) {
+				return kind->GetString()->Equals("absolute");
+			};
+			return true;
 		}
 
 		method : ReadSignature() ~ Bool {
@@ -1487,7 +1533,9 @@ classifier->Close();
 
 		#~
 		Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was
-		fine-tuned with. A model with a fixed sequence axis keeps its own.
+		fine-tuned with. A model with a fixed sequence axis keeps its own, and one with absolute
+		positions takes no more than config.json's max_position_embeddings (for RoBERTa and the
+		models built on it, pad_token_id + 1 fewer).
 		@param max_len tokens, at least 2
 		@return true when set
 		~#
@@ -1498,6 +1546,11 @@ classifier->Close();
 			};
 			if(@fixed_len > 0 & max_len <> @fixed_len) {
 				Fail("the model fixes the sequence length at {$@fixed_len}");
+				return false;
+			};
+			# a fixed sequence axis is the model's own length, whatever config.json says
+			if(@fixed_len <= 0 & @positions > 0 & max_len > @positions) {
+				Fail("the model has positions for {$@positions} tokens");
 				return false;
 			};
 			@max_len := max_len;
