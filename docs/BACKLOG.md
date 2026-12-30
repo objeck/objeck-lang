@@ -8,16 +8,14 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| A chunked `Char[]` file read splits a character past U+FFFF that straddles the chunk's end (also in 2026.12.0; `DecodeCharRead`) | The character reads as U+FFFD and the text is one `Char` short | `ReadFile` or `ReadLine` |
+| On Windows, a `Char[]` file read with room for one `Char`, or from a FIFO or terminal, still reads a character past U+FFFF as U+FFFD | That character is lost | Read into a buffer of two or more |
+| `System.Time.Timer->End` on a timer that is not running leaves a meaningless time | A huge elapsed time | Call `End` once for each `Start` |
 | `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
 | An untyped lambda for a generic class method's `(T) ~ Bool` is typed as `T`'s bound | A method of the type argument is refused | Write the lambda's type |
-| `FileReaderWriter->New` empties an existing file, and the documentation does not say so | The file's old content is gone | `FileReader` to read, `FileWriter->Append` to add |
 | A 32 MB or larger WebSocket frame is allocated on its 8-byte length before any of it arrives, up to 2 GB | A hostile server can make the client run out of memory | None |
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
 | A custom `http` address with no key sends the request with no key, and a key with a line break inside is dropped | A 401 from the server where a CONFIG error was expected | Check the key |
-| The MCP client reports a timeout or a dropped connection as `HTTP 0 from <url>` | An unclear message | None |
 | A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
-| An `McpService` given two methods of one name lists both and calls the second | The first cannot be called | Use different names |
 | A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
 | A declared agent with `tools` but no `-lib mcp_agent` says only `Undefined class: 'API.MCP.McpAgentTools'` | An unclear compile error | Add `-lib mcp_agent` |
 | A lock file saved with a byte order mark is called damaged | `ModelStore` does not open a hand-edited file | Save without a BOM |
@@ -25,8 +23,6 @@ goes on. Remove an entry in the change that fixes it.
 | `AiLog->Save("")` leaves the log in a temporary file in the current folder | A file with conversation text stays behind; the error names it | Pass a path |
 | `ChatTemplate->SetDate(2026, 2, 30)` is accepted | A date that does not exist is written into the prompt | Pass a real date |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
-| After a failed socket write, `GetLastError` is `Nil` or an older error | The reason for the failure is missing | Check `IsOK` and reconnect |
-| A string written to a socket after `Close` is dropped while `IsOK` still answers true | No error for data that never left | Do not write after `Close` |
 | A client still uploading a large body the server refuses is reset and loses the 413 | "no valid HTTP status line" in place of the reason | Send less |
 | An HTTPS upload is slow: the VM reads TLS a byte at a time (`SockTcpSslInByteAry`) | Several large uploads at once may pass the request's time limit on a slow machine | Allow more time |
 | `Get` returns `Nil` with a `Nil` `GetError` when the connection, TLS or a reply header fails | No reason to report | None |
@@ -439,7 +435,6 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A key a service echoes in two halves across a paused turn is masked in the result but stays in two pieces in each step's reply and in the log; replaying may join them | Only if a service echoes your key in pieces | Treat logs as sensitive |
-| `System.Time.Timer->GetElapsedTime` stops the timer on its first read, and its doc does not say so | A timing loop never ends | Read the runtime property `runtime.uptime_ms`, or use a new timer |
 | The older Gemini corpora calls (`-lib gemini`) and `-lib inference` use `HttpsClient->QuickPost` or `HttpClient->QuickPost`, not the shared AI request path | A redirect to another server would still be followed with the body there; the corpora address is fixed to Google | Use a client of your own with the address of a server you trust |
 | A time limit, `StoredResponse->Wait` included, does not cover the name lookup: the socket calls the system resolver before the deadline applies | A call can outlast its timeout while DNS is slow or down | None; bounding it is VM work (`win32.cpp`, `posix.h`) |
 | A chat stream that sent a spoken transcript before written text would hand out both | Only if a service sends both, in that order; OpenAI is not known to | Read `GetReply()->GetText()`, which is right |

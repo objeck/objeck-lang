@@ -459,6 +459,10 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
      <li><strong><code>WebSocket</code> and <code>SecureWebSocket</code> return a fragmented message whole</strong> (up to 64 MiB) and close the connection on a protocol error. A fragment was lost, or its bytes were read as frames.</li>
      <li><strong><code>Web.HTTP.Server</code> reads a request body in blocks,</strong> not byte by byte, so several large uploads at once no longer time out.</li>
      <li><strong>The HTTPS server closes gracefully after its last reply,</strong> so a client no longer loses a 400, 413, 414 or 431 to a connection reset.</li>
+     <li><strong>A write on a closed or never opened socket records a reason</strong> for <code>GetLastError</code>.</li>
+     <li><strong>On Windows, a chunked <code>Char[]</code> file read keeps a character past U+FFFF</strong> that crosses the chunk's end.</li>
+     <li><strong>The MCP HTTP client says <code>no response from &lt;url&gt;</code> and why</strong> after a timeout or a dropped connection, not <code>HTTP 0</code>.</li>
+     <li><strong><code>McpService</code> replaces a tool or prompt registered again under the same name,</strong> so the list names each once.</li>
      <li><strong>A call on a <code>?:</code> or a <code>??</code> of a generic class is made with its type arguments.</strong> <code>(c ?? d)-&gt;Get()</code> reported an undefined class <code>T</code> and, with a bounded parameter, ran the bound's method instead of the value's; <code>-&gt;Set(Cat)</code> on two <code>Cell&lt;Dog&gt;</code> compiled and the program failed to load.</li>
      <li><strong>An array literal holding a value cast to a generic class alone, <code>[x, cd]</code>, is a <code>Base[]</code>;</strong> cast the value with its type arguments to keep it a <code>Cell&lt;Dog&gt;[]</code>.</li>
      <li><strong>The MSYS2 package scripts name every package they need:</strong> <code>unixodbc</code> and <code>qt6-base</code> for both, and <code>gcc-compat</code> under Clang, where the build stopped for want of <code>g++</code>. Without Qt6, OpenCV built but did not load.</li>

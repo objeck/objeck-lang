@@ -62,6 +62,32 @@ class DtlsHangUp from Thread {
 	}
 }
 
+# writes on a socket that is closed, from a thread that has recorded no failure
+class ClosedWrite from Thread {
+	@tls : TCPSecureSocket;
+	@dtls : DTLSSocket;
+	@reason : String;
+
+	New(tls : TCPSecureSocket, dtls : DTLSSocket) {
+		Parent("closed-write");
+		@tls := tls;
+		@dtls := dtls;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		if(@tls <> Nil) {
+			@tls->WriteString("lost");
+			@reason := TCPSecureSocket->GetLastError();
+		}
+		else {
+			@dtls->WriteString("lost");
+			@reason := DTLSSocket->GetLastError();
+		};
+	}
+
+	method : public : GetReason() ~ String { return @reason; }
+}
+
 class TlsWriteByteResult {
 	@failed : static : Int;
 	# the certificate and key carry the process id, as the other TLS tests' fixtures do, so
@@ -205,6 +231,12 @@ class TlsWriteByteResult {
 		socket->Close();
 
 		Check("tls: a closed socket's write answers false", <>socket->WriteByte('c'));
+
+		closed := ClosedWrite->New(socket, Nil);
+		closed->Execute(Nil);
+		closed->Join();
+		reason := closed->GetReason();
+		Check("tls: a string written to a closed socket is a recorded failure ('{$reason}')", reason <> Nil);
 	}
 
 	function : CheckDtls() ~ Nil {
@@ -264,5 +296,11 @@ class TlsWriteByteResult {
 		socket->Close();
 
 		Check("dtls: a closed socket's write answers false", <>socket->WriteByte('c'));
+
+		closed := ClosedWrite->New(Nil, socket);
+		closed->Execute(Nil);
+		closed->Join();
+		reason := closed->GetReason();
+		Check("dtls: a string written to a closed socket is a recorded failure ('{$reason}')", reason <> Nil);
 	}
 }

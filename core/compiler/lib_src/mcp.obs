@@ -2112,15 +2112,15 @@ bundle API.MCP {
 		}
 
 		#~
-		Registers a tool
+		Registers a tool; one with the same name is replaced
 		@param tool the tool
 		~#
 		method : public : AddTool(tool : McpTool) ~ Nil {
-			@tools->AddBack(tool);
+			Put(tool);
 		}
 
 		#~
-		Registers a tool
+		Registers a tool; one with the same name is replaced
 		@param name tool name
 		@param description what the tool does, for the model
 		@param schema JSON Schema of the input as JSON text
@@ -2133,8 +2133,23 @@ bundle API.MCP {
 				return false;
 			};
 
-			@tools->AddBack(McpTool->New(name, description, schema_json, handler));
+			Put(McpTool->New(name, description, schema_json, handler));
 			return true;
+		}
+
+		# in the place of the tool of its name, when there is one: a call ran the newer of two, while
+		# tools/list named both and the older could not be called
+		method : Put(tool : McpTool) ~ Nil {
+			if(tool <> Nil & tool->GetName() <> Nil) {
+				each(i : @tools) {
+					was := @tools->Get(i);
+					if(was <> Nil & tool->GetName()->Equals(was->GetName())) {
+						@tools->Set(tool, i);
+						return;
+					};
+				};
+			};
+			@tools->AddBack(tool);
 		}
 
 		#~
@@ -2196,10 +2211,20 @@ bundle API.MCP {
 		}
 
 		#~
-		Registers a prompt
+		Registers a prompt; one with the same name is replaced
 		@param prompt the prompt
 		~#
 		method : public : AddPrompt(prompt : McpPrompt) ~ Nil {
+			# as for a tool (Put)
+			if(prompt <> Nil & prompt->GetName() <> Nil) {
+				each(i : @prompts) {
+					was := @prompts->Get(i);
+					if(was <> Nil & prompt->GetName()->Equals(was->GetName())) {
+						@prompts->Set(prompt, i);
+						return;
+					};
+				};
+			};
 			@prompts->AddBack(prompt);
 		}
 
@@ -3696,6 +3721,14 @@ bundle API.MCP {
 			};
 
 			code := response->GetCode();
+			# no status arrived, so there is no "HTTP 0" to report: a time limit ran out, or the
+			# connection could not be made or ended first
+			if(code = 0) {
+				why := @client->GetError();
+				why := why ?? "the connection failed or was closed before a reply";
+				@last_error := "no response from {$shown}: {$why}";
+				return Nil;
+			};
 			if(code <> 200 & code <> 202) {
 				body := "";
 				if(response->GetContent() <> Nil) {

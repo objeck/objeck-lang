@@ -73,6 +73,8 @@ class ClientSocketErrors {
 		CheckUdp(StageFreePort());
 		"stage: tls"->ErrorLine();
 		CheckTls(StageFreePort());
+		"stage: closed writes"->ErrorLine();
+		CheckClosedWrites(StageFreePort());
 
 		if(@failed > 0) {
 			"FAIL: {$@failed} client socket error check(s) failed"->PrintLine();
@@ -268,7 +270,10 @@ class ClientSocketErrors {
 		};
 		Check("write: a write to a peer that hung up fails", failed);
 		reason := TCPSocket->GetLastError();
-		Check("write: GetLastError says why the write failed ('{$reason}')", IsReason(reason));
+		if(<>IsReason(reason)) {
+			"  got '{$reason}'"->PrintLine();
+		};
+		Check("write: GetLastError says why the write failed", IsReason(reason));
 
 		connection->Close();
 		server->Close();
@@ -314,6 +319,68 @@ class ClientSocketErrors {
 		Check("udp: a send that works leaves no error ('{$reason}')", reason = Nil);
 		socket->Close();
 		socket->Close();
+	}
+
+	# A write on a closed socket sent nothing and left GetLastError() at Nil: Close() records
+	# no failure, and the write recorded none either. A failed connect's reason is still kept.
+	function : CheckClosedWrites(port : Int) ~ Nil {
+		server := StartServer();
+		Check("closed: a server listens", server <> Nil);
+		if(server = Nil) {
+			return;
+		};
+		bytes := "lost"->ToByteArray();
+		chars := "lost"->ToCharArray();
+
+		socket := ClosedSocket();
+		reason := TCPSocket->GetLastError();
+		Check("closed: Close() records no failure ('{$reason}')", reason = Nil);
+		socket->WriteString("lost");
+		reason := TCPSocket->GetLastError();
+		Check("closed: a string write says why it sent nothing ('{$reason}')", IsReason(reason));
+
+		socket := ClosedSocket();
+		written := socket->WriteByte('x');
+		reason := TCPSocket->GetLastError();
+		Check("closed: a byte write fails and says why ('{$reason}')", <>written & IsReason(reason));
+
+		socket := ClosedSocket();
+		count := socket->WriteBuffer(bytes);
+		reason := TCPSocket->GetLastError();
+		Check("closed: a byte buffer write fails and says why ('{$reason}')", count < 0 & IsReason(reason));
+
+		socket := ClosedSocket();
+		count := socket->WriteBuffer(chars);
+		reason := TCPSocket->GetLastError();
+		Check("closed: a character buffer write fails and says why ('{$reason}')", count < 0 & IsReason(reason));
+		server->Close();
+
+		socket := TCPSocket->New("127.0.0.1", port);
+		reason := TCPSocket->GetLastError();
+		socket->WriteString("lost");
+		socket->WriteByte('x');
+		socket->WriteBuffer(bytes);
+		after := TCPSocket->GetLastError();
+		Check("closed: a failed connect keeps its reason ('{$after}')", after <> Nil & reason <> Nil & after->Equals(reason));
+		socket->Close();
+
+		udp := UDPSocket->New("127.0.0.1", port);
+		udp->Close();
+		udp->WriteString("lost");
+		reason := UDPSocket->GetLastError();
+		Check("closed udp: a string write says why it sent nothing ('{$reason}')", IsReason(reason));
+		udp := UDPSocket->New("127.0.0.1", port);
+		udp->Close();
+		count := udp->WriteBuffer(bytes);
+		reason := UDPSocket->GetLastError();
+		Check("closed udp: a byte buffer write fails and says why ('{$reason}')", count < 0 & IsReason(reason));
+	}
+
+	# connected, which clears the thread's last failure, then closed
+	function : ClosedSocket() ~ TCPSocket {
+		socket := TCPSocket->New("127.0.0.1", @server_port);
+		socket->Close();
+		return socket;
 	}
 
 	function : CheckTls(port : Int) ~ Nil {

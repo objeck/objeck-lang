@@ -1467,6 +1467,9 @@ agent->SetBudget(budget);
 		#~
 		Limits the whole Run's wall-clock time: the total deadline. It also bounds every model call (for a
 		model that is deadline aware) and every tool wait.
+		A provider model waits at least 30 seconds for a reply that is not streamed, so under a shorter
+		limit a silent server still holds the run that long; Agent->SetBoundedModelCalls(true) returns
+		at the limit, and drops a late answer.
 		@param millis limit in milliseconds, 0 for none
 		@return self for chaining
 		~#
@@ -1517,6 +1520,8 @@ agent->SetBudget(budget);
 
 		#~
 		Sets how long one model call may take, apart from the run's deadline
+		A provider model waits at least 30 seconds for a reply that is not streamed, whatever this is:
+		Agent->SetBoundedModelCalls(true) enforces a shorter limit.
 		@param millis limit in milliseconds, 0 for none
 		@return self for chaining
 		~#
@@ -3754,7 +3759,8 @@ result->GetText()->PrintLine();
 		Runs every model call on a worker thread, so the loop can return at a cancellation or the run's
 		deadline even when the model cannot be interrupted (the call is then abandoned, with the leak
 		BOUNDED_THREAD describes, and its late reply is dropped). A model that is deadline aware does not
-		need it. Default off.
+		need it; a provider model is not one under a limit shorter than 30 seconds, which it waits out.
+		Default off.
 		@param bounded true to run model calls on a worker thread
 		@return self for chaining
 		~#

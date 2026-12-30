@@ -268,16 +268,16 @@ class McpClientBadReplyTest {
 
 		BadMcpServer->Wrong("tools/call", "");
 		BadMcpServer->Drop();
-		NoResult("a dropped connection", client, "HTTP 0", 0);
+		NoResult("a dropped connection", client, "no response from", 0);
 
 		BadMcpServer->Wrong("tools/call", "{\"jsonrpc\":\"2.0\",");
 		BadMcpServer->Missing(500);
-		NoResult("a body cut short", client, "HTTP 0", 0);
+		NoResult("a body cut short", client, "no response from", 0);
 
 		# a length no memory holds: the program goes on
 		BadMcpServer->Wrong("tools/call", "{}");
 		BadMcpServer->Missing(999999999999);
-		NoResult("a Content-Length of a terabyte", client, "HTTP", 0);
+		NoResult("a Content-Length of a terabyte", client, "no response from", 0);
 
 		deep := "";
 		each(i : 2000) {

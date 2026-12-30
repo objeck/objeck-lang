@@ -9568,7 +9568,13 @@ bundle System.Time {
 		}
 
 		#~
-		Number of clock ticks per/second
+		The seconds from Start() to End(). The first call on a running timer ENDS it, as
+		End() does: later calls return that same time until Start() is called again, so a
+		loop that waits for the value to grow never ends. To watch time pass, use a new
+		timer, or the milliseconds the program has run,
+		Runtime->GetProperty("runtime.uptime_ms"). Do not call End() after this method:
+		End() on a timer that is not running leaves a meaningless time.
+		@return elapsed time in seconds
 		```
 		secs := timer->GetElapsedTime();
 		"Time: {$secs} seconds"->PrintLine();
@@ -9583,7 +9589,8 @@ bundle System.Time {
 		}
 
 		#~
-		Formats the timer into a string
+		Formats the elapsed seconds as a string. Like GetElapsedTime(), it ends a running
+		timer.
 		@return formatted string
 		~#
 		method : public : ToString() ~ String {
@@ -9938,6 +9945,11 @@ bundle System.IO {
 	class Console {
 		#~
 		Reads bytes from STDIN
+
+		On Windows, in the default standard I/O mode, the input is read as text: what is
+		stored are its UTF-16 code units (two bytes for each character of ASCII text),
+		and a 0x1A byte ends the input. To read the bytes as they are, run the program
+		with obr --objeck-stdio=binary.
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
@@ -10533,6 +10545,10 @@ bundle System.IO {
 
 		#~
 		Reads a string until a newline or character return is detected
+		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
+		tells a piece from a whole line; to take lines of any length apart, read bytes.
+		On Windows, what has arrived without a line end is returned as it is, so a line
+		written in two parts can read as two.
 		@return character string; when the other end has closed or the read failed (see IsOK), what came of the line, which can be nothing
 		~#
 		method : public : ReadLine() ~ System.String {
@@ -12054,7 +12070,9 @@ bundle System.IO.Filesystem {
 	~#
 	class FileReaderWriter from File implements System.IO.InputStream, System.IO.OutputStream {
 		#~
-		Default constructor.
+		Opens a file to write it and then read it back. The file is created if it does
+		not exist, and EMPTIED if it does: what it held is lost. To read a file, use
+		FileReader; to add to one, use FileWriter->New(name, true).
 		@param name filename
 		~#
 		New(name : System.String) {
@@ -12999,6 +13017,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
+		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
+		tells a piece from a whole line; to take lines of any length apart, read bytes.
 		@return character string
 		~#
 		method : public : ReadLine() ~ System.String {
@@ -13190,6 +13210,9 @@ bundle System.IO.Net {
 		addresses gives the most informative reason: one the network answered
 		(refused, reset, timed out) over one that never left this host. A name that
 		does not resolve gives the resolver's reason.
+		A write on a socket that is not open (closed, or never opened) sends nothing,
+		WriteString too: if no failure is recorded, one saying so is, and a reason that
+		is recorded (a failed connect's) is kept.
 		@return last error message, or Nil if the calling thread's latest socket call worked
 		~#
 		function : GetLastError() ~ String {
@@ -13421,6 +13444,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
+		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
+		tells a piece from a whole line; to take lines of any length apart, read bytes.
 		@return character string
 		~#
 		method : public : native : ReadLine() ~ System.String {
@@ -13547,6 +13572,9 @@ bundle System.IO.Net {
 		mbedTLS gives, e.g. "X509 - Certificate verification failed, e.g. CRL, CA
 		or signature check failed: The certificate is not correctly signed by the
 		trusted CA".
+		A write on a socket that is not open (closed, or never opened) sends nothing,
+		WriteString too: if no failure is recorded, one saying so is, and a reason that
+		is recorded (a failed connect's) is kept.
 		@return last error message, or Nil if there was none
 		~#
 		function : GetLastError() ~ String {
@@ -13786,6 +13814,9 @@ bundle System.IO.Net {
 		addresses gives the most informative reason: one the network answered
 		(refused, reset, timed out) over one that never left this host. A name that
 		does not resolve gives the resolver's reason.
+		A write on a socket that is not open (closed, or never opened) sends nothing,
+		WriteString too: if no failure is recorded, one saying so is, and a reason that
+		is recorded (a failed connect's) is kept.
 		@return last error message, or Nil if the calling thread's latest socket call worked
 		~#
 		function : GetLastError() ~ String {
@@ -14413,6 +14444,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
+		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
+		tells a piece from a whole line; to take lines of any length apart, read bytes.
 		@return character string
 		~#
 		method : public : native : ReadLine() ~ System.String {
@@ -14450,6 +14483,9 @@ bundle System.IO.Net {
 		none. A connect that failed says why the system refused it, and a
 		certificate that failed verification is described with each reason
 		mbedTLS gives.
+		A write on a socket that is not open (closed, or never opened) sends nothing,
+		WriteString too: if no failure is recorded, one saying so is, and a reason that
+		is recorded (a failed connect's) is kept.
 		@return last error message, or Nil if there was none
 		~#
 		function : GetLastError() ~ String {

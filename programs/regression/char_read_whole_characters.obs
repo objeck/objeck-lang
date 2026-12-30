@@ -307,6 +307,29 @@ class CharReadWholeCharacters {
 		Check("a marked file read 1 at a time gives its text (stored {$stored}, '{$Show(chars)}')",
 			stored = 2 & chars[0] = 'o' & chars[1] = 'k');
 
+		# a character past U+FFFF, which is two Chars on Windows, on a chunk's end: with room for
+		# the first of them only, both are left for the next read (this gave U+FFFD and lost one)
+		wide := Byte->New[8];
+		wide[0] := 0x61; wide[1] := 0x62; wide[2] := 0x63;
+		wide[3] := 0xF0; wide[4] := 0x9F; wide[5] := 0x98; wide[6] := 0x80;
+		wide[7] := 0x7A;
+		Put(name, wide);
+		reader := FileReader->New(name);
+		chars := Marks(16);
+		whole := reader->ReadBuffer(0, 16, chars);
+		reader->Close();
+		for(step := 2; step <= 7; step += 1;) {
+			reader := FileReader->New(name);
+			part := Marks(32);
+			stored := ReadAll(reader, step, part);
+			reader->Close();
+			same := stored = whole;
+			for(i := 0; same & i < whole; i += 1;) {
+				same := part[i] = chars[i];
+			};
+			Check("a file read {$step} at a time keeps a character past U+FFFF (stored {$stored} of {$whole}, '{$Show(part)}')", same);
+		};
+
 		File->Delete(name);
 	}
 

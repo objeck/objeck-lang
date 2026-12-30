@@ -1213,6 +1213,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   time out.
 - **The HTTPS server closes gracefully after its last reply,** so a client no longer loses a 400, 413, 414 or 431 to a
   connection reset.
+- **A write on a closed or never opened socket records a reason** for `GetLastError`.
+- **On Windows, a chunked `Char[]` file read keeps a character past U+FFFF** that crosses the chunk's end.
+- **The MCP HTTP client says `no response from <url>` and why** after a timeout or a dropped connection, not `HTTP 0`.
+- **`McpService` replaces a tool or prompt registered again under the same name,** so the list names each once.
 - **A call on a `?:` or a `??` of a generic class is made with its type arguments.** `(c ?? d)->Get()` reported an
   undefined class `T` and, with a bounded parameter, ran the bound's method instead of the value's; `->Set(Cat)` on
   two `Cell<Dog>` compiled and the program failed to load.

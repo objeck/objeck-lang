@@ -44,6 +44,25 @@ class CannedTransport from McpTransport {
 	}
 }
 
+# accepts connections and closes each without a reply, until the server is closed
+class McpDropper from System.Concurrency.Thread {
+	@server : System.IO.Net.TCPSocketServer;
+
+	New(server : System.IO.Net.TCPSocketServer) {
+		Parent("mcp-dropper");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		client := @server->Accept();
+		while(client <> Nil & client->IsOpen()) {
+			client->ReadLine();
+			client->Close();
+			client := @server->Accept();
+		};
+	}
+}
+
 class McpCoreTest {
 	@ran : static : Int;
 	@pass : static : Int;
@@ -702,6 +721,55 @@ class McpCoreTest {
 		Check("and a call the server refused", bridge->Run("nope", JsonParser->TextToElement("{}"))->StartsWith("error: "));
 	}
 
+	# ---- two of one name ----
+
+	function : Second(call : McpCall) ~ McpToolResult {
+		return McpToolResult->Text("second");
+	}
+
+	function : First(call : McpCall) ~ McpToolResult {
+		return McpToolResult->Text("first");
+	}
+
+	# the later one replaces the earlier: a call ran it already, while the list named both
+	function : SameName() ~ Nil {
+		server := McpService->New("twice", "1.0");
+		schema := "{\"type\":\"object\",\"properties\":{}}";
+		server->AddTool("one", "the first", schema, Func2Ref->New(McpCoreTest->First(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		server->AddTool("other_tool", "another", schema, Func2Ref->New(McpCoreTest->First(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		added := server->AddTool("one", "the second", schema, Func2Ref->New(McpCoreTest->Second(McpCall) ~ McpToolResult)<McpCall, McpToolResult>);
+		tools := Ask(server, Req(1, "tools/list", Nil))->Get("result")->Get("tools");
+		Check("a tool added under a name in use replaces it in the list", added & tools->Size() = 2 & tools->Get(0)->Get("description")->GetString()->Equals("the second") & tools->Get(1)->Get("name")->GetString()->Equals("other_tool"));
+		reply := Ask(server, Req(2, "tools/call", "{\"name\":\"one\",\"arguments\":{}}"));
+		Check("and the call runs it", reply->Get("result")->Get("content")->Get(0)->Get("text")->GetString()->Equals("second"));
+
+		server->AddPrompt(McpPrompt->New("greet", "the first", Func2Ref->New(McpCoreTest->Greet(McpCall) ~ McpPromptResult)<McpCall, McpPromptResult>));
+		server->AddPrompt(McpPrompt->New("greet", "the second", Func2Ref->New(McpCoreTest->Greet(McpCall) ~ McpPromptResult)<McpCall, McpPromptResult>));
+		prompts := Ask(server, Req(3, "prompts/list", Nil))->Get("result")->Get("prompts");
+		Check("a prompt of a name in use replaces it too", prompts->Size() = 1 & prompts->Get(0)->Get("description")->GetString()->Equals("the second"));
+	}
+
+	# ---- a server that hangs up ----
+
+	# the reply never comes: this said "HTTP 0 from <url>"
+	function : HungUp() ~ Nil {
+		listener := System.IO.Net.TCPSocketServer->New("127.0.0.1", 0);
+		if(<>listener->Listen(8)) {
+			Check("a server that hangs up listens", false);
+			return;
+		};
+		port := listener->GetPort();
+		dropper := McpDropper->New(listener);
+		dropper->Execute(Nil);
+
+		transport := McpHttpTransport->New("http://127.0.0.1:{$port}/mcp");
+		reply := transport->Request("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", "1");
+		error := transport->GetError() ?? "";
+		Check("a connection closed with no reply is 'no response', not 'HTTP 0' ({$error})", reply = Nil & error->StartsWith("no response from ") & <>error->Has("HTTP 0"));
+		listener->Close();
+		dropper->Join();
+	}
+
 	# ---- the streamable HTTP transport ----
 
 	function : Http(server : McpService) ~ Nil {
@@ -812,6 +880,8 @@ class McpCoreTest {
 		Scopes(@service);
 		Bridge(@service);
 		Http(@service);
+		SameName();
+		HungUp();
 
 		pass := @pass;
 		fail := @fail;

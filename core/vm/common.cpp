@@ -6268,11 +6268,19 @@ static const int SOCKET_INVALID_ARGUMENT = WSAEINVAL;
 static const int SOCKET_INVALID_ARGUMENT = EINVAL;
 #endif
 
+// "the socket is not open"
+#ifdef _WIN32
+static const int SOCKET_CLOSED_ERROR = WSAENOTSOCK;
+#else
+static const int SOCKET_CLOSED_ERROR = EBADF;
+#endif
+
 //
 // Records a plain socket call's outcome for GetLastError (socket_last_error):
 // its failure, 0 when it worked. Every trap that reaches the system records
 // one, so the error always belongs to the thread's latest socket call; a trap
 // on a socket that is not open does nothing, and leaves the reason it is not.
+// A write is the exception when no reason is recorded (RecordClosedWrite).
 //
 static inline void RecordSocketError(int error)
 {
@@ -6310,6 +6318,38 @@ static inline void ClearDtlsError()
   dtls_last_error = 0;
   dtls_last_verify_flags = 0;
   dtls_socket_error = { 0, false };
+}
+
+//
+// A write on a socket that is not open (closed, or never opened) sends nothing,
+// which is a failure and needs a reason: WriteString answers nothing at all. A
+// reason already recorded is kept, as it is why the socket is not open (a
+// connect that failed). Close() records none, so without this a write after it
+// left GetLastError() at Nil.
+//
+static inline void RecordClosedWrite()
+{
+  if(socket_last_error.code == 0) {
+    socket_last_error = { SOCKET_CLOSED_ERROR, false };
+  }
+}
+
+static inline void RecordClosedTlsWrite()
+{
+  if(tls_last_error == 0) {
+    tls_last_error = MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    tls_last_verify_flags = 0;
+    tls_socket_error = { 0, false };
+  }
+}
+
+static inline void RecordClosedDtlsWrite()
+{
+  if(dtls_last_error == 0) {
+    dtls_last_error = MBEDTLS_ERR_NET_INVALID_CONTEXT;
+    dtls_last_verify_flags = 0;
+    dtls_socket_error = { 0, false };
+  }
 }
 
 // the system's text for a socket error code
@@ -6814,6 +6854,9 @@ bool TrapProcessor::SockTcpOutString(StackProgram* program, size_t* inst, size_t
     IPSocket::WriteBytes(data.c_str(), (int)data.size(), sock, error);
     MemoryManager::EndBlocking();
     RecordSocketError(error);
+  }
+  else if(instance && SocketHandle(instance) <= -1) {
+    RecordClosedWrite();
   }
 
   return true;
@@ -7705,6 +7748,9 @@ bool TrapProcessor::SockTcpSslOutString(StackProgram* program, size_t* inst, siz
       MemoryManager::BeginBlocking();
       IPSecureSocket::WriteBytes(out.c_str(), (int)out.size(), sctx);
       MemoryManager::EndBlocking();
+    }
+    else {
+      RecordClosedTlsWrite();
     }
   }
 
@@ -9269,12 +9315,8 @@ static int UdpReceiveDatagram(UdpEndpoint* ep, char* buffer, int len, int& error
   return read;
 }
 
-// "the socket is not open": what a call that Close() ended reports
-#ifdef _WIN32
-static const int UDP_CLOSED_ERROR = WSAENOTSOCK;
-#else
-static const int UDP_CLOSED_ERROR = EBADF;
-#endif
+// what a call that Close() ended reports
+static const int UDP_CLOSED_ERROR = SOCKET_CLOSED_ERROR;
 
 // A new endpoint goes into its socket object (New, Bind), or nullptr leaves the object as it is.
 static void UdpInstall(size_t* instance, UdpEndpoint* ep)
@@ -9925,6 +9967,9 @@ bool TrapProcessor::SockUdpOutCharAry(StackProgram* program, size_t* inst, size_
     PushInt(sent, op_stack, stack_pos);
   }
   else {
+    if(!ep) {
+      RecordClosedWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -9946,6 +9991,9 @@ bool TrapProcessor::SockUdpOutByte(StackProgram* program, size_t* inst, size_t*&
     PushInt(sent > 0, op_stack, stack_pos);
   }
   else {
+    if(!ep) {
+      RecordClosedWrite();
+    }
     PushInt(0, op_stack, stack_pos);
   }
 
@@ -9975,6 +10023,9 @@ bool TrapProcessor::SockUdpOutByteAry(StackProgram* program, size_t* inst, size_
     PushInt(sent < 0 ? -1 : sent, op_stack, stack_pos);
   }
   else {
+    if(!ep) {
+      RecordClosedWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -10047,6 +10098,9 @@ bool TrapProcessor::SockUdpOutString(StackProgram* program, size_t* inst, size_t
     UdpSend(ep, data.c_str(), (int)data.size(), error);
     MemoryManager::EndBlocking();
     RecordSocketError(error);
+  }
+  else if(!ep) {
+    RecordClosedWrite();
   }
 
   return true;
@@ -12479,6 +12533,9 @@ bool TrapProcessor::SockTcpOutByte(StackProgram* program, size_t* inst, size_t* 
     PushInt(sent > 0 ? 1 : 0, op_stack, stack_pos);
   }
   else {
+    if(instance && SocketHandle(instance) <= -1) {
+      RecordClosedWrite();
+    }
     PushInt(0, op_stack, stack_pos);
   }
 
@@ -12508,6 +12565,9 @@ bool TrapProcessor::SockTcpOutByteAry(StackProgram* program, size_t* inst, size_
     PushInt(sent, op_stack, stack_pos);
   }
   else {
+    if(instance && SocketHandle(instance) <= -1) {
+      RecordClosedWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -12535,6 +12595,9 @@ bool TrapProcessor::SockTcpOutCharAry(StackProgram* program, size_t* inst, size_
     PushInt(sent, op_stack, stack_pos);
   }
   else {
+    if(instance && SocketHandle(instance) <= -1) {
+      RecordClosedWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -12720,6 +12783,9 @@ bool TrapProcessor::SockTcpSslOutByte(StackProgram* program, size_t* inst, size_
     PushInt(written ? 1 : 0, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedTlsWrite();
+    }
     PushInt(0, op_stack, stack_pos);
   }
 
@@ -12750,6 +12816,9 @@ bool TrapProcessor::SockTcpSslOutByteAry(StackProgram* program, size_t* inst, si
     PushInt(sent, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedTlsWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -12777,6 +12846,9 @@ bool TrapProcessor::SockTcpSslOutCharAry(StackProgram* program, size_t* inst, si
     PushInt(sent, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedTlsWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -14194,6 +14266,9 @@ bool TrapProcessor::SockDtlsOutString(StackProgram* program, size_t* inst, size_
       IPDtlsSocket::WriteBytes(out.c_str(), (int)out.size(), sctx);
       MemoryManager::EndBlocking();
     }
+    else {
+      RecordClosedDtlsWrite();
+    }
   }
 
   return true;
@@ -14788,6 +14863,9 @@ bool TrapProcessor::SockDtlsOutByte(StackProgram* program, size_t* inst, size_t*
     PushInt(written ? 1 : 0, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedDtlsWrite();
+    }
     PushInt(0, op_stack, stack_pos);
   }
 
@@ -14821,6 +14899,9 @@ bool TrapProcessor::SockDtlsOutByteAry(StackProgram* program, size_t* inst, size
     PushInt(sent < 0 ? -1 : sent, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedDtlsWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -14848,6 +14929,9 @@ bool TrapProcessor::SockDtlsOutCharAry(StackProgram* program, size_t* inst, size
     PushInt(sent < 0 ? -1 : sent, op_stack, stack_pos);
   }
   else {
+    if(!sctx) {
+      RecordClosedDtlsWrite();
+    }
     PushInt(-1, op_stack, stack_pos);
   }
 
@@ -14932,6 +15016,14 @@ bool TrapProcessor::FileInCharAry(StackProgram* program, size_t* inst, size_t* &
       if(error) {
         read = WholeCharacters(byte_buffer, read);
       }
+#ifdef _WIN32
+      // A character past U+FFFF is two Chars. When only the first of them fits, the character's four
+      // bytes are left in the file for the next read. A read with room for nothing else still gets
+      // U+FFFD (DecodeCharRead), and so does a FIFO or a terminal, which cannot be wound back.
+      else if(read > (size_t)num && read > 4 && !FileMayBlock(file) && DecodeCharRead(byte_buffer, read, read).size() > (size_t)num && !_fseeki64(file, -4, SEEK_CUR)) {
+        read -= 4;
+      }
+#endif
       in = DecodeCharRead(byte_buffer, read, (size_t)num);
 
       // remove file BOM UTF (8, 16, 32)
