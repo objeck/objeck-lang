@@ -158,7 +158,9 @@ def main():
             label = "%s, %s" % (which, variable)
 
             own = ["default", "https://%s%s" % (host, path), "https://%s%s" % (host.upper(), path),
-                   "https://%s:443%s" % (host, path), "HTTPS://%s%s" % (host, path)]
+                   "https://%s:443%s" % (host, path), "HTTPS://%s%s" % (host, path),
+                   # the host ends at the first '/', '?' or '#', so a ':' after one is no port
+                   "https://%s?region=us:8443" % host, "https://%s#part:8443" % host]
             for address in own:
                 parts, text = probe(which, address, env, empty)
                 check("%s: found for the provider's own host (%s)" % (label, address), found(parts), text)
@@ -172,8 +174,9 @@ def main():
                       "https://other.example.invalid/%s%s" % (host, path),
                       "https://other.example.invalid%s?host=%s" % (path, host),
                       "https://%s.%s" % (host, path),
-                      "https://%s?region=us:8443" % host,
-                      "https://%s#part:8443" % host,
+                      # another host that only mentions the provider's after the '?' or '#'
+                      "https://other.example.invalid?user:pass@%s" % host,
+                      "https://other.example.invalid#@%s" % host,
                       "https://%s:0443%s" % (host, path),
                       "https://%s:%s" % (host, path),
                       "https://localhost:1%s" % path]
@@ -229,7 +232,8 @@ def main():
         for which in ["ollama", "ollama-embed"]:
             env = dict(base)
             env["OLLAMA_API_KEY"] = DUMMY
-            for address in ["https://ollama.com", "https://OLLAMA.com", "https://ollama.com:443", "https://ollama.com/"]:
+            for address in ["https://ollama.com", "https://OLLAMA.com", "https://ollama.com:443", "https://ollama.com/",
+                            "https://ollama.com?region=us:8443", "https://ollama.com#part:8443"]:
                 parts, text = probe(which, address, env, empty)
                 check("%s: found for Ollama Cloud (%s)" % (which, address), found(parts), text)
             # Ollama wants no key, so a call to another host would go out. A header that is a credential is refused
@@ -240,7 +244,8 @@ def main():
             check("%s: found for Ollama Cloud beside a gateway header" % which, found(parts), text)
             for address in ["https://ollama.com.example.invalid", "https://xollama.com", "https://ollama.com:8443",
                             "https://ollama.com@other.example.invalid", "https://other.example.invalid/ollama.com",
-                            "https://ollama.com?region=us:8443", "https://ollama.com.", "https://gateway.example.invalid"]:
+                            "https://other.example.invalid?user:pass@ollama.com", "https://other.example.invalid#@ollama.com",
+                            "https://ollama.com.", "https://gateway.example.invalid"]:
                 parts, text = probe(which, address, env, empty, header)
                 check("%s: not looked up for %s" % (which, address),
                       parts[0] == "CONFIG" and parts[1] == "0" and parts[2] == "unread", text)

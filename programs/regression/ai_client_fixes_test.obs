@@ -388,17 +388,26 @@ class AiClientFixesTest {
 	}
 
 	function : OwnTimeout() ~ Nil {
-		# the poll's read timeout is 1000 ms and the wait 1148: the second poll is cut by the first, a
-		# little before the second runs out. A slow machine may leave the poll less than 1000 ms, so
-		# it is tried a few times: one reported timeout is enough
+		# the poll's read timeout is 1000 ms and the wait is a little over it: the second poll is cut by
+		# the first, within 50 ms of where the second would run out. That takes a second poll that starts
+		# between wait - 1050 and wait - 1000 ms into the wait, so a slower machine needs a longer wait:
+		# each try that misses sets the next one from how long it took
 		reported := false;
+		wait := 1148;
 		endpoint := AiEndpoint->New("{$@url}/v1")->SetKey("k-local-only-12345")->SetTimeoutMs(1000)->SetRetries(0);
 		StoredResponse->Retrieve(endpoint, "resp_warm");
-		for(i := 0; i < 5 & <>reported; i += 1;) {
+		for(i := 0; i < 8 & <>reported; i += 1;) {
 			StubState->ResetPolls();
-			waited := StoredResponse->Wait(endpoint, "resp_mid", 100, 1148);
+			began := Runtime->GetProperty("runtime.uptime_ms")->ToInt();
+			waited := StoredResponse->Wait(endpoint, "resp_mid", 100, wait);
+			took := Runtime->GetProperty("runtime.uptime_ms")->ToInt() - began;
 			reported := <>waited->IsOk() & waited->GetKind() = AiStatus->Kind->TIMEOUT;
-			Thread->Sleep(1600);
+			if(<>reported) {
+				# cut by the read timeout: the second poll began at took - 1000. Cut by the wait's own end,
+				# a tenth of a second past it, the poll began too late to tell
+				wait := took < wait + 90 ? took + 25 : wait + 100;
+				Thread->Sleep(1600);
+			};
 		};
 		Check(reported, "a poll that outlasts the endpoint's own timeout is a TIMEOUT, not the last queued reply");
 	}
