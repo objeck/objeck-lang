@@ -1,15 +1,14 @@
 <p align="center">
-  <!---
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="core/lib/code_doc/templates/resources/objeck-logo-alt.png">
-    <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="90" alt="Objeck">
-  </picture>
-  --->
 </p>
 
 <p align="center">
   <a href="https://www.objeck.org"><img src="docs/web/images/objeck-hero.svg" width="100%" alt="Object-oriented, functional and fast: an open source programming language. Nicknamed Gila: a pixel-art Gila monster curls around a gold dot, with mountains and the Denver skyline behind."/></a>
 </p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="core/lib/code_doc/templates/resources/objeck-logo-alt.png">
+  <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="60" alt="Objeck">
+</picture>
 
 <p align="center">
 <strong>An agentic language and runtime</strong><br/>
