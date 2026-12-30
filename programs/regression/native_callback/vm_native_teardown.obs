@@ -1,0 +1,33 @@
+#~
+Fixture for run_vm_flag_tests.py section 49: what a program printed reaches a redirected
+stdout even when a native library ends the process while it is taken down
+(callback_lib.cpp, built by the script as libobjk_callback_test).
+
+The argument says what to do: 'unarmed' leaves the library well behaved; 'return' arms it
+and returns from Main; 'exit' arms it and calls Runtime->Exit. Each prints "before",
+2000 numbered lines (more than the C runtime's buffer holds) and "end".
+~#
+use System.API;
+
+class VmNativeTeardown {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 1) {
+			"usage: vm_native_teardown unarmed|return|exit"->ErrorLine();
+			Runtime->Exit(2);
+		};
+
+		lib := DllProxy->New("libobjk_callback_test");
+		"before"->PrintLine();
+		if(<>args[0]->Equals("unarmed")) {
+			lib->CallFunction("callback_end_in_teardown", Base->New[1]);
+		};
+		for(i := 0; i < 2000; i += 1;) {
+			"line {$i}"->PrintLine();
+		};
+		"end"->PrintLine();
+
+		if(args[0]->Equals("exit")) {
+			Runtime->Exit(0);
+		};
+	}
+}

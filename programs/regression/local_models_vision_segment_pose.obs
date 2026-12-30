@@ -1222,6 +1222,28 @@ class LocalModelsVisionSegmentPose {
 	# With no provider asked for, a model the build's own cannot open is opened on the CPU.
 	# DirectML cannot build the rank9_* graphs (on a build whose own provider is the CPU they
 	# simply open)
+	# A damaged preprocessor_config.json is named. It was read as an absent one first, and the
+	# reason was then whatever it had failed to say
+	function : DamagedProcessor() ~ Nil {
+		folder := "pose_processor_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		path := "{$folder}/preprocessor_config.json";
+		FileWriter->WriteFile(path, "{\"image_processor_type\": \"VitPoseImageProcessor\"");
+		damaged := PoseEstimator->New(folder, Cpu(Nil));
+		Report("a damaged preprocessor_config.json does not open", <>damaged->IsOpen());
+		Says("it is named", damaged->GetError(), "preprocessor_config.json");
+		Says("and what is wrong with it", damaged->GetError(), "is not a JSON object");
+		damaged->Close();
+
+		# a whole one is read, and what it says is used
+		FileWriter->WriteFile(path, "{\"image_processor_type\": \"ViTImageProcessor\"}");
+		whole := PoseEstimator->New(folder, Cpu(Nil));
+		Says("a whole one is read", whole->GetError(), "nothing says how the graph's outputs are read");
+		whole->Close();
+		File->Delete(path);
+		Directory->Delete(folder);
+	}
+
 	function : Fallback() ~ Nil {
 		config := Map->New()<String, String>;
 		config->Insert("model", "rank9_seg.onnx");
@@ -1253,6 +1275,7 @@ class LocalModelsVisionSegmentPose {
 		Decoders();
 		Operations();
 		Fallback();
+		DamagedProcessor();
 
 		"passed={$@passed}, failed={$@failed}"->PrintLine();
 		if(@failed > 0 | @passed = 0) {

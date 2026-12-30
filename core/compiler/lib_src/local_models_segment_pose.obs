@@ -1299,6 +1299,11 @@ estimator->Close();
 		method : private : Kind(folder : String) ~ Bool {
 			files := ModelFolder->New(folder);
 			processor := files->ReadJson("preprocessor_config.json");
+			# a damaged one would otherwise be reported as whatever it failed to say
+			if(files->GetError() <> Nil) {
+				@error := files->GetError();
+				return false;
+			};
 			type := ImageSettings->Text(processor, "image_processor_type");
 			vitpose := false;
 			if(type <> Nil) {

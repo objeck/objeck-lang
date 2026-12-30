@@ -3735,6 +3735,7 @@ reply := model->Generate(request);
 		@conversation : AiConversation;
 		@tools : Vector<AiToolSpec>;
 		@recorder : AiLog;
+		@halt : AiHalt;
 		@options : AiOptions;
 		@hosted : Vector<AiHostedTool>;
 		@previous_reply : String;
@@ -3814,6 +3815,21 @@ reply := model->Generate(request);
 		~#
 		method : public : GetRecorder() ~ AiLog {
 			return @recorder;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetHalt(halt : AiHalt) ~ AiRequest {
+			@halt := halt;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetHalt() ~ AiHalt {
+			return @halt;
 		}
 
 		#~
@@ -4642,6 +4658,14 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 	# a model that sends the body BuildBody builds, which is where AiModel reads what a call sends
 	interface AiBodyBuilder {
 		method : virtual : public : BuildBody(request : AiRequest) ~ JsonElement;
+	}
+
+	#~
+	@hidden
+	Says that nobody waits for a model call any more: a call that waits to send again then gives up
+	~#
+	interface AiHalt {
+		method : virtual : public : IsHalted() ~ Bool;
 	}
 
 	#~
@@ -8412,8 +8436,7 @@ model := ScriptedModel->New(script);
 				};
 				response := client->Post(address, data, "application/json");
 				pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
-				while(retries < most & pause >= 0 & Busy(response)) {
-					System.Concurrency.Thread->Sleep(pause);
+				while(retries < most & pause >= 0 & Busy(response) & Waited(pause, request)) {
 					response := client->Post(address, data, "application/json");
 					delay *= 2;
 					retries += 1;
@@ -8450,8 +8473,7 @@ model := ScriptedModel->New(script);
 				pem := endpoint->GetCertificate();
 				response := client->Post(address, data, "application/json", pem);
 				pause := Pause(Asked(client->GetResponseHeaders()), delay, Dated(client->GetResponseHeaders()));
-				while(retries < most & pause >= 0 & Busy(response)) {
-					System.Concurrency.Thread->Sleep(pause);
+				while(retries < most & pause >= 0 & Busy(response) & Waited(pause, request)) {
 					response := client->Post(address, data, "application/json", pem);
 					delay *= 2;
 					retries += 1;
@@ -9373,6 +9395,33 @@ model := ScriptedModel->New(script);
 				return Nil;
 			};
 			return headers->Find("date");
+		}
+
+		# waits before a request is sent again; false once whoever asked has stopped waiting, and nothing more is sent
+		function : private : Waited(pause : Int, request : AiRequest) ~ Bool {
+			halt : AiHalt;
+			if(request <> Nil) {
+				halt := request->GetHalt();
+			};
+
+			if(halt = Nil) {
+				System.Concurrency.Thread->Sleep(pause);
+				return true;
+			};
+
+			started := AiJs->Now();
+			while(<>halt->IsHalted()) {
+				left := pause - (AiJs->Now() - started);
+				if(left <= 0) {
+					return true;
+				};
+				if(left > 10) {
+					left := 10;
+				};
+				System.Concurrency.Thread->Sleep(left);
+			};
+
+			return false;
 		}
 
 		# the milliseconds to wait before a 429 or a 503 is asked again: what its Retry-After says, else the doubling

@@ -19,12 +19,14 @@ if [ -n "$missing" ]; then
   echo "ERROR: missing prerequisites:$missing" >&2
   echo "" >&2
   echo "  pacman -S --needed \\" >&2
-  echo "    mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-pkgconf \\" >&2
+  echo "    mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-gcc-compat \\" >&2
+  echo "    mingw-w64-clang-x86_64-pkgconf \\" >&2
   echo "    mingw-w64-clang-x86_64-eigen3 mingw-w64-clang-x86_64-opencv \\" >&2
   echo "    mingw-w64-clang-x86_64-SDL2 mingw-w64-clang-x86_64-SDL2_image \\" >&2
   echo "    mingw-w64-clang-x86_64-SDL2_mixer mingw-w64-clang-x86_64-SDL2_ttf \\" >&2
   echo "    mingw-w64-clang-x86_64-mbedtls mingw-w64-clang-x86_64-nghttp2 \\" >&2
-  echo "    mingw-w64-clang-x86_64-lame mingw-w64-clang-x86_64-zlib" >&2
+  echo "    mingw-w64-clang-x86_64-lame mingw-w64-clang-x86_64-zlib \\" >&2
+  echo "    mingw-w64-clang-x86_64-unixodbc" >&2
   exit 1
 fi
 

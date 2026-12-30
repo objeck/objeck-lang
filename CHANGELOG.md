@@ -728,7 +728,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Breaking:** an array of a class is an array of that class alone: a `Dog[]` is no longer taken for an
   `Animal[]`, a `String[]` for a `Compare[]` or a `T[]` for its bound's array (a `Cat` could be stored into a
   `Dog[]`). Use an array literal, a new `Base->New[n]`, a copy, or an explicit `As`, which stays unchecked.
-  `Runtime->Copy` for object arrays is one generic method, so both arrays must be of one class.
+  `Runtime->Copy` for object arrays is one generic method, so both arrays must be of one class. This reaches
+  library methods too: a `String[]` or `IntRef[]` variable is no longer accepted where a `Base[]` or
+  `Compare[]` is asked for, as by `String->Format(format, parts)`; pass `parts->As(Base[])`.
 - **Compiler:** an indexed value (`dogs[0]`, `Dogs()[0]`) is checked as one value everywhere (returning or
   storing an element as an array is refused), and a function type follows its result and parameters.
 - **Libraries:** the key removal and JSON-object checks that the AI libraries each carried are now shared, in
@@ -1163,6 +1165,26 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A JSON number too large for an `Int` is no longer taken as a whole number.** The schema checks of typed
+  `Ask`, of agent tools and of MCP tools accepted `99999999999999999999` as an integer, and `GetInt` then
+  gave 0, past any `minimum`. It is refused now, as is `1.5e0`. `JsonElement->IsWholeInt` is new.
+- **A server's `Content-Length` cannot end the program.** The HTTP and HTTPS clients took memory for the
+  whole declared length before reading any of it; past 16 MB they now take it as the bytes arrive.
+- **An agent's wall budget, model call limit and cancel end a retry wait.** A 429 with `Retry-After` was
+  waited out and sent again for minutes after the run should have stopped.
+- **An agent with no model ends its run with an error** where it crashed on a `Nil` value.
+- **Two tools of one name in an agent declaration are an error** when the agent is built. The second
+  replaced the first without a word, so calls went to the wrong function.
+- **A failed update of an installed language server leaves the old one whole** (`refresh_local_lsp.sh`).
+- **`BertEmbedder->Embed` refuses a `Nil` text** where it returned the embedding of an empty one.
+- **A damaged config file in a model folder fails the open with its reason.** `TextClassifier` opened without
+  it, with truncation off and other scores. A config file with a byte order mark is read.
+- **`BertEmbedder` and `TextClassifier` say why a call failed:** "the model is not open" after `Close`, and no
+  longer `Nil` or another model's earlier error when a run fails.
+- **Program output is written before native libraries are unloaded,** so a driver that ends the process while
+  unloading (seen with QNN on Windows ARM64) no longer loses redirected output.
+- **The MSYS2 package scripts name every package they need:** `unixodbc` for both, and `gcc-compat` under Clang,
+  where the build stopped for want of `g++`.
 - **ONNX Runtime's telemetry to Microsoft is off.** Official runtime builds have it on by default, and the
   runtime in the macOS package (from Homebrew) uploads over HTTPS; it could also abort a program as it exited.
   The macOS package of 2026.12.0 carries such a runtime: set `ORT_DISABLE_TELEMETRY=1` there. Now the ONNX

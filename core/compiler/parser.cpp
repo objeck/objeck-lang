@@ -11415,9 +11415,12 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     const std::wstring value = AGENT_SPLICE_PREFIX + std::to_wstring(item.splice);
     if(item.is_class) {
       code.At(item.line, item.pos);
+      // two tools of one name among the 'tools' entries are an error, not a silent replacement
+      code.Add(L" agent$r->Declaring(true);");
       code.Add(L"agent$s" + n + L" := API.MCP.McpService->New(\"" + item.class_name + L"\", \"1.0\"); " + value + L"->McpTools(agent$s" + n + L"); agent$c" + n + L" := API.MCP.McpClient->InProcess(agent$s" + n + L"); agent$c" + n +
                L"->Initialize(" + quoted + L", \"1.0\"); if(API.MCP.McpAgentTools->AddAll(agent$r, agent$c" + n +
                L") < 0) { System.Runtime->Raise(System.Error->New(\"agent '" + name + L"': the tools of the class '" + item.class_name + L"' could not be listed\")); };");
+      code.Add(L" agent$r->Declaring(false);");
       continue;
     }
 
@@ -11437,7 +11440,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     }
     else if(item.key == L"tools") {
       code.Add(placed + L" : API.Agent.AgentTool := " + value + L"; if(agent$t" + n + L" = Nil) { System.Runtime->Raise(System.Error->New(\"agent '" + name +
-               L"': a tool is Nil\")); }; agent$r->Add(agent$t" + n + L");");
+               L"': a tool is Nil\")); }; agent$r->Declaring(true); agent$r->Add(agent$t" + n + L"); agent$r->Declaring(false);");
     }
     else if(item.key == L"mcp") {
       code.Add(placed + L" : API.MCP.McpClient := " + value + L"; if(agent$m" + n + L" = Nil) { System.Runtime->Raise(System.Error->New(\"agent '" + name +

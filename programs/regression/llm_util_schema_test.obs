@@ -98,6 +98,12 @@ class LlmUtilSchemaTest {
     Case("integer accepts 1.0", "{\"type\":\"integer\"}", "1.0", "");
     Case("integer accepts 1e2", "{\"type\":\"integer\"}", "1e2", "");
     Case("integer rejects 1.5", "{\"type\":\"integer\"}", "1.5", ":type");
+    Case("integer rejects 1.5e0", "{\"type\":\"integer\"}", "1.5e0", ":type");
+    Case("integer accepts the largest Int", "{\"type\":\"integer\"}", "9223372036854775807", "");
+    Case("integer accepts the smallest Int", "{\"type\":\"integer\"}", "-9223372036854775808", "");
+    Case("integer rejects one past the largest Int", "{\"type\":\"integer\"}", "9223372036854775808", ":type");
+    Case("integer rejects one past the smallest Int", "{\"type\":\"integer\"}", "-9223372036854775809", ":type");
+    Case("integer rejects a 20 digit number", "{\"type\":\"integer\"}", "99999999999999999999", ":type");
     Case("boolean true", "{\"type\":\"boolean\"}", "true", "");
     Case("boolean false", "{\"type\":\"boolean\"}", "false", "");
     Case("boolean rejects 0", "{\"type\":\"boolean\"}", "0", ":type");

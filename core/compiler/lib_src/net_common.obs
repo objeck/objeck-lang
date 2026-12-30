@@ -3369,6 +3369,12 @@ bundle Web.HTTP {
 				return Nil;
 			};
 
+			# the length is only what the sender says it is: past a modest size, memory is taken as the
+			# bytes arrive, so that a header alone cannot ask for more than the machine has
+			if(length > 16777216) {
+				return ReadLongLength(length, socket);
+			};
+
 			buffer := Byte->New[length];
 			total_read := 0;
 			while(total_read < length) {
@@ -3380,6 +3386,28 @@ bundle Web.HTTP {
 			};
 
 			return ByteBuffer->Wrap(buffer); # the array is ours: no copy
+		}
+
+		# A declared body read a piece at a time; Nil when it ends before the declared length
+		function : private : ReadLongLength(length : Int, socket : System.IO.InputStream) ~ ByteBuffer {
+			chunk := 262144;
+			output := ByteBuffer->New();
+			buffer := Byte->New[chunk];
+			total_read := 0;
+			while(total_read < length) {
+				wanted := length - total_read;
+				if(wanted > chunk) {
+					wanted := chunk;
+				};
+				read := socket->ReadBuffer(0, wanted, buffer);
+				if(read <= 0) {
+					return Nil;
+				};
+				output->Append(read, buffer);
+				total_read += read;
+			};
+
+			return output;
 		}
 
 		# A body that ends when the server closes; Nil when a read failed before it had, since what

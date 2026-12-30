@@ -1110,6 +1110,16 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     with the platform's C++ compiler (skipped where there is none) and its
     Objeck program passes against it in each JIT mode, so the files that
     docs/native_interface.md tells a reader to copy cannot go stale.
+ 49. What a program printed reaches a redirected stdout even when a native
+    library ends the process while it is taken down. The C runtime writes a
+    pipe's last buffer only after the libraries' teardown, so a driver's runtime
+    that ended the process there (Qualcomm's QNN provider on Windows on ARM64
+    was reported to lose all of a redirected run's output, with status 0) took
+    the buffered output with it. native_callback/callback_lib.cpp, once armed,
+    ends the process from a destructor; vm_native_teardown.obs prints before
+    and after arming it, more than a buffer's worth, and every line must
+    arrive, whether Main returns or calls Runtime->Exit, in each JIT mode.
+    Unarmed, the same program prints the same lines.
 
 Usage: python run_vm_flag_tests.py <bin_dir> [--unicode-only] [--only name[,name]]
 
@@ -1479,6 +1489,7 @@ def main():
     check_gc_threshold_scales(obc, obr, env, bin_dir)
 
     check_native_callback_depth(obc, obr, env, bin_dir)
+    check_native_teardown_output(obc, obr, env, bin_dir)
     check_native_abi_declaration(obc, obr, env, bin_dir)
     check_native_library_name(obc, obr, env, bin_dir)
     check_native_example(obc, obr, env, bin_dir)
@@ -2301,6 +2312,44 @@ def check_native_library_name(obc, obr, env, bin_dir):
                 rc, out, err = run([obr, lib_flag] + flags + [dest, name, "guarded"], env=env, cwd=bin_dir)
                 check(f"and one a ?-> recovers ({label})", rc == 0 and b"recovered: " + message.encode() in out and b"still running" in out and b"loaded" not in out,
                       f"rc={rc} out={out[-200:]!r} stderr={err[-300:]!r}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def check_native_teardown_output(obc, obr, env, bin_dir):
+    # ---- 49. output survives a native library that ends the process in its teardown ---
+    scratch = tempfile.mkdtemp(prefix="objeck-teardown-")
+    try:
+        native_dir = os.path.join(scratch, "lib", "native")
+        os.makedirs(native_dir)
+        try:
+            lib, reason = build_callback_library(native_dir)
+        except RuntimeError as e:
+            check("the teardown test library builds", False, str(e))
+            return
+        if not lib:
+            print(f"  [SKIP] output through a library's teardown: {reason}")
+            return
+
+        src = os.path.join(SCRIPT_DIR, "native_callback", "vm_native_teardown.obs")
+        dest = os.path.join(scratch, "vm_native_teardown.obe")
+        rc, out, err = run([obc, "-src", src, "-dest", dest], env=env, cwd=bin_dir)
+        check("native teardown fixture compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+
+        lines = ["before"] + ["line %d" % i for i in range(2000)] + ["end"]
+        lib_flag = "--lib-path=" + os.path.join(scratch, "lib")
+        for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):
+            for mode, what in (("unarmed", "with a well-behaved library"),
+                               ("return", "when Main returns and a library then ends the process"),
+                               ("exit", "when Runtime->Exit is called and a library then ends the process")):
+                rc, out, err = run([obr, lib_flag] + flags + [dest, mode], env=env, cwd=bin_dir)
+                got = out.decode(errors="replace").split()
+                got = " ".join(got)
+                check(f"every printed line reaches a pipe {what} ({label})",
+                      rc == 0 and got == " ".join(lines),
+                      f"rc={rc} bytes={len(out)} tail={out[-80:]!r} stderr={err[-300:]!r}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

@@ -352,6 +352,14 @@ embedder->Close();
 			Fail(reason);
 		}
 
+		# a call on a model that is not open: one that was closed says so, and one that did not
+		# open keeps the reason it has
+		method : NotOpen() ~ Nil {
+			if(@open_error = Nil) {
+				Fail("the model is not open");
+			};
+		}
+
 		method : Fail(reason : String) ~ Nil {
 			@error := reason;
 			EndPoint->SetLastError(reason);
@@ -561,11 +569,16 @@ if(X = Nil) {
 				return Nil;
 			};
 			if(<>IsOpen()) {
+				NotOpen();
 				return Nil;
 			};
 
 			encodings := TokenEncoding->New[texts->Size()];
 			each(i : texts) {
+				if(texts[i] = Nil) {
+					Fail("text {$i} is Nil");
+					return Nil;
+				};
 				encodings[i] := @tokenizer->Encode(texts[i], @max_len);
 				if(encodings[i] = Nil) {
 					reason := @tokenizer->GetError();
@@ -606,6 +619,7 @@ if(X = Nil) {
 		~#
 		method : public : EmbedEncoded(encodings : TokenEncoding[], pooling : BertEmbedder->Pooling, layers : BertEmbedder->Layers) ~ Float[,] {
 			if(<>IsOpen()) {
+				NotOpen();
 				return Nil;
 			};
 			if(layers <> BertEmbedder->Layers->LAST) {
@@ -708,8 +722,7 @@ if(X = Nil) {
 
 			outputs := @session->Run(inputs, wanted);
 			if(outputs = Nil | outputs->IsEmpty()) {
-				reason := EndPoint->GetLastError();
-				Fail("the model run failed: {$reason}");
+				Fail("the model run failed; ONNX Runtime's reason is on standard error");
 				return Nil;
 			};
 
@@ -764,8 +777,7 @@ if(X = Nil) {
 
 			outputs := @session->Run(inputs, wanted);
 			if(outputs = Nil | outputs->Size() <> wanted->Size()) {
-				reason := EndPoint->GetLastError();
-				Fail("the model run failed: {$reason}");
+				Fail("the model run failed; ONNX Runtime's reason is on standard error");
 				return Nil;
 			};
 
@@ -1200,6 +1212,10 @@ classifier->Close();
 				};
 			};
 			tokenizer_config := model_folder->ReadJson(settings[1]);
+			if(tokenizer_config = Nil & model_folder->GetError() <> Nil) {
+				OpenFail(model_folder->GetError());
+				return;
+			};
 			if(tokenizer_config <> Nil) {
 				model_max := tokenizer_config->Get("model_max_length");
 				# transformers writes a huge sentinel (1e30) when there is no limit
@@ -1377,6 +1393,14 @@ classifier->Close();
 		method : OpenFail(reason : String) ~ Nil {
 			@open_error := reason;
 			Fail(reason);
+		}
+
+		# a call on a model that is not open: one that was closed says so, and one that did not
+		# open keeps the reason it has
+		method : NotOpen() ~ Nil {
+			if(@open_error = Nil) {
+				Fail("the model is not open");
+			};
 		}
 
 		method : Fail(reason : String) ~ Nil {
@@ -1602,6 +1626,7 @@ classifier->Close();
 				return Nil;
 			};
 			if(<>IsOpen()) {
+				NotOpen();
 				return Nil;
 			};
 
@@ -1874,6 +1899,10 @@ classifier->Close();
 				return Nil;
 			};
 
+			# a byte order mark, as some Windows editors write one, is not part of the document
+			if(text->Size() > 1 & text->Get(0)->As(Int) = 65279) {
+				text := text->SubString(1, text->Size() - 1);
+			};
 			root := JsonParser->TextToElement(text);
 			if(root = Nil | root->GetType() <> JsonElement->JsonType->OBJECT) {
 				@error := "'{$path}' is not a JSON object";

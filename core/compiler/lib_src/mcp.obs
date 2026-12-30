@@ -3326,7 +3326,7 @@ bundle API.MCP {
 					return false;
 				};
 				text := value->GetValue();
-				return <>text->Has('.') & <>text->Has('e') & <>text->Has('E');
+				return <>text->Has('.') & <>text->Has('e') & <>text->Has('E') & value->IsWholeInt();
 			}
 			else if(kind->Equals("boolean")) {
 				return type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE;

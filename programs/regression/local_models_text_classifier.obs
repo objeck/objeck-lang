@@ -24,7 +24,8 @@
 #   bert_one_label    one label: sigmoid
 #
 # Then: batch sizes 1, 3 and 10 give the same logits; NONE gives the logits; the refusals
-# (a missing folder, no model, a missing named model, a BPE tokenizer.json) say why.
+# (a missing folder, no model, a missing named model, a BPE tokenizer.json, a damaged
+# tokenizer_config.json) say why, and so does a call on a closed classifier.
 #
 # The fixtures are found relative to the working directory, which every runner sets to
 # this directory.
@@ -99,6 +100,8 @@ class LocalModelsTextClassifier {
 		Folder("bert_one_label", ["LABEL_0"], TextClassifier->Function->SIGMOID);
 		Batches();
 		Refusals();
+		Settings();
+		Closed();
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -394,5 +397,99 @@ class LocalModelsTextClassifier {
 		classifier := TextClassifier->New("data/bert/classifier/distilbert_cased");
 		Check("refusal: Classify(Nil)", classifier->Classify(Nil->As(String)) = Nil & classifier->GetError() <> Nil);
 		classifier->Close();
+	}
+
+	# --- tokenizer_config.json beside a tokenizer.json ---
+
+	# A damaged one is not an absent one: read as absent, the length it caps the texts at
+	# was lost, and the scores changed with nothing to say so
+	method : Settings() ~ Nil {
+		source := "data/bert/classifier/bert_one_label";
+		folder := "text_classifier_settings_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		copied := ["tokenizer.json", "config.json"];
+		each(i : copied) {
+			File->Copy("{$source}/{$(copied[i])}", "{$folder}/{$(copied[i])}");
+		};
+		options := Map->New()<String, String>;
+		options->Insert("model", "../{$source}/model.onnx");
+		options->Insert("ep", "cpu");
+		path := "{$folder}/tokenizer_config.json";
+		long_text := "the quick brown fox jumps over the lazy dog";
+
+		absent := TextClassifier->New(folder, options);
+		Check("settings: with no tokenizer_config.json it opens", absent->IsOpen() & absent->GetMaxLength() > 4);
+		absent->Close();
+
+		Write(path, "{\"model_max_length\": 4}", false);
+		capped := TextClassifier->New(folder, options);
+		Check("settings: a length of 4 is taken", capped->IsOpen() & capped->GetMaxLength() = 4);
+		p := capped->Classify(long_text);
+		Check("settings: and a longer text is truncated", p <> Nil & p->IsTruncated());
+		capped->Close();
+
+		Write(path, "{\"model_max_length\": 4}", true);
+		marked := TextClassifier->New(folder, options);
+		Check("settings: with a byte order mark too", marked->IsOpen() & marked->GetMaxLength() = 4);
+		marked->Close();
+
+		Write(path, "{\"model_max_length\": 1000000000000000019884624838656}", false);
+		unlimited := TextClassifier->New(folder, options);
+		Check("settings: transformers' no-limit number opens", unlimited->IsOpen() & unlimited->GetMaxLength() > 4);
+		unlimited->Close();
+
+		damaged := ["{\"model_max_length\": 4", "", "[4]", "{\"model_max_length\": 4} x"];
+		each(i : damaged) {
+			Write(path, damaged[i], false);
+			refused := TextClassifier->New(folder, options);
+			error := refused->GetError();
+			Check("settings: a damaged tokenizer_config.json ({$i}) does not open", <>refused->IsOpen() &
+				error <> Nil & error->Has("tokenizer_config.json") & error->Has("is not a JSON object"));
+			refused->Close();
+		};
+
+		File->Delete(path);
+		each(i : copied) {
+			File->Delete("{$folder}/{$(copied[i])}");
+		};
+		Directory->Delete(folder);
+	}
+
+	function : Write(path : String, text : String, mark : Bool) ~ Nil {
+		start := mark ? 3 : 0;
+		bytes := Byte->New[start + text->Size()];
+		if(mark) {
+			bytes[0] := 0xEF;
+			bytes[1] := 0xBB;
+			bytes[2] := 0xBF;
+		};
+		each(i : text) {
+			bytes[start + i] := text->Get(i)->As(Byte);
+		};
+		FileWriter->WriteFile(path, bytes);
+	}
+
+	# --- a closed classifier says so ---
+
+	method : Closed() ~ Nil {
+		classifier := TextClassifier->New("data/bert/classifier/distilbert_cased");
+		Check("closed: before Close it classifies", classifier->Classify("good") <> Nil & classifier->GetError() = Nil);
+		classifier->Close();
+		Check("closed: Classify(text) gives Nil", classifier->Classify("good") = Nil);
+		Check("closed: and says it is not open", NotOpen(classifier->GetError()));
+		Check("closed: Classify(texts)", classifier->Classify(["good"]) = Nil & NotOpen(classifier->GetError()));
+		Check("closed: Scores", classifier->Scores(["good"]) = Nil & NotOpen(classifier->GetError()));
+		Check("closed: Logits", classifier->Logits(["good"]) = Nil & NotOpen(classifier->GetError()));
+
+		missing := TextClassifier->New("data/bert/classifier/no_such_folder");
+		Check("closed: one that did not open keeps its reason", missing->Classify("good") = Nil &
+			missing->GetError() <> Nil & missing->GetError()->Has("does not exist"));
+	}
+
+	function : NotOpen(error : String) ~ Bool {
+		if(error = Nil) {
+			return false;
+		};
+		return error->Has("not open");
 	}
 }

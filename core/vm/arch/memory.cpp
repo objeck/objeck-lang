@@ -94,7 +94,13 @@ void MemoryManager::Exit(int status)
 // always for the collector's fatal error (the heap is half promoted), the process
 // ends with _Exit, so everything a destructor or atexit handler would have written
 // is written here: the C++ and C streams, and the GC statistics line.
-static void FlushOutputStreams()
+//
+// The streams are flushed before teardown too. The C runtime's own last flush comes
+// after the native libraries' teardown -- on Windows when its DLL is unloaded, after
+// every DLL loaded later; on POSIX after their atexit handlers and static
+// destructors -- and a driver's runtime that ends the process there loses all the
+// buffered output of a program that ran to its end, with status 0
+void FlushOutputStreams()
 {
   // a flush can throw (a full disk, a stream in a failed state); the process is
   // ending either way, so a later stream is still tried
@@ -169,6 +175,7 @@ void (*program_exit_hook)(int) = nullptr;
   }
 
   if(run_teardown) {
+    FlushOutputStreams();
     UnloadNativeLibrariesAtExit();
     exit(status);
   }

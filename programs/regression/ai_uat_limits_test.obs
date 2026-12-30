@@ -1,0 +1,256 @@
+# EXTRA_LIBS: agent,mcp,mcp_agent,ai_api,llm_util,regex,json,net,net_server,cipher,misc
+# TIMEOUT: 180
+#~
+Limits that a program sets or relies on, each against a mock server or a scripted model, so no key and
+no network:
+
+- a run's wall budget, a model call limit and a cancel end the wait that a 429 with Retry-After asks
+  for, and nothing more is sent
+- an agent with no model ends its run with an error
+- two tools of one name in an agent declaration are an error, not a silent replacement
+- a Content-Length the server cannot mean does not end the program, and a body of several megabytes
+  is still read whole
+~#
+use API.AI, API.Agent, API.MCP, Collection, System.Concurrency, System.IO.Net, Web.HTTP;
+
+# answers every request with the reply of the mode in force
+class UatMock from Thread {
+	@server : TCPSocketServer;
+	@mode : static : Int;
+	@count : static : Int;
+
+	New(server : TCPSocketServer) {
+		Parent("uat-mock");
+		@server := server;
+	}
+
+	function : Mode(mode : Int) ~ Nil {
+		@mode := mode;
+		@count := 0;
+	}
+
+	function : Count() ~ Int {
+		return @count;
+	}
+
+	# the bytes of the honest large body
+	function : Large() ~ Int {
+		return 17 * 1024 * 1024 + 3;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+			@count += 1;
+
+			if(@mode = 0) {
+				Send(client, "HTTP/1.1 429 Busy\r\nContent-Type: application/json\r\nRetry-After: 30\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+			}
+			else if(@mode = 1) {
+				Send(client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 999999999999\r\nConnection: close\r\n\r\n{}");
+			}
+			else {
+				size := Large();
+				Send(client, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+				body := Byte->New[size];
+				each(i : body) {
+					body[i] := 'a';
+				};
+				body[size - 1] := 'z';
+				client->WriteBuffer(0, body->Size(), body);
+			};
+			client->CloseGracefully();
+		};
+	}
+
+	function : Send(client : TCPSocket, text : String) ~ Nil {
+		bytes := text->ToByteArray();
+		client->WriteBuffer(0, bytes->Size(), bytes);
+	}
+}
+
+class Canceller from Thread {
+	@cancel : AgentCancel;
+
+	New(cancel : AgentCancel) {
+		Parent("canceller");
+		@cancel := cancel;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		Thread->Sleep(500);
+		@cancel->Cancel("stop");
+	}
+}
+
+class Sums {
+	#~
+	Add two integers.
+	@tool
+	~#
+	function : Add(a : Int, b : Int) ~ Int {
+		return a + b;
+	}
+}
+
+class Concatenations {
+	#~
+	Join two words.
+	@tool
+	~#
+	function : Add(a : String, b : String) ~ String {
+		return "{$a}{$b}";
+	}
+}
+
+agent Doubled(model : AiModel) {
+	model : model;
+	tools : Sums, Concatenations;
+}
+
+agent Single(model : AiModel) {
+	model : model;
+	tools : Sums, AgentTools->CurrentTime();
+}
+
+class AiUatLimitsTest {
+	@failures : static : Int;
+	@port : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Model() ~ AiModel {
+		return OllamaModel->New("m")->SetEndpoint(AiEndpoint->New("http://127.0.0.1:{$@port}"));
+	}
+
+	function : Halted(name : String, agent : Agent, bounded : Bool, reason : String) ~ Nil {
+		UatMock->Mode(0);
+		agent->SetBoundedModelCalls(bounded);
+		started := System.Time.Timer->New();
+		started->Start();
+		result := agent->Run("hi");
+		started->End();
+		seconds := started->GetElapsedTime();
+		Check(result->GetStopReason()->Equals(reason), "{$name}: stopped as {$result->GetStopReason()}, should be {$reason}");
+		Check(seconds < 15.0, "{$name}: took {$seconds} seconds of a 30 second Retry-After");
+		# a bounded call hands the run back before its worker is done: give a wrong second request time to arrive
+		Thread->Sleep(200);
+		Check(UatMock->Count() = 1, "{$name}: {$UatMock->Count()} requests, should be 1");
+	}
+
+	function : Retries() ~ Nil {
+		each(b : 2) {
+			bounded := b = 1;
+
+			walled := Agent->New(Model(), ToolRegistry->New());
+			walled->SetBudget(AgentBudget->New()->SetMaxWallMs(1000));
+			Halted("wall budget, bounded {$bounded}", walled, bounded, "deadline");
+
+			cancel := AgentCancel->New();
+			cancelled := Agent->New(Model(), ToolRegistry->New());
+			cancelled->SetCancel(cancel);
+			Canceller->New(cancel)->Execute(Nil);
+			Halted("cancel, bounded {$bounded}", cancelled, bounded, "cancelled");
+		};
+	}
+
+	function : NoModel() ~ Nil {
+		model : AiModel;
+		agent : Agent := Agent->New(model, ToolRegistry->New());
+		result : AgentResult := agent->Run("hi");
+		Check(result->GetStopReason()->Equals("error"), "no model: stopped as {$result->GetStopReason()}");
+		message : String := result->GetError();
+		Check(message <> Nil & message->Has("no model"), "no model: the error says {$message}");
+	}
+
+	function : Names() ~ Nil {
+		model := ScriptedModel->New(Nil)->Add(AiReply->Say("done"));
+		refused := "";
+		try {
+			Doubled->Build(model);
+		}
+		on(e : System.Error) {
+			refused := e->GetMessage();
+		};
+		Check(refused->Has("two tools are named 'add'"), "two tool classes with one name: '{$refused}'");
+
+		single := Single->Build(model);
+		Check(single->Run("hi")->GetStopReason()->Equals("completed"), "distinct names build and run");
+
+		# outside a declaration, adding a name again still replaces the tool
+		registry := ToolRegistry->New();
+		registry->Add(AgentTools->CurrentTime());
+		registry->Add(AgentTools->CurrentTime());
+		Check(registry->Size() = 1, "a registry still replaces a tool of one name: {$registry->Size()}");
+	}
+
+	function : Bodies() ~ Nil {
+		url := Url->New("http://127.0.0.1:{$@port}/x");
+
+		UatMock->Mode(1);
+		response := HttpClient->New()->Get(url);
+		Check(response = Nil | response->GetCode() <> 200, "a Content-Length of 999999999999 is no reply");
+
+		UatMock->Mode(2);
+		response := HttpClient->New()->Get(url);
+		content : Byte[];
+		if(response <> Nil) {
+			content := response->GetContent();
+		};
+		if(content = Nil) {
+			Check(false, "a body of {$UatMock->Large()} bytes was not read");
+		}
+		else {
+			Check(content->Size() = UatMock->Large(), "the large body has {$content->Size()} bytes");
+			Check(content[0] = 'a' & content[content->Size() - 1] = 'z', "the large body's ends");
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		UatMock->New(server)->Execute(Nil);
+
+		Retries();
+		NoModel();
+		Names();
+		Bodies();
+
+		if(@failures > 0) {
+			"FAIL: ai_uat_limits_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_uat_limits_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

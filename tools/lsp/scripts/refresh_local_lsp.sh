@@ -47,11 +47,18 @@ for f in "$LSP_HOME"/bin/obr "$LSP_HOME"/bin/obd "$LSP_HOME"/lib/native/*; do
 	mkdir -p "$ASIDE/$(dirname "$rel")"
 	mv -f "$f" "$ASIDE/$rel" 2>/dev/null
 done
+# keep a copy of what the update writes over, so that a failed one can be undone whole
+for f in "$LSP_HOME"/lib/*.obl "$LSP_HOME"/lib/*.pem "$LSP_HOME"/lib/*.ini "$LSP_HOME"/objeck_lsp.obe "$LSP_HOME"/objk_apis.json; do
+	[ -f "$f" ] || continue
+	rel="${f#"$LSP_HOME"/}"
+	mkdir -p "$ASIDE/$(dirname "$rel")"
+	cp -p "$f" "$ASIDE/$rel"
+done
 
 if ! bash "$HERE/update_lsp.sh" "$1" "$HERE/../server" >> "$LOG" 2>&1; then
-	# put back what the update did not replace, so the next run does not delete the only copy
+	# put the old set back: a new runtime with old libraries does not start
 	(cd "$ASIDE" && find . -type f) | while read -r rel; do
-		[ -e "$LSP_HOME/$rel" ] || mv "$ASIDE/$rel" "$LSP_HOME/$rel"
+		mv -f "$ASIDE/$rel" "$LSP_HOME/$rel"
 	done
 	echo "  warning: the language server was not updated (see $LOG)"
 	exit 0

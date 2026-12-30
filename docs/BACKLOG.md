@@ -4,6 +4,43 @@ Known issues that do not block a release. Release blockers are silently wrong re
 valid code newly refused with no easy way around it. Everything else is listed here and worked off as other work
 goes on. Remove an entry in the change that fixes it.
 
+## Found in UAT (2026-12-29)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A chunked `Char[]` file read splits a character past U+FFFF that straddles the chunk's end (also in 2026.12.0; `DecodeCharRead`) | The character reads as U+FFFD and the text is one `Char` short | `ReadFile` or `ReadLine` |
+| `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
+| An untyped lambda for a generic class method's `(T) ~ Bool` is typed as `T`'s bound | A method of the type argument is refused | Write the lambda's type |
+| `FileReaderWriter->New` empties an existing file, and the documentation does not say so | The file's old content is gone | `FileReader` to read, `FileWriter->Append` to add |
+| A 32 MB or larger WebSocket frame is allocated on its 8-byte length before any of it arrives, up to 2 GB | A hostile server can make the client run out of memory | None |
+| A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
+| A custom `http` address with no key sends the request with no key, and a key with a line break inside is dropped | A 401 from the server where a CONFIG error was expected | Check the key |
+| `OpenAIModel` fails the reply when a tool's arguments are empty or not an object; `OpenAIChatModel` hands back `Nil` | The two adapters differ | None |
+| The MCP client reports a timeout or a dropped connection as `HTTP 0 from <url>` | An unclear message | None |
+| A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
+| An `McpService` given two methods of one name lists both and calls the second | The first cannot be called | Use different names |
+| `LocalTextModel->SetChatTemplate` returns false with `GetError` Nil for a template it cannot use | No reason is given | Check the template |
+| A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
+| `update_lsp.sh` copies over a running server, which macOS then kills | The editor's language server stops | Close the editor first |
+| A declared agent with `tools` but no `-lib mcp_agent` says only `Undefined class: 'API.MCP.McpAgentTools'` | An unclear compile error | Add `-lib mcp_agent` |
+| `VoiceSynthesizer->Speak` fails on a very long unbroken word, or with `SetMaxFrames` over about 600, with an ONNX Runtime error | The whole text is lost, good sentences too | `SetMaxFrames(500)`; break long words |
+| A failed `ModelStore->Add` or `Update` leaves an empty snapshot folder that `Remove` refuses | An entry of 0 bytes in `ModelCache->List` | Fetch again, then remove |
+| A lock file saved with a byte order mark is called damaged | `ModelStore` does not open a hand-edited file | Save without a BOM |
+| `TextClassifier->SetMaxLength` accepts more than the model's positions | Long texts then fail | Keep to the model's length |
+| `LocalTextModel->Generate(Nil)` answers, where `TextGenerator` refuses an empty prompt | An unexpected reply | Pass a prompt |
+| `AiLog->Save("")` leaves the log in a temporary file in the current folder | A file with conversation text stays behind; the error names it | Pass a path |
+| `ChatTemplate->SetDate(2026, 2, 30)` is accepted | A date that does not exist is written into the prompt | Pass a real date |
+| Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
+| `TextGenerator->New` of a folder that does not exist, and `TextTokenizer->New("")`, name the wrong problem | An unclear message | Check the path |
+| After a failed socket write, `GetLastError` is `Nil` or an older error | The reason for the failure is missing | Check `IsOK` and reconnect |
+| A string written to a socket after `Close` is dropped while `IsOK` still answers true | No error for data that never left | Do not write after `Close` |
+| A server's 413 reply reaches the client as "no valid HTTP status line" | The wrong reason for a refused upload | Send less |
+| `Get` returns `Nil` with a `Nil` `GetError` when the connection, TLS or a reply header fails | No reason to report | None |
+| The WebSocket client never answers the server's close frame | The server waits out its close timeout | Call `Close` |
+| A stalled reply body with a 5000 ms read timeout is given up after 10000 ms | A wait twice as long as set | Set half the wait |
+| The ONNX library cannot use a Hailo accelerator (no provider exists; LVS calls HailoRT itself with a compiled `.hef`). Deferred until after 2026.12.1 | Models on a Raspberry Pi 5 with a Hailo-10H run on the CPU | None |
+| `deploy_msys2-ucrt.sh` and `deploy_msys2-clang.sh` need the ONNX Runtime DirectML NuGet package, which a fresh clone does not hold; CI builds neither | The build stops at the ONNX stage with "no Windows ONNX Runtime import library" | Restore the package first |
+
 ## Compiler
 
 | Issue | What a user sees | Workaround |

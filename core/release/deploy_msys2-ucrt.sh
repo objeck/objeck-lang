@@ -24,7 +24,8 @@ if [ -n "$missing" ]; then
   echo "    mingw-w64-ucrt-x86_64-SDL2 mingw-w64-ucrt-x86_64-SDL2_image \\" >&2
   echo "    mingw-w64-ucrt-x86_64-SDL2_mixer mingw-w64-ucrt-x86_64-SDL2_ttf \\" >&2
   echo "    mingw-w64-ucrt-x86_64-mbedtls mingw-w64-ucrt-x86_64-nghttp2 \\" >&2
-  echo "    mingw-w64-ucrt-x86_64-lame mingw-w64-ucrt-x86_64-zlib" >&2
+  echo "    mingw-w64-ucrt-x86_64-lame mingw-w64-ucrt-x86_64-zlib \\" >&2
+  echo "    mingw-w64-ucrt-x86_64-unixodbc" >&2
   exit 1
 fi
 

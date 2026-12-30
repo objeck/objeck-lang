@@ -114,6 +114,11 @@ typedef SSIZE_T ssize_t;
 // running.
 [[noreturn]] void VmExit(int status);
 
+// Writes out what the program has printed or written and the C and C++ streams
+// still hold; defined in arch/memory.cpp. Called before a native library can run
+// teardown code, which may end the process with those buffers unwritten
+void FlushOutputStreams();
+
 // Native libraries the program loaded and has not unloaded; defined in
 // arch/memory.cpp beside the exit path that uses them. A library is recorded once
 // its load_lib has run and forgotten when DllProxy->Unload releases it.

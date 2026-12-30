@@ -389,6 +389,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@tools : Vector<AgentTool>;
 		@allowed : Vector<String>;
 		@denied : Vector<String>;
+		@declaring : Bool;
+		@declared : Vector<String>;   # the names added while an agent declaration listed its tools
 
 		#~
 		Constructor
@@ -397,6 +399,15 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 			@tools := Vector->New()<AgentTool>;
 			@allowed := Vector->New()<String>;
 			@denied := Vector->New()<String>;
+			@declared := Vector->New()<String>;
+		}
+
+		#~
+		While this is on, two tools of one name are an error, not a replacement
+		@hidden
+		~#
+		method : public : Declaring(declaring : Bool) ~ Nil {
+			@declaring := declaring;
 		}
 
 		#~
@@ -405,6 +416,15 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@return self for chaining
 		~#
 		method : public : Add(tool : AgentTool) ~ ToolRegistry {
+			if(@declaring) {
+				each(name in @declared) {
+					if(name->Equals(tool->GetName())) {
+						System.Runtime->Raise(System.Error->New("two tools are named '{$name}': a name belongs to one tool"));
+					};
+				};
+				@declared->AddBack(tool->GetName());
+			};
+
 			i := 0;
 			while(i < @tools->Size()) {
 				if(@tools->Get(i)->GetName()->Equals(tool->GetName())) {
@@ -2837,6 +2857,28 @@ scope->GetStepsUsed()->PrintLine();
 	}
 
 	# milliseconds since a run began; read by the loop thread only
+	# a run that was cancelled, or a model call out of time, waits for no more retries
+	class : private : AgentHalt implements API.AI.AiHalt {
+		@token : AgentCancel;
+		@clock : AgentClock;
+		@started : Int;
+		@limit : Int;
+
+		New(token : AgentCancel, clock : AgentClock, limit : Int) {
+			@token := token;
+			@clock := clock;
+			@started := clock->Ms();
+			@limit := limit;
+		}
+
+		method : public : IsHalted() ~ Bool {
+			if(@token->IsCancelled()) {
+				return true;
+			};
+			return @limit > 0 & @clock->Ms() - @started >= @limit;
+		}
+	}
+
 	class : private : AgentClock {
 		@began : Int;
 
@@ -3041,6 +3083,7 @@ scope->GetStepsUsed()->PrintLine();
 		@conversation : AiConversation;
 		@tools : Vector<AgentTool>;
 		@recorder : AiLog;
+		@halt : API.AI.AiHalt;
 		@scope : AgentScope;
 		@thread_id : Int;
 		@late_start_ms : static : Int;
@@ -3105,6 +3148,11 @@ scope->GetStepsUsed()->PrintLine();
 			return @self;
 		}
 
+		method : public : Halting(halt : API.AI.AiHalt) ~ AgentWorker {
+			@halt := halt;
+			return @self;
+		}
+
 		# the log the agent writes this model call to, or Nil
 		method : public : Recorded(recorder : AiLog) ~ AgentWorker {
 			@recorder := recorder;
@@ -3165,7 +3213,7 @@ scope->GetStepsUsed()->PrintLine();
 					text := @tool->InvokeWith(@arguments, @cancel);
 				}
 				else if(@kind = 1) {
-					reply := @model->Generate(AgentTool->Request(@conversation, @tools)->SetRecorder(@recorder));
+					reply := @model->Generate(AgentTool->Request(@conversation, @tools)->SetRecorder(@recorder)->SetHalt(@halt));
 					@slot->SetAnswered(reply);
 					@slot->SetRetries(reply->GetAttempts() - 1);
 					@slot->SetRefused(AgentWorker->Final(reply));
@@ -3871,6 +3919,10 @@ result->GetText()->PrintLine();
 
 		method : RunBody(prompt : String) ~ AgentResult {
 			result := AgentResult->New();
+			if(@model = Nil) {
+				result->Finish("", "error", "the agent has no model: AiModels->Open gives Nil for a provider name it does not know");
+				return result;
+			};
 			@conversation->AddUser(prompt);
 
 			@replaying := @tape <> Nil & @tape->IsReplaying();
@@ -4429,7 +4481,8 @@ result->GetText()->PrintLine();
 				else if(@bounded_model) {
 					slot := AgentSlot->New();
 					Reap();
-					worker := AgentWorker->New(slot)->ForModel(@model, Snapshot(), tools)->Recorded(@tape)->Under(@scope);
+					worker := AgentWorker->New(slot)->ForModel(@model, Snapshot(), tools)->Recorded(@tape)->Under(@scope)
+						->Halting(AgentHalt->New(@token, @clock, limit));
 					worker->Execute(Nil);
 					how : String;
 					try {
@@ -4469,7 +4522,8 @@ result->GetText()->PrintLine();
 					};
 				}
 				else {
-					reply := @model->Generate(AgentTool->Request(@conversation, tools)->SetRecorder(@tape));
+					halt := AgentHalt->New(@token, @clock, limit);
+					reply := @model->Generate(AgentTool->Request(@conversation, tools)->SetRecorder(@tape)->SetHalt(halt));
 					answered := reply;
 					http_retries := reply->GetAttempts() - 1;
 					refused := AgentWorker->Final(reply);
@@ -5957,37 +6011,7 @@ result->GetText()->PrintLine();
 				if(type_of <> JsonElement->JsonType->NUMBER) {
 					return false;
 				};
-				return IsWhole(value->GetValue());
-			};
-			return true;
-		}
-
-		#~
-		Tests whether the text of a number is a whole number
-		@param text the number as written
-		@return true for 3, 3.0 and 3e2, false for 3.5 or Nil
-		~#
-		# 3, 3.0 and 3e2 are whole numbers; 3.5 is not
-		function : IsWhole(text : String) ~ Bool {
-			if(text = Nil) {
-				return false;
-			};
-
-			if(text->Has('e') | text->Has('E')) {
-				return true;
-			};
-
-			dot := text->Find('.');
-			if(dot < 0) {
-				return true;
-			};
-
-			i := dot + 1;
-			while(i < text->Size()) {
-				if(text->Get(i) <> '0') {
-					return false;
-				};
-				i += 1;
+				return value->IsWholeInt();
 			};
 			return true;
 		}

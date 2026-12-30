@@ -21,7 +21,10 @@
 #     batch capped at 1, and the result still right;
 #   - batch sizes 1, 3 and 8 and a shuffled order give identical rows, and a
 #     second run gives the same bits;
-#   - a missing model, a missing vocabulary, an encoding of the wrong length.
+#   - a missing model, a missing vocabulary, an encoding of the wrong length;
+#   - a Nil text is refused, not embedded as "";
+#   - a run that fails says so, whatever failed earlier in the program;
+#   - a closed embedder says it is not open, and one that did not open keeps its reason.
 #
 # The models are found relative to the working directory, which every runner
 # sets to this directory.
@@ -89,6 +92,9 @@ class LocalModelsEmbedder {
 		NoPoolerModel();
 		FixedModel();
 		Refusals();
+		NilTexts();
+		FailedRun();
+		Closed();
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -376,6 +382,94 @@ class LocalModelsEmbedder {
 		Check("Close twice is safe", true);
 		embedder->Close();
 		Check("a closed embedder refuses", <>embedder->IsOpen() & embedder->Embed(["hello"]) = Nil);
+	}
+
+	# --- calls that are refused, and say why ---
+
+	method : Cpu(model : String) ~ BertEmbedder {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		return BertEmbedder->New(model, @tokenizer, 8, config);
+	}
+
+	method : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"  got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Check(name, found);
+	}
+
+	method : NilTexts() ~ Nil {
+		embedder := Cpu("data/bert/tiny_bert.onnx");
+		texts := String->New[3];
+		texts[0] := "hello";
+		texts[2] := "world";
+		Check("a Nil text in a batch is refused", embedder->Embed(texts) = Nil);
+		Says("and named", embedder->GetError(), "text 1 is Nil");
+		Check("so is a batch of one Nil", embedder->Embed(String->New[1], BertEmbedder->Pooling->MEAN) = Nil);
+		Says("and it is named too", embedder->GetError(), "text 0 is Nil");
+
+		texts[1] := "";
+		rows := embedder->Embed(texts);
+		Check("an empty text is still embedded", rows <> Nil & embedder->GetError() = Nil);
+		embedder->Close();
+	}
+
+	# A vocabulary with a word the model has no row for: the run itself fails
+	method : FailedRun() ~ Nil {
+		folder := "embedder_vocab_{$Runtime->GetProcessId()}";
+		System.IO.Filesystem.Directory->Create(folder);
+		path := "{$folder}/vocab.txt";
+		text := System.IO.Filesystem.FileReader->ReadFile("data/bert/vocab.txt")->Trim();
+		System.IO.Filesystem.FileWriter->WriteFile(path, "{$text}\nzyzzyva\n");
+		longer := WordPieceTokenizer->New(path);
+		System.IO.Filesystem.File->Delete(path);
+		System.IO.Filesystem.Directory->Delete(folder);
+		Check("the longer vocabulary loads", longer->IsLoaded());
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		# an earlier failure, of another embedder, that this one's reason must not repeat
+		earlier := BertEmbedder->New("data/bert/tiny_bert.onnx", "data/bert/no_such_vocab.txt", 8);
+		Says("an earlier embedder fails on its vocabulary", earlier->GetError(), "vocabulary");
+
+		embedder := BertEmbedder->New("data/bert/tiny_bert.onnx", longer, 8, config);
+		Check("an id past the model: the run fails", embedder->IsOpen() & embedder->Embed(["zyzzyva"]) = Nil);
+		error := embedder->GetError();
+		Check("it says the run failed and where the reason is: {$error}",
+			error <> Nil & error->Has("the model run failed") & error->Has("standard error"));
+		Check("and nothing of the earlier failure", error <> Nil & <>error->Has("vocabulary") & <>error->EndsWith("Nil"));
+		Check("the embedder still embeds words the model has", embedder->Embed(["hello"]) <> Nil & embedder->GetError() = Nil);
+		embedder->Close();
+
+		layers := BertEmbedder->New("data/bert/tiny_bert_layers.onnx", longer, 8, config);
+		Check("the same with hidden layers", layers->IsOpen() &
+			layers->Embed(["zyzzyva"], BertEmbedder->Pooling->MEAN, BertEmbedder->Layers->SUM_LAST_4) = Nil);
+		Says("the same reason", layers->GetError(), "the model run failed; ONNX Runtime's reason is on standard error");
+		layers->Close();
+	}
+
+	method : Closed() ~ Nil {
+		embedder := Cpu("data/bert/tiny_bert.onnx");
+		Check("before Close it embeds", embedder->Embed(["hello"]) <> Nil & embedder->GetError() = Nil);
+		embedder->Close();
+		Check("after Close, Embed gives Nil", embedder->Embed(["hello"]) = Nil);
+		Says("and says why", embedder->GetError(), "not open");
+
+		embedder := Cpu("data/bert/tiny_bert.onnx");
+		encodings := Encode(["hello"], 8);
+		embedder->Close();
+		Check("after Close, EmbedEncoded gives Nil", embedder->EmbedEncoded(encodings) = Nil);
+		Says("and says why too", embedder->GetError(), "not open");
+
+		missing := Cpu("data/bert/no_such_model.onnx");
+		Check("one that did not open gives Nil", missing->Embed(["hello"]) = Nil);
+		Says("and keeps the reason it did not open", missing->GetError(), "did not open");
+		missing->Close();
 	}
 
 	# --- the DistilBERT shape: no token types, no pooler ---

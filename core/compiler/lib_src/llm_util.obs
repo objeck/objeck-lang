@@ -2116,23 +2116,6 @@ each(i : errors) { errors->Get(i)->ToString()->PrintLine(); };   # /id: expected
 		}
 
 		#~
-		Tells whether a number has no fractional part
-		@param value a JSON number
-		@return true if its text has no point or exponent, or its value is a whole number
-		~#
-		method : IsIntegral(value : JsonElement) ~ Bool {
-			text := value->GetValue();
-			if(text = Nil) {
-				return false;
-			};
-			if(<>(text->Has('.') | text->Has('e') | text->Has('E'))) {
-				return true;
-			};
-			f := value->GetFloat();
-			return f = Float->Floor(f);
-		}
-
-		#~
 		Tests a value against a schema type name
 		@param name a schema type, where integer means a whole number
 		@param value the value
@@ -2141,7 +2124,7 @@ each(i : errors) { errors->Get(i)->ToString()->PrintLine(); };   # /id: expected
 		method : TypeMatches(name : String, value : JsonElement) ~ Bool {
 			actual := TypeName(value);
 			if(name->Equals("integer")) {
-				return actual->Equals("number") & IsIntegral(value);
+				return actual->Equals("number") & value->IsWholeInt();
 			};
 			return name->Equals(actual);
 		}

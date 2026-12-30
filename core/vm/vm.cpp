@@ -177,7 +177,9 @@ int Execute(int argc, const char* argv[], size_t gc_threshold)
       // The program is over and no other VM thread runs: stop the threads the
       // native libraries started before the return from main runs exit() (see
       // UnloadNativeLibrariesAtExit). With a VM thread still live it is skipped,
-      // as that thread may be inside one of those libraries.
+      // as that thread may be inside one of those libraries. What the program printed
+      // goes out first: a library's teardown may end the process (FlushOutputStreams)
+      FlushOutputStreams();
       UnloadNativeLibrariesAtExit();
     }
 

@@ -14,11 +14,39 @@
 
 #include "../../../core/vm/lib_api.h"
 
+// run_vm_flag_tests.py section 49: a library that ends the process while the process is
+// taking it down, as a driver's runtime may, with status 0. This object's destructor runs
+// during that teardown -- on Windows when the DLL is unloaded, on POSIX inside exit() --
+// both before the C runtime writes out what is still buffered
+namespace {
+  struct EndInTeardown {
+    bool armed = false;
+
+    ~EndInTeardown() {
+      if(armed) {
+#ifdef _WIN32
+        TerminateProcess(GetCurrentProcess(), 0);
+#else
+        _exit(0);
+#endif
+      }
+    }
+  };
+  EndInTeardown end_in_teardown;
+}
+
 extern "C" {
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void load_lib(VMContext& context) {
+  }
+
+#ifdef _WIN32
+  __declspec(dllexport)
+#endif
+  void callback_end_in_teardown(VMContext& context) {
+    end_in_teardown.armed = true;
   }
 
 #ifdef _WIN32

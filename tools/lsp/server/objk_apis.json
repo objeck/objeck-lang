@@ -2209,9 +2209,6 @@
 				"IsType": {
 					"descriptions": ["**Tests a value against one JSON Schema type name. An unknown name accepts everything**\n\n```function : IsType(name:String, value:JsonElement) ~ Bool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: Bool"]
 				},
-				"IsWhole": {
-					"descriptions": ["**Tests whether the text of a number is a whole number**\n\n```function : IsWhole(text:String) ~ Bool```\n\n\n\ntext: String\n\nreturn: Bool"]
-				},
 				"NoReply": {
 					"descriptions": ["**Says whether a model call gave the loop nothing to go on with: it failed. An answer the provider withheld (a REFUSED failure whose stop reason is \"filtered\") is a reply all the same: the loop ends the run on it, with its text, and does not ask again.**\n\n```function : NoReply(reply:AiReply) ~ Bool```\n\n\n\nreply: AiReply\n\nreturn: Bool"]
 				},
@@ -3383,9 +3380,6 @@
 				},
 				"Fail": {
 					"descriptions": ["**Records a validation error, unless the error limit has been reached**\n\n```method : private : Fail(path:String, keyword:String, message:String) ~ Nil```\n\n\n\npath: String\n\nkeyword: String\n\nmessage: String\n\nreturn: Nil"]
-				},
-				"IsIntegral": {
-					"descriptions": ["**Tells whether a number has no fractional part**\n\n```method : private : IsIntegral(value:JsonElement) ~ Bool```\n\n\n\nvalue: JsonElement\n\nreturn: Bool"]
 				},
 				"IsValid": {
 					"descriptions": ["**Tells whether a value is valid**\n\n```method : public : IsValid(value:JsonElement) ~ Bool```\n\n\n\nvalue: JsonElement\n\nreturn: Bool"]
@@ -4609,7 +4603,7 @@
 					"descriptions": ["**Whether the model opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token; a text model is refused with it. A \"model\" that names a decoder taking input_ids, in a folder with vision graphs, opens that text model, and no vision file is looked for. With no session option, a graph that does not open on the default provider is opened on the CPU.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder (a vision-language model's decoder); every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime). A vision-language model also takes \"description\", a model description in place of objeck_model.json, and \"kv_cache\" set to \"off\", which runs the whole sequence for every token; a text model is refused with it. A \"model\" that names a decoder taking input_ids, in a folder with vision graphs, opens that text model, and no vision file is looked for. With no session option, a graph that does not open on the default provider is opened on the CPU. On macOS a model runs on the CPU unless the settings ask for CoreML, with \"ep\" set to \"coreml\" or with a setting of CoreML's: CoreML opens some decoders it then fails to run.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"RenderChat": {
 					"descriptions": ["**What the chat template writes for a conversation: the prompt Chat and Stream give the model, with the start of the reply. No tokens are made and the model does not run.**\n\n```method : public : RenderChat(chat:ChatPrompt) ~ String```\n\n\n\nchat: ChatPrompt\n\nreturn: String"]
@@ -10174,6 +10168,9 @@
 				},
 				"IsNull": {
 					"descriptions": ["**Checks for 'null' JSON value**\n\n```method : public : IsNull() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nelem := Data.JSON.JsonParser->TextToElement(\"null\");\nif(elem->IsNull()) {\n  \"Null value\"->PrintLine();\n};\n```", "**Checks for 'null' JSON value**\n\n```function : IsNull(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsWholeInt": {
+					"descriptions": ["**Tests whether the value is a whole number that fits an Int: 3, 3.0 and 3e2 are, 3.5, 1.5e0 and 9223372036854775808 are not**\n\n```method : public : IsWholeInt() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"MatchType": {
 					"descriptions": ["**Checks a node's type**\n\n```function : MatchType(elem:JsonElement, type:JsonElement-&gt;JsonType) ~ Bool```\n\n\n\nelem: JsonElement\n\ntype: JsonElement-&gt;JsonType\n\nreturn: Bool"]
@@ -37620,6 +37617,7 @@
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
 		"Credentials": ["API.AI.AiRest", "API.AI.OpenAIModel"],
+		"Declaring": ["API.Agent.ToolRegistry"],
 		"Decode": ["API.LocalModels.ImagePreprocessor"],
 		"DecodePart": ["API.LocalModels.TextTokenizer"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
@@ -37652,6 +37650,7 @@
 		"GetFirstLookDone": ["API.Agent.Agent"],
 		"GetGraphNames": ["API.LocalModels.PoseEstimator"],
 		"GetGuessed": ["API.AI.AiReply"],
+		"GetHalt": ["API.AI.AiRequest"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
 		"GetItem": ["API.AI.AiMessage"],
@@ -37851,6 +37850,7 @@
 		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply"],
 		"SetErrors": ["System.AI.Posterior"],
 		"SetHalf": ["API.LocalModels.ClassScores"],
+		"SetHalt": ["API.AI.AiRequest"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetItem": ["API.AI.AiMessage"],

@@ -1960,7 +1960,7 @@ obj->ToString()->PrintLine();
 				# whatever the processor's conversion leaves. Text that is not a
 				# JSON number (an element built by hand) keeps the float parse.
 				if(@type = JsonType->NUMBER & (@value->Has('.') | @value->Has('e') | @value->Has('E'))) {
-					exact := Int->New[1];
+					exact := Int->New[2];
 					if(TruncateNumber(@value, exact)) {
 						return exact[0];
 					};
@@ -1974,7 +1974,8 @@ obj->ToString()->PrintLine();
 
 		# Truncates a number spelled -?digits(.digits)?([eE][+-]?digits)? toward zero without
 		# leaving integer arithmetic. The result goes in result[0]; it is 0 when the value does
-		# not fit 64 bits, which is what String->ToInt() answers for an integer spelling. False,
+		# not fit 64 bits, which is what String->ToInt() answers for an integer spelling. result[1]
+		# is 1 only when the number is whole and fits, so result[0] is its exact value. False,
 		# and nothing stored, when the text is not such a number.
 		function : TruncateNumber(text : String, result : Int[]) ~ Bool {
 			chars := text->ToCharArray();
@@ -2066,6 +2067,7 @@ obj->ToString()->PrintLine();
 			};
 			result[0] := 0;
 			if(first = count) {
+				result[1] := 1;
 				return true;
 			};
 
@@ -2094,14 +2096,41 @@ obj->ToString()->PrintLine();
 				value -= digit;
 			};
 
+			# whole when every digit the exponent left after the point is a zero
+			whole_number := true;
+			for(k := first + whole; k < count; k += 1;) {
+				if(digits[k] <> '0') {
+					whole_number := false;
+				};
+			};
+
 			if(negative) {
 				result[0] := value;
 			}
 			else if(value <> lowest) {
 				result[0] := value * -1;
+			}
+			else {
+				whole_number := false;
+			};
+			if(whole_number) {
+				result[1] := 1;
 			};
 
 			return true;
+		}
+
+		#~
+		Tests whether the value is a whole number that fits an Int: 3, 3.0 and 3e2 are, 3.5, 1.5e0 and
+		9223372036854775808 are not
+		@return true when GetInt() gives the number's exact value
+		~#
+		method : public : IsWholeInt() ~ Bool {
+			if(@type <> JsonType->NUMBER | @value = Nil) {
+				return false;
+			};
+			exact := Int->New[2];
+			return TruncateNumber(@value, exact) & exact[1] = 1;
 		}
 
 		# true if there is a character at 'i' and it is a decimal digit
