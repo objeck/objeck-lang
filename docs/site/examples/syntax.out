@@ -1,0 +1,8 @@
+$ obc -src syntax.obs
+$ obr syntax.obe
+total: 6
+0=3
+1=1
+2=2
+cats: 2
+Ada

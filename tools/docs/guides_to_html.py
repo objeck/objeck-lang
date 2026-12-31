@@ -1048,6 +1048,12 @@ def rechrome(name, text, version, release):
     return shell(name, html.unescape(short), desc, inner.strip("\n"))
 
 
+def llms_txt(version):
+    """docs/web/llms.txt, the primer for coding assistants: docs/site/llms.md with the tested samples in it."""
+    text = read(os.path.join(ROOT, "docs", "site", "llms.md")).replace("{{version}}", version)
+    return re.sub(r"\{\{example:(\w+)\}\}", lambda m: example_md(m.group(1)), text)
+
+
 def readme_hero():
     """README.md with the tested hero sample (docs/site/examples/tool) written between its markers."""
     path = os.path.join(ROOT, "README.md")
@@ -1088,6 +1094,15 @@ def main():
             with open(target, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text_out)
             print("wrote", name)
+    llms = os.path.join(ROOT, "docs", "web", "llms.txt")
+    want = llms_txt(version)
+    if not os.path.exists(llms) or read(llms) != want:
+        if check:
+            stale.append("llms.txt")
+        else:
+            with open(llms, "w", encoding="utf-8", newline="\n") as f:
+                f.write(want)
+            print("wrote llms.txt")
     readme = os.path.join(ROOT, "README.md")
     want = readme_hero()
     if check:

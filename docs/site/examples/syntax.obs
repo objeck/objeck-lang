@@ -1,0 +1,51 @@
+use Collection;
+
+interface Named {
+  method : virtual : public : Name() ~ String;
+}
+
+class Cat implements Named {
+  @name : String;
+
+  New(name : String) { @name := name; }
+
+  method : public : Name() ~ String { return @name; }
+}
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    # ':=' assigns, '=' compares, '<>' is not equal, '&' is and, '|' is or
+    total := 0;
+    numbers := [3, 1, 2];
+    each(number in numbers) {
+      total += number;
+    };
+
+    if(total = 6 & numbers->Size() <> 0) {
+      "total: {$total}"->PrintLine();
+    }
+    else {
+      "unexpected"->PrintLine();
+    };
+
+    for(i := 0; i < numbers->Size(); i += 1;) {
+      "{$i}={$(numbers[i])}"->PrintLine();
+    };
+
+    left := 2;
+    while(left > 0) {
+      left -= 1;
+    };
+
+    # collections hold objects, so box an Int as IntRef
+    counts := Map->New()<String, IntRef>;
+    counts->Insert("cats", IntRef->New(2));
+    found := counts->Find("cats");
+    if(found <> Nil) {
+      "cats: {$(found->Get())}"->PrintLine();
+    };
+
+    pet : Named := Cat->New("Ada");
+    pet->Name()->PrintLine();
+  }
+}

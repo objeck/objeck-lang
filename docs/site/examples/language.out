@@ -1,0 +1,4 @@
+$ obc -src language.obs
+$ obr language.obe
+40: open
+no order

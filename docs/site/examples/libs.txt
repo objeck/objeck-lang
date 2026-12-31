@@ -1,7 +1,9 @@
 # name = the -lib list the sample compiles with (empty: none)
 hello =
+syntax =
 shapes =
 lambdas =
+language =
 json = json
 threads = concurrent
 query = query,misc,net,json,regex,xml,csv,cipher

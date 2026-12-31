@@ -16,6 +16,7 @@ web/
 ├── docs.html, doc_*.html  # Documentation index and pages, from the Markdown in DOCS
 ├── guides.html, guide_*.html  # The guides, from docs/guides
 ├── getting_started.html, ai_guide.html, readme.html   # hand-written, wrapped by the generator
+├── llms.txt                   # primer for coding assistants, generated from docs/site/llms.md
 ├── favicon.ico, robots.txt
 └── style/                 # site.css (the style sheet), site.js (menu button), logos, favicon,
                            # social-card.png (link previews; tools/docs/make_social_card.py)

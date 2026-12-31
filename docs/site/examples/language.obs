@@ -1,0 +1,43 @@
+use Collection;
+
+enum Status { Open, Paid, Void }
+
+class Order {
+  @total : Int;
+  @status : Status;
+
+  New(total : Int, status : Status) {
+    @total := total;
+    @status := status;
+  }
+
+  method : public : GetTotal() ~ Int { return @total; }
+
+  method : public : Label() ~ String {
+    # leave a case out and this does not compile
+    return match @status {
+      Status->Open => "open",
+      Status->Paid => "paid",
+      Status->Void => "void"
+    };
+  }
+}
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    orders := Vector->New()<Order>;
+    orders->AddBack(Order->New(40, Status->Open));
+    orders->AddBack(Order->New(7, Status->Paid));
+
+    # a generic collection and a closure
+    large := orders->Filter(\(Order) ~ Bool : (o) => o->GetTotal() > 10);
+    each(order in large) {
+      "{$order->GetTotal()}: {$order->Label()}"->PrintLine();
+    };
+
+    # ?-> stops at Nil and ?? gives the default
+    missing : Order;
+    text := missing?->Label() ?? "no order";
+    text->PrintLine();
+  }
+}

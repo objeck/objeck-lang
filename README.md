@@ -4,11 +4,12 @@
     <img src="core/lib/code_doc/templates/resources/objeck-logo.png" height="80" alt="Objeck">
   </picture>
   
-  <a href="https://www.objeck.org"><img src="docs/web/images/objeck-hero.svg" width="100%" alt="Object-oriented, functional and fast: an open source programming language. Nicknamed Gila: a pixel-art Gila monster curls around a gold dot, with mountains and the Denver skyline behind."/></a>
+  <a href="https://www.objeck.org"><img src="docs/web/images/objeck-hero.svg" width="720" alt="Object-oriented, functional and fast: an open source programming language. Nicknamed Gila: a pixel-art Gila monster curls around a gold dot, with mountains and the Denver skyline behind."/></a>
 </p>
 
 <p align="center">
 <strong>An agentic language and runtime</strong><br/>
+A general-purpose, statically typed language, object-oriented and functional, with its own compiler and JIT VM.<br/>
 Tools, agents, MCP and local models are built in.
 </p>
 
@@ -80,16 +81,26 @@ Hello, Ada
 
 Serve it to Claude Code, Claude Desktop or any MCP client with `obr --mcp tool.obe`. Then call servers through typed clients, run agents with budgets, cancel and approval, bound a block of code with `AgentScope`, and use local models through Ollama with no key. Every program on the [Agents page](https://www.objeck.org/agents.html) was compiled and run; the output is what it printed.
 
+### Building with AI? Start here
+
+| Give a model your functions | Serve tools over MCP | Run models your way |
+| :-- | :-- | :-- |
+| Add `@tool` to a doc comment, hand the class to an agent, and set what it may spend. | `obr --mcp` turns a program into an MCP server for Claude Code, Claude Desktop or any MCP client. | Anthropic, OpenAI and Gemini, Ollama with no key, or ONNX on your own machine. |
+| [Agent guide](docs/libraries/agent.md) | [MCP guide](docs/libraries/mcp.md) | [AI APIs](docs/libraries/ai_api.md) and [local models](docs/libraries/local_models.md) |
+
+Nothing to install: open the [playground](https://playground.objeck.org), change a demo and run it.
+Using a coding assistant? Give it [llms.txt](docs/web/llms.txt), a short primer whose examples are all tested.
+
 ## Why Objeck?
 
 **Built for agents, and for modern development:**
+- 🔧 **The language**: classes, interfaces, generics, closures, inferred types, `match` that must cover every case, `?->` and `??` for `Nil`, threads, reflection, serialization
 - 🤖 **Agents built in** (programs where an AI model calls your code): `@tool`/`@resource`/`@prompt` declarations, `obr --mcp` servers, typed MCP clients, budgets, cancel and approval, `AgentScope`, actors with supervision, telemetry
 - 🏠 **Local or hosted models**: Ollama (no key), Anthropic, OpenAI, Gemini, ONNX, OpenCV — no third-party packages
 - 🚀 **JIT-compiled** for performance (ARM64/AMD64)
 - 🌐 **Network-complete**: HTTP/1.1 · HTTP/2 · HTTP/3/QUIC · WebSocket · DTLS — all standard library
 - 💻 **Developer-friendly**: REPL shell, LSP plugins for VSCode/Sublime/Kate, DAP debugger
 - 🌍 **Cross-platform**: Linux, macOS, Windows (x64 + ARM64, including 64-bit Raspberry Pi)
-- 🔧 **Full-featured**: Threads, generics, closures, reflection, serialization
 
 **Perfect for:**
 AI/ML prototyping • Computer vision • Web services • Real-time applications • Game development

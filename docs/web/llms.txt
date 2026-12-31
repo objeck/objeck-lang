@@ -1,0 +1,370 @@
+# Objeck
+
+> Objeck is a general-purpose, statically typed language, object-oriented and functional, with its own compiler
+> (`obc`) and JIT virtual machine (`obr`). Tools, agents, MCP and local models are built in. This page is a primer
+> for coding assistants; every program below is compiled and run by the project's tests. Version 2026.12.1.
+
+## Compile and run
+
+Source files end in `.obs`. `obc -src prog.obs -dest prog.obe` compiles, `obr prog.obe` runs. A program that uses
+a library beyond the standard ones names it with `-lib` (the command line under each example shows the list).
+Every program starts at `function : Main(args : String[]) ~ Nil` in some class.
+
+## Syntax that differs from other languages
+
+- `:=` assigns, `=` compares, `<>` is not equal; `&` is and, `|` is or. `<>x` is not x.
+- Statements end with `;`, and so does a closing brace of `if`, `while`, `for` and `each`: `};`.
+- `->` calls methods and functions: `value->ToString()->PrintLine();`.
+- `function` belongs to the class, `method` to an instance. The return type follows `~`.
+- `New` is the constructor, `Name->New(...)` creates an object, `@name` is a field.
+- `# line comment`, `#~ block comment ~#`. `"{$value}"` and `"{$(expression)}"` interpolate.
+- The `for` header has three statements, each ending with `;`: `for(i := 0; i < n; i += 1;)`.
+- Collections hold objects: box `Int` as `IntRef`, `Float` as `FloatRef`.
+- `label` is a reserved word.
+
+## Syntax tour
+
+```objeck
+use Collection;
+
+interface Named {
+  method : virtual : public : Name() ~ String;
+}
+
+class Cat implements Named {
+  @name : String;
+
+  New(name : String) { @name := name; }
+
+  method : public : Name() ~ String { return @name; }
+}
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    # ':=' assigns, '=' compares, '<>' is not equal, '&' is and, '|' is or
+    total := 0;
+    numbers := [3, 1, 2];
+    each(number in numbers) {
+      total += number;
+    };
+
+    if(total = 6 & numbers->Size() <> 0) {
+      "total: {$total}"->PrintLine();
+    }
+    else {
+      "unexpected"->PrintLine();
+    };
+
+    for(i := 0; i < numbers->Size(); i += 1;) {
+      "{$i}={$(numbers[i])}"->PrintLine();
+    };
+
+    left := 2;
+    while(left > 0) {
+      left -= 1;
+    };
+
+    # collections hold objects, so box an Int as IntRef
+    counts := Map->New()<String, IntRef>;
+    counts->Insert("cats", IntRef->New(2));
+    found := counts->Find("cats");
+    if(found <> Nil) {
+      "cats: {$(found->Get())}"->PrintLine();
+    };
+
+    pet : Named := Cat->New("Ada");
+    pet->Name()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src syntax.obs
+$ obr syntax.obe
+total: 6
+0=3
+1=1
+2=2
+cats: 2
+Ada
+```
+
+## Enums, match, closures and Nil
+
+```objeck
+use Collection;
+
+enum Status { Open, Paid, Void }
+
+class Order {
+  @total : Int;
+  @status : Status;
+
+  New(total : Int, status : Status) {
+    @total := total;
+    @status := status;
+  }
+
+  method : public : GetTotal() ~ Int { return @total; }
+
+  method : public : Label() ~ String {
+    # leave a case out and this does not compile
+    return match @status {
+      Status->Open => "open",
+      Status->Paid => "paid",
+      Status->Void => "void"
+    };
+  }
+}
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    orders := Vector->New()<Order>;
+    orders->AddBack(Order->New(40, Status->Open));
+    orders->AddBack(Order->New(7, Status->Paid));
+
+    # a generic collection and a closure
+    large := orders->Filter(\(Order) ~ Bool : (o) => o->GetTotal() > 10);
+    each(order in large) {
+      "{$order->GetTotal()}: {$order->Label()}"->PrintLine();
+    };
+
+    # ?-> stops at Nil and ?? gives the default
+    missing : Order;
+    text := missing?->Label() ?? "no order";
+    text->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src language.obs
+$ obr language.obe
+40: open
+no order
+```
+
+## Classes and virtual methods
+
+```objeck
+use Collection;
+
+class Shape {
+  method : virtual : public : Area() ~ Float;
+}
+
+class Circle from Shape {
+  @r : Float;
+  New(r : Float) { Parent(); @r := r; }
+  method : public : Area() ~ Float { return Float->Pi() * @r * @r; }
+}
+
+class Square from Shape {
+  @s : Float;
+  New(s : Float) { Parent(); @s := s; }
+  method : public : Area() ~ Float { return @s * @s; }
+}
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    shapes := Vector->New()<Shape>;
+    shapes->AddBack(Circle->New(1.5));
+    shapes->AddBack(Square->New(2.0));
+    each(i : shapes) {
+      area := shapes->Get(i)->Area();
+      "{$area:.2}"->PrintLine();
+    };
+  }
+}
+```
+
+```text
+$ obc -src shapes.obs
+$ obr shapes.obe
+7.07
+4.00
+```
+
+## Lambdas
+
+```objeck
+use Collection;
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    words := Vector->New()<String>;
+    words->AddBack("compiler");
+    words->AddBack("jit");
+    words->AddBack("collector");
+
+    lengths := words->Map(\(String) ~ IntRef : (w) => IntRef->New(w->Size()));
+    each(i : words) {
+      "{$(words->Get(i))}: {$(lengths->Get(i)->Get())}"->PrintLine();
+    };
+
+    triple := \(Int) ~ Int : (x) => x * 3;
+    triple(14)->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src lambdas.obs
+$ obr lambdas.obe
+compiler: 8
+jit: 3
+collector: 9
+42
+```
+
+## JSON
+
+```objeck
+use Data.JSON;
+
+class Main {
+  function : Main(args : String[]) ~ Nil {
+    root := JsonParser->TextToElement("{\"name\": \"Ada\", \"langs\": [\"en\", \"fr\"], \"age\": 36}");
+    name := root->Get("name")->GetString();
+    age := root->Get("age")->GetInt();
+    "{$name} is {$age}"->PrintLine();
+
+    doc := JsonElement->New(JsonElement->JsonType->OBJECT);
+    doc->Insert("ok", true);
+    doc->Insert("count", 3);
+    doc->ToString()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src json.obs -lib json
+$ obr json.obe
+Ada is 36
+{"count":3,"ok":true}
+```
+
+## A tool served over MCP
+
+A doc comment with `@tool` declares a tool, and the schema comes from the parameter types.
+`obr --mcp tool.obe` serves it to any MCP client.
+
+```objeck
+use API.MCP, Data.JSON;
+
+class Tools {
+  #~
+  Greet a person.
+  @tool
+  @readonly
+  @param name who to greet
+  ~#
+  function : Greet(name : String) ~ String {
+    return "Hello, {$name}";
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    server := McpService->New("greeter", "1.0.0");
+    Tools->McpTools(server);
+
+    client := McpClient->InProcess(server);
+    client->Initialize("demo", "1.0");
+    each(tool in client->ListTools()) {
+      "{$tool->GetName()}: {$tool->GetDescription()}"->PrintLine();
+      tool->GetInputSchema()->ToString()->PrintLine();
+    };
+    client->CallTool("greet", "{\"name\":\"Ada\"}")->GetText()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src tool.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp
+$ obr tool.obe
+greet: Greet a person.
+{"properties":{"name":{"description":"who to greet","type":"string"}},"required":["name"],"type":"object"}
+Hello, Ada
+```
+
+## An agent
+
+```objeck
+use API.MCP, API.Agent, API.AI, Data.JSON, Collection;
+
+class Tools {
+  #~
+  Add two integers.
+  @tool
+  @readonly
+  ~#
+  function : Add(a : Int, b : Int) ~ Int {
+    return a + b;
+  }
+
+  #~
+  Delete a file.
+  @tool
+  @destructive
+  ~#
+  function : DeleteFile(path : String) ~ String {
+    return "deleted {$path}";
+  }
+}
+
+class Cautious implements AgentApprover {
+  New() {
+  }
+
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
+    "asked about {$call->GetName()}: no"->PrintLine();
+    return false;
+  }
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    server := McpService->New("tools", "1.0.0");
+    Tools->McpTools(server);
+    client := McpClient->InProcess(server);
+    client->Initialize("agent", "1.0");
+    registry := ToolRegistry->New();
+    McpAgentTools->AddAll(registry, client);
+
+    # a scripted model: no key, no network
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("1", "add", JsonParser->TextToElement("{\"a\":17,\"b\":25}")));
+    calls->AddBack(AiToolCall->New("2", "delete_file", JsonParser->TextToElement("{\"path\":\"old.txt\"}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("The sum is 42. I left old.txt alone."));
+
+    agent := Agent->New(ScriptedModel->New(script), registry);
+    agent->SetApprover(Cautious->New())->SetApproveUnlessReadOnly(true);
+    agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(4));
+
+    result := agent->Run("Add 17 and 25, then delete old.txt");
+    each(step in result->GetSteps()) {
+      each(r in step->GetResults()) {
+        "{$r->GetToolName()}: {$r->GetStatus()} - {$r->GetContent()}"->PrintLine();
+      };
+    };
+    "{$result->GetText()} ({$result->GetStopReason()})"->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src agent.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent
+$ obr agent.obe
+asked about delete_file: no
+add: ok - 42
+delete_file: refused - Error: the user declined to run 'delete_file'
+The sum is 42. I left old.txt alone. (completed)
+```
+
+## More
+
+- Language reference: https://www.objeck.org/doc_features.html
+- Agents, MCP and AI libraries: https://www.objeck.org/agents.html
+- API reference: https://www.objeck.org/api/latest/index.html
+- Source, examples and issues: https://github.com/objeck/objeck-lang

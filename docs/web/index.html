@@ -49,12 +49,13 @@
     <div class="wrap">
      <div>
       <h1 id="hero-title"><span>An agentic language</span> <span>and runtime.</span></h1>
-      <p class="lead">Tools, agents, MCP and local models are built in. A function is a tool, a program is a server, an agent has a budget.</p>
+      <p class="lead">A general-purpose, statically typed language, object-oriented and functional, with its own compiler and JIT VM. Tools, agents, MCP and local models are built in.</p>
       <div class="btn-row">
        <a class="btn btn-primary" href="agents.html">Build an agent</a>
        <a class="btn btn-secondary" href="https://playground.objeck.org">Try the playground</a>
       </div>
       <p class="hero-meta"><a href="readme.html">v<!-- version:start -->2026.12.1<!-- version:end --></a> &middot; Windows, macOS, Linux &middot; x64, ARM64 &middot; <a href="start.html">Install guide</a> &middot; <a href="https://github.com/objeck/objeck-lang/releases/latest">Download</a></p>
+      <p class="hero-meta">Using a coding assistant? Give it <a href="llms.txt">objeck.org/llms.txt</a>.</p>
      </div>
      <div>
       <!-- example:tool:start -->
@@ -119,6 +120,57 @@ Hello, Ada</pre>
    <section class="band soft" aria-labelledby="what-title">
     <div class="wrap">
      <h2 id="what-title">Underneath: object-oriented, functional, fast</h2>
+     <p>Classes, interfaces, generics, closures, inferred types and a <code>match</code> that must cover every case.</p>
+     <!-- example:language:start -->
+      <pre aria-label="Objeck example program"><code class="language-objeck"><span class="t-kw">use</span> Collection;
+
+<span class="t-kw">enum</span> <span class="t-cls">Status</span> { Open, Paid, Void }
+
+<span class="t-kw">class</span> <span class="t-cls">Order</span> {
+  @total : <span class="t-type">Int</span>;
+  @status : Status;
+
+  <span class="t-kw">New</span>(total : <span class="t-type">Int</span>, status : Status) {
+    @total <span class="t-op">:=</span> total;
+    @status <span class="t-op">:=</span> status;
+  }
+
+  <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">GetTotal</span>() <span class="t-op">~</span> <span class="t-type">Int</span> { <span class="t-kw">return</span> @total; }
+
+  <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">Label</span>() <span class="t-op">~</span> <span class="t-type">String</span> {
+    <span class="t-com"># leave a case out and this does not compile</span>
+    <span class="t-kw">return</span> <span class="t-kw">match</span> @status {
+      <span class="t-cls">Status</span><span class="t-op">-&gt;</span>Open <span class="t-op">=&gt;</span> <span class="t-str">"open"</span>,
+      <span class="t-cls">Status</span><span class="t-op">-&gt;</span>Paid <span class="t-op">=&gt;</span> <span class="t-str">"paid"</span>,
+      <span class="t-cls">Status</span><span class="t-op">-&gt;</span>Void <span class="t-op">=&gt;</span> <span class="t-str">"void"</span>
+    };
+  }
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Main</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    orders <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;Order&gt;;
+    orders<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Order</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">40</span>, <span class="t-cls">Status</span><span class="t-op">-&gt;</span>Open));
+    orders<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">Order</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">7</span>, <span class="t-cls">Status</span><span class="t-op">-&gt;</span>Paid));
+
+    <span class="t-com"># a generic collection and a closure</span>
+    large <span class="t-op">:=</span> orders<span class="t-op">-&gt;</span>Filter(\(Order) <span class="t-op">~</span> <span class="t-type">Bool</span> : (o) <span class="t-op">=&gt;</span> o<span class="t-op">-&gt;</span>GetTotal() &gt; <span class="t-num">10</span>);
+    <span class="t-kw">each</span>(order <span class="t-kw">in</span> large) {
+      <span class="t-str">"{$order-&gt;GetTotal()}: {$order-&gt;Label()}"</span><span class="t-op">-&gt;</span>PrintLine();
+    };
+
+    <span class="t-com"># ?-&gt; stops at Nil and ?? gives the default</span>
+    missing : Order;
+    text <span class="t-op">:=</span> missing?<span class="t-op">-&gt;</span>Label() ?? <span class="t-str">"no order"</span>;
+    text<span class="t-op">-&gt;</span>PrintLine();
+  }
+}</code></pre>
+      <pre class="cmd example-out">$ obc -src language.obs
+$ obr language.obe
+40: open
+no order</pre>
+      <!-- example:language:end -->
+     <p class="fine">Take the <code>Status-&gt;Void</code> line out and it does not compile: the error names the missing case.</p>
      <ul class="features">
       <li><h3>Compiled to native code by a JIT</h3><p>Hot methods on AMD64 and ARM64. Call: 26.5 &rarr; 5.5 ns.</p></li>
       <li><h3>SQL in the language</h3><p>Typed in-memory tables, joins, indexes.</p></li>
