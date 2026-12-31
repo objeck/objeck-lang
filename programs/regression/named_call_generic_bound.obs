@@ -1,0 +1,39 @@
+#~~
+# A named call does not count an overload that its generic bound rules out. A
+# 'Cat' that is no 'Named' still counted against 'Pick<T : Named>', and the
+# call was "Named arguments match more than one overload".
+~~#
+
+interface Named {
+	method : virtual : public : Name() ~ String;
+}
+
+class Cat {
+	New() {}
+}
+
+class Rock implements Named {
+	New() {}
+	method : public : Name() ~ String {
+		return "rock";
+	}
+}
+
+class NamedCallGenericBound {
+	function : Pick<T : Named>(x : T, n : Int) ~ Int {
+		return 1;
+	}
+
+	function : Pick(n : Int, x : Cat) ~ Int {
+		return 2;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		cat := Pick(n: 1, x: Cat->New());
+		rock := Pick(n: 1, x: Rock->New());
+		"{$cat} {$rock}"->PrintLine();
+		if(cat <> 2 | rock <> 1) {
+			Runtime->Exit(1);
+		};
+	}
+}

@@ -1,4 +1,4 @@
-# EXPECT_COMPILE_ERROR: Undefined function/method call: 'F(..)'
+# EXPECT_COMPILE_ERROR: Ambiguous function/method call: 'F(..)'
 #~
 A literal Nil matches an array parameter as it matches an object one
 (core_nil_array_argument.obs), so with one overload taking a String[] and one

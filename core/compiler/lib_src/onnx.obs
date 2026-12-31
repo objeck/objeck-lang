@@ -3232,6 +3232,7 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		@fn_onnx_image_run : static : String;
 		@session : Int;
 		@info : ModelInfo;
+		@open_error : String;
 
 		#~
 		Constructor.
@@ -3262,7 +3263,8 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 				};
 			};
 
-			array_args := Base->New[4];
+			# the last is left Nil, or given the reason no session was created
+			array_args := Base->New[5];
 			array_args[0] := IntRef->New();
 			array_args[1] := StringArrayRef->New(keys->ToArray());
 			array_args[2] := StringArrayRef->New(values->ToArray());
@@ -3273,14 +3275,25 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			critical(lib_lock) { if(@fn_onnx_new_session = Nil) { @fn_onnx_new_session := "onnx_new_session"; }; };
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_new_session, array_args);
 			@session := array_args[0]->As(IntRef)->Get();
+			if(@session = 0 & array_args[4] <> Nil) {
+				@open_error := array_args[4]->As(String);
+			};
+		}
+
+		#~
+		Why the model did not load.
+		@return ONNX Runtime's reason, Nil when the model loaded
+		~#
+		method : public : GetError() ~ String {
+			return @open_error;
 		}
 
 		#~
 		Whether the model loaded.
 
 		A session that failed to open is not an error at construction -- the
-		constructor returns an object either way, and the reason was written to
-		stderr while it happened. Test this before running: a closed session
+		constructor returns an object either way. GetError() says why, and the reason
+		was written to stderr while it happened. Test this before running: a closed session
 		returns Nil from Run, which is otherwise indistinguishable from a model
 		that produced nothing.
 		@return true when the model is loaded and a run can proceed

@@ -114,8 +114,9 @@ bundle API.LocalModels {
 			return Nil;
 		}
 
-		# The width and height a PNG, JPEG, GIF, WebP, BMP or TIFF file says it has; Nil when
-		# it says none here, and then the decoded picture's are what is checked
+		# The width and height a PNG, JPEG, GIF, WebP, BMP, TIFF or BigTIFF, PNM, PAM, PFM, Sun
+		# raster, Radiance HDR or JPEG 2000 file says it has; Nil when it says none here, and then
+		# the decoded picture's are what is checked
 		method : HeaderSize(bytes : Byte[]) ~ Int[] {
 			if(bytes = Nil) {
 				return Nil;
@@ -155,6 +156,21 @@ bundle API.LocalModels {
 			if(size >= 8 & (Holds(bytes, 0, "II") | Holds(bytes, 0, "MM"))) {
 				return TiffSize(bytes);
 			};
+			if(size >= 12 & Holds(bytes, 0, "#?")) {
+				return HdrSize(bytes);
+			};
+			if(size >= 12 & Number(bytes, 0, 4, true) = 0x59a66a95) {
+				return [Number(bytes, 4, 4, true), Number(bytes, 8, 4, true)];
+			};
+			if(size >= 24 & Number(bytes, 0, 4, true) = 0xff4fff51) {
+				return CodestreamSize(bytes, 0);
+			};
+			if(size >= 12 & Holds(bytes, 4, "jP  ")) {
+				return Jp2Size(bytes);
+			};
+			if(size >= 3 & Holds(bytes, 0, "P")) {
+				return PnmSize(bytes);
+			};
 			if(size < 4) {
 				return Nil;
 			};
@@ -186,30 +202,179 @@ bundle API.LocalModels {
 		}
 
 		# a TIFF's first directory: tag 256 is the width and 257 the height, each a SHORT or a
-		# LONG, the first of each counting
+		# LONG (or a LONG8), the first of each counting. A BigTIFF says 43 where a TIFF says 42,
+		# and its offsets and counts are of eight bytes
 		function : private : TiffSize(bytes : Byte[]) ~ Int[] {
 			size := bytes->Size();
 			big := Holds(bytes, 0, "MM");
-			if(Number(bytes, 2, 2, big) <> 42) {
+			version := Number(bytes, 2, 2, big);
+			if(version <> 42 & (version <> 43 | size < 16)) {
 				return Nil;
 			};
-			directory := Number(bytes, 4, 4, big);
-			if(directory + 2 > size) {
+			wide := version = 43;
+			offset := wide ? 8 : 4;
+			counted := wide ? 8 : 2;
+			entry := wide ? 20 : 12;
+			held := wide ? 12 : 8;
+			directory := Number(bytes, offset, offset, big);
+			if(directory < 0 | directory > size - counted) {
 				return Nil;
 			};
 			sides := [-1, -1];
-			count := Number(bytes, directory, 2, big);
-			for(i := 0; i < count & directory + 14 + i * 12 <= size; i += 1;) {
-				at := directory + 2 + i * 12;
+			count := Number(bytes, directory, counted, big);
+			for(i := 0; i < count & directory + counted + (i + 1) * entry <= size; i += 1;) {
+				at := directory + counted + i * entry;
 				side := Number(bytes, at, 2, big) - 256;
 				if(side >= 0 & side <= 1) {
 					kind := Number(bytes, at + 2, 2, big);
-					if(sides[side] < 0 & (kind = 3 | kind = 4)) {
-						sides[side] := Number(bytes, at + 8, kind = 3 ? 2 : 4, big);
+					if(sides[side] < 0 & (kind = 3 | kind = 4 | wide & kind = 16)) {
+						sides[side] := Number(bytes, at + held, kind = 3 ? 2 : (kind = 4 ? 4 : 8), big);
 					};
 				};
 			};
 			return sides[0] < 0 | sides[1] < 0 ? Nil : sides;
+		}
+
+		# PBM, PGM and PPM (P1 to P6) and PFM (PF, Pf) say the width and then the height after
+		# their two letters; a PAM (P7) names them
+		function : private : PnmSize(bytes : Byte[]) ~ Int[] {
+			kind := Number(bytes, 1, 1, true);
+			after := Number(bytes, 2, 1, true);
+			if(<>IsBlank(after) & after <> '#'->As(Int)) {
+				return Nil;
+			};
+			at := [2];
+			if(kind >= '1'->As(Int) & kind <= '6'->As(Int) | kind = 'F'->As(Int) | kind = 'f'->As(Int)) {
+				width := Side(Word(bytes, at));
+				height := Side(Word(bytes, at));
+				return width < 0 | height < 0 ? Nil : [width, height];
+			};
+			if(kind <> '7'->As(Int)) {
+				return Nil;
+			};
+			width := -1;
+			height := -1;
+			word := Word(bytes, at);
+			while(word <> Nil & (width < 0 | height < 0)) {
+				if(word->Equals("ENDHDR")) {
+					return Nil;
+				};
+				if(word->Equals("WIDTH")) {
+					width := Side(Word(bytes, at));
+				}
+				else if(word->Equals("HEIGHT")) {
+					height := Side(Word(bytes, at));
+				};
+				word := Word(bytes, at);
+			};
+			return width < 0 | height < 0 ? Nil : [width, height];
+		}
+
+		# a Radiance HDR's header ends at an empty line, and "-Y <height> +X <width>" follows,
+		# the one orientation OpenCV reads
+		function : private : HdrSize(bytes : Byte[]) ~ Int[] {
+			size := bytes->Size();
+			for(i := 2; i + 1 < size & i < 65536; i += 1;) {
+				if(Number(bytes, i, 1, true) = '\n'->As(Int) & Number(bytes, i + 1, 1, true) = '\n'->As(Int)) {
+					at := [i + 2];
+					word := Word(bytes, at);
+					if(word = Nil | <>"-Y"->Equals(word)) {
+						return Nil;
+					};
+					height := Side(Word(bytes, at));
+					word := Word(bytes, at);
+					if(word = Nil | <>"+X"->Equals(word)) {
+						return Nil;
+					};
+					width := Side(Word(bytes, at));
+					return width < 0 | height < 0 ? Nil : [width, height];
+				};
+			};
+			return Nil;
+		}
+
+		# a JP2 file's boxes, up to the one that holds the codestream
+		function : private : Jp2Size(bytes : Byte[]) ~ Int[] {
+			size := bytes->Size();
+			at := 0;
+			while(at + 8 <= size) {
+				length := Number(bytes, at, 4, true);
+				header := 8;
+				if(length = 1 & at + 16 <= size) {
+					length := Number(bytes, at + 8, 8, true);
+					header := 16;
+				};
+				if(Holds(bytes, at + 4, "jp2c")) {
+					return at + header + 24 <= size ? CodestreamSize(bytes, at + header) : Nil;
+				};
+				if(length < header | length > size - at) {
+					return Nil;
+				};
+				at += length;
+			};
+			return Nil;
+		}
+
+		# a JPEG 2000 codestream's SIZ marker: the grid's size less where the picture starts on it
+		function : private : CodestreamSize(bytes : Byte[], at : Int) ~ Int[] {
+			if(Number(bytes, at, 4, true) <> 0xff4fff51) {
+				return Nil;
+			};
+			return [Number(bytes, at + 8, 4, true) - Number(bytes, at + 16, 4, true),
+				Number(bytes, at + 12, 4, true) - Number(bytes, at + 20, 4, true)];
+		}
+
+		# the next word of a header from 'at', which is left after it: blanks, and '#' to the end
+		# of its line, separate words. Nil at the end
+		function : private : Word(bytes : Byte[], at : Int[]) ~ String {
+			size := bytes->Size();
+			i := at[0];
+			comment := false;
+			while(i < size & i >= 0) {
+				byte := Number(bytes, i, 1, true);
+				if(comment) {
+					comment := byte <> '\n'->As(Int);
+				}
+				else if(byte = '#'->As(Int)) {
+					comment := true;
+				}
+				else if(<>IsBlank(byte)) {
+					break;
+				};
+				i += 1;
+			};
+			word := String->New();
+			while(i < size & word->Size() < 32) {
+				byte := Number(bytes, i, 1, true);
+				if(IsBlank(byte)) {
+					break;
+				};
+				word->Append(byte->As(Char));
+				i += 1;
+			};
+			at[0] := i;
+			return word->Size() = 0 ? Nil : word;
+		}
+
+		function : private : IsBlank(byte : Int) ~ Bool {
+			return byte = 32 | byte >= 9 & byte <= 13;
+		}
+
+		# a side written in digits; -1 when the word is none
+		function : private : Side(word : String) ~ Int {
+			if(word = Nil) {
+				return -1;
+			};
+			number := 0;
+			each(i : word) {
+				digit := word->Get(i)->As(Int) - '0'->As(Int);
+				if(digit < 0 | digit > 9) {
+					return -1;
+				};
+				# past any limit, and held short of an overflow
+				number := number > 100000000 ? number : number * 10 + digit;
+			};
+			return number;
 		}
 
 		# a 32-bit number read as unsigned, as the size of the signed one
@@ -757,6 +922,19 @@ bundle API.LocalModels {
 			marks := Vector->New()<String>;
 			counts := IntVector->New();
 			pictured := 0;
+			# the marks are characters of the private-use area, U+E000 to U+F8FF, that no message
+			# holds: one that a message holds would be taken for the mark
+			used := Bool->New[0x1900];
+			for(i := 0; i < chat->Size(); i += 1;) {
+				content := chat->GetContent(i);
+				each(j : content) {
+					code := content->Get(j)->As(Int) - 0xE000;
+					if(code >= 0 & code < used->Size()) {
+						used[code] := true;
+					};
+				};
+			};
+			free := 0;
 			for(i := 0; i < chat->Size(); i += 1;) {
 				role := chat->GetRole(i);
 				content := chat->GetContent(i);
@@ -770,9 +948,16 @@ bundle API.LocalModels {
 					if(marks->Size() = 6000 | pictured > 512) {
 						return false;
 					};
+					while(free < used->Size() & used[free]) {
+						free += 1;
+					};
+					if(free = used->Size()) {
+						return false;
+					};
 					mark := String->New();
 					# a private use character: no filter changes it
-					mark->Append((0xE000 + marks->Size())->As(Char));
+					mark->Append((0xE000 + free)->As(Char));
+					free += 1;
 					marks->AddBack(mark);
 					counts->AddBack(count);
 					content := "{$mark}{$content}";
@@ -1088,11 +1273,13 @@ bundle API.LocalModels {
 
 			@vision := Start(vision, options, options, retried);
 			if(<>@vision->IsOpen()) {
-				return Fail("the graph '{$vision}' did not open; the reason was written to the error stream");
+				reason := @vision->GetError();
+				return Fail("the graph '{$vision}' did not open: {$reason}");
 			};
 			@embedder := Start(embedding, options, options, retried);
 			if(<>@embedder->IsOpen()) {
-				return Fail("the graph '{$embedding}' did not open; the reason was written to the error stream");
+				reason := @embedder->GetError();
+				return Fail("the graph '{$embedding}' did not open: {$reason}");
 			};
 			return true;
 		}

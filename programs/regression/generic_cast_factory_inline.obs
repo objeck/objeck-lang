@@ -1,0 +1,94 @@
+#~
+A factory that uses its class's type parameter stays a call.
+
+'Any->New()<T>' in a 'Box<T>' makes an instance of the type that the Box it
+runs on was made with. Put in place of its call ('-opt s3', the method
+inliner), the instruction would read the caller's instance instead: in a method
+of a 'Box<Dog>' that calls a 'Box<Cat>', the result was an 'Any<Dog>', and a
+function has no instance to read at all. The optimizer refuses to inline a
+method whose instruction names a parameter of its class, and this fails when
+it does not.
+~#
+
+class Animal {
+	New() {}
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+}
+
+class Cat from Animal {
+	New() { Parent(); }
+}
+
+class Any<T> {
+	New() {}
+}
+
+class Box<T> {
+	New() {}
+
+	# reads nothing of the instance but its type
+	method : public : Make() ~ Base {
+		made : Base := Any->New()<T>;
+		return made;
+	}
+
+	method : public : Is(b : Base) ~ Bool {
+		return b->TypeOf(Any<T>);
+	}
+
+	# the caller is the same class with other type arguments
+	method : public : FromOther(that : Box<Cat>) ~ Base {
+		made : Base := that->Make();
+		return made;
+	}
+}
+
+class Other {
+	@box : Box<Cat>;
+
+	New(box : Box<Cat>) { @box := box; }
+
+	# the caller is a class with no type parameters
+	method : public : Take() ~ Base {
+		made : Base := @box->Make();
+		return made;
+	}
+}
+
+class GenericCastFactoryInline {
+	@failed : static : Int;
+
+	function : Check(what : String, made : Base) ~ Nil {
+		cats := Box->New()<Cat>;
+		dogs := Box->New()<Dog>;
+		if(<>cats->Is(made) | dogs->Is(made) | <>made->TypeOf(Any<Cat>)) {
+			"FAIL: {$what}: not an Any<Cat>"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	# the caller is a function
+	function : Use(box : Box<Cat>) ~ Base {
+		made : Base := box->Make();
+		return made;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		cats := Box->New()<Cat>;
+		dogs := Box->New()<Dog>;
+
+		each(i : 100) {
+			Check("from a function", Use(cats));
+			Check("from the same class", dogs->FromOther(cats));
+			Check("from another class", Other->New(cats)->Take());
+			if(@failed > 0) {
+				Runtime->Exit(1);
+			};
+		};
+
+		"PASS: a factory using its class's type parameter stays a call"->PrintLine();
+	}
+}

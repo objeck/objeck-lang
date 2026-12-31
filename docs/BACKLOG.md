@@ -8,9 +8,6 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| An endpoint written `[::1]:port` is not understood by the `Url` class | The request goes nowhere or to a wrong host | Use `127.0.0.1` or `localhost` |
-| On Windows, a UDP `ReadBuffer` smaller than the datagram returns -1 and the datagram is lost | Nothing of it arrives | Read with a buffer as large as the largest datagram |
-| The deprecated ResNet, DeepLab, OpenPose and ArcFace outputs are not checked for NaN | Meaningless numbers from a broken export | Use a working export |
 | On Windows, a `Char[]` file read with room for one `Char`, or from a FIFO or terminal, still reads a character past U+FFFF as U+FFFD | That character is lost | Read into a buffer of two or more |
 | `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
 | An untyped lambda for a generic class method's `(T) ~ Bool` is typed as `T`'s bound | A method of the type argument is refused | Write the lambda's type |
@@ -20,8 +17,6 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel->Generate(Nil)` answers, where `TextGenerator` refuses an empty prompt | An unexpected reply | Pass a prompt |
 | `ChatTemplate->SetDate(2026, 2, 30)` is accepted | A date that does not exist is written into the prompt | Pass a real date |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
-| A client still uploading a large body the server refuses is reset and loses the 413 | "no valid HTTP status line" in place of the reason | Send less |
-| An HTTPS upload is slow: the VM reads TLS a byte at a time (`SockTcpSslInByteAry`) | Several large uploads at once may pass the request's time limit on a slow machine | Allow more time |
 | The ONNX library cannot use a Hailo accelerator (no provider exists; LVS calls HailoRT itself with a compiled `.hef`). Deferred until after 2026.12.1 | Models on a Raspberry Pi 5 with a Hailo-10H run on the CPU | None |
 | In an MSYS2 UCRT build the file-time calls do not follow a symbolic link (`file_time_unreadable` fails; the MSVC and Clang builds pass) | A link's times are its own, and a dangling link is read | Use the Clang or MSVC build |
 | Inside a generic class, what a value cast to the class alone returns, `x := b->As(Cell); @v := x->Get()`, is taken as the class's own `T` (passing it to a method that takes `T` is refused) | A wrong type can be stored by code inside the class | Cast with type arguments |
@@ -31,28 +26,18 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
+| As a statement, `a->As(Dog)->Self()->As(Dog)->Bark();` is refused (`Animal has no method named 'Bark'`), though the same chain works where a value is used | A compile error on a valid chain | Put the result in a local, then call |
 | A `function` that does `x := x ?? y` inside a loop, with `x` declared before the loop, compiles into code the loader rejects (`a method called on an object of another class`); a `method` is not affected | The program does not start | Write `if(x = Nil) { x := y; };` |
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
 | `b->As(T)->ToString()` on a class type parameter that has no bound is refused (one with a bound is called as its bound) | Compile error | Assign to a local of type `T` first |
 | A generic class cannot be a type bound | Compile error | Bound by a plain class or interface |
 | `As(U)` to a method's own type parameter is checked against the bound of `U` only while the program runs, not against the type the call gives it: `Pick<U : Animal>(a : Animal) ~ U { return a->As(U); }` called as `Pick(cat)<Dog>` returns the `Cat` as a `Dog`, and `Fill<U : Animal>(a : Animal, into : Cell<U>)` puts it in a `Cell<Dog>`. The same for a cast to a class's type parameter inside a lambda (it runs on its closure, not the instance), for `As(T[])` on an array at `-opt s0` (refused at load above that), and in an instance whose type arguments are not known. A class's type parameter in a method is checked since 2026.12.1. Closing the rest needs the type arguments passed to a generic method as a hidden argument and kept in a closure (docs/DESIGN_GENERIC_CAST_CHECK.md) | A `Cat` is used as a `Dog`: the wrong method is called, and a field is read past the object's end | Check the object where it is made: take a `U`, not its bound, as the parameter |
-| `Pick<T : Named>(Int) ~ T` wins `Pick(1)<Cat>` over `Pick(Float) ~ Cell<Cat>` though `Cat` is not `Named` | Compile error | `Pick(1.0)<Cat>` |
-| Named arguments stay ambiguous between overloads that differ only in the class of an array (`Dog[]`, `Cat[]`) | Compile error | Pass them by position |
 | Probing a library parent's overloads leaks small records inside the compiler | Nothing visible | |
-| A written type such as `Pick(1)<Dog>` does not choose between overloads that return `Cell[]` | Compile error | Write the argument's exact type |
 | With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked. Ranking them by the bound was tried for 2026.12.1 and taken out: every such call that compiled already went somewhere, and the ranking moved it without a word (to a child's method from its parent's, to another overload from the first declared after a leading exact argument, to `Pick(Base)` through an interface bound, to an overload from a local function value of the same name, and among boxed and generic overloads). Doing it needs those calls refused or kept first, and a comparison of every call that compiles today against the old compiler | Compile error ("Undefined function/method call", or "Ambiguous function/method call" beside a boxed argument, a leading exact argument or a parent's method) | Cast the argument |
 | Among overloads that take a call's first arguments exactly, one that fits every argument at least as well as the other is called only where it was the one called before 2026.12.1 (the first declared): `Pick(1, ppp, pup)` with `Pick(Int, Mammal, Pup)` and `Pick(Int, Pup, Animal)` compiles with the first declared first and is refused the other way round | Compile error that depends on the order of declaration | Cast an argument |
-| A call that two overloads of one class take equally, with no method of a parent in play, says "Undefined function/method call ... none of which takes those arguments" (`Pick(pup, pup)`); with a leading exact argument or a parent's method it says "Ambiguous function/method call" | Unclear message | |
-| A written type does not choose between named calls whose argument orders differ | Compile error | Pass the arguments by position |
 | A cast of a generic object is checked for its type arguments (2026.12.1), except for an object made by reflection, a native library or the deserializer, one made from a method's own type parameter (`Cell->New(x)` with `x : U`) or in a function or lambda of a generic class from the class's type parameters, and an `As` on an array | Such an object passes as any `Cell<..>`. Closing the method type parameter gap needs a hidden argument at every generic method call (`docs/DESIGN_GENERIC_CAST_CHECK.md`) | Write the type arguments, `Cell->New(x)<Dog>`, where they are known |
-| `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
-| An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
-| A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
-| The item of a class's enum, named with its class and converted, cannot start a statement: `Holder->Inner->Q->As(Float)->PrintLine();` is "Undefined enum item: ''" (a library's too, `Runtime->ErrorKind->NONE->As(Float)->PrintLine();`). As a value it compiles | Compile error | Assign it to a local first |
-| A cast directly after a cast, `a->As(B)->As(C)`, does not parse: "Expected identifier, found keyword 'As'" | Compile error | Put the first in parentheses, `(a->As(B))->As(C)` |
 | A `?:` or a `??` of two classes with a common parent, neither the other's, is not typed as that parent where no class is asked for: `x := c ? Cat->New() : Dog->New();` and `(c ? cat : dog)->Name()` are "Invalid cast between classes: 'Cat' and 'Dog'" (`a : Animal := c ? cat : dog;` works) | Compile error | Declare the variable, or cast one value, `c ? cat->As(Animal) : dog` |
-| A `??` does not parse in a branch of a `?:` without parentheses: `x := c ? a : b ?? d;` is "Expected ';' between two statements on the same line" (also 2026.12.0) | Compile error | Parentheses, `c ? a : (b ?? d)` |
 | The default of a `??` is still converted to the receiver's class first, where a class the receiver is not of as it stands is asked for, in two shapes: a chain (`r : Readable := named ?? named2 ?? other;`) and a receiver of a type parameter; a default that is a `Readable` and no `Named` then ends with "Invalid object cast" (also 2026.12.0). As an argument (`Take(named ?? other)` for a `Readable` parameter) it is refused, as `Take(named)` is | Run-time error | Declare the default with the class asked for, or cast the receiver, `named->As(Readable) ?? other` |
 | An element of an array literal that is a `?:` or a `??` is not given to the class of the array asked for: `a : Dog[] := [no ? pup : dog];` ends with "Invalid object cast: 'Dog' to 'Puppy'" when the `Dog` is taken (also 2026.12.0; `[dog, no ? pup : dog]`, which 2026.12.0 refused as a mixed literal, compiles and ends the same way) | Run-time error | Declare the element first, `d : Dog := no ? pup : dog;`, or cast one value, `no ? pup->As(Dog) : dog` |
 | A cast on a call's result left of `??` is checked but does not type the value: `x := Pick()->As(Child) ?? Child->New();` leaves `x` a `Plain`, and `x->OnlyChild()` is "Undefined function/method call" (also 2026.12.0; a cast on a variable there types it where the default is of the cast's class) | Compile error | Assign the cast to a local first |
@@ -61,7 +46,6 @@ goes on. Remove an entry in the change that fixes it.
 | A value of a type parameter stored to an element of an array of a class narrower than its bound is accepted and checked when the program runs, `others[0] := @t;` for a `T : Plain`, where `x : Other := @t;` is "Type parameter 'T' is not a 'Other'" (inside a `?:` or a `??` both are refused) | Inconsistent, checked at run time | Write the cast, `@t->As(Other)` |
 | An argument that is a `?:` or a `??` with a value of a parent of the parameter's class is accepted and that value checked when the program runs: `TakeDog(c ? pup : animal)` compiles (as in 2026.12.0, where it was checked against `Puppy`), though `TakeDog(animal)` is "Undefined function/method call" | Inconsistent, checked at run time | Write the cast, `animal->As(Dog)` |
 | A `?:` whose second branch is of a parent of the first's class is of the first's class where no class is asked for: `x := no ? pup : dog;` and `(no ? pup : dog)->Kind()` end with "Invalid object cast: 'Dog' to 'Puppy'" when the second branch is taken, and an overload is chosen for a `Puppy`. Typing it as the parent would change which overload existing programs call (2026.12.0 behaviour kept) | Run-time error | Declare the variable, `x : Dog := no ? pup : dog;`, or put the parent first |
-| A cast does not parse after a call on an element: `items[0]->Me()->As(Dog)` is "Expected ';' between two statements on the same line" | Compile error | Assign `items[0]->Me()` to a local first |
 | An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
 | For an element of a call's result, a method of the first bound with a type parameter of several bounds, `Pick<U : Named & Aged>(x : U)`, is checked against the first of them only: for a value that is `Named` and not `Aged` the call stops at the first bound, and the second bound's `Pick(NameOnly)` is not looked at (as before 2026.12.1) | Compile error, "Type parameter 'U': 'NameOnly' does not meet its bound 'Aged'" | Store the element in a `T` local first |
 
@@ -77,8 +61,6 @@ goes on. Remove an entry in the change that fixes it.
 | On Linux and macOS, a `String` built from surrogate halves can match a `select` label it does not equal | Wrong arm, needs halves appended by hand | |
 | The console test captures output through pipes, so the Windows terminal path is not checked | Nothing visible | |
 | A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
-| The test of copying between object arrays checks only one copied element | Nothing visible | |
-| `Console->ReadLine` still stops at a zero byte (files, sockets and pipes do not) | The rest of that line is lost | Read bytes instead |
 | On Linux and macOS, two file names that differ only in bytes that are not UTF-8 list as the same name | A delete by the listed name can act on a file whose name really holds the replacement character | Rename files to UTF-8 |
 | `ReadLine` on a socket or pipe returns a line longer than 8191 bytes in pieces, and a Windows pipe can split a line written in two parts | One line reads as two | Join pieces until the line end, or read bytes |
 
@@ -209,27 +191,21 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A local recording names the provider a session was opened with, not where each node ran (`ai_api_local.obs`) | A `dml` run that placed some nodes on the CPU is recorded as `dml`, and a strict replay can't tell it from one placed differently | None; it would need ONNX Runtime's profiling |
-| A stop string that is a special token is searched over the whole reply at every token (`local_models_text.obs`) | A very long reply that never meets the stop slows down as it grows | Cap the reply with `SetMaxTokens` |
 | On DirectML a graph run with a KV buffer written in place may leave the length of `position_ids` open (fixed KV, mask and `input_ids`): it is accepted, though the other lengths have to be fixed there (`kv_buffer.h`) | Nothing wrong: one position is fed a run, and the tokens are right (`kv_buffer_directml.obs`). Such a graph may run slower than one of fixed shapes | Fix the dimension with `free_dimension.<name>` |
 | No test fails if `run_shared` stops reading the guard bytes after a run that failed: the unit test calls the recovery helper directly, and the regression graph is refused by ONNX Runtime with the guards whole (`token_generator.h`, `test_kv_buffer.cpp`) | Nothing today; a later change to that path would go unnoticed. Shown once by hand with a build that damaged a guard | A test seam that damages a guard before a run |
 | A folder's `past_present_share_buffer` is applied to the decoder `genai_config.json` names, known by its path and not by the file behind it: a symlink or junction to it under another name (a `model.onnx` linked to the named decoder), or another graph built for the buffer, is run without it | Right tokens, slower: on DirectML such a `GroupQueryAttention` graph has no KV cache, so the whole sequence is run for each token (Phi-3 Mini 4k on an RTX 4090: about 2 tokens a second, against more than 100 with the buffer); on the CPU its cache grows. Resolving links needs a native call Objeck does not have | Name the decoder itself, or set `kv_share_buffer` |
 | A folder whose named decoder asks for a buffer written in place but names a dimension otherwise than onnxruntime-genai does is refused by `TextGenerator` on DirectML, though the same graph without the folder's word opens and runs without a KV cache | The open fails with the `free_dimension.<name>` setting that fixes it; no Microsoft folder is like this | Add that setting, or `kv_share_buffer` `0` |
 | `TextGenerator` opens a decoder named by the `model` option twice when the folder asks for a buffer written in place for it and its graph turns out to take embeddings (graphs named by `objeck_model.json` beside a `genai_config.json` with no `vision` entry) | A slower open | None needed |
-| Where `genai_config.json`'s `context_length` is shorter than `config.json`'s `max_position_embeddings`, the DirectML buffer written in place holds the shorter one, and `GetContextLength` still says the longer | On DirectML a longer prompt, or a reply that reaches the end of the buffer, fails with the KV buffer's message instead of stopping at the context | `max_tokens` below the export's length |
 | `programs/tests/local_models/kv_buffer_directml.obs`, the DirectML tests of the buffer written in place (device buffers, the fixed mask, the buffer's length), is run by hand: CI runs the CPU tests and the buffer unit test. So is what is done when there is no memory for a buffer (the same program with `OBJECK_ONNX_NO_KV_MEMORY=1`, which fails every allocation of one; a real shortage was not reproduced) | A change that breaks DirectML alone passes CI | Run it on a machine with a display adapter before a release |
 | A stream on DirectML that finds no memory for its own buffer, as a second open stream may (Phi-3 Mini 4k: 1.6 GB each), is not run without the buffer: the session's shapes are fixed. Only the first buffer, at the model's open, falls back | The reply fails, with a message naming `kv_share_buffer` | Close a stream, or open the model with a smaller `kv_share_buffer`, or `0` |
 | No test asserts that the buffer written in place is one allocation kept from step to step: a copy made each step would write the same tokens and report the same mode | A slowdown of that kind would pass | None needed |
 | On Windows the decoder `genai_config.json` names is matched without regard to case, so in a case-sensitive directory another file differing only in case (`Model.onnx` beside `model.onnx`), chosen with `model=`, is given the buffer too | Its first reply fails when its cache grows | None needed outside such a directory; `kv_share_buffer` `0` |
-| The dynamic folder's CPU check compares tokens without asserting that the generator shares its buffer | Sharing turned off for open-length graphs alone would pass | None needed |
 | `TextGenerator` does not fall back without the buffer when any `free_dimension.*` setting is given, one that would be harmless included | With no memory for the buffer the open fails, saying what to set | Leave the setting out |
-| The fixed-buffer folder test compares the decoded text at the buffer's end, not the token ids | A wrong id that decodes to the same text would pass there; the lower-level tests compare ids | None needed |
-| The test of `session_config.custom.Mode` beside `custom.mode` checks only that the session opens | A change that dropped both entries would pass | None needed |
 | The DirectML tests step two generators in turn on one thread; two threads never run on one session at the same time | A fault only two overlapping runs show would pass | None |
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 | With a decoder that strips the end of a text (`Strip` after `Fuse`), a special token after a stripped character is placed before it when a stop string with that token is looked for | Such a stop string, one that spells the stripped character before the token, is missed | Leave the character out of the stop string |
 | A score of -Inf from the graph is taken as a masked token, on purpose (`token_generator.h`); only NaN and +Inf fail the reply | A broken graph that gives -Inf for some tokens of a row finishes, choosing among the others | None needed |
-| A `generation_config.json` with `"min_p": null` does not keep out a `min_p` of 0.1 in `genai_config.json`'s search, as it would for a sampling setting | A split folder is wrongly refused: it does not open when it samples, and otherwise a call that would sample fails | Take `min_p` out of `genai_config.json` |
 | Each `LocalTextModel->New` leaks a native mutex, which `Close()` does not free | A program that opens many models grows a little with each one | Open a model once and share it |
 | With ONNX Runtime 1.22.1, a `GroupQueryAttention` graph gives wrong output on DirectML when its KV cache grows, so it is run without the cache. The cause is not found (a fixed buffer written in place may work) | Each token costs more than the one before; Phi-3 Vision writes about 2 tokens a second on an RTX 4090 | `ep` set to `cpu` for a long reply from a small model |
 | A vision-language model runs its vision graph again for every picture of the conversation on every call | Later turns of a chat with pictures are slower (about 13 s a picture for Phi-3 Vision on a 16-core CPU) | |
@@ -252,7 +228,6 @@ goes on. Remove an entry in the change that fixes it.
 | The segmentation reference script stops at a centre crop whose edges do not fall on whole pixels of the picture, as for a 4032x2260 photo | The MobileViT parity check does not cover a fractional crop; a test gap | Compare with pictures whose crop falls on whole pixels |
 | Known difference for FP16 segmentation models: the library resizes the scores in FP32 and rounds to FP16 before comparing, which is what torch does up to 128 pixels a side; above that torch's CPU resize of FP16 works with less precision and is up to one FP16 step off | A pixel on a boundary between two near equal classes can differ from the reference (440 of 921,600 on one 1280x720 picture with SegFormer-b0's scores cast to FP16), so a parity run of an FP16 export fails the runner's limit | None needed; compare an FP32 export for parity |
 | BF16 segmentation logits are compared in FP32, not rounded to BF16 as the reference does | A boundary pixel between two classes can differ on a BF16-output export | Export with FP32 or FP16 output |
-| The segmentation parity runner names references by picture file name | Two pictures with one name in different folders overwrite each other's reference and can pass falsely | Give the pictures distinct names |
 | A segmentation output whose second and last dimensions both equal the number of labels is read the way the input is laid out (`ClassScoresDecoder`), which is wrong for a graph that takes channels first and gives them last | A plausible mask with scores from the wrong axes; no known export does this | A `SegmentationDecoder` of the program's own, which says the layout |
 | A mask costs the picture's pixels times the model's classes, on one thread | With 150 classes, seconds for a phone photo (2 to 4 at 12 megapixels on a 7950X3D) | Segment a resized copy of the picture |
 
@@ -261,37 +236,25 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | The limits on `Replace` steps cover Unigram tokenizers only (and how far a text grows, only their clean-up, not a decoder) | A `tokenizer.json` written to do it can exhaust memory or take very long | Use model folders from a source you trust |
-| The pattern comparison in `local_models_unigram` compares decoded text, not ids | A wrong id that decodes to the same text (U+FFFD) would pass | None needed |
 | A phone number written in spaced groups other than `(212) 555-0123` (`+44 20 7946 0958`) is read by `TextNormalizer` as numbers | Digits spoken as counts | Write it with dashes, or turn the normaliser off |
-| A `TokenizerStream` fed a very long run of byte tokens keeps them all and reads them again at every one | A stream of such ids takes time that grows with the square of their number | Use `Decode` |
 | A clean-up pattern with thousands of alternatives checks each of them at every character | A `tokenizer.json` written to do it is very slow on long text | Use model folders from a source you trust |
-| The streaming tests in `local_models_unigram` join every piece | A stream that held all its text until `Finish` would pass | None needed |
 | `TextNormalizer` reads any `H:MM` with a leading zero as a time, a duration too | `Duration: 09:00 (mm:ss).` is read "Duration: nine o'clock (mm:ss)." | Write `9:00`, or turn the normaliser off |
 | A Metaspace step with `"add_prefix_space": false` and no `prepend_scheme` is refused, as `tokenizers` 0.22.2 and 0.23.3 refuse it | The tokenizer does not open | Add `"prepend_scheme": "never"` |
 | A range written with spaces around the dash is rewritten end by end | "Delivery takes 5 - 10 days." reads "five - ten days"; `5-10` passes through | Write the range in words, or without the spaces |
-| A decoder `Replace` with a regular expression is refused; Hugging Face accepts it | A tokenizer whose decoder has such a step (`a+` to `x`) does not open. Phonon uses regular expressions only in its normaliser | None |
-| The test of a 257-character literal `Replace` in a BPE tokenizer only checks that it opens | The test would pass if encoding skipped the replacement; encoding 257 `a`s with `b` in the vocabulary and checking the id would show it (`programs/regression/local_models_unigram.obs`) | None |
 | An amount after "a" or "an" keeps the singular only before a listed noun | "a $5 government contract" reads "a five dollars government contract", and so does an amount with cents | Write the amount in words |
 | A currency word or a scale further from the amount is not seen | "$5 fresh dollars" reads "five dollars fresh dollars": only capitalized words and a few others, such as `more` and `US`, are looked past | Write the symbol or the word, not both |
-| A very wide `Sequence` of `Prepend` steps is accepted | A tokenizer with 20,000 one-character `Prepend` steps copies about 200 million characters to encode `a`: each step copies the whole text, and only the depth of a sequence is bounded | Do not load such a file |
 | A Metaspace with `"prepend_scheme": "first"` is refused; Hugging Face accepts it | A tokenizer that marks only the first split does not open. Phonon does not use it | None |
-| A Unigram tokenizer with a `Digits` pre-tokenizer is refused; Hugging Face accepts it | A model that splits `a12` into `a`, `1`, `2` before segmentation does not open. Only Metaspace is read for Unigram; Phonon uses no `Digits` step | None |
 | After "the", an amount keeps the plural | "The $5 fee is waived." reads "The five dollars fee is waived."; the amount is right, the grammar is not | Write the amount in words |
 | A measure before a noun keeps the plural | "a 5 min drive" reads "a five minutes drive", and "a 10 kg bag" likewise | Write the measure in words |
-| A long literal pattern is slow on text that nearly matches it | `a` followed by 4,095 `b`s on a million `a`s is about four billion matcher steps: the time grows with the length of the text times that of the pattern | Do not load such a file |
 | The comma-locale path is tested only where the test runs under such a locale | `Scores()` in `programs/regression/local_models_unigram.obs` would pass without the conversion on a dot-decimal runner | Run it under `LC_ALL=de_DE.UTF-8` |
 | The shared-normalizer test does not show that its threads overlap | The workers are not started together, so it could pass with them run one after another | None |
-| A contrived pre-tokenizer multiplies its pieces without limit | A `Sequence` of 40 `Metaspace` steps that alternate two replacement characters, each adding its prefix and splitting, makes over 100 million pieces from one letter. Nesting depth is bounded, the number of pieces is not | Do not load such a file |
 | Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
-| Streaming loses a character a contrived decoder chain keeps | With `ByteLevel` then `Metaspace` whose replacement is U+FFFD and `prepend_scheme: always`, `Decode` of the tokens `Ã` and `©` gives `é`; a `TokenizerStream` gives nothing: the window closes on the provisional U+FFFD that Metaspace removes | Use `Decode` |
 | `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
 | `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
-| A BPE ByteLevel decoder maps a piece that mixes byte-alphabet and other characters one character at a time; `tokenizers` 0.22.2 and 0.23.3 keep the whole piece, as the Unigram path now does. Left so BPE decodes as before | Trained vocabularies hold only the byte alphabet; only a hand-made piece or added token can differ | Apply the Unigram rule to BPE, with a test against `tokenizers` |
 | `TextNormalizer` reads counts in a compact month list as days | "In October 12, in November 15, and in December 20 people enrolled." reads "twelfth" and "fifteenth": a comma after the number is enough to make it a date | Ask for a year or an ordinal where the month follows "in" |
 | `TextNormalizer` misses a standalone "I" joined to a dash, and reads `pm` meaning picometres as a time | "the 5 am I—first or last?" reads "a.m."; "a 5 pm resolution" reads "five p.m." | Write the words out, or turn the normaliser off |
 | A tokenizer file whose normaliser `Prepend` is very long makes added-token matching quadratic | Encoding is very slow with a hand-made file; no published tokenizer does this | Use a published tokenizer file |
 | `TextNormalizer` knows a fixed set of currency signs, codes and words | An amount beside a sign or word outside it, such as one in Cyrillic or Arabic letters, is read as a decimal where it has three digits after one point | Add the ones that English text carries |
-| The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Speech input (`audio_input.h`)
 
@@ -318,7 +281,6 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | Effect | Workaround |
 |---|---|---|
-| No test shows that the optimizer leaves a factory using its class's type parameter as a call | Nothing visible | |
 | The threaded cast test does not show that the inline allocation path ran, or grow the type table per thread | Nothing visible | |
 
 ## Model store and cache
@@ -336,45 +298,33 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| A 32-bit BMP with an alpha mask is read without its transparency by the vision-language processors | A transparent area reaches the model as black, not white | Convert the picture to PNG |
 | A failed ONNX session open can leave the native session allocated when registering it runs out of memory | Memory stays held until the program ends; older than this release | None |
 | `FaceDetector->Detect` then `FaceEmbedder->EmbedAll` decodes the picture twice | About 6 ms more per picture on DirectML than the old class | None needed on the CPU |
 | YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
 | `ObjectDetector` has no setting for a model whose scores are logits | A logits export is refused | A `DetectionDecoder` of your own, or export with its sigmoid |
-| `DeepLabSession` builds its mask and overlay as if the output were `[1, classes, height, width]`; an `[1, height, width, classes]` one gives the right classes | A wrong mask image | Export the classes first |
-| No test decodes an EXIF-turned PNG end to end; only its header is checked, and the JPEG | A build of OpenCV that leaves a PNG unturned would give boxes of another size than the row's | |
 | On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
-| The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
-| The face-count regression (`onnx_face_count.obs`) has one face | A `FaceSession` that dropped every face after the first would pass it; it needs a two-face fixture | |
-| The SCRFD layout check takes output groups with more rows than the input has anchors, and reads the first of them (`scrfd_decode.h`) | A padded or miswired export gives detections, or none, where it should be refused | |
 | The face recognizer's output size is not checked (`common.h`) | A graph that takes the same picture but returns 128 numbers is accepted as a face result | Use a 512-number ArcFace model |
 
 ## Vision: later review
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| The shared KV cache check compares element counts, not shapes | Nothing with published Phi-3 models; a hand-made decoder could be read in the wrong layout |  |
-| The image embedding parity check passes when every vector is zero | Nothing today; a test gap |  |
-| The detection parity check passes when neither path finds anything | Nothing today; a test gap |  |
 
 ## Vision-language
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | The picture placement check can be fooled by a custom template that moves pictures only when a turn has two or more | A wrong reply with no error; not the published templates | Use the folder's own template |
-| The private-use character U+E002 in an earlier reply can make a multi-picture SmolVLM chat be refused | A refused call | Remove the character |
 | Two vision-language tests are loose: the DirectML comparison passes when both opens fail, and the pixel check ignores NaN and the second input | Nothing today |  |
 | A custom decoder that exposes only `logits` beside its `past_key_values` inputs is refused at the open, though it could run without its cache | A refused open; no published export is like this | Export with the `present` outputs |
 | No test runs the deprecated `Phi3Session` on DirectML past its first token with a `GroupQueryAttention` graph | Taking its cache guard out would pass the tests | None needed |
 | A custom embedding graph that mixes one feature row into another's position can pass the placement check | A wrong reply with no error; no published export does this | Use the published export |
 | A picture within 32768 pixels a side is decoded whole, whatever its pixel count: a 16384 by 16384 transparent PNG takes about 1.8 GB before it is resized | High memory use, or a failed allocation on a small machine | Make very large pictures smaller first |
-| A transparent TIFF goes to a vision-language model with its alpha dropped, not over white | What was transparent may be black | Save it as a PNG |
+| A transparent gray (gray and alpha) TIFF goes to a vision-language model with its alpha dropped, not over white | What was transparent may be black | Save it as a PNG, or as an RGBA TIFF |
 | `do_convert_rgb: false` in a vision-language model's processor settings is not read; pictures are always converted, transparency over white | A custom folder's setting has no effect; the published folders ask for the conversion | Convert pictures as you want them first |
 | The oversized-picture tests see the refusal's message and not whether the pixels were decoded first | A change that decoded before refusing would still pass | None needed |
-| A PNM, PAM, PFM, Sun raster, Radiance HDR, JPEG 2000 or BigTIFF picture over 32768 pixels a side is decoded before it is refused; only PNG, JPEG, GIF, WebP, BMP and TIFF headers are read first (OpenCV offers no size query, and swapping its allocator would race other threads) | Memory for a picture that is then refused, at most OpenCV's 2^30 pixels | Give pictures in a format whose header is read |
 | A custom vision-language decoder that leaves the width of `inputs_embeds` symbolic keeps the configured context, so a prompt past what 2^28 embedding numbers hold is refused only after the embedding graph has run | A late refusal; the published Phi-3 Vision export declares its width | Declare the width in the export |
 | With `model=` naming a text decoder, a damaged `objeck_model.json` still refuses the open; a `description` of `{}` falls back to the folder's own graphs without saying so | A refused open, or graphs found by name | Fix or remove the file |
-| The DirectML attention checks are skipped when the probe graph does not open, on a machine that has DirectML too | A test that would pass over a session-opening regression | None needed |
 | The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |
 
 ## Local models: wrong input
@@ -382,16 +332,9 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | Phi-3 Vision on the CPU runs a whole prompt in one pass, so memory grows fast with its length: 7.5 GB at 2,000 words, 12 GB at 4,000, over 80 GB at 20,000. The context it allows is 87,381 tokens. The KV cache alone is about 0.8 MB a token; feeding the prompt in pieces (`token_generator.h`) would bound the rest | The machine swaps, or the run fails after a long wait | Keep prompts short, or lower `max_position_embeddings` in the folder's `config.json` |
-| A session that ONNX Runtime does not open says only "the reason was written to the error stream" in `GetError` | The reason is not in the program's error text | Read the error stream |
-| An unknown or misspelled session option key, such as `EP`, is ignored | The default provider runs | Spell `ep` as documented |
+| An unknown or misspelled session option key, such as `epp`, is ignored | The default provider runs | Spell `ep` as documented |
 | A `TextGenerator` folder whose graph is `onnx/model_q4.onnx` is not found without the `model` setting | A refused open that says so | Pass `model` |
 | Opening local model sessions without `Close()` keeps them until the program ends (about 100 MB and 46 threads for a small classifier) | Memory and threads grow in a loop | Call `Close()` |
-
-## MP3 writer
-
-| Issue | What a user sees | Workaround |
-|---|---|---|
-| Two Lame tests are loose: a one-sample clip with no audio frames passes, and an empty array passes as `Nil` | Nothing today |  |
 
 ## Voice generator
 

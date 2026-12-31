@@ -39,8 +39,19 @@ class SegmentPoseParity {
 			Runtime->Exit(1);
 		};
 		pictures := String->New[args->Size() - 3];
+		# the references are named by picture file name, so two pictures of one name would be
+		# compared with one reference
+		names := Map->New()<String, String>;
 		each(i : pictures) {
 			pictures[i] := args[i + 3];
+			name := Stem(pictures[i])->ToLower();
+			if(names->Has(name)) {
+				first := names->Find(name);
+				picture := pictures[i];
+				"{$first} and {$picture}: give the pictures distinct names"->PrintLine();
+				Runtime->Exit(1);
+			};
+			names->Insert(name, pictures[i]);
 		};
 
 		same := false;

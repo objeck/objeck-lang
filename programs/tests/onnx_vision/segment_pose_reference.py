@@ -50,6 +50,18 @@ def stem(path):
     return os.path.splitext(os.path.basename(path))[0]
 
 
+def distinct(pictures):
+    """References are named by picture file name, so two pictures of one name would share one:
+    the second would overwrite the first's, which could then pass falsely."""
+    seen = {}
+    for picture in pictures:
+        # (without regard to case, as the files of Windows and macOS are named)
+        name = stem(picture).lower()
+        if name in seen:
+            raise SystemExit("%s and %s: give the pictures distinct names" % (seen[name], picture))
+        seen[name] = picture
+
+
 def upright(picture):
     """The picture as it is meant to be seen, turned as its EXIF orientation says: what the
     library decodes, and what cv2.imread gives."""
@@ -183,6 +195,7 @@ def main():
     if len(sys.argv) < 5:
         raise SystemExit(__doc__)
     kind, folder, out = sys.argv[1], sys.argv[2], sys.argv[3]
+    distinct(sys.argv[5:] if kind == "vitpose" else sys.argv[4:])
     os.makedirs(out, exist_ok=True)
     if kind in ("segformer", "mobilevit"):
         huggingface_maps(kind, folder, out, sys.argv[4:])

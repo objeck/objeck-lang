@@ -1,0 +1,25 @@
+# EXPECT_COMPILE_ERROR: Cannot use an array of 'Dog' as an array of 'Animal'
+#~~
+# An array of a class that fits no overload: the failed call says that a
+# 'Dog[]' is no 'Animal[]', as a call of a method with no overloads does.
+~~#
+
+class Animal {
+	New() {}
+}
+
+class Dog from Animal {
+	New() {
+		Parent();
+	}
+}
+
+class BadArrayOverloadClass {
+	function : Take(a : Animal[]) ~ Nil {}
+	function : Take(a : String[]) ~ Nil {}
+
+	function : Main(args : String[]) ~ Nil {
+		dogs := Dog->New[2];
+		Take(dogs);
+	}
+}

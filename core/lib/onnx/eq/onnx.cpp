@@ -255,6 +255,13 @@ extern "C" {
       APITools_SetIntValue(context, 0, ep_is_available(normalize_ep(UnicodeToBytes(name))) ? 1 : 0);
    }
 
+   // why a session was not created, for the caller to read back in its fifth argument
+   static void session_refused(VMContext& context, const std::string& reason) {
+      if(APITools_GetArgumentCount(context) > 4) {
+         APITools_SetStringValue(context, 4, BytesToUnicode(reason));
+      }
+   }
+
    // create an ONNX session with the selected execution provider
 #ifdef _WIN32
    __declspec(dllexport)
@@ -271,6 +278,7 @@ extern "C" {
          std::wcerr << L">>> ONNX: the session options are malformed (a Nil key or value, or keys "
                     << L"and values of different lengths); no session was created. <<<" << std::endl;
          APITools_SetIntValue(context, 0, 0);
+         session_refused(context, "the session options are malformed (a Nil key or value)");
          return;
       }
 
@@ -279,6 +287,7 @@ extern "C" {
       if(!model_arg) {
          std::wcerr << L">>> ONNX: the model path is Nil; no session was created. <<<" << std::endl;
          APITools_SetIntValue(context, 0, 0);
+         session_refused(context, "the model path is Nil");
          return;
       }
 
@@ -312,6 +321,7 @@ extern "C" {
                if(!ep_key.empty()) {
                   refuse_option(key, value, ("given once; '" + ep_key + "' is the same setting").c_str());
                   APITools_SetIntValue(context, 0, 0);
+                  session_refused(context, "'" + ep_key + "' and '" + key + "' are the same setting, given twice");
                   return;
                }
                ep_key = std::move(key);
@@ -328,6 +338,7 @@ extern "C" {
          SessionTuning tuning_options;
          if(!extract_session_options(provider_options, tuning_options)) {
             APITools_SetIntValue(context, 0, 0);
+            session_refused(context, "a session option was refused; the error stream says which and why");
             return;
          }
 
@@ -351,6 +362,8 @@ extern "C" {
             // path, which left slot 0 as the caller found it -- reading as failure only
             // because IntRef->New() defaults to 0.
             APITools_SetIntValue(context, 0, 0);
+            session_refused(context, "unknown execution provider '" + requested_ep + "'. Known names: " +
+                            known_ep_names() + ". This ONNX Runtime provides: " + available_ep_list());
             return;
          }
 
@@ -368,6 +381,8 @@ extern "C" {
                        << L". Use ep=cpu, or put an ONNX Runtime that carries '"
                        << BytesToUnicode(ep) << L"' beside libobjk_onnx. <<<" << std::endl;
             APITools_SetIntValue(context, 0, 0);
+            session_refused(context, "the ONNX Runtime does not provide the execution provider '" + ep +
+                            "'. It provides: " + available_ep_list());
             return;
          }
 
@@ -563,8 +578,9 @@ extern "C" {
          // failure signal depend on the caller's initialisation. Objeck reads 0
          // as "never opened" (API.Onnx.*Session->IsOpen) -- #1028.
          APITools_SetIntValue(context, 0, 0);
-         std::wcerr << L"Error creating ONNX session: " << BytesToUnicode(ex.what())
-                    << L" (this ONNX Runtime provides: " << BytesToUnicode(available_ep_list()) << L")" << std::endl;
+         const std::string reason = std::string(ex.what()) + " (this ONNX Runtime provides: " + available_ep_list() + ")";
+         std::wcerr << L"Error creating ONNX session: " << BytesToUnicode(reason) << std::endl;
+         session_refused(context, reason);
       }
    }
 

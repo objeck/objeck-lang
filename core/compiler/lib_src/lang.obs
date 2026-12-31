@@ -10644,13 +10644,19 @@ bundle System.IO {
 		}
 
 		method : public : ReadString() ~ System.String {
-			buffer : Char[] := Char->New[8192];
-			# false at the end of input: no characters and no line ending were read
-			if(<>ReadString(buffer)) {
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost. Nil at the end of
+			# input: no characters and no line ending were read
+			chars := ReadLineChars();
+			if(chars = Nil) {
 				return Nil;
 			};
 
-			return System.String->New(buffer);
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			STD_IN_LINE;
 		}
 
 		method : public : SetIntFormat(format : Number->Format) ~ ConsoleIO {
@@ -10688,6 +10694,8 @@ bundle System.IO {
 			return @console;
 		}
 
+		# not called: it types STD_IN_STRING for the VM's loader (trap_signatures.h), and the
+		# trap stays for a program compiled before ReadLineChars()
 		method : ReadString(buffer : Char[]) ~ Bool {
 			STD_IN_STRING;
 		}

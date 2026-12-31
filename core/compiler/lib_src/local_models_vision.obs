@@ -697,7 +697,8 @@ class OneBox implements DetectionDecoder {
 				@session := Session->New(graph, options);
 			};
 			if(<>@session->IsOpen()) {
-				return Fail("the graph '{$graph}' did not open; the reason was written to the error stream");
+				reason := @session->GetError();
+				return Fail("the graph '{$graph}' did not open: {$reason}");
 			};
 
 			if(<>Signature(graph, settings, resized)) {

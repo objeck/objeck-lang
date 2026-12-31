@@ -954,6 +954,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Added
 
+- **`API.Onnx.Session->GetError()`,** and a local model that fails to open gives ONNX Runtime's reason.
 - **The AI layer's requests and replies say more** (`API.AI`, library `ai_api`). Messages can hold parts
   (text, image, audio, document, file, thinking, tool results with media); a request can carry options
   (`AiOptions`), the provider's hosted tools (`AiHostedTool`), strict and grammar tools, server-side state
@@ -1215,6 +1216,24 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`Console->ReadLine` and `ReadString` return the whole line:** zero bytes are kept and there is no 8191-character
+  cut. Programs built with this release need this release's VM.
+- **More of the language compiles as written:** a cast can follow another cast or a call on an array element, `??`
+  can be written in a branch of `?:` without parentheses, and an enum item's cast can start a statement.
+- **Overloads that cannot take a named call's arguments, or cannot return a written result type, are skipped,** and
+  tied overloads and arrays of different classes get clearer errors.
+- **Local tokenizers open two more kinds of file** (Unigram with a `Digits` pre-tokenizer, and decoder `Replace`
+  steps with a regular expression), and no longer lose a character while streaming or decode mixed BPE ByteLevel
+  pieces wrongly.
+- **A `null` draw limit in `generation_config.json` is honoured,** and `GetContextLength` reports the DirectML
+  buffer's length.
+- **On Windows, a UDP read into a buffer smaller than the datagram returns the bytes that fit** instead of -1.
+- **A client still uploading a body that the web server refuses now receives the 413.**
+- **The deprecated ResNet, DeepLab, OpenPose and face recognition calls refuse NaN or infinite output,** and
+  `DeepLabSession` masks are correct for channels-last models.
+- **SCRFD and Phi-3 exports whose output shapes do not match are refused.**
+- **Vision-language models put transparent BMP and TIFF pictures over white,** refuse oversized pictures of more
+  formats before decoding, and accept private-use characters in chats.
 - **A program bundled with `obb` starts with no `PATH`, and keeps variables named like it.** On Linux and
   macOS the bundle's launcher failed with no `PATH` set (naming the working directory as the fault), and it did
   not pass on variables whose names only start with `PATH`, such as `PATH_INFO`.
@@ -2132,6 +2151,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Performance
 
+- **`Byte[]` reads from a TLS socket are about 5 times faster.**
+- **Local tokenizers: long literal patterns, long byte-token streams, many `Prepend` steps and special-token stop
+  strings are much faster.**
 - **Linux and macOS:** TLS connections turn off Nagle's algorithm, removing a delay of about 90 ms
   from each handshake over loopback.
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.

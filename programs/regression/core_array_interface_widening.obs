@@ -111,7 +111,24 @@ class Test {
 		# arrays of one class
 		more := String->New[3];
 		Runtime->Copy(more, 0, x, 0, 3);
-		Check("Runtime->Copy", more[2]->Size(), 1);
+		each(i : x) {
+			if(more[i] = Nil | <>more[i]->Equals(x[i])) {
+				"FAIL: Runtime->Copy: element {$i}"->PrintLine();
+				@failed += 1;
+			};
+		};
+
+		# a part of one, from and to an offset: the elements beside it are left alone
+		part := String->New[4];
+		Runtime->Copy(part, 1, x, 1, 2);
+		if(part[0] <> Nil | part[1] = Nil | part[2] = Nil | part[3] <> Nil) {
+			"FAIL: Runtime->Copy at an offset"->PrintLine();
+			@failed += 1;
+		}
+		else if(<>part[1]->Equals("n") | <>part[2]->Equals("o")) {
+			"FAIL: Runtime->Copy at an offset: {$part[1]}{$part[2]}"->PrintLine();
+			@failed += 1;
+		};
 		Check("the same class", h->Get()->Size(), 2);
 
 		if(<>Names([Kid->New(), Kid->New()])->Equals("base+base+")) {

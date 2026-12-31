@@ -117,6 +117,44 @@ class LocalModelsVisionImage {
 		return image->ToTensor(rgb, planar, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
 	}
 
+	# a PNG's too, end to end: the picture stored a quarter turn round loads as scene.png
+	function : OrientedPng() ~ Nil {
+		png := Image->LoadColor(Bytes("turned"));
+		scene := Image->LoadColor(Bytes("scene"));
+		Report("an EXIF-turned PNG is read", png <> Nil & scene <> Nil);
+		if(png <> Nil & scene <> Nil) {
+			Report("its size is the turned one", png->Columns() = 64 & png->Rows() = 48);
+			Near("its pixels", Raw(png, true, true), Raw(scene, true, true), 0.0);
+		};
+	}
+
+	# What is transparent goes over white for a vision-language model (LoadOnWhite), in a 32-bit
+	# BMP with an alpha mask and an RGBA TIFF too: the numbers Pillow's alpha_composite gives
+	function : OverWhite() ~ Nil {
+		want := [255.0, 255.0, 255.0, 227.0, 177.0, 152.0, 200.0, 100.0, 50.0, 248.0, 249.0, 249.0];
+		files := ["alpha.bmp", "alpha.tif", "alpha_multiplied.tif"];
+		each(i : files) {
+			file := files[i];
+			image := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/{$file}"));
+			Near("{$file} over white", Raw(image, true, false), want, 0.0);
+		};
+		# one stored a half turn round, and one a quarter turn, by the TIFF's Orientation tag
+		turned := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/alpha_o3.tif"));
+		reversed := [248.0, 249.0, 249.0, 200.0, 100.0, 50.0, 227.0, 177.0, 152.0, 255.0, 255.0, 255.0];
+		Near("alpha_o3.tif over white, turned", Raw(turned, true, false), reversed, 0.0);
+		turned := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/alpha_o6.tif"));
+		Report("alpha_o6.tif is turned to stand", turned <> Nil & turned->Columns() = 1 & turned->Rows() = 4);
+		Near("alpha_o6.tif over white", Raw(turned, true, false), want, 0.0);
+		# four bytes a pixel and no transparency: read as LoadColor reads it
+		files := ["rgb32.bmp", "cmyk.tif"];
+		each(i : files) {
+			file := files[i];
+			bytes := FileReader->ReadBinaryFile("data/vision/pictures/{$file}");
+			Near("{$file} has no transparency", Raw(Image->LoadOnWhite(bytes), true, false),
+				Raw(Image->LoadColor(bytes), true, false), 0.0);
+		};
+	}
+
 	# a WebP's EXIF orientation is applied, as Pillow's exif_transpose does it
 	function : Oriented() ~ Nil {
 		for(i := 1; i <= 8; i += 1;) {
@@ -448,6 +486,8 @@ class LocalModelsVisionImage {
 		};
 		Deep();
 		Oriented();
+		OrientedPng();
+		OverWhite();
 		sixteen := Raw(Image->LoadColor(Bytes("sixteen")), true, false);
 		Report("16 bits become 8", sixteen <> Nil & sixteen->Size() = 48);
 		if(sixteen <> Nil) {

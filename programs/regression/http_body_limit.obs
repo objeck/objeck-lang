@@ -9,8 +9,10 @@ use Collection, System.IO.Net, Web.HTTP.Server;
 # was a fixed 16 MiB written twice; it is now one setting with an 8 MiB default, read on
 # every request, so the test lowers it to 1000 bytes, then restores the default.
 #
-# The over-limit request sends a Content-Length header and no body: the refusal comes
-# from the header alone, so no unread bytes are left to turn the close into a reset.
+# The refusal comes from the header alone, so most over-limit requests here send that and
+# no body. One sends its whole 4 MiB body, as a client that does not wait does: the
+# server has to read it away, or closing resets the connection and the client loses
+# the 413.
 ~#
 class BodyLimitHandler from HttpRequestHandler {
 	New() { Parent(); }
@@ -103,9 +105,9 @@ class HttpBodyLimitTest {
 	}
 
 	function : Repeat(text : String, count : Int) ~ String {
-		out := "";
+		out := String->New();
 		each(i : count) {
-			out += text;
+			out->Append(text);
 		};
 		return out;
 	}
@@ -157,6 +159,8 @@ class HttpBodyLimitTest {
 		# over it: refused from the header, before the body is read
 		Expect(PostHeaderOnly(1001), too_large, "a body one byte over the limit");
 		Expect(PostHeaderOnly(16777216), too_large, "a body of 16 MiB");
+		# the client is still sending when it is refused, and has to get the reason
+		Expect(Post(33554432), too_large, "a 32 MiB body sent in full");
 
 		# the server is still serving after the refusals
 		Expect(Post(10), "{$ok}size=10", "a request after the refusals");

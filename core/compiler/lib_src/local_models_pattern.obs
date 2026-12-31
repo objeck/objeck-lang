@@ -32,6 +32,8 @@ bundle API.LocalModels {
 		@count : Int;
 		@sets : Vector<PatternSet>;
 		@start : Int;
+		# the pattern's characters when it is one plain string
+		@literal : Int[];
 
 		# the states a consumed character leads to
 		@resume : Int[];
@@ -81,6 +83,7 @@ bundle API.LocalModels {
 			match_state := Emit(Op->MATCH, -1, -1, -1);
 			@start := Compile(branches, match_state);
 			Analyze();
+			@literal := Literal();
 		}
 
 		method : public : GetError() ~ String {
@@ -508,6 +511,24 @@ bundle API.LocalModels {
 			@first := first;
 		}
 
+		# the characters of a pattern that is one plain string, else Nil
+		method : Literal() ~ Int[] {
+			points := IntVector->New();
+			at := @start;
+			while(@ops[at] = Op->CHARACTER) {
+				cp := @sets->Get(@set_of[at])->Single();
+				if(cp < 0) {
+					return Nil;
+				};
+				points->AddBack(cp);
+				at := @next[at];
+			};
+			if(@ops[at] <> Op->MATCH | points->Size() = 0) {
+				return Nil;
+			};
+			return points->ToArray();
+		}
+
 		# ------------------------------------------------------------------------------------
 		# matching
 		# ------------------------------------------------------------------------------------
@@ -530,6 +551,12 @@ bundle API.LocalModels {
 			# tokenizers finds nothing in an empty text
 			if(size = 0 | <>CanMatch(points)) {
 				return points;
+			};
+
+			# a plain string is searched for as one: run state by state, a long one that a text
+			# nearly matches takes the text's length times its own
+			if(@literal <> Nil) {
+				return TextUnicode->Replace(points, @literal, replacement, limit);
 			};
 
 			# a single class, a run of one, and a class at the start of a line are what most
@@ -906,6 +933,14 @@ bundle API.LocalModels {
 
 		method : public : AddNumber() ~ Nil { @number := true; }
 		method : public : AddAlphabetic() ~ Nil { @alphabetic := true; }
+
+		# the one character this stands for, or -1 when it is a class of several
+		method : public : Single() ~ Int {
+			if(@space | @not_space | @number | @alphabetic | @ranges->Size() <> 2) {
+				return -1;
+			};
+			return @ranges->Get(0) = @ranges->Get(1) ? @low : -1;
+		}
 
 		method : public : Has(cp : Int) ~ Bool {
 			if(cp >= @low & cp <= @high) {

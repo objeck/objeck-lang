@@ -3416,6 +3416,36 @@ Statement* Parser::ParseVariableOperation(Variable* variable, int line_num, int 
 }
 
 /****************************
+ * The rest of a statement that casts
+ * what is cast already, 'a->As(B)->As(C)':
+ * the value so far goes into a hidden
+ * local declared before the statement,
+ * and the rest is parsed as a call on it
+ ****************************/
+MethodCall* Parser::ParseCastOfValue(Expression* value, int line_num, int line_pos, const std::wstring& file_name, int depth)
+{
+  CheckDepth(depth);
+  // not '#cast': a '#' in the name before '->' marks an enum
+  const std::wstring tmp_ident = L"cast$" + std::to_wstring(hidden_local_id++);
+  SymbolEntry* tmp_entry = TreeFactory::Instance()->MakeSymbolEntry(file_name, line_num, line_pos, GetScopeName(tmp_ident),
+                                                                    TypeFactory::Instance()->MakeType(VAR_TYPE), false, true);
+  symbol_table->CurrentParseScope()->AddEntry(tmp_entry);
+
+  Variable* tmp_var = TreeFactory::Instance()->MakeVariable(file_name, line_num, line_pos, tmp_ident);
+  Assignment* tmp_assign = TreeFactory::Instance()->MakeAssignment(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), tmp_var, value);
+  pending_statements.push_back(TreeFactory::Instance()->MakeDeclaration(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), tmp_entry, tmp_assign));
+
+  IdentifierContext tmp_context(tmp_ident, line_num, line_pos);
+  MethodCall* call = ParseMethodCall(tmp_context, depth + 1);
+  // nothing is called on it, and the error that follows would name the hidden local
+  if(call && call->GetVariableName() == tmp_ident && call->GetMethodName().empty()) {
+    ProcessError(L"A cast is not a statement of its own: call a method on it, or assign it");
+  }
+
+  return call;
+}
+
+/****************************
  * 'f->GetCells()[0] := 99': the call's result goes into a hidden local,
  * declared just before this statement, and the element is assigned through
  * it, so 'f->GetCells()[0] += 5' evaluates the call once (#1184).
@@ -3620,6 +3650,13 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
   case TOKEN_OPEN_PAREN: {
     IdentifierContext ident_context(ident, line_num, line_pos);
     MethodCall* method_call = ParseMethodCall(ident_context, depth + 1);
+    // 'Get()->As(B)->As(C)': the second cast is of a local that holds the first one's value. Not
+    // where the head holds a cast of its receiver: the value's type is not read from it.
+    for(int casts = 1; method_call && current_method && IsCastAhead() &&
+        !(method_call->GetVariable() && method_call->GetVariable()->GetCastType()); ++casts) {
+      CheckDepth(depth + casts);
+      method_call = ParseCastOfValue(method_call, line_num, line_pos, file_name, depth + casts);
+    }
     // 'f->GetCells()[0] := 99' stores into the call's result (#1184)
     if(method_call && IsOperationAssignToken()) {
       statement = ParseCallElementOperation(method_call, line_num, line_pos, file_name, depth + 1);
@@ -3643,7 +3680,7 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
       }
       // type cast
       else {
-        Expression* expression = ParseCastTypeOf(variable, depth + 1);
+        Expression* expression = ParseChainedCasts(ParseCastTypeOf(variable, depth + 1), depth + 1);
         statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), expression);
       }
       break;
@@ -5085,75 +5122,7 @@ Expression* Parser::ParseExpression(int depth)
   }
   else {
     expression = ParseLogic(depth + 1);
-    //
-    // parses '??', the nil-coalesce operator
-    //
-    // Desugars to the existing Otherwise() intrinsic, which the context
-    // analyzer recognizes by method name and arity and which already emits its
-    // default inside the nil branch -- so short-circuiting comes for free and
-    // no new opcode is needed. Handled before the ternary below, so
-    // 'a ?? b ? c : d' groups as '(a ?? b) ? c : d'.
-    //
-    Expression* tail = nullptr;
-    while(Match(TOKEN_QUESTION_QUESTION)) {
-#ifdef _DEBUG
-      Debug(L"Nil coalesce", depth);
-#endif
-      NextToken();
-
-      // 'E ?? return V', 'E ?? break', 'E ?? continue', 'E ?? { ...; return }': a statement
-      // leaves when E is Nil. The expression stays E; the assignment that owns it adds
-      // 'if(x = Nil) { ... }' after itself.
-      //
-      // A '{' whose first token is a literal followed by ':' is a map literal ('m ?? {"a": 1}'), which
-      // no statement of a block starts with: it is the default value, and is typed (or refused) as a
-      // map literal is anywhere inside an expression.
-      const bool map_literal_default = Match(TOKEN_OPEN_BRACE) && Match(TOKEN_COLON, THIRD_INDEX) &&
-        (Match(TOKEN_CHAR_STRING_LIT, SECOND_INDEX) || Match(TOKEN_INT_LIT, SECOND_INDEX) ||
-         Match(TOKEN_CHAR_LIT, SECOND_INDEX) || Match(TOKEN_FLOAT_LIT, SECOND_INDEX));
-      if(!map_literal_default &&
-         (Match(TOKEN_RETURN_ID) || Match(TOKEN_BREAK_ID) || Match(TOKEN_CONTINUE_ID) || Match(TOKEN_OPEN_BRACE))) {
-        if(nil_guard_bail) {
-          ProcessError(L"Only one '?? return' (or '?? { }') is allowed in a statement");
-        }
-        nil_guard_bail = ParseNilGuardBail(depth + 1);
-        break;
-      }
-
-      Expression* default_expression = ParseLogic(depth + 1);
-
-      ExpressionList* otherwise_args = TreeFactory::Instance()->MakeExpressionList();
-      otherwise_args->AddExpression(default_expression);
-
-      // what comes before '??' did not parse, and its error has been reported
-      if(!expression) {
-        continue;
-      }
-
-      // A bare variable receiver takes the Variable* form, the same node
-      // 'a->Otherwise(b)' produces; anything else is appended to the end of the
-      // existing call chain.
-      if(expression->GetExpressionType() == VAR_EXPR && !expression->GetMethodCall()) {
-        expression = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
-                                                             line_num, line_pos,
-                                                             GetLineNumber(), GetLinePosition(),
-                                                             static_cast<Variable*>(expression),
-                                                             L"Otherwise", otherwise_args);
-      }
-      else {
-        // (from the last '??': walked from the start for each, a long run of them took quadratic time)
-        if(!tail) {
-          tail = expression;
-        }
-        while(tail->GetMethodCall()) {
-          tail = tail->GetMethodCall();
-        }
-        tail->SetMethodCall(TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
-                                                                    -1, -1,
-                                                                    GetLineNumber(), GetLinePosition(),
-                                                                    L"", L"Otherwise", otherwise_args));
-      }
-    }
+    expression = ParseNilCoalesce(expression, line_num, line_pos, depth + 1, true);
 
     //
     // parses a ternary conditional
@@ -5163,16 +5132,114 @@ Expression* Parser::ParseExpression(int depth)
       Debug(L"Ternary conditional", depth);
 #endif
       NextToken();
-      Expression* if_expression = ParseLogic(depth + 1);
+      // a branch takes its own '??': 'c ? a : b ?? d' is 'c ? a : (b ?? d)'
+      Expression* if_expression = ParseBranch(depth + 1);
       if(!Match(TOKEN_COLON)) {
         ProcessError(L"Expected ':'", TOKEN_COLON);
       }
       NextToken();
-      expression = TreeFactory::Instance()->MakeCond(file_name, line_num, line_pos, expression, if_expression, ParseLogic(depth + 1));
+      Expression* else_expression = ParseBranch(depth + 1);
+      expression = TreeFactory::Instance()->MakeCond(file_name, line_num, line_pos, expression, if_expression, else_expression);
     }
   }
 
   return expression;
+}
+
+/****************************
+ * Parses the '??' operators after
+ * an operand. It desugars to the
+ * Otherwise() intrinsic, which the
+ * context analyzer recognizes by
+ * name and arity and which emits its
+ * default inside the nil branch, so
+ * short-circuiting comes for free.
+ * Parsed before '?:', so
+ * 'a ?? b ? c : d' is '(a ?? b) ? c : d'.
+ ****************************/
+Expression* Parser::ParseNilCoalesce(Expression* expression, int line_num, int line_pos, int depth, bool allow_bail)
+{
+  CheckDepth(depth);
+
+  Expression* tail = nullptr;
+  while(Match(TOKEN_QUESTION_QUESTION)) {
+#ifdef _DEBUG
+    Debug(L"Nil coalesce", depth);
+#endif
+    const std::wstring file_name = GetFileName();
+    NextToken();
+
+    // 'E ?? return V', 'E ?? break', 'E ?? continue', 'E ?? { ...; return }': a statement
+    // leaves when E is Nil. The expression stays E; the assignment that owns it adds
+    // 'if(x = Nil) { ... }' after itself.
+    //
+    // A '{' whose first token is a literal followed by ':' is a map literal ('m ?? {"a": 1}'), which
+    // no statement of a block starts with: it is the default value, and is typed (or refused) as a
+    // map literal is anywhere inside an expression.
+    const bool map_literal_default = Match(TOKEN_OPEN_BRACE) && Match(TOKEN_COLON, THIRD_INDEX) &&
+      (Match(TOKEN_CHAR_STRING_LIT, SECOND_INDEX) || Match(TOKEN_INT_LIT, SECOND_INDEX) ||
+       Match(TOKEN_CHAR_LIT, SECOND_INDEX) || Match(TOKEN_FLOAT_LIT, SECOND_INDEX));
+    if(!map_literal_default &&
+       (Match(TOKEN_RETURN_ID) || Match(TOKEN_BREAK_ID) || Match(TOKEN_CONTINUE_ID) || Match(TOKEN_OPEN_BRACE))) {
+      if(!allow_bail) {
+        ProcessError(L"'?? return' (or '?? { }') cannot be written in a branch of '?:'");
+      }
+      else if(nil_guard_bail) {
+        ProcessError(L"Only one '?? return' (or '?? { }') is allowed in a statement");
+      }
+      nil_guard_bail = ParseNilGuardBail(depth + 1);
+      break;
+    }
+
+    Expression* default_expression = ParseLogic(depth + 1);
+
+    ExpressionList* otherwise_args = TreeFactory::Instance()->MakeExpressionList();
+    otherwise_args->AddExpression(default_expression);
+
+    // what comes before '??' did not parse, and its error has been reported
+    if(!expression) {
+      continue;
+    }
+
+    // A bare variable receiver takes the Variable* form, the same node
+    // 'a->Otherwise(b)' produces; anything else is appended to the end of the
+    // existing call chain.
+    if(expression->GetExpressionType() == VAR_EXPR && !expression->GetMethodCall()) {
+      expression = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
+                                                           line_num, line_pos,
+                                                           GetLineNumber(), GetLinePosition(),
+                                                           static_cast<Variable*>(expression),
+                                                           L"Otherwise", otherwise_args);
+    }
+    else {
+      // (from the last '??': walked from the start for each, a long run of them took quadratic time)
+      if(!tail) {
+        tail = expression;
+      }
+      while(tail->GetMethodCall()) {
+        tail = tail->GetMethodCall();
+      }
+      tail->SetMethodCall(TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
+                                                                  -1, -1,
+                                                                  GetLineNumber(), GetLinePosition(),
+                                                                  L"", L"Otherwise", otherwise_args));
+    }
+  }
+
+  return expression;
+}
+
+/****************************
+ * A branch of '?:', which takes
+ * its own '??'
+ ****************************/
+Expression* Parser::ParseBranch(int depth)
+{
+  CheckDepth(depth);
+  const int line_num = GetLineNumber();
+  const int line_pos = GetLinePosition();
+
+  return ParseNilCoalesce(ParseLogic(depth + 1), line_num, line_pos, depth + 1, false);
 }
 
 /****************************
@@ -5869,7 +5936,7 @@ Expression* Parser::ParseSimpleExpression(int depth)
           }
         }
         else {
-          Expression* operand = ParseCastTypeOf(variable, depth + 1);
+          Expression* operand = ParseChainedCasts(ParseCastTypeOf(variable, depth + 1), depth + 1);
           Expression* right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
           CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, operand, right);
           expression = calc;
@@ -6034,6 +6101,30 @@ Expression* Parser::ParseSimpleExpression(int depth)
     }
   }
 
+  return ParseChainedCasts(expression, depth + 1);
+}
+
+/****************************
+ * Whether '->As(..)' or
+ * '->TypeOf(..)' comes next
+ ****************************/
+bool Parser::IsCastAhead()
+{
+  return Match(TOKEN_ASSESSOR) && (Match(TOKEN_AS_ID, SECOND_INDEX) || Match(TOKEN_TYPE_OF_ID, SECOND_INDEX));
+}
+
+/****************************
+ * A cast of what a cast yields,
+ * 'a->As(B)->As(C)', is the cast of
+ * '(a->As(B))'
+ ****************************/
+Expression* Parser::ParseChainedCasts(Expression* expression, int depth)
+{
+  CheckDepth(depth);
+  while(expression && IsCastAhead()) {
+    expression = ParseCastTypeOf(ParenthesisedValue(expression), ++depth);
+  }
+
   return expression;
 }
 
@@ -6118,8 +6209,8 @@ Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
       ProcessError(L"Expected cast or 'TypeOf(..)'", TOKEN_SEMI_COLON);
     }
 
-    // subsequent method calls
-    if(Match(TOKEN_ASSESSOR)) {
+    // subsequent method calls; a cast that follows this one is the caller's (ParseChainedCasts)
+    if(Match(TOKEN_ASSESSOR) && !IsCastAhead()) {
       // a guarded call on a cast variable, '?->' before the cast or after it, is the
       // variable's own guarded call
       if(expression && expression->GetExpressionType() == VAR_EXPR && expression->GetCastType() &&
@@ -6284,6 +6375,10 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
       }
       NextToken();
 
+      if(variable && current_method && IsCastAhead()) {
+        return ParseCastOfValue(variable, line_num, line_pos, file_name, depth + 1);
+      }
+
       // an enum or consts item receiver, glued to 'C#R' by the expression parser:
       // 'C->R->As(Int)->ToString()'. Build the same enum-call head the statement
       // parser does, so the chain dispatches on the item's value; as a variable
@@ -6441,6 +6536,19 @@ void Parser::ParseMethodCall(Expression* expression, int depth, bool guard)
   IdentifierContext ident_context(ident, line_num, line_pos);
   NextToken();
 
+  // 'Holder->Color->RED->As(Int)' as a statement: the class and its enum are one name, as they
+  // are read in an expression. 'RED' was taken for a variable ("Undefined enum item: ''").
+  if(expression && IsCastAhead() && expression->GetExpressionType() == METHOD_CALL_EXPR) {
+    MethodCall* head = static_cast<MethodCall*>(expression);
+    if(head->GetCallType() == ENUM_CALL && !head->GetVariable() && !head->GetMethodCall() && !head->GetCastType() &&
+       !head->GetCallIndices() && !head->GetMethodName().empty() && head->GetVariableName().find(L'#') == std::wstring::npos) {
+      head->SetVariableName(head->GetVariableName() + L'#' + head->GetMethodName());
+      head->SetMethodName(ident);
+      ParseCastTypeOf(head, depth + 1);
+      return;
+    }
+  }
+
   if(expression) {
     // Attach to the END of any existing method-call chain. A parenthesized
     // expression such as (a->b())->c() arrives here with b() already attached
@@ -6566,6 +6674,11 @@ MethodCall* Parser::ParseMethodCall(Variable* variable, int depth, bool guard)
     next_call_try_guarded = nil_safe;
     call->SetMethodCall(ParseMethodCall(ident_context, depth + 1));
     next_call_try_guarded = false;
+  }
+  // 'items[0]->Get()->As(C)': a cast of the result. A receiver with a cast of its own holds it
+  // on the call, where a second would replace it
+  else if(IsCastAhead() && !variable->GetCastType()) {
+    ParseCastTypeOf(call, depth + 1);
   }
 
   return result;

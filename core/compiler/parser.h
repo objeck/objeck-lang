@@ -596,6 +596,11 @@ class Parser {
   Expression* ParseCastTypeOf(Expression* expression, int depth);
   Expression* TypeOfReceiver(Expression* expression);
   Expression* ParenthesisedValue(Expression* expression);
+  bool IsCastAhead();
+  Expression* ParseChainedCasts(Expression* expression, int depth);
+  MethodCall* ParseCastOfValue(Expression* value, int line_num, int line_pos, const std::wstring& file_name, int depth);
+  Expression* ParseNilCoalesce(Expression* expression, int line_num, int line_pos, int depth, bool allow_bail);
+  Expression* ParseBranch(int depth);
   Type* ParseType(int depth);
   Expression* ParseExpression(int depth);
   Expression* ParseLogic(int depth);

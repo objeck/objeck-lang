@@ -260,6 +260,18 @@ static Ort::Exception output_refused(const char* reason) {
    return Ort::Exception(std::string(reason), ORT_INVALID_ARGUMENT);
 }
 
+// Refuses numbers no working export gives. NaN and +Infinity would be read as a class, a place or an
+// embedding that means nothing. -Infinity is let pass where the numbers are logits or heatmap values
+// ('negative_infinity'), which softmax and a maximum read as 'never'.
+static void require_numbers(const float* data, size_t count, bool negative_infinity) {
+   for(size_t i = 0; i < count; ++i) {
+      if(std::isfinite(data[i]) || (negative_infinity && std::isinf(data[i]) && data[i] < 0.0f)) {
+         continue;
+      }
+      throw output_refused("the model's output holds NaN or infinite numbers: a numerically broken export");
+   }
+}
+
 // An output's numbers, for the deprecated sessions: FP32 where they are, FP16 widened into
 // 'widened'. Any other type is refused, as a tensor read as another type than its own gives
 // garbage or runs past its end, and so is an empty tensor, which has no first number
@@ -535,17 +547,13 @@ static void openpose_preprocess(const cv::Mat& img, int W, int H, std::vector<fl
    std::memcpy(out.data() + 2 * cs, ch[2].ptr<float>(), cs * sizeof(float));
 }
 
-// logits [num_channel,H,W] -> color mask
-static cv::Mat argmax_colorize(const float* logits, int num_channel, int H, int W) {
-   cv::Mat mask(H, W, CV_8UC3);
-   for(int y = 0; y < H; ++y) {
-      for(int x = 0; x < W; ++x) {
-         int best = 0; float bestv = logits[0 * H * W + y * W + x];
-         for(int c = 1; c < num_channel; ++c) {
-            float v = logits[c * H * W + y * W + x];
-            if(v > bestv) { bestv = v; best = c; }
-         }
-         mask.at<cv::Vec3b>(y, x) = class_to_color(best);
+// class ids [H,W] -> color mask
+static cv::Mat colorize_class_map(const cv::Mat& class_map) {
+   cv::Mat mask(class_map.rows, class_map.cols, CV_8UC3);
+   for(int y = 0; y < class_map.rows; ++y) {
+      const uint8_t* row = class_map.ptr<uint8_t>(y);
+      for(int x = 0; x < class_map.cols; ++x) {
+         mask.at<cv::Vec3b>(y, x) = class_to_color(row[x]);
       }
    }
    return mask;
@@ -1299,6 +1307,11 @@ static void resnet_image_inf(VMContext& context) {
       std::vector<float> widened;
       const float* output_data = output_floats(output_tensor, widened);
       const size_t output_len = output_tensor.GetTensorTypeAndShapeInfo().GetElementCount();
+      require_numbers(output_data, output_len, true);
+      // a row of nothing but -Infinity has no probabilities
+      if(std::none_of(output_data, output_data + output_len, [](float value) { return std::isfinite(value); })) {
+         throw output_refused("the model's output holds no finite number: a numerically broken export");
+      }
 
       // Copy output
       size_t* output_array = APITools_MakeFloatArray(context, output_len);
@@ -1449,16 +1462,17 @@ static void deeplab_image_inf(VMContext& context) {
       }
       std::vector<float> widened;
       const float* logits = output_floats(output_tensor, widened);
+      require_numbers(logits, info.GetElementCount(), true);
 
       // set results
       size_t* deeplab_result_obj = APITools_CreateObject(context, L"API.Onnx.DeepLabResult");
 
-      // set images
-      const int num_channel = (int)shape[1];
-      const int H = (int)shape[2];
-      const int W = (int)shape[3];
-
-      cv::Mat mask = argmax_colorize(logits, num_channel, H, W);
+      // set images. The mask is coloured from the same class map the classes are counted in, which
+      // reads an output laid out channels last as well as channels first
+      cv::Mat mask = colorize_class_map(build_logits_tensor(logits, shape));
+      if(mask.empty()) {
+         throw output_refused("no class map could be made of the model's output");
+      }
 
       cv::Mat masked;
       cv::resize(mask, masked, img.size(), 0, 0, cv::INTER_NEAREST);
@@ -1702,6 +1716,7 @@ static void openpose_image_inf(VMContext& context) {
 
       std::vector<float> widened;
       const float* base = output_floats(outs[heat_i], widened);
+      require_numbers(base, outs[heat_i].GetTensorTypeAndShapeInfo().GetElementCount(), true);
       auto atHM = [&](size_t k, size_t y, size_t x) -> float {
          const size_t kk = k + channel_offset; // skips PAFs if needed
          // NCHW: [1, C_total, H, W]
@@ -1970,7 +1985,7 @@ static SLMModelInfo discover_slm_model(Ort::Session* session) {
 
 // Keeps the present keys and values (outputs 1 + 2i and 2 + 2i) for the next step. What is copied,
 // and fed back, is sized by the inputs' type and sizes: an output of others would be read past,
-// or cut short
+// or cut short, and one of another shape that holds as many numbers would be read laid out wrong
 static void save_present_kv(std::vector<Ort::Value>& outputs, const SLMModelInfo& info,
    std::vector<std::vector<std::vector<uint8_t>>>& cache, int64_t& seq_len)
 {
@@ -1984,7 +1999,11 @@ static void save_present_kv(std::vector<Ort::Value>& outputs, const SLMModelInfo
          (size_t)info.num_kv_heads * (size_t)key_shape[2] * (size_t)info.head_dim : 0;
       for(const size_t at : { key_idx, val_idx }) {
          const auto present = outputs[at].GetTensorTypeAndShapeInfo();
-         if(!expected || present.GetElementType() != info.kv_type || present.GetElementCount() != expected ||
+         // [1, key-value heads, the key's length, head size], as the past it is fed back as
+         const auto shape = present.GetShape();
+         const bool laid_out = expected && shape.size() == 4 && shape[0] == 1 && shape[1] == info.num_kv_heads &&
+            shape[2] == key_shape[2] && shape[3] == info.head_dim;
+         if(!laid_out || present.GetElementType() != info.kv_type || present.GetElementCount() != expected ||
             (info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
              info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)) {
             throw output_refused("the model's present keys and values are not of the past ones' type and sizes");
@@ -3179,6 +3198,8 @@ static std::vector<float> arcface_run(Ort::Session* rec, const cv::Mat& aligned)
    std::vector<float> widened;
    const float* data = output_floats(out_tensors[0], widened);
    const size_t n    = out_tensors[0].GetTensorTypeAndShapeInfo().GetElementCount();
+
+   require_numbers(data, n, false);
 
    std::vector<float> emb(data, data + n);
    float norm = 0.f;

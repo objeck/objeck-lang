@@ -22,6 +22,7 @@ image processors (their Pillow backend) and OpenCV.
     python gen_tiny_vision.py     # needs onnx, numpy, pillow 13 or later, transformers, opencv-python
 """
 
+import io
 import json
 import os
 import struct
@@ -479,6 +480,29 @@ def old_faces():
         cast = [node("Cast", [out], out + "_as", to=kind) for out in outputs]
         save(name, nodes + cast, [value_info("input.1", [1, 3, 640, 640])],
              [value_info(out + "_as", shape, kind) for out, shape in outputs.items()], constants)
+    # and a detector with a second face, at the anchor 20 cells to the right of the first: in
+    # scene.png's coordinates at 40,8 16x16
+    second = {"score": [0.8], "box": [-30, -20, 50, 40],
+              "mark": [35, 25, 45, 25, 40, 30, 36, 35, 44, 35]}
+    nodes = [nodes[0], nodes[1]]
+    constants = [("nothing", floats(0).reshape(()))]
+    two = {}
+    for stride, count in zip((8, 16, 32), (12800, 3200, 800)):
+        for kind, row in first.items():
+            out = "%s%d" % (kind, stride)
+            head = np.zeros((41, len(row)), dtype=np.float32)
+            if stride == 8:
+                head[0] = row
+                head[40] = second[kind]
+            constants += [(out + "_first", head), (out + "_rest", ints(count - 41, len(row)))]
+            nodes += [
+                node("ConstantOfShape", [out + "_rest"], out + "_zero"),
+                node("Concat", [out + "_first", out + "_zero"], out + "_all", axis=0),
+                node("Add", [out + "_all", "none"], out),
+            ]
+            two[out] = [count, len(row)]
+    save("session_face_two", nodes, [value_info("input.1", [1, 3, 640, 640])],
+         [value_info(out, shape) for out, shape in two.items()], constants)
     for name, kind in (("session_arc", TensorProto.FLOAT), ("session_arc_fp16", TensorProto.FLOAT16),
                        ("session_arc_fp64", TensorProto.DOUBLE)):
         typed(name, [[[3.0, 4.0, 0.0, 0.0]]], kind, "input.1", 112)
@@ -512,10 +536,28 @@ def old_pose():
         typed(name, [values], kind, "pixel_values", 32)
 
 
+def old_unfinite():
+    """For API.Onnx's deprecated sessions, outputs that hold a NaN or an infinity, and a DeepLab
+    output laid out channels last (old_segmenter's numbers)."""
+    for name, spoiled in (("session_resnet_nan", np.nan), ("session_resnet_inf", np.inf)):
+        typed(name, [[[2.0, spoiled, 1.0]]], TensorProto.FLOAT, "pixel_values", 8)
+    logits = np.zeros((1, 3, 4, 4), dtype=np.float32)
+    logits[0, 1] = 1.0
+    logits[0, 2, 0, 0] = 5.0
+    typed("session_deeplab_last", [logits.transpose(0, 2, 3, 1)], TensorProto.FLOAT, "pixel_values", 4)
+    logits[0, 0, 1, 1] = np.nan
+    typed("session_deeplab_nan", [logits], TensorProto.FLOAT, "pixel_values", 4)
+    maps = np.zeros((1, 19, 8, 8), dtype=np.float32)
+    maps[0, 0, 3, 2] = 0.9
+    maps[0, 1, 3, 5] = np.nan
+    typed("session_openpose_nan", [maps], TensorProto.FLOAT, "pixel_values", 32)
+    typed("session_arc_nan", [[[3.0, np.nan, 0.0, 0.0]]], TensorProto.FLOAT, "input.1", 112)
+
+
 def old_generator():
     """For API.Onnx's deprecated Phi3Session: one layer of past and present key and value, and
     logits whose largest is token 2 of 4."""
-    def graph(name, logits_kind, present_kind, heads=1):
+    def graph(name, logits_kind, present_kind, heads=1, width=2):
         zero = numpy_helper.from_array(np.zeros(1, dtype=helper.tensor_dtype_to_np_dtype(present_kind)))
         nodes = [
             node("Shape", ["input_ids"], "ids_shape"),
@@ -532,9 +574,9 @@ def old_generator():
             node("ConstantOfShape", ["present_shape"], "present.0.value", value=zero),
         ]
         constants = [("vocabulary", ints(4)), ("third", floats(0, 0, 1, 0)), ("one", ints(1)),
-                     ("two", ints(2)), ("batch_heads", ints(1, heads)), ("width", ints(2))]
+                     ("two", ints(2)), ("batch_heads", ints(1, heads)), ("width", ints(width))]
         past = [value_info("past_key_values.0." + part, [1, 1, "past", 2]) for part in ("key", "value")]
-        present = [value_info("present.0." + part, [1, heads, "total", 2], present_kind)
+        present = [value_info("present.0." + part, [1, heads, "total", width], present_kind)
                    for part in ("key", "value")]
         save(name, nodes, [value_info("input_ids", [1, "sequence"], TensorProto.INT64)] + past,
              [value_info("logits", [1, "sequence", 4], logits_kind)] + present, constants)
@@ -544,6 +586,8 @@ def old_generator():
     # a present key that is not of the past's type, or not of its shape
     graph("session_slm_present", TensorProto.FLOAT, TensorProto.FLOAT16)
     graph("session_slm_heads", TensorProto.FLOAT, TensorProto.FLOAT, heads=2)
+    # as many numbers as the past's shape holds, laid out another way: heads and width turned round
+    graph("session_slm_turned", TensorProto.FLOAT, TensorProto.FLOAT, heads=2, width=1)
     # a present value shorter than its key: the past's length, not the past's and the new ids'
     model = onnx.load(path("session_slm.onnx"))
     for old in model.graph.node:
@@ -791,6 +835,44 @@ def png(name, pixels, depth=8):
         out.write(chunk(b"IEND", b""))
 
 
+def alpha_pictures():
+    """4 x 1 pictures whose transparency goes over white for a vision-language model: a 32-bit BMP
+    with an alpha mask and an RGBA TIFF; and two of four bytes a pixel that have none."""
+    pixels = [(200, 100, 50, 0), (200, 100, 50, 128), (200, 100, 50, 255), (10, 20, 30, 7)]
+    data = b"".join(struct.pack("<BBBB", b, g, r, a) for r, g, b, a in pixels)
+
+    def bmp(name, header_size, compression, masks):
+        header = struct.pack("<IiiHHIIiiII", header_size, 4, 1, 1, 32, compression, len(data), 2835, 2835, 0, 0)
+        if header_size > 40:
+            header += struct.pack("<IIII", *masks) + b"BGRs"
+        header += bytes(header_size - len(header))
+        offset = 14 + len(header)
+        with open(path("pictures", name), "wb") as out:
+            out.write(b"BM" + struct.pack("<IHHI", offset + len(data), 0, 0, offset) + header + data)
+
+    bmp("alpha.bmp", 108, 3, (0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000))
+    # no mask: the fourth byte of each pixel means nothing
+    bmp("rgb32.bmp", 40, 0, None)
+    image = Image.new("RGBA", (4, 1))
+    image.putdata(pixels)
+    image.save(path("pictures", "alpha.tif"))
+    # the same, with colors already multiplied by their alpha (ExtraSamples 1)
+    multiplied = Image.new("RGBA", (4, 1))
+    multiplied.putdata([tuple((c * a + 127) // 255 for c in (r, g, b)) + (a,) for r, g, b, a in pixels])
+    out = io.BytesIO()
+    multiplied.save(out, "TIFF")
+    # (Pillow writes no TIFF of that kind: the tag of the one it writes is changed)
+    unassociated = struct.pack("<HHIHH", 338, 3, 1, 2, 0)
+    assert out.getvalue().count(unassociated) == 1
+    with open(path("pictures", "alpha_multiplied.tif"), "wb") as handle:
+        handle.write(out.getvalue().replace(unassociated, struct.pack("<HHIHH", 338, 3, 1, 1, 0)))
+    # and stored turned, with the Orientation tag that says so
+    for orientation in (3, 6):
+        image.save(path("pictures", "alpha_o%d.tif" % orientation), tiffinfo={274: orientation})
+    # four samples that are inks, not colors and an alpha
+    Image.new("CMYK", (4, 1), (0, 255, 255, 0)).save(path("pictures", "cmyk.tif"))
+
+
 def deep_pictures():
     """16 bits a channel. What Pillow's convert("RGB") makes of them, which is what a Hugging Face
     pipeline feeds a model, depends on the file: it clips a gray one at 255 and takes the high
@@ -865,6 +947,9 @@ def pictures():
     # the same as a WebP, whose EXIF OpenCV passes over
     Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
         path("pictures", "turned.webp"), lossless=True, exif=exif)
+    # and as a PNG, whose EXIF is in an eXIf chunk
+    Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
+        path("pictures", "turned.png"), exif=exif)
     # a WebP stored 3x2 with each orientation, and as Pillow shows it
     stored = Image.fromarray((np.arange(18) * 14).reshape(2, 3, 3).astype(np.uint8))
     for orientation in range(1, 9):
@@ -883,6 +968,7 @@ def pictures():
     png("rgba.png", rgba)
     png("sixteen.png", np.full((4, 4, 3), 0x8040, dtype=np.uint16), depth=16)
     deep_pictures()
+    alpha_pictures()
     with open(path("pictures", "broken.png"), "wb") as out:
         out.write(b"\x89PNG\r\n\x1a\nnot a picture")
     return {"wide": wide, "tall": tall, "small": small}
@@ -1184,6 +1270,7 @@ def main():
     old_faces()
     old_segmenter()
     old_pose()
+    old_unfinite()
     old_vision()
     old_heads()
     old_wide_heads()

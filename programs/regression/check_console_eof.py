@@ -21,6 +21,8 @@ stdin, so each case here feeds one in:
   a, b without EOL      the last line has no line ending and is still a line
   one blank line        exactly one empty line, then the end
   lone partial line     one character and no line ending, then the end
+  a zero byte           a character of the line: the rest was lost
+  a line past 8191      whole: it was cut, and the rest was lost
 """
 
 import os
@@ -70,6 +72,11 @@ CASES = [
      ["line 0=[a] size=1", "line 1=[b] size=1", "eof after 2", "eof again"]),
     ("one blank line", b"\n", ["line 0=[] size=0", "eof after 1", "eof again"]),
     ("lone partial line", b"x", ["line 0=[x] size=1", "eof after 1", "eof again"]),
+    ("a zero byte in a line", b"ab\x00cd\nz\n",
+     ["line 0=[ab\x00cd] size=5", "line 1=[z] size=1", "eof after 2", "eof again"]),
+    ("a line that is one zero", b"\x00\n", ["line 0=[\x00] size=1", "eof after 1", "eof again"]),
+    ("a line past 8191", b"x" * 9000 + b"\ny\n",
+     ["line 0=[" + "x" * 9000 + "] size=9000", "line 1=[y] size=1", "eof after 2", "eof again"]),
 ]
 
 

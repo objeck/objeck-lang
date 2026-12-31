@@ -794,7 +794,99 @@ std::wstring ContextAnalyzer::CallDetail(MethodCall* method_call)
     detail += L"\n\t" + receiver + L" has no method named '" + name + L"'" + MethodSuggestion(name);
   }
 
+  const std::wstring array_note = ArrayClassNote(method_call, receiver_class, receiver_lib);
+  if(!array_note.empty()) {
+    detail += L"\n\t" + array_note;
+  }
+
   return detail;
+}
+
+/****************************
+ * Why no method took a call with an
+ * array of objects: an array is of
+ * one class, so a 'Dog[]' is no
+ * 'Animal[]', and two parameters of
+ * one array type ('Runtime->Copy')
+ * take arrays of one class. Empty
+ * where that is not the reason
+ ****************************/
+std::wstring ContextAnalyzer::ArrayClassNote(MethodCall* method_call, Class* receiver_class, LibraryClass* receiver_lib)
+{
+  ExpressionList* params = method_call->GetCallingParameters();
+  if(!params || !current_class) {
+    return L"";
+  }
+
+  const std::wstring name = method_call->GetMethodName();
+  const std::vector<Expression*> args = params->GetExpressions();
+  auto is_object_array = [](Type* type) {
+    return type && type->GetType() == CLASS_TYPE && type->GetDimension() > 0;
+  };
+
+  std::vector<std::vector<Type*> > overloads;
+  if(receiver_class) {
+    for(Class* owner = receiver_class; owner; owner = owner->GetParent()) {
+      const std::vector<Method*> methods = owner->GetMethods();
+      for(size_t i = 0; i < methods.size(); ++i) {
+        if(MethodNameOf(methods[i]->GetName()) == name) {
+          const std::vector<Declaration*> declarations = methods[i]->GetDeclarations()->GetDeclarations();
+          std::vector<Type*> types;
+          for(size_t j = 0; j < declarations.size(); ++j) {
+            types.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
+          }
+          overloads.push_back(types);
+        }
+      }
+    }
+  }
+  else if(receiver_lib) {
+    const std::map<const std::wstring, LibraryMethod*>& methods = receiver_lib->GetMethods();
+    for(std::map<const std::wstring, LibraryMethod*>::const_iterator iter = methods.begin(); iter != methods.end(); ++iter) {
+      if(MethodNameOf(iter->first) == name) {
+        overloads.push_back(iter->second->GetDeclarationTypes());
+      }
+    }
+  }
+
+  const std::vector<std::wstring> uses = program->GetLibUses(current_class->GetFileName());
+  for(size_t at = 0; at < overloads.size(); ++at) {
+    const std::vector<Type*> &types = overloads[at];
+    if(types.size() != args.size()) {
+      continue;
+    }
+
+    for(size_t i = 0; i < args.size(); ++i) {
+      Type* arg = args[i]->GetEvalType();
+      if(!is_object_array(types[i]) || !is_object_array(arg) || arg->GetDimension() != types[i]->GetDimension()) {
+        continue;
+      }
+
+      // two parameters of one array type, given arrays of two classes
+      for(size_t j = i + 1; j < args.size(); ++j) {
+        Type* other = args[j]->GetEvalType();
+        if(is_object_array(types[j]) && is_object_array(other) && types[j]->GetName() == types[i]->GetName() &&
+           other->GetDimension() == arg->GetDimension() && DescribeType(other) != DescribeType(arg)) {
+          return L"'" + name + L"' takes two arrays of one class, and these are '" + DescribeType(arg) + L"' and '" +
+                 DescribeType(other) + L"'";
+        }
+      }
+
+      // an array of a class that is the parameter's class, or extends or implements it
+      Class* from_klass = SearchProgramClasses(arg->GetName());
+      LibraryClass* from_lib_klass = from_klass ? nullptr : SearchLibraryClasses(arg->GetName(), uses);
+      Class* to_klass = SearchProgramClasses(types[i]->GetName());
+      LibraryClass* to_lib_klass = to_klass ? nullptr : SearchLibraryClasses(types[i]->GetName(), uses);
+      if((from_klass || from_lib_klass) && (to_klass || to_lib_klass) && (from_klass != to_klass || from_lib_klass != to_lib_klass)) {
+        const std::wstring to_name = to_klass ? to_klass->GetName() : to_lib_klass->GetName();
+        if(to_name != L"System.Base" && ValidDownCast(to_name, from_klass, from_lib_klass)) {
+          return ArrayElementMessage(arg->GetName(), types[i]->GetName());
+        }
+      }
+    }
+  }
+
+  return L"";
 }
 
 /****************************
@@ -1186,6 +1278,31 @@ void ContextAnalyzer::ProcessTiedCall(MethodCall* method_call, const std::vector
   ambiguous_call = method_call;
   ambiguous_call_error = message;
   ProcessError(static_cast<Expression*>(method_call), message);
+}
+
+/****************************
+ * Whether a class this one derives
+ * from has a method of a name
+ ****************************/
+bool ContextAnalyzer::ParentsNameMethod(Class* klass, const std::wstring& name)
+{
+  while(klass->GetParent()) {
+    klass = klass->GetParent();
+    if(!klass->GetUnqualifiedMethods(name).empty()) {
+      return true;
+    }
+  }
+
+  LibraryClass* lib_klass = klass->GetLibraryParent();
+  for(int levels = 0; lib_klass && levels < 256; ++levels) {
+    if(!lib_klass->GetUnqualifiedMethods(name).empty()) {
+      return true;
+    }
+    lib_klass = lib_klass->GetParentName().empty() ? nullptr :
+      SearchLibraryClasses(lib_klass->GetParentName(), program->GetLibUses(current_class->GetFileName()));
+  }
+
+  return false;
 }
 
 /****************************
@@ -2190,10 +2307,18 @@ bool ContextAnalyzer::NamedArgumentsMayFit(const std::vector<Type*> &params, con
     }
     Type* argument = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
     Type* param = params[order[k]];
-    if(!argument || !param || param->HasMethodGeneric()) {
+    if(!argument || !param) {
       continue;
     }
-    if(!ArgumentMayFit(param, argument, IsScalar(written[k]) ? 0 : argument->GetDimension(), written[k], klass)) {
+    // a method's own type parameter takes any object that meets its bounds
+    if(param->HasMethodGeneric()) {
+      if(!param->GetMethodGeneric().empty() && !ArgumentMayMeetBounds(param, argument)) {
+        return false;
+      }
+      continue;
+    }
+    if(!ArgumentMayFit(param, argument, IsScalar(written[k]) ? 0 : argument->GetDimension(), written[k], klass) ||
+       (!IsScalar(written[k]) && ArraysOfUnrelatedClasses(param, argument))) {
       return false;
     }
   }
@@ -2201,6 +2326,61 @@ bool ContextAnalyzer::NamedArgumentsMayFit(const std::vector<Type*> &params, con
   return true;
 }
 
+// 'Dog[]' and 'Cat[]': arrays of classes neither of which is the other's, so no value of one is
+// given where the other is taken
+bool ContextAnalyzer::ArraysOfUnrelatedClasses(Type* param, Type* argument)
+{
+  if(param->GetType() != CLASS_TYPE || argument->GetType() != CLASS_TYPE || param->GetDimension() == 0 ||
+     param->GetDimension() != argument->GetDimension() || argument->HasMethodGeneric()) {
+    return false;
+  }
+
+  Class* param_klass = nullptr;
+  LibraryClass* param_lib_klass = nullptr;
+  Class* arg_klass = nullptr;
+  LibraryClass* arg_lib_klass = nullptr;
+  if(!GetProgramOrLibraryClass(param, param_klass, param_lib_klass) || !GetProgramOrLibraryClass(argument, arg_klass, arg_lib_klass)) {
+    return false;
+  }
+
+  const std::wstring param_name = param_klass ? param_klass->GetName() : param_lib_klass->GetName();
+  const std::wstring arg_name = arg_klass ? arg_klass->GetName() : arg_lib_klass->GetName();
+  return !ValidDownCast(param_name, arg_klass, arg_lib_klass) && !ValidDownCast(arg_name, param_klass, param_lib_klass);
+}
+
+bool ContextAnalyzer::ArgumentMayMeetBounds(Type* param, Type* argument)
+{
+  if(param->GetType() != CLASS_TYPE || param->GetDimension() != 0 || argument->GetType() != CLASS_TYPE ||
+     argument->GetDimension() != 0 || argument->HasMethodGeneric()) {
+    return true;
+  }
+
+  std::vector<std::wstring> bounds = param->GetMethodGenericBounds();
+  bounds.push_back(param->GetName());
+
+  Class* klass = nullptr;
+  LibraryClass* lib_klass = nullptr;
+  if(!GetProgramOrLibraryClass(argument, klass, lib_klass)) {
+    return true;
+  }
+
+  for(size_t i = 0; i < bounds.size(); ++i) {
+    Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, bounds[i]);
+    // (no class by the name: 'T' itself, which has no bound)
+    if(bounds[i] != param->GetMethodGeneric() && ResolveClassEnumType(bound) && bound->GetName() != L"System.Base" &&
+       !ValidDownCast(bound->GetName(), klass, lib_klass) && !OtherBoundMeets(argument, bound->GetName())) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/****************************
+ * Binds a call with named
+ * arguments to the forwarder
+ * generated for its shape (#1244)
+ ****************************/
 bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
 {
   ExpressionList* call_params = method_call->GetCallingParameters();
@@ -2210,6 +2390,8 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
   std::set<std::wstring> forwarders;
   // (those whose parameters may take the arguments, by their types)
   std::set<std::wstring> fitting;
+  // (and of those, the ones that return what is written after the call)
+  std::set<std::wstring> returning;
   const std::vector<Expression*> written = call_params->GetExpressions();
   std::wstring first_error;
   bool virtual_target = false;
@@ -2241,6 +2423,9 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
         }
         if(NamedArgumentsMayFit(params, order, written, klass)) {
           fitting.insert(NamedForwarderName(name, order));
+          if(!WrittenResultRefuses(method_call, candidate->GetReturn(), klass, nullptr, std::map<std::wstring, Type*>())) {
+            returning.insert(NamedForwarderName(name, order));
+          }
         }
       }
     }
@@ -2269,6 +2454,10 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
   // was refused, though the second takes no String.
   if(forwarders.size() > 1 && fitting.size() == 1) {
     forwarders = fitting;
+  }
+  // 'Pick(n : 1, s : "x")<Cat>': what is written after the call says which
+  else if(forwarders.size() > 1 && method_call->HasConcreteTypes() && returning.size() == 1) {
+    forwarders = returning;
   }
 
   if(forwarders.size() > 1) {
@@ -11432,6 +11621,13 @@ bool ContextAnalyzer::WrittenResultRefuses(MethodCall* method_call, Type* rtrn, 
   if(!rtrn->GetMethodGeneric().empty()) {
     Type* bound = bindings.empty() ? nullptr : SubstituteMethodGenerics(rtrn, bindings);
     if(!bound || !OpenMethodGeneric(bound).empty()) {
+      // no argument says what 'T' is, so what is written does: a method whose
+      // bound it does not meet, 'Pick<T : Named>(Int) ~ T' for a 'Pick(1)<Cat>',
+      // is passed over for one that takes the call
+      if(all_written.size() == 1 && rtrn->GetDimension() == 0) {
+        Type* written_type = TypeFactory::Instance()->MakeType(all_written[0]);
+        return ResolveGenericArguments(written_type) && !ArgumentMayMeetBounds(rtrn, written_type);
+      }
       return false;
     }
     if(all_written.size() != 1) {
@@ -11510,7 +11706,10 @@ bool ContextAnalyzer::WrittenResultRefuses(MethodCall* method_call, Type* rtrn, 
     return rtrn->GetType() != VAR_TYPE && rtrn->GetType() != ALIAS_TYPE;
   }
 
-  if(rtrn->HasMethodGeneric() || !rtrn->GetClassGeneric().empty() || rtrn->GetDimension() > 0 || IsRowTypeName(rtrn->GetName()) ||
+  // (an array of a generic class, 'Cell[]<Dog>', is held to what is written as one
+  // is: 'Pick(1)<Cat>' is the 'Pick(Float) ~ Cell[]<Cat>' beside a 'Cell[]<Dog>')
+  if(rtrn->HasMethodGeneric() || !rtrn->GetClassGeneric().empty() || (rtrn->GetDimension() > 0 && !rtrn->HasGenerics()) ||
+     IsRowTypeName(rtrn->GetName()) ||
      (klass && (klass->GetGenericClass(rtrn->GetName()) || NamesTypeParameter(rtrn, klass))) ||
      (lib_klass && lib_klass->GenericIndex(rtrn->GetName()) > -1)) {
     return false;
@@ -12421,7 +12620,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   if(any_boxed) {
     RestoreArgumentTypes(written_types);
   }
-  SettleDifferingArguments(matches);
+  const bool differing = SettleDifferingArguments(matches);
 
   // (a call on a value of a type parameter with several bounds: the method
   // chosen among all the bounds', SelectBoundClass)
@@ -12678,6 +12877,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
     // (more than one takes the call and none is chosen: AnalyzeMethodCall)
     if(selector.IsTied()) {
       tied_call = method_call;
+      tied_differing = differing;
       tied_methods.clear();
       tied_signatures.clear();
       // (the library parent's stand after the class's own, in their order)
@@ -12776,6 +12976,8 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
   const bool tied = tied_call == method_call;
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
+  // (tied only because none of them fits)
+  const bool none_takes = tied && tied_differing;
   tied_call = nullptr;
   // (a tie among methods the first declared was called of is refused here,
   // whatever a parent has; a value of a JSON literal that is no JSON value
@@ -12922,6 +13124,13 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
         ProcessErrorAlternativeMethods(message);
         ProcessError(static_cast<Expression*>(method_call), message);
       }
+      return;
+    }
+
+    // More than one method of the class takes the call and no parent has one of its name: the
+    // search below ended at "none of which takes those arguments", though they do.
+    if(tied && !none_takes && tied_with.size() > 1 && !GetEntry(method_call->GetMethodName()) && !ParentsNameMethod(klass, method_call->GetMethodName())) {
+      ProcessTiedCall(method_call, tied_with);
       return;
     }
 
@@ -13338,7 +13547,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
   if(any_boxed) {
     RestoreArgumentTypes(written_types);
   }
-  SettleDifferingArguments(matches);
+  const bool differing = SettleDifferingArguments(matches);
 
   // (the method chosen among all the bounds of a type parameter: see the
   // program-class path)
@@ -13470,6 +13679,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
     // (more than one takes the call and none is chosen: AnalyzeMethodCall)
     if(selector.IsTied()) {
       tied_call = method_call;
+      tied_differing = differing;
       tied_methods.clear();
       tied_signatures.clear();
       for(size_t i = 0; i < matches.size(); ++i) {
@@ -13888,6 +14098,8 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
   const bool tied = tied_call == method_call;
   const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
   const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
+  // (tied only because none of them fits)
+  const bool none_takes = tied && tied_differing;
   tied_call = nullptr;
   // (a tie among methods the first declared was called of is refused here,
   // whatever a parent has; a value of a JSON literal that is no JSON value
@@ -13981,6 +14193,13 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
         }
       }
     }
+  }
+
+  // more than one method of the class takes the call and no parent has one that does: it
+  // was said that none of them takes those arguments (see the program-class path)
+  if(!lib_method && tied && !none_takes && !json_value && tied_with.size() > 1 && !GetEntry(method_call->GetMethodName())) {
+    ProcessTiedCall(method_call, tied_with);
+    return;
   }
 
   // check private class scope

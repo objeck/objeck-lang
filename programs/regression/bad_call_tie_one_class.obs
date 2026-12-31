@@ -1,0 +1,32 @@
+# EXPECT_COMPILE_ERROR: Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments
+#~~
+# Two overloads of one class take a call equally, and no parent has a method of
+# the name. It was "Undefined function/method call ... none of which takes
+# those arguments".
+~~#
+
+class Animal {
+	New() {}
+}
+
+class Mammal from Animal {
+	New() {
+		Parent();
+	}
+}
+
+class Pup from Mammal {
+	New() {
+		Parent();
+	}
+}
+
+class BadCallTieOneClass {
+	function : Pick(a : Mammal, b : Animal) ~ Nil {}
+	function : Pick(a : Animal, b : Mammal) ~ Nil {}
+
+	function : Main(args : String[]) ~ Nil {
+		pup := Pup->New();
+		Pick(pup, pup);
+	}
+}

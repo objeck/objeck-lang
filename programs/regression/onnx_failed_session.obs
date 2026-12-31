@@ -88,6 +88,7 @@ class OnnxFailedSession {
 		OpenPose(missing);
 		Faces(missing);
 		RefusedProvider(missing);
+		Reason(missing);
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -205,6 +206,29 @@ class OnnxFailedSession {
 	fragility #1028 was about. This covers the one of the two that can be
 	triggered from Objeck on any build: name a provider the build does not have.
 	~#
+	# the reason is the program's to read, not only on the error stream
+	method : Reason(missing : String) ~ Nil {
+		session := Session->New(missing);
+		reason := session->GetError();
+		said := false;
+		if(reason <> Nil) {
+			said := reason->Has(missing) & reason->Has("this ONNX Runtime provides:");
+		};
+		Report("a session that did not load says why: {$reason}", <>session->IsOpen() & said);
+		session->Close();
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "a-provider-that-does-not-exist");
+		session := Session->New(missing, config);
+		reason := session->GetError();
+		said := false;
+		if(reason <> Nil) {
+			said := reason->Has("a-provider-that-does-not-exist");
+		};
+		Report("and a refused provider is named: {$reason}", said);
+		session->Close();
+	}
+
 	method : RefusedProvider(missing : String) ~ Nil {
 		config := Map->New()<String, String>;
 		# Deliberately a provider no single build carries alongside the others, so

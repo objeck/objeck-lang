@@ -295,7 +295,8 @@ template<typename S> void RemoveBeatenMatches(std::vector<S*> &valid)
 // (SettleDifferingArguments).
 #define MATCH_ARGUMENTS_DIFFER 9
 
-template<typename S> void SettleDifferingArguments(std::vector<S*> &matches)
+// True where the methods kept are those whose arguments differ, none fitting.
+template<typename S> bool SettleDifferingArguments(std::vector<S*> &matches)
 {
   bool other_fits = false;
   for(size_t i = 0; !other_fits && i < matches.size(); ++i) {
@@ -307,15 +308,19 @@ template<typename S> void SettleDifferingArguments(std::vector<S*> &matches)
     other_fits = fits;
   }
 
+  bool differing = false;
   for(size_t i = 0; i < matches.size(); ++i) {
     std::vector<int> ranks = matches[i]->GetParameterMatches();
     for(size_t k = 0; k < ranks.size(); ++k) {
       if(ranks[k] == MATCH_ARGUMENTS_DIFFER) {
         ranks[k] = other_fits ? -1 : 1;
+        differing = differing || !other_fits;
       }
     }
     matches[i]->SetParameterMatches(ranks);
   }
+
+  return differing;
 }
 
 /****************************
@@ -838,6 +843,7 @@ class ContextAnalyzer {
   std::wstring DescribeType(Type* type);
   // how a failed call was made, and what the receiver offers instead
   std::wstring CallDetail(MethodCall* method_call);
+  std::wstring ArrayClassNote(MethodCall* method_call, Class* receiver_class, LibraryClass* receiver_lib);
   // the class a failed call was made on. An unqualified call is made on the current
   // class; the resolver also tries System.Base, which is not what the caller meant.
   void DiagReceiver(Class*& klass, LibraryClass*& lib_klass);
@@ -1343,6 +1349,7 @@ std::vector<std::wstring> alt_error_method_names;
   bool ReportMapLiteralEntry(MethodCall* method_call);
   void ProcessAmbiguousCall(MethodCall* method_call, const std::vector<std::wstring> &names);
   void ProcessTiedCall(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods);
+  bool ParentsNameMethod(Class* klass, const std::wstring& name);
   void RefuseBeatenByTied(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods, const std::set<std::wstring> &among);
   void ProcessError(const std::wstring &fn, const std::wstring &msg);
   bool CheckErrorsWarnings();
@@ -1538,6 +1545,7 @@ std::vector<std::wstring> alt_error_method_names;
   // is kept as it was made)
   typedef std::vector<std::pair<Method*, LibraryMethod*> > TiedMethods;
   MethodCall* tied_call = nullptr;
+  bool tied_differing = false;
   // the call a tie among methods that fit as many of its first arguments
   // exactly was found for (SelectAmongLeading), and those methods
   MethodCall* leading_tied_call = nullptr;
@@ -1572,6 +1580,8 @@ std::vector<std::wstring> alt_error_method_names;
   void MarkAssertedArguments(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass);
   Type* SubstituteClassGenerics(Type* param, Class* klass, LibraryClass* lib_klass, const std::vector<Type*> &bindings);
   bool ArgumentMayFit(Type* param, Type* arg, int arg_dimension, Expression* argument, Class* klass);
+  bool ArgumentMayMeetBounds(Type* param, Type* argument);
+  bool ArraysOfUnrelatedClasses(Type* param, Type* argument);
   bool NamedArgumentsMayFit(const std::vector<Type*> &params, const std::vector<size_t> &order,
                             const std::vector<Expression*> &written, Class* klass);
   bool GenericArgumentsMayFit(Type* param, Type* arg, Class* klass, LibraryClass* lib_klass, Class* context, bool exact = false);

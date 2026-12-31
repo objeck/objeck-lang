@@ -1,0 +1,67 @@
+#~
+A type written after a call chooses among the overloads that could take it.
+
+  - 'Pick(1)<Cat>' is not the 'Pick<T : Named>(Int) ~ T', whose bound a Cat does
+    not meet: it was chosen over 'Pick(Float) ~ Cell<Cat>' and then refused,
+    "'Cat' does not meet its bound 'Named'".
+  - 'Many(1)<Cat>' is the 'Many(Float) ~ Cell[]<Cat>' beside a 'Cell[]<Dog>':
+    an array returned was never held to what was written.
+  - 'Named(n: 1, s: "x")<Cat>' says which of two argument orders is meant: it
+    was "Named arguments match more than one overload".
+~#
+
+interface Labeled {
+	method : virtual : public : Label() ~ String;
+}
+
+class Tag implements Labeled {
+	New() {}
+	method : public : Label() ~ String { return "tag"; }
+}
+
+class Dog { New() {} }
+class Cat { New() {} }
+
+class Cell<T> {
+	@v : T;
+	New(v : T) { @v := v; }
+	New() {}
+}
+
+class WrittenTypeOverloadChoice {
+	@log : static : String;
+
+	function : Note(what : String) ~ Nil {
+		if(@log = Nil) {
+			@log := "";
+		};
+		@log += "{$what};";
+	}
+
+	function : Pick<T : Labeled>(n : Int) ~ T { Note("labeled"); return Nil; }
+	function : Pick(f : Float) ~ Cell<Cat> { Note("cell"); return Cell->New(Cat->New())<Cat>; }
+
+	function : Many(n : Int) ~ Cell[]<Dog> { Note("dogs"); return Cell->New[1]<Dog>; }
+	function : Many(f : Float) ~ Cell[]<Cat> { Note("cats"); return Cell->New[2]<Cat>; }
+
+	function : Order(n : Int, s : String) ~ Cell<Dog> { Note("n-s"); return Cell->New(Dog->New())<Dog>; }
+	function : Order(s : String, n : Int) ~ Cell<Cat> { Note("s-n"); return Cell->New(Cat->New())<Cat>; }
+
+	function : Main(args : String[]) ~ Nil {
+		c : Cell<Cat> := Pick(1)<Cat>;
+		t : Tag := Pick(1)<Tag>;
+
+		cats := Many(1)<Cat>;
+		dogs := Many(1)<Dog>;
+
+		a := Order(n: 1, s: "x")<Cat>;
+		b : Cell<Dog> := Order(n: 1, s: "x")<Dog>;
+		d := Order(s: "x", n: 2)<Cat>;
+
+		@log->PrintLine();
+		if(<>@log->Equals("cell;labeled;cats;dogs;s-n;n-s;s-n;") | cats->Size() <> 2 | dogs->Size() <> 1 | a = Nil | d = Nil) {
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}

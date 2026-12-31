@@ -3322,6 +3322,9 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case SOCK_DTLS_IN_LINE:
     return SockDtlsInLine(program, inst, op_stack, stack_pos, frame);
 
+  case STD_IN_LINE:
+    return StdInLine(program, inst, op_stack, stack_pos, frame);
+
   case COND_NEW:
     return CondNew(program, inst, op_stack, stack_pos, frame);
 
@@ -4948,6 +4951,73 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
   return true;
 }
 
+// A line of standard input, without its line end. 'at_eof' is true when nothing was read and there
+// was no line end. To be called parked (MemoryManager::BeginBlocking)
+std::wstring TrapProcessor::ReadStdInLine(bool& at_eof)
+{
+  std::wstring wbuffer;
+  // end of input: nothing was read and there was no line ending, so a blank
+  // line (an empty buffer ended by a newline) is told apart from a closed stdin
+  at_eof = false;
+#ifdef _WIN32
+  if(Runtime::StackInterpreter::IsBinaryStdio()) {
+    std::string buffer;
+    at_eof = !std::getline(std::cin, buffer);
+    wbuffer = DecodeLine(buffer.data(), buffer.size());
+  }
+  else {
+    at_eof = !std::getline(std::wcin, wbuffer);
+  }
+  if(!std::cin.good() || !std::wcin.good()) {
+    NoteStdInRead();
+  }
+#else
+  // Bytes, as the array reads (fread) are. Reading lines through std::wcin
+  // made stdin wide-oriented, and C forbids byte functions on a wide stream:
+  // a program that read a line and then a buffer -- the LSP over stdio, a
+  // header line and then a Content-Length body -- got no body at all, so
+  // every stdio client on Linux and macOS was answered with a parse error,
+  // or the server crashed. Decoded as wcin was: UTF-8, the locale posix_main
+  // sets up.
+  //
+  // getc_unlocked: a thread blocked here waiting for input otherwise holds
+  // stdin's lock, and exit() -- which takes every stream's lock to flush it --
+  // then waits for it forever (glibc). A program that reads stdin on one
+  // thread and exits from another, as the LSP does, never ended.
+  std::string buffer;
+  int c;
+  while((c = getc_unlocked(stdin)) != EOF && c != '\n') {
+    buffer += (char)c;
+  }
+  if(c == EOF) {
+    NoteStdInRead();
+  }
+  at_eof = (c == EOF && buffer.empty());
+  wbuffer = DecodeLine(buffer.data(), buffer.size());
+#endif
+
+  return wbuffer;
+}
+
+// Console->ReadLine(): the line as a Char[] of exactly its characters, a zero byte among them, or
+// Nil at the end of the input
+bool TrapProcessor::StdInLine(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  MemoryManager::BeginBlocking();
+  bool at_eof = false;
+  const std::wstring line = ReadStdInLine(at_eof);
+  MemoryManager::EndBlocking();
+
+  if(at_eof) {
+    PushInt(0, op_stack, stack_pos);
+  }
+  else {
+    PushInt((size_t)NewCharArray(line, op_stack, stack_pos), op_stack, stack_pos);
+  }
+
+  return true;
+}
+
 bool TrapProcessor::StdInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
@@ -4958,46 +5028,8 @@ bool TrapProcessor::StdInString(StackProgram* program, size_t* inst, size_t*& op
     // on the op_stack so GC promotion fixup relocates it, then re-read.
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    std::wstring wbuffer;
-    // end of input: nothing was read and there was no line ending, so a blank
-    // line (an empty buffer ended by a newline) is told apart from a closed stdin
     bool at_eof = false;
-#ifdef _WIN32
-    if(Runtime::StackInterpreter::IsBinaryStdio()) {
-      std::string buffer;
-      at_eof = !std::getline(std::cin, buffer);
-      wbuffer = BytesToUnicode(buffer);
-    }
-    else {
-      at_eof = !std::getline(std::wcin, wbuffer);
-    }
-    if(!std::cin.good() || !std::wcin.good()) {
-      NoteStdInRead();
-    }
-#else
-    // Bytes, as the array reads (fread) are. Reading lines through std::wcin
-    // made stdin wide-oriented, and C forbids byte functions on a wide stream:
-    // a program that read a line and then a buffer -- the LSP over stdio, a
-    // header line and then a Content-Length body -- got no body at all, so
-    // every stdio client on Linux and macOS was answered with a parse error,
-    // or the server crashed. Decoded as wcin was: UTF-8, the locale posix_main
-    // sets up.
-    //
-    // getc_unlocked: a thread blocked here waiting for input otherwise holds
-    // stdin's lock, and exit() -- which takes every stream's lock to flush it --
-    // then waits for it forever (glibc). A program that reads stdin on one
-    // thread and exits from another, as the LSP does, never ended.
-    std::string buffer;
-    int c;
-    while((c = getc_unlocked(stdin)) != EOF && c != '\n') {
-      buffer += (char)c;
-    }
-    if(c == EOF) {
-      NoteStdInRead();
-    }
-    at_eof = (c == EOF && buffer.empty());
-    wbuffer = BytesToUnicode(buffer);
-#endif
+    const std::wstring wbuffer = ReadStdInLine(at_eof);
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
 
@@ -9337,6 +9369,22 @@ static int UdpSendDatagram(UdpEndpoint* ep, const char* buffer, int len, int& er
   }
 }
 
+#ifdef _WIN32
+//
+// A datagram larger than the buffer: Windows fills the buffer, drops the rest
+// and fails with WSAEMSGSIZE. That is a read of 'len' bytes, as it is on Linux
+// and macOS; reported as a failure, nothing of the datagram arrived.
+//
+static int UdpTruncated(int read, int len, int& error)
+{
+  if(read < 0 && error == WSAEMSGSIZE) {
+    error = 0;
+    return len;
+  }
+  return read;
+}
+#endif
+
 //
 // Receives one datagram: a client from its peer, a server from anyone (who
 // becomes its peer). A client's refusal moves it on to its next address, for
@@ -9346,9 +9394,15 @@ static int UdpReceiveDatagram(UdpEndpoint* ep, char* buffer, int len, int& error
 {
   error = 0;
   if(ep->client) {
-    const int read = static_cast<int>(recv(ep->sock, buffer, len, 0));
+    int read = static_cast<int>(recv(ep->sock, buffer, len, 0));
     if(read < 0) {
       error = Refused(CurrentSocketError());
+#ifdef _WIN32
+      read = UdpTruncated(read, len, error);
+      if(read >= 0) {
+        return read;
+      }
+#endif
       if(IsRefusal(error) && !ep->closed) {
         SocketError advance;
         advance = { 0, false };
@@ -9360,11 +9414,14 @@ static int UdpReceiveDatagram(UdpEndpoint* ep, char* buffer, int len, int& error
 
   struct sockaddr_storage sender;
   socklen_t sender_len = sizeof(sender);
-  const int read = static_cast<int>(recvfrom(ep->sock, buffer, len, 0, (struct sockaddr*)&sender, &sender_len));
+  int read = static_cast<int>(recvfrom(ep->sock, buffer, len, 0, (struct sockaddr*)&sender, &sender_len));
   if(read < 0) {
     error = CurrentSocketError();
   }
-  else if(!ep->closed) {
+#ifdef _WIN32
+  read = UdpTruncated(read, len, error);
+#endif
+  if(read >= 0 && !ep->closed) {
     ep->peer = sender;
     ep->peer_len = sender_len;
   }
@@ -12713,27 +12770,16 @@ bool TrapProcessor::SockTcpSslInByteAry(StackProgram* program, size_t* inst, siz
     // parked thread's GC array can be moved by promotion mid-read), and the
     // array ref is re-rooted on the op_stack so fixup relocates it.
     char* temp = new char[num > 0 ? num : 1];
-    int status; int read = 0;
-    bool done = false;
-    bool failed = false;
+    int read = 0;
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    // A byte is stored and counted only when one arrived (status > 0). The end of the stream (status 0:
-    // the peer closed without a close_notify) was counted as a byte: ReadByte answers '\0' for it, so a
-    // read at the end of the stream returned 1 and wrote that zero over the caller's element at 'offset'.
     {
       // one read of the session at a time, for all the bytes (see SecureSocketCtx::read_lock)
       std::lock_guard<std::mutex> reading(sctx->read_lock);
-      while(!done && read < num) {
-        const char value = IPSecureSocket::ReadByte(sctx, status);
-        if(status > 0) {
-          temp[read++] = value;
-        }
-        else {
-          done = true;
-          failed = status < 0;
-        }
-      }
+      // As many bytes a call as TLS has ready: this read one byte a call, which made a large body
+      // slow to take in. The count is of the bytes that arrived, so the end of the stream stores
+      // nothing, and -1 is a read that failed before any did.
+      read = IPSecureSocket::ReadBytes(temp, static_cast<int>(num), sctx);
     }
     MemoryManager::EndBlocking();
     array = (size_t*)PopInt(op_stack, stack_pos);
@@ -12741,17 +12787,12 @@ bool TrapProcessor::SockTcpSslInByteAry(StackProgram* program, size_t* inst, siz
     // A read that failed after bytes had arrived returns those bytes, as a plain TCP read does
     // (IPSocket::ReadBytes) and as the Char[] read of this socket does: they have been taken from the
     // stream, and this answered -1 and dropped them. A peer that wrote three bytes and closed, to a read
-    // of eight, is the usual case: the close_notify alert is a "failure" (status < 0) of the fourth
-    // read. The reason stays recorded for GetLastError, and the next read reports it (-1).
-    if(failed && read == 0) {
-      PushInt(-1, op_stack, stack_pos);
+    // of eight, is the usual case: the close_notify alert is a "failure" of the next read. The reason
+    // stays recorded for GetLastError, and the next read reports it (-1).
+    if(read > 0) {
+      memcpy((char*)(array + 3) + offset, temp, read);
     }
-    else {
-      if(read > 0) {
-        memcpy((char*)(array + 3) + offset, temp, read);
-      }
-      PushInt(read, op_stack, stack_pos);
-    }
+    PushInt(read, op_stack, stack_pos);
     delete[] temp;
   }
   else {

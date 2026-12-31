@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: '?? return' (or '?? { }') cannot be written in a branch of '?:'
+#~~
+# A '??' in a branch of '?:' takes a value. '?? return' leaves the statement,
+# which a branch of an expression cannot do.
+~~#
+
+class BadCondExprBranchBail {
+	function : Main(args : String[]) ~ Nil {
+		a : String := Nil;
+		x := args->Size() = 0 ? "b" : a ?? return;
+		x->PrintLine();
+	}
+}

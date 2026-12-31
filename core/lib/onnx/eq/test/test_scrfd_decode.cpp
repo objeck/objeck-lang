@@ -159,6 +159,25 @@ int main() {
       CHECK(got.empty(), "an undersized tensor skips its stride group");
    }
 
+   // More rows than the input has anchors is another layout, not this detector's: reading the
+   // first of them would answer with boxes from the wrong cells.
+   {
+      StrideBuffers s8(8), s16(16), s32(32);
+      s8.score[0] = 0.9f;
+
+      std::vector<ScrfdTensor> tensors;
+      append(tensors, s8, 8);
+      append(tensors, s16, 16);
+      append(tensors, s32, 32);
+      tensors[0].rows += 1;   // all three of stride 8 say they are one row longer
+      tensors[1].rows += 1;
+      tensors[2].rows += 1;
+
+      bool complete = true;
+      const std::vector<FaceDet> got = scrfd_decode_candidates(tensors, INPUT_W, INPUT_H, 0.5f, unit, &complete);
+      CHECK(got.empty() && !complete, "an oversized stride group is refused");
+   }
+
    // Degenerate inputs must not crash or invent detections.
    {
       const std::vector<ScrfdTensor> none;

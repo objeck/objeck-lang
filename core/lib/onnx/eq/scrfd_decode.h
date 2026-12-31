@@ -103,8 +103,10 @@ inline std::vector<FaceDet> scrfd_decode_candidates(
       // all three are compared against 'expected' directly. Scaling by cols --
       // expected * 4 for bbox, * 10 for kps -- makes this true for every stride,
       // skipping all of them and yielding zero faces at any threshold.
+      // More rows than the input has anchors is another layout too (a padded or miswired export):
+      // reading the first of them would answer with boxes from the wrong cells.
       const long expected = (long)grid_h * grid_w * anchors;
-      if(sc_list[si].rows < expected || bb_list[si].rows < expected || kp_list[si].rows < expected) {
+      if(sc_list[si].rows != expected || bb_list[si].rows != expected || kp_list[si].rows != expected) {
          continue;
       }
 

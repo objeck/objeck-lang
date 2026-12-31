@@ -1,0 +1,42 @@
+#~~
+# A '??' in a branch of '?:' needs no parentheses: 'c ? a : b ?? d' is
+# 'c ? a : (b ?? d)'. It was "Expected ';' between two statements on the same
+# line". A condition with a '??' goes in parentheses, as before.
+~~#
+
+class CondExprBranchCoalesce {
+	@fail : static : Int;
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(got = Nil | <>got->Equals(want)) {
+			@fail += 1;
+			"FAIL: {$name}"->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		a : String := "a";
+		b : String := Nil;
+		d : String := "d";
+		yes := args->Size() = 0;
+		no := <>yes;
+
+		Check("else branch, taken", no ? a : b ?? d, "d");
+		Check("else branch, not taken", yes ? a : b ?? d, "a");
+		Check("then branch, taken", yes ? b ?? d : a, "d");
+		Check("then branch, not taken", no ? b ?? d : a, "a");
+		Check("both branches", yes ? b ?? a : b ?? d, "a");
+		Check("two defaults", no ? a : b ?? b ?? d, "d");
+		Check("before the '?'", (b ?? a) = Nil ? a : d, "d");
+
+		x := no ? a : b ?? d;
+		Check("stored", x, "d");
+
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

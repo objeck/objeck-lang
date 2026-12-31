@@ -71,8 +71,9 @@ static size_t* Allocate(const size_t size, const instructions::MemoryType, size_
   return result_block;
 }
 
-// one second at 24000 Hz through the entry point; the size of the MP3, 0 for Nil
-static size_t Encode(int channels) {
+// one second at 24000 Hz through the entry point; the size of the MP3, and whether it was Nil,
+// which an empty array is not
+static size_t Encode(int channels, bool& nil) {
   const size_t bytes = 24000 * sizeof(short) * channels;
   size_t* input = static_cast<size_t*>(calloc(1, 3 * sizeof(size_t) + bytes));
   input[0] = input[2] = bytes;
@@ -98,6 +99,7 @@ static size_t Encode(int channels) {
   context.alloc_managed_array = Allocate;
   lame_encode_pcm(context);
 
+  nil = !output_holder;
   const size_t size = output_holder ? reinterpret_cast<size_t*>(output_holder)[0] : 0;
   free(input);
   free(result_block);
@@ -115,9 +117,10 @@ int main() {
       fault = static_cast<Fault>(i);
       encode_calls = 0;
       handed_out = before_fault = 0;
-      const size_t size = Encode(channels);
+      bool nil = false;
+      const size_t size = Encode(channels, nil);
       // a fault has to come after output, or it shows nothing about a partial stream
-      const bool ok = fault == NONE ? size > 0 : size == 0 && before_fault > 0;
+      const bool ok = fault == NONE ? !nil && size > 0 : nil && before_fault > 0;
       printf("%s: %d channel(s), %s: %zu bytes of MP3, %zu handed out before the fault\n",
              ok ? "PASS" : "FAIL", channels, names[i], size, before_fault);
       if(!ok) {

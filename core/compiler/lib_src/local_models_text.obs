@@ -334,6 +334,7 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		@stop_string : String;
 		@seed : Int;
 		@kv_cache : Bool;
+		@kv_shared : Bool;
 
 		#~
 		@hidden
@@ -421,6 +422,21 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		~#
 		method : public : IsKvCacheUsed() ~ Bool {
 			return @kv_cache;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetKvShared(kv_shared : Bool) ~ Nil {
+			@kv_shared := kv_shared;
+		}
+
+		#~
+		@hidden
+		~#
+		# for tests: whether the KV cache was written in place
+		method : public : IsKvShared() ~ Bool {
+			return @kv_shared;
 		}
 	}
 
@@ -729,16 +745,39 @@ if(stream <> Nil) {
 		# the model wrote them. Returns where in the held text the first one found begins, or -1, and
 		# sets @reached to it; sets @kept to the held characters that may yet be the start of one
 		method : Marked() ~ Int {
-			text := String->New(@text);
+			# A match that ended in the text already given would have ended the reply, so none
+			# begins further back than the longest of these stop strings. Looking from there takes
+			# the same time at every token, however long the reply has grown
+			longest := 0;
+			each(j : @marked) {
+				length := @marked->Get(j)->Size();
+				if(length > longest) {
+					longest := length;
+				};
+			};
+			since := @text->Size() - longest;
+			if(since < 0) {
+				since := 0;
+			};
+			text := String->New(@text->SubString(since, @text->Size() - since));
 			text->Append(@pending);
 			size := text->Size();
+
+			# the tokens' places are in order: those from 'since' on are the last ones
+			index := @places->Size();
+			while(index > 0) {
+				if(@places->Get(index - 1) < since) {
+					break;
+				};
+				index -= 1;
+			};
 
 			raw := String->New();
 			starts := IntVector->New();      # where each token put in begins in raw
 			lengths := IntVector->New();
 			taken := 0;
-			each(i : @places) {
-				place := @places->Get(i);
+			for(i := index; i < @places->Size(); i += 1;) {
+				place := @places->Get(i) - since;
 				# one whose text has not come yet, which the decoder held back, waits for it
 				if(place <= size) {
 					if(place > taken) {
@@ -754,7 +793,7 @@ if(stream <> Nil) {
 				raw->Append(text->SubString(taken, size - taken));
 			};
 
-			given := @text->Size();
+			given := @text->Size() - since;
 			at := -1;
 			first := -1;
 			held := 0;
@@ -859,6 +898,7 @@ if(stream <> Nil) {
 			};
 			@reply := TextReply->New(@text, @prompt, ids, @input_tokens, reason, found, @generator->GetSeed(),
 				@generator->UsesKvCache());
+			@reply->SetKvShared(@generator->SharesKvBuffer());
 			@generator->Close();
 		}
 	}
@@ -1120,7 +1160,8 @@ reply->GetText()->PrintLine();
 					};
 				};
 				if(<>@session->IsOpen()) {
-					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					reason := @session->GetError();
+					@error := "the graph '{$graph}' did not open: {$reason}";
 					return;
 				};
 				text_named := TakesIds(@session);
@@ -1271,7 +1312,8 @@ reply->GetText()->PrintLine();
 				buffered := decoder_options <> options;
 			};
 			if(<>@session->IsOpen()) {
-				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+				reason := @session->GetError();
+				@error := "the graph '{$graph}' did not open: {$reason}";
 				CloseSessions();
 				return;
 			};
@@ -1305,7 +1347,8 @@ reply->GetText()->PrintLine();
 				@session->Close();
 				@session := VisionLanguage->Start(graph, options, options, @retried);
 				if(<>@session->IsOpen()) {
-					@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+					reason := @session->GetError();
+					@error := "the graph '{$graph}' did not open: {$reason}";
 					CloseSessions();
 					return;
 				};
@@ -1318,6 +1361,19 @@ reply->GetText()->PrintLine();
 					return;
 				};
 				"{$reason}. The model is run without the buffer; the \"kv_share_buffer\" setting sets its length"->ErrorLine();
+			}
+			else if(buffered & probe->SharesKvBuffer() & @retried->Size() = 0) {
+				# DirectML cannot grow the buffer, so where the export's context is shorter than
+				# config.json's it is the context: a prompt past it is refused as too long, and a
+				# reply stops at it. A buffer on the cpu grows
+				provider := Provider(options);
+				exported := Member(genai_model, "context_length");
+				if((provider->Equals("dml") | provider->Equals("directml")) & exported <> Nil) {
+					length := Digits(exported);
+					if(length > 0 & length < @context) {
+						@context := length;
+					};
+				};
 			};
 			probe->Close();
 
@@ -1373,7 +1429,9 @@ reply->GetText()->PrintLine();
 
 		#~
 		@return the most tokens of a prompt and its reply together: the model's context, or less
-			where a vision-language model's embeddings are too wide for that many to be held
+			where a vision-language model's embeddings are too wide for that many to be held, or
+			where DirectML writes the KV cache in place in a buffer as long as genai_config.json's
+			context_length
 		~#
 		method : public : GetContextLength() ~ Int {
 			return @context;
@@ -2412,16 +2470,17 @@ reply->GetText()->PrintLine();
 				};
 			};
 
+			# as for a sampling setting, a key the file names is its own, null included
 			limit : String;
 			each(name in ["min_p", "epsilon_cutoff", "eta_cutoff"]) {
-				if(Asked(element, file, search, name, 0.0) > 0.0) {
+				if(Asked(element, file, Unnamed(element, search, name), name, 0.0) > 0.0) {
 					limit := name;
 				};
 			};
-			if(Asked(element, file, search, "typical_p", 1.0) < 1.0) {
+			if(Asked(element, file, Unnamed(element, search, "typical_p"), "typical_p", 1.0) < 1.0) {
 				limit := "typical_p";
 			};
-			if(Given(element, search, "top_h")) {
+			if(Given(element, Unnamed(element, search, "top_h"), "top_h")) {
 				limit := "top_h";
 			};
 			if(limit <> Nil) {

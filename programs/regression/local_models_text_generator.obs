@@ -978,6 +978,19 @@ class LocalModelsTextGenerator {
 		config->Insert("session_config.custom.Mode", "1");
 		config->Insert("session_config.custom.mode", "2");
 		Report("entries custom.Mode and custom.mode are both set", Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		# ONNX Runtime refuses a value this long, so each entry is seen to reach it
+		huge := String->New();
+		for(i := 0; i < 20000; i += 1;) {
+			huge->Append('1');
+		};
+		names := ["session_config.custom.Mode", "session_config.custom.mode"];
+		each(i : names) {
+			config := Cpu(Nil);
+			config->Insert(names[i], huge);
+			config->Insert(names[1 - i], "2");
+			Report("{$(names[i])} is given to the session beside {$(names[1 - i])}",
+				<>Session->New("data/decoder_gqa/model.onnx", config)->IsOpen());
+		};
 		config := Cpu(Nil);
 		config->Insert("session_config.custom.mode", "1");
 		config->Insert("Session_Config.custom.mode", "1");
@@ -1010,6 +1023,7 @@ class LocalModelsTextGenerator {
 		Same("as length", reply->GetStopReason(), "length");
 		Same("the folder's in-place buffer writes the text of the cache that grows", reply->GetText(), expected->GetText());
 		Report("and the same ids", SameIds(reply->GetTokenIds(), expected->GetTokenIds(), 61));
+		Report("written in place, where the other cache grew", reply->IsKvShared() & <>expected->IsKvShared());
 
 		chat := ChatPrompt->New();
 		chat->AddUser("hi");
@@ -1036,7 +1050,9 @@ class LocalModelsTextGenerator {
 		Report("a reply that fills the buffer to its last token", reply <> Nil);
 		if(reply <> Nil) {
 			Report("has every token", reply->GetOutputTokens() = 22);
-			Report("of the cache that grows", expected <> Nil & plain->Complete("See", Nil)->GetText()->StartsWith(reply->GetText()));
+			grown := plain->Complete("See", Nil);
+			Report("of the cache that grows", expected <> Nil & grown->GetText()->StartsWith(reply->GetText()));
+			Report("token for token", SameIds(reply->GetTokenIds(), grown->GetTokenIds(), 22));
 		};
 		Report("a reply that would pass it is not given", generator->Complete("See", Nil) = Nil);
 		Says("with the reason", generator->GetError(), "holds 24 tokens and the sequence has reached 25");
@@ -1293,6 +1309,29 @@ class LocalModelsTextGenerator {
 		else {
 			Report("sampling defaults open", false);
 		};
+
+		# a limit of a draw that generation_config.json names null is its own, as a sampling setting
+		# is: genai_config.json's value beside it stays out
+		limits := "\"min_p\": 0.1, \"epsilon_cutoff\": 0.1, \"eta_cutoff\": 0.1, \"typical_p\": 0.5, \"top_h\": 3";
+		nulls := "\"min_p\": null, \"epsilon_cutoff\": null, \"eta_cutoff\": null, \"typical_p\": null, \"top_h\": null";
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"context_length\": 48, \"eos_token_id\": 258}, \"search\": {\"do_sample\": true, {$limits}}}");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, {$nulls}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		error := generator->GetError();
+		Report("null limits of a draw keep the search's out: {$error}", generator->IsOpen());
+		if(generator->IsOpen()) {
+			Report("and a call draws", generator->Complete("H", generator->GetDefaultOptions()->SetMaxTokens(4)) <> Nil);
+		};
+		generator->Close();
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"do_sample\": true, {$nulls}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("so do they beside a do_sample of the file's own", generator->IsOpen());
+		generator->Close();
+		# one the file leaves out is still the search's
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258}");
+		NotOpened(folder, Nil, "would change the reply", "a limit of a draw that the search alone names");
+		File->Delete("{$folder}/generation_config.json");
 
 		# the KV cache's dimensions, for a graph that leaves them open
 		File->Copy("data/decoder/open_shape.onnx", "{$folder}/open_shape.onnx");

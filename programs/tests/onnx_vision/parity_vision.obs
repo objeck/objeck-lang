@@ -19,7 +19,10 @@
 #   faces     another count, a box 4 pixels apart, a score 0.001 apart, or embeddings with a
 #             cosine under 0.95 (0.999 from the same landmarks), or landmarks that are not the old
 #             ones moved by the half pixel the old padding can be off by
-#   embed     every picture the same embedding (there is no old class to compare with)
+#   embed     every picture the same embedding (there is no old class to compare with), or an
+#             embedding of nothing but zeros
+#
+# A detect run in which neither side finds anything in any picture fails too: nothing was compared
 #
 # Compile with: obc -src parity_vision -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect
 # Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
@@ -209,11 +212,19 @@ class ParityVision {
 				continue;
 			};
 			line := Name(images[i]);
+			nonzero := false;
 			each(v : values) {
 				value := values[v];
 				line += " {$value}";
+				if(value <> 0.0) {
+					nonzero := true;
+				};
 			};
 			line->PrintLine();
+			if(<>nonzero) {
+				name := Name(images[i]);
+				Disagree("{$name}: an embedding of nothing but zeros");
+			};
 			if(first = Nil) {
 				first := values;
 			}
@@ -239,6 +250,7 @@ class ParityVision {
 		};
 		old := YoloSession->New(old_model, OldConfig());
 		labels := detector->GetLabels();
+		found := 0;
 
 		each(i : images) {
 			bytes := FileReader->ReadBinaryFile(images[i]);
@@ -262,6 +274,7 @@ class ParityVision {
 			};
 			result := old->Inference(bytes, 640, 640, 0.25, labels);
 			classes := result->GetClassifications();
+			found += count + classes->Size();
 			each(c : classes) {
 				class_id := classes[c]->GetId();
 				score := classes[c]->GetConfidence();
@@ -273,6 +286,9 @@ class ParityVision {
 				"  old {$class_id} {$score} {$x} {$y} {$right} {$bottom}"->PrintLine();
 			};
 			Matched(name, boxes, classes, Image->LoadColor(bytes));
+		};
+		if(found = 0) {
+			Disagree("neither side found anything in any picture, so nothing was compared");
 		};
 
 		bytes := FileReader->ReadBinaryFile(images[0]);

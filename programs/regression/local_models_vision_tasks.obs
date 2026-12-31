@@ -222,6 +222,13 @@ class LocalModelsVisionTasks {
 
 	# ------------------------------------------------------------------------ classification
 	function : Classification() ~ Nil {
+		# a file that is no graph: ONNX Runtime's reason reaches the program
+		broken := ImageClassifier->New("data/vision", With(Cpu("softmax.json"), "model", "yolo.json"));
+		Report("a file that is no graph does not open", <>broken->IsOpen());
+		Says("and the runtime's reason is given", broken->GetError(), "did not open: ");
+		Says("with what it provides", broken->GetError(), "this ONNX Runtime provides:");
+		broken->Close();
+
 		red := Bytes("red");
 		# red.png is (250, 20, 10); as the folder's processor scales it
 		r := (250.0 / 255.0 - 0.5) / 0.5;
@@ -895,6 +902,25 @@ class LocalModelsVisionTasks {
 		by_hand := cut->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
 		second := ObjectBox->New(0, 0.8, 16.0, 8.0, 12.0, 12.0, turned);
 		AllNear("a turned face's pixels", embedder->Embed(wide, second), by_hand);
+
+		# a face at the picture's corner, so that the cut reaches two pixels past the left edge and
+		# three past the top: what is outside is the picture mirrored at its edge, not black.
+		# The pixels are worked out here, apart from the code that warps
+		corner := [0.0, -1.0, 3.0, -1.0, 1.5, 1.0, 0.0, 3.0, 3.0, 3.0];
+		mirrored := Float->New[192];
+		for(c := 0; c < 3; c += 1;) {
+			for(y := 0; y < 8; y += 1;) {
+				for(x := 0; x < 8; x += 1;) {
+					row := y - 3;
+					row := row < 0 ? -1 - row : row;
+					column := x - 2;
+					column := column < 0 ? -1 - column : column;
+					mirrored[c * 64 + y * 8 + x] := whole[c * 37 * 23 + row * 37 + column];
+				};
+			};
+		};
+		AllNear("a face at the corner is mirrored past the edges",
+			embedder->Embed(wide, ObjectBox->New(0, 0.9, 0.0, 0.0, 6.0, 5.0, corner)), mirrored);
 
 		# several faces in one call, each as alone
 		both := embedder->EmbedAll(wide, [face, second, face]);

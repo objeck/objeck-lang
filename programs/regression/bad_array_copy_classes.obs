@@ -1,0 +1,23 @@
+# EXPECT_COMPILE_ERROR: 'Copy' takes two arrays of one class, and these are 'Animal[]' and 'Dog[]'
+#~~
+# 'Runtime->Copy' between arrays of different classes said only "Undefined
+# function/method call".
+~~#
+
+class Animal {
+	New() {}
+}
+
+class Dog from Animal {
+	New() {
+		Parent();
+	}
+}
+
+class BadArrayCopyClasses {
+	function : Main(args : String[]) ~ Nil {
+		animals := Animal->New[2];
+		dogs := Dog->New[2];
+		Runtime->Copy(animals, 0, dogs, 0, 2);
+	}
+}

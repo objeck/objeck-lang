@@ -454,6 +454,10 @@ OBJK_TRAP(SOCK_TCP_IN_LINE, PARSED, RTRN, "S")
 OBJK_TRAP(SOCK_TCP_SSL_IN_LINE, PARSED, RTRN, "S")
 OBJK_TRAP(SOCK_UDP_IN_LINE, PARSED, RTRN, "S")
 OBJK_TRAP(SOCK_DTLS_IN_LINE, PARSED, RTRN, "S")
+// Console->ReadLine(): the line as a Char[] of exactly its characters, Nil at the end of the
+// input. STD_IN_STRING is kept for a program compiled before this one
+// emits: method : ReadLineChars() ~ Char[]
+OBJK_TRAP(STD_IN_LINE, PARSED, RTRN, "")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

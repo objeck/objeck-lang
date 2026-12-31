@@ -121,6 +121,22 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
+	# two faces: every one of them is detected and recognized, not only the first
+	function : TwoFaces(det : String, rec : String, picture : Byte[]) ~ Nil {
+		session := FaceSession->New("data/vision/{$det}.onnx", "data/vision/{$rec}.onnx", Cpu());
+		Report("{$det} opens", session->IsOpen());
+		found := session->Detect(picture, 0.5);
+		Report("{$det}: two faces", found <> Nil & found->GetSize() = 2);
+		if(found <> Nil & found->GetSize() = 2) {
+			box := found->GetDetections()[1]->GetBounds();
+			Report("{$det}: the second one's box", box->GetX() = 40 & box->GetY() = 8 & box->GetWidth() = 16 &
+				box->GetHeight() = 16);
+		};
+		recognized := session->Recognize(picture, 0.5);
+		Report("{$det}: two embeddings", recognized <> Nil & recognized->GetSize() = 2);
+		session->Close();
+	}
+
 	function : NoFaces(det : String, picture : Byte[]) ~ Nil {
 		session := FaceSession->New("data/vision/{$det}.onnx", "data/vision/session_arc.onnx", Cpu());
 		Report("{$det} opens", session->IsOpen());
@@ -435,6 +451,9 @@ class OnnxDeprecatedSessions {
 		Classified("session_resnet_fp16", picture);
 		NotClassified("session_resnet_fp64", picture);
 		NotClassified("session_resnet_empty", picture);
+		# a NaN or an infinite number is no logit
+		NotClassified("session_resnet_nan", picture);
+		NotClassified("session_resnet_inf", picture);
 		# probabilities as the model gives them: 0.9 is kept and 0.1 is not
 		Detected("session_yolo", picture, 0.25, 0.9);
 		# a sigmoid on 0.1 would make it 0.52, a second box, and on 0.9 would make it 0.71
@@ -481,12 +500,14 @@ class OnnxDeprecatedSessions {
 
 		Faces("session_face", "session_arc", picture);
 		Faces("session_face_fp16", "session_arc_fp16", picture);
+		TwoFaces("session_face_two", "session_arc", picture);
 		NoFaces("session_face_fp64", picture);
 		NoFaces("session_face_nan", picture);
 		NoFaces("session_face_inf_box", picture);
 		NoFaces("session_face_nan_low", picture);
 		NoFaces("session_face_neg_inf", picture);
 		NoEmbedding("session_arc_fp64", picture);
+		NoEmbedding("session_arc_nan", picture);
 
 		Segmented("session_deeplab", picture);
 		Segmented("session_deeplab_fp16", picture);
@@ -504,6 +525,22 @@ class OnnxDeprecatedSessions {
 			};
 		};
 		Report("the mask of an FP16 output is the mask of an FP32 one", same);
+		# the same numbers laid out [1, height, width, classes]: the same classes and the same mask
+		Segmented("session_deeplab_last", picture);
+		last := Mask("session_deeplab_last", picture);
+		same := false;
+		if(full <> Nil & last <> Nil) {
+			if(full->Size() = last->Size()) {
+				same := true;
+				each(i : full) {
+					if(full[i] <> last[i]) {
+						same := false;
+					};
+				};
+			};
+		};
+		Report("the mask of a channels-last output is the mask of a channels-first one", same);
+		NotSegmented("session_deeplab_nan", picture);
 		NotSegmented("session_deeplab_fp64", picture);
 		NotSegmented("session_deeplab_empty", picture);
 		NotSegmented("session_deeplab_flat", picture);
@@ -514,6 +551,7 @@ class OnnxDeprecatedSessions {
 		NotPosed("session_openpose_fp64", picture);
 		# heatmaps under 8 x 8 are not taken for heatmaps
 		NotPosed("session_openpose_small", picture);
+		NotPosed("session_openpose_nan", picture);
 
 		embed := "session_phi3v_embed";
 		decoder := "session_phi3v_decoder";
@@ -542,6 +580,7 @@ class OnnxDeprecatedSessions {
 		Generated("session_slm_int", false);
 		Generated("session_slm_present", false);
 		Generated("session_slm_heads", false);
+		Generated("session_slm_turned", false);
 		Generated("session_slm_value", false);
 
 		Unreadable("no bytes", Byte->New[0]);

@@ -5451,7 +5451,7 @@
 			}
 		},
 		"API.LocalModels.TextTokenizer": {
-			"description": "The tokenizer of a text model, opened from its folder: text to token ids and back.\n\nIt reads tokenizer.json, the file Hugging Face's tokenizers library writes, and gives the same ids that library gives. tokenizer_config.json, when the folder has it, names the beginning and end tokens (GetBosId, GetEndId).\n\nWhat it runs, matched exactly; anything else is refused by name:\n\n- the model: BPE or Unigram, with byte fallback and the unknown token;\n- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);\n- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;\n- added tokens, with their lstrip, rstrip and normalized rules; templates that put a token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders;\n- Unigram tokenizers also: the Strip normalizer, Replace with a regular expression, and the Metaspace pre-tokenizer and decoder (prepend_scheme always or never).\n\nA regular expression may use characters, escapes of punctuation, \\n \\r \\t \\s \\S, the properties Cc, N and Alphabetic, classes without negation, (?:...), |, + (greedy), ^, $ and lookarounds of one character. Matching never backtracks: its time grows with the length of the text. Anything else is refused by name when the tokenizer loads.\n\nWordPiece tokenizers are not run here; System.NLP has WordPiece.\n\nA special token's own text in the input is read as that token, as Hugging Face reads it.\n\nA tokenizer keeps a cache of the pieces it has merged, so one object is not to be used by two threads at once.",
+			"description": "The tokenizer of a text model, opened from its folder: text to token ids and back.\n\nIt reads tokenizer.json, the file Hugging Face's tokenizers library writes, and gives the same ids that library gives. tokenizer_config.json, when the folder has it, names the beginning and end tokens (GetBosId, GetEndId).\n\nWhat it runs, matched exactly; anything else is refused by name:\n\n- the model: BPE or Unigram, with byte fallback and the unknown token;\n- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);\n- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;\n- added tokens, with their lstrip, rstrip and normalized rules; templates that put a token around the text; the ByteLevel, Replace (a string or a regular expression), ByteFallback, Fuse and Strip decoders;\n- Unigram tokenizers also: the Strip normalizer, a normalizer's Replace with a regular expression, the Digits pre-tokenizer (individual_digits), and the Metaspace pre-tokenizer and decoder (prepend_scheme always or never).\n\nA pre-tokenizer that makes more than 16 pieces a character, plus 1024, fails the call.\n\nA regular expression may use characters, escapes of punctuation, \\n \\r \\t \\s \\S, the properties Cc, N and Alphabetic, classes without negation, (?:...), |, + (greedy), ^, $ and lookarounds of one character. Matching never backtracks: its time grows with the length of the text. Anything else is refused by name when the tokenizer loads.\n\nWordPiece tokenizers are not run here; System.NLP has WordPiece.\n\nA special token's own text in the input is read as that token, as Hugging Face reads it.\n\nA tokenizer keeps a cache of the pieces it has merged, so one object is not to be used by two threads at once.",
 			"functions": {
 				"Decode": {
 					"descriptions": ["**Turns ids back into text, special tokens left out. An id the tokenizer does not have is left out too; bytes that are not UTF-8 become U+FFFD.**\n\n```method : public : Decode(ids:Int[]) ~ String```\n\n\n\nids: Int[]\n\nreturn: String", "**Turns ids back into text.**\n\n```method : public : Decode(ids:Int[], skip_special_tokens:Bool) ~ String```\n\n\n\nids: Int[]\n\nskip_special_tokens: Bool\n\nreturn: String"]
@@ -7698,6 +7698,9 @@
 				"Close": {
 					"descriptions": ["**Releases the model.\n\nZeroing the handle afterwards is what makes a second Close safe and makes IsOpen report the truth from then on.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
+				"GetError": {
+					"descriptions": ["**Why the model did not load.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetHandle": {
 					"descriptions": ["**The native session handle, for the classes that attach to it (DeviceTensor, BoundSession). 0 once the session is closed.**\n\n```method : public : GetHandle() ~ Int```\n\n\n\nreturn: Int"]
 				},
@@ -7705,7 +7708,7 @@
 					"descriptions": ["**What the model takes in and gives back. Read once and cached: a model's signature does not change under us.**\n\n```method : public : GetModelInfo() ~ ModelInfo```\n\n\n\nreturn: ModelInfo"]
 				},
 				"IsOpen": {
-					"descriptions": ["**Whether the model loaded.\n\nA session that failed to open is not an error at construction -- the constructor returns an object either way, and the reason was written to stderr while it happened. Test this before running: a closed session returns Nil from Run, which is otherwise indistinguishable from a model that produced nothing.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Whether the model loaded.\n\nA session that failed to open is not an error at construction -- the constructor returns an object either way. GetError() says why, and the reason was written to stderr while it happened. Test this before running: a closed session returns Nil from Run, which is otherwise indistinguishable from a model that produced nothing.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
 					"descriptions": ["**Constructor.**\n\n```New(model:String)```\n\n\n\nmodel: String", "**Constructor.**\n\n```New(model:String, config:Map&lt;String,String&gt;)```\n\n\n\nmodel: String\n\nconfig: Map&lt;String,String&gt;"]
@@ -38555,6 +38558,8 @@
 		"IsHalf": ["API.LocalModels.ClassScores"],
 		"IsHeaderName": ["API.AI.AiLog"],
 		"IsHeld": ["API.AI.AiLog"],
+		"IsHeldByte": ["API.LocalModels.TextTokenizer"],
+		"IsKvShared": ["API.LocalModels.TextReply"],
 		"IsLinkSecretName": ["Web.HTTP.KeyGuard"],
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOriginAllowed": ["API.MCP.McpService"],
@@ -38710,6 +38715,7 @@
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetInstruction": ["API.AI.AiTranscript"],
 		"SetItem": ["API.AI.AiMessage"],
+		"SetKvShared": ["API.LocalModels.TextReply"],
 		"SetLanguage": ["API.LocalModels.SpeechTranscript"],
 		"SetMaxLength": ["API.LocalModels.TextOptions"],
 		"SetNoDraw": ["API.LocalModels.TextOptions"],

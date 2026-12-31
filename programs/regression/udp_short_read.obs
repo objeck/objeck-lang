@@ -1,0 +1,127 @@
+#~
+# A UDP read into a buffer smaller than the datagram
+#
+# It returns the bytes that fit and drops the rest of the datagram. On Windows
+# the system call fails with "message too long" after filling the buffer, which
+# ReadBuffer returned as -1: nothing of the datagram arrived. Linux and macOS
+# always returned what fit.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO.Net;
+
+class ServerReader from Thread {
+	@server : UDPSocketServer;
+	@bytes : Byte[];
+	@read : Int;
+	@finished : Bool;
+
+	New(server : UDPSocketServer) {
+		Parent("udp-short-server-reader");
+		@server := server;
+		@bytes := Byte->New[4];
+		@read := -2;
+		@finished := false;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@read := @server->ReadBuffer(0, @bytes->Size(), @bytes);
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetRead() ~ Int { return @read; }
+	method : public : GetBytes() ~ Byte[] { return @bytes; }
+}
+
+class ClientReader from Thread {
+	@client : UDPSocket;
+	@chars : Char[];
+	@read : Int;
+	@finished : Bool;
+
+	New(client : UDPSocket) {
+		Parent("udp-short-client-reader");
+		@client := client;
+		@chars := Char->New[3];
+		@read := -2;
+		@finished := false;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@read := @client->ReadBuffer(0, @chars->Size(), @chars);
+		@finished := true;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetRead() ~ Int { return @read; }
+	method : public : GetChars() ~ Char[] { return @chars; }
+}
+
+class UdpShortRead {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		server := UDPSocketServer->New(0);
+		if(<>server->IsBound()) {
+			"FAIL: no UDP port to bind"->PrintLine();
+			Runtime->Exit(1);
+		};
+		client := UDPSocket->New("127.0.0.1", server->GetPort());
+
+		# the server's short read, while the client resends the datagram
+		reader := ServerReader->New(server);
+		reader->Execute(Nil);
+		for(waited := 0; <>reader->IsFinished() & waited < 5000; waited += 50;) {
+			client->WriteBuffer("0123456789"->ToByteArray());
+			Thread->Sleep(50);
+		};
+		if(<>reader->IsFinished()) {
+			"FAIL: the server's read did not return"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reader->Join();
+		read := reader->GetRead();
+		bytes := reader->GetBytes();
+		Check("server: a 4 byte read of 10 bytes returns 4 (got {$read})", read = 4);
+		Check("server: and they are the first 4", bytes[0] = '0' & bytes[1] = '1' & bytes[2] = '2' & bytes[3] = '3');
+
+		# the server learnt who sent it, so it can answer; the client reads that short too, into a Char[]
+		answer := ClientReader->New(client);
+		answer->Execute(Nil);
+		for(waited := 0; <>answer->IsFinished() & waited < 5000; waited += 50;) {
+			server->WriteBuffer("abcdefgh"->ToByteArray());
+			Thread->Sleep(50);
+		};
+		if(<>answer->IsFinished()) {
+			"FAIL: the client's read did not return"->PrintLine();
+			Runtime->Exit(1);
+		};
+		answer->Join();
+		read := answer->GetRead();
+		chars := answer->GetChars();
+		Check("client: a 3 Char read of 8 bytes returns 3 (got {$read})", read = 3);
+		Check("client: and they are the first 3", chars[0] = 'a' & chars[1] = 'b' & chars[2] = 'c');
+
+		client->Close();
+		server->Close();
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} short UDP read check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a UDP read into a small buffer returns what fits"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

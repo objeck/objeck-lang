@@ -2988,6 +2988,16 @@ bundle Web.HTTP.Server {
 			return text->ToString();
 		}
 
+		# Reads away what a client is still sending after its request was refused. It reads
+		# the answer only once its own send is done, and closing with bytes unread resets
+		# the connection, which loses the answer. Ends when the client closes or says nothing
+		# for a second, or at the deadline the caller put on the socket
+		function : Discard(socket : System.IO.InputStream) ~ Nil {
+			sink := Byte->New[65536];
+			while(socket->ReadBuffer(0, sink->Size(), sink) > 0) {
+			};
+		}
+
 		# The request body, under the same deadline as the rest of the request. Nil when
 		# the peer stops, times out or runs out the deadline before all of it arrives.
 		#
@@ -4014,6 +4024,10 @@ class RequestHandler from HttpsRequestHandler {
 			if(parsed->GetError() <> Nil) {
 				@keep_alive := false;
 				WriteEmptyResponse(parsed->GetError());
+				# the client may still be sending what was refused
+				@client->SetDeadline(5000);
+				@client->SetRecvTimeout(1000);
+				RequestGuard->Discard(@client);
 				return false;
 			};
 			request_verb := parsed->GetVerb();
@@ -4295,6 +4309,10 @@ class RequestHandler from HttpsRequestHandler {
 			if(parsed->GetError() <> Nil) {
 				@keep_alive := false;
 				WriteEmptyResponse(parsed->GetError());
+				# the client may still be sending what was refused
+				@client->SetDeadline(5000);
+				@client->SetRecvTimeout(1000);
+				RequestGuard->Discard(@client);
 				return false;
 			};
 			request_verb := parsed->GetVerb();

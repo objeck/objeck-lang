@@ -879,13 +879,47 @@ def headers(folder):
         mark = b"II" if order == "<" else b"MM"
         return mark + struct.pack(order + "HIH", 42, 8, len(tags)) + entries + bytes(4)
 
+    def big_tiff(width, height, order="<"):
+        # as tiff, in the 64-bit form: a LONG width and a LONG8 height
+        tags = [(256, 4, width), (257, 16, height), (258, 3, 8), (259, 3, 1), (262, 3, 1), (273, 4, 8),
+                (277, 3, 1), (278, 4, height), (279, 4, width * height)]
+        entries = b""
+        for tag, of, value in tags:
+            held = struct.pack(order + {3: "H", 4: "I", 16: "Q"}[of], value)
+            entries += struct.pack(order + "HHQ", tag, of, 1) + held + bytes(8 - len(held))
+        mark = b"II" if order == "<" else b"MM"
+        return mark + struct.pack(order + "HHHQQ", 43, 8, 0, 16, len(tags)) + entries + bytes(8)
+
+    def j2k(width, height):
+        # a JPEG 2000 codestream up to its SIZ marker; the picture starts at (10, 20) of its grid
+        siz = struct.pack(">HHIIIIIIIIH", 41, 0, width + 10, height + 20, 10, 20, width + 10, height + 20, 0, 0, 1)
+        return b"\xff\x4f\xff\x51" + siz + b"\x07\x01\x01"
+
+    def jp2(width, height):
+        def box(kind, data):
+            return struct.pack(">I", len(data) + 8) + kind + data
+
+        head = box(b"ihdr", struct.pack(">IIHBBBB", height, width, 1, 7, 7, 0, 0))
+        # the codestream's box gives its length in eight bytes, as a box may
+        stream = j2k(width, height)
+        return (box(b"jP  ", b"\r\n\x87\n") + box(b"ftyp", b"jp2 \x00\x00\x00\x00jp2 ") + box(b"jp2h", head)
+                + struct.pack(">I4sQ", 1, b"jp2c", len(stream) + 16) + stream)
+
     canvas = bytes(4) + (40000 - 1).to_bytes(3, "little") + (20 - 1).to_bytes(3, "little")
     files = {"huge.png": png(40000, 30), "huge.jpg": jpeg(30, 40000), "huge.gif": gif(40000, 40),
              "huge.webp": webp(b"VP8X", canvas), "limit.png": png(32768, 1),
              # under 16 MB of pixels, and refused all the same
              "huge.bmp": bmp(40000, 100), "huge_down.bmp": bmp(200, -40000), "huge_core.bmp": core_bmp(40000, 100),
              "huge.tif": tiff(200, 40000), "huge_be.tif": tiff(40000, 100, ">", 3),
-             "limit.bmp": bmp(32768, -200), "limit.tif": tiff(32768, 1)}
+             "limit.bmp": bmp(32768, -200), "limit.tif": tiff(32768, 1),
+             "huge.pgm": b"P5\n# a comment with 1 2 in it\n40000 30\n255\n", "huge.ppm": b"P6 30\t40000 255\n",
+             "huge.pam": b"P7\nDEPTH 3\nHEIGHT 20\nWIDTH 40000\nMAXVAL 255\nENDHDR\n",
+             "huge.pfm": b"PF\n40000 50\n-1.0\n",
+             "huge.ras": struct.pack(">IIIIIIII", 0x59a66a95, 40000, 60, 24, 0, 1, 0, 0),
+             "huge.hdr": b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 70 +X 40000\n",
+             "huge.j2k": j2k(40000, 80), "huge.jp2": jp2(90, 40000),
+             "huge_big.tif": big_tiff(40000, 110), "huge_big_be.tif": big_tiff(120, 40000, ">"),
+             "limit.pgm": b"P5 32768 1 255\n"}
     for name, data in files.items():
         with open(os.path.join(folder, name), "wb") as handle:
             handle.write(data)

@@ -683,8 +683,9 @@ static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
 }
 
 // A decode with transparency, made 8-bit BGR over white with the arithmetic of Pillow's
-// alpha_composite; a 16-bit sample gives its high byte first
-static cv::Mat image_over_white(const cv::Mat& decoded) {
+// alpha_composite; a 16-bit sample gives its high byte first. 'multiplied' says the colors are
+// already multiplied by their alpha
+static cv::Mat image_over_white(const cv::Mat& decoded, bool multiplied = false) {
    const bool deep = decoded.depth() == CV_16U;
    cv::Mat image(decoded.rows, decoded.cols, CV_8UC3);
    for(int y = 0; y < decoded.rows; ++y) {
@@ -695,6 +696,10 @@ static cv::Mat image_over_white(const cv::Mat& decoded) {
             sample[c] = deep ? (uint32_t)(decoded.ptr<uint16_t>(y)[x * 4 + c] >> 8) : decoded.ptr<uint8_t>(y)[x * 4 + c];
          }
          for(int c = 0; c < 3; ++c) {
+            if(multiplied) {
+               to[x * 3 + c] = (uint8_t)std::min(255u, sample[c] + 255u - sample[3]);
+               continue;
+            }
             const uint32_t sum = (sample[c] * sample[3] + 255u * (255u - sample[3])) * 128u + (0x80u << 7);
             to[x * 3 + c] = sample[3] == 0 ? 255 : (uint8_t)((((sum >> 8) + sum) >> 8) >> 7);
          }
@@ -728,9 +733,74 @@ static void image_png_chunks(const unsigned char* bytes, size_t size, const unsi
    }
 }
 
+// Whether a BMP is one of 32 bits a pixel with an alpha mask, which OpenCV decodes with its alpha.
+// Without the mask the fourth byte means nothing
+static bool image_bmp_has_alpha(const unsigned char* bytes, size_t size) {
+   // the file's header, then a bitmap header long enough to hold the four masks
+   if(size < 70 || bytes[0] != 'B' || bytes[1] != 'M') {
+      return false;
+   }
+   const auto number32 = [bytes](size_t at) {
+      return (uint32_t)bytes[at] | ((uint32_t)bytes[at + 1] << 8) | ((uint32_t)bytes[at + 2] << 16) |
+         ((uint32_t)bytes[at + 3] << 24);
+   };
+   // bits a pixel, BI_BITFIELDS, and the alpha mask
+   return number32(14) >= 56 && bytes[28] == 32 && bytes[29] == 0 && number32(30) == 3 && number32(66) != 0;
+}
+
+// Whether a TIFF's first picture is RGB with one extra sample that is its alpha. Another file of
+// four samples a pixel (CMYK) must not be read as one with transparency. Returns the value of
+// ExtraSamples, 1 for colors already multiplied by their alpha and 2 for colors that are not, or
+// 0 for another file. 'alpha_at' is set to where that value is and 'turned_at' to where the
+// Orientation tag's is, 0 when it has none
+static int image_tiff_alpha(const unsigned char* bytes, size_t size, size_t& alpha_at, size_t& turned_at) {
+   alpha_at = turned_at = 0;
+   if(size < 8 || bytes[0] != bytes[1] || (bytes[0] != 'I' && bytes[0] != 'M')) {
+      return 0;
+   }
+   const bool big = bytes[0] == 'M';
+   const auto number16 = [bytes, big](size_t at) {
+      return big ? (bytes[at] << 8) | bytes[at + 1] : (bytes[at + 1] << 8) | bytes[at];
+   };
+   const auto number32 = [&number16, big](size_t at) {
+      return big ? ((size_t)number16(at) << 16) | (size_t)number16(at + 2) :
+         ((size_t)number16(at + 2) << 16) | (size_t)number16(at);
+   };
+   if(number16(2) != 42) {
+      return 0;
+   }
+   const size_t directory = number32(4);
+   if(directory < 8 || directory > size - 2) {
+      return 0;
+   }
+   const size_t count = std::min((size_t)number16(directory), (size - directory - 2) / 12);
+   bool rgb = false;
+   int alpha = 0;
+   for(size_t i = 0; i < count; ++i) {
+      const size_t entry = directory + 2 + i * 12;
+      const int tag = number16(entry);
+      // PhotometricInterpretation 2 is RGB; ExtraSamples, one of them, 1 or 2 is alpha
+      if(tag == 274) {
+         turned_at = entry + 8;
+      }
+      else if(tag == 262) {
+         rgb = number16(entry + 8) == 2;
+      }
+      else if(tag == 338) {
+         const int kind = number16(entry + 8);
+         if(number32(entry + 4) == 1 && (kind == 1 || kind == 2)) {
+            alpha = kind;
+            alpha_at = entry + 8;
+         }
+      }
+   }
+   return rgb ? alpha : 0;
+}
+
 // image_decode, with what is transparent put over white, as the publishers' processors give a
 // picture to a vision-language model (transformers' convert_to_rgb): a PNG with alpha or a
-// transparency chunk, a WebP or a GIF. Another file is decoded as image_decode does
+// transparency chunk, a WebP, a GIF, a BMP with an alpha mask or an 8-bit RGBA TIFF. Another file
+// is decoded as image_decode does
 static cv::Mat image_decode_on_white(const unsigned char* bytes, size_t size) {
    if(!bytes || size < 1 || size > (size_t)INT_MAX) {
       return cv::Mat();
@@ -774,6 +844,37 @@ static cv::Mat image_decode_on_white(const unsigned char* bytes, size_t size) {
             (decoded.depth() == CV_8U || decoded.depth() == CV_16U)) {
             cv::Mat image = image_over_white(decoded);
             image_turn(image, orientation);
+            return image;
+         }
+      }
+
+      if(image_bmp_has_alpha(bytes, size)) {
+         const cv::Mat encoded(1, (int)size, CV_8U, (void*)bytes);
+         const cv::Mat decoded = cv::imdecode(encoded, cv::IMREAD_UNCHANGED);
+         if(!decoded.empty() && decoded.type() == CV_8UC4) {
+            return image_over_white(decoded);
+         }
+      }
+
+      size_t alpha_at = 0, turned_at = 0;
+      const int alpha = image_tiff_alpha(bytes, size, alpha_at, turned_at);
+      if(alpha) {
+         // Decoded as stored: a copy that says its colors are multiplied already, which the
+         // decoder then leaves as they are, and that says it is not turned, as the decoder turns
+         // some of the eight orientations by itself when it keeps the alpha
+         std::vector<unsigned char> stored(bytes, bytes + size);
+         const int turn = image_tiff_orientation(bytes, size);
+         for(const size_t at : {alpha_at, turned_at}) {
+            if(at) {
+               stored[at] = bytes[0] == 'M' ? 0 : 1;
+               stored[at + 1] = bytes[0] == 'M' ? 1 : 0;
+            }
+         }
+         const cv::Mat encoded(1, (int)size, CV_8U, stored.data());
+         const cv::Mat decoded = cv::imdecode(encoded, cv::IMREAD_UNCHANGED);
+         if(!decoded.empty() && decoded.type() == CV_8UC4) {
+            cv::Mat image = image_over_white(decoded, alpha == 1);
+            image_turn(image, turn);
             return image;
          }
       }

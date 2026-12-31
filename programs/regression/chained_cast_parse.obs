@@ -1,0 +1,80 @@
+#~~
+# A cast of what a cast yields, 'a->As(B)->As(C)', and a cast on what a call on
+# an element returns, 'items[0]->Me()->As(Dog)'. Each was a parse error
+# ("Expected identifier, found keyword 'As'" and "Expected ';' between two
+# statements on the same line"), though '(a->As(B))->As(C)' compiled.
+~~#
+
+class Animal {
+	New() {}
+	method : public : Me() ~ Animal {
+		return @self;
+	}
+}
+
+class Dog from Animal {
+	New() {
+		Parent();
+	}
+	method : public : Bark() ~ String {
+		return "woof";
+	}
+}
+
+class ChainedCastParse {
+	@fail : static : Int;
+	@made : static : Int;
+
+	function : Get() ~ Animal {
+		@made += 1;
+		return Dog->New();
+	}
+
+	function : Check(name : String, got : String) ~ Nil {
+		if(got = Nil | <>got->Equals("woof")) {
+			@fail += 1;
+			"FAIL: {$name}"->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		a : Animal := Dog->New();
+
+		# as a value
+		b := a->As(Animal)->As(Dog);
+		Check("value", b->Bark());
+		Check("value, called", a->As(Animal)->As(Dog)->Bark());
+		c := a->As(Dog)->As(Animal)->As(Dog);
+		Check("three casts", c->Bark());
+
+		# as a statement
+		a->As(Animal)->As(Dog)->Bark()->PrintLine();
+		a->Me()->As(Dog)->As(Animal)->As(Dog)->Bark()->PrintLine();
+		for(i := 0; i < 2; i += 1;) {
+			a->As(Animal)->As(Dog)->Bark()->PrintLine();
+		};
+
+		# the call before the casts is made once
+		Get()->As(Dog)->As(Animal)->As(Dog)->Bark()->PrintLine();
+		if(@made <> 1) {
+			@fail += 1;
+			"FAIL: Get() was called {$@made} times"->PrintLine();
+		};
+
+		# a cast on the result of a call on an element
+		items := Animal->New[1];
+		items[0] := Dog->New();
+		items[0]->Me()->As(Dog)->Bark()->PrintLine();
+		d := items[0]->Me()->As(Dog);
+		Check("element call, stored", d->Bark());
+		Check("element call, value", items[0]->Me()->As(Dog)->Bark());
+		Check("element call, chained", items[0]->Me()->As(Dog)->As(Animal)->As(Dog)->Bark());
+
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			Runtime->Exit(1);
+		};
+	}
+}

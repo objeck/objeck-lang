@@ -1,7 +1,7 @@
 #~
 # A TLS Byte[] read that ends early returns the bytes it has, as a TCP read does
 #
-# TCPSecureSocket->ReadBuffer(offset, num, Byte[]) reads a byte at a time. When a read failed after
+# TCPSecureSocket->ReadBuffer(offset, num, Byte[]) read a byte at a time. When a read failed after
 # some bytes had arrived it returned -1 and dropped them, though they had been taken from the stream:
 #
 # - the peer wrote three bytes and closed. A read of eight got the three, then the peer's close_notify

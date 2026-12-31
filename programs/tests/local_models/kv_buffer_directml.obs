@@ -102,9 +102,13 @@ class KvBufferDirectML {
 		error := text->GetError();
 		Report("{$name}: opens: {$error}", text->IsOpen());
 		if(text->IsOpen()) {
+			Report("{$name}: the context is the buffer's length", text->GetContextLength() = 64);
 			reply := text->Complete(prompt, text->GetDefaultOptions()->SetMaxTokens(1));
 			Report("{$name}: a prompt of more than 64 tokens is refused", reply = Nil);
-			Says("{$name}: the buffer holds 64", text->GetError(), "KV buffer holds 64");
+			Says("{$name}: as longer than the context", text->GetError(), "context is 64");
+			reply := text->Complete("See", Nil);
+			Report("{$name}: a reply stops at the context",
+				reply <> Nil & reply->GetStopReason()->Equals("length") & reply->GetOutputTokens() = 61);
 		};
 		text->Close();
 	}

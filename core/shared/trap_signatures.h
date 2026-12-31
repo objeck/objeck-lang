@@ -321,6 +321,7 @@ namespace trap_signatures {
     { instructions::SOCK_TCP_SSL_IN_LINE, L"SOCK_TCP_SSL_IN_LINE", true, 2, 1, { W_CHAR_ARY, nullptr }, { { W_OBJ, L"System.IO.Net.TCPSecureSocket" } }, nullptr, false },
     { instructions::SOCK_UDP_IN_LINE, L"SOCK_UDP_IN_LINE", true, 2, 1, { W_CHAR_ARY, nullptr }, { { W_OBJ, L"System.IO.Net.UDPSocket|System.IO.Net.UDPSocketServer" } }, nullptr, false },
     { instructions::SOCK_DTLS_IN_LINE, L"SOCK_DTLS_IN_LINE", true, 2, 1, { W_CHAR_ARY, nullptr }, { { W_OBJ, L"System.IO.Net.DTLSSocket" } }, nullptr, false },
+    { instructions::STD_IN_LINE, L"STD_IN_LINE", true, 1, 1, { W_CHAR_ARY, nullptr }, {  }, nullptr, false },
     { instructions::SET_SIGNAL, L"SET_SIGNAL", false, 3, 0, { W_ANY, nullptr }, { { W_INT, nullptr }, { W_ANY, nullptr } }, nullptr, false },
     { instructions::RAISE_SIGNAL, L"RAISE_SIGNAL", false, 2, 0, { W_ANY, nullptr }, { { W_INT, nullptr } }, nullptr, false },
   };

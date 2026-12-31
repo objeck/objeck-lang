@@ -591,6 +591,27 @@ class LocalModelsVlm {
 		text->AddUser(none);
 		Report("a text conversation is as before", text->Size() = 1 & text->GetProblem() = Nil);
 
+		# characters of the private-use area, which the placement check marks messages with,
+		# are a conversation's to use: here in a reply, ahead of the message they would mark
+		special := String->New();
+		special->Append("b");
+		special->Append(0xE001->As(Char));
+		special->Append(0xE002->As(Char));
+		marked := ChatPrompt->New();
+		marked->AddUser("a");
+		marked->AddImage(Picture("wide"));
+		marked->AddAssistant(special);
+		marked->AddUser("c");
+		marked->AddImage(Picture("red"));
+		marked->AddImage(Picture("tall"));
+		smol := Open("data/vlm/idefics3", Cpu());
+		if(smol <> Nil) {
+			taken := smol->PromptInputs(marked) <> Nil;
+			error := smol->GetError();
+			Report("an earlier reply with private-use characters: {$error}", taken);
+			smol->Close();
+		};
+
 		# the length of the whole prompt is checked before the vision graph runs: this one
 		# would give an error of its own
 		short := Open("data/vlm/phi3v", Cpu("description", "short.json"));
@@ -920,7 +941,17 @@ class LocalModelsVlm {
 		if(<>OnnxRuntime->HasProvider("dml")) {
 			return false;
 		};
-		session := Session->New("data/vlm/phi3v/embed.onnx", Dml(Nil));
+		if(DmlOpens("data/vlm/phi3v/embed.onnx")) {
+			return true;
+		};
+		# a graph of another folder tells a machine with no DirectML from a probe graph that
+		# did not open, which would otherwise leave every DirectML check out in silence
+		Report("the DirectML probe graph opens where DirectML does", <>DmlOpens("data/vision/means.onnx"));
+		return false;
+	}
+
+	function : DmlOpens(model : String) ~ Bool {
+		session := Session->New(model, Dml(Nil));
 		opens := session->IsOpen();
 		session->Close();
 		return opens;
@@ -1026,9 +1057,13 @@ class LocalModelsVlm {
 	function : Oversized() ~ Nil {
 		folders := ["phi3v", "idefics3"];
 		files := ["huge.png", "huge.jpg", "huge.gif", "huge.webp",
-			"huge.bmp", "huge_down.bmp", "huge_core.bmp", "huge.tif", "huge_be.tif"];
+			"huge.bmp", "huge_down.bmp", "huge_core.bmp", "huge.tif", "huge_be.tif",
+			"huge.pgm", "huge.ppm", "huge.pam", "huge.pfm", "huge.ras", "huge.hdr", "huge.j2k", "huge.jp2",
+			"huge_big.tif", "huge_big_be.tif"];
 		sizes := ["40000x30", "30x40000", "40000x40", "40000x20",
-			"40000x100", "200x40000", "40000x100", "200x40000", "40000x100"];
+			"40000x100", "200x40000", "40000x100", "200x40000", "40000x100",
+			"40000x30", "30x40000", "40000x20", "40000x50", "40000x60", "40000x70", "40000x80", "90x40000",
+			"40000x110", "120x40000"];
 		real := ["real.bmp", "real.tif"];
 		each(i : folders) {
 			generator := Open("data/vlm/{$folders[i]}", Cpu());
@@ -1042,6 +1077,7 @@ class LocalModelsVlm {
 				"could not be decoded");
 			Refused("{$folders[i]}: and a BMP's", generator, FromFile("limit.bmp"), "could not be decoded");
 			Refused("{$folders[i]}: and a TIFF's", generator, FromFile("limit.tif"), "could not be decoded");
+			Refused("{$folders[i]}: and a PGM's", generator, FromFile("limit.pgm"), "could not be decoded");
 			# a refusal leaves nothing behind: the next picture is read
 			each(j : real) {
 				Refused("{$folders[i]}: refused just before {$real[j]}", generator, FromFile("huge.bmp"), "40000x100 pixels");

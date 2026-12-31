@@ -1,0 +1,40 @@
+#~
+A named call leaves out an overload whose array parameter is of another class.
+
+'Pick(n : Int, x : Dog[])' and 'Pick(x : Cat[], n : Int)' name their parameters
+in different orders, so a named call has to say which of the two it means before
+the usual resolution runs. Both were counted whatever the array held, and
+'Pick(n: 1, x: dogs)' was "Named arguments match more than one overload".
+~#
+
+class Animal { New() {} }
+class Dog from Animal { New() { Parent(); } }
+class Cat from Animal { New() { Parent(); } }
+
+class NamedCallArrayClass {
+	function : Pick(n : Int, x : Dog[]) ~ String { return "dogs {$n}"; }
+	function : Pick(x : Cat[], n : Int) ~ String { return "cats {$n}"; }
+
+	# a subclass array is not ruled out: the call says it takes no such array
+	function : Take(n : Int, x : Animal[]) ~ String { return "animals {$n}"; }
+	function : Take(x : String[], n : Int) ~ String { return "strings {$n}"; }
+
+	function : Main(args : String[]) ~ Nil {
+		d := Dog->New[1];
+		c := Cat->New[1];
+		a := Animal->New[1];
+		s := String->New[1];
+
+		out := Pick(n: 1, x: d);
+		out += ", " + Pick(n: 2, x: c);
+		out += ", " + Pick(x: d, n: 3);
+		out += ", " + Take(n: 4, x: a);
+		out += ", " + Take(x: s, n: 5);
+		out->PrintLine();
+
+		if(<>out->Equals("dogs 1, cats 2, dogs 3, animals 4, strings 5")) {
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}

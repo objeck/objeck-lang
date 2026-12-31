@@ -136,6 +136,11 @@ class LameEncodeTest {
 		# the shortest input there is: one sample for each channel
 		shortest := Lame->PcmToMp3(Byte->New[4], 24000, 2);
 		Check("one stereo sample is encoded as a whole stream", shortest <> Nil & Read(shortest) <> Nil);
+		if(shortest <> Nil) {
+			# a stream that is the tag's frame alone plays nothing
+			found := Read(shortest);
+			Check("and it has a frame of audio", found <> Nil & found[0] > 0);
+		};
 
 		Finish();
 	}

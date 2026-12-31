@@ -1,0 +1,26 @@
+#~~
+# The item of a class's enum, named with its class and converted, starting a
+# statement: 'Holder->Inner->Q->As(Float)->PrintLine();'. The item was taken
+# for a variable ("Undefined enum item: ''"), a library's too, though the
+# same as a value compiled.
+~~#
+
+class Holder {
+	enum Inner := 4 { P, Q }
+}
+
+class EnumItemCastStatement {
+	enum Mine := 7 { Y, Z }
+
+	function : Main(args : String[]) ~ Nil {
+		Holder->Inner->Q->As(Float)->PrintLine();
+		Holder->Inner->P->As(Int)->PrintLine();
+		EnumItemCastStatement->Mine->Z->As(Int)->PrintLine();
+		Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Int)->PrintLine();
+
+		if(Holder->Inner->Q->As(Int) <> 5) {
+			Runtime->Exit(1);
+		};
+		"PASSED"->PrintLine();
+	}
+}
