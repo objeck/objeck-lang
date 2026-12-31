@@ -1376,6 +1376,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   two `Cell<Dog>` compiled and the program failed to load.
 - **An array literal holding a value cast to a generic class alone, `[x, cd]`, is a `Base[]`;** cast the value with its
   type arguments to keep it a `Cell<Dog>[]`.
+- **On macOS, a server on port 0 is not given a port another socket listens on** at another of the machine's
+  addresses. It could be, and a client then reached whichever of the two had the more specific address.
 - **The MSYS2 package scripts name every package they need:** `unixodbc` and `qt6-base` for both, and
   `gcc-compat` under Clang, where the build stopped for want of `g++`. Without Qt6, OpenCV built but did not load.
 - **ONNX Runtime's telemetry to Microsoft is off.** Official runtime builds have it on by default, and the

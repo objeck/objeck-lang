@@ -13,10 +13,14 @@
 # request came back empty, because another process had accepted it.
 #
 # Here one program does both halves, so no timing is needed. It holds a set of listeners
-# on 127.0.0.1 and binds the wildcard on port 0 again and again: no bind may be given a
-# held port. Then the other way round. On Linux the system never hands out a port in use
-# on another address, with or without the option, so this passes there either way; it is
-# macOS (and any BSD) where it failed.
+# on one address and binds port 0 on another again and again: no bind may be given a held
+# port. macOS hands its 16,384 ports out in turn, so a held port comes round only after all
+# the others: with fewer binds than that this passes whether or not the VM is right, hence
+# 40,000. Two things were wrong there: SO_REUSEADDR (the ::1 cases), and a port for [::]
+# being picked without a look at 127.0.0.1 (the first case), which the option does not
+# change. On Linux the system never hands out a port in use on another address.
+#
+# TIMEOUT: 300
 ~#
 
 use System.IO.Net;
@@ -34,14 +38,22 @@ class SocketPortZeroDistinct {
 		};
 	}
 
-	# Holds 'count' listeners on port 0 (on 127.0.0.1, or on every interface), then binds the
-	# other kind on port 0 'tries' times. Answers how many of those binds were given a held
-	# port, -1 if a socket would not bind or listen.
-	function : Shared(hold_loopback : Bool, count : Int, tries : Int) ~ Int {
+	function : Server(host : String) ~ TCPSocketServer {
+		if(host = Nil) {
+			return TCPSocketServer->New(0);
+		};
+		return TCPSocketServer->New(host, 0);
+	}
+
+	# Holds 120 listeners on 'holder' (Nil: every interface), then binds 'fresh' on port 0
+	# 40,000 times. Answers how many of those binds were given a held port, -1 if a socket
+	# would not bind or listen.
+	function : Shared(holder : String, fresh : String) ~ Int {
 		taken := Bool->New[65536];
-		held := TCPSocketServer->New[count];
-		each(i : count) {
-			server := hold_loopback ? TCPSocketServer->New("127.0.0.1", 0) : TCPSocketServer->New(0);
+		# 120 held: under the 256 descriptors a macOS process starts with
+		held := TCPSocketServer->New[120];
+		each(i : 120) {
+			server := Server(holder);
 			if(<>server->Listen(4) | server->GetPort() < 1) {
 				return -1;
 			};
@@ -51,8 +63,8 @@ class SocketPortZeroDistinct {
 
 		shared := 0;
 		failed := false;
-		each(i : tries) {
-			server := hold_loopback ? TCPSocketServer->New(0) : TCPSocketServer->New("127.0.0.1", 0);
+		each(i : 40000) {
+			server := Server(fresh);
 			port := server->GetPort();
 			if(port < 1) {
 				failed := true;
@@ -63,30 +75,38 @@ class SocketPortZeroDistinct {
 			server->Close();
 		};
 
-		each(i : count) {
+		each(i : 120) {
 			held[i]->Close();
 		};
 
 		return failed ? -1 : shared;
 	}
 
+	function : Case(holder : String, fresh : String, what : String) ~ Nil {
+		shared := Shared(holder, fresh);
+		Check("the sockets bound and listened ({$what})", shared >= 0);
+		Check("no bind to port 0 was given a held port ({$what}: {$shared} of 40000)", shared = 0);
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 
-		# 120 held: under the 256 descriptors a macOS process starts with
-		wildcard_on_loopback := Shared(true, 120, 2500);
-		Check("the sockets bound and listened (wildcard binds against loopback listeners)", wildcard_on_loopback >= 0);
-		Check("no wildcard bind to port 0 was given a port a 127.0.0.1 listener holds", wildcard_on_loopback = 0);
+		Case("127.0.0.1", Nil, "held on 127.0.0.1, new on every interface");
+		Case(Nil, "127.0.0.1", "held on every interface, new on 127.0.0.1");
 
-		loopback_on_wildcard := Shared(false, 120, 2500);
-		Check("the sockets bound and listened (loopback binds against wildcard listeners)", loopback_on_wildcard >= 0);
-		Check("no 127.0.0.1 bind to port 0 was given a port a wildcard listener holds", loopback_on_wildcard = 0);
+		# a machine without an IPv6 loopback has nothing to share there
+		probe := TCPSocketServer->New("::1", 0);
+		has_v6 := probe->GetPort() > 0;
+		probe->Close();
+		if(has_v6) {
+			Case("::1", Nil, "held on ::1, new on every interface");
+			Case(Nil, "::1", "held on every interface, new on ::1");
+		};
 
 		if(@failures = 0) {
 			"PASS: port 0 gives a port nobody else listens on"->PrintLine();
 		}
 		else {
-			"    shared: {$wildcard_on_loopback} of 2500 wildcard binds, {$loopback_on_wildcard} of 2500 loopback binds"->PrintLine();
 			"FAIL: port 0 gives a port nobody else listens on ({$@failures} checks)"->PrintLine();
 			Runtime->Exit(1);
 		};

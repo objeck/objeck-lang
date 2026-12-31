@@ -626,6 +626,42 @@ public:
   }
 
   //
+  // SO_REUSEADDR is for a server that names its port: it lets a restart bind while
+  // the old connections sit in TIME_WAIT. On macOS, for port 0, where the system
+  // chooses, it only does harm: a socket with the option set is checked for a
+  // conflict against the exact address it binds and no other, when the system picks
+  // its port as much as when the program names one. So a server on port 0 could be
+  // handed a port another socket already listened on at another of the machine's
+  // addresses; both listened, and a client reached the more specific one, whoever
+  // owned it. Leaving the option off cures that for ::1 (BindAny also needs a second
+  // step for 127.0.0.1, see there). macOS hands ports out in turn, so this shows only
+  // once it has come round to a port still held.
+  //
+  // macOS only: Linux never picks a port in use, and there a restart on the number a
+  // server got from port 0 needs the option to have been on that first server too.
+  // Stream sockets only: a DTLS server binds a datagram socket per client on its one
+  // port and needs the option on each of them for that.
+  //
+  static bool ReuseAddressFor(int port, int type, bool reuse_address) {
+#ifdef __APPLE__
+    return reuse_address && (port != 0 || type != SOCK_STREAM);
+#else
+    return reuse_address;
+#endif
+  }
+
+  // the local port a socket is bound to, 0 when it cannot be read
+  static int BoundPortOf(SOCKET sock) {
+    struct sockaddr_storage address;
+    socklen_t size = sizeof(address);
+    if(getsockname(sock, (struct sockaddr*)&address, &size) < 0) {
+      return 0;
+    }
+    return ntohs(address.ss_family == AF_INET6 ? ((struct sockaddr_in6*)&address)->sin6_port
+                                               : ((struct sockaddr_in*)&address)->sin_port);
+  }
+
+  //
   // A wildcard server socket that takes IPv4 and IPv6 clients alike: an IPv6
   // socket on [::] with IPV6_V6ONLY off, so IPv4 clients arrive as mapped
   // addresses. Falls back to IPv4 0.0.0.0 where there is no IPv6 stack. This is
@@ -640,6 +676,34 @@ public:
   //
   static SOCKET BindAny(int port, int type, bool reuse_address = true) {
     Startup();
+    reuse_address = ReuseAddressFor(port, type, reuse_address);
+#ifdef __APPLE__
+    // Leaving the option off is not enough here: macOS picks a port for [::] without
+    // looking at IPv4 sockets bound to one address, so it hands out a port held at
+    // 127.0.0.1. A bind that names the number is checked against those too, so let the
+    // system pick, then bind that number by name, and pick again if it is refused. Each
+    // pick moves the system on to the next port.
+    if(port == 0 && type == SOCK_STREAM) {
+      for(int tries = 0; tries < 1024; ++tries) {
+        const SOCKET pick = BindAnyOnce(0, type, false);
+        if(pick < 0) {
+          return -1;
+        }
+        const int picked = BoundPortOf(pick);
+        close(pick);
+        const SOCKET named = BindAnyOnce(picked, type, false);
+        if(named >= 0 || errno != EADDRINUSE) {
+          return named;
+        }
+      }
+      return -1;
+    }
+#endif
+    return BindAnyOnce(port, type, reuse_address);
+  }
+
+  // BindAny's one attempt
+  static SOCKET BindAnyOnce(int port, int type, bool reuse_address) {
     const int protocol = type == SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP;
     int reuse = 1;
 
@@ -707,6 +771,7 @@ public:
   //
   static SOCKET BindAddress(const char* host, int port, int type, SocketError& error, bool reuse_address = true) {
     Startup();
+    reuse_address = ReuseAddressFor(port, type, reuse_address);
     error = { 0, false };
     if(!host || !*host) {
       // BindAny keeps its failure in errno across its cleanup
