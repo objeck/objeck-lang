@@ -157,7 +157,7 @@ const size_t MP3_WINDOW = 65536;
 // are averaged. A change of sample rate is refused.
 //
 class Mp3Decoder : public MonoDecoder {
-   drmp3dec decoder;
+   drmp3dec decoder{};
    const uint8_t* data = nullptr;
    size_t next = 0;                   // of data, not yet decoded
    size_t end = 0;                    // where the frames stop: tags may follow

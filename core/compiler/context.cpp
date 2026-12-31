@@ -835,7 +835,7 @@ std::wstring ContextAnalyzer::ArrayClassNote(MethodCall* method_call, Class* rec
           for(size_t j = 0; j < declarations.size(); ++j) {
             types.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
           }
-          overloads.push_back(types);
+          overloads.push_back(std::move(types));
         }
       }
     }
@@ -2457,7 +2457,7 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
   }
   // 'Pick(n : 1, s : "x")<Cat>': what is written after the call says which
   else if(forwarders.size() > 1 && method_call->HasConcreteTypes() && returning.size() == 1) {
-    forwarders = returning;
+    forwarders = std::move(returning);
   }
 
   if(forwarders.size() > 1) {
@@ -10803,7 +10803,7 @@ void ContextAnalyzer::BindWrittenMethodGenerics(MethodCall* method_call, Type* d
         unified = BindingsMeetBounds(bindings, bounds, error);
       }
       if(unified && !enum_error.empty()) {
-        error = enum_error;
+        error = std::move(enum_error);
         unified = false;
       }
       if(!unified) {
@@ -10968,7 +10968,7 @@ bool ContextAnalyzer::InferMethodGenerics(Method* method, const std::vector<Expr
 
   // (after the bounds, see UnifyMethodGeneric)
   if(!enum_error.empty()) {
-    error = enum_error;
+    error = std::move(enum_error);
     return false;
   }
 
@@ -11124,7 +11124,7 @@ bool ContextAnalyzer::InferLibraryMethodGenerics(LibraryMethod* method, const st
 
   // (after the bounds, see UnifyMethodGeneric)
   if(!enum_error.empty()) {
-    error = enum_error;
+    error = std::move(enum_error);
     return false;
   }
 
