@@ -954,6 +954,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Added
 
+- **`System.ML.Cnn` has a `PYTORCH` initializer**: `model->SetInitializer(Initializer->PYTORCH)`, called before `Compile`, starts convolution and dense layers as PyTorch does by default: weights and biases uniform within `1 / sqrt(fan_in)`. `GLOROT` stays the default and `KAIMING` is unchanged; both still start biases at zero. Test: `ml_cnn_init`.
 - **`API.Onnx.Session->GetError()`,** and a local model that fails to open gives ONNX Runtime's reason.
 - **The AI layer's requests and replies say more** (`API.AI`, library `ai_api`). Messages can hold parts
   (text, image, audio, document, file, thinking, tool results with media); a request can carry options
@@ -1216,6 +1217,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **code_doc and `doc_coverage.py` list the accessors of `get` / `get set` fields**: `@x : get : T` and `@x : get set : T` have the compiler write the methods, and the source-text doc tools did not see them. The doc comment before the field now documents each accessor. The site and VS Code highlighting color `get` and `set` as modifiers. Test: `tools/docs/test_code_doc_accessors.py`.
 - **`Console->ReadLine` and `ReadString` return the whole line:** zero bytes are kept and there is no 8191-character
   cut. Programs built with this release need this release's VM.
 - **More of the language compiles as written:** a cast can follow another cast or a call on an array element, `??`

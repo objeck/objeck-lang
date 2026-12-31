@@ -38088,10 +38088,11 @@
 			"bundle": "System.ML.Cnn",
 			"class": "",
 			"kind": "enum",
-			"description": "How the weights of a Conv and Dense layer start out. GLOROT is Glorot (Xavier) uniform, the default of Keras: limit sqrt(6 / (fan_in + fan_out)). KAIMING is He uniform, limit sqrt(6 / fan_in), for ReLU networks. Biases always start at zero. The draws come from the model's seed, so the same seed gives the same weights on every platform.",
+			"description": "How the weights of a Conv and Dense layer start out. GLOROT is Glorot (Xavier) uniform, the default of Keras: limit sqrt(6 / (fan_in + fan_out)). KAIMING is He uniform, limit sqrt(6 / fan_in), for ReLU networks. PYTORCH is PyTorch's default for convolution and dense layers: limit 1 / sqrt(fan_in), and the biases are drawn from the same range (with the other two, biases start at zero). The draws come from the model's seed, so the same seed gives the same weights on every platform.",
 			"items": [
 				{ "name": "GLOROT", "value": "0", "description": "" },
-				{ "name": "KAIMING", "value": "1", "description": "" }
+				{ "name": "KAIMING", "value": "1", "description": "" },
+				{ "name": "PYTORCH", "value": "2", "description": "" }
 			]
 		},
 		"System.ML.Cnn.Padding": {

@@ -132,9 +132,9 @@ bump through @self: 12</pre>
 # parameters that fill the fields they are named for.
 ~#</span>
 <span class="t-kw">class</span> <span class="t-cls">Usage</span> {
-	@input_tokens : get : <span class="t-type">Int</span>;
-	@model : get set : <span class="t-type">String</span>;
-	@is_error : get set : <span class="t-type">Bool</span>;
+	@input_tokens : <span class="t-mod">get</span> : <span class="t-type">Int</span>;
+	@model : <span class="t-mod">get</span> <span class="t-mod">set</span> : <span class="t-type">String</span>;
+	@is_error : <span class="t-mod">get</span> <span class="t-mod">set</span> : <span class="t-type">Bool</span>;
 
 	<span class="t-kw">New</span>(@input_tokens : <span class="t-type">Int</span>, @model : <span class="t-type">String</span>, @is_error : <span class="t-type">Bool</span> <span class="t-op">:=</span> <span class="t-const">false</span>) {}
 

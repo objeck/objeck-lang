@@ -31,11 +31,12 @@ bundle System.ML.Cnn {
 	}
 
 	#~
-	How the weights of a Conv and Dense layer start out. GLOROT is Glorot (Xavier) uniform, the default of Keras: limit sqrt(6 / (fan_in + fan_out)). KAIMING is He uniform, limit sqrt(6 / fan_in), for ReLU networks. Biases always start at zero. The draws come from the model's seed, so the same seed gives the same weights on every platform.
+	How the weights of a Conv and Dense layer start out. GLOROT is Glorot (Xavier) uniform, the default of Keras: limit sqrt(6 / (fan_in + fan_out)). KAIMING is He uniform, limit sqrt(6 / fan_in), for ReLU networks. PYTORCH is PyTorch's default for convolution and dense layers: limit 1 / sqrt(fan_in), and the biases are drawn from the same range (with the other two, biases start at zero). The draws come from the model's seed, so the same seed gives the same weights on every platform.
 	~#
 	enum Initializer {
 		GLOROT,
-		KAIMING
+		KAIMING,
+		PYTORCH
 	}
 
 	#~
@@ -630,7 +631,7 @@ probabilities := model->Predict(images);
 
 		#~
 		Chooses how the weights start. Call it before Compile; it has no effect afterwards.
-		@param init GLOROT (the default) or KAIMING
+		@param init GLOROT (the default), KAIMING or PYTORCH
 		~#
 		method : public : SetInitializer(init : Initializer) ~ Nil {
 			@init := init;
@@ -676,7 +677,7 @@ probabilities := model->Predict(images);
 			array_args[0] := IntRef->New();
 			array_args[1] := IntRef->New(@handle);
 			array_args[2] := IntRef->New(optimizer);
-			array_args[3] := IntRef->New(@init = Initializer->KAIMING ? 1 : 0);
+			array_args[3] := IntRef->New(@init = Initializer->PYTORCH ? 2 : (@init = Initializer->KAIMING ? 1 : 0));
 			array_args[4] := FloatRef->New(lr);
 			array_args[5] := FloatRef->New(b1);
 			array_args[6] := FloatRef->New(b2);

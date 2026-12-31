@@ -288,7 +288,7 @@ struct ParamRef {
   size_t size;
 };
 
-enum InitMode { INIT_GLOROT = 0, INIT_KAIMING = 1 };
+enum InitMode { INIT_GLOROT = 0, INIT_KAIMING = 1, INIT_TORCH = 2 };
 
 //
 // The interface a backend implements. Backward OVERWRITES the layer's parameter
@@ -317,6 +317,10 @@ typedef long long i64;
 
 // weight initializer: bound of the uniform distribution
 static inline double InitLimit(int mode, double fan_in, double fan_out) {
+  if(mode == INIT_TORCH) {
+    // PyTorch's default for Conv2d and Linear (kaiming_uniform with a = sqrt(5)): 1 / sqrt(fan_in); its biases use the same limit
+    return 1.0 / std::sqrt(fan_in);
+  }
   if(mode == INIT_KAIMING) {
     // He uniform: sqrt(6 / fan_in)
     return std::sqrt(6.0 / fan_in);
@@ -461,7 +465,13 @@ class Conv2D : public Layer<T> {
     for(size_t i = 0; i < w_data_.size(); ++i) {
       w_data_[i] = (T)rng.Uniform(-limit, limit);
     }
-    std::fill(b_data_.begin(), b_data_.end(), (T)0);
+    if(mode == INIT_TORCH) {
+      for(size_t i = 0; i < b_data_.size(); ++i) {
+        b_data_[i] = (T)rng.Uniform(-limit, limit);
+      }
+    } else {
+      std::fill(b_data_.begin(), b_data_.end(), (T)0);
+    }
   }
 
   void Forward(const T* in, T* out, int n, bool, Pool& pool) {
@@ -710,7 +720,13 @@ class Dense : public Layer<T> {
     for(size_t i = 0; i < w_data_.size(); ++i) {
       w_data_[i] = (T)rng.Uniform(-limit, limit);
     }
-    std::fill(b_data_.begin(), b_data_.end(), (T)0);
+    if(mode == INIT_TORCH) {
+      for(size_t i = 0; i < b_data_.size(); ++i) {
+        b_data_[i] = (T)rng.Uniform(-limit, limit);
+      }
+    } else {
+      std::fill(b_data_.begin(), b_data_.end(), (T)0);
+    }
   }
 
   void Forward(const T* in, T* out, int n, bool, Pool& pool) {

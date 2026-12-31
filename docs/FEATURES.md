@@ -71,8 +71,10 @@ method : public : SetModel(value : String) ~ Nil { @model := value; }
 @input_tokens : get : Int;
 @model : get set : String;
 ```
-Test: `field_accessors`. The generated methods are made by the compiler, so the
-source-text doc tools (code_doc, `doc_coverage.py`) do not list them yet.
+Test: `field_accessors`. A doc comment before the field is the doc comment of its
+accessors: code_doc lists them (`GetInputTokens`, `SetModel`, ...) and
+`doc_coverage.py` counts them.
+
 ### Constructor Field Promotion
 
 In a constructor, a parameter written `@name` where the class has **already declared**

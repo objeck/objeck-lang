@@ -25,6 +25,10 @@ class Highlight(unittest.TestCase):
                          ("kw", "return"), ("str", '"a\\"b"')]:
             self.assertIn(expected, got)
 
+    def test_accessor_modifiers(self):
+        got = classes("class A {\n  @n : get set : Int;\n  @m : get : Int;\n  get : Int;\n}\n")
+        self.assertEqual([c for c in got if c[0] == "mod"], [("mod", "get"), ("mod", "set"), ("mod", "get")])
+
     def test_escapes_html(self):
         out = h.highlight_objeck('x := Vector->New()<String>;')
         self.assertIn("&lt;", out)

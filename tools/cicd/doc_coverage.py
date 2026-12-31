@@ -107,6 +107,24 @@ MEMBER_RE = re.compile(
     r"(?<![\w.@$])(function|method)\s*((?::\s*(?:public|private|virtual|native)\s*)*):\s*([A-Za-z_]\w*)"
 )
 NEW_RE = re.compile(r"(?<![\w.@$])New\s*(?::\s*(private|public)\s*)?\(")
+# `@x : get : T` / `@x : get set : T`: the compiler writes the accessors, so each counts as a public
+# method that the field's doc comment documents (see Parser::GenerateFieldAccessors)
+FIELD_RE = re.compile(r"(?<![\w.$])(@\w+(?:\s*,\s*@\w+)*)\s*:\s*get(\s+set)?\s*:\s*([^;=]*)")
+
+
+def accessor_names(field, type_text, with_setter):
+    """The generated method names for one field, as the compiler names them."""
+    base = field.lstrip("@")
+    prefix = "Is" if type_text.strip() == "Bool" else "Get"
+    if base.startswith("is_") and len(base) > 3:
+        base = base[3:]
+    elif base.startswith("has_") and len(base) > 4:
+        base, prefix = base[4:], "Has"
+    pascal = "".join(w[:1].upper() + w[1:] for w in base.split("_"))
+    names = [prefix + pascal]
+    if with_setter:
+        names.append("Set" + pascal)
+    return names
 
 
 def documented(text, doc_ends, pos):
@@ -153,6 +171,12 @@ def scan(text):
         if not starts_decl(masked, m.start()):
             continue
         decls.append((m.start(), "constructor", "New", m.group(1) == "private", m))
+    for m in FIELD_RE.finditer(masked):
+        if not starts_decl(masked, m.start()):
+            continue
+        for field in re.split(r"\s*,\s*", m.group(1)):
+            for name in accessor_names(field, m.group(3), bool(m.group(2))):
+                decls.append((m.start(), "method", name, False, m))
     decls.sort(key=lambda d: d[0])
 
     # walk braces; at each declaration decide whether it belongs to the class on top
@@ -356,6 +380,15 @@ bundle Demo {
 		method : public : I() ~ Nil { c := '{'; }
 		method : public : J() ~ Nil { }
 		method : public : native : K() ~ Nil;
+		#~
+		doc
+		~#
+		@input_tokens : get : Int;
+		#~
+		doc
+		~#
+		@is_error : get set : Bool;
+		@plain : get : Int;
 	}
 
 	class : private : P {
@@ -380,6 +413,10 @@ def self_test():
         ("method", "A", "I", True): 1,
         ("method", "A", "J", False): 1,
         ("method", "A", "K", False): 1,
+        ("method", "A", "GetInputTokens", True): 1,
+        ("method", "A", "IsError", True): 1,
+        ("method", "A", "SetError", True): 1,
+        ("method", "A", "GetPlain", False): 1,
         ("enum", "", "E", False): 1,
         ("class", "", "B", False): 1,
         ("function", "B", "Z", False): 1,

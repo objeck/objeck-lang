@@ -94,10 +94,10 @@
 <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">GetModel</span>() <span class="t-op">~</span> <span class="t-type">String</span> { <span class="t-kw">return</span> @model; }
 <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">SetModel</span>(value : <span class="t-type">String</span>) <span class="t-op">~</span> <span class="t-const">Nil</span> { @model <span class="t-op">:=</span> value; }
 <span class="t-com"># after</span>
-@input_tokens : get : <span class="t-type">Int</span>;
-@model : get set : <span class="t-type">String</span>;
+@input_tokens : <span class="t-mod">get</span> : <span class="t-type">Int</span>;
+@model : <span class="t-mod">get</span> <span class="t-mod">set</span> : <span class="t-type">String</span>;
 </code></pre>
-    <p>Test: <code>field_accessors</code>. The generated methods are made by the compiler, so the source-text doc tools (code_doc, <code>doc_coverage.py</code>) do not list them yet.</p>
+    <p>Test: <code>field_accessors</code>. A doc comment before the field is the doc comment of its accessors: code_doc lists them (<code>GetInputTokens</code>, <code>SetModel</code>, ...) and <code>doc_coverage.py</code> counts them.</p>
     <h3 id="constructor-field-promotion">Constructor Field Promotion</h3>
     <p>In a constructor, a parameter written <code>@name</code> where the class has <strong>already declared</strong> the field <code>@name</code> fills that field: the parameter is <code>name</code> (and the argument's name for a named call), and the body starts with <code>@name := name</code> (after a leading <code>Parent(..)</code>). Defaults and named arguments work as for any parameter. A <code>@name</code> parameter with no field of that name is unchanged (the older style in <code>programs/tests/prgm10.obs</code>). Before this, <code>New(@a : Int) {}</code> made a parameter that shadowed the field, and the field stayed 0.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># before</span>

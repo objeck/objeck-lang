@@ -90,7 +90,9 @@ def highlight_objeck(text):
         if kind == "id":
             if tok in CONSTS:
                 out.append(_span("const", tok))
-            elif tok in MODIFIERS:
+            elif tok in MODIFIERS or (tok in ("get", "set") and re.search(r":\s*(get\s+)?$", text[:m.start()]) and
+                                      re.match(r"\s*(set\s*)?:", text[last:last + 12])):
+                # `@x : get : T` / `@x : get set : T`: contextual accessor modifiers
                 out.append(_span("mod", tok))
             elif tok in TYPES:
                 out.append(_span("type", tok))

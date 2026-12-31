@@ -1,0 +1,90 @@
+# EXTRA_LIBS: ml_cnn,ml,ml_lab,opencv,csv,gen_collect
+#~
+The PYTORCH initializer of System.ML.Cnn: PyTorch's default for convolution and dense layers, weights and biases drawn uniformly from
++- 1 / sqrt(fan_in) (fan_in = channels x k x k for a convolution, the inputs for a dense layer). The test builds Conv(3 -> 4, 3x3) +
+Flatten + Dense(1) on 6 x 6 images (same padding: 4 x 6 x 6 = 144 dense inputs) and checks that the 108 conv weights are within +- 1/sqrt(27), the 4 conv biases within the same bound
+and not all zero, the dense weights and bias within +- 1/sqrt(144) (144 inputs: 1/12), that the draws use the range (a maximum
+well above half the bound), that a seed gives the same weights twice and another seed does not, and that GLOROT leaves biases at zero.
+~#
+
+use System.ML.Cnn;
+
+class MlCnnInit {
+	@fail : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		@fail := false;
+		a := Build(Initializer->PYTORCH, 5);
+		b := Build(Initializer->PYTORCH, 5);
+		c := Build(Initializer->PYTORCH, 6);
+		g := Build(Initializer->GLOROT, 5);
+		wa := a->GetWeights();
+		# layout: conv weights 108, conv bias 4, dense weights 144, dense bias 1
+		Report("parameter count {$wa->Size()}", wa->Size() = 108 + 4 + 144 + 1);
+		cw := 1.0 / Float->Sqrt(27.0);
+		dw := 1.0 / Float->Sqrt(144.0);
+		big := 0.0;
+		ok := true;
+		each(i : 108) {
+			ok := ok & Float->Abs(wa[i]) <= cw;
+			big := Float->Max(big, Float->Abs(wa[i]));
+		};
+		Report("conv weights within +- {$cw} (largest {$big})", ok & big > cw / 2.0);
+		nonzero := false;
+		ok := true;
+		for(i := 108; i < 112; i += 1;) {
+			ok := ok & Float->Abs(wa[i]) <= cw;
+			nonzero := nonzero | wa[i] <> 0.0;
+		};
+		Report("conv biases within the bound and not all zero", ok & nonzero);
+		ok := true;
+		for(i := 112; i < 257; i += 1;) {
+			ok := ok & Float->Abs(wa[i]) <= dw;
+		};
+		Report("dense weights and bias within +- {$dw}", ok);
+		wb := b->GetWeights();
+		wc := c->GetWeights();
+		same := true;
+		diff := false;
+		each(i : wa) {
+			same := same & wa[i] = wb[i];
+			diff := diff | wa[i] <> wc[i];
+		};
+		Report("the same seed gives the same weights, another seed does not", same & diff);
+		wg := g->GetWeights();
+		zero := true;
+		for(i := 108; i < 112; i += 1;) {
+			zero := zero & wg[i] = 0.0;
+		};
+		Report("GLOROT leaves biases at zero", zero);
+
+		if(@fail) {
+			Runtime->Exit(1);
+		};
+		"ml_cnn_init: ok"->PrintLine();
+	}
+
+	function : Report(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@fail := true;
+		};
+	}
+
+	function : Build(init : Initializer, seed : Int) ~ CnnModel {
+		model := CnnModel->New(3, 6, 6, seed);
+		model->SetInitializer(init);
+		ok := model->AddConv(4, 3, 1, Padding->SAME);
+		ok := ok & model->AddFlatten();
+		ok := ok & model->AddDense(1);
+		ok := ok & model->Compile(0.001);
+		if(ok = false) {
+			Runtime->Exit(1);
+		};
+
+		return model;
+	}
+}

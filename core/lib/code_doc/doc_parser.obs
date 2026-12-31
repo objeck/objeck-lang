@@ -312,6 +312,98 @@ class SnippetParser {
 		block := "";
 	}
 
+	#~
+	A field with accessor modifiers, `@x : get : T` or `@x : get set : T` (a comma list
+	shares them): the compiler writes the getter and setter, so the doc comment before
+	the field is the doc comment of each. The names follow the compiler's rule: Get plus
+	the field in PascalCase (input_tokens is GetInputTokens), Is plus the name for a
+	Bool, a leading is_ or has_ is the prefix itself, and Set plus the name without it.
+	~#
+	method : native : ParseFieldAccessors(first : String, block : String) ~ Nil {
+		# the rest of the declaration, up to its ';'
+		decl := " ";
+		while(@cur_char <> '\0' & @cur_char <> ';') {
+			decl->Append(@cur_char);
+			NextChar();
+		};
+
+		# drop an initial value
+		init := decl->Find(":=");
+		if(init >= 0) {
+			decl := decl->SubString(0, init);
+		};
+		parts := decl->Split(":");
+		if(parts = Nil | parts->Size() < 3) {
+			return;
+		};
+
+		# the modifier word(s) between the first and last ':'
+		mods := parts[1]->Trim();
+		if(<>mods->Equals("get") & <>mods->Equals("get set")) {
+			return;
+		};
+		type := parts[parts->Size() - 1]->Trim();
+		want_set := mods->Equals("get set");
+
+		# the names: the first, then any of ', @b, @c' before the first ':'
+		names := Vector->New()<String>;
+		names->AddBack(first);
+		more := parts[0]->Trim();
+		if(more->Size() > 0) {
+			extra := more->Split(",");
+			if(extra <> Nil) {
+				each(i : extra) {
+					name := extra[i]->Trim();
+					if(name->Size() > 0) {
+						names->AddBack(name);
+					};
+				};
+			};
+		};
+
+		each(i : names) {
+			field := names->Get(i);
+			is_bool := type->Equals("Bool");
+			prefix := is_bool ? "Is" : "Get";
+			base := field->StartsWith("@") ? field->SubString(1, field->Size() - 1) : field;
+			if(base->StartsWith("is_") & base->Size() > 3) {
+				base := base->SubString(3, base->Size() - 3);
+			}
+			else if(base->StartsWith("has_") & base->Size() > 4) {
+				base := base->SubString(4, base->Size() - 4);
+				prefix := "Has";
+			};
+
+			# snake_case or lowerCamel to PascalCase
+			pascal := "";
+			upper := true;
+			for(j := 0; j < base->Size(); j += 1;) {
+				c := base->Get(j);
+				if(c = '_') {
+					upper := true;
+				}
+				else if(upper) {
+					pascal->Append(Char->ToUpper(c));
+					upper := false;
+				}
+				else {
+					pascal->Append(c);
+				};
+			};
+
+			if(@class_inf_block <> Nil & @class_inf_block->IsParsed()) {
+				getter := String->New(block);
+				getter->Append(" method : public : {$prefix}{$pascal}() ~ {$type} {");
+				@class_inf_block->AddFunction(getter);
+				if(want_set) {
+					setter := String->New(block);
+					setter->Append(" method : public : Set{$pascal}(value : {$type}) ~ Nil {");
+					@class_inf_block->AddFunction(setter);
+				};
+			};
+		};
+	}
+
 	method : CheckLevel() ~ Nil {
 		if(@cur_char = '\'' & @nxt_char <> '"') {
 			@in_comment := <>@in_comment;
@@ -533,6 +625,9 @@ class SnippetParser {
 					}
 					else if(ident->Equals("function") | ident->Equals("method") | ident->Equals("New")) {
 						ParseClassFunction(ident, block);
+					}
+					else if(ident->StartsWith("@")) {
+						ParseFieldAccessors(ident, block);
 					};
 					state := 0;
 				};
