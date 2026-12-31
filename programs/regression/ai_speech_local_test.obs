@@ -27,6 +27,10 @@ class AiSpeechLocalTest {
 		};
 
 		@folder := "ai_speech_local_test_{$Runtime->GetProcessId()}";
+		if(<>Claim(@folder) | File->Exists("{$@folder}.log")) {
+			"FAIL: {$@folder} or its .log is there already, and the test neither writes into nor removes it"->ErrorLine();
+			Runtime->Exit(1);
+		};
 		Build();
 		synthesizer := LocalSynthesizer->New(@folder);
 		if(<>synthesizer->IsOpen()) {
@@ -38,6 +42,8 @@ class AiSpeechLocalTest {
 		Speaks(synthesizer);
 		Refuses(synthesizer);
 		Records(synthesizer);
+		ReadsDates();
+		KeepsSession();
 		Closes(synthesizer);
 		Remove();
 
@@ -55,7 +61,9 @@ class AiSpeechLocalTest {
 		Rejects(transcriber);
 		Logs(transcriber);
 		Shuts(transcriber);
-		EnglishOnly();
+		Check("the English-only model had a folder of its own", EnglishOnly("{$@folder}_english"));
+		Check("and so had the cut off one", CutOff("{$@folder}_short"));
+		Theirs();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
 		if(@failed > 0) {
@@ -178,6 +186,79 @@ class AiSpeechLocalTest {
 		replay := AiModels->OpenSynthesizer("replay:{$path}");
 		Check("replayed without it", Same(said, replay->Speak("hi.")));
 		File->Delete(path);
+	}
+
+	# how the normalizer reads a date is part of the sound, so a recording made month first is not
+	# replayed for a synthesizer that reads day first
+	function : ReadsDates() ~ Nil {
+		path := "{$@folder}/dates.log";
+		text := "on 3/4/2026.";
+		synthesizer := LocalSynthesizer->New(@folder);
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		month_first := synthesizer->Speak(text);
+		Check("a date is spoken", month_first->IsOk() & log->Save(path), month_first->GetError());
+		synthesizer->SetLog(Nil);
+		synthesizer->GetNormalizer()->SetDayFirst(true);
+		Check("day first is other audio", <>Same(month_first, synthesizer->Speak(text)));
+		synthesizer->SetLog(AiLog->Load(path));
+		again := synthesizer->Speak(text);
+		Check("so the recording does not answer it", <>again->IsOk() & again->GetError()->Find("settings") > -1,
+			again->IsOk() ? "it was replayed" : again->GetError());
+		synthesizer->GetNormalizer()->SetDayFirst(false);
+		synthesizer->SetLog(AiLog->Load(path));
+		again := synthesizer->Speak(text);
+		Check("and month first it does", Same(month_first, again), again->GetError());
+		synthesizer->Close();
+		File->Delete(path);
+	}
+
+	# a session option can change the samples of one seed (intra_op_threads does with a full model), so
+	# a recording made with one is replayed only with the same
+	function : KeepsSession() ~ Nil {
+		path := "{$@folder}/session.log";
+		one := Threads("1");
+		log := AiLog->New();
+		one->SetLog(log);
+		said := one->Speak("hi.");
+		Check("spoken on one thread", said->IsOk() & log->Save(path), said->GetError());
+		one->Close();
+
+		two := Threads("2");
+		two->SetLog(AiLog->Load(path));
+		again := two->Speak("hi.");
+		Check("not replayed for two", <>again->IsOk() & again->GetError()->Find("settings") > -1,
+			again->IsOk() ? "it was replayed" : again->GetError());
+		two->Close();
+
+		unset := LocalSynthesizer->New(@folder);
+		unset->SetLog(AiLog->Load(path));
+		again := unset->Speak("hi.");
+		Check("nor without the option", <>again->IsOk() & again->GetError()->Find("settings") > -1,
+			again->IsOk() ? "it was replayed" : again->GetError());
+		settings := unset->GetSettings();
+		Check("settings say nothing of a session that was not set", settings->Find("\"session\"") < 0, settings);
+		unset->Close();
+
+		one := Threads("1");
+		one->SetLog(AiLog->Load(path));
+		again := one->Speak("hi.");
+		Check("replayed for one", Same(said, again), again->GetError());
+		one->Close();
+
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		named := LocalSynthesizer->New(@folder, config);
+		settings := named->GetSettings();
+		Check("nor of the provider, which is always the CPU", settings->Find("\"session\"") < 0, settings);
+		named->Close();
+		File->Delete(path);
+	}
+
+	function : Threads(count : String) ~ LocalSynthesizer {
+		config := Map->New()<String, String>;
+		config->Insert("intra_op_threads", count);
+		return LocalSynthesizer->New(@folder, config);
 	}
 
 	function : Closes(synthesizer : LocalSynthesizer) ~ Nil {
@@ -383,12 +464,46 @@ class AiSpeechLocalTest {
 		none->Close();
 	}
 
-	# the tiny model said to be English-only, with a session setting
-	function : EnglishOnly() ~ Nil {
-		folder := "{$@folder}_english";
+	# the tiny model allowed 8 tokens a window, too few for its words and the end token: the text is
+	# cut off, which is a failure here as it is for a cloud model's cut off transcript
+	function : CutOff(folder : String) ~ Bool {
+		if(<>Claim(folder)) {
+			return false;
+		};
 		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "preprocessor_config.json",
 			"tokenizer.json", "tokenizer_config.json"];
-		Directory->Create(folder);
+		Directory->Create("{$folder}/onnx");
+		each(i : names) {
+			File->Copy("data/whisper/{$names[i]}", "{$folder}/{$names[i]}");
+		};
+		generation := JsonParser->FileToText("data/whisper/generation_config.json");
+		Write("{$folder}/generation_config.json", generation->ReplaceAll("\"max_length\": 448", "\"max_length\": 8"));
+
+		short := LocalTranscriber->New(folder);
+		Check("a short model: open", short->IsOpen(), short->GetError());
+		if(short->IsOpen()) {
+			heard := short->Transcribe(Clip("hi.wav"));
+			Check("a cut off transcript fails", <>heard->IsOk() & heard->GetKind() = AiStatus->Kind->PROTOCOL
+				& heard->GetError()->Find("cut off") > -1, heard->IsOk() ? heard->GetText() : heard->GetError());
+		};
+		short->Close();
+
+		File->Delete("{$folder}/generation_config.json");
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		Directory->Delete("{$folder}/onnx");
+		Directory->Delete(folder);
+		return true;
+	}
+
+	# the tiny model said to be English-only, with a session setting
+	function : EnglishOnly(folder : String) ~ Bool {
+		if(<>Claim(folder)) {
+			return false;
+		};
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "preprocessor_config.json",
+			"tokenizer.json", "tokenizer_config.json"];
 		Directory->Create("{$folder}/onnx");
 		each(i : names) {
 			File->Copy("data/whisper/{$names[i]}", "{$folder}/{$names[i]}");
@@ -417,6 +532,34 @@ class AiSpeechLocalTest {
 			File->Delete("{$folder}/{$names[i]}");
 		};
 		Directory->Delete("{$folder}/onnx");
+		Directory->Delete(folder);
+		return true;
+	}
+
+	# makes a folder, or says no when there is something by that name
+	function : Claim(folder : String) ~ Bool {
+		if(Directory->Exists(folder) | File->Exists(folder)) {
+			return false;
+		};
+		return Directory->Create(folder);
+	}
+
+	# a folder that is there when a fixture wants it is someone's: nothing in it is written or removed
+	function : Theirs() ~ Nil {
+		folder := "{$@folder}_theirs";
+		if(<>Claim(folder)) {
+			Check("the test's folder is not there yet", false, folder);
+			return;
+		};
+		Write("{$folder}/config.json", "theirs");
+		filled := CutOff(folder);
+		kept := JsonParser->FileToText("{$folder}/config.json");
+		Check("a cut off fixture leaves it alone", <>filled & kept <> Nil & kept->Equals("theirs"), kept ?? "removed");
+		Write("{$folder}/config.json", "theirs");
+		filled := EnglishOnly(folder);
+		kept := JsonParser->FileToText("{$folder}/config.json");
+		Check("an English-only fixture too", <>filled & kept <> Nil & kept->Equals("theirs"), kept ?? "removed");
+		File->Delete("{$folder}/config.json");
 		Directory->Delete(folder);
 	}
 

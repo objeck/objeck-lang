@@ -823,6 +823,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Security
 
+- **A credential given with `Set` is not sent over plain http to another machine** (chat models and speech,
+  libraries `ai_api`, `openai`, `gemini`, `ollama`). A member of a request body whose name says it holds a
+  credential (`api_key`, a name ending in `token`, `secret` or `password`, the texts under a plural such as
+  `api_keys` or `access_tokens`; not a model's `max_tokens`, `stop_tokens` or `eos_token`), at any depth, is now held
+  to the rule for a key: the call, streamed or not, fails with `CONFIG` and nothing is sent, unless the address is
+  this machine or `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. The same holds for a batch request in a file uploaded
+  with `API.OpenAI.File->Create` or `FileManager->Upload`. The names a JSON Schema gives its properties, and what
+  was said in the conversation, are not read as credentials. The same values are struck from that call's reply, its
+  error and its log, those in `metadata` among them. **This can refuse a program that ran before:** a server of
+  your own reached over `http` (an Ollama on another machine, say) with an option such as `session_token` or
+  `secrets` whose value is text. Use `https`, or set the variable. Tests: `openai_http_test`,
+  `openai_features_test`, `gemini_http_test`.
 - **A password in a URL that an error quotes is masked, for every provider** (library `ai_api`). A model's or
   an embedder's `GetError()` quotes what the server or the transport said, which may hold an address. Its
   user and password, and the value of a parameter that names a credential, are now written `[redacted]`. A
@@ -1203,6 +1215,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A program bundled with `obb` starts with no `PATH`, and keeps variables named like it.** On Linux and
+  macOS the bundle's launcher failed with no `PATH` set (naming the working directory as the fault), and it did
+  not pass on variables whose names only start with `PATH`, such as `PATH_INFO`.
 - **`found := F(x) ?? found;` in a function loads.** A function whose local is stored only from a `??` (or
   `Otherwise()`) with that same local on one side, as in a loop that keeps the last value found, compiled and
   was then refused at load wherever a method of another class called it: "a method called on an object of

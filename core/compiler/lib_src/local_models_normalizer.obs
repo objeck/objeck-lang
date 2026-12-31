@@ -133,6 +133,14 @@ bundle API.LocalModels {
 		}
 
 		#~
+		Whether a slash date is read day first.
+		@return false by default
+		~#
+		method : public : IsDayFirst() ~ Bool {
+			return @day_first;
+		}
+
+		#~
 		Writes numbers, money, dates and the like out as words.
 		@param text English text
 		@return the text as it is read; the same text when off; Nil for Nil

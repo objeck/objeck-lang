@@ -1071,6 +1071,17 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 mcp_launch_test.py "$BIN"
 
+    # obb bundles a program with the runtime and the native launcher (obn); the bundle is built
+    # and started, which nothing else does.
+    - name: a program bundled by obb runs from its bundle (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_obb_bundle.py "$BIN"
+
     # A build of several files reports each file's errors together, in the order the
     # files were given, rather than interleaved by line number.
     - name: obc reports a multi-file build's errors file by file (POSIX)

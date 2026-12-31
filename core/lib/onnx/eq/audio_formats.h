@@ -152,7 +152,8 @@ const size_t MP3_WINDOW = 65536;
 // and the encoder's gapless numbers; the frames are then decoded one at a time here, so that each
 // one's sample rate and channels are seen (the reader takes the first frame's for all of them).
 // Where the stream carries LAME's gapless numbers, the samples the encoder put before and after
-// the sound are left out. A stream may go from one channel to two or back: each frame's channels
+// the sound are left out; a stream that holds fewer samples than it says loses no more at its end than
+// what is then still padding. A stream may go from one channel to two or back: each frame's channels
 // are averaged. A change of sample rate is refused.
 //
 class Mp3Decoder : public MonoDecoder {
@@ -164,6 +165,9 @@ class Mp3Decoder : public MonoDecoder {
    size_t given = 0;                  // of ready
    size_t skip = 0;                   // samples still to drop at the start
    size_t hold = 0;                   // samples dropped at the end
+   size_t padding = 0;                // of the whole stream's end, as the Info frame says
+   uint64_t stated = 0;               // samples the Info frame says the stream holds; 0 when it does not
+   uint64_t decoded = 0;              // samples decoded so far, the dropped ones too
    drmp3_int16 pcm[DRMP3_MAX_SAMPLES_PER_FRAME];
 
    // one frame's samples appended; false at the end or on a failure
@@ -185,6 +189,7 @@ class Mp3Decoder : public MonoDecoder {
             continue;
          }
          next += (size_t)info.frame_bytes;
+         decoded += (uint64_t)made;
          if(made > DRMP3_MAX_PCM_FRAMES_PER_MP3_FRAME || info.channels < 1 || info.channels > 2 || info.sample_rate < 1) {
             error = "The MP3 holds frames that cannot be read";
             break;
@@ -207,6 +212,15 @@ class Mp3Decoder : public MonoDecoder {
          return true;
       }
       next = end;
+      // the padding is at the end of the stream as it was written. A stream that holds fewer samples
+      // than it says is taken to have been cut there, so that much of the padding is gone already.
+      // Frames lost from the middle leave the same count, and nothing in the stream tells the two
+      // apart (the decoder finds the next header where it looks for it): such a stream keeps its
+      // padding, a little silence too much, where the other choice would cut sound off a cut one
+      if(stated > decoded) {
+         const uint64_t missing = stated - decoded;
+         hold = missing < padding ? padding - (size_t)missing : 0;
+      }
       return false;
    }
 
@@ -238,7 +252,9 @@ class Mp3Decoder : public MonoDecoder {
       next = (size_t)std::min<drmp3_uint64>(reader->streamStartOffset, size - first);   // past the Info frame
       end = std::min(reader->memory.dataSize, size - first);                           // before trailing tags
       skip = reader->delayInPCMFrames;     // the decoder's own delay is in it
-      hold = reader->paddingInPCMFrames;
+      padding = reader->paddingInPCMFrames;
+      hold = padding;
+      stated = reader->totalPCMFrameCount == DRMP3_UINT64_MAX ? 0 : (uint64_t)reader->totalPCMFrameCount;
       drmp3_uninit(reader.get());
 
       // the rate is the first frame's

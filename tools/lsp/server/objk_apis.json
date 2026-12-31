@@ -422,7 +422,7 @@
 					"descriptions": ["**Says what is wrong with the tool**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Set": {
-					"descriptions": ["**Sets an option of the tool that has no setter of its own, by the provider's name for it**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiHostedTool"]
+					"descriptions": ["**Sets an option of the tool that has no setter of its own, by the provider's name for it. One whose name says it holds a credential is a key: it is not sent over http to another machine**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiHostedTool"]
 				},
 				"SetAuthorization": {
 					"descriptions": ["**Gives an MCP server its token. It is a credential: it is masked wherever it is written, and a log holds a salted hash of it only.**\n\n```method : public : SetAuthorization(token:String) ~ AiHostedTool```\n\n\n\ntoken: String\n\nreturn: AiHostedTool"]
@@ -668,7 +668,7 @@
 					"descriptions": ["**Says what is wrong with the options**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Set": {
-					"descriptions": ["**Sets a member of the request that has no setter of its own, by the provider's name for it. A model merges it deeply into the request body. It is the option \"set:<name>\"; a model that supports \"set\" takes every one. One set on the model does not replace what a request fills itself: its history, system prompt and tools.**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiOptions"]
+					"descriptions": ["**Sets a member of the request that has no setter of its own, by the provider's name for it. A model merges it deeply into the request body. It is the option \"set:<name>\"; a model that supports \"set\" takes every one. One set on the model does not replace what a request fills itself: its history, system prompt and tools. A member whose name says it holds a credential, at any depth, is a key: it is not sent over http to another machine.**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiOptions"]
 				},
 				"SetCandidateCount": {
 					"descriptions": ["**Asks for more than one answer (AiReply->GetCandidates)**\n\n```method : public : SetCandidateCount(count:Int) ~ AiOptions```\n\n\n\ncount: Int\n\nreturn: AiOptions"]
@@ -1262,7 +1262,7 @@
 					"descriptions": ["**Constructor**\n\n```New(text:String)```\n\n\n\ntext: String"]
 				},
 				"Set": {
-					"descriptions": ["**Adds a setting of the provider's own, sent as it is**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiSpeechRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiSpeechRequest"]
+					"descriptions": ["**Adds a setting of the provider's own, sent as it is. One that names what a typed setting is sent as (a form field or a body member, such as \"response_format\") is sent in its place, and the typed value is not checked. An object given where the adapter writes one (Gemini's \"generation_config\") joins it, member by member, the program's winning. A camelCase name and its snake_case one are one setting, at any depth: one of them is sent, the program's**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiSpeechRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiSpeechRequest"]
 				},
 				"SetFormat": {
 					"descriptions": ["**Names the format of the audio: \"wav\" (the default), \"pcm\", \"mp3\", \"opus\", \"aac\" or \"flac\", of which a provider makes some**\n\n```method : public : SetFormat(format:String) ~ AiSpeechRequest```\n\n\n\nformat: String\n\nreturn: AiSpeechRequest"]
@@ -1487,7 +1487,7 @@
 					"descriptions": ["**Constructor**\n\n```New(audio:AiAudio)```\n\n\n\naudio: AiAudio"]
 				},
 				"Set": {
-					"descriptions": ["**Adds a setting of the provider's own, sent as it is**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiTranscribeRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiTranscribeRequest"]
+					"descriptions": ["**Adds a setting of the provider's own, sent as it is. One that names what a typed setting is sent as is sent in its place, in the field the transcriber writes for that setting, and the typed value is not checked. A field \"name\" and a field \"name[]\" are one setting, and so are \"language\" and \"languages\", and a camelCase name and its snake_case one: the later Set replaces the earlier. \"response_format\" and \"timestamp_granularities\" say what the reply is read by, so the times it must hold are those sent**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiTranscribeRequest```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiTranscribeRequest"]
 				},
 				"SetKeywords": {
 					"descriptions": ["**Names words that may occur, such as product names, so that they are spelled right**\n\n```method : public : SetKeywords(keywords:String[]) ~ AiTranscribeRequest```\n\n\n\nkeywords: String[]\n\nreturn: AiTranscribeRequest", "**Names words that may occur**\n\n```method : public : SetKeywords(keywords:Vector&lt;String&gt;) ~ AiTranscribeRequest```\n\n\n\nkeywords: Vector&lt;String&gt;\n\nreturn: AiTranscribeRequest"]
@@ -5080,7 +5080,7 @@
 			"description": "How a SpeechRecognizer transcribes. A new one detects the language, writes what was said in that language, gives timestamps and is greedy: the same audio gives the same text. There is no prompt and no list of words to listen for, and the text of one 30 second window is not fed to the next.",
 			"functions": {
 				"SetDeadlineMs": {
-					"descriptions": ["**The most time a call may take. It is looked at between tokens and windows, so a call can run over by the time of one of them. A call that runs out of time fails.**\n\n```method : public : SetDeadlineMs(deadline_ms:Int) ~ SpeechOptions```\n\n\n\ndeadline_ms: Int\n\nreturn: SpeechOptions"]
+					"descriptions": ["**The most time a call may take. It is looked at between tokens and windows, so a call can run over by the time of one of them. A call that runs out of time fails, also when the time passed while its last token was decoded or its words were put together.**\n\n```method : public : SetDeadlineMs(deadline_ms:Int) ~ SpeechOptions```\n\n\n\ndeadline_ms: Int\n\nreturn: SpeechOptions"]
 				},
 				"SetLanguage": {
 					"descriptions": ["**The language that is spoken, as Whisper's code for it (\"en\", \"fr\"); without it a multilingual model detects it from the first 30 seconds. An English-only model takes \"en\" only.**\n\n```method : public : SetLanguage(language:String) ~ SpeechOptions```\n\n\n\nlanguage: String\n\nreturn: SpeechOptions"]
@@ -5186,6 +5186,9 @@
 				},
 				"GetSegments": {
 					"descriptions": ["**The segments, in order. Their times never go past the audio's end by more than the model's own timestamps do.**\n\n```method : public : GetSegments() ~ Vector&lt;SpeechSegment&gt;```\n\n\n\nreturn: Vector&lt;SpeechSegment&gt;"]
+				},
+				"GetStopReason": {
+					"descriptions": ["**Why the transcript ended. A model gives a window of audio at most its max_length tokens (generation_config.json), the prompt included; \"length\" says that a window reached it before the model was done with it, so words may be missing. The call still works, and GetText is what was read, as a generated text cut at its limit is.**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetText": {
 					"descriptions": ["**Everything that was said, the segments' tokens read as one text, with the space Whisper puts before the first word.**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
@@ -5319,6 +5322,9 @@
 		"API.LocalModels.TextNormalizer": {
 			"description": "Writes English text out as it is read aloud, for a voice model: \"$5.50\" becomes \"five dollars and fifty cents\".\n\nIt is conservative. A word is rewritten only when the whole of it is one of the forms below, apart from the quotes, brackets and punctuation around it. Everything else, the spaces and line breaks included, comes through exactly as it was. It works on ASCII digits and American English.\n\n- Whole numbers, with or without commas in threes, to 999 trillion: \"1,250\" is \"one thousand two hundred fifty\". A number with a leading zero is read digit by digit.\n- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in pairs (\"1984\" is \"nineteen eighty-four\"), also where they are a count; \"1,984\" is not.\n- Decades, where the writing says it is one: \"'90s\", \"early 90s\", \"in the 90s\", \"in her 30s\", \"the 1990s\". A bare \"30s\" may be thirty seconds and is left as written.\n- Negative and signed numbers, decimals and percent: \"-3.5%\" is \"minus three point five percent\". Where a number stands before it in the sentence the dash may be a range's (\"$5 -$10\"), so the sentence's numbers are left.\n- Ordinals whose ending agrees: \"1st\", \"22nd\", \"113th\".\n- Money with $, \u00a3 and \u20ac: \"$1.01\", \"\u00a33\", \"$5.5 billion\", \"$10k\", \"$2.5M\". The scale word may be \"thousand\", \"million\", \"billion\" or \"trillion\" in any capitals. An amount is read with its scale and currency or not at all: with any other scale (\"$5 billion-plus\", \"$5 mln\", \"$5 million\" with a dash and more stuck to it) or with another currency's word or code it is left as written. So is \"\u00a5\", which may be yen or yuan.\n- A sentence with money, a scale somewhere and a number without one of its own (\"$5 to $10 million\", \"$5, 10, and 20 million\", \"In 2024 they raised $5 million\") keeps all its numbers as written; a percentage cannot take a scale, and does not count.\n- In a sentence that names money anywhere (a currency's sign, code or word), a number with three digits after one point, after one to three that do not begin with 0, is left (\"\u20ac1.250\", \"1.250 US dollars\"): the point may be a thousands point.\n- In a sentence that names another currency than the US dollar (\"MXN\", \"pesos\", \"Canadian dollars\", \"HK$\"), \"$\" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at \".\", \"!\" or \"?\" before a capital.\n- Times, with the hour 0 to 23: \"10:05 pm\" and \"7am\"; and H:MM on its own only when the hour is written \"09\" or \"UTC\" or \"GMT\" follows. Otherwise it may be a score or a ratio, also after \"at\", and is left as written. \"am\" or \"pm\" is read with a number only on the same line, and \"am\" before \"I\" is the verb.\n- Dates: \"2026-12-28\", \"12/28/2026\", \"January 5, 2026\", \"Jan. 5th\", \"5 January 2026\". A slash date is month first unless its first number cannot be a month; SetDayFirst reverses that. A capitalized month followed by a number from 1 to 31 is read as a date only if the number is written \"5th\", or a year, punctuation or the end of the text follows it: in \"October 12 people\" it counts the people. \"March\", \"April\", \"May\", \"June\", \"August\", \"Jan\" and \"Mar\" also need \"5th\", a year or \"on\" before them. A month and its day, and a title and its name, are read together only on one line. A numeric date that does not exist is left as written.\n- Units after a number, attached or after a space on the same line (as \"million\" after a price must be): km, cm, kg, mg, lb, lbs, oz, mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, \u00b0C, \u00b0F.\n- Abbreviations: \"e.g.\", \"i.e.\", \"etc.\", \"vs.\", \"approx.\", and \"Dr.\", \"Mr.\", \"Mrs.\", \"Prof.\" before a capitalized name (\"Dr.\" is left after a capitalized word or a number, which may be a street's name).\n- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com, .org, .net, .edu, .gov, .io, .dev or .ai), spoken with \"dot\", \"at\" and \"slash\".\n\nLeft as written, among others: ranges and scores (\"5-10\", \"3:1\", \"3:10\"), digits in groups of three with a space between (\"12 500\"), \"Sr.\", \"Jr.\", fractions and dates without a year (\"1/2\", \"3/4\"), versions and IP addresses (\"2.0.1\"), phone numbers, \"St.\", \"m\", \"in\", \"s\", \"min\", \"sec\", \"mm\", \"ft\", \"GB\" and \"TB\" after a number, Roman numerals, and numbers joined to letters (\"A4\", \"COVID-19\").\n\nOne object can be used by several threads at once.",
 			"functions": {
+				"IsDayFirst": {
+					"descriptions": ["**Whether a slash date is read day first.**\n\n```method : public : IsDayFirst() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"IsEnabled": {
 					"descriptions": ["**Whether normalization is on.**\n\n```method : public : IsEnabled() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -38415,6 +38421,7 @@
 		"AddPath": ["System.AI.ProbOutcome"],
 		"AddResult": ["API.Agent.AgentStep"],
 		"AddStep": ["API.Agent.AgentResult"],
+		"Added": ["API.AI.AiRest"],
 		"Adopt": ["API.AI.AiRequest"],
 		"Advance": ["API.LocalModels.TextStream"],
 		"After": ["API.AI.AiReply"],
@@ -38475,6 +38482,7 @@
 		"GenerateFor": ["API.AI.AiModel"],
 		"GetEmbedder": ["API.LocalModels.PoseEstimator"],
 		"GetEndpoint": ["API.AI.AiMessage"],
+		"GetExpireAfter": ["API.LocalModels.SpeechOptions"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
 		"GetExtra": ["API.AI.AiHostedTool"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
@@ -38521,6 +38529,7 @@
 		"HasSession": ["API.MCP.McpService"],
 		"Hidden": ["API.AI.ScriptedModel"],
 		"Hides": ["API.AI.AiLog"],
+		"HidesEach": ["API.AI.AiLog"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldCredentials": ["API.AI.OpenAIModel"],
@@ -38540,6 +38549,7 @@
 		"IsEnd": ["API.AI.AiPart"],
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
+		"IsExpireAtEnd": ["API.LocalModels.SpeechOptions"],
 		"IsExpired": ["API.Agent.AgentCancel"],
 		"IsFrom": ["API.AI.Redactor"],
 		"IsHalf": ["API.LocalModels.ClassScores"],
@@ -38566,6 +38576,7 @@
 		"Keeps": ["API.AI.AiStream"],
 		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
 		"KeptIn": ["API.AI.StructuredCall"],
+		"Known": ["API.AI.AiRest"],
 		"Label": ["API.AI.OpenAIChatModel"],
 		"Largest": ["API.LocalModels.ImagePreprocessor"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
@@ -38646,12 +38657,14 @@
 		"RecordRefused": ["API.AI.AiLog"],
 		"RecordTool": ["API.AI.AiLog"],
 		"RecordUnreplayable": ["API.AI.AiLog"],
+		"Recorded": ["API.AI.AiTranscribeRequest"],
 		"Refusal": ["API.AI.AiModel"],
 		"Refused": ["API.AI.OpenAIModel", "API.Agent.Agent"],
 		"Register": ["API.AI.AiRest", "API.AI.Redactor"],
 		"Relabel": ["API.AI.AiPart"],
 		"Release": ["API.MCP.McpService"],
 		"Remove": ["API.AI.AiOptions"],
+		"Replacement": ["API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest"],
 		"Replay": ["API.AI.AiLog"],
 		"ReplayEmbed": ["API.AI.AiLog"],
 		"ReplayRefused": ["API.Agent.Agent"],
@@ -38668,12 +38681,15 @@
 		"RunScoped": ["API.Agent.Agent"],
 		"Runnable": ["API.AI.Redactor"],
 		"Running": ["API.AI.AiLog"],
+		"Said": ["API.AI.AiTranscribeRequest"],
 		"Salted": ["API.AI.AiLog"],
 		"Samples": ["API.AI.AiAudio"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sends": ["API.AI.AiReply", "API.AI.AiRest"],
 		"Sent": ["API.AI.AiLog", "API.AI.AiRest"],
 		"SentIn": ["API.AI.AiModel"],
+		"SentLanguage": ["API.AI.AiTranscribeRequest"],
+		"SessionSettings": ["API.AI.LocalSynthesizer"],
 		"SetArguments": ["API.AI.AiToolCall"],
 		"SetArmDelayMs": ["API.Agent.Agent"],
 		"SetAssistant": ["API.AI.AiMessage"],
@@ -38686,6 +38702,8 @@
 		"SetDropped": ["API.AI.AiReply", "API.AI.AiSpeech", "API.AI.AiTranscript"],
 		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply", "API.AI.AiSpeech", "API.AI.AiTranscript"],
 		"SetErrors": ["System.AI.Posterior"],
+		"SetExpireAfter": ["API.LocalModels.SpeechOptions"],
+		"SetExpireAtEnd": ["API.LocalModels.SpeechOptions"],
 		"SetHalf": ["API.LocalModels.ClassScores"],
 		"SetHalt": ["API.AI.AiRequest"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
@@ -38708,6 +38726,7 @@
 		"SetScaled": ["System.AI.ProbOutcome"],
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
+		"SetStopReason": ["API.LocalModels.SpeechTranscript"],
 		"SetTextInput": ["API.AI.AiMessage", "API.AI.AiToolCall"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.AI.AiLog", "API.LocalModels.ImagePreprocessor"],
@@ -38719,6 +38738,7 @@
 		"SizedBy": ["API.AI.AiEmbedder"],
 		"Source": ["API.AI.OpenAIModel"],
 		"Spans": ["API.AI.Redactor"],
+		"Spelled": ["API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stamp": ["API.AI.LocalTextModel"],
@@ -38726,7 +38746,7 @@
 		"Start": ["API.LocalModels.PoseEstimator"],
 		"StreamTable": ["API.AI.OllamaModel", "API.Ollama.ProgressStream"],
 		"Streamed": ["API.AI.AiRequest"],
-		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
+		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiSegment", "API.AI.AiSpeech", "API.AI.AiToolCall", "API.AI.AiTranscript"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeRaw": ["API.AI.AiReply"],
 		"StrikeSent": ["API.AI.GeminiModel"],

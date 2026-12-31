@@ -281,7 +281,7 @@ static Bytes id3v2(uint32_t size) {
 }
 
 // a tone, encoded as LAME writes a file: its Info frame filled in at the start
-static Bytes make_mp3(double hz, int rate, int channels, size_t frames, bool info_tag) {
+static Bytes make_mp3(double hz, int rate, int channels, size_t frames, bool info_tag, double level = 12000.0) {
    lame_t lame = lame_init();
    lame_set_in_samplerate(lame, rate);
    lame_set_out_samplerate(lame, rate);
@@ -293,7 +293,7 @@ static Bytes make_mp3(double hz, int rate, int channels, size_t frames, bool inf
 
    std::vector<short> left(frames), right(frames);
    for(size_t i = 0; i < frames; ++i) {
-      left[i] = (short)std::lround(12000.0 * std::sin(2 * PI * hz * (double)i / rate));
+      left[i] = (short)std::lround(level * std::sin(2 * PI * hz * (double)i / rate));
       right[i] = channels == 2 ? left[i] : 0;
    }
    Bytes out(frames * 5 / 2 + 14400);
@@ -413,6 +413,52 @@ static void test_mp3() {
       CHECK(kept < file.size() / 2 || read, "half a file or more is read: " + reason);
    }
    CHECK(says(refusal(Bytes(file.begin(), file.begin() + 90)), "no audio"), "a file cut inside its first frame");
+
+   // a file cut short keeps every sample that was sound: the encoder's padding is at the end of the
+   // whole stream, so what was cut away is taken off the padding first. 16000 Hz at 64 kbit/s makes
+   // each frame 288 bytes and 576 samples, the Info frame first
+   size_t lame_at = 4;
+   while(lame_at + 24 < 288 && std::memcmp(&file[lame_at], "LAME", 4) != 0) {
+      ++lame_at;
+   }
+   const size_t delay = (((size_t)file[lame_at + 21] << 4) | (file[lame_at + 22] >> 4)) + 529;
+   const size_t whole = file.size() / 288 - 1;   // frames of sound
+   const size_t stop = delay + 16000;            // where the padding starts
+   CHECK(file.size() % 288 == 0 && stop <= whole * 576 && without.source_frames == 16000, "the tagged file's layout");
+   for(const size_t frames : { whole, whole - 1, whole - 2, whole - 5, whole / 2 }) {
+      Audio cut;
+      std::string reason;
+      const bool read = decode(Bytes(file.begin(), file.begin() + 288 * (1 + frames)), cut, reason);
+      const size_t expected = std::min(frames * 576, stop) - delay;
+      CHECK(read && cut.source_frames == expected, "cut to " + std::to_string(frames) + " of " + std::to_string(whole) +
+            " frames: " + std::to_string(cut.source_frames) + " frames of " + std::to_string(expected) + " " + reason);
+   }
+
+   // however quiet the sound at the cut is: the tone here is under -60 dB of full scale
+   const Bytes faint = make_mp3(440, 16000, 1, 16000, true, 20.0);
+   CHECK(faint.size() == file.size(), "the quiet file's layout");
+   for(const size_t frames : { whole - 1, whole - 2, whole / 2 }) {
+      Audio cut;
+      std::string reason;
+      const bool read = decode(Bytes(faint.begin(), faint.begin() + 288 * (1 + frames)), cut, reason);
+      const size_t expected = std::min(frames * 576, stop) - delay;
+      CHECK(read && cut.source_frames == expected, "quiet, cut to " + std::to_string(frames) + " of " + std::to_string(whole) +
+            " frames: " + std::to_string(cut.source_frames) + " frames of " + std::to_string(expected) + " " + reason);
+   }
+
+   // a frame lost from the middle cannot be told from one cut off the end: the decoder finds the next
+   // header where it looks for it. It is taken for a cut, so the padding of such a file is left in,
+   // and nothing but the lost frame is missing
+   for(const size_t lost : { (size_t)3, whole / 2, whole - 4 }) {
+      Bytes gap(file.begin(), file.begin() + 288 * (1 + lost));
+      gap.insert(gap.end(), file.begin() + 288 * (2 + lost), file.end());
+      Audio holed;
+      std::string reason;
+      const bool read = decode(gap, holed, reason);
+      const size_t expected = std::min((whole - 1) * 576, stop) - delay;
+      CHECK(read && holed.source_frames == expected, "frame " + std::to_string(lost) + " of " + std::to_string(whole) +
+            " lost: " + std::to_string(holed.source_frames) + " frames of " + std::to_string(expected) + " " + reason);
+   }
 
    // garbage after the frames is passed over; it can cost the last frame, 576 samples here
    Bytes garbled = file;

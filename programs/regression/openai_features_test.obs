@@ -2085,6 +2085,28 @@ class OpenAIFeaturesTest {
 		Check("a batch file without one goes on its way", <>made->IsOk() & made->GetKind() <> AiStatus->Kind->CONFIG,
 			made->GetError());
 
+		# nor does a request in a batch take a credential given with Set over plain http, as each provider
+		# writes a line: "body", "params" or "request"
+		members := ["body", "params", "request"];
+		each(i : members) {
+			member := members[i];
+			held := "{\"custom_id\":\"d\",\"{$member}\":{\"model\":\"m\",\"metadata\":{\"api_key\":\"batch-set-9913\"}}}\n"->ToByteArray();
+			made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", held);
+			Check("a batch request with a credential is not sent over plain http ({$member})",
+				made->GetKind() = AiStatus->Kind->CONFIG & Has(made->GetError(), "over http") & <>Has(made->GetError(), "batch-set-9913"),
+				made->GetError());
+		};
+		# a member named as a conversation's is one only where the request has it
+		held := "{\"custom_id\":\"f\",\"body\":{\"model\":\"m\",\"metadata\":{\"input\":[{\"api_key\":\"batch-set-9913\"}]}}}\n"->ToByteArray();
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", held);
+		Check("a credential under an 'input' inside a batch request's metadata is not sent",
+			made->GetKind() = AiStatus->Kind->CONFIG & Has(made->GetError(), "over http"), made->GetError());
+		# a schema's property names, what a conversation holds and a file that holds no requests are not read so
+		unread := "{\"custom_id\":\"e\",\"body\":{\"tools\":[{\"type\":\"function\",\"name\":\"f\",\"parameters\":{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\",\"description\":\"the token\"}}}}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"api_key\":\"said-in-a-turn\"}]}]}}\n{\"api_token\":\"a-row-of-data\"}\n"->ToByteArray();
+		made := API.OpenAI.File->Create(remote, "batch.jsonl", "batch", unread);
+		Check("a schema's names, a conversation and rows of data go on their way", <>made->IsOk() & made->GetKind() <> AiStatus->Kind->CONFIG,
+			made->GetError());
+
 		# and to this machine the credential may go
 		made := API.OpenAI.File->Create(Endpoint("test-key"), "echo-key-batch.jsonl", "batch", batch);
 		Check("over loopback the batch file is sent", made->IsOk(), made->GetError());

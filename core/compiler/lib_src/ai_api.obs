@@ -2896,7 +2896,8 @@ request->AddHostedTool(server);
 		}
 
 		#~
-		Sets an option of the tool that has no setter of its own, by the provider's name for it
+		Sets an option of the tool that has no setter of its own, by the provider's name for it. One whose
+		name says it holds a credential is a key: it is not sent over http to another machine
 		@param name the member of the tool in the provider's request
 		@param value its value
 		@return self for chaining
@@ -3437,7 +3438,8 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 		Sets a member of the request that has no setter of its own, by the provider's name for it. A model
 		merges it deeply into the request body. It is the option "set:<name>"; a model that supports "set"
 		takes every one. One set on the model does not replace what a request fills itself: its history,
-		system prompt and tools.
+		system prompt and tools. A member whose name says it holds a credential, at any depth, is a key: it
+		is not sent over http to another machine.
 		@param name the member
 		@param value its value
 		@return self for chaining
@@ -4445,7 +4447,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 				return false;
 			};
 
-			return AiLog->IsHeaderName(name->Trim());
+			return AiLog->IsHeaderName(name->Trim()) | AiLog->HidesEach(name->Trim());
 		}
 
 		#~
@@ -8658,17 +8660,22 @@ model := ScriptedModel->New(script);
 			return outcome;
 		}
 
-		# why a request body must not be sent to this endpoint, or Nil: a hosted server's credential in it goes
-		# only where the model's key may go
+		# why a request body must not be sent to this endpoint, or Nil: a hosted server's credential in it, or one
+		# the program gave with Set (AiOptions->Set, AiHostedTool->Set), goes only where the model's key may go.
+		# Every JSON body goes through here: Post's, Connect's (streams and the services' calls) and a WebSocket's
 		function : Exposes(endpoint : AiEndpoint, body : JsonElement) ~ String {
 			refusal := AiKeys->Refusal(endpoint);
 			if(refusal = Nil) {
 				return Nil;
 			};
-			if(<>Carries(body)) {
-				return Nil;
+			if(Carries(body)) {
+				return "the request holds a hosted server's credential: {$refusal}";
 			};
-			return "the request holds a hosted server's credential: {$refusal}";
+			guessed := Vector->New()<String>;
+			if(AiKeys->Known(AiKeys->Sent(body, Nil, guessed), guessed)) {
+				return refusal;
+			};
+			return Nil;
 		}
 
 		# the same of a file to be uploaded, by each line of JSON Lines: a batch's requests hand a server
@@ -8687,11 +8694,21 @@ model := ScriptedModel->New(script);
 				return Nil;
 			};
 			lines := text->Split("\n");
+			# the member a line of a batch holds its request under, as each provider writes it. A row of other
+			# data is the program's own, and is not read for what Set gives
+			requests := ["body", "params", "request"];
 			each(i : lines) {
 				line := lines[i]->Trim();
 				if(line->StartsWith("{")) {
-					if(Carries(System.Utility.StrictJson->Parse(line))) {
+					json := System.Utility.StrictJson->Parse(line);
+					if(Carries(json)) {
 						return "the file holds a hosted server's credential: {$refusal}";
+					};
+					each(j : requests) {
+						guessed := Vector->New()<String>;
+						if(AiKeys->Known(AiKeys->Sent(AiJs->Child(json, requests[j]), Nil, guessed), guessed)) {
+							return refusal;
+						};
 					};
 				};
 			};
@@ -10357,13 +10374,15 @@ model := ScriptedModel->New(script);
 		~#
 		# What a call sends as credentials, beside the key and what the endpoint holds, which are known already: the
 		# values of its body under names that say they hold one. It is struck from this call's reply, from what is
-		# kept of it, from its error and from its record, and from no other call's. 'body' is the request as it goes
-		# out and 'request' what it was made from, or Nil.
+		# kept of it, from its error and from its record, and from no other call's, and it is what may not go over
+		# plain http (AiWire->Exposes). 'body' is the request as it goes out and 'request' what it was made from,
+		# or Nil.
 		#
-		# One rule of names, for a tool written with AiHostedTool and for one written by hand: a member, a header
-		# among them, whose name's last word is a credential's (AiLog->Hides, which the log goes by too). What the
-		# program passes along as data, metadata, messages and a tool's arguments, is not looked through. A header
-		# given with AiHostedTool->AddHeader holds one too when it is 8 characters or more, under any name but a
+		# There is one walk, for all of those, so that they cannot disagree (Given): a member, a header among them,
+		# whose name's last word is a credential's (AiLog->Hides, which the log goes by too), at any depth and in
+		# an object of any shape. Two things are left out: the conversation where a request holds it (Members), and
+		# the name of a schema's property or definition when a schema stands under it. A header given with
+		# AiHostedTool->AddHeader holds a credential too when it is 8 characters or more, under any name but a
 		# usual one
 		function : Sent(body : JsonElement, request : AiRequest) ~ Vector<String> {
 			return Sent(body, request, Nil);
@@ -10377,12 +10396,43 @@ model := ScriptedModel->New(script);
 		function : Sent(body : JsonElement, request : AiRequest, guessed : Vector<String>) ~ Vector<String> {
 			found := Vector->New()<String>;
 			hints := Vector->New()<String>;
-			Configured(body, found, hints);
+			Wrapped(body, found, hints);
 			if(request <> Nil) {
 				Carried(body, request, found, hints);
 			};
 			Join(found, hints, guessed);
 			return found;
+		}
+
+		#~
+		@hidden
+		~#
+		# the same of the settings a speech request added with Set. None of them is a conversation, whatever its
+		# name ("input", "messages" and "contents" are a chat body's), so all of each is read
+		function : Added(added : JsonElement, guessed : Vector<String>) ~ Vector<String> {
+			found := Vector->New()<String>;
+			hints := Vector->New()<String>;
+			if(AiJs->IsObject(added)) {
+				names := added->GetNames();
+				each(i : names) {
+					Given(names->Get(i), added->Get(names->Get(i)), found, hints);
+				};
+			};
+			Join(found, hints, guessed);
+			return found;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether one of these is known to be a credential, not only guessed to be one
+		function : Known(found : Vector<String>, guessed : Vector<String>) ~ Bool {
+			each(i : found) {
+				if(<>AiWire->Listed(guessed, found->Get(i))) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# adds to 'found' the guesses it does not hold for certain, and to 'guessed' those
@@ -10469,13 +10519,7 @@ model := ScriptedModel->New(script);
 			if(options = Nil) {
 				return;
 			};
-			given := AiJs->Child(options->ToJson(), "set");
-			if(AiJs->IsObject(given)) {
-				names := given->GetNames();
-				each(i : names) {
-					Given(names->Get(i), given->Get(names->Get(i)), found, hints);
-				};
-			};
+			Members(AiJs->Child(options->ToJson(), "set"), found, hints);
 		}
 
 		# what a request holds that its body does not tell apart: the items the program added to the conversation,
@@ -10490,7 +10534,7 @@ model := ScriptedModel->New(script);
 					item := entries->Get(i)->GetItem();
 					if(item <> Nil) {
 						if(body = Nil | Holds(body, item)) {
-							Given(Nil, item, found, hints);
+							Item(item, found, hints);
 						};
 					};
 				};
@@ -10587,16 +10631,6 @@ model := ScriptedModel->New(script);
 			return false;
 		}
 
-		# whether this member is data the program passes along: what was said, what a tool was given and gave
-		# back, and notes of its own
-		function : private : IsData(name : String) ~ Bool {
-			return name->Equals("metadata") | name->Equals("labels") | name->Equals("messages") | name->Equals("contents")
-				| name->Equals("content") | name->Equals("parts") | name->Equals("text") | name->Equals("input")
-				| name->Equals("output") | name->Equals("arguments") | name->Equals("args") | name->Equals("response")
-				| name->Equals("result") | name->Equals("system") | name->Equals("instructions")
-				| name->Equals("systemInstruction") | name->Equals("system_instruction");
-		}
-
 		# where a hosted server's headers go: the address its tool names, or the one a raw member puts there
 		function : private : Address(tool : AiHostedTool) ~ String {
 			extra := tool->GetExtra();
@@ -10612,10 +10646,56 @@ model := ScriptedModel->New(script);
 			return tool->GetUrl();
 		}
 
-		# the credentials of a request body, where a program configures them: every member but the conversation,
-		# and the tools an item of the conversation brings. What was said, a tool call's arguments and a tool's
-		# result among it, holds no credential of the request's, whatever its members are called
-		function : private : Configured(body : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
+		# the credentials of a body as it goes out. Two of Gemini's calls put a whole request inside their own,
+		# as their body's one member: the token count and the batch
+		function : private : Wrapped(body : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
+			if(AiJs->IsObject(body)) {
+				names := body->GetNames();
+				if(names->Size() = 1) {
+					name := names->Get(0);
+					if(name->Equals("generateContentRequest")) {
+						Members(body->Get(name), found, hints);
+						return;
+					};
+					if(name->Equals("batch")) {
+						Along(body->Get(name), ["inputConfig", "requests", "requests", "request"], 0, found, hints);
+						return;
+					};
+				};
+			};
+			Members(body, found, hints);
+		}
+
+		# down 'path' to the requests a wrapper holds; whatever stands beside the path is read as any member is
+		function : private : Along(value : JsonElement, path : String[], at : Int, found : Vector<String>, hints : Vector<String>) ~ Nil {
+			if(AiJs->IsArray(value)) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					Along(value->Get(i), path, at, found, hints);
+				};
+				return;
+			};
+			if(<>AiJs->IsObject(value)) {
+				Given(Nil, value, found, hints);
+				return;
+			};
+			names := value->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(<>name->Equals(path[at])) {
+					Given(name, value->Get(name), found, hints);
+				}
+				else if(at = path->Size() - 1) {
+					Members(value->Get(name), found, hints);
+				}
+				else {
+					Along(value->Get(name), path, at + 1, found, hints);
+				};
+			};
+		}
+
+		# the members of a request's body, or those Set gives one. The conversation, where a body holds it, is read
+		# item by item (Item). A member of the same name further in is read as any other
+		function : private : Members(body : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
 			if(<>AiJs->IsObject(body)) {
 				return;
 			};
@@ -10623,16 +10703,10 @@ model := ScriptedModel->New(script);
 			each(i : names) {
 				name := names->Get(i);
 				value := body->Get(name);
-				if(name->Equals("messages") | name->Equals("input") | name->Equals("contents")) {
-					if(AiJs->IsArray(value)) {
-						for(j := 0; j < value->Size(); j += 1;) {
-							item := value->Get(j);
-							if(AiJs->IsObject(item)) {
-								if(item->Has("tools")) {
-									Given("tools", item->Get("tools"), found, hints);
-								};
-							};
-						};
+				said := name->Equals("messages") | name->Equals("input") | name->Equals("contents");
+				if(said & AiJs->IsArray(value)) {
+					for(j := 0; j < value->Size(); j += 1;) {
+						Item(value->Get(j), found, hints);
 					};
 				}
 				else {
@@ -10641,50 +10715,84 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# what stands under a name that says it holds a credential. 'name' is the name the value sits under, or Nil
-		function : private : Given(name : String, value : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
-			Given(name, value, false, found, hints);
+		# an item of a conversation. What it says is what was said, a tool call's arguments and a tool's result
+		# among it, and holds no credential of the request's, whatever its members are called. Its own members are
+		# read where their name says they hold one, and so are the tools it brings
+		function : private : Item(item : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
+			if(<>AiJs->IsObject(item)) {
+				return;
+			};
+			names := item->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(name->Equals("tools") | AiLog->Hides(name) | AiLog->HidesEach(name)) {
+					Given(name, item->Get(name), found, hints);
+				};
+			};
 		}
 
-		function : private : Given(name : String, value : JsonElement, credential : Bool, found : Vector<String>,
+		# what stands under a name that says it holds a credential. 'name' is the name the value sits under, or Nil
+		function : private : Given(name : String, value : JsonElement, found : Vector<String>, hints : Vector<String>) ~ Nil {
+			Given(name, value, 0, found, hints);
+		}
+
+		# the one walk: every member, whatever the object it is in looks like. 'level' says what the names on the
+		# way hold: 0 no credential, 1 several of them (AiLog->HidesEach), of which the texts count, and 2 one,
+		# of which a long number counts too
+		function : private : Given(name : String, value : JsonElement, level : Int, found : Vector<String>,
 				hints : Vector<String>) ~ Nil {
 			if(value = Nil) {
 				return;
 			};
+			defines := false;
 			if(name <> Nil) {
-				# what a tool takes and what an answer holds are described there, not given: nothing in the
-				# description is a credential, whatever its members are called
-				if(Describes(name, value)) {
-					return;
+				if(AiLog->Hides(name)) {
+					level := 2;
+				}
+				else if(level = 0 & AiLog->HidesEach(name)) {
+					level := 1;
 				};
-				# nor is what the program passes along for itself, or for the model to read
-				if(<>credential & IsData(name)) {
-					return;
-				};
-				credential := credential | AiLog->Hides(name);
+				defines := IsDefinitions(name);
 			};
 
 			if(AiJs->IsObject(value)) {
 				ServerHeaders(value, found, hints);
-				# a JSON Schema says what a member is, and its words are not secrets
-				schema := IsSchema(value);
+				# under a name that says it holds a credential, a schema still describes one: what it says of it is
+				# no secret. Any other member of it, a "value" or a "default", is taken for one
+				schema := <>defines & IsSchema(value);
 				names := value->GetNames();
 				each(i : names) {
 					member := names->Get(i);
-					# nor is the word that says what kind a credential is, which would be struck wherever it is written
+					# the word that says what kind a credential is, "bearer" or the like, is none, and would be struck
+					# wherever it is written
 					kind := member->Equals("type") & AiJs->IsString(value->Get(member));
-					under := credential & <>schema & <>kind;
-					Given(member, value->Get(member), under, found, hints);
+					if(schema) {
+						kind := kind | IsAnnotation(member);
+					};
+					# the name of a schema's property ("password") is the name of a member to come, not of a secret:
+					# when what stands under it describes a value, it is looked through without the name. Anything
+					# else under such a name is taken for what the name says
+					called := member;
+					if(defines) {
+						if(Describes(value->Get(member))) {
+							called := Nil;
+						};
+					};
+					under := level;
+					if(kind) {
+						under := 0;
+					};
+					Given(called, value->Get(member), under, found, hints);
 				};
 				return;
 			};
 			if(AiJs->IsArray(value)) {
 				for(i := 0; i < value->Size(); i += 1;) {
-					Given(Nil, value->Get(i), credential, found, hints);
+					Given(Nil, value->Get(i), level, found, hints);
 				};
 				return;
 			};
-			if(<>credential) {
+			if(level = 0) {
 				return;
 			};
 
@@ -10692,7 +10800,7 @@ model := ScriptedModel->New(script);
 				Secret(value->GetString(), found);
 			}
 			else {
-				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+				if(value->GetType() = JsonElement->JsonType->NUMBER & level = 2) {
 					written := value->ToString();
 					if(written->Size() >= 8) {
 						Add(written, found);
@@ -10723,16 +10831,83 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# whether this member is a tool's or an answer's schema, by where it stands and what it holds
-		function : private : Describes(name : String, value : JsonElement) ~ Bool {
+		# whether this is a schema, which describes a value and holds none: an object whose members are all a
+		# schema's keywords, its "type" one of a schema's if it has one, and every schema inside it the same. A
+		# "value", a "default", an example or a member a schema does not have says the object holds something
+		function : private : Describes(value : JsonElement) ~ Bool {
 			if(<>AiJs->IsObject(value)) {
 				return false;
 			};
-			place := name->Equals("parameters") | name->Equals("input_schema") | name->Equals("inputSchema")
-				| name->Equals("schema") | name->Equals("format") | name->Equals("parametersJsonSchema")
-				| name->Equals("responseSchema") | name->Equals("responseJsonSchema");
-			return place & (IsSchema(value) | value->Has("properties") | value->Has("anyOf") | value->Has("oneOf")
-				| value->Has("allOf") | value->Has("$ref") | value->Has("$defs"));
+			if(value->Get("type") <> Nil) {
+				if(<>IsSchema(value)) {
+					return false;
+				};
+			};
+			# the keywords whose value is text, a number or the like
+			plain := ["type", "description", "title", "enum", "format", "pattern", "$ref", "$id", "$schema", "$comment",
+				"required", "dependentRequired", "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+				"exclusiveMaximum", "multipleOf", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
+				"contentEncoding", "contentMediaType", "nullable", "readOnly", "writeOnly", "deprecated", "discriminator",
+				"propertyOrdering", "strict"];
+			# those whose value is a schema, or a list of schemas
+			schemas := ["items", "additionalProperties", "unevaluatedProperties", "propertyNames", "contains", "not", "if",
+				"then", "else", "anyOf", "oneOf", "allOf", "prefixItems"];
+			# those whose value holds schemas by name
+			named := ["properties", "patternProperties", "$defs", "definitions", "dependencies", "dependentSchemas"];
+			names := value->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				held := value->Get(name);
+				known := false;
+				each(j : plain) {
+					known := known | name->Equals(plain[j]);
+				};
+				each(j : schemas) {
+					if(name->Equals(schemas[j])) {
+						if(AiJs->IsArray(held)) {
+							for(k := 0; k < held->Size(); k += 1;) {
+								if(<>Nested(held->Get(k))) {
+									return false;
+								};
+							};
+						}
+						else if(<>Nested(held)) {
+							return false;
+						};
+						known := true;
+					};
+				};
+				each(j : named) {
+					if(name->Equals(named[j])) {
+						if(<>AiJs->IsObject(held)) {
+							return false;
+						};
+						members := held->GetNames();
+						each(k : members) {
+							member := held->Get(members->Get(k));
+							# "dependencies" may hold a list of names
+							if(<>AiJs->IsArray(member)) {
+								if(<>Nested(member)) {
+									return false;
+								};
+							};
+						};
+						known := true;
+					};
+				};
+				if(<>known) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# a schema inside a schema: an object that describes, or true or false
+		function : private : Nested(value : JsonElement) ~ Bool {
+			if(AiJs->IsObject(value)) {
+				return Describes(value);
+			};
+			return value->GetType() = JsonElement->JsonType->TRUE | value->GetType() = JsonElement->JsonType->FALSE;
 		}
 
 		# whether an object is a JSON Schema: its "type" is one of a schema's, or a list of them, in either case
@@ -10757,9 +10932,22 @@ model := ScriptedModel->New(script);
 			if(<>AiJs->IsString(kind)) {
 				return false;
 			};
-			name := kind->GetString()->ToLower();
-			return name->Equals("string") | name->Equals("number") | name->Equals("integer") | name->Equals("boolean")
-				| name->Equals("object") | name->Equals("array") | name->Equals("null");
+			said := kind->GetString()->ToLower();
+			return said->Equals("string") | said->Equals("object") | said->Equals("array") | said->Equals("number")
+				| said->Equals("integer") | said->Equals("boolean") | said->Equals("null");
+		}
+
+		# the members of a schema that only say what a value is like
+		function : private : IsAnnotation(member : String) ~ Bool {
+			return member->Equals("type") | member->Equals("description") | member->Equals("title")
+				| member->Equals("format") | member->Equals("pattern") | member->Equals("enum")
+				| member->Equals("required") | member->Equals("$comment") | member->Equals("$ref");
+		}
+
+		# whether this member of a JSON Schema holds schemas under names of the schema's own
+		function : private : IsDefinitions(name : String) ~ Bool {
+			return name->Equals("properties") | name->Equals("patternProperties") | name->Equals("$defs")
+				| name->Equals("definitions") | name->Equals("dependencies") | name->Equals("dependentSchemas");
 		}
 
 		# a credential, and its token without the scheme before it
@@ -30161,6 +30349,68 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		function : IsHeaderName(name : String) ~ Bool {
+			words := Words(name);
+			# the last word says what the member is: tokenCount and token_type are not tokens
+			if(words->Size() = 0) {
+				return false;
+			};
+			one := words->Get(words->Size() - 1)->ToLower();
+			if(one->EndsWith("token") | one->EndsWith("secret") | one->EndsWith("password") | one->Equals("passwd") |
+					one->Equals("bearer") | one->Equals("auth") | one->Equals("oauth") | one->StartsWith("credential") |
+					one->EndsWith("authorization") | one->Equals("cookie") | one->Equals("cookies") |
+					one->Equals("setcookie") | IsJoinedPair(one)) {
+				return true;
+			};
+			if(one->Equals("key") & words->Size() > 1) {
+				return IsKeyKind(words->Get(words->Size() - 2)->ToLower());
+			};
+			# "cookie_value" holds the cookie, where "cookie_policy" says something of it
+			if((one->Equals("header") | one->Equals("value") | one->Equals("string")) & words->Size() > 1) {
+				kind := words->Get(words->Size() - 2)->ToLower();
+				return kind->Equals("authorization") | kind->Equals("proxyauthorization") | kind->Equals("cookie") |
+					kind->Equals("cookies") | kind->Equals("setcookie");
+			};
+			return false;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether a member or header of this name holds several credentials: api_keys, secrets, passwords,
+		# access_tokens. Its strings are credentials, its numbers never are. A model's tokens are counted and named
+		# (max_tokens, stop_tokens, eos_tokens), so that plural is a credential only after a word that says whose
+		# they are
+		function : HidesEach(name : String) ~ Bool {
+			words := Words(name);
+			if(words->Size() = 0) {
+				return false;
+			};
+			one := words->Get(words->Size() - 1)->ToLower();
+			if(one->EndsWith("secrets") | one->EndsWith("passwords") | one->EndsWith("authorizations")) {
+				return true;
+			};
+			if(one->EndsWith("tokens")) {
+				owner := "";
+				if(one->Size() > 6) {
+					owner := one->SubString(one->Size() - 6);
+				}
+				else if(words->Size() > 1) {
+					owner := words->Get(words->Size() - 2)->ToLower();
+				};
+				return IsTokenOwner(owner);
+			};
+			if(one->EndsWith("keys")) {
+				single := one->SubString(one->Size() - 1);
+				if(single->Equals("key")) {
+					return words->Size() > 1 & IsKeyKind(words->Get(words->Size() - 2)->ToLower());
+				};
+				return IsJoinedPair(single);
+			};
+			return false;
+		}
+
+		# the words of a name, which a case change or anything but a letter sets apart
+		function : private : Words(name : String) ~ Vector<String> {
 			words := Vector->New()<String>;
 			word := String->New();
 			each(i : name) {
@@ -30186,28 +30436,29 @@ if(log->GetMismatch() <> Nil) {
 			if(word->Size() > 0) {
 				words->AddBack(word);
 			};
-			# the last word says what the member is: tokenCount and token_type are not tokens
-			if(words->Size() = 0) {
-				return false;
-			};
-			one := words->Get(words->Size() - 1)->ToLower();
-			if(one->EndsWith("token") | one->EndsWith("secret") | one->EndsWith("password") | one->Equals("passwd") |
-					one->Equals("bearer") | one->Equals("auth") | one->Equals("oauth") | one->StartsWith("credential") |
-					one->EndsWith("authorization") | one->Equals("cookie") | one->Equals("cookies") |
-					one->Equals("setcookie") | IsJoinedPair(one)) {
+			return words;
+		}
+
+		# the words before "key" that make it a credential
+		function : private : IsKeyKind(kind : String) ~ Bool {
+			return kind->EndsWith("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access")
+				| kind->Equals("subscription") | kind->Equals("auth") | kind->Equals("functions") | kind->Equals("app")
+				| kind->Equals("client") | kind->Equals("master");
+		}
+
+		# the words before "tokens" that make them credentials
+		function : private : IsTokenOwner(owner : String) ~ Bool {
+			if(owner->EndsWith("api")) {
 				return true;
 			};
-			if(one->Equals("key") & words->Size() > 1) {
-				kind := words->Get(words->Size() - 2)->ToLower();
-				return kind->EndsWith("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access")
-					| kind->Equals("subscription") | kind->Equals("auth") | kind->Equals("functions") | kind->Equals("app")
-					| kind->Equals("client") | kind->Equals("master");
-			};
-			# "cookie_value" holds the cookie, where "cookie_policy" says something of it
-			if((one->Equals("header") | one->Equals("value") | one->Equals("string")) & words->Size() > 1) {
-				kind := words->Get(words->Size() - 2)->ToLower();
-				return kind->Equals("authorization") | kind->Equals("proxyauthorization") | kind->Equals("cookie") |
-					kind->Equals("cookies") | kind->Equals("setcookie");
+			owners := ["access", "refresh", "auth", "oauth", "bearer", "session", "secret", "client", "app", "bot",
+				"service", "personal", "private", "master", "subscription", "github", "gitlab", "slack", "hf", "jwt",
+				"sas", "upstream", "provider", "gateway", "proxy", "webhook", "id", "identity", "security", "csrf",
+				"xsrf", "deploy", "registry", "npm", "vault", "admin"];
+			each(i : owners) {
+				if(owner->Equals(owners[i])) {
+					return true;
+				};
 			};
 			return false;
 		}
@@ -30243,7 +30494,28 @@ if(log->GetMismatch() <> Nil) {
 		# sent. A paging cursor's name ends in "token" and holds no credential, so its value is left as written,
 		# and a key in it is found as in any text
 		function : Hides(name : String) ~ Bool {
-			return IsHeaderName(name) & <>IsCursor(name);
+			return IsHeaderName(name) & <>IsCursor(name) & <>IsTokenizer(name);
+		}
+
+		# a tokenizer's name for one of its marks, which ends in "token" and holds no credential: eos_token,
+		# bos_token, pad_token and the like
+		function : private : IsTokenizer(name : String) ~ Bool {
+			words := Words(name);
+			if(words->Size() < 2) {
+				return false;
+			};
+			if(<>words->Get(words->Size() - 1)->ToLower()->Equals("token")) {
+				return false;
+			};
+			before := words->Get(words->Size() - 2)->ToLower();
+			marks := ["eos", "bos", "eot", "eom", "pad", "unk", "sep", "cls", "mask", "stop", "start", "end", "prefix",
+				"suffix", "middle"];
+			each(i : marks) {
+				if(before->Equals(marks[i])) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		# page_token, next_page_token, sync_token and continuation_token, whatever their case, '_' and '-'
@@ -33231,15 +33503,27 @@ if(log->GetMismatch() <> Nil) {
 		method : public : AskSpeech(asked : JsonElement) ~ Vector<String> {
 			made := Vector->New()<String>;
 			critical(@lock) {
-				# a speech call sends no credential in its body, and an earlier call's are not its own
-				@call_secrets := Nil;
+				# what the request's own settings hold, and no earlier call's
+				guessed := Vector->New()<String>;
+				@call_secrets := SpeechCredentials(asked, guessed);
 				gave_up := @gave_up;
 				text := Scrubbed(Masked(asked)->ToString());
 				made->AddBack(@gave_up <> gave_up ? "deep" : "");
 				made->AddBack(text);
 				made->AddBack(@runs->ToString());
+				# then those of them the answer is masked of, and its bytes looked through for
+				handed := AiWire->Handed(@call_secrets, guessed);
+				each(i : handed) {
+					made->AddBack(handed->Get(i));
+				};
 			};
 			return made;
+		}
+
+		# what the settings of a speech request (AiSpeechRequest->Set, AiTranscribeRequest->Set) hold that is a
+		# credential. 'asked' is the request as a log compares it
+		method : private : SpeechCredentials(asked : JsonElement, guessed : Vector<String>) ~ Vector<String> {
+			return AiKeys->Added(AiJs->Child(asked, "set"), guessed);
 		}
 
 		#~
@@ -33257,7 +33541,11 @@ if(log->GetMismatch() <> Nil) {
 					written := false;
 				}
 				else {
-					@call_secrets := Nil;
+					secrets := Vector->New()<String>;
+					for(i := 3; i < asked->Size(); i += 1;) {
+						secrets->AddBack(asked->Get(i));
+					};
+					@call_secrets := secrets;
 					SettingsOf(name, settings);
 					event := AiJs->Object();
 					event->Insert("event", kind);
@@ -33305,7 +33593,7 @@ if(log->GetMismatch() <> Nil) {
 					# the audio is bytes, not text: it is looked through as it is, and held as hex, or not at all
 					marked := false;
 					if(audio <> Nil & <>changed) {
-						marked := Redactor->InBytes(audio, Nil);
+						marked := Redactor->InBytes(audio, secrets);
 						if(<>marked) {
 							masked->Insert("audio", audio->ToHexString());
 						};
@@ -33357,18 +33645,27 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		# the recorded event of a speech call, never Nil: when the call is not the one recorded, a failure of
-		# the kind CONFIG in the event's form
-		method : public : ReplaySpeech(kind : String, name : String, settings : String, asked : JsonElement, doing : String) ~ JsonElement {
+		# the kind CONFIG in the event's form. 'needed' holds what the request asks and does not allow to be
+		# left out, or is Nil: a recorded call that left any of it out is not its answer, which is a failure of
+		# the kind UNSUPPORTED, and the event is not used up
+		method : public : ReplaySpeech(kind : String, name : String, settings : String, asked : JsonElement, doing : String,
+				needed : Vector<String>) ~ JsonElement {
 			made : JsonElement;
 			critical(@lock) {
-				@call_secrets := Nil;
+				guessed := Vector->New()<String>;
+				@call_secrets := SpeechCredentials(asked, guessed);
 				SettingsOf(name, settings);
 				told := Scrubbed(Masked(asked)->ToString());
 				event : JsonElement;
 				why : String;
+				left : String;
 				if(@unordered) {
-					event := UnorderedOf(kind, told);
-					if(event = Nil) {
+					event := UnorderedOf(kind, told, needed);
+					left := LeftOut(event, needed);
+					if(left <> Nil) {
+						event := Nil;
+					}
+					else if(event = Nil) {
 						why := "no '{$kind}' call of the recording that is not used yet asked this, with these settings";
 						Fail(why);
 					}
@@ -33390,6 +33687,12 @@ if(log->GetMismatch() <> Nil) {
 							Fail("a '{$kind}' call: the model or its settings differ from the recording");
 							event := Nil;
 						}
+						else if(LeftOut(event, needed) <> Nil) {
+							left := LeftOut(event, needed);
+							# the event stays for the call that made it
+							@next := @took;
+							event := Nil;
+						}
 						else if(event->Has("deep")) {
 							refused := Withheld(event) ?? "a text of this call was escaped too many times over to mask, or masks to what another text does";
 							Fail("{$refused}, so it can't be replayed");
@@ -33400,7 +33703,12 @@ if(log->GetMismatch() <> Nil) {
 				};
 
 				made := event;
-				if(made = Nil) {
+				if(left <> Nil) {
+					made := AiJs->Object();
+					made->Insert("failure", Redactor->Scrub("the recorded call was made without {$left}, which this request does not allow to be left out (SetLenient(true) on the request takes the recording as it is)"));
+					made->Insert("kind", "UNSUPPORTED");
+				}
+				else if(made = Nil) {
 					why := Redactor->Scrub(why ?? "the call is not the one recorded");
 					made := AiJs->Object();
 					made->Insert("failure", "the replay stopped: {$why}");
@@ -33408,6 +33716,30 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			return made;
+		}
+
+		# what a recorded speech call left out that 'needed' holds, for a message, or Nil
+		method : private : LeftOut(event : JsonElement, needed : Vector<String>) ~ String {
+			if(event = Nil | needed = Nil) {
+				return Nil;
+			};
+			dropped := AiJs->Child(event, "dropped");
+			if(<>AiJs->IsArray(dropped)) {
+				return Nil;
+			};
+			list := String->New();
+			for(i := 0; i < dropped->Size(); i += 1;) {
+				name := AiJs->Text(dropped->Get(i));
+				if(name <> Nil) {
+					if(AiSpeechWire->Holds(needed, name)) {
+						AiSpeechWire->Listed(list, name);
+					};
+				};
+			};
+			if(list->Size() = 0) {
+				return Nil;
+			};
+			return list;
 		}
 
 		# why the answer of an event can't be handed back, when the event says more than that it is "deep", or Nil
@@ -33433,6 +33765,12 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		method : private : UnorderedOf(kind : String, asked : String) ~ JsonElement {
+			return UnorderedOf(kind, asked, Nil);
+		}
+
+		# one that left out what 'needed' holds (LeftOut) is given when no other matches, and is not used up
+		method : private : UnorderedOf(kind : String, asked : String, needed : Vector<String>) ~ JsonElement {
+			short : JsonElement;
 			if(@matched = Nil) {
 				Resolve();
 			};
@@ -33441,13 +33779,16 @@ if(log->GetMismatch() <> Nil) {
 					event := JsonParser->TextToElement(@events->Get(i));
 					if(Flaw(event) = Nil & (<>event->Has("deep") | Withheld(event) <> Nil)) {
 						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event))) {
-							@taken[i] := true;
-							return event;
+							if(LeftOut(event, needed) = Nil) {
+								@taken[i] := true;
+								return event;
+							};
+							short := event;
 						};
 					};
 				};
 			};
-			return Nil;
+			return short;
 		}
 
 		method : private : EmbeddingsOf(event : JsonElement) ~ AiEmbeddings {

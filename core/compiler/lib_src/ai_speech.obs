@@ -307,6 +307,13 @@ if(audio <> Nil) {
 		}
 
 		#~
+		@hidden
+		~#
+		method : public : Strike(words : Vector<String>) ~ Nil {
+			@text := AiSpeechWire->Struck(@text, words);
+		}
+
+		#~
 		Gets where it begins
 		@return milliseconds from the start of the recording
 		~#
@@ -411,6 +418,7 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 		@seed : Int;
 		@has_seed : Bool;
 		@extra : Map<String, JsonElement>;
+		@spelled : Map<String, String>;   # each setting's name as it was last given
 		@problem : String;
 		@lenient : Bool;
 
@@ -422,6 +430,7 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 			@audio := audio;
 			@timestamps := AiTranscribeRequest->Timestamps->NONE;
 			@extra := Map->New()<String, JsonElement>;
+			@spelled := Map->New()<String, String>;
 		}
 
 		#~
@@ -599,7 +608,11 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 		}
 
 		#~
-		Adds a setting of the provider's own, sent as it is
+		Adds a setting of the provider's own, sent as it is. One that names what a typed setting is sent as is
+		sent in its place, in the field the transcriber writes for that setting, and the typed value is not
+		checked. A field "name" and a field "name[]" are one setting, and so are "language" and "languages", and
+		a camelCase name and its snake_case one: the later Set replaces the earlier. "response_format" and "timestamp_granularities" say what the reply is
+		read by, so the times it must hold are those sent
 		@param name the setting's name
 		@param value its value
 		@return self for chaining
@@ -608,16 +621,40 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 			if(name = Nil) {
 				@problem := "Set needs a name";
 			}
-			else if(name->Size() = 0) {
+			else if(Key(name)->Size() = 0) {
 				@problem := "Set needs a name";
 			}
 			else if(value = Nil) {
 				@problem := "Set needs a value for '{$name}'";
 			}
 			else {
-				@extra->Insert(name, value);
+				key := Key(name);
+				@extra->Insert(key, value);
+				@spelled->Insert(key, name);
 			};
 			return @self;
+		}
+
+		# the one key of every spelling of a setting's name
+		method : private : Key(name : String) ~ String {
+			key := name->EndsWith("[]") ? name->SubString(name->Size() - 2) : name;
+			key := AiSpeechWire->Canonical(key);
+			return key->Equals("languages") ? "language" : key;
+		}
+
+		#~
+		@hidden
+		~#
+		# the setting which, given with Set, is sent in place of the typed one a feature names, or Nil
+		method : public : Replacement(feature : String) ~ String {
+			if(feature->Equals("timestamps") | feature->Equals("word_timestamps")) {
+				return "timestamp_granularities";
+			};
+			if(feature->Equals("language") | feature->Equals("prompt") | feature->Equals("keywords") |
+					feature->Equals("temperature") | feature->Equals("seed")) {
+				return feature;
+			};
+			return Nil;
 		}
 
 		#~
@@ -625,7 +662,14 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 		@return the names
 		~#
 		method : public : GetNames() ~ Vector<String> {
-			return @extra->GetKeys()<String>;
+			names := Vector->New()<String>;
+			keys := @extra->GetKeys()<String>;
+			each(i : keys) {
+				name := @spelled->Find(keys->Get(i));
+				name := name->EndsWith("[]") ? name->SubString(name->Size() - 2) : name;
+				names->AddBack(name->Equals("languages") ? "language" : name);
+			};
+			return names;
 		}
 
 		#~
@@ -637,7 +681,68 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 			if(name = Nil) {
 				return Nil;
 			};
-			return @extra->Find(name);
+			return @extra->Find(Key(name));
+		}
+
+		#~
+		@hidden
+		~#
+		# a setting's name as it was last given
+		method : public : Spelled(name : String) ~ String {
+			return @spelled->Find(Key(name)) ?? name;
+		}
+
+		#~
+		@hidden
+		~#
+		# the name a log keeps a setting under, so that two requests that send different fields are not taken for
+		# one. Every transcriber writes these four in the field of the typed setting, however they were spelled;
+		# any other name goes to the server as it was given
+		method : public : Recorded(name : String) ~ String {
+			key := Key(name);
+			if(key->Equals("language") | key->Equals("prompt") | key->Equals("keywords") | key->Equals("temperature")) {
+				return key;
+			};
+			return Spelled(name);
+		}
+
+		#~
+		@hidden
+		~#
+		# what a typed setting says for this request: what Set gave in its place, else 'typed'
+		method : public : Said(name : String, typed : Vector<String>) ~ Vector<String> {
+			value := Get(name);
+			if(value = Nil) {
+				return typed;
+			};
+			said := Vector->New()<String>;
+			if(AiJs->IsArray(value)) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					said->AddBack(AiJs->Text(value->Get(i)) ?? "");
+				};
+			}
+			else {
+				said->AddBack(AiJs->Text(value) ?? "");
+			};
+			return said;
+		}
+
+		#~
+		@hidden
+		~#
+		# the one language the request sends: the typed one, or what Set gives in place of it. Nil for none, and
+		# for more than one, where no single one was sent
+		method : public : SentLanguage() ~ String {
+			typed := Vector->New()<String>;
+			if(@language <> Nil) {
+				typed->AddBack(@language);
+			};
+			said := Said("language", typed);
+			if(said->Size() <> 1) {
+				return Nil;
+			};
+			one := said->Get(0);
+			return one->Trim()->Size() > 0 ? one : Nil;
 		}
 
 		#~
@@ -673,12 +778,13 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 			if(@audio->GetData()->Size() = 0) {
 				return "the audio is empty";
 			};
-			if(@language <> Nil) {
+			# what Set gives in place of a typed value is what is sent, so that value is not checked
+			if(@language <> Nil & Get("language") = Nil) {
 				if(@language->Trim()->Size() = 0) {
 					return "the language is empty";
 				};
 			};
-			if(@keywords <> Nil) {
+			if(@keywords <> Nil & Get("keywords") = Nil) {
 				each(i : @keywords) {
 					word := @keywords->Get(i);
 					if(word = Nil) {
@@ -689,7 +795,7 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 					};
 				};
 			};
-			if(@has_temperature) {
+			if(@has_temperature & Get("temperature") = Nil) {
 				if(@temperature - @temperature <> 0.0 | @temperature < 0.0) {
 					return "the temperature must be 0 or more";
 				};
@@ -771,7 +877,7 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 			each(i : names) {
 				name := names->Get(i);
 				if(<>AiSpeechWire->Holds(dropped, "set:{$name}")) {
-					made->Set(name, Get(name));
+					made->Set(Spelled(name), Get(name));
 				};
 			};
 			made->SetLenient(@lenient);
@@ -797,6 +903,27 @@ heard := transcriber->Transcribe(request->SetLanguage("en")->SetPrompt("A suppor
 		@raw : JsonElement;
 		@dropped : Vector<String>;
 		@instruction : String;
+
+		#~
+		@hidden
+		~#
+		# 'secrets' are struck from a failure's words, 'words' from what an answer holds (AiSpeechWire->Strike)
+		method : public : Strike(secrets : Vector<String>, words : Vector<String>) ~ Nil {
+			if(<>IsOk()) {
+				SetFailure(GetKind(), AiSpeechWire->Struck(GetError(), secrets));
+			};
+			@text := AiSpeechWire->Struck(@text, words);
+			@language := AiSpeechWire->Struck(@language, words);
+			@model := AiSpeechWire->Struck(@model, words);
+			@id := AiSpeechWire->Struck(@id, words);
+			@raw := AiSpeechWire->Struck(@raw, words);
+			each(i : @segments) {
+				@segments->Get(i)->Strike(words);
+			};
+			each(i : @words) {
+				@words->Get(i)->Strike(words);
+			};
+		}
 
 		#~
 		Constructor, for a call that worked: set what was heard with SetText and the rest
@@ -1156,7 +1283,21 @@ else {
 				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was sent");
 			};
 
-			features := request->Features();
+			# a typed setting that Set sends something else in place of is not sent, so it asks nothing of the
+			# adapter, or of a recording: the adapter must take what Set gives
+			asked_for := request->Features();
+			features := Vector->New()<String>;
+			each(i : asked_for) {
+				feature := asked_for->Get(i);
+				setting := request->Replacement(feature);
+				replaced := false;
+				if(setting <> Nil) {
+					replaced := request->Get(setting) <> Nil & Supports("set:{$setting}");
+				};
+				if(<>replaced) {
+					features->AddBack(feature);
+				};
+			};
 			dropped := Vector->New()<String>;
 			list := String->New();
 			each(i : features) {
@@ -1197,7 +1338,13 @@ else {
 				# the request as the program made it, whatever a lenient call leaves out of it
 				told := AiSpeechLog->Asked(log, request);
 				if(log->IsReplaying()) {
-					return AiSpeechLog->Transcript(log->ReplaySpeech("transcribe", name, settings, told, "the transcriber is asked"));
+					# what the recorded call left out stands in the way of a request that does not allow that, as it
+					# did the call itself, whatever this transcriber takes
+					needed : Vector<String>;
+					if(<>request->IsLenient()) {
+						needed := features;
+					};
+					return AiSpeechLog->Transcript(log->ReplaySpeech("transcribe", name, settings, told, "the transcriber is asked", needed));
 				};
 				asked := log->AskSpeech(told);
 			};
@@ -1205,6 +1352,7 @@ else {
 			started := AiJs->Now();
 			made := Exchange(send);
 			made := made ?? AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the transcriber returned no result");
+			AiSpeechWire->Strike(made, AiSpeechWire->Added(request));
 			made->SetElapsedMs(AiJs->Now() - started);
 			if(<>dropped->IsEmpty()) {
 				made->SetDropped(dropped);
@@ -1236,6 +1384,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 		@seed : Int;
 		@has_seed : Bool;
 		@extra : Map<String, JsonElement>;
+		@spelled : Map<String, String>;   # each setting's name as it was last given
 		@problem : String;
 		@lenient : Bool;
 
@@ -1246,6 +1395,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 		New(text : String) {
 			@text := text;
 			@extra := Map->New()<String, JsonElement>;
+			@spelled := Map->New()<String, String>;
 		}
 
 		#~
@@ -1366,7 +1516,11 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 		}
 
 		#~
-		Adds a setting of the provider's own, sent as it is
+		Adds a setting of the provider's own, sent as it is. One that names what a typed setting is sent as
+		(a form field or a body member, such as "response_format") is sent in its place, and the typed value
+		is not checked. An object given where the adapter writes one (Gemini's "generation_config") joins it,
+		member by member, the program's winning. A camelCase name and its snake_case one are one setting, at
+		any depth: one of them is sent, the program's
 		@param name the setting's name
 		@param value its value
 		@return self for chaining
@@ -1382,7 +1536,9 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 				@problem := "Set needs a value for '{$name}'";
 			}
 			else {
-				@extra->Insert(name, value);
+				key := AiSpeechWire->Canonical(name);
+				@extra->Insert(key, value);
+				@spelled->Insert(key, name);
 			};
 			return @self;
 		}
@@ -1392,7 +1548,12 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 		@return the names
 		~#
 		method : public : GetNames() ~ Vector<String> {
-			return @extra->GetKeys()<String>;
+			names := Vector->New()<String>;
+			keys := @extra->GetKeys()<String>;
+			each(i : keys) {
+				names->AddBack(@spelled->Find(keys->Get(i)));
+			};
+			return names;
 		}
 
 		#~
@@ -1404,7 +1565,30 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 			if(name = Nil) {
 				return Nil;
 			};
-			return @extra->Find(name);
+			return @extra->Find(AiSpeechWire->Canonical(name));
+		}
+
+		#~
+		@hidden
+		~#
+		# a setting's name as it was last given
+		method : public : Spelled(name : String) ~ String {
+			return @spelled->Find(AiSpeechWire->Canonical(name)) ?? name;
+		}
+
+		#~
+		@hidden
+		~#
+		# the setting which, given with Set, is sent in place of the typed one a feature names, or Nil
+		method : public : Replacement(feature : String) ~ String {
+			if(feature->Equals("format")) {
+				return "response_format";
+			};
+			if(feature->Equals("voice") | feature->Equals("instructions") | feature->Equals("speed") |
+					feature->Equals("seed")) {
+				return feature;
+			};
+			return Nil;
 		}
 
 		#~
@@ -1440,17 +1624,18 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 			if(@text->Trim()->Size() = 0) {
 				return "there is no text to speak";
 			};
-			if(@voice <> Nil) {
+			# what Set gives in place of a typed value is what is sent, so that value is not checked
+			if(@voice <> Nil & Get("voice") = Nil) {
 				if(@voice->Trim()->Size() = 0) {
 					return "the voice is empty";
 				};
 			};
-			if(@has_speed) {
+			if(@has_speed & Get("speed") = Nil) {
 				if(@speed - @speed <> 0.0 | @speed <= 0.0) {
 					return "the speed must be more than 0";
 				};
 			};
-			if(@format <> Nil) {
+			if(@format <> Nil & Get("response_format") = Nil) {
 				if(<>AiSpeechWire->IsFormat(@format)) {
 					return "'{$@format}' is not a format: it is wav, pcm, mp3, opus, aac or flac";
 				};
@@ -1513,7 +1698,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 			each(i : names) {
 				name := names->Get(i);
 				if(<>AiSpeechWire->Holds(dropped, "set:{$name}")) {
-					made->Set(name, Get(name));
+					made->Set(Spelled(name), Get(name));
 				};
 			};
 			made->SetLenient(@lenient);
@@ -1534,6 +1719,19 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Kore")
 		@elapsed_ms : Int;
 		@raw : JsonElement;
 		@dropped : Vector<String>;
+
+		#~
+		@hidden
+		~#
+		# as AiTranscript->Strike. The audio is bytes: a log looks through it and keeps none that holds a secret
+		method : public : Strike(secrets : Vector<String>, words : Vector<String>) ~ Nil {
+			if(<>IsOk()) {
+				SetFailure(GetKind(), AiSpeechWire->Struck(GetError(), secrets));
+			};
+			@model := AiSpeechWire->Struck(@model, words);
+			@id := AiSpeechWire->Struck(@id, words);
+			@raw := AiSpeechWire->Struck(@raw, words);
+		}
 
 		#~
 		Constructor, for a call that worked
@@ -1806,7 +2004,21 @@ if(said->IsOk()) {
 				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was sent");
 			};
 
-			features := request->Features();
+			# a typed setting that Set sends something else in place of is not sent, so it asks nothing of the
+			# adapter, or of a recording: the adapter must take what Set gives
+			asked_for := request->Features();
+			features := Vector->New()<String>;
+			each(i : asked_for) {
+				feature := asked_for->Get(i);
+				setting := request->Replacement(feature);
+				replaced := false;
+				if(setting <> Nil) {
+					replaced := request->Get(setting) <> Nil & Supports("set:{$setting}");
+				};
+				if(<>replaced) {
+					features->AddBack(feature);
+				};
+			};
 			dropped := Vector->New()<String>;
 			list := String->New();
 			each(i : features) {
@@ -1846,7 +2058,12 @@ if(said->IsOk()) {
 				settings := GetSettings();
 				told := AiSpeechLog->Asked(request);
 				if(log->IsReplaying()) {
-					return AiSpeechLog->Speech(log->ReplaySpeech("speak", name, settings, told, "the synthesizer is asked"));
+					# as for a transcript: what was left out then is not this request's answer
+					needed : Vector<String>;
+					if(<>request->IsLenient()) {
+						needed := features;
+					};
+					return AiSpeechLog->Speech(log->ReplaySpeech("speak", name, settings, told, "the synthesizer is asked", needed));
 				};
 				asked := log->AskSpeech(told);
 			};
@@ -1866,6 +2083,7 @@ if(said->IsOk()) {
 					made := wrong;
 				};
 			};
+			AiSpeechWire->Strike(made, AiSpeechWire->Added(request));
 			made->SetElapsedMs(AiJs->Now() - started);
 			if(<>dropped->IsEmpty()) {
 				made->SetDropped(dropped);
@@ -1956,12 +2174,15 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			if(unfit <> Nil) {
 				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "{$unfit}: nothing was sent");
 			};
-			if(request->HasTemperature()) {
+			if(request->HasTemperature() & request->Get("temperature") = Nil) {
 				if(request->GetTemperature() > 1.0) {
 					return AiTranscript->Failed(AiStatus->Kind->CONFIG, "OpenAI's temperature is 0 to 1: nothing was sent");
 				};
 			};
 			keywords := request->GetKeywords();
+			if(request->Get("keywords") <> Nil) {
+				keywords := Vector->New()<String>;
+			};
 			each(i : keywords) {
 				word := keywords->Get(i);
 				if(word->Has('<') | word->Has('>') | word->Has('\r') | word->Has('\n')) {
@@ -1974,38 +2195,21 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 
 			form := AiForm->New();
 			form->Add("model", @model);
-			language := request->GetLanguage();
-			if(language <> Nil) {
-				form->Add(@model->StartsWith("gpt-transcribe") ? "languages[]" : "language", language);
-			};
-			prompt := request->GetPrompt();
-			if(prompt <> Nil) {
-				form->Add("prompt", prompt);
-			};
-			each(i : keywords) {
-				form->Add("keywords[]", keywords->Get(i));
-			};
-			if(request->HasTemperature()) {
-				form->Add("temperature", request->GetTemperature()->ToString());
-			};
-			times := request->GetTimestamps();
-			if(times <> AiTranscribeRequest->Timestamps->NONE) {
-				form->Add("response_format", "verbose_json");
-				form->Add("timestamp_granularities[]", "segment");
-				if(times = AiTranscribeRequest->Timestamps->WORD) {
-					form->Add("timestamp_granularities[]", "word");
-				};
-			};
-			names := request->GetNames();
-			each(i : names) {
-				form->Add(names->Get(i), request->Get(names->Get(i)));
+			many := AiSpeechWire->Write(form, request, @model->StartsWith("gpt-transcribe") ? "languages[]" : "language");
+			if(many <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "{$@model} takes one {$many}: nothing was sent");
 			};
 			form->File("file", request->GetAudio());
 
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, exposed);
+			};
+
 			rest := AiRest->New(endpoint, "the OpenAI API", "OPENAI_API_KEY", Nil, Nil, "api.openai.com", "Authorization")->Carry(key);
 			sent := rest->Send("POST", "/audio/transcriptions", form->ToByteArray(), form->ContentType());
-			format := AiJs->Text(request->Get("response_format"));
-			return AiSpeechWire->Heard(rest, sent, request, format, @model);
+			return AiSpeechWire->Heard(rest, sent, request, form, @model);
 		}
 
 		method : private : Target() ~ AiEndpoint {
@@ -2078,13 +2282,24 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 		method : public : Instruction(request : AiTranscribeRequest) ~ String {
 			said := String->New();
 			said->Append("Transcribe the speech in this audio word for word. Reply with the transcript alone, with no timestamps, speaker names or commentary. If there is no speech, reply with nothing.");
-			language := request->GetLanguage();
-			if(language <> Nil) {
-				said->Append(" The speech is in the language with the code '");
-				said->Append(language);
+			# what Set gives in place of a typed setting is said here, where the typed one would be
+			typed := Vector->New()<String>;
+			if(request->GetLanguage() <> Nil) {
+				typed->AddBack(request->GetLanguage());
+			};
+			languages := request->Said("language", typed);
+			if(languages->Size() > 0) {
+				said->Append(languages->Size() = 1 ? " The speech is in the language with the code '" :
+					" The speech is in one of the languages with the codes '");
+				each(i : languages) {
+					if(i > 0) {
+						said->Append("', '");
+					};
+					said->Append(languages->Get(i));
+				};
 				said->Append("'.");
 			};
-			keywords := request->GetKeywords();
+			keywords := request->Said("keywords", request->GetKeywords());
 			if(keywords->Size() > 0) {
 				said->Append(" These words or names may occur; spell them as written here: ");
 				each(i : keywords) {
@@ -2095,10 +2310,17 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 				};
 				said->Append(".");
 			};
-			prompt := request->GetPrompt();
-			if(prompt <> Nil) {
-				said->Append(" About the recording: ");
-				said->Append(prompt);
+			typed := Vector->New()<String>;
+			if(request->GetPrompt() <> Nil) {
+				typed->AddBack(request->GetPrompt());
+			};
+			prompts := request->Said("prompt", typed);
+			if(prompts->Size() > 0) {
+				said->Append(" About the recording:");
+				each(i : prompts) {
+					said->Append(" ");
+					said->Append(prompts->Get(i));
+				};
 			};
 			return said;
 		}
@@ -2114,6 +2336,14 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			if(unfit <> Nil) {
 				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "{$unfit}: nothing was sent");
 			};
+			# times asked for through Set are times all the same, and no reply of Gemini's holds them
+			if(request->GetTimestamps() <> AiTranscribeRequest->Timestamps->NONE & <>request->IsLenient() &
+					request->Get("timestamp_granularities") <> Nil) {
+				asked_for := request->Said("timestamp_granularities", Vector->New()<String>);
+				if(<>asked_for->IsEmpty()) {
+					return AiTranscript->Failed(AiStatus->Kind->UNSUPPORTED, "the gemini transcriber gives no timestamps: nothing was sent");
+				};
+			};
 
 			options := AiOptions->New();
 			if(request->HasTemperature()) {
@@ -2122,9 +2352,40 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			if(request->HasSeed()) {
 				options->SetSeed(request->GetSeed());
 			};
+			extra := AiJs->Object();
 			names := request->GetNames();
 			each(i : names) {
-				options->Set(names->Get(i), request->Get(names->Get(i)));
+				name := AiSpeechWire->Canonical(names->Get(i));
+				# the instruction says these (Instruction), and the generation configuration holds the next two
+				if(name->Equals("temperature")) {
+					number := AiSpeechWire->Number(request->Get(name));
+					if(number = Nil) {
+						return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the temperature is not a number: nothing was sent");
+					};
+					options->SetTemperature(number->GetFloat());
+				}
+				else if(name->Equals("seed")) {
+					number := AiSpeechWire->Number(request->Get(name));
+					good := number <> Nil;
+					if(good) {
+						good := number->IsWholeInt();
+					};
+					if(<>good) {
+						return AiTranscript->Failed(AiStatus->Kind->CONFIG, "the seed is not a whole number: nothing was sent");
+					};
+					options->SetSeed(number->GetInt());
+				}
+				else if(<>name->Equals("language") & <>name->Equals("keywords") & <>name->Equals("prompt")) {
+					extra := AiSpeechWire->Folded(extra, request->Spelled(name), request->Get(name));
+				};
+			};
+			# each member once, however it was spelled; "generationConfig" is the adapter's own, which holds the
+			# temperature and the seed
+			members := extra->GetNames();
+			each(i : members) {
+				member := members->Get(i);
+				written := AiSpeechWire->Canonical(member)->Equals("generation_config") ? "generationConfig" : member;
+				options->Set(written, extra->Get(member));
 			};
 
 			instruction := Instruction(request);
@@ -2133,6 +2394,12 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			parts->AddBack(request->GetAudio()->ToPart());
 			conversation := AiConversation->New();
 			conversation->AddUserParts(parts);
+
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, exposed);
+			};
 
 			model := GeminiModel->New(@model, @key);
 			model->SetEndpoint(endpoint);
@@ -2155,8 +2422,8 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 				if(text <> Nil) {
 					made->SetText(text->Trim());
 				};
-				if(request->GetLanguage() <> Nil) {
-					made->SetLanguage(request->GetLanguage(), false);
+				if(request->SentLanguage() <> Nil) {
+					made->SetLanguage(request->SentLanguage(), false);
 				};
 				made->SetRaw(reply->GetRaw());
 			};
@@ -2233,25 +2500,21 @@ heard := transcriber->Transcribe(AiAudio->Load("call.wav"));
 
 			form := AiForm->New();
 			form->Add("model", @model);
-			if(request->GetLanguage() <> Nil) {
-				form->Add("language", request->GetLanguage());
-			};
-			if(request->GetPrompt() <> Nil) {
-				form->Add("prompt", request->GetPrompt());
-			};
-			if(request->HasTemperature()) {
-				form->Add("temperature", request->GetTemperature()->ToString());
-			};
-			names := request->GetNames();
-			each(i : names) {
-				form->Add(names->Get(i), request->Get(names->Get(i)));
+			many := AiSpeechWire->Write(form, request, "language");
+			if(many <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, "{$@model} takes one {$many}: nothing was sent");
 			};
 			form->File("file", request->GetAudio());
 
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiTranscript->Failed(AiStatus->Kind->CONFIG, exposed);
+			};
+
 			rest := AiRest->New(endpoint, "the Ollama server", "OLLAMA_API_KEY", Nil, Nil, "ollama.com", "Authorization")->Carry(key);
 			sent := rest->Send("POST", "/v1/audio/transcriptions", form->ToByteArray(), form->ContentType());
-			format := AiJs->Text(request->Get("response_format"));
-			return AiSpeechWire->Heard(rest, sent, request, format, @model);
+			return AiSpeechWire->Heard(rest, sent, request, form, @model);
 		}
 
 		method : private : Target() ~ AiEndpoint {
@@ -2335,8 +2598,7 @@ said := synthesizer->Speak("Good morning.");
 			if(request->GetInstructions() <> Nil) {
 				body->Insert("instructions", request->GetInstructions());
 			};
-			AiSpeechWire->Merge(body, request);
-			return body;
+			return AiSpeechWire->Merge(body, request);
 		}
 
 		#~
@@ -2351,7 +2613,7 @@ said := synthesizer->Speak("Good morning.");
 			if(unfit <> Nil) {
 				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$unfit}: nothing was sent");
 			};
-			if(request->HasSpeed()) {
+			if(request->HasSpeed() & request->Get("speed") = Nil) {
 				if(request->GetSpeed() < 0.25 | request->GetSpeed() > 4.0) {
 					return AiSpeech->Failed(AiStatus->Kind->CONFIG, "OpenAI's speed is 0.25 to 4: nothing was sent");
 				};
@@ -2360,12 +2622,18 @@ said := synthesizer->Speak("Good morning.");
 				return AiSpeech->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "api.openai.com", "OPENAI_API_KEY", "openai_api_key.dat"));
 			};
 
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, exposed);
+			};
+
 			rest := AiRest->New(endpoint, "the OpenAI API", "OPENAI_API_KEY", Nil, Nil, "api.openai.com", "Authorization")->Carry(key);
 			body := BuildBody(request);
 			sent := rest->Send("POST", "/audio/speech", body->ToString()->ToByteArray(), "application/json");
-			made := AiSpeechWire->Spoken(rest, sent, request->GetFormat() ?? "wav");
+			made := AiSpeechWire->Spoken(rest, sent, AiSpeechWire->Format(body, request->GetFormat() ?? "wav"), AiSpeechWire->AskedRate(body));
 			if(made->IsOk()) {
-				made->SetVoice(request->GetVoice() ?? "alloy");
+				made->SetVoice(AiSpeechWire->Voice(body));
 				made->SetServed(@model, Nil);
 			};
 			return made;
@@ -2442,10 +2710,15 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 			content := AiJs->Object();
 			content->Insert("type", "text");
 			content->Insert("text", request->GetText());
-			if(request->GetInstructions() <> Nil) {
+			# what Set gives under a typed setting's name goes where the typed one does
+			instructions := request->Get("instructions");
+			if(instructions = Nil & request->GetInstructions() <> Nil) {
+				instructions := JsonElement->New(request->GetInstructions());
+			};
+			if(instructions <> Nil) {
 				style := AiJs->Object();
 				style->Insert("type", "speech_metadata");
-				style->Insert("style", request->GetInstructions());
+				style->Insert("style", instructions);
 				annotations := AiJs->Array();
 				annotations->Add(style);
 				content->Insert("annotations", annotations);
@@ -2474,12 +2747,19 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 			audio->Insert("mime_type", mime_type);
 
 			voice := AiJs->Object();
-			voice->Insert("voice", request->GetVoice() ?? "Kore");
+			speaker := request->Get("voice");
+			if(speaker = Nil) {
+				speaker := JsonElement->New(request->GetVoice() ?? "Kore");
+			};
+			voice->Insert("voice", speaker);
 			voices := AiJs->Array();
 			voices->Add(voice);
 			config := AiJs->Object();
 			config->Insert("speech_config", voices);
-			if(request->HasSeed()) {
+			if(request->Get("seed") <> Nil) {
+				config->Insert("seed", request->Get("seed"));
+			}
+			else if(request->HasSeed()) {
 				config->Insert("seed", request->GetSeed());
 			};
 
@@ -2489,8 +2769,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 			body->Insert("response_format", audio);
 			body->Insert("generation_config", config);
 			body->Insert("store", JsonElement->New(JsonElement->JsonType->FALSE));
-			AiSpeechWire->Merge(body, request);
-			return body;
+			return AiSpeechWire->Merge(body, request, ["voice", "seed", "instructions"]);
 		}
 
 		#~
@@ -2506,7 +2785,13 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$unfit}: nothing was sent");
 			};
 			format := request->GetFormat() ?? "wav";
-			if(format->Equals("aac") | format->Equals("flac")) {
+			# a media type given with Set is what is sent, so the typed format is not
+			said := request->Get("response_format");
+			named := said <> Nil;
+			if(AiJs->IsObject(said)) {
+				named := AiSpeechWire->Member(said, "mime_type") <> Nil;
+			};
+			if(<>named & (format->Equals("aac") | format->Equals("flac"))) {
 				return AiSpeech->Failed(AiStatus->Kind->UNSUPPORTED, "the gemini synthesizer does not make {$format}: nothing was sent");
 			};
 			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "generativelanguage.googleapis.com")) {
@@ -2523,17 +2808,25 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 				headers->AddBack(key);
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/interactions", headers, BuildBody(request), "the Gemini API", key, false, 600000, Nil);
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, exposed);
+			};
+
+			body := BuildBody(request);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/interactions", headers, body, "the Gemini API", key, false, 600000, Nil);
 			if(<>outcome->IsOk()) {
 				failed := AiSpeech->Failed(outcome->Failure()->GetKind(), outcome->GetError());
 				failed->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 				return failed;
 			};
 
-			made := AiSpeechWire->Interaction(outcome->GetJson(), format);
+			asked_rate := AiSpeechWire->AskedRate(body);
+			made := AiSpeechWire->Interaction(outcome->GetJson(), AiSpeechWire->MimeFormat(body, format), asked_rate);
 			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			if(made->IsOk()) {
-				made->SetVoice(request->GetVoice() ?? "Kore");
+				made->SetVoice(AiSpeechWire->SpeakerVoice(body));
 				made->SetServed(AiJs->Text(outcome->GetJson(), "model") ?? @model, AiJs->Text(outcome->GetJson(), "id"));
 			};
 			return made;
@@ -2598,8 +2891,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 				body->Insert("voice", request->GetVoice());
 			};
 			body->Insert("response_format", request->GetFormat() ?? "wav");
-			AiSpeechWire->Merge(body, request);
-			return body;
+			return AiSpeechWire->Merge(body, request);
 		}
 
 		#~
@@ -2615,16 +2907,22 @@ said := synthesizer->Speak("Hello from Objeck.");
 				return AiSpeech->Failed(AiStatus->Kind->CONFIG, "{$unfit}: nothing was sent");
 			};
 			format := request->GetFormat() ?? "wav";
-			if(<>(format->Equals("wav") | format->Equals("pcm"))) {
+			if(request->Get("response_format") = Nil & <>(format->Equals("wav") | format->Equals("pcm"))) {
 				return AiSpeech->Failed(AiStatus->Kind->UNSUPPORTED, "the ollama synthesizer makes wav or pcm, not {$format}: nothing was sent");
+			};
+
+			added := AiSpeechWire->Added(request);
+			exposed := AiSpeechWire->Exposed(endpoint, added);
+			if(exposed <> Nil) {
+				return AiSpeech->Failed(AiStatus->Kind->CONFIG, exposed);
 			};
 
 			rest := AiRest->New(endpoint, "the Ollama server", "OLLAMA_API_KEY", Nil, Nil, "ollama.com", "Authorization")->Carry(key);
 			body := BuildBody(request);
 			sent := rest->Send("POST", "/v1/audio/speech", body->ToString()->ToByteArray(), "application/json");
-			made := AiSpeechWire->Spoken(rest, sent, format);
+			made := AiSpeechWire->Spoken(rest, sent, AiSpeechWire->Format(body, format), AiSpeechWire->AskedRate(body));
 			if(made->IsOk()) {
-				made->SetVoice(request->GetVoice());
+				made->SetVoice(AiSpeechWire->Voice(body));
 				made->SetServed(@model, Nil);
 			};
 			return made;
@@ -2678,8 +2976,12 @@ said := synthesizer->Speak("Hello from Objeck.");
 	class : private : AiForm {
 		@body : ByteBuffer;
 		@boundary : String;
+		@names : Vector<String>;   # the text fields written, which the reply is read by
+		@values : Vector<String>;
 
 		New() {
+			@names := Vector->New()<String>;
+			@values := Vector->New()<String>;
 			@body := ByteBuffer->New();
 			boundary := String->New();
 			boundary->Append("----objeck");
@@ -2690,7 +2992,20 @@ said := synthesizer->Speak("Hello from Objeck.");
 			@boundary := boundary;
 		}
 
+		# what was written under a name
+		method : public : Values(name : String) ~ Vector<String> {
+			found := Vector->New()<String>;
+			each(i : @names) {
+				if(@names->Get(i)->Equals(name)) {
+					found->AddBack(@values->Get(i));
+				};
+			};
+			return found;
+		}
+
 		method : public : Add(name : String, value : String) ~ Nil {
+			@names->AddBack(name);
+			@values->AddBack(value);
 			head := String->New();
 			head->Append("--");
 			head->Append(@boundary);
@@ -2705,8 +3020,9 @@ said := synthesizer->Speak("Hello from Objeck.");
 		# a setting given as JSON: a text as it is, a list as one field for each entry, anything else as JSON
 		method : public : Add(name : String, value : JsonElement) ~ Nil {
 			if(AiJs->IsArray(value)) {
+				field := name->EndsWith("[]") ? name : "{$name}[]";
 				for(i := 0; i < value->Size(); i += 1;) {
-					Add("{$name}[]", AiJs->Text(value->Get(i)) ?? "");
+					Add(field, AiJs->Text(value->Get(i)) ?? "");
 				};
 				return;
 			};
@@ -2994,8 +3310,11 @@ said := synthesizer->Speak("Hello from Objeck.");
 				return false;
 			};
 			setting := field->StartsWith("set:");
+			if(setting) {
+				field := Canonical(field);
+			};
 			each(i : supports) {
-				if(field->Equals(supports[i]) | (setting & supports[i]->Equals("set"))) {
+				if(field->Equals(supports[i]) | (setting & supports[i]->Equals("set")) | (setting & field->Equals(Canonical(supports[i])))) {
 					return true;
 				};
 			};
@@ -3025,8 +3344,10 @@ said := synthesizer->Speak("Hello from Objeck.");
 				return "no speech model was named";
 			};
 			each(i : sent) {
-				if(Holds(names, sent[i])) {
-					return "Set can't replace '{$(sent[i])}', which the adapter sends";
+				each(j : names) {
+					if(Canonical(names->Get(j))->Equals(Canonical(sent[i]))) {
+						return "Set can't replace '{$(sent[i])}', which the adapter sends";
+					};
 				};
 			};
 			return Nil;
@@ -3040,21 +3361,435 @@ said := synthesizer->Speak("Hello from Objeck.");
 			return Sendable(model, request->GetNames(), sent);
 		}
 
-		# the settings added with Set, over what the adapter wrote
-		function : Merge(body : JsonElement, request : AiSpeechRequest) ~ Nil {
+		# the settings a transcribe request adds with Set, as one object
+		function : Added(request : AiTranscribeRequest) ~ JsonElement {
+			made := AiJs->Object();
 			names := request->GetNames();
 			each(i : names) {
-				name := names->Get(i);
-				body->Insert(name, request->Get(name));
+				made->Insert(names->Get(i), request->Get(names->Get(i)));
+			};
+			return made;
+		}
+
+		# the settings a request added with Set, by name
+		function : Added(request : AiSpeechRequest) ~ JsonElement {
+			made := AiJs->Object();
+			names := request->GetNames();
+			each(i : names) {
+				made->Insert(names->Get(i), request->Get(names->Get(i)));
+			};
+			return made;
+		}
+
+		# why what a request added with Set must not go to this endpoint, or Nil: a credential among it, at any
+		# depth, goes only where a key may go
+		function : Exposed(endpoint : AiEndpoint, added : JsonElement) ~ String {
+			refusal := AiKeys->Refusal(endpoint);
+			if(refusal = Nil) {
+				return Nil;
+			};
+			guessed := Vector->New()<String>;
+			return AiKeys->Known(AiKeys->Added(added, guessed), guessed) ? refusal : Nil;
+		}
+
+		# a field the adapter writes of what the request says, unless Set gave that field itself: then that one
+		# alone is sent
+		function : private : Field(form : AiForm, request : AiTranscribeRequest, name : String, value : String) ~ Nil {
+			if(request->Get(name) = Nil) {
+				form->Add(name, value);
 			};
 		}
 
+		# writes an upload's settings, the typed ones and what Set gave: this is what is sent, and Heard reads the
+		# reply by the form. A typed setting that Set names goes in the field the adapter writes for it,
+		# 'language' among them, however the program spelled it, and a field that takes one value is not sent
+		# several: then the setting is named in what is returned
+		function : Write(form : AiForm, request : AiTranscribeRequest, language : String) ~ String {
+			if(request->GetLanguage() <> Nil) {
+				Field(form, request, language, request->GetLanguage());
+			};
+			if(request->GetPrompt() <> Nil) {
+				Field(form, request, "prompt", request->GetPrompt());
+			};
+			keywords := request->GetKeywords();
+			each(i : keywords) {
+				Field(form, request, "keywords[]", keywords->Get(i));
+			};
+			if(request->HasTemperature()) {
+				Field(form, request, "temperature", request->GetTemperature()->ToString());
+			};
+			times := request->GetTimestamps();
+			# an empty list given with Set asks for no times, and so not for their format
+			given := request->Get("timestamp_granularities");
+			if(AiJs->IsArray(given)) {
+				if(given->Size() = 0) {
+					times := AiTranscribeRequest->Timestamps->NONE;
+				};
+			};
+			if(times <> AiTranscribeRequest->Timestamps->NONE) {
+				Field(form, request, "response_format", "verbose_json");
+				Field(form, request, "timestamp_granularities[]", "segment");
+				if(times = AiTranscribeRequest->Timestamps->WORD) {
+					Field(form, request, "timestamp_granularities[]", "word");
+				};
+			};
+
+			names := request->GetNames();
+			each(i : names) {
+				value := request->Get(names->Get(i));
+				field := request->Spelled(names->Get(i));
+				name := Canonical(names->Get(i));
+				one := false;
+				if(name->Equals("language")) {
+					field := language;
+					one := <>language->EndsWith("[]");
+				}
+				else if(name->Equals("prompt") | name->Equals("temperature") | name->Equals("response_format")) {
+					field := name;
+					one := true;
+				}
+				else if(name->Equals("keywords") | name->Equals("timestamp_granularities")) {
+					field := "{$name}[]";
+				};
+				if(one & AiJs->IsArray(value)) {
+					if(value->Size() <> 1) {
+						return name;
+					};
+					value := value->Get(0);
+				};
+				form->Add(field, value);
+			};
+			return Nil;
+		}
+
+		# a number given as one or as its text, or Nil
+		function : Number(value : JsonElement) ~ JsonElement {
+			if(AiJs->IsString(value)) {
+				value := System.Utility.StrictJson->Parse(value->GetString());
+			};
+			if(value = Nil) {
+				return Nil;
+			};
+			return value->GetType() = JsonElement->JsonType->NUMBER ? value : Nil;
+		}
+
+		# a server may quote what it was sent, in a failure or an answer: the credentials a request added with
+		# Set are struck from what came of it here, for every adapter. An error loses any of them, and an answer
+		# those the rule for an answer's words takes, so that one of fewer than 8 characters is left
+		function : Strike(made : AiTranscript, added : JsonElement) ~ Nil {
+			guessed := Vector->New()<String>;
+			found := AiKeys->Added(added, guessed);
+			if(<>found->IsEmpty()) {
+				made->Strike(found, AiWire->Handed(found, guessed));
+			};
+		}
+
+		function : Strike(made : AiSpeech, added : JsonElement) ~ Nil {
+			guessed := Vector->New()<String>;
+			found := AiKeys->Added(added, guessed);
+			if(<>found->IsEmpty()) {
+				made->Strike(found, AiWire->Handed(found, guessed));
+			};
+		}
+
+		function : Struck(text : String, secrets : Vector<String>) ~ String {
+			if(text <> Nil) {
+				each(i : secrets) {
+					text := Web.HTTP.WebCommon->Without(text, secrets->Get(i));
+				};
+			};
+			return text;
+		}
+
+		# the same of a JSON value, every string of it; Nil when what is left is not JSON
+		function : Struck(json : JsonElement, secrets : Vector<String>) ~ JsonElement {
+			if(json = Nil) {
+				return Nil;
+			};
+			written := json->ToString();
+			struck := Struck(written, secrets);
+			return struck->Equals(written) ? json : System.Utility.StrictJson->Parse(struck);
+		}
+
+		# the one spelling a name is known by: "mimeType" and "mime_type" are one, "sampleRate" and "sample_rate"
+		function : Canonical(name : String) ~ String {
+			made := String->New();
+			low := false;
+			each(i : name) {
+				c := name->Get(i);
+				if(low & c >= 'A' & c <= 'Z') {
+					made->Append('_');
+					made->Append((c->As(Int) - 'A'->As(Int) + 'a'->As(Int))->As(Char));
+					low := false;
+				}
+				else {
+					made->Append(c);
+					low := (c >= 'a' & c <= 'z') | (c >= '0' & c <= '9');
+				};
+			};
+			return made;
+		}
+
+		# a member of an object under any spelling of its name, or Nil. A body holds one (Folded)
+		function : Member(json : JsonElement, kind : String) ~ JsonElement {
+			if(<>AiJs->IsObject(json)) {
+				return Nil;
+			};
+			names := json->GetNames();
+			each(i : names) {
+				if(Canonical(names->Get(i))->Equals(kind)) {
+					return json->Get(names->Get(i));
+				};
+			};
+			return Nil;
+		}
+
+		# the format a body in OpenAI's form asks for, which Set may have said over the typed one, else 'typed'.
+		# The reply is read by it
+		function : Format(body : JsonElement, typed : String) ~ String {
+			format := Member(body, "response_format");
+			if(AiJs->IsObject(format)) {
+				media := MediaFormat(AiJs->Text(Member(format, "mime_type")));
+				format := Member(format, "type") ?? Member(format, "format");
+				if(media <> Nil) {
+					return media;
+				};
+			};
+			said := AiJs->Text(format);
+			if(said = Nil) {
+				return typed;
+			};
+			return said->ToLower();
+		}
+
+		# the same of a Gemini body, by the media type it asks for: in its response_format, else wherever else
+		# the body names an audio one
+		function : MimeFormat(body : JsonElement, typed : String) ~ String {
+			format := Member(body, "response_format");
+			said := AiJs->IsString(format) ? format->GetString() : AiJs->Text(Member(format, "mime_type"));
+			if(said = Nil) {
+				said := AudioUnder(body);
+			};
+			return MediaFormat(said) ?? typed;
+		}
+
+		# the format a media type names; one this library has no name for is left as it is, and then what the
+		# bytes show counts, else what was asked
+		function : private : MediaFormat(said : String) ~ String {
+			if(said = Nil) {
+				return Nil;
+			};
+			said := said->ToLower();
+			if(said->StartsWith("audio/wav")) {
+				return "wav";
+			};
+			if(said->StartsWith("audio/l16") | said->StartsWith("audio/pcm")) {
+				return "pcm";
+			};
+			if(said->StartsWith("audio/mp3") | said->StartsWith("audio/mpeg")) {
+				return "mp3";
+			};
+			if(said->StartsWith("audio/ogg") | said->StartsWith("audio/opus")) {
+				return "opus";
+			};
+			return said;
+		}
+
+		# an audio media type that a member of the body names, outside its input, or Nil
+		function : private : AudioUnder(json : JsonElement) ~ String {
+			if(AiJs->IsArray(json)) {
+				for(i := 0; i < json->Size(); i += 1;) {
+					found := AudioUnder(json->Get(i));
+					if(found <> Nil) {
+						return found;
+					};
+				};
+				return Nil;
+			};
+			if(<>AiJs->IsObject(json)) {
+				return Nil;
+			};
+			names := json->GetNames();
+			each(i : names) {
+				kind := Canonical(names->Get(i));
+				value := json->Get(names->Get(i));
+				if(kind->Equals("mime_type") | kind->Equals("response_mime_type")) {
+					said := AiJs->Text(value);
+					if(said <> Nil) {
+						if(said->ToLower()->StartsWith("audio/")) {
+							return said;
+						};
+					};
+				}
+				else if(<>kind->Equals("input")) {
+					found := AudioUnder(value);
+					if(found <> Nil) {
+						return found;
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# the voice a body in OpenAI's form asks for, a name or a custom voice's object with its "id", which
+		# Set may have said over the typed one; Nil when the body names none
+		function : Voice(body : JsonElement) ~ String {
+			voice := Member(body, "voice");
+			if(AiJs->IsString(voice)) {
+				return voice->GetString();
+			};
+			return AiJs->Text(voice, "id");
+		}
+
+		# the first speaker's voice of a Gemini body, or Nil when it names none
+		function : SpeakerVoice(body : JsonElement) ~ String {
+			speakers := Member(Member(body, "generation_config"), "speech_config");
+			if(AiJs->IsArray(speakers)) {
+				if(speakers->Size() > 0) {
+					return AiJs->Text(Member(speakers->Get(0), "voice"));
+				};
+			};
+			return Nil;
+		}
+
+		# the sample rate a body asks for, or 0: its response_format's, else the body's own, else one named
+		# anywhere outside its input. Headerless samples are read at it when the reply states no rate
+		function : AskedRate(body : JsonElement) ~ Int {
+			rate := RateIn(Member(body, "response_format"));
+			if(rate = 0) {
+				rate := RateIn(body);
+			};
+			if(rate = 0) {
+				rate := RateUnder(body);
+			};
+			return rate;
+		}
+
+		# the rate an object's own member names, a number or its text, or 0
+		function : private : RateIn(json : JsonElement) ~ Int {
+			kinds := ["sample_rate", "sample_rate_hertz"];
+			each(i : kinds) {
+				value := Member(json, kinds[i]);
+				rate := 0;
+				if(IsNumber(value)) {
+					rate := value->GetInt();
+				}
+				else if(AiJs->IsString(value)) {
+					rate := value->GetString()->ToInt();
+				};
+				if(rate > 0 & rate <= 1000000) {
+					return rate;
+				};
+			};
+			return 0;
+		}
+
+		function : private : RateUnder(json : JsonElement) ~ Int {
+			if(AiJs->IsArray(json)) {
+				for(i := 0; i < json->Size(); i += 1;) {
+					rate := RateUnder(json->Get(i));
+					if(rate > 0) {
+						return rate;
+					};
+				};
+				return 0;
+			};
+			if(<>AiJs->IsObject(json)) {
+				return 0;
+			};
+			rate := RateIn(json);
+			names := json->GetNames();
+			each(i : names) {
+				if(rate = 0 & <>Canonical(names->Get(i))->Equals("input")) {
+					rate := RateUnder(json->Get(names->Get(i)));
+				};
+			};
+			return rate;
+		}
+
+		# the settings added with Set, over what the adapter wrote
+		function : Merge(body : JsonElement, request : AiSpeechRequest) ~ JsonElement {
+			return Merge(body, request, Nil);
+		}
+
+		# the same but for 'placed', which the adapter has written elsewhere. Gives the body with them
+		function : Merge(body : JsonElement, request : AiSpeechRequest, placed : String[]) ~ JsonElement {
+			names := request->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				written := false;
+				if(placed <> Nil) {
+					each(j : placed) {
+						written := written | Canonical(name)->Equals(placed[j]);
+					};
+				};
+				if(<>written) {
+					body := Folded(body, request->Spelled(name), request->Get(name));
+				};
+			};
+			return body;
+		}
+
+		# 'into' with a member of the program's: an object given over an object joins it, member by member, the
+		# program's winning, and anything else takes its place. A camelCase name and its snake_case one are one
+		# member, at any depth, so that only one of each is sent, under the program's spelling
+		function : Folded(into : JsonElement, name : String, value : JsonElement) ~ JsonElement {
+			kind := Canonical(name);
+			held : JsonElement;
+			made := AiJs->Object();
+			names := into->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				if(Canonical(member)->Equals(kind)) {
+					held := into->Get(member);
+				}
+				else {
+					made->Insert(member, into->Get(member));
+				};
+			};
+			made->Insert(name, Joined(held, value));
+			return made;
+		}
+
+		function : private : Joined(held : JsonElement, value : JsonElement) ~ JsonElement {
+			if(AiJs->IsObject(value)) {
+				made := AiJs->IsObject(held) ? held : AiJs->Object();
+				names := value->GetNames();
+				each(i : names) {
+					made := Folded(made, names->Get(i), value->Get(names->Get(i)));
+				};
+				return made;
+			};
+			if(AiJs->IsArray(value)) {
+				made := AiJs->Array();
+				for(i := 0; i < value->Size(); i += 1;) {
+					made->Add(Joined(Nil, value->Get(i)));
+				};
+				return made;
+			};
+			return value;
+		}
+
 		# the transcript of an answer in OpenAI's form
-		function : Heard(rest : AiRest, sent : AiResult<AiData>, request : AiTranscribeRequest, format : String, model : String) ~ AiTranscript {
+		function : Heard(rest : AiRest, sent : AiResult<AiData>, request : AiTranscribeRequest, form : AiForm, model : String) ~ AiTranscript {
 			if(<>sent->IsOk()) {
 				failed := AiTranscript->Failed(sent->GetKind(), sent->GetError());
 				failed->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
 				return failed;
+			};
+
+			written := form->Values("response_format");
+			format := written->Size() = 1 ? written->Get(0) : Nil;
+			granularities := form->Values("timestamp_granularities[]");
+			# the one language that was sent, or Nil for none and for several
+			spoken := form->Values("language");
+			others := form->Values("languages[]");
+			each(i : others) {
+				spoken->AddBack(others->Get(i));
+			};
+			language : String;
+			if(spoken->Size() = 1) {
+				language := spoken->Get(0)->Trim()->Size() > 0 ? spoken->Get(0) : Nil;
 			};
 
 			body := sent->Get()->GetText();
@@ -3066,8 +3801,14 @@ said := synthesizer->Speak("Hello from Objeck.");
 			else if(format <> Nil & (AiJs->Same(format, "text") | AiJs->Same(format, "srt") | AiJs->Same(format, "vtt")) &
 					<>System.Utility.StrictJson->IsJsonObject(sent->Get()->GetData())) {
 				# the body is the transcript, unless it is the server's error
-				made := AiTranscript->New();
-				made->SetText(body);
+				# such a reply holds no times: Set can say this format over the one the times needed
+				if(<>granularities->IsEmpty() & body->Trim()->Size() > 0) {
+					wrong := "the reply has no segments, which were asked for";
+				}
+				else {
+					made := AiTranscript->New();
+					made->SetText(body);
+				};
 			}
 			else {
 				read := AiRest->Read(body);
@@ -3075,7 +3816,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 					wrong := read->GetError();
 				}
 				else {
-					made := Transcript(read->Get(), request);
+					made := Transcript(read->Get(), request->GetTimestamps(), granularities, language);
 				};
 			};
 			# the reply's own words can quote what was sent: a body labelled as audio is left as it came
@@ -3085,14 +3826,17 @@ said := synthesizer->Speak("Hello from Objeck.");
 			made->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
 			if(made->IsOk()) {
 				made->SetServed(made->GetModel() ?? model, made->GetId());
-				if(made->GetLanguage() = Nil & request->GetLanguage() <> Nil) {
-					made->SetLanguage(request->GetLanguage(), false);
+				if(made->GetLanguage() = Nil & language <> Nil) {
+					made->SetLanguage(language, false);
 				};
 			};
 			return made;
 		}
 
-		function : private : Transcript(json : JsonElement, request : AiTranscribeRequest) ~ AiTranscript {
+		# 'times' is what the program asked for, 'granularities' the times asked of the server, which the reply
+		# must hold, and 'asked' the one language sent
+		function : private : Transcript(json : JsonElement, times : AiTranscribeRequest->Timestamps, granularities : Vector<String>,
+				asked : String) ~ AiTranscript {
 			text := json->Get("text");
 			if(<>AiJs->IsString(text)) {
 				return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the reply has no text");
@@ -3114,7 +3858,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 			};
 			if(language <> Nil) {
 				# one that was asked for comes back as it was asked, not as something found
-				made->SetLanguage(language, request->GetLanguage() = Nil);
+				made->SetLanguage(language, asked = Nil);
 			};
 
 			usage := AiJs->Child(json, "usage");
@@ -3125,32 +3869,30 @@ said := synthesizer->Speak("Hello from Objeck.");
 			made->SetDurationMs(duration);
 			made->SetUsage(AiJs->IntOf(usage, "input_tokens"), AiJs->IntOf(usage, "output_tokens"));
 
-			times := request->GetTimestamps();
-			if(times <> AiTranscribeRequest->Timestamps->NONE) {
+			# times that were not sent for are kept when the reply holds them and the program asked
+			segments_sent := Holds(granularities, "segment");
+			if(segments_sent | times <> AiTranscribeRequest->Timestamps->NONE) {
 				segments := AiJs->Child(json, "segments");
-				if(<>AiJs->IsArray(segments)) {
-					# a server that left them out of a recording with nothing said left nothing out
-					if(made->GetText()->Trim()->Size() > 0) {
-						return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the reply has no segments, which were asked for");
-					};
-				}
-				else {
+				if(AiJs->IsArray(segments)) {
 					for(i := 0; i < segments->Size(); i += 1;) {
 						made->AddSegment(Segment(segments->Get(i), "text"));
 					};
+				}
+				# a server that left them out of a recording with nothing said left nothing out
+				else if(segments_sent & made->GetText()->Trim()->Size() > 0) {
+					return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the reply has no segments, which were asked for");
 				};
 			};
-			if(times = AiTranscribeRequest->Timestamps->WORD) {
+			words_sent := Holds(granularities, "word");
+			if(words_sent | times = AiTranscribeRequest->Timestamps->WORD) {
 				words := AiJs->Child(json, "words");
-				if(<>AiJs->IsArray(words)) {
-					if(made->GetText()->Trim()->Size() > 0) {
-						return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the reply has no words, whose times were asked for");
-					};
-				}
-				else {
+				if(AiJs->IsArray(words)) {
 					for(i := 0; i < words->Size(); i += 1;) {
 						made->AddWord(Segment(words->Get(i), "word"));
 					};
+				}
+				else if(words_sent & made->GetText()->Trim()->Size() > 0) {
+					return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the reply has no words, whose times were asked for");
 				};
 			};
 			return made;
@@ -3187,7 +3929,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 		}
 
 		# the audio of an answer whose body is the audio
-		function : Spoken(rest : AiRest, sent : AiResult<AiData>, format : String) ~ AiSpeech {
+		function : Spoken(rest : AiRest, sent : AiResult<AiData>, format : String, asked_rate : Int) ~ AiSpeech {
 			if(<>sent->IsOk()) {
 				failed := AiSpeech->Failed(sent->GetKind(), sent->GetError());
 				failed->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());
@@ -3211,8 +3953,21 @@ said := synthesizer->Speak("Hello from Objeck.");
 			else if(media_type->StartsWith("text/")) {
 				wrong := "the reply is text, not audio";
 			}
+			else if(format->Equals("pcm") & IsWav(data)) {
+				# a server that sent a file all the same: its samples, at the rate it says
+				whole := AiAudio->New("audio/wav", data);
+				audio := AiAudio->Pcm(whole->Samples(), whole->GetSampleRate(), whole->GetChannels());
+				if(audio = Nil) {
+					wrong := "the reply is not WAV audio";
+				};
+			}
 			else if(format->Equals("pcm")) {
-				audio := AiAudio->Pcm(data, 24000, 1);
+				# the rate the reply states, else the one asked for, else OpenAI's
+				rate := RateOf(media_type);
+				if(rate = 0) {
+					rate := asked_rate > 0 ? asked_rate : 24000;
+				};
+				audio := AiAudio->Pcm(data, rate, 1);
 				if(audio = Nil) {
 					wrong := "the reply is not 16-bit samples";
 				};
@@ -3230,7 +3985,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 			else {
 				sniffed := Sniffed(data);
 				if(sniffed = Nil) {
-					sniffed := Expected(format);
+					sniffed := Expected(format, media_type);
 				};
 				audio := AiAudio->New(sniffed, data);
 			};
@@ -3247,7 +4002,9 @@ said := synthesizer->Speak("Hello from Objeck.");
 			return made;
 		}
 
-		function : private : Expected(format : String) ~ String {
+		# the media type of a format whose bytes do not show one. 'said' is the reply's own, used for a format
+		# this library has no name for
+		function : private : Expected(format : String, said : String) ~ String {
 			if(format->Equals("mp3")) {
 				return "audio/mpeg";
 			};
@@ -3257,11 +4014,22 @@ said := synthesizer->Speak("Hello from Objeck.");
 			if(format->Equals("aac")) {
 				return "audio/aac";
 			};
-			return "audio/flac";
+			if(format->Equals("flac")) {
+				return "audio/flac";
+			};
+			if(format->StartsWith("audio/")) {
+				return format;
+			};
+			if(said <> Nil) {
+				if(said->StartsWith("audio/")) {
+					return said;
+				};
+			};
+			return "application/octet-stream";
 		}
 
 		# the audio of a Gemini interaction: the last audio content of its model output steps
-		function : Interaction(json : JsonElement, format : String) ~ AiSpeech {
+		function : Interaction(json : JsonElement, format : String, asked_rate : Int) ~ AiSpeech {
 			status := AiJs->Text(json, "status");
 			if(status <> Nil) {
 				if(<>status->Equals("completed")) {
@@ -3305,7 +4073,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 					};
 				}
 				else {
-					rate := Rate(found);
+					rate := Rate(found, asked_rate);
 					channels := AiJs->IntOf(found, "channels");
 					if(channels = 0) {
 						channels := 1;
@@ -3319,7 +4087,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 			else {
 				sniffed := Sniffed(data);
 				if(sniffed = Nil) {
-					sniffed := Expected(format);
+					sniffed := Expected(format, AiJs->Text(found, "mime_type"));
 				};
 				audio := AiAudio->New(sniffed, data);
 			};
@@ -3350,27 +4118,76 @@ said := synthesizer->Speak("Hello from Objeck.");
 		}
 
 		# the sample rate an audio content names, as a member or in its media type
-		function : private : Rate(content : JsonElement) ~ Int {
+		# the rate of a Gemini reply's samples: what it states, else what was asked for, else 24000
+		function : private : Rate(content : JsonElement, asked_rate : Int) ~ Int {
 			rate := AiJs->IntOf(content, "sample_rate");
 			if(rate > 0) {
 				return rate;
 			};
-			media_type := AiJs->Text(content, "mime_type");
-			if(media_type <> Nil) {
-				at := media_type->Find("rate=");
-				if(at > -1) {
-					rate := 0;
-					i := at + 5;
-					while(i < media_type->Size() & media_type->Get(i) >= '0' & media_type->Get(i) <= '9' & rate < 1000000) {
-						rate := rate * 10 + (media_type->Get(i)->As(Int) - '0'->As(Int));
-						i += 1;
+			rate := RateOf(AiJs->Text(content, "mime_type"));
+			if(rate > 0) {
+				return rate;
+			};
+			return asked_rate > 0 ? asked_rate : 24000;
+		}
+
+		# the "rate" parameter of a media type, as in "audio/pcm;rate=16000" or rate="16000", or 0. Only a
+		# parameter of that name: "bitrate" is another, and so is what a quoted value of another holds
+		function : private : RateOf(media_type : String) ~ Int {
+			if(media_type = Nil) {
+				return 0;
+			};
+			text := media_type->ToLower();
+			size := text->Size();
+			at := text->Find(';');
+			while(at > -1 & at < size) {
+				# past the ';', the name
+				at += 1;
+				name := String->New();
+				while(at < size & text->Get(at) <> '=' & text->Get(at) <> ';') {
+					name->Append(text->Get(at));
+					at += 1;
+				};
+				if(at < size & text->Get(at) = '=') {
+					at += 1;
+					while(at < size & text->Get(at) = ' ') {
+						at += 1;
 					};
-					if(rate > 0) {
+					value := String->New();
+					if(at < size & text->Get(at) = '"') {
+						# a quoted value ends at its quote, and may hold ';' and, after a '\', a quote
+						at += 1;
+						while(at < size & text->Get(at) <> '"') {
+							if(text->Get(at) = '\\' & at + 1 < size) {
+								at += 1;
+							};
+							value->Append(text->Get(at));
+							at += 1;
+						};
+						while(at < size & text->Get(at) <> ';') {
+							at += 1;
+						};
+					}
+					else {
+						while(at < size & text->Get(at) <> ';') {
+							value->Append(text->Get(at));
+							at += 1;
+						};
+					};
+					if(name->Trim()->Equals("rate")) {
+						value := value->Trim();
+						rate := 0;
+						for(i := 0; i < value->Size() & rate < 1000000; i += 1;) {
+							if(value->Get(i) < '0' | value->Get(i) > '9') {
+								return rate;
+							};
+							rate := rate * 10 + (value->Get(i)->As(Int) - '0'->As(Int));
+						};
 						return rate;
 					};
 				};
 			};
-			return 24000;
+			return 0;
 		}
 
 		# the bytes of base64 text, or Nil when it is not base64
@@ -3436,7 +4253,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 			if(names->Size() > 0) {
 				settings := AiJs->Object();
 				each(i : names) {
-					settings->Insert(names->Get(i), request->Get(names->Get(i)));
+					settings->Insert(request->Recorded(names->Get(i)), request->Get(names->Get(i)));
 				};
 				json->Insert("set", settings);
 			};
@@ -3459,7 +4276,7 @@ said := synthesizer->Speak("Hello from Objeck.");
 			if(names->Size() > 0) {
 				settings := AiJs->Object();
 				each(i : names) {
-					settings->Insert(names->Get(i), request->Get(names->Get(i)));
+					settings->Insert(request->Spelled(names->Get(i)), request->Get(names->Get(i)));
 				};
 				json->Insert("set", settings);
 			};

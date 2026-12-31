@@ -94,6 +94,8 @@ class LocalModelsSpeech {
 		Scenes(recognizer);
 		Options(recognizer);
 		Audio(recognizer);
+		Deadline(recognizer);
+		Limits(recognizer);
 		Shared(recognizer);
 		Identity(recognizer);
 		recognizer->Close();
@@ -318,6 +320,118 @@ class LocalModelsSpeech {
 		Says("closed audio", recognizer->Transcribe(audio, Nil)->GetError(), "not open");
 	}
 
+	# a deadline that passes while the decoder gives the last window's end token, or while the words are
+	# put together: there is nothing left to decode, and the call is late all the same
+	function : Deadline(recognizer : SpeechRecognizer) ~ Nil {
+		tokens := recognizer->Transcribe(Read("hi.wav"))->GetOutputTokens();
+		late := recognizer->Transcribe(Read("hi.wav"), Long()->SetExpireAfter(tokens));
+		Report("a deadline during the last token", <>late->IsOk() & late->GetFailure() = SpeechTranscript->Failure->TIMEOUT);
+		Says("and why it is late", late->GetError(), "deadline of 600000 ms");
+		whole := recognizer->Transcribe(Read("hi.wav"), Long()->SetExpireAfter(tokens + 1));
+		Report("no token past the last to be late after", whole->IsOk());
+		late := recognizer->Transcribe(Read("hi.wav"), Long()->SetExpireAtEnd());
+		Report("a deadline while the words are put together", <>late->IsOk() & late->GetFailure() = SpeechTranscript->Failure->TIMEOUT);
+		Says("and why that is late", late->GetError(), "deadline of 600000 ms");
+	}
+
+	function : Long() ~ SpeechOptions {
+		return SpeechOptions->New()->SetDeadlineMs(600000);
+	}
+
+	# a model's max_length holds a window's tokens, the prompt included: a transcript that reaches it
+	# before the model is done says so
+	function : Limits(recognizer : SpeechRecognizer) ~ Nil {
+		# a folder that is there is the program's, not the helper's to fill and remove
+		mine := "temp_speech_mine_{$Runtime->GetProcessId()}";
+		made := LeftAlone(mine);
+		Report("a folder of the test's own", made);
+		if(made) {
+			Directory->Create(mine);
+			writer := FileWriter->New("{$mine}/config.json");
+			writer->WriteString("theirs");
+			writer->Close();
+			filled := LeftAlone(mine);
+			kept := JsonParser->FileToText("{$mine}/config.json");
+			Report("and one that is there is not written or removed", <>filled & kept <> Nil & kept->Equals("theirs"));
+			File->Delete("{$mine}/config.json");
+			Directory->Delete(mine);
+		};
+
+		heard := recognizer->Transcribe(Read("hi.wav"));
+		Same("a finished transcript", heard->GetStopReason(), "end");
+		Report("a failure has no stop reason", recognizer->Transcribe("text"->ToByteArray())->GetStopReason() = Nil);
+
+		# 3 of 8 are the prompt: the end token is not reached, and the rest of the window is not read
+		short := Limited(8);
+		cut := short->Transcribe(Read("hi.wav"));
+		Report("cut off: the text is kept", cut->IsOk());
+		Same("cut off: text", cut->GetText(), "Hi!");
+		Same("cut off: stop reason", cut->GetStopReason(), "length");
+		words := Hear(short, Slots("abcdefghij", 0, Int->New[0]), SpeechOptions->New()->SetTimestamps(false));
+		Report("cut off without timestamps: words are lost {$(words->GetText())}", words->IsOk() & words->GetText()->Size() < 10);
+		Same("cut off without timestamps: stop reason", words->GetStopReason(), "length");
+		short->Close();
+
+		# 10 tokens after the prompt: the first window stops inside its second segment, which the next
+		# window reads again from where the first ended, so no word is lost
+		again := Limited(13);
+		runs := Hear(again, [0, 0, 0, 97, 35, 98, 0, 0, 116, 111, 32, 109, 101], SpeechOptions->New());
+		Same("read again: text", runs->GetText(), "a*bto me");
+		Report("read again: two windows {$(runs->GetWindows())}", runs->GetWindows() = 2);
+		Same("read again: stop reason", runs->GetStopReason(), "end");
+		again->Close();
+	}
+
+	# makes a folder as a program would, sees that Limited makes no model in it, and removes it
+	function : LeftAlone(mine : String) ~ Bool {
+		if(Directory->Exists(mine) | File->Exists(mine)) {
+			return false;
+		};
+		Directory->Create(mine);
+		writer := FileWriter->New("{$mine}/config.json");
+		writer->WriteString("mine");
+		writer->Close();
+		made := Limited(8, mine);
+		Report("no model is made in a folder that is there", made = Nil);
+		kept := JsonParser->FileToText("{$mine}/config.json");
+		Report("which is left alone", kept <> Nil & kept->Equals("mine"));
+		File->Delete("{$mine}/config.json");
+		Directory->Delete(mine);
+		return true;
+	}
+
+	# the tiny model with another max_length
+	function : Limited(max_length : Int) ~ SpeechRecognizer {
+		return Limited(max_length, "temp_speech_limit_{$Runtime->GetProcessId()}_{$max_length}");
+	}
+
+	# in a folder made here and removed here: one that is there already is left alone, and Nil given
+	function : Limited(max_length : Int, folder : String) ~ SpeechRecognizer {
+		if(Directory->Exists(folder) | File->Exists(folder)) {
+			return Nil;
+		};
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "preprocessor_config.json",
+			"tokenizer.json", "tokenizer_config.json"];
+		Directory->Create(folder);
+		Directory->Create("{$folder}/onnx");
+		each(i : names) {
+			File->Copy("data/whisper/{$(names[i])}", "{$folder}/{$(names[i])}");
+		};
+		generation := JsonParser->FileToText("data/whisper/generation_config.json");
+		writer := FileWriter->New("{$folder}/generation_config.json");
+		writer->WriteString(generation->ReplaceAll("\"max_length\": 448", "\"max_length\": {$max_length}"));
+		writer->Close();
+		# the model is read whole at the open, so the folder can go
+		made := SpeechRecognizer->New(folder);
+		File->Delete("{$folder}/generation_config.json");
+		each(i : names) {
+			File->Delete("{$folder}/{$(names[i])}");
+		};
+		Directory->Delete("{$folder}/onnx");
+		Directory->Delete(folder);
+		return made;
+	}
+
 	function : Shared(recognizer : SpeechRecognizer) ~ Nil {
 		one := Listener->New(recognizer);
 		two := Listener->New(recognizer);
@@ -419,6 +533,10 @@ class LocalModelsSpeech {
 		Refused("a file", SpeechRecognizer->New("data/whisper/config.json"), "is a file");
 
 		@temp := "temp_speech_model";
+		if(Directory->Exists(@temp) | File->Exists(@temp)) {
+			Report("temp_speech_model is there already, and is neither written nor removed", false);
+			return;
+		};
 		Directory->Create(@temp);
 		Directory->Create("{$@temp}/onnx");
 		leaving {
@@ -520,6 +638,7 @@ class LocalModelsSpeech {
 	}
 }
 
+# takes its time over one token
 # transcribes the same file several times
 class Listener from System.Concurrency.Thread {
 	@recognizer : SpeechRecognizer;

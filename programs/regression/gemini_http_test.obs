@@ -559,6 +559,38 @@ class GeminiHttpTest {
 		return element->ToString();
 	}
 
+	# a credential given with Set is a key: the services that send a request body hold it off plain http too.
+	# ".invalid" names no host, so nothing leaves here either way
+	function : TestSetOverHttp() ~ Nil {
+		"-- credentials given with Set over http"->PrintLine();
+		remote := AiEndpoint->New("http://gateway.invalid/v1beta")->SetRetries(0)->SetTimeoutMs(2000);
+		model := GeminiModel->New("m", Nil);
+		model->SetEndpoint(remote);
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("api_key", JsonElement->New("set-credential-over-http"));
+		counted := FileManager->Upload(remote, "batch.jsonl",
+			"{\"key\":\"a\",\"request\":{\"api_key\":\"set-credential-over-http\"}}\n"->ToByteArray(), "application/jsonl");
+		Check("a batch file with one is not uploaded", <>counted->IsOk() & counted->GetError()->Has("over http"));
+		tokens := Models->CountTokens(remote, model, request);
+		Check("tokens are not counted with one", <>tokens->IsOk() & tokens->GetError()->Has("over http"));
+		requests := Vector->New()<AiRequest>;
+		requests->AddBack(request);
+		batch := GeminiBatch->Create(remote, model, "b", requests);
+		Check("nor a batch created", <>batch->IsOk() & batch->GetError()->Has("over http"));
+
+		# the count and the batch wrap a request: its conversation is still one there
+		conversation := AiConversation->New();
+		conversation->AddUser("look it up");
+		conversation->AddToolResult("call_1", "lookup", "{\"token\":\"a-tool-result-0001\"}", false);
+		said := AiRequest->New(conversation);
+		tokens := Models->CountTokens(remote, model, said);
+		Check("a conversation's tool result is counted", <>tokens->IsOk() & <>tokens->GetError()->Has("over http"));
+		requests := Vector->New()<AiRequest>;
+		requests->AddBack(said);
+		batch := GeminiBatch->Create(remote, model, "b", requests);
+		Check("and batched", <>batch->IsOk() & <>batch->GetError()->Has("over http"));
+	}
+
 	function : Check(name : String, ok : Bool) ~ Nil {
 		if(ok) {
 			"  [PASS] {$name}"->PrintLine();
@@ -824,6 +856,7 @@ class GeminiHttpTest {
 		TestUploadEchoes();
 		TestShortGrants();
 		TestBatch();
+		TestSetOverHttp();
 		TestSentInErrors();
 		TestFileSearch();
 		TestWebhooks();

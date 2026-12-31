@@ -75,6 +75,11 @@ class Stub from Thread {
 		@replies->AddBack(Reply->New(code, type, body));
 	}
 
+	# drops the replies no call took, as when a call was refused before it was sent
+	method : public : Clear() ~ Nil {
+		@next := @replies->Size();
+	}
+
 	method : public : Count() ~ Int {
 		return @seen->Size();
 	}
@@ -161,6 +166,22 @@ class AiSpeechTest {
 		Keys();
 		Recording();
 		Secrets();
+		Credentials();
+		Overrides();
+		Reported();
+		Nested();
+		Cleartext();
+		Recorded();
+		Strictness();
+		Shapes();
+		Rates();
+		Replaced();
+		Alike();
+		Spellings();
+		Table();
+		Effective();
+		AsRecorded();
+		Adapters();
 
 		Directory->Delete("ai_speech_test.tmp");
 		if(@failures = 0) {
@@ -807,5 +828,1372 @@ class AiSpeechTest {
 		# for the report: the times are not part of the verdict
 		"  call and record {$recorded} ms, save {$saved} ms, load {$loaded} ms, replay {$replayed} ms"->ErrorLine();
 		File->Delete(path);
+	}
+
+	# a credential the program gave with Set is not written to the log, however the server sends it back
+	function : Credentials() ~ Nil {
+		"-- credentials given with Set"->PrintLine();
+		path := "ai_speech_test.tmp/credentials.log";
+		secret := "fake-gateway-cccccccccccc";
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+
+		kinds := ["plain", "base64", "nested"];
+		each(i : kinds) {
+			leak := secret;
+			if(i = 1) {
+				leak := Base64("user:{$secret}"->ToByteArray());
+			};
+			request := AiSpeechRequest->New("hi")->SetFormat("mp3");
+			if(i = 2) {
+				gateway := JsonElement->New(JsonElement->JsonType->OBJECT);
+				gateway->Insert("token", secret);
+				request->Set("gateway", gateway);
+			}
+			else {
+				request->Set("api_key", JsonElement->New(secret));
+			};
+
+			log := AiLog->New();
+			synthesizer->SetLog(log);
+			speech := Held(leak);
+			@stub->Push(200, "audio/mpeg", speech);
+			said := synthesizer->Speak(request);
+			Check("the speech is given ({$(kinds[i])})", said->IsOk() & Equal(said->GetAudio()->GetData(), speech), said->GetError());
+			log->Save(path);
+			text := FileReader->ReadFile(path);
+			Check("but the echoed credential is not kept ({$(kinds[i])})", <>Has(text, "\"audio\"") & Has(text, "\"marked\"") & <>Has(text, secret));
+			speaks := AiModels->OpenSynthesizer("replay:{$path}");
+			again := speaks->Speak(request);
+			Check("and the replay says why ({$(kinds[i])})", again->GetKind() = AiStatus->Kind->CONFIG & Has(again->GetError(), "secret"), again->GetError());
+		};
+
+		# speech that does not hold the credential is kept, and the call replays with it
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		speech := Held("nothing to hide");
+		@stub->Push(200, "audio/mpeg", speech);
+		request := AiSpeechRequest->New("hi")->SetFormat("mp3")->Set("api_key", JsonElement->New(secret));
+		synthesizer->Speak(request);
+		log->Save(path);
+		text := FileReader->ReadFile(path);
+		speaks := AiModels->OpenSynthesizer("replay:{$path}");
+		again := speaks->Speak(request);
+		Check("speech without it is kept", <>Has(text, secret) & again->IsOk() & Equal(again->GetAudio()->GetData(), speech), again->GetError());
+
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+		said := synthesizer->Speak(request);
+		Check("an error does not quote it", <>said->IsOk() & <>Has(said->GetError(), secret), said->GetError());
+
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		log := AiLog->New();
+		transcriber->SetLog(log);
+		asked := AiTranscribeRequest->New(Clip())->Set("api_key", JsonElement->New(secret));
+		Push("application/json", "{\"text\":\"your key is {$secret}\"}");
+		heard := transcriber->Transcribe(asked);
+		# as from a body in JSON, where an answer is struck of what the call sent
+		Check("the transcript does not quote it", heard->IsOk() & Has(heard->GetText(), "your key is") & <>Has(heard->GetText(), secret), heard->GetError());
+		log->Save(path);
+		text := FileReader->ReadFile(path);
+		Check("and logged without the credential", Has(text, "your key is") & <>Has(text, secret));
+		hears := AiModels->OpenTranscriber("replay:{$path}");
+		heard := hears->Transcribe(asked);
+		Check("and replays", heard->IsOk() & Has(heard->GetText(), "your key is"), heard->GetError());
+
+		transcriber->SetLog(Nil);
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+		heard := transcriber->Transcribe(asked);
+		Check("nor does a transcriber's error", <>heard->IsOk() & <>Has(heard->GetError(), secret), heard->GetError());
+		File->Delete(path);
+	}
+
+	# WAV audio with a text after it
+	function : Held(text : String) ~ Byte[] {
+		head := AiAudio->Pcm(Samples(600), 24000, 1)->ToWav();
+		held := text->ToByteArray();
+		speech := Byte->New[head->Size() + held->Size()];
+		Runtime->Copy(speech, 0, head, 0, head->Size());
+		Runtime->Copy(speech, head->Size(), held, 0, held->Size());
+		return speech;
+	}
+
+	# the reply is read as what was asked of the server, also when Set says it over a typed setting
+	function : Overrides() ~ Nil {
+		"-- Set over a typed setting"->PrintLine();
+		@stub->Clear();
+		synthesizers := Vector->New()<AiSynthesizer>;
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		synthesizers->AddBack(openai);
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		synthesizers->AddBack(ollama);
+
+		each(i : synthesizers) {
+			synthesizer := synthesizers->Get(i);
+			name := synthesizer->GetName();
+			@stub->Push(200, "audio/wav", Wav());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm")->Set("response_format", JsonElement->New("wav")));
+			Check("wav set over pcm is wav ({$name})", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/wav")
+				& Equal(said->GetAudio()->GetData(), Wav()), Described(said));
+			@stub->Push(200, "audio/pcm", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("response_format", JsonElement->New("pcm")));
+			Check("pcm set over wav is samples ({$name})", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/pcm")
+				& Equal(said->GetAudio()->GetData(), Samples(600)), Described(said));
+			@stub->Push(200, "audio/mpeg", "ID3 and the rest of a file"->ToByteArray());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("response_format", JsonElement->New("mp3")));
+			Check("mp3 set over wav is mp3 ({$name})", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/mpeg"), Described(said));
+			@stub->Push(200, "audio/basic", "mu-law samples"->ToByteArray());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("response_format", JsonElement->New("ulaw")));
+			Check("a format of the server's own keeps its type ({$name})", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/basic"), Described(said));
+		};
+
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		mp3 := Base64("ID3 and the rest of a file"->ToByteArray());
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$mp3}\"}]}]}");
+		format := JsonElement->New(JsonElement->JsonType->OBJECT);
+		format->Insert("type", "audio");
+		format->Insert("mime_type", "audio/mp3");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat("wav")->Set("response_format", format));
+		Check("mp3 set over wav is mp3 (gemini)", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/mpeg"), Described(said));
+
+		# the typed format is checked only when it is the one sent
+		@stub->Clear();
+		@stub->Push(200, "audio/wav", Wav());
+		said := ollama->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3")->Set("response_format", JsonElement->New("wav")));
+		Check("wav set over mp3 is sent (ollama)", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/wav"), Described(said));
+		said := ollama->Speak(AiSpeechRequest->New("hi")->SetFormat("mp3"));
+		Check("mp3 alone is not (ollama)", said->GetKind() = AiStatus->Kind->UNSUPPORTED, Described(said));
+		format := JsonElement->New(JsonElement->JsonType->OBJECT);
+		format->Insert("type", "audio");
+		format->Insert("mime_type", "audio/wav");
+		raw := Base64(Wav());
+		kinds := ["aac", "flac"];
+		each(i : kinds) {
+			Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$raw}\"}]}]}");
+			said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat(kinds[i])->Set("response_format", format));
+			Check("wav set over {$(kinds[i])} is sent (gemini)", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/wav"), Described(said));
+			said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat(kinds[i]));
+			Check("{$(kinds[i])} alone is not (gemini)", said->GetKind() = AiStatus->Kind->UNSUPPORTED, Described(said));
+		};
+
+		@stub->Clear();
+		transcriber := OpenAITranscriber->New("whisper-1", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		Push("text/plain", "words with no times");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->Set("response_format", JsonElement->New("text")));
+		Check("times asked for and text set over them fails", heard->GetKind() = AiStatus->Kind->PROTOCOL & Has(heard->GetError(), "segments"), heard->IsOk() ? heard->GetText() : heard->GetError());
+		Push("text/plain", "just words");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("response_format", JsonElement->New("text")));
+		Check("text without times is read", heard->IsOk() & Same(heard->GetText(), "just words"), heard->GetError());
+	}
+
+	# the voice and the rate a reply is said to have are those the body asked for, also when Set said them
+	function : Reported() ~ Nil {
+		"-- the voice and rate that were asked for"->PrintLine();
+		@stub->Clear();
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		synthesizers := Vector->New()<AiSynthesizer>;
+		synthesizers->AddBack(openai);
+		synthesizers->AddBack(ollama);
+
+		each(i : synthesizers) {
+			synthesizer := synthesizers->Get(i);
+			name := synthesizer->GetName();
+			@stub->Push(200, "audio/wav", Wav());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("voice", JsonElement->New("verse")));
+			Check("a voice given with Set is reported ({$name})", said->IsOk() & Same(said->GetVoice(), "verse"), said->GetVoice());
+			@stub->Push(200, "audio/wav", Wav());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetVoice("sage")->Set("voice", JsonElement->New("verse")));
+			Check("over the typed one too ({$name})", said->IsOk() & Same(said->GetVoice(), "verse"), said->GetVoice());
+			custom := JsonElement->New(JsonElement->JsonType->OBJECT);
+			custom->Insert("id", "voice_123");
+			@stub->Push(200, "audio/wav", Wav());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("voice", custom));
+			Check("a voice of one's own by its id ({$name})", said->IsOk() & Same(said->GetVoice(), "voice_123"), said->GetVoice());
+
+			@stub->Push(200, "audio/pcm", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm")->Set("sample_rate", JsonElement->New(16000)));
+			Check("samples at the rate Set asked for ({$name})", said->IsOk() & said->GetAudio()->GetSampleRate() = 16000, Rate(said));
+			@stub->Push(200, "audio/pcm;rate=8000", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm")->Set("sample_rate", JsonElement->New(16000)));
+			Check("the rate the reply states wins ({$name})", said->IsOk() & said->GetAudio()->GetSampleRate() = 8000, Rate(said));
+			@stub->Push(200, "audio/pcm", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm"));
+			Check("24 kHz when neither says ({$name})", said->IsOk() & said->GetAudio()->GetSampleRate() = 24000, Rate(said));
+			@stub->Push(200, "audio/pcm; bitrate=384000", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm"));
+			Check("a bit rate is not the sample rate ({$name})", said->IsOk() & said->GetAudio()->GetSampleRate() = 24000, Rate(said));
+			@stub->Push(200, "audio/L16; codec=pcm; Rate=8000", Samples(600));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm"));
+			Check("the rate among other parameters ({$name})", said->IsOk() & said->GetAudio()->GetSampleRate() = 8000, Rate(said));
+		};
+
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		raw := Base64(Samples(600));
+		reply := "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$raw}\"}]}]}";
+		speaker := JsonElement->New(JsonElement->JsonType->OBJECT);
+		speaker->Insert("voice", "Puck");
+		speakers := JsonElement->New(JsonElement->JsonType->ARRAY);
+		speakers->Add(speaker);
+		config := JsonElement->New(JsonElement->JsonType->OBJECT);
+		config->Insert("speech_config", speakers);
+		Push("application/json", reply);
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetVoice("Kore")->Set("generation_config", config));
+		Check("the voice of a configuration given with Set (gemini)", said->IsOk() & Same(said->GetVoice(), "Puck"), said->GetVoice());
+		format := JsonElement->New(JsonElement->JsonType->OBJECT);
+		format->Insert("type", "audio");
+		format->Insert("mime_type", "audio/l16");
+		format->Insert("sample_rate", 16000);
+		Push("application/json", reply);
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm")->Set("response_format", format));
+		Check("samples at the rate Set asked for (gemini)", said->IsOk() & said->GetAudio()->GetSampleRate() = 16000, Rate(said));
+	}
+
+	# a credential given with Set is one wherever it is in what was given, 'metadata' too: the server gets it all
+	function : Nested() ~ Nil {
+		"-- credentials inside objects given with Set"->PrintLine();
+		@stub->Clear();
+		path := "ai_speech_test.tmp/nested.log";
+		secret := "fake-gateway-dddddddddddd";
+		held := JsonElement->New(JsonElement->JsonType->OBJECT);
+		held->Insert("api_key", secret);
+
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		synthesizers := Vector->New()<AiSynthesizer>;
+		synthesizers->AddBack(openai);
+		synthesizers->AddBack(ollama);
+		each(i : synthesizers) {
+			synthesizer := synthesizers->Get(i);
+			name := synthesizer->GetName();
+			@stub->Clear();
+			log := AiLog->New();
+			synthesizer->SetLog(log);
+			speech := Held(secret);
+			@stub->Push(200, "audio/wav", speech);
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+			log->Save(path);
+			text := FileReader->ReadFile(path);
+			Check("speech that echoes it is not kept ({$name})", said->IsOk() & <>Has(text, "\"audio\"") & Has(text, "\"marked\"") & <>Has(text, secret), said->GetError());
+
+			synthesizer->SetLog(Nil);
+			@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+			Check("an error does not quote it ({$name})", <>said->IsOk() & <>Has(said->GetError(), secret), said->GetError());
+		};
+
+		@stub->Clear();
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		log := AiLog->New();
+		gemini->SetLog(log);
+		raw := Base64(Held(secret));
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$raw}\"}]}]}");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+		log->Save(path);
+		text := FileReader->ReadFile(path);
+		Check("speech that echoes it is not kept (gemini)", said->IsOk() & <>Has(text, "\"audio\"") & Has(text, "\"marked\"") & <>Has(text, secret), said->GetError());
+		gemini->SetLog(Nil);
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+		said := gemini->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+		Check("an error does not quote it (gemini)", <>said->IsOk() & <>Has(said->GetError(), secret), said->GetError());
+
+		@stub->Clear();
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		log := AiLog->New();
+		transcriber->SetLog(log);
+		asked := AiTranscribeRequest->New(Clip())->Set("metadata", held);
+		Push("application/json", "{\"text\":\"your key is {$secret}\"}");
+		heard := transcriber->Transcribe(asked);
+		Check("the transcript does not quote it", heard->IsOk() & Has(heard->GetText(), "your key is") & <>Has(heard->GetText(), secret), heard->GetError());
+		log->Save(path);
+		text := FileReader->ReadFile(path);
+		Check("and logged without the credential", Has(text, "your key is") & <>Has(text, secret));
+
+		listener := GeminiTranscriber->New("m", "test-key");
+		listener->SetEndpoint(Endpoint("/v1beta"));
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+		heard := listener->Transcribe(asked);
+		Check("nor does the gemini transcriber's error", <>heard->IsOk() & <>Has(heard->GetError(), secret), heard->GetError());
+		File->Delete(path);
+	}
+
+	# a credential given with Set goes where a key may go: not over http to another machine
+	function : Cleartext() ~ Nil {
+		"-- credentials given with Set over http"->PrintLine();
+		@stub->Clear();
+		far := AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		secret := JsonElement->New("fake-gateway-eeeeeeeeeeee");
+		held := JsonElement->New(JsonElement->JsonType->OBJECT);
+		held->Insert("api_key", secret);
+
+		transcribers := Vector->New()<AiTranscriber>;
+		openai := OpenAITranscriber->New("m", Nil);
+		openai->SetEndpoint(far);
+		transcribers->AddBack(openai);
+		ollama := OllamaTranscriber->New("m");
+		ollama->SetEndpoint(far);
+		transcribers->AddBack(ollama);
+		gemini := GeminiTranscriber->New("m", Nil);
+		gemini->SetEndpoint(far);
+		transcribers->AddBack(gemini);
+		each(i : transcribers) {
+			transcriber := transcribers->Get(i);
+			name := transcriber->GetName();
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("api_key", secret));
+			Check("a key is not sent ({$name} transcriber)", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", held));
+			Check("nor one inside an object ({$name} transcriber)", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip()));
+			Check("a call with none is tried ({$name} transcriber)", heard->GetKind() = AiStatus->Kind->TRANSPORT, Heard(heard));
+		};
+
+		synthesizers := Vector->New()<AiSynthesizer>;
+		speaks := OpenAISynthesizer->New("m", Nil);
+		speaks->SetEndpoint(far);
+		synthesizers->AddBack(speaks);
+		local := OllamaSynthesizer->New("m");
+		local->SetEndpoint(far);
+		synthesizers->AddBack(local);
+		says := GeminiSynthesizer->New("m", Nil);
+		says->SetEndpoint(far);
+		synthesizers->AddBack(says);
+		each(i : synthesizers) {
+			synthesizer := synthesizers->Get(i);
+			name := synthesizer->GetName();
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("api_key", secret));
+			Check("a key is not sent ({$name} synthesizer)", said->GetKind() = AiStatus->Kind->CONFIG & Has(said->GetError(), "over http"), Spoke(said));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+			Check("nor one inside an object ({$name} synthesizer)", said->GetKind() = AiStatus->Kind->CONFIG & Has(said->GetError(), "over http"), Spoke(said));
+			said := synthesizer->Speak(AiSpeechRequest->New("hi"));
+			Check("a call with none is tried ({$name} synthesizer)", said->GetKind() = AiStatus->Kind->TRANSPORT, Spoke(said));
+		};
+	}
+
+	function : Heard(heard : AiTranscript) ~ String {
+		return heard->IsOk() ? "it was sent and answered" : heard->GetError();
+	}
+
+	function : Spoke(said : AiSpeech) ~ String {
+		return said->IsOk() ? "it was sent and answered" : said->GetError();
+	}
+
+	# a setting is scanned for credentials whatever shape it has
+	function : Shapes() ~ Nil {
+		"-- credentials inside objects shaped like a schema"->PrintLine();
+		@stub->Clear();
+		path := "ai_speech_test.tmp/shapes.log";
+		secret := "fake-gateway-ffffffffffff";
+		held := JsonParser->TextToElement("{\"schema\":{\"type\":\"object\",\"api_key\":\"{$secret}\"}}");
+
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		log := AiLog->New();
+		openai->SetLog(log);
+		@stub->Push(200, "audio/wav", Held(secret));
+		said := openai->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+		log->Save(path);
+		text := FileReader->ReadFile(path);
+		Check("speech that echoes it is not kept (schema)", said->IsOk() & <>Has(text, "\"audio\"") & <>Has(text, secret), said->GetError());
+		openai->SetLog(Nil);
+		@stub->Push(401, "application/json", "{\"error\":{\"message\":\"bad key {$secret}\"}}"->ToByteArray());
+		said := openai->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+		Check("an error does not quote it (schema)", <>said->IsOk() & <>Has(said->GetError(), secret), said->GetError());
+
+		far := AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		ollama := OllamaTranscriber->New("m");
+		ollama->SetEndpoint(far);
+		heard := ollama->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", held));
+		Check("and it is not sent over http (schema)", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+
+		# the names in a schema's properties are no credentials
+		@stub->Clear();
+		described := JsonParser->TextToElement("{\"schema\":{\"type\":\"object\",\"properties\":{\"password\":{\"type\":\"string\",\"description\":\"the account phrase\"}},\"required\":[\"password\"]}}");
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		Push("application/json", "{\"text\":\"say the account phrase\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", described));
+		Check("a schema's description is left in a transcript", heard->IsOk() & Same(heard->GetText(), "say the account phrase"), Heard(heard));
+		heard := ollama->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", described));
+		Check("and a schema is sent over http", heard->GetKind() = AiStatus->Kind->TRANSPORT, Heard(heard));
+
+		# a credential given with Set is struck from whatever comes back, the raw reply too
+		@stub->Clear();
+		named := JsonElement->New(JsonElement->JsonType->OBJECT);
+		named->Insert("api_key", secret);
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		Push("application/json", "{\"status\":\"{$secret}\"}");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->Set("metadata", named));
+		Check("a status that echoes it is not quoted (gemini)", <>said->IsOk() & <>Has(said->GetError(), secret), said->IsOk() ? "answered" : said->GetError());
+		audio := Base64(Wav());
+		Push("application/json", "{\"status\":\"completed\",\"id\":\"{$secret}\",\"echo\":\"{$secret}\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->Set("metadata", named));
+		Check("nor kept in the raw reply (gemini)", said->IsOk() & said->GetRaw() <> Nil & <>Has(said->GetRaw()->ToString(), secret), said->GetError());
+		Check("nor in the reply's id (gemini)", said->IsOk() & <>Has(said->GetId(), secret), said->GetId());
+		Push("application/json", "{\"text\":\"heard\",\"note\":{\"status\":\"{$secret}\"},\"segments\":[{\"start\":0,\"end\":1,\"text\":\"it is {$secret}\"}]}");
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)->Set("metadata", held));
+		Check("a transcript's raw reply does not quote it", heard->IsOk() & heard->GetRaw() <> Nil & <>Has(heard->GetRaw()->ToString(), secret), Heard(heard));
+		Check("nor a segment", heard->IsOk() & heard->GetSegments()->Size() = 1 & <>Has(heard->GetSegments()->Get(0)->GetText(), secret), Heard(heard));
+		File->Delete(path);
+	}
+
+	# the rate of raw samples is the media type's "rate" parameter, quoted or not
+	function : Rates() ~ Nil {
+		"-- quoted parameters of a media type"->PrintLine();
+		@stub->Clear();
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		request := AiSpeechRequest->New("hi")->SetFormat("pcm");
+		@stub->Push(200, "audio/pcm; rate=\"16000\"", Samples(600));
+		said := synthesizer->Speak(request);
+		Check("a quoted rate", Same(Rate(said), "16000 Hz"), Rate(said));
+		@stub->Push(200, "audio/pcm; note=\"x;rate=48000\"; rate=16000", Samples(600));
+		said := synthesizer->Speak(request);
+		Check("not a rate inside a quoted value", Same(Rate(said), "16000 Hz"), Rate(said));
+		@stub->Push(200, "audio/pcm; note=\"a\\\";rate=48000\";Rate=\"8000\"", Samples(600));
+		said := synthesizer->Speak(request);
+		Check("nor after an escaped quote", Same(Rate(said), "8000 Hz"), Rate(said));
+	}
+
+	# a field or a member given with Set is the one sent, alone, and what was typed for it is not checked
+	function : Replaced() ~ Nil {
+		"-- Set in place of a typed setting"->PrintLine();
+		@stub->Clear();
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		synthesizers := Vector->New()<AiSynthesizer>;
+		synthesizers->AddBack(openai);
+		synthesizers->AddBack(ollama);
+		each(i : synthesizers) {
+			synthesizer := synthesizers->Get(i);
+			name := synthesizer->GetName();
+			@stub->Push(200, "audio/wav", Wav());
+			said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("bogus")->Set("response_format", JsonElement->New("wav")));
+			Check("a format that is not sent is not checked ({$name})", said->IsOk(), said->GetError());
+		};
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		audio := Base64(Wav());
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+		format := JsonParser->TextToElement("{\"type\":\"audio\",\"mime_type\":\"audio/wav\"}");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat("bogus")->Set("response_format", format));
+		Check("a format that is not sent is not checked (gemini)", said->IsOk(), said->GetError());
+
+		@stub->Push(200, "audio/wav", Wav());
+		said := openai->Speak(AiSpeechRequest->New("hi")->SetSpeed(9.0)->SetVoice(" ")->Set("speed", JsonElement->New(1.0))->Set("voice", JsonElement->New("alloy")));
+		Check("nor a speed or a voice", said->IsOk(), said->GetError());
+
+		transcriber := OpenAITranscriber->New("whisper-1", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->SEGMENT)
+			->Set("response_format", JsonElement->New("json")));
+		Check("one response_format is sent", Count(Sent(), "name=\"response_format\"") = 1 & Has(Sent(), "json") & <>Has(Sent(), "verbose_json"), Sent());
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetTemperature(2.0)->SetLanguage(" ")->SetPrompt("typed")
+			->Set("temperature", JsonElement->New("0.5"))->Set("language", JsonElement->New("fr"))->Set("prompt", JsonElement->New("said")));
+		sent := Sent();
+		Check("one temperature, language and prompt, those given with Set", heard->IsOk() & Count(sent, "name=\"temperature\"") = 1
+			& Count(sent, "name=\"language\"") = 1 & Count(sent, "name=\"prompt\"") = 1 & <>Has(sent, "typed"), Heard(heard));
+		Push("application/json", "{\"text\":\"plain\"}");
+		words := Vector->New()<String>;
+		words->AddBack("<typed>");
+		later := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		later->SetEndpoint(Endpoint("/v1"));
+		heard := later->Transcribe(AiTranscribeRequest->New(Clip())->SetKeywords(words)->Set("keywords[]", JsonElement->New("said")));
+		Check("and one keyword", heard->IsOk() & Count(Sent(), "name=\"keywords[]\"") = 1, Heard(heard));
+
+		local := OllamaTranscriber->New("m");
+		local->SetEndpoint(Endpoint(""));
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := local->Transcribe(AiTranscribeRequest->New(Clip())->SetPrompt("typed")->Set("prompt", JsonElement->New("said")));
+		Check("one prompt (ollama)", heard->IsOk() & Count(Sent(), "name=\"prompt\"") = 1, Heard(heard));
+	}
+
+	# a setting is one by its name, its "name[]" and a list alike; what is reported is what was sent
+	function : Alike() ~ Nil {
+		"-- one setting under each of its names"->PrintLine();
+		@stub->Clear();
+		later := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		later->SetEndpoint(Endpoint("/v1"));
+		words := JsonParser->TextToElement("[\"said\"]");
+		names := ["keywords", "keywords[]"];
+		each(i : names) {
+			@stub->Clear();
+			Push("application/json", "{\"text\":\"plain\"}");
+			typed := Vector->New()<String>;
+			typed->AddBack("<typed>");
+			heard := later->Transcribe(AiTranscribeRequest->New(Clip())->SetKeywords(typed)->Set(names[i], words));
+			sent := Sent();
+			name := names[i];
+			Check("a list under '{$name}' replaces the typed keywords", heard->IsOk() & <>Has(sent, "<typed>")
+				& Count(sent, "name=\"keywords[]\"") = 1 & <>Has(sent, "keywords[][]"), Heard(heard));
+		};
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->Set("language", JsonElement->New("fr")));
+		Check("a language given with Set goes in the model's own field", heard->IsOk() & Count(Sent(), "name=\"languages[]\"") = 1
+			& <>Has(Sent(), "name=\"language\"") & Has(Sent(), "fr"), Heard(heard));
+		Check("and the one reported", heard->IsOk() & heard->GetLanguage() <> Nil & Same(heard->GetLanguage(), "fr"), heard->GetLanguage());
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->Set("languages", JsonParser->TextToElement("[\"de\"]")));
+		Check("so is a list of one", heard->IsOk() & Count(Sent(), "name=\"languages[]\"") = 1 & heard->GetLanguage() <> Nil
+			& Same(heard->GetLanguage(), "de"), heard->GetLanguage());
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->Set("languages", JsonParser->TextToElement("[\"de\",\"fr\"]")));
+		Check("of several none is reported", heard->IsOk() & heard->GetLanguage() = Nil, heard->GetLanguage());
+
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		local := OllamaTranscriber->New("m");
+		local->SetEndpoint(Endpoint(""));
+		transcribers := Vector->New()<AiTranscriber>;
+		transcribers->AddBack(whisper);
+		transcribers->AddBack(local);
+		each(i : transcribers) {
+			transcriber := transcribers->Get(i);
+			name := transcriber->GetName();
+			@stub->Clear();
+			Push("application/json", "{\"text\":\"plain\"}");
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->Set("language", JsonElement->New("fr")));
+			Check("the language sent is reported ({$name})", heard->IsOk() & heard->GetLanguage() <> Nil & Same(heard->GetLanguage(), "fr"), heard->GetLanguage());
+		};
+
+		# audio/pcm is pcm, at the rate asked for
+		gemini := GeminiSynthesizer->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		audio := Base64(Samples(600));
+		@stub->Clear();
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+		format := JsonParser->TextToElement("{\"type\":\"audio\",\"mime_type\":\"audio/pcm\",\"sample_rate\":16000}");
+		said := gemini->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm")->Set("response_format", format));
+		Check("audio/pcm is raw samples at the rate asked for", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/pcm")
+			& said->GetAudio()->GetSampleRate() = 16000 & said->GetAudio()->ToWav() <> Nil, Described(said));
+
+		# what Set passes is looked through whole: a name a request's body has for its conversation, or a
+		# schema has for its definitions, hides nothing there
+		secret := "fake-gateway-hhhhhhhhhhhh";
+		far := AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		remote := OllamaTranscriber->New("m");
+		remote->SetEndpoint(far);
+		shapes := ["{\"properties\":{\"api_key\":[\"{$secret}\"]}}", "{\"input\":[{\"api_key\":\"{$secret}\"}]}",
+			"{\"properties\":{\"api_key\":\"{$secret}\"}}"];
+		each(i : shapes) {
+			held := JsonParser->TextToElement(shapes[i]);
+			heard := remote->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", held));
+			Check("a key in shape {$i} is not sent over http", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+			path := "ai_speech_test.tmp/alike.log";
+			openai := OpenAISynthesizer->New("m", "test-key");
+			openai->SetEndpoint(Endpoint("/v1"));
+			log := AiLog->New();
+			openai->SetLog(log);
+			@stub->Clear();
+			@stub->Push(200, "audio/wav", Held(secret));
+			said := openai->Speak(AiSpeechRequest->New("hi")->Set("metadata", held));
+			log->Save(path);
+			text := FileReader->ReadFile(path);
+			Check("speech that echoes it is not kept (shape {$i})", said->IsOk() & <>Has(text, "\"audio\"") & <>Has(text, secret), said->GetError());
+			File->Delete(path);
+		};
+	}
+
+	# however a program spells a typed setting with Set, the adapter writes the program's value where it writes
+	# that setting, and the later spelling replaces the earlier
+	function : Spellings() ~ Nil {
+		"-- the spellings of a setting"->PrintLine();
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		later := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		later->SetEndpoint(Endpoint("/v1"));
+		local := OllamaTranscriber->New("m");
+		local->SetEndpoint(Endpoint(""));
+		older := JsonParser->TextToElement("[\"old-hint\"]");
+		newer := JsonParser->TextToElement("[\"new-hint\"]");
+
+		firsts := ["keywords", "keywords[]"];
+		seconds := ["keywords[]", "keywords"];
+		each(i : firsts) {
+			@stub->Clear();
+			Push("application/json", "{\"text\":\"plain\"}");
+			request := AiTranscribeRequest->New(Clip())->Set(firsts[i], older)->Set(seconds[i], newer);
+			heard := later->Transcribe(request);
+			Check("the later spelling replaces the earlier ({$i})", heard->IsOk() & <>Has(Sent(), "old-hint")
+				& Count(Sent(), "new-hint") = 1 & Count(Sent(), "name=\"keywords[]\"") = 1, Heard(heard));
+			Check("and is found under either ({$i})", request->Get("keywords") <> Nil & request->Get("keywords[]") <> Nil
+				& request->GetNames()->Size() = 1);
+		};
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(AiTranscribeRequest->New(Clip())->Set("keywords", JsonElement->New("one-hint")));
+		Check("a single keyword goes in the keywords' field", heard->IsOk() & Count(Sent(), "name=\"keywords[]\"") = 1
+			& <>Has(Sent(), "name=\"keywords\""), Heard(heard));
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->SetTimestamps(AiTranscribeRequest->Timestamps->NONE)
+			->Set("prompt[]", JsonElement->New("first-words"))->Set("prompt", JsonElement->New("last-words")));
+		Check("one prompt, the later", heard->IsOk() & Count(Sent(), "name=\"prompt") = 1 & Has(Sent(), "last-words"), Heard(heard));
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->Set("prompt[]", JsonElement->New("only-words")));
+		Check("a scalar field spelled as a list is written as the adapter writes it", heard->IsOk()
+			& Count(Sent(), "name=\"prompt\"") = 1 & <>Has(Sent(), "name=\"prompt[]\""), Heard(heard));
+
+		transcribers := Vector->New()<AiTranscriber>;
+		transcribers->AddBack(whisper);
+		transcribers->AddBack(local);
+		each(i : transcribers) {
+			transcriber := transcribers->Get(i);
+			name := transcriber->GetName();
+			@stub->Clear();
+			Push("application/json", "{\"text\":\"plain\"}");
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->Set("languages", JsonParser->TextToElement("[\"de\"]")));
+			Check("'languages' goes in the field written as 'language' ({$name})", heard->IsOk() & Count(Sent(), "name=\"language\"") = 1
+				& <>Has(Sent(), "name=\"languages") & heard->GetLanguage() <> Nil & Same(heard->GetLanguage(), "de"), Heard(heard));
+			heard := transcriber->Transcribe(AiTranscribeRequest->New(Clip())->Set("languages", JsonParser->TextToElement("[\"de\",\"fr\"]")));
+			Check("a model that takes one language is not sent two ({$name})", heard->GetKind() = AiStatus->Kind->CONFIG
+				& Has(heard->GetError(), "one language"), Heard(heard));
+		};
+
+		# a reply is read by the format that was sent, a list of one among its spellings
+		@stub->Clear();
+		Push("text/plain", "plain words");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->Set("response_format", JsonParser->TextToElement("[\"text\"]")));
+		Check("a format given as a list of one is read as that format", heard->IsOk() & Same(heard->GetText(), "plain words")
+			& Count(Sent(), "name=\"response_format\"") = 1, Heard(heard));
+
+		# a lenient call keeps each setting as it was spelled
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->SetLenient(true)->SetTranslate(true)->Set("hints[]", JsonElement->New("one-hint")));
+		Check("a setting of the server's own keeps its spelling", heard->IsOk() & Count(Sent(), "name=\"hints[]\"") = 1, Heard(heard));
+
+		# Gemini writes these in its instruction and its configuration
+		gemini := GeminiTranscriber->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		@stub->Clear();
+		Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"heard\"}]},\"finishReason\":\"STOP\"}]}");
+		heard := gemini->Transcribe(AiTranscribeRequest->New(Clip())->SetLanguage("en")->SetPrompt("typed-words")->SetKeywords(["typed-hint"])
+			->SetTemperature(0.9)->Set("language", JsonElement->New("fr"))->Set("prompt", JsonElement->New("said-words"))
+			->Set("keywords", newer)->Set("temperature", JsonParser->TextToElement("0.25")));
+		body := SentJson();
+		instruction := At(body, "contents/0/parts/0/text");
+		Check("the instruction says what Set gave", heard->IsOk() & instruction <> Nil & Has(instruction, "'fr'") & Has(instruction, "said-words")
+			& Has(instruction, "new-hint") & <>Has(instruction, "typed") & <>Has(instruction, "'en'"), Heard(heard));
+		Check("and it goes nowhere else", At(body, "language") = Nil & At(body, "prompt") = Nil & At(body, "keywords") = Nil
+			& At(body, "temperature") = Nil & Same(At(body, "generationConfig/temperature"), "0.25"), Sent()->SubString(0, 200));
+		Check("the language reported is the one said", heard->IsOk() & heard->GetLanguage() <> Nil & Same(heard->GetLanguage(), "fr"), Heard(heard));
+
+		@stub->Clear();
+		Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"heard\"}]},\"finishReason\":\"STOP\"}]}");
+		heard := gemini->Transcribe(AiTranscribeRequest->New(Clip())->Set("temperature", JsonElement->New("0.5"))->Set("seed", JsonElement->New("11")));
+		Check("a number given as its text is that number (gemini)", heard->IsOk() & Same(At(SentJson(), "generationConfig/temperature"), "0.5")
+			& Same(At(SentJson(), "generationConfig/seed"), "11"), Heard(heard));
+		heard := gemini->Transcribe(AiTranscribeRequest->New(Clip())->Set("temperature", JsonElement->New("warm")));
+		Check("and other text is refused", heard->GetKind() = AiStatus->Kind->CONFIG, Heard(heard));
+
+		synthesizer := GeminiSynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1beta"));
+		@stub->Clear();
+		audio := Base64(Wav());
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetVoice("Kore")->SetSeed(1)->SetInstructions("loudly")
+			->Set("voice", JsonElement->New("Puck"))->Set("seed", JsonParser->TextToElement("7"))->Set("instructions", JsonElement->New("calmly")));
+		body := SentJson();
+		Check("a Gemini voice, seed and style given with Set go where the typed ones do", said->IsOk()
+			& Same(At(body, "generation_config/speech_config/0/voice"), "Puck") & Same(At(body, "generation_config/seed"), "7")
+			& Same(At(body, "input/0/content/0/annotations/0/style"), "calmly")
+			& At(body, "voice") = Nil & At(body, "seed") = Nil & At(body, "instructions") = Nil, Sent());
+		Check("and the voice is reported", said->IsOk() & Same(said->GetVoice(), "Puck"), said->IsOk() ? said->GetVoice() : said->GetError());
+
+		# a member of "properties" that is no schema is a credential under its name
+		secret := "fake-gateway-jjjjjjjjjjjj";
+		remote := OllamaTranscriber->New("m");
+		remote->SetEndpoint(AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000));
+		shapes := ["{\"properties\":{\"api_key\":{\"anyOf\":[{\"type\":\"string\",\"default\":\"{$secret}\"},{\"type\":\"null\"}]}}}",
+			"{\"properties\":{\"api_key\":{\"oneOf\":[{\"allOf\":[{\"const\":\"{$secret}\"}]}]}}}",
+			"{\"properties\":{\"api_key\":{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\",\"default\":\"{$secret}\"}}}}}",
+			"{\"properties\":{\"api_key\":{\"type\":\"array\",\"prefixItems\":[{\"default\":\"{$secret}\"}]}}}",
+			"{\"properties\":{\"api_key\":{\"value\":\"{$secret}\"}}}", "{\"properties\":{\"api_key\":{\"type\":\"string\",\"value\":\"{$secret}\"}}}",
+			"{\"properties\":{\"password\":{\"type\":\"string\",\"default\":\"{$secret}\"}}}", "{\"api_keys\":[\"{$secret}\"]}",
+			"{\"properties\":{\"api_key\":{\"items\":{\"value\":\"{$secret}\"}}}}", "{\"properties\":{\"api_key\":{\"x-value\":\"{$secret}\"}}}"];
+		each(i : shapes) {
+			heard := remote->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", JsonParser->TextToElement(shapes[i])));
+			Check("a key in value shape {$i} is not sent over http", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+		};
+		described := "{\"properties\":{\"password\":{\"description\":\"the account phrase\"},\"token\":{\"anyOf\":[{\"type\":\"string\"}]},\"api_key\":{}}}";
+		heard := remote->Transcribe(AiTranscribeRequest->New(Clip())->Set("metadata", JsonParser->TextToElement(described)));
+		Check("a schema without a type is sent", heard->GetKind() = AiStatus->Kind->TRANSPORT, Heard(heard));
+	}
+
+	# every name Set takes on a speech adapter, against what is sent, how the reply is read, and what a log tells
+	# apart: two requests that send something different are not each other's recording
+	function : Table() ~ Nil {
+		"-- every setting: sent, read and recorded"->PrintLine();
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		rows := ["{}", "{'language':'en'}", "{'set':[['language','de']]}", "{'language':'en','set':[['languages',['de']]]}",
+			"{'prompt':'p'}", "{'prompt':'p','set':[['prompt[]','q']]}", "{'temperature':0.5}", "{'temperature':0.5,'set':[['temperature',0.25]]}",
+			"{'times':'segment'}", "{'times':'word'}", "{'times':'word','set':[['timestamp_granularities',['segment']]]}",
+			"{'set':[['timestamp_granularities[]','word']]}", "{'times':'segment','set':[['response_format','json']]}",
+			"{'set':[['response_format',['text']]]}", "{'set':[['hints[]','billing']]}", "{'set':[['hints','billing']]}",
+			"{'set':[['hints',['billing','sales']]]}", "{'set':[['seed',3]]}", "{'set':[['keywords','k']]}",
+			"{'set':[['chunking_strategy',{'type':'server_vad'}]]}"];
+		wires := ["", "language=en", "language=de", "language=de",
+			"prompt=p", "prompt=q", "temperature=0.500000", "temperature=0.25",
+			"response_format=verbose_json|timestamp_granularities[]=segment",
+			"response_format=verbose_json|timestamp_granularities[]=segment|timestamp_granularities[]=word",
+			"response_format=verbose_json|timestamp_granularities[]=segment",
+			"timestamp_granularities[]=word", "timestamp_granularities[]=segment|response_format=json",
+			"response_format=text", "hints[]=billing", "hints=billing",
+			"hints[]=billing|hints[]=sales", "seed=3", "keywords[]=k",
+			"chunking_strategy={\"type\":\"server_vad\"}"];
+		Uploads(whisper, rows, wires);
+
+		later := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		later->SetEndpoint(Endpoint("/v1"));
+		rows := ["{}", "{'language':'en'}", "{'set':[['language','de']]}", "{'set':[['languages[]',['de','fr']]]}",
+			"{'keywords':['a','b']}", "{'keywords':['a'],'set':[['keywords','c']]}", "{'set':[['keywords[]',['a','b']]]}",
+			"{'prompt':'p'}", "{'temperature':0.5}", "{'set':[['response_format','text']]}", "{'set':[['include[]','logprobs']]}",
+			"{'set':[['include','logprobs']]}"];
+		wires := ["", "languages[]=en", "languages[]=de", "languages[]=de|languages[]=fr",
+			"keywords[]=a|keywords[]=b", "keywords[]=c", "keywords[]=a|keywords[]=b",
+			"prompt=p", "temperature=0.500000", "response_format=text", "include[]=logprobs",
+			"include=logprobs"];
+		Uploads(later, rows, wires);
+
+		local := OllamaTranscriber->New("m");
+		local->SetEndpoint(Endpoint(""));
+		rows := ["{}", "{'language':'en'}", "{'language':'en','set':[['language','de']]}", "{'prompt':'p'}", "{'set':[['prompt','q']]}",
+			"{'temperature':0.5}", "{'set':[['temperature','0.25']]}", "{'set':[['response_format','text']]}",
+			"{'set':[['timestamp_granularities',['word']]]}", "{'set':[['num_ctx',2048]]}", "{'set':[['num_ctx[]',2048]]}",
+			"{'set':[['eos_token','a']]}", "{'set':[['eos_token','b']]}"];
+		wires := ["", "language=en", "language=de", "prompt=p", "prompt=q",
+			"temperature=0.500000", "temperature=0.25", "response_format=text",
+			"timestamp_granularities[]=word", "num_ctx=2048", "num_ctx[]=2048",
+			"eos_token=a", "eos_token=b"];
+		Uploads(local, rows, wires);
+
+		gemini := GeminiTranscriber->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		rows := ["{}", "{'language':'en'}", "{'language':'en','set':[['language','de']]}", "{'set':[['languages',['de','fr']]]}",
+			"{'keywords':['a']}", "{'keywords':['a'],'set':[['keywords',['b']]]}", "{'prompt':'p'}", "{'prompt':'p','set':[['prompt','q']]}",
+			"{'temperature':0.5}", "{'temperature':0.5,'set':[['temperature',0.25]]}", "{'seed':1}", "{'seed':1,'set':[['seed','2']]}",
+			"{'temperature':0.5,'set':[['generation_config',{'seed':7}]]}",
+			"{'seed':1,'set':[['generationConfig',{'seed':8,'topK':3}]]}", "{'set':[['response_format','text']]}",
+			"{'set':[['timestamp_granularities',['word']]]}", "{'set':[['timestamp_granularities[]',['word']]]}",
+			"{'set':[['safetySettings',[]]]}"];
+		wires := ["generationConfig!", "contents/0/parts/0/text~'en'", "contents/0/parts/0/text~'de'|language!", "contents/0/parts/0/text~'de', 'fr'|languages!",
+			"contents/0/parts/0/text~here: a.", "contents/0/parts/0/text~here: b.|keywords!", "contents/0/parts/0/text~recording: p", "contents/0/parts/0/text~recording: q|prompt!",
+			"generationConfig/temperature=0.5", "generationConfig/temperature=0.25|temperature!", "generationConfig/seed=1", "generationConfig/seed=2|seed!",
+			"generationConfig/temperature=0.5|generationConfig/seed=7|generation_config!",
+			"generationConfig/seed=8|generationConfig/topK=3|generation_config!", "response_format=text",
+			"timestamp_granularities/0=word", "timestamp_granularities[]/0=word",
+			"safetySettings=[]"];
+		Gemini(gemini, rows, wires);
+
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		rows := ["{}", "{'voice':'ash'}", "{'voice':'ash','set':[['voice',{'id':'v1'}]]}", "{'instructions':'i'}", "{'instructions':'i','set':[['instructions','j']]}",
+			"{'speed':1.5}", "{'speed':1.5,'set':[['speed',2]]}", "{'format':'pcm'}", "{'format':'pcm','set':[['response_format','mp3']]}",
+			"{'set':[['seed',3]]}", "{'set':[['sample_rate',16000]]}", "{'set':[['voice[]','x']]}"];
+		wires := ["voice=alloy|response_format=wav", "voice=ash", "voice/id=v1", "instructions=i", "instructions=j",
+			"speed=1.5", "speed=2", "response_format=pcm", "response_format=mp3",
+			"seed=3", "sample_rate=16000", "voice[]=x|voice=alloy"];
+		Bodies(openai, rows, wires);
+
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		rows := ["{}", "{'voice':'ash'}", "{'set':[['voice','x']]}", "{'format':'pcm'}", "{'set':[['response_format','pcm']]}",
+			"{'set':[['speed',2]]}", "{'set':[['options',{'num_ctx':1}]]}"];
+		wires := ["voice!|response_format=wav", "voice=ash", "voice=x", "response_format=pcm", "response_format=pcm",
+			"speed=2", "options/num_ctx=1"];
+		Bodies(ollama, rows, wires);
+
+		google := GeminiSynthesizer->New("m", "test-key");
+		google->SetEndpoint(Endpoint("/v1beta"));
+		rows := ["{}", "{'voice':'Puck'}", "{'voice':'Puck','set':[['voice','Zephyr']]}", "{'instructions':'i'}", "{'instructions':'i','set':[['instructions','j']]}",
+			"{'seed':1}", "{'seed':1,'set':[['seed',2]]}", "{'format':'pcm'}", "{'format':'mp3','set':[['response_format',{'sample_rate':8000}]]}",
+			"{'set':[['response_format',{'mime_type':'audio/l16'}]]}", "{'set':[['voice','Puck'],['generation_config',{'seed':7}]]}",
+			"{'voice':'Puck','seed':1,'set':[['generationConfig',{'temperature':0.5}]]}",
+			"{'set':[['generation_config',{'speech_config':[{'voice':'Leda'}]}]]}", "{'set':[['store',true]]}", "{'set':[['sample_rate',16000]]}"];
+		at := "generation_config/speech_config/0/voice";
+		wires := ["{$at}=Kore|response_format/mime_type=audio/wav", "{$at}=Puck", "{$at}=Zephyr|voice!",
+			"input/0/content/0/annotations/0/style=i", "input/0/content/0/annotations/0/style=j|instructions!",
+			"generation_config/seed=1", "generation_config/seed=2|seed!", "response_format/mime_type=audio/l16",
+			"response_format/mime_type=audio/mp3|response_format/sample_rate=8000|response_format/type=audio",
+			"response_format/mime_type=audio/l16|response_format/type=audio", "{$at}=Puck|generation_config/seed=7",
+			"generationConfig/speech_config/0/voice=Puck|generationConfig/seed=1|generationConfig/temperature=0.5|generation_config!",
+			"{$at}=Leda", "store=true", "sample_rate=16000"];
+		Bodies(google, rows, wires);
+
+		# what is said of the reply is what was sent
+		audio := Base64(Wav());
+		@stub->Clear();
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+		said := google->Speak(Speech(JsonParser->TextToElement(Q("{'set':[['voice','Puck'],['generation_config',{'seed':7}]]}"))));
+		Check("the voice survives a generation_config of the program's", said->IsOk() & Same(said->GetVoice(), "Puck"), Described(said));
+		@stub->Clear();
+		said := google->Speak(Speech(JsonParser->TextToElement(Q("{'format':'flac','set':[['response_format',{'sample_rate':8000}]]}"))));
+		Check("a format gemini does not make is refused unless Set names another", said->GetKind() = AiStatus->Kind->UNSUPPORTED, Described(said));
+
+		@stub->Clear();
+		@stub->Push(200, "audio/wav", Wav());
+		said := openai->Speak(Speech(JsonParser->TextToElement(Q("{'voice':'ash','set':[['voice',{'name':'other'}]]}"))));
+		Check("a voice that was not sent is not reported", said->IsOk() & said->GetVoice() = Nil, said->IsOk() ? said->GetVoice() : said->GetError());
+
+		# the times required are those asked of the server
+		text := "{\"text\":\"some words\"}";
+		segments := "{\"text\":\"some words\",\"segments\":[{\"start\":0.0,\"end\":1.0,\"text\":\"some words\"}]}";
+		words := "{\"text\":\"some words\",\"words\":[{\"start\":0.0,\"end\":1.0,\"word\":\"some\"}]}";
+		Times("{'times':'word','set':[['timestamp_granularities',['segment']]]}", segments, true, 1, 0);
+		Times("{'times':'word','set':[['timestamp_granularities',['segment']]]}", text, false, 0, 0);
+		Times("{'times':'segment','set':[['timestamp_granularities[]','word']]}", words, true, 0, 1);
+		Times("{'times':'word','set':[['timestamp_granularities',[]]]}", text, true, 0, 0);
+		Times("{'set':[['response_format','verbose_json'],['timestamp_granularities',['word']]]}", words, true, 0, 1);
+		Times("{'set':[['response_format','verbose_json'],['timestamp_granularities',['word']]]}", text, false, 0, 0);
+		Times("{'times':'segment','set':[['timestamp_granularities',[]],['response_format','text']]}", text, true, 0, 0);
+	}
+
+	# the features a call needs, what it sends and how its reply is read all go by one form of the request: a
+	# typed setting that Set replaces is not asked of the adapter, one field goes out under one spelling, and the
+	# reply's format and rate are those that were sent
+	function : Effective() ~ Nil {
+		"-- one effective request"->PrintLine();
+		later := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		later->SetEndpoint(Endpoint("/v1"));
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(Request(JsonParser->TextToElement(Q("{'times':'word','set':[['timestamp_granularities',[]],['response_format','json']]}"))));
+		Check("times Set replaces with none are not asked of the model", heard->IsOk(), Heard(heard));
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"plain\"}");
+		heard := later->Transcribe(Request(JsonParser->TextToElement(Q("{'times':'word','set':[['timestamp_granularities',[]]]}"))));
+		Check("nor is their format sent", heard->IsOk() & Fields()->Size() = 0, Heard(heard));
+		whisper := OpenAITranscriber->New("whisper-1", "test-key");
+		whisper->SetEndpoint(Endpoint("/v1"));
+		@stub->Clear();
+		Push("text/plain", "just words");
+		heard := whisper->Transcribe(Request(JsonParser->TextToElement(Q("{'times':'segment','set':[['timestampGranularities',[]],['responseFormat','text']]}"))));
+		Check("camelCase names replace the fields too", heard->IsOk() & Same(heard->GetText(), "just words") & Fields()->Size() = 1
+			& Has(Sent(), "name=\"response_format\""), Heard(heard));
+		request := Request(JsonParser->TextToElement(Q("{'set':[['sample_rate',8000],['sampleRate',16000]]}")));
+		Check("two spellings are one setting, the later", request->GetNames()->Size() = 1 & Same(request->Get("sample_rate")->ToString(), "16000"));
+		gemini := GeminiTranscriber->New("m", "test-key");
+		gemini->SetEndpoint(Endpoint("/v1beta"));
+		heard := gemini->Transcribe(Request(JsonParser->TextToElement(Q("{'times':'word','set':[['timestamp_granularities',['word']]]}"))));
+		Check("gemini gives no times, however they are asked", heard->GetKind() = AiStatus->Kind->UNSUPPORTED, Heard(heard));
+		@stub->Clear();
+		Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"heard\"}]},\"finishReason\":\"STOP\"}]}");
+		heard := gemini->Transcribe(Request(JsonParser->TextToElement(Q("{'set':[['generationConfig',{'maxOutputTokens':9}],['safety_settings',[]],['generation_config',{'max_output_tokens':5,'topK':2}]]}"))));
+		body := SentJson();
+		Check("gemini's config goes out once, each field once", heard->IsOk() & At(body, "generation_config") = Nil
+			& At(body, "generationConfig/maxOutputTokens") = Nil & Same(At(body, "generationConfig/max_output_tokens"), "5")
+			& Same(At(body, "generationConfig/topK"), "2"), Sent()->SubString(0, 300));
+
+		openai := OpenAISynthesizer->New("m", "test-key");
+		openai->SetEndpoint(Endpoint("/v1"));
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		google := GeminiSynthesizer->New("m", "test-key");
+		google->SetEndpoint(Endpoint("/v1beta"));
+		@stub->Clear();
+		@stub->Push(200, "audio/pcm", Samples(600));
+		said := openai->Speak(Speech(JsonParser->TextToElement(Q("{'format':'mp3','set':[['responseFormat','pcm']]}"))));
+		body := SentJson();
+		Check("one response format goes out and the reply is read by it", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/pcm")
+			& At(body, "response_format") = Nil & Same(At(body, "responseFormat"), "pcm"), said->IsOk() ? Sent() : said->GetError());
+		@stub->Clear();
+		PushAudio(Samples(600));
+		said := google->Speak(Speech(JsonParser->TextToElement(Q("{'format':'mp3','set':[['responseFormat',{'mimeType':'audio/pcm'}]]}"))));
+		body := SentJson();
+		Check("gemini: one format goes out and the reply is read by it", said->IsOk() & Same(said->GetAudio()->GetMediaType(), "audio/pcm")
+			& At(body, "response_format") = Nil & Same(At(body, "responseFormat/mimeType"), "audio/pcm")
+			& At(body, "responseFormat/mime_type") = Nil & Same(At(body, "responseFormat/type"), "audio"), said->IsOk() ? Sent() : said->GetError());
+		@stub->Clear();
+		PushAudio(Samples(600));
+		said := google->Speak(Speech(JsonParser->TextToElement(Q("{'voice':'Puck','set':[['generationConfig',{'speechConfig':[{'voice':'Leda'}]}]]}"))));
+		body := SentJson();
+		Check("gemini: one speech config, the program's, and its voice is reported", said->IsOk() & Same(said->GetVoice(), "Leda")
+			& At(body, "generationConfig/speech_config") = Nil & At(body, "generation_config") = Nil, said->IsOk() ? Sent() : said->GetError());
+
+		rows := ["{'format':'pcm','set':[['sample_rate',16000]]}", "{'format':'pcm','set':[['sampleRate','16000']]}",
+			"{'format':'pcm','set':[['response_format',{'sampleRate':16000}]]}", "{'format':'pcm','set':[['generation_config',{'sample_rate':16000}]]}",
+			"{'format':'pcm','set':[['audio_config',{'sample_rate_hertz':16000}]]}"];
+		each(i : rows) {
+			@stub->Clear();
+			PushAudio(Samples(600));
+			said := google->Speak(Speech(JsonParser->TextToElement(Q(rows[i]))));
+			Check("gemini reads samples at the rate sent: {$(rows[i])}", said->IsOk() & said->GetAudio()->GetSampleRate() = 16000, Described(said));
+		};
+		speakers := Vector->New()<AiSynthesizer>;
+		speakers->AddBack(openai);
+		speakers->AddBack(ollama);
+		each(i : speakers) {
+			speaker := speakers->Get(i);
+			name := speaker->GetName();
+			each(j : rows) {
+				if(j <> 2) {
+					@stub->Clear();
+					@stub->Push(200, "audio/pcm", Samples(600));
+					said := speaker->Speak(Speech(JsonParser->TextToElement(Q(rows[j]))));
+					Check("{$name} reads samples at the rate sent: {$(rows[j])}", said->IsOk() & said->GetAudio()->GetSampleRate() = 16000, Described(said));
+				};
+			};
+		};
+
+		# a typed setting Set replaces needs nothing of the adapter
+		@stub->Clear();
+		@stub->Push(200, "audio/wav", Wav());
+		said := openai->Speak(Speech(JsonParser->TextToElement(Q("{'seed':1,'set':[['seed',2]]}"))));
+		Check("a replaced seed is not refused", said->IsOk() & Same(At(SentJson(), "seed"), "2"), Described(said));
+		@stub->Clear();
+		PushAudio(Wav());
+		said := google->Speak(Speech(JsonParser->TextToElement(Q("{'speed':1.5,'set':[['speed',2]]}"))));
+		Check("nor a replaced speed", said->IsOk() & Same(At(SentJson(), "speed"), "2"), Described(said));
+
+		# what Set gives a speech call is no conversation, whatever its name
+		secret := "fake-gateway-llllllllllll";
+		far := OllamaTranscriber->New("m");
+		far->SetEndpoint(AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000));
+		voice := OllamaSynthesizer->New("m");
+		voice->SetEndpoint(AiEndpoint->New("http://speech.example.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000));
+		names := ["input", "messages", "contents", "inputConfig"];
+		each(i : names) {
+			value := JsonParser->TextToElement("[{\"source\":{\"api_key\":\"{$secret}\"}}]");
+			heard := far->Transcribe(AiTranscribeRequest->New(Clip())->Set(names[i], value));
+			Check("a key inside an upload's '{$(names[i])}' is not sent over http", heard->GetKind() = AiStatus->Kind->CONFIG & Has(heard->GetError(), "over http"), Heard(heard));
+			if(i > 0) {
+				said := voice->Speak(AiSpeechRequest->New("hi")->Set(names[i], value));
+				Check("nor inside a synthesizer's '{$(names[i])}'", said->GetKind() = AiStatus->Kind->CONFIG & Has(said->GetError(), "over http"), Described(said));
+			};
+		};
+		@stub->Clear();
+		Push("application/json", "{\"text\":\"you sent {$secret}\"}");
+		heard := whisper->Transcribe(AiTranscribeRequest->New(Clip())->Set("input", JsonParser->TextToElement("[{\"source\":{\"api_key\":\"{$secret}\"}}]")));
+		Check("and its echo is struck", heard->IsOk() & <>Has(heard->GetText(), secret), Heard(heard));
+	}
+
+	function : PushAudio(data : Byte[]) ~ Nil {
+		audio := Base64(data);
+		Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+	}
+
+	function : Times(row : String, reply : String, works : Bool, segments : Int, words : Int) ~ Nil {
+		transcriber := OpenAITranscriber->New("whisper-1", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		@stub->Clear();
+		Push("application/json", reply);
+		heard := transcriber->Transcribe(Request(JsonParser->TextToElement(Q(row))));
+		ok := works ? heard->IsOk() : heard->GetKind() = AiStatus->Kind->PROTOCOL;
+		if(ok & works) {
+			ok := heard->GetSegments()->Size() = segments & heard->GetWords()->Size() = words;
+		};
+		Check("times of {$row} from {$reply}", ok, Heard(heard));
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Request(row : JsonElement) ~ AiTranscribeRequest {
+		request := AiTranscribeRequest->New(Clip());
+		if(row->Get("language") <> Nil) {
+			request->SetLanguage(row->Get("language")->GetString());
+		};
+		if(row->Get("prompt") <> Nil) {
+			request->SetPrompt(row->Get("prompt")->GetString());
+		};
+		if(row->Get("keywords") <> Nil) {
+			list := row->Get("keywords");
+			keywords := Vector->New()<String>;
+			for(i := 0; i < list->Size(); i += 1;) {
+				keywords->AddBack(list->Get(i)->GetString());
+			};
+			request->SetKeywords(keywords);
+		};
+		if(row->Get("temperature") <> Nil) {
+			request->SetTemperature(row->Get("temperature")->GetFloat());
+		};
+		if(row->Get("seed") <> Nil) {
+			request->SetSeed(row->Get("seed")->GetInt());
+		};
+		if(row->Get("times") <> Nil) {
+			request->SetTimestamps(row->Get("times")->GetString()->Equals("word") ?
+				AiTranscribeRequest->Timestamps->WORD : AiTranscribeRequest->Timestamps->SEGMENT);
+		};
+		set := row->Get("set");
+		if(set <> Nil) {
+			for(i := 0; i < set->Size(); i += 1;) {
+				request->Set(set->Get(i)->Get(0)->GetString(), set->Get(i)->Get(1));
+			};
+		};
+		return request;
+	}
+
+	function : Speech(row : JsonElement) ~ AiSpeechRequest {
+		request := AiSpeechRequest->New("hi");
+		if(row->Get("voice") <> Nil) {
+			request->SetVoice(row->Get("voice")->GetString());
+		};
+		if(row->Get("instructions") <> Nil) {
+			request->SetInstructions(row->Get("instructions")->GetString());
+		};
+		if(row->Get("speed") <> Nil) {
+			request->SetSpeed(row->Get("speed")->GetFloat());
+		};
+		if(row->Get("format") <> Nil) {
+			request->SetFormat(row->Get("format")->GetString());
+		};
+		if(row->Get("seed") <> Nil) {
+			request->SetSeed(row->Get("seed")->GetInt());
+		};
+		set := row->Get("set");
+		if(set <> Nil) {
+			for(i := 0; i < set->Size(); i += 1;) {
+				request->Set(set->Get(i)->Get(0)->GetString(), set->Get(i)->Get(1));
+			};
+		};
+		return request;
+	}
+
+	# the fields of the last upload but the model's and the file, as "name=value"
+	function : Fields() ~ Vector<String> {
+		fields := Vector->New()<String>;
+		body := Sent();
+		mark := "Content-Disposition: form-data; name=\"";
+		at := body->Find(mark);
+		while(at > -1) {
+			body := body->SubString(at + mark->Size(), body->Size() - at - mark->Size());
+			quote := body->Find('"');
+			name := body->SubString(quote);
+			head := body->Find("\r\n\r\n");
+			if(head = quote + 1) {
+				rest := body->SubString(head + 4, body->Size() - head - 4);
+				end := rest->Find("\r\n--");
+				if(<>name->Equals("model")) {
+					fields->AddBack("{$name}={$(rest->SubString(end))}");
+				};
+			};
+			at := body->Find(mark);
+		};
+		return fields;
+	}
+
+	function : Uploads(transcriber : AiTranscriber, rows : String[], wires : String[]) ~ Nil {
+		sent := Vector->New()<String>;
+		name := transcriber->GetName();
+		each(i : rows) {
+			log := AiLog->New();
+			transcriber->SetLog(log);
+			@stub->Clear();
+			Push("application/json", "{\"text\":\"some words\",\"segments\":[{\"start\":0.0,\"end\":1.0,\"text\":\"some words\"}],\"words\":[{\"start\":0.0,\"end\":1.0,\"word\":\"some\"}]}");
+			heard := transcriber->Transcribe(Request(JsonParser->TextToElement(Q(rows[i]))));
+			fields := Fields();
+			expected := Vector->New()<String>;
+			if(wires[i]->Size() > 0) {
+				parts := wires[i]->Split("|");
+				each(j : parts) {
+					expected->AddBack(parts[j]);
+				};
+			};
+			same := heard->IsOk() & fields->Size() = expected->Size();
+			each(j : expected) {
+				found := false;
+				each(k : fields) {
+					found := found | fields->Get(k)->Equals(expected->Get(j));
+				};
+				same := same & found;
+			};
+			said := String->New();
+			each(j : fields) {
+				said->Append("{$(fields->Get(j))} ");
+			};
+			Check("{$name} sends {$(rows[i])}", same, heard->IsOk() ? said : heard->GetError());
+			sent->AddBack(said);
+			log->Save("ai_speech_test.tmp/row{$i}.log");
+		};
+		transcriber->SetLog(Nil);
+		each(i : rows) {
+			wrong := String->New();
+			each(j : rows) {
+				if(i = j | <>sent->Get(i)->Equals(sent->Get(j))) {
+					replayer := AiModels->OpenTranscriber("replay:ai_speech_test.tmp/row{$i}.log");
+					again := replayer->Transcribe(Request(JsonParser->TextToElement(Q(rows[j]))));
+					if(again->IsOk() <> (i = j)) {
+						wrong->Append(" {$(rows[j])}");
+					};
+				};
+			};
+			Check("{$name}: the recording of {$(rows[i])} answers it alone", wrong->Size() = 0, wrong);
+		};
+	}
+
+	# whether a JSON body holds what 'expected' says: "path=value", "path~part" or "path!" for none, joined by '|'
+	function : Holds(body : JsonElement, expected : String) ~ Bool {
+		parts := expected->Split("|");
+		each(i : parts) {
+			part := parts[i];
+			if(part->EndsWith("!")) {
+				if(At(body, part->SubString(part->Size() - 1)) <> Nil) {
+					return false;
+				};
+			}
+			else {
+				split := part->Find('~');
+				exact := split < 0;
+				if(exact) {
+					split := part->Find('=');
+				};
+				value := At(body, part->SubString(split));
+				wanted := part->SubString(split + 1, part->Size() - split - 1);
+				if(value = Nil) {
+					return false;
+				};
+				if(<>(exact ? value->Equals(wanted) : value->Has(wanted))) {
+					return false;
+				};
+			};
+		};
+		return true;
+	}
+
+	function : Gemini(transcriber : AiTranscriber, rows : String[], wires : String[]) ~ Nil {
+		sent := Vector->New()<String>;
+		each(i : rows) {
+			log := AiLog->New();
+			transcriber->SetLog(log);
+			@stub->Clear();
+			Push("application/json", "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"heard\"}]},\"finishReason\":\"STOP\"}]}");
+			heard := transcriber->Transcribe(Request(JsonParser->TextToElement(Q(rows[i]))));
+			Check("gemini hears {$(rows[i])}", heard->IsOk() & Holds(SentJson(), wires[i]), heard->IsOk() ? Sent() : heard->GetError());
+			sent->AddBack(Sent());
+			log->Save("ai_speech_test.tmp/row{$i}.log");
+		};
+		transcriber->SetLog(Nil);
+		each(i : rows) {
+			wrong := String->New();
+			each(j : rows) {
+				if(i = j | <>sent->Get(i)->Equals(sent->Get(j))) {
+					replayer := AiModels->OpenTranscriber("replay:ai_speech_test.tmp/row{$i}.log");
+					again := replayer->Transcribe(Request(JsonParser->TextToElement(Q(rows[j]))));
+					if(again->IsOk() <> (i = j)) {
+						wrong->Append(" {$(rows[j])}");
+					};
+				};
+			};
+			Check("gemini: the recording of {$(rows[i])} answers it alone", wrong->Size() = 0, wrong);
+		};
+	}
+
+	function : Bodies(synthesizer : AiSynthesizer, rows : String[], wires : String[]) ~ Nil {
+		sent := Vector->New()<String>;
+		name := synthesizer->GetName();
+		audio := Base64(Wav());
+		each(i : rows) {
+			log := AiLog->New();
+			synthesizer->SetLog(log);
+			@stub->Clear();
+			if(name->Equals("gemini")) {
+				Push("application/json", "{\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"audio\",\"data\":\"{$audio}\"}]}]}");
+			}
+			else {
+				@stub->Push(200, "audio/wav", Wav());
+			};
+			said := synthesizer->Speak(Speech(JsonParser->TextToElement(Q(rows[i]))));
+			Check("{$name} says {$(rows[i])}", said->IsOk() & Holds(SentJson(), wires[i]), said->IsOk() ? Sent() : said->GetError());
+			sent->AddBack(Sent());
+			log->Save("ai_speech_test.tmp/row{$i}.log");
+		};
+		synthesizer->SetLog(Nil);
+		each(i : rows) {
+			wrong := String->New();
+			each(j : rows) {
+				if(i = j | <>sent->Get(i)->Equals(sent->Get(j))) {
+					replayer := AiModels->OpenSynthesizer("replay:ai_speech_test.tmp/row{$i}.log");
+					again := replayer->Speak(Speech(JsonParser->TextToElement(Q(rows[j]))));
+					if(again->IsOk() <> (i = j)) {
+						wrong->Append(" {$(rows[j])}");
+					};
+				};
+			};
+			Check("{$name}: the recording of {$(rows[i])} answers it alone", wrong->Size() = 0, wrong);
+		};
+	}
+
+	function : Count(text : String, part : String) ~ Int {
+		found := 0;
+		for(at := text->Find(part); at > -1; at := text->Find(at + 1, part);) {
+			found += 1;
+		};
+		return found;
+	}
+
+	# a replay gives what the live call gave, whatever the adapter called it
+	function : AsRecorded() ~ Nil {
+		"-- a reply replays as it was recorded"->PrintLine();
+		path := "ai_speech_test.tmp/own.log";
+		synthesizer := Labelled->New(Wav());
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		said := synthesizer->Speak("hi");
+		log->Save(path);
+		synthesizer->SetLog(AiLog->Load(path));
+		again := synthesizer->Speak("hi");
+		Check("with the live media type", Same(Type(said), "audio/pcm") & Same(Type(again), "audio/pcm") & Equal(Data(again), Data(said)), Described(again));
+		File->Delete(path);
+	}
+
+	# what a recorded call left out stands in the way of a strict request, whichever adapter replays it
+	function : Adapters() ~ Nil {
+		"-- a strict replay by another adapter"->PrintLine();
+		@stub->Clear();
+		path := "ai_speech_test.tmp/adapters.log";
+		ollama := OllamaSynthesizer->New("m");
+		ollama->SetEndpoint(Endpoint(""));
+		log := AiLog->New();
+		ollama->SetLog(log);
+		@stub->Push(200, "audio/wav", Wav());
+		said := ollama->Speak(AiSpeechRequest->New("hi")->SetInstructions("slowly")->SetLenient(true));
+		log->Save(path);
+		openai := OpenAISynthesizer->New("m", "test-key");
+		held := AiLog->Load(path)->SetCheckSettings(false);
+		openai->SetLog(held);
+		strict := openai->Speak(AiSpeechRequest->New("hi")->SetInstructions("slowly"));
+		Check("refused as a dropped setting", said->IsOk() & strict->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(strict->GetError(), "instructions"),
+			strict->IsOk() ? "it was answered" : strict->GetError());
+		again := openai->Speak(AiSpeechRequest->New("hi")->SetInstructions("slowly")->SetLenient(true));
+		Check("and the lenient call still replays", again->IsOk() & held->GetMismatch() = Nil, again->GetError());
+		File->Delete(path);
+	}
+
+	# a WAV file where samples were asked for
+	function : Recorded() ~ Nil {
+		"-- a WAV file where samples were asked for"->PrintLine();
+		@stub->Clear();
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		@stub->Push(200, "audio/wav", Wav());
+		said := synthesizer->Speak(AiSpeechRequest->New("hi")->SetFormat("pcm"));
+		Check("a live reply in WAV gives its samples", Same(Type(said), "audio/pcm") & Equal(Data(said), Samples(16000)), Described(said));
+		Check("at the rate the file says", Same(Rate(said), "16000 Hz"), Rate(said));
+	}
+
+	# the media type and the bytes of a reply, Nil for a failed one
+	function : Type(said : AiSpeech) ~ String {
+		if(<>said->IsOk()) {
+			return Nil;
+		};
+		return said->GetAudio()->GetMediaType();
+	}
+
+	function : Data(said : AiSpeech) ~ Byte[] {
+		if(<>said->IsOk()) {
+			return Nil;
+		};
+		return said->GetAudio()->GetData();
+	}
+
+	function : Rate(said : AiSpeech) ~ String {
+		if(<>said->IsOk()) {
+			return said->GetError();
+		};
+		rate := said->GetAudio()->GetSampleRate();
+		return "{$rate} Hz";
+	}
+
+	function : Described(said : AiSpeech) ~ String {
+		if(<>said->IsOk()) {
+			return said->GetError();
+		};
+		type := said->GetAudio()->GetMediaType();
+		size := said->GetAudio()->GetData()->Size();
+		return "{$type}, {$size} bytes";
+	}
+
+	# a request that does not allow a setting to be left out is not answered by a call that left it out
+	function : Strictness() ~ Nil {
+		"-- strict requests and replay"->PrintLine();
+		@stub->Clear();
+		path := "ai_speech_test.tmp/strict.log";
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		log := AiLog->New();
+		synthesizer->SetLog(log);
+		strict := AiSpeechRequest->New("hi")->SetSeed(1);
+		lenient := AiSpeechRequest->New("hi")->SetSeed(1)->SetLenient(true);
+		refused := synthesizer->Speak(strict);
+		@stub->Push(200, "audio/wav", Wav());
+		said := synthesizer->Speak(lenient);
+		Check("live, only the lenient call is made and recorded", refused->GetKind() = AiStatus->Kind->UNSUPPORTED & said->IsOk() & log->Size() = 1, "{$(log->Size())}");
+		log->Save(path);
+
+		logs := Vector->New()<AiLog>;
+		logs->AddBack(AiLog->Load(path)->SetCheckSettings(false));
+		logs->AddBack(AiLog->Load(path)->SetCheckSettings(false)->SetUnordered(true));
+		each(i : logs) {
+			order := i = 0 ? "in order" : "unordered";
+			speaks := AiModels->OpenSynthesizer("replay:{$path}");
+			speaks->SetLog(logs->Get(i));
+			refused := speaks->Speak(strict);
+			Check("a strict replay is refused as it is live ({$order})", refused->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(refused->GetError(), "seed"),
+				refused->IsOk() ? "it was answered" : refused->GetError());
+			again := speaks->Speak(lenient);
+			Check("and the lenient call still replays ({$order})", again->IsOk() & again->GetDropped()->Size() = 1
+				& logs->Get(i)->GetMismatch() = Nil, again->GetError());
+		};
+
+		transcriber := OpenAITranscriber->New("gpt-transcribe", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		log := AiLog->New();
+		transcriber->SetLog(log);
+		Push("application/json", "{\"text\":\"lenient\"}");
+		transcriber->Transcribe(AiTranscribeRequest->New(Clip())->SetSeed(1)->SetLenient(true));
+		log->Save(path);
+		hears := AiModels->OpenTranscriber("replay:{$path}");
+		heard := hears->Transcribe(AiTranscribeRequest->New(Clip())->SetSeed(1));
+		Check("a strict replay of a transcript too", heard->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(heard->GetError(), "seed"),
+			heard->IsOk() ? "it was answered" : heard->GetError());
+		heard := hears->Transcribe(AiTranscribeRequest->New(Clip())->SetSeed(1)->SetLenient(true));
+		Check("and then the lenient one", heard->IsOk() & Same(heard->GetText(), "lenient"), heard->GetError());
+		File->Delete(path);
+	}
+}
+
+# an adapter of a program's own, which calls a WAV file raw samples
+class Labelled from AiSynthesizer {
+	@data : Byte[];
+
+	New(data : Byte[]) {
+		Parent();
+		@data := data;
+	}
+
+	method : public : GetName() ~ String {
+		return "labelled";
+	}
+
+	method : public : GetSettings() ~ String {
+		return Nil;
+	}
+
+	method : Exchange(request : AiSpeechRequest) ~ AiSpeech {
+		return AiSpeech->New(AiAudio->New("audio/pcm", @data));
 	}
 }

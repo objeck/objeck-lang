@@ -1610,6 +1610,8 @@ reply->GetText()->PrintLine();
 		# bytes each had at the open
 		@files : Map<String, String>;
 		@identity : JsonElement;
+		# the session options the program set: the thread count, for one, can change a seed's samples
+		@session : JsonElement;
 
 		#~
 		Opens the voice model of a folder. Test IsOpen before using it; a folder that did not open
@@ -1635,12 +1637,47 @@ reply->GetText()->PrintLine();
 			@lock := ThreadMutex->New("local-synthesizer");
 			@folder := folder;
 			@name := NameOf(folder);
+			@session := SessionSettings(config, ["ep", "cpu_mem_arena"]);
 			@voice_model := config = Nil ? VoiceSynthesizer->New(folder) : VoiceSynthesizer->New(folder, config);
 			if(@voice_model->IsOpen()) {
 				@standard := @voice_model->GetVoice();
 				@temperature := @voice_model->GetTemperature();
 				Settle();
 			};
+		}
+
+		#~
+		@hidden
+		~#
+		# a model config's session options as they go into an adapter's settings, without the entries
+		# named in 'left' (in lower case); Nil when none remain
+		function : SessionSettings(config : Map<String, String>, left : String[]) ~ JsonElement {
+			if(config = Nil) {
+				return Nil;
+			};
+			# from a Map, so that they are written in one order
+			settings := Map->New()<String, String>;
+			keys := config->GetKeys()<String>;
+			each(key in keys) {
+				value := config->Find(key);
+				name := key->ToLower();
+				skip := value = Nil;
+				each(entry in left) {
+					skip := skip | name->Equals(entry);
+				};
+				if(<>skip) {
+					settings->Insert(key, value->Clone());
+				};
+			};
+			names := settings->GetKeys()<String>;
+			if(names->Size() = 0) {
+				return Nil;
+			};
+			session := JsonElement->New(JsonElement->JsonType->OBJECT);
+			each(name in names) {
+				session->Insert(name, settings->Find(name));
+			};
+			return session;
 		}
 
 		#~
@@ -1717,10 +1754,18 @@ reply->GetText()->PrintLine();
 					settings->Insert("voice", @standard);
 				};
 				settings->Insert("temperature", JsonElement->New(@temperature));
+				# said only when the program set one, as day_first is
+				if(@session <> Nil) {
+					settings->Insert("session", @session);
+				};
 				normalizer := @voice_model->GetNormalizer();
 				if(normalizer <> Nil) {
 					if(<>normalizer->IsEnabled()) {
 						settings->Insert("normalize", JsonElement->New(JsonElement->JsonType->FALSE));
+					}
+					else if(normalizer->IsDayFirst()) {
+						# how a slash date is read; said only when it is not the default
+						settings->Insert("day_first", JsonElement->New(JsonElement->JsonType->TRUE));
 					};
 				};
 				if(GetEndpoint() <> Nil) {
@@ -1992,25 +2037,7 @@ reply->GetText()->PrintLine();
 					@name := LocalTextModel->NameOf(File->GetFullName(folder) ?? folder);
 				};
 			};
-			if(config <> Nil) {
-				# from a Map, so that they are written in one order
-				settings := Map->New()<String, String>;
-				keys := config->GetKeys()<String>;
-				each(key in keys) {
-					value := config->Find(key);
-					name := key->ToLower();
-					if(value <> Nil & <>name->Equals("ep") & <>name->Equals("encoder") & <>name->Equals("decoder")) {
-						settings->Insert(key, value->Clone());
-					};
-				};
-				names := settings->GetKeys()<String>;
-				if(names->Size() > 0) {
-					@session := JsonElement->New(JsonElement->JsonType->OBJECT);
-					each(name in names) {
-						@session->Insert(name, settings->Find(name));
-					};
-				};
-			};
+			@session := LocalSynthesizer->SessionSettings(config, ["ep", "encoder", "decoder"]);
 			@recognizer := SpeechRecognizer->New(folder, config);
 		}
 
@@ -2175,6 +2202,10 @@ reply->GetText()->PrintLine();
 					return AiTranscript->Failed(AiStatus->Kind->TIMEOUT, why);
 				};
 				return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the transcription failed: {$why}");
+			};
+			# a transcript cut at the model's limit is a failure here, as a cloud model's is
+			if(heard->GetStopReason()->Equals("length")) {
+				return AiTranscript->Failed(AiStatus->Kind->PROTOCOL, "the transcript was cut off at the model's output limit");
 			};
 
 			made := AiTranscript->New();

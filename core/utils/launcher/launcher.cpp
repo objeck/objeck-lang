@@ -243,7 +243,8 @@ char** BuildEnviromentParameters(const string& path_env_str, const string& lib_e
   int index = 0;
   char* env_ptr = env_ptrs[index];
   while(env_ptr) {
-    if(!StartWith(env_ptr, "PATH") && !StartWith(env_ptr, "OBJECK_LIB_PATH")) {
+    // the name and its '=': a bare prefix also dropped PATH_INFO and the like
+    if(!StartWith(env_ptr, "PATH=") && !StartWith(env_ptr, "OBJECK_LIB_PATH=")) {
       parameters.push_back(env_ptr);
     }
     env_ptr = env_ptrs[++index];
@@ -280,15 +281,18 @@ const string BuildObjeckLibVariable(const string& working_dir)
  * Get the environment PATH value
  */
 const string BuildPathVariable(const string& working_dir) {
-  char* path_ptr = getenv("PATH");
-  if(path_ptr) {
-    const string objk_bin_str = working_dir + "/runtime/bin";
-    const string objk_native_str = working_dir + "/runtime/lib/native";
+  const string objk_bin_str = working_dir + "/runtime/bin";
+  const string objk_native_str = working_dir + "/runtime/lib/native";
+  const string runtime_str = objk_native_str + ':' + objk_bin_str;
 
-    return "PATH=" + string(path_ptr) + ':' + objk_native_str + ':' + objk_bin_str;
+  // with no PATH, or an empty one, only the runtime's directories: a leading ':'
+  // would have put the current directory on the path
+  const char* path_ptr = getenv("PATH");
+  if(path_ptr && *path_ptr) {
+    return "PATH=" + string(path_ptr) + ':' + runtime_str;
   }
 
-  return "";
+  return "PATH=" + runtime_str;
 }
 
 const string GetExecutablePath(const string working_dir)

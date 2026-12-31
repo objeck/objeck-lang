@@ -162,6 +162,7 @@ class OpenAiHttpTest {
 		RawChoice();
 		Unstruck();
 		Cleartext();
+		SetCredentials();
 		PerCall();
 		SchemaWords();
 		NotSent();
@@ -361,6 +362,172 @@ class OpenAiHttpTest {
 		Push(Response("[" + Message("ok") + "]"));
 		reply := Responses()->Generate(request);
 		Check("nor is a token sent to this machine", reply->IsOk());
+	}
+
+	# a credential given with Set is a key: not over http to another machine, whichever model and however it
+	# is asked. ".invalid" names no host, so what is not refused fails on the way and nothing leaves
+	function : SetCredentials() ~ Nil {
+		remote := AiEndpoint->New("http://gateway.invalid/v1")->SetRetries(0)->SetTimeoutMs(2000);
+		secret := JsonElement->New("set-credential-over-http");
+
+		responses := OpenAIModel->New("m", Nil);
+		responses->SetEndpoint(remote);
+		chat := OpenAIChatModel->New("m", Nil);
+		chat->SetEndpoint(remote);
+		claude := AnthropicModel->New("m", Nil);
+		claude->SetEndpoint(remote);
+		gemini := GeminiModel->New("m", Nil);
+		gemini->SetEndpoint(remote);
+		interactions := GeminiInteractionModel->New("m", Nil);
+		interactions->SetEndpoint(remote);
+		ollama := OllamaModel->New("m");
+		ollama->SetEndpoint(remote);
+		models := Vector->New()<AiModel>;
+		models->AddBack(responses);
+		models->AddBack(chat);
+		models->AddBack(claude);
+		models->AddBack(gemini);
+		models->AddBack(interactions);
+		models->AddBack(ollama);
+
+		each(i : models) {
+			model := models->Get(i);
+			name := model->GetName();
+			request := AiRequest->New("hi");
+			request->GetOptions()->Set("api_key", secret);
+			Unsent("a key given with Set ({$name})", model->Generate(request));
+			Unsent("streamed too ({$name})", Read(model->Stream(request)));
+			request := AiRequest->New("hi");
+			request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q("{'schema':{'type':'object','api_key':'set-credential-over-http'}}")));
+			Unsent("one inside an object shaped like a schema ({$name})", model->Generate(request));
+
+			# the names a tool's or an answer's schema gives its properties are no credentials, and neither is
+			# what the conversation holds
+			request := AiRequest->New("my password is hunter2-hunter2");
+			schema := JsonParser->TextToElement(Q("{'type':'object','properties':{'token':{'type':'string','description':'the session token'},'password':{'type':'string'},'api_key':{'type':'string'}},'required':['token']}"));
+			request->AddTool(AiToolSpec->New("login", "signs in", schema));
+			Tried("a tool with properties named like credentials ({$name})", model->Generate(request));
+			request := AiRequest->New("hi");
+			request->GetOptions()->SetSchema("account", JsonParser->TextToElement(Q("{'type':'object','properties':{'password':{'type':'string','description':'a password'}},'required':['password'],'additionalProperties':false}")));
+			Tried("an answer's schema with one ({$name})", model->Generate(request));
+		};
+
+		# set on the model, and on a hosted tool
+		chat->SetOptions(AiOptions->New()->Set("client_secret", secret));
+		Unsent("a secret given with Set on the model", chat->Generate("hi"));
+		chat->SetOptions(AiOptions->New());
+		search := AiHostedTool->WebSearch();
+		search->Set("api_key", secret);
+		request := AiRequest->New("hi");
+		request->AddHostedTool(search);
+		Unsent("a key given with Set on a hosted tool", responses->Generate(request));
+		background := AiRequest->New("hi")->SetBackground(true);
+		background->GetOptions()->Set("api_key", secret);
+		Unsent("a background response", responses->Generate(background));
+		# a tool's schema given by hand
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("tools", JsonParser->TextToElement(Q("[{'type':'function','name':'login','parameters':{'type':'object','properties':{'token':{'type':'string','description':'the session token'}},'$defs':{'secret':{'type':'string','description':'kept'}}}}]")));
+		Tried("a raw tool's schema with properties named like credentials", responses->Generate(request));
+		body := JsonParser->TextToElement(Q("{'model':'m','api_key':'set-credential-over-http'}"));
+		refused := responses->HoldCredentials(body, remote);
+		Check("a body for a WebSocket is held to it too", refused <> Nil & refused->Has("over http"));
+
+		# a name the body itself has for its conversation hides nothing inside what Set passes, and a list
+		# under a schema's word for definitions is no schema
+		shapes := ["{'input':[{'api_key':'set-credential-over-http'}]}", "{'messages':[{'api_key':'set-credential-over-http'}]}",
+			"{'contents':[{'api_key':'set-credential-over-http'}]}", "{'properties':{'api_key':['set-credential-over-http']}}",
+			"{'examples':{'api_key':'set-credential-over-http'}}",
+			"{'api_key':{'type':'string','value':'set-credential-over-http'}}"];
+		each(i : shapes) {
+			request := AiRequest->New("hi");
+			request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q(shapes[i])));
+			Unsent("a key in shape {$i}", chat->Generate(request));
+			Unsent("streamed, shape {$i}", Read(responses->Stream(request)));
+		};
+		# several credentials under one plural name, as text or a list of it
+		plurals := ["{'api_keys':['set-credential-over-http']}", "{'secrets':'set-credential-over-http'}",
+			"{'passwords':['set-credential-over-http']}", "{'access_tokens':['set-credential-over-http']}",
+			"{'apiKeys':['set-credential-over-http']}", "{'refreshtokens':'set-credential-over-http'}",
+			"{'client_secrets':{'primary':'set-credential-over-http'}}"];
+		each(i : plurals) {
+			request := AiRequest->New("hi");
+			request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q(plurals[i])));
+			Unsent("a key in plural {$i}", chat->Generate(request));
+		};
+		# a model's tokens are counted and named, and a number is none of several keys
+		counted := "{'max_tokens':1234567890,'num_tokens':1234567890,'stop_tokens':['<|stop-here|>'],'eos_tokens':'</s></s></s>','special_tokens':['<pad-token>'],'added_tokens':['<added-one>'],'tokens':['a-piece-of-text'],'sort_keys':['by-name-please'],'eos_token':'</s></s></s>','padToken':'<pad-token>','decoder_start_token':'<start-here>','access_tokens':[1234567890],'api_keys':1234567890}";
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("options", JsonParser->TextToElement(Q(counted)));
+		Tried("counts and a tokenizer's names", chat->Generate(request));
+		gateway := OpenAIChatModel->New("m", Nil);
+		gateway->SetEndpoint(AiEndpoint->New("http://gateway.invalid/v1")->AddHeader("X-Api-Keys", "set-credential-over-http")->SetRetries(0)->SetTimeoutMs(2000));
+		Unsent("a header of several keys", gateway->Generate("hi"));
+		Push(Response("[" + Message("you sent set-credential-echoed-88 and </s></s></s>") + "]"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("metadata", JsonParser->TextToElement(Q("{'api_keys':['set-credential-echoed-88'],'eos_tokens':['</s></s></s>']}")));
+		reply := Responses()->Generate(request);
+		Check("an echo of several keys is struck and a stop token is not", reply->IsOk() & reply->GetText()->Find("echoed-88") < 0
+			& reply->GetText()->Find("</s></s></s>") > -1);
+
+		# what a tool was given in the conversation is what was said
+		conversation := AiConversation->New();
+		conversation->AddUser("look it up");
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("call_1", "lookup", JsonParser->TextToElement(Q("{'api_key':'a-tool-argument-0001'}"))));
+		conversation->AddAssistant(AiReply->New("", calls, "tool_calls", 0, 0), "openai");
+		conversation->AddToolResult("call_1", "lookup", "{\"token\":\"a-tool-result-0001\"}", false);
+		each(i : models) {
+			model := models->Get(i);
+			name := model->GetName();
+			Tried("a tool call's arguments and result ({$name})", model->Generate(AiRequest->New(conversation)));
+		};
+
+		conversation := AiConversation->New();
+		conversation->AddItem(JsonParser->TextToElement(Q("{'role':'user','content':'hi','api_key':'set-credential-over-http'}")));
+		Unsent("an added item with a key of its own", responses->Generate(AiRequest->New(conversation)));
+
+		# to this machine it is sent, and what comes back does not hold it: a failure's words and the raw reply
+		echoed := "set-credential-echoed-77";
+		quoting := Responses();
+		named := JsonParser->TextToElement(Q("{'api_key':'set-credential-echoed-77'}"));
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("metadata", named);
+		Mock->Push(400, "application/json", Q("{'error':{'type':'invalid_request_error','message':'bad metadata set-credential-echoed-77'}}"));
+		reply := quoting->Generate(request);
+		Check("an error does not quote a key given with Set in metadata", <>reply->IsOk() & reply->GetError()->Find(echoed) < 0);
+		Push(Response("[" + Message("you sent set-credential-echoed-77") + "]"));
+		reply := quoting->Generate(request);
+		Check("nor does a reply's text", reply->IsOk() & reply->GetText()->Find(echoed) < 0);
+		Check("nor its raw reply", reply->IsOk() & reply->GetRaw() <> Nil & reply->GetRaw()->ToString()->Find(echoed) < 0);
+
+		# to this machine it is sent
+		request := AiRequest->New("hi");
+		request->GetOptions()->Set("api_key", secret);
+		Push(Response("[" + Message("ok") + "]"));
+		reply := Responses()->Generate(request);
+		Check("a key given with Set goes to this machine", reply->IsOk() & Mock->Sent()->ToString()->Has("set-credential-over-http"));
+	}
+
+	function : Unsent(what : String, reply : AiReply) ~ Nil {
+		said := reply->GetError() ?? "";
+		pass := <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & said->Find("over http") > -1
+			& said->Find("set-credential-over-http") < 0;
+		if(<>pass) {
+			name := reply->GetKindName();
+			"  got: {$name} {$said}"->PrintLine();
+		};
+		Check("{$what} is not sent", pass);
+	}
+
+	# not held back: it goes on its way, to no host
+	function : Tried(what : String, reply : AiReply) ~ Nil {
+		said := reply->GetError() ?? "";
+		pass := <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT;
+		if(<>pass) {
+			name := reply->GetKindName();
+			"  got: {$name} {$said}"->PrintLine();
+		};
+		Check("{$what} is tried", pass);
 	}
 
 	# a header that sounds like a credential and is none: its value is an ordinary word of the answer
@@ -619,15 +786,15 @@ class OpenAiHttpTest {
 		server->Set("cookie_string", AiJs("named-value-rrrr"));
 		server->Set("cookie_policy", AiJs("route-value-vvvv"));
 		request->AddHostedTool(server);
-		sent := "a=named-value-aaaa b=named-value-bbbb c=named-value-cccc d=named-value-dddd e=named-value-eeee f=named-value-ffff l=named-value-llll n=named-value-nnnn p=named-value-pppp q=named-value-qqqq r=named-value-rrrr";
-		plain := "completed count-value-gggg meta-value-hhhh meta-value-iiii route-value-jjjj route-value-kkkk route-value-mmmm route-value-ssss route-value-tttt route-value-uuuu route-value-vvvv";
+		sent := "a=named-value-aaaa b=named-value-bbbb c=named-value-cccc d=named-value-dddd e=named-value-eeee f=named-value-ffff l=named-value-llll n=named-value-nnnn p=named-value-pppp q=named-value-qqqq r=named-value-rrrr m=meta-value-hhhh";
+		plain := "completed count-value-gggg meta-value-iiii route-value-jjjj route-value-kkkk route-value-mmmm route-value-ssss route-value-tttt route-value-uuuu route-value-vvvv";
 		Push(Response("[" + Message("{$sent} | {$plain}") + "]"));
 		log := AiLog->New();
 		model := Responses();
 		model->SetLog(log);
 		reply := model->Generate(request);
 		Check("a good answer: {$reply->GetError()}", reply->IsOk());
-		hidden := "a=[redacted] b=[redacted] c=[redacted] d=[redacted] e=[redacted] f=[redacted] l=[redacted] n=[redacted] p=[redacted] q=[redacted] r=[redacted] | {$plain}";
+		hidden := "a=[redacted] b=[redacted] c=[redacted] d=[redacted] e=[redacted] f=[redacted] l=[redacted] n=[redacted] p=[redacted] q=[redacted] r=[redacted] m=[redacted] | {$plain}";
 		Says("only what was sent as a key is hidden", reply->GetText(), hidden);
 		path := "openai_http_test_caller.jsonl";
 		Check("saved", log->Save(path));
@@ -646,7 +813,7 @@ class OpenAiHttpTest {
 		reply := recorded->Generate(request);
 		Check("saved again", reply->IsOk() & quiet->Save(path));
 		written := System.IO.Filesystem.FileReader->ReadFile(path);
-		Check("the record holds no value of a credential's name", <>written->Has("named-value-"));
+		Check("the record holds no value of a credential's name", <>written->Has("named-value-") & <>written->Has("meta-value-hhhh"));
 		kept := ["count-value-gggg", "route-value-jjjj", "route-value-kkkk", "route-value-mmmm", "route-value-ssss", "route-value-tttt", "route-value-uuuu", "route-value-vvvv"];
 		each(i : kept) {
 			value := kept[i];

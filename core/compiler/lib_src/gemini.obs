@@ -1173,6 +1173,13 @@ conversation->AddUserParts(parts);
 		~#
 		function : Upload(endpoint : AiEndpoint, display_name : String, data : Byte[], mime_type : String) ~ AiResult<GeminiFile> {
 			endpoint := GeminiService->Endpoint(endpoint);
+			# a batch's requests are uploaded as a file: the same check as for one sent inline
+			if(data <> Nil) {
+				exposed := endpoint->UploadRefusal(data);
+				if(exposed <> Nil) {
+					return AiResult->New(AiStatus->Kind->CONFIG, "{$exposed}: nothing was sent")<GeminiFile>;
+				};
+			};
 			display_json := GeminiService->NewObject();
 			display_json->Insert("display_name", JsonElement->New(display_name));
 			meta_json := GeminiService->NewObject();
@@ -1616,7 +1623,7 @@ while(made->IsOk()) {
 			};
 			error := sent->GetError();
 			each(i : requests) {
-				error := model->StrikeSent(error, input_json, requests->Get(i));
+				error := model->StrikeSent(error, requests_json->Get(i)->Get("request"), requests->Get(i));
 			};
 			made := AiResult->New(sent->GetKind(), error)<GeminiBatch>;
 			made->SetTransport(sent->GetHttpStatus(), sent->GetAttempts());

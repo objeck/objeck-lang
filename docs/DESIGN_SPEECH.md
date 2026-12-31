@@ -228,7 +228,22 @@ refusing or leaving out what is not named, the log, replay and the elapsed time.
 - The Ollama transcriber also takes a temperature and `Set`, as its endpoint does. It takes WAV and raw samples.
 - A request with no voice is sent `alloy` to OpenAI and `Kore` to Gemini; Ollama is sent none.
 - The Gemini synthesizer uses the Interactions API with `"store": false`. `aac` and `flac` are `UNSUPPORTED`.
-- A replayed call is compared with the request as it was made, before a lenient one left anything out.
+- A replayed call is compared with the request as it was made, before a lenient one left anything out. Whichever
+  adapter replays, a strict request is refused when a recording answers it only by leaving something out.
+- A field or member given with `Set` is sent in place of the typed one, which is then not checked. On a transcribe
+  request `name` and `name[]` are one setting, and `language` is `languages`: the later replaces the earlier, and
+  the adapter writes the value where it writes that setting. An object given over one the adapter wrote joins it,
+  member by member, the program's winning. A camelCase name and its snake_case one are one member at any depth, and
+  one of them is sent. A typed setting that `Set` replaces is not checked against what the adapter supports.
+- A request is resolved once: the upload form or the body is what is sent, and the reply is read by it (its format,
+  its voice, the language and the timestamps that must be there; `audio/pcm` and `audio/l16` are samples, and a
+  WAV file where samples were asked for gives its samples). The log keeps the typed settings and what `Set` gave
+  under the names that are sent, so that a replay does not take two requests that differ on the wire for one. A
+  replay adapter has no wire form of its own, which is why the log's form is made from the request alone.
+- A credential given with `Set`, at any depth of what was given and in an object of any shape (the name of a JSON
+  Schema's property aside, when a schema stands under it), is not sent over `http` to another machine, is masked in the log, and is struck
+  from errors and replies where `Transcribe` and `Speak` return, for every adapter. Speech that holds it is not
+  kept. A value of fewer than 8 characters is taken for a stand-in and left in a reply's words, as any key is.
 - The provider shapes are from the providers' documentation. On 2026-12-30 both synthesizers (`gpt-4o-mini-tts`,
   `gemini-3.8-flash-tts`) and the OpenAI (`gpt-transcribe`, `whisper-1` with word times) and Gemini
   (`gemini-3.8-flash`) transcribers were run against the providers with one English sentence. The Ollama adapters
@@ -394,7 +409,8 @@ the no-speech score read.
   request asks for times. The reply's text is trimmed.
 - Failures: unreadable audio, a temperature over 2, a bad deadline, an endpoint, a closed or unopened model are
   `CONFIG`; an unknown language, or translation on an English-only model, `UNSUPPORTED`; the deadline `TIMEOUT`;
-  a failed run `PROTOCOL`.
+  a failed run `PROTOCOL`, and so is a transcript cut off at the model's `max_length`, as the Gemini
+  transcriber's is. `SpeechRecognizer` keeps such a transcript and says `length` in `GetStopReason()`.
 - A WAV file goes to the decoder as it is, so one cut short is refused (the cloud adapters send what
   `AiAudio->ToWav` mends); only sizes a streaming writer left 0 are filled in first.
 - `AiModels` does not open it, as it does not open `LocalSynthesizer`: `ai_api` does not link ONNX Runtime.
@@ -418,7 +434,11 @@ held whole in memory.
 that decodes to another length than it states is refused. MP3 is decoded by `dr_mp3`, one Layer III frame at a
 time, with LAME's gapless delay and padding removed. A change of sample rate is refused; a change between one
 and two channels is read, each frame's channels averaged. MP3 states no sure length, so a cut file is read as
-far as it goes, and junk after the last frame can cost that frame.
+far as it goes, and junk after the last frame can cost that frame. LAME's end padding is at the end of the whole
+stream, so a file that holds fewer samples than it states has only the rest of the padding removed. That is right
+for a cut file. A file that lost frames from the middle states the same shortfall, and since the decoder finds the
+next header where it looks for it there is nothing to tell the two apart: it keeps its padding (silence), which
+costs less than cutting sound off a cut file.
 
 Both are held to the limits of S3, and to one more: audio is held decoded, so past 10 minutes a compressed file
 may decode to at most 1024 samples at 16 kHz for each of its bytes. Speech is under 20 a byte and libFLAC's

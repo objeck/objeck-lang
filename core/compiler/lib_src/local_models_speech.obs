@@ -25,6 +25,8 @@ bundle API.LocalModels {
 	```
 	~#
 	class SpeechOptions {
+		@expire_after : Int;
+		@expire_at_end : Bool;
 		@language : String;
 		@translate : Bool;
 		@timestamps : Bool;
@@ -94,7 +96,8 @@ bundle API.LocalModels {
 
 		#~
 		The most time a call may take. It is looked at between tokens and windows, so a call can
-		run over by the time of one of them. A call that runs out of time fails.
+		run over by the time of one of them. A call that runs out of time fails, also when the time
+		passed while its last token was decoded or its words were put together.
 		@param deadline_ms milliseconds; 0 for no limit
 		@return self
 		~#
@@ -129,6 +132,39 @@ bundle API.LocalModels {
 
 		method : public : GetDeadlineMs() ~ Int {
 			return @deadline_ms;
+		}
+
+		#~
+		@hidden
+		~#
+		# for tests, which cannot time it: the deadline has passed once the decoder has given this many
+		# tokens of a window. 0 for none. No code of the program's runs under the recognizer's lock
+		method : public : SetExpireAfter(tokens : Int) ~ SpeechOptions {
+			@expire_after := tokens;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		# the same, once the last window is decoded, before the words are put together
+		method : public : SetExpireAtEnd() ~ SpeechOptions {
+			@expire_at_end := true;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetExpireAfter() ~ Int {
+			return @expire_after;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsExpireAtEnd() ~ Bool {
+			return @expire_at_end;
 		}
 	}
 
@@ -237,9 +273,11 @@ bundle API.LocalModels {
 		@output_tokens : Int;
 		@windows : Int;
 		@seed : Int;
+		@stop_reason : String;
 
 		New() {
 			@failure := SpeechTranscript->Failure->NONE;
+			@stop_reason := "end";
 			@text := "";
 			@language_probability := -1.0;
 			@segments := Vector->New()<SpeechSegment>;
@@ -266,6 +304,17 @@ bundle API.LocalModels {
 		~#
 		method : public : IsOk() ~ Bool {
 			return @error = Nil;
+		}
+
+		#~
+		Why the transcript ended. A model gives a window of audio at most its max_length tokens
+		(generation_config.json), the prompt included; "length" says that a window reached it before
+		the model was done with it, so words may be missing. The call still works, and GetText is what
+		was read, as a generated text cut at its limit is.
+		@return "end", or "length"; Nil when the call failed
+		~#
+		method : public : GetStopReason() ~ String {
+			return @stop_reason;
 		}
 
 		#~
@@ -384,6 +433,13 @@ bundle API.LocalModels {
 			@duration_ms := duration_ms;
 			@windows := windows;
 			@seed := seed;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetStopReason(stop_reason : String) ~ Nil {
+			@stop_reason := stop_reason;
 		}
 
 		#~
@@ -1172,6 +1228,7 @@ bundle API.LocalModels {
 			said := Vector->New()<IntRef>;     # the ids of every segment that has text
 			seek := 0;
 			windows := 0;
+			cut_off := false;
 			while(seek < total) {
 				if(Late(started, options)) {
 					return Timeout(options);
@@ -1237,6 +1294,14 @@ bundle API.LocalModels {
 					};
 					log_sum += generator->GetLogProbability();
 					log_count += 1;
+					if(log_count = options->GetExpireAfter()) {
+						started -= options->GetDeadlineMs() + 1;
+					};
+					# the run that gave this token may have taken the call past its deadline, also when
+					# there is nothing left to decode
+					if(Late(started, options)) {
+						return Timeout(options);
+					};
 					if(token = @end) {
 						done := true;
 					}
@@ -1247,9 +1312,19 @@ bundle API.LocalModels {
 				transcript->Count(prompt->Size(), log_count);
 				average := log_count > 0 ? log_sum / log_count->ToFloat() : 0.0;
 
-				seek += Segments(transcript, said, ids, seek, total, options->HasTimestamps(), average, no_speech);
+				window := (total - seek)->Min(480000);
+				step := Segments(transcript, said, ids, seek, total, options->HasTimestamps(), average, no_speech);
+				# the window's tokens ran out before its end token. Its words are whole only when the next
+				# window starts inside it, where the last whole segment ended
+				if(<>done & step >= window) {
+					cut_off := true;
+				};
+				seek += step;
 			};
 
+			if(options->IsExpireAtEnd()) {
+				started -= options->GetDeadlineMs() + 1;
+			};
 			text := Text(said);
 			if(text = Nil) {
 				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the tokens cannot be read back: {$(@tokenizer->GetError())}");
@@ -1257,6 +1332,13 @@ bundle API.LocalModels {
 			seed := temperature > 0.0 ? generator->GetSeed() : 0;
 			transcript->SetLanguage(language, detected, probability);
 			transcript->SetResult(text, total / 16, windows, seed);
+			if(cut_off) {
+				transcript->SetStopReason("length");
+			};
+			# putting the words together takes time too
+			if(Late(started, options)) {
+				return Timeout(options);
+			};
 			return transcript;
 		}
 

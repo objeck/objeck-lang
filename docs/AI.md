@@ -1063,13 +1063,52 @@ the name ends in `.wav`. `ToPart()` puts it in a chat message.
 
 **Transcribing.** `AiTranscribeRequest->New(audio)` takes `SetLanguage`, `SetPrompt`, `SetKeywords`,
 `SetTimestamps` (`SEGMENT` or `WORD`), `SetTranslate`, `SetTemperature`, `SetSeed` and `Set(name, value)` for a
-member of the provider's own. The `AiTranscript` has the text, the language as a short code such as `en` (`IsLanguageDetected` says whether the
+member of the provider's own. A `Set` member that says what a typed setting says, such as `response_format`,
+replaces it: that one alone is sent, the typed value is not checked, and the reply is read by it; timestamps asked
+for with a plain text format fail, as such a reply holds none. A typed setting that `Set` replaces asks nothing of the
+adapter: with `Set("timestamp_granularities", [])` a model without timestamps takes a request that asks for them.
+A camelCase name and its snake_case one (`responseFormat`, `response_format`) are one setting, at any depth, so only
+yours is sent. On a transcribe request `name` and `name[]` are one
+setting too, as are `language` and `languages`: the later `Set` replaces the earlier, and the value is written where the
+adapter writes that setting, whichever spelling was used (Gemini says `language`, `prompt` and `keywords` in its
+instruction). A model that takes one language fails with `CONFIG` when given several. `GetLanguage()` names the
+language that was sent, or none when several were. The times a reply must hold are those asked of the server, so
+`Set("timestamp_granularities", ...)` changes them with the fields. An `AiLog` keeps what `Set` gave under the
+names that are sent, so a replay does not take two requests that send different fields for one. The `AiTranscript` has the text, the language as a short code such as `en` (`IsLanguageDetected` says whether the
 provider found it or was told), segments and words with their times where asked for, the length, the model and
 the token counts.
 
 **Speaking.** `AiSpeechRequest->New(text)` takes `SetVoice`, `SetInstructions` (how to say it), `SetSpeed`,
 `SetFormat` (`"wav"` by default, else `pcm`, `mp3`, `opus`, `aac` or `flac`), `SetSeed` and `Set`. The
-`AiSpeech` has the audio and the voice used.
+`AiSpeech` has the audio and the voice used, also when `Set` said it. As for a transcript, a `response_format`,
+`speed` or `voice` given with `Set` is what is sent, so the typed one is then neither checked nor used (Gemini's
+`voice`, `seed` and `instructions` go where the typed ones do). An object given with `Set` where the adapter writes
+one (`generation_config` or `response_format` on Gemini) joins it, member by member, yours winning, so the voice
+and the media type stay unless you name others. The sample rate and the media type are read from wherever the body
+sent carries them. Raw samples (`pcm`) are read at the rate the reply states,
+else at a `sample_rate` given with `Set`, else at 24 kHz: a server that takes no notice of `sample_rate` and states
+no rate gives samples labelled with the rate you asked for.
+
+**Credentials given with `Set`.** A member whose name says it holds a credential (`api_key`, a `token` inside a
+`metadata` object, and the like, at any depth and in an object of any shape) is treated as a key, and so are the
+texts under a plural such name (`api_keys`, `secrets`, `passwords`, `access_tokens`; never a number). A model's
+tokens are not credentials: `max_tokens`, `stop_tokens`, `eos_token`, `pad_token` and the like, and `...tokens`
+is one only after a word that says whose they are (`access`, `refresh`, `auth`, `api`, `session`, `client`,
+`github` and the like). Such a credential is not sent
+over `http` to another machine (`CONFIG`, nothing sent, unless `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`; loopback
+is unaffected), and it is struck from errors, from the reply (its text and `GetRaw()`) and from the log. This holds
+for chat models and speech alike: whole and streamed calls, `AiHostedTool->Set`, background responses, the OpenAI
+WebSocket, Gemini's inline batches and token counts, and a batch file uploaded with `API.OpenAI.File->Create` or
+`FileManager->Upload` (the `body`, `params` or `request` of each line). The names a JSON Schema gives its own
+properties and definitions (a property called `password`) are not credentials when a schema stands under them (an
+object whose members are all a schema's keywords, as are those of every schema inside it, its alternatives among
+them, so none is a `value`, a `default` or an example), nor are that
+schema's `type`, `description`, `title`, `format`, `pattern`, `enum` and `required`; a string or a list
+under such a name is one, and so is a `value` or a `default` inside the schema. What was said in the conversation is not read (`messages`, `input` or
+`contents` where the request holds it): of its items only their own credential-named members and the tools they
+bring are. A member of one of those three names inside something you pass with `Set` is read like any other. Events you write yourself with `LiveSession->Send` are not read for this. As with any key, a value of fewer than 8
+characters is taken for a stand-in: it is left in a reply's words, and speech that holds it is kept in the log. Give a real credential that short to `Redactor->Add` to mask it where it stands
+alone, or use a longer one.
 
 | Provider | Transcriber takes | Synthesizer takes |
 |---|---|---|
@@ -1105,13 +1144,19 @@ if(said->IsOk()) {
 `LocalTranscriber` refuses a prompt, keywords and word timestamps. It gives segments when the request asks for
 times, each with its average log probability and no-speech probability; nothing is dropped as silence, so judge
 a stray word by those scores. A language the model does not know, or translation on an English-only model, is
-`UNSUPPORTED`; audio that cannot be read is `CONFIG`; a call past its `deadline_ms` is `TIMEOUT`.
+`UNSUPPORTED`; audio that cannot be read is `CONFIG`; a call past its `deadline_ms` is `TIMEOUT`. A transcript cut
+off at the model's `max_length` fails (`PROTOCOL`), as a cloud model's does; `SpeechRecognizer` alone keeps the text
+and says `length` in `GetStopReason()`. `LocalSynthesizer`'s settings name the model, voice, temperature, how the
+text is normalized (off, or slash dates day first) and any session option given to `New` (`intra_op_threads` can change
+a seed's samples), so a recording is replayed only when they are the same.
 
 **Record and replay.** `SetLog(log)` records each call in an [AiLog](libraries/ai_api.md), and
 `"replay:path"` or a loaded log answers it again without the provider or the model. A `transcribe` event holds the
 audio's type, size and salted SHA-256, never the recording. A `speak` event holds the speech itself, so a log grows
 by about 96 KB a second of 24 kHz audio, and the 256 MiB a log may load is about 46 minutes. Speech that holds a
-registered key or key-shaped bytes is not kept, and its call can't be replayed. A transcript is masked as other
+registered key, key-shaped bytes or a credential the request gave with `Set` is not kept, and its call can't be
+replayed. Whichever adapter replays, a strict request is not answered by a recording of a call that left
+something out (`UNSUPPORTED`, as the call itself would be), and the recording stays for the lenient request. A transcript is masked as other
 replies are: masking does not look inside the recording, so don't send audio that has secrets spoken in it to a
 log you will share.
 
