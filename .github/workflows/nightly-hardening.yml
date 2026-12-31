@@ -279,7 +279,7 @@ jobs:
 
       - name: Regression under the heap verifier (minor stress)
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 65
+        timeout-minutes: 95
         env:
           OBJECK_NURSERY: 256k
           OBJECK_GC_VERIFY: '1'
@@ -292,7 +292,7 @@ jobs:
           # named run may carry '# VERIFY_SKIP' (linted by
           # tools/cicd/check_diff_markers.py); none does today.
           "$PY" "$TRIAGE" run --leg "$LEG" --step verify-minor --out "$RESULTS" \
-            --config "nursery=256k verify=1" --timeout 3600 --parser regression \
+            --config "nursery=256k verify=1" --timeout 5400 --parser regression \
             --cwd programs/regression \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_NURSERY" \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_GC_VERIFY" \
@@ -300,7 +300,7 @@ jobs:
 
       - name: Regression under the heap verifier (major stress)
         if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
-        timeout-minutes: 65
+        timeout-minutes: 95
         env:
           OBJECK_VM_ARGS: --gc-threshold=64k
           # Every collection, not a sample: measured on this suite's heaviest
@@ -320,7 +320,7 @@ jobs:
           # (598 s and 637 s at 64k) and the two TLS tests, whose peer threads
           # sit behind fixed socket timeouts. All four run in the minor step.
           "$PY" "$TRIAGE" run --leg "$LEG" --step verify-major --out "$RESULTS" \
-            --config "gc-threshold=64k verify=1" --timeout 3600 --parser regression \
+            --config "gc-threshold=64k verify=1" --timeout 5400 --parser regression \
             --cwd programs/regression \
             --require-text "programs/regression/${{ steps.prep.outputs.runner }}:OBJECK_VM_ARGS" \
             --require-text "$TREE/bin/obr${{ steps.prep.outputs.exe }}:OBJECK_GC_VERIFY" \

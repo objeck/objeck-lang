@@ -3,6 +3,9 @@
 #
 # EXTRA_LIBS: @local_models
 # TIMEOUT: 300
+# DIFF_TIMEOUT: 600
+# reason: the --jit=off configurations take 61-66 s for the longest text alone on hosted macOS and
+# Windows ARM64 runners (nightly of 2026-12-31)
 #
 # data/tokenizers/patterns.json, made by gen_tokenizers.py, holds what Hugging Face's
 # tokenizers makes of texts with each of many patterns of the kinds that are run. Then the
@@ -538,7 +541,7 @@ class Test {
 		timer->End();
 		seconds := timer->GetElapsedTime();
 		got := ids = Nil ? -1 : ids->Size();
-		Check("{$what}: {$got} ids in {$seconds} seconds", got = want->Size() & seconds < 60.0);
+		Check("{$what}: {$got} ids in {$seconds} seconds", got = want->Size() & seconds < 150.0);
 		wrong := -1;
 		if(got = want->Size()) {
 			each(i : want) {

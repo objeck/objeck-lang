@@ -2921,7 +2921,8 @@ class LocalModelsAiModel {
 		Report("the redacted log is saved", log->Save(path));
 		saved := System.IO.Filesystem.FileReader->ReadFile(path);
 		Report("the saved log has no key", saved <> Nil & <>saved->Has(secret));
-		Report("and no token ids", saved <> Nil & <>saved->Has("token_ids") & <>saved->Has("101,"));
+		# the reply is "ello, world!", whose ids are its bytes; "101," alone is also a call that took 101 ms
+		Report("and no token ids", saved <> Nil & <>saved->Has("token_ids") & <>saved->Has("101,108") & <>saved->Has("[101"));
 		Report("but the rest of the answer", saved <> Nil & saved->Has("stop_reason") & saved->Has("[REDACTED:"));
 		model->Close();
 

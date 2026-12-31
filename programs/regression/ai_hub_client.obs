@@ -51,6 +51,9 @@
 ~#
 
 # TIMEOUT: 240
+# DIFF_TIMEOUT: 600
+# reason: the --jit=off configurations take 85 s on an idle 16-core desktop and passed the 180 s
+# default on a hosted Windows ARM64 runner (nightly of 2026-12-31)
 
 use Collection, System.Concurrency, System.IO.Filesystem, System.IO.Net, Web.HTTP, System.AI.Hub;
 
