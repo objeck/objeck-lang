@@ -15772,6 +15772,7 @@ while(stream->HasNext()) {
 				};
 				source := OpenAIChatSource->New(@self, opened, endpoint, @model, key);
 				source->Speaks(spoken);
+				source->Limits(body);
 				return AiReply->Streaming(source);
 			};
 
@@ -16961,6 +16962,14 @@ reply->GetText()->PrintLine();
 
 		method : public : Speaks(media_type : String) ~ Nil {
 			@spoken := media_type;
+		}
+
+		# the most tokens the request let the reply use, if it said
+		method : public : Limits(body : JsonElement) ~ Nil {
+			limit := body->Get("max_completion_tokens");
+			if(limit <> Nil) {
+				@events->Limit(limit->GetInt());
+			};
 		}
 
 		# one chunk
@@ -20693,6 +20702,7 @@ reply->GetText()->PrintLine();
 		@audio_expires : Int;
 		@has_expires : Bool;
 		@has_audio : Bool;
+		@limit : Int;
 		@text : String;
 		@refusal : String;
 		@finish_reason : String;
@@ -20891,6 +20901,23 @@ reply->GetText()->PrintLine();
 			return completion_json;
 		}
 
+		method : public : Limit(max_tokens : Int) ~ Nil {
+			@limit := max_tokens;
+		}
+
+		# a spoken reply cut at its token limit ends as a whole one does, so the tokens it used tell them apart
+		method : SpokenEnd() ~ String {
+			if(@limit > 0) {
+				if(@usage_json = Nil) {
+					return "length";
+				};
+				if(OpenAIRecords->IntMember(@usage_json, "completion_tokens") >= @limit) {
+					return "length";
+				};
+			};
+			return "stop";
+		}
+
 		# false once the stream has ended
 		method : public : ReadChunk() ~ Bool {
 			event := @sse->Next();
@@ -20902,6 +20929,10 @@ reply->GetText()->PrintLine();
 			if(event = Nil | mark) {
 				reason := @sse->GetError();
 				reason := reason ?? @body->GetError();
+				# OpenAI ends a spoken stream with no finish reason: when the sound expires, then the end mark
+				if(mark & reason = Nil & @finish_reason = Nil & @has_expires & @call_ids->Size() = 0 & <>@legacy_call) {
+					@finish_reason := SpokenEnd();
+				};
 				# an event the body ended in the middle of is not one, but after the end it is judged with the rest
 				if(reason = Nil & @finish_reason <> Nil) {
 					rest := @sse->GetRest();

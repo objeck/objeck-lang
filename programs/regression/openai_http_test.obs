@@ -2219,6 +2219,32 @@ class OpenAiHttpTest {
 		model->GetOptions()->Set("audio", JsonParser->TextToElement("{\"voice\":\"alloy\",\"format\":\"mp3\"}"));
 		PushEvents(events);
 		Says("a streamed reply's mp3", AudioType(Read(model->Stream("hi"))), "audio/mpeg");
+
+		# OpenAI ends a spoken stream with no finish reason: the usage, the sound's expiry, then the end mark
+		heard := Chunk("{'role':'assistant','audio':{'id':'audio_1','transcript':'Hi','data':'aGk='}}", "null");
+		used := "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[],'usage':{'prompt_tokens':3,'completion_tokens':20}}\n\n";
+		expires := "data: {'id':'chatcmpl_2','object':'chat.completion.chunk','model':'m-2026','choices':[{'index':0,'delta':{'audio':{'expires_at':5}}}]}\n\n";
+		done := "data: [DONE]\n\n";
+		PushEvents(heard + used + expires + done);
+		reply := Read(Chat()->Stream("hi"));
+		Check("a spoken stream with no finish reason is whole", reply->IsOk());
+		Says("its words", reply->GetText(), "Hi");
+		Says("it stopped by itself", reply->GetStopReason(), "end");
+		Says("ParseStream reads it too", Read(Chat()->ParseStream(Q(heard + used + expires + done)))->GetStopReason(), "end");
+		limited := Chat();
+		limited->GetOptions()->SetMaxTokens(20);
+		PushEvents(heard + used + expires + done);
+		Says("one that used its whole limit was cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
+		PushEvents(heard + expires + done);
+		Says("with a limit and no usage it may have been cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
+		limited := Chat();
+		limited->GetOptions()->SetMaxTokens(21);
+		PushEvents(heard + used + expires + done);
+		Says("one under its limit was not", Read(limited->Stream("hi"))->GetStopReason(), "end");
+		PushEvents(heard + used + done);
+		Fails("a sound that never ended", Read(Chat()->Stream("hi")), AiStatus->Kind->TRANSPORT, "before the response was complete");
+		PushEvents(heard + used + expires);
+		Fails("a spoken stream with no end mark", Read(Chat()->Stream("hi")), AiStatus->Kind->TRANSPORT, "before the response was complete");
 		Push("{'id':'c','object':'chat.completion','model':'m','choices':[{'index':0,'message':{'role':'assistant','content':null,'audio':{'id':'audio_2','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}]}");
 		Says("a whole reply's mp3", AudioType(model->Generate("hi")), "audio/mpeg");
 		spoken_choice := "{'index':@,'message':{'role':'assistant','content':null,'audio':{'id':'audio_@','data':'aGk=','transcript':'Hi','expires_at':5}},'finish_reason':'stop'}";
