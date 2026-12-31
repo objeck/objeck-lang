@@ -5704,6 +5704,35 @@ void ContextAnalyzer::CheckCastToParameter(Type* cast_type, Expression* expressi
   }
 }
 
+/****************************
+ * A cast the program cannot check in full: to a method's own type parameter,
+ * 'a->As(U)' in 'Pick<U : Animal>', or in a lambda to its class's parameter.
+ * Only the bound is checked while the program runs, so 'Pick(cat)<Dog>' hands
+ * the Cat out as a Dog (docs/DESIGN_GENERIC_CAST_CHECK.md). A value that is of
+ * the parameter already is not converted.
+ ****************************/
+void ContextAnalyzer::WarnUncheckedCast(Type* cast_type, Type* from_type, Expression* expression)
+{
+  if(!cast_type || cast_type->GetType() != CLASS_TYPE || cast_type->GetDimension() != 0 || !current_class || !current_method ||
+     !expression->GetCastType() || !IsScalar(expression, false)) {
+    return;
+  }
+
+  const std::wstring parameter = cast_type->GetMethodGeneric().empty() ? TypeParameterName(cast_type) : cast_type->GetMethodGeneric();
+  if(parameter.empty() || (from_type && from_type->GetType() == NIL_TYPE) ||
+     (from_type && from_type->GetType() == CLASS_TYPE && TypeParameterName(from_type) == parameter)) {
+    return;
+  }
+
+  const bool of_method = !cast_type->GetMethodGeneric().empty() || current_method->HasGenericName(parameter);
+  const bool of_class_in_lambda = !of_method && current_method->IsLambda() && current_class->GenericIndex(parameter) >= 0;
+  if(of_method || of_class_in_lambda) {
+    ProcessWarning(expression, L"Cast to type parameter '" + parameter +
+                   L"' is checked only against its bound, not against the type the call gives it" +
+                   (of_method ? L"" : L" (a lambda runs on no instance of its class)"));
+  }
+}
+
 // a Bool, Byte, Char, Int or Float, of any dimension (Expression::IsNumberType takes neither a Bool nor an array)
 static bool IsNumberOrBoolType(Type* type)
 {
@@ -15302,6 +15331,10 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     CheckParameterCast(cast_type, root_type, expression);
     // (and a value cast to one: checked against the instance's type argument)
     CheckCastToParameter(cast_type, expression);
+    // (and where neither check can be made, say so)
+    if(diagnostics.ErrorCount() == errors_before) {
+      WarnUncheckedCast(cast_type, root_type, expression);
+    }
   }
   // 'TypeOf(..)' check
   else if(expression->GetTypeOf()) {

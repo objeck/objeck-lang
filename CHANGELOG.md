@@ -2203,7 +2203,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - A cast to a method's own type parameter, `value->As(U)` in a `Pick<U : Animal>(..)`, is checked against the
   bound only when it runs, and so are a cast to a class's type parameter inside a lambda and `As(T[])` on an
-  array: a `Cat` passes as a `Dog`. A cast to a class's type parameter in a method is checked.
+  array: a `Cat` passes as a `Dog`. The compiler warns on the first two, but not on the array; test the value
+  where it is made, or take a `U` as the parameter. A cast to a class's type parameter in a method is checked.
 - A class named like another generic class's type parameter (a class `A` beside `Duo<A, B>`) is an error.
 - `??` on a plain `Int`, `Float`, `Bool` or enum value, with no `?->` before it, takes the default when the value is 0 or false.
 - A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.

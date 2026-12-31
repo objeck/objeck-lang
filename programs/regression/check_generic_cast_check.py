@@ -45,9 +45,15 @@ cast recovered from. This holds what a program cannot see of itself
 
   5. The loader refuses a cast to a type parameter the method's class does not
      have, and one in a function, where there is no instance to read it from.
+
+  6. What it cannot check, the compiler says: a cast to a method's own type
+     parameter, and one in a lambda to its class's, warn that only the bound is
+     checked. A cast to the class's parameter in a method, and a value of the
+     parameter already, say nothing.
 """
 
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -222,6 +228,38 @@ WRITTEN = [
 ]
 
 
+# the lines marked '# warns' are the ones the compiler must warn on, and it must warn on no other
+UNCHECKED = """class Pet { New() {} }
+class Dog from Pet { New() { Parent(); } }
+
+class Holder<T : Pet> {
+  New() {}
+  method : public : Checked(p : Pet) ~ T {
+    return p->As(T);
+  }
+  method : public : Kept(v : T) ~ T {
+    return v->As(T);
+  }
+  method : public : Later(p : Pet) ~ Nil {
+    make := FuncRef->New(\\() ~ Base : () => { made : Base := p->As(T); return made; })<Base>;   # warns
+  }
+}
+
+class Warns {
+  function : Pick<U : Pet>(p : Pet) ~ U {
+    return p->As(U);   # warns
+  }
+  function : Same<U : Pet>(u : U) ~ U {
+    return u->As(U);
+  }
+  function : Main(args : String[]) ~ Nil {
+    Pick(Dog->New())<Dog>;
+    Same(Dog->New())<Dog>;
+  }
+}
+"""
+
+
 def run(cmd, env, cwd):
     proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=120)
     return proc.returncode, proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
@@ -365,6 +403,15 @@ def main():
                 check("-opt %s: a cast to %s is refused at load" % (opt, what),
                       code != 0 and "Invalid bytecode" in err + out and message in err + out and "lib-strings" not in out,
                       "exit=%d out=%r err=%r" % (code, out[-200:], err[-300:]))
+
+        source = os.path.join(work, "unchecked.obs")
+        with open(source, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(UNCHECKED)
+        code, out, err = run([obc, "-src", source, "-dest", os.path.join(work, "unchecked.obe")], env, work)
+        said = sorted(int(n) for n in re.findall(r":\((\d+),\d+\): Warning: Cast to type parameter", out + err))
+        wanted = [n for n, line in enumerate(UNCHECKED.split("\n"), 1) if line.endswith("# warns")]
+        check("an unchecked cast warns, and no other", code == 0 and said == wanted,
+              "exit=%d warned on %s, wanted %s out=%r" % (code, said, wanted, (out + err)[-600:]))
 
     print("\n%d failure(s)" % len(failures))
     return 1 if failures else 0

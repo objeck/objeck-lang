@@ -814,7 +814,7 @@ next <span class="t-op">:=</span> model<span class="t-op">-&gt;</span>Generate(<
     </ul>
     <h3 id="known-limitations-of-the-compiler">Known limitations of the compiler</h3>
     <ul>
-     <li>A cast to a method's own type parameter, <code>value-&gt;As(U)</code> in a <code>Pick&lt;U : Animal&gt;(..)</code>, is checked against the bound only when it runs, and so are a cast to a class's type parameter inside a lambda and <code>As(T[])</code> on an array: a <code>Cat</code> passes as a <code>Dog</code>. A cast to a class's type parameter in a method is checked.</li>
+     <li>A cast to a method's own type parameter, <code>value-&gt;As(U)</code> in a <code>Pick&lt;U : Animal&gt;(..)</code>, is checked against the bound only when it runs, and so are a cast to a class's type parameter inside a lambda and <code>As(T[])</code> on an array: a <code>Cat</code> passes as a <code>Dog</code>. The compiler warns on the first two, but not on the array; test the value where it is made, or take a <code>U</code> as the parameter. A cast to a class's type parameter in a method is checked.</li>
      <li>A class named like another generic class's type parameter (a class <code>A</code> beside <code>Duo&lt;A, B&gt;</code>) is an error.</li>
      <li><code>??</code> on a plain <code>Int</code>, <code>Float</code>, <code>Bool</code> or enum value, with no <code>?-&gt;</code> before it, takes the default when the value is 0 or false.</li>
      <li>A cast of a <code>Bool</code> to <code>Int</code>, <code>Char</code> or <code>Byte</code> is accepted on the result of a chained call and of a <code>??</code>, and refused elsewhere; one of an enum value to <code>Bool</code> is accepted on a variable and refused on a call's result.</li>

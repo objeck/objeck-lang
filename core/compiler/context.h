@@ -1423,6 +1423,7 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeLinkCast(MethodCall* method_call, const int depth);
   void CheckParameterCast(Type* cast_type, Type* from_type, Expression* expression);
   void CheckCastToParameter(Type* cast_type, Expression* expression);
+  void WarnUncheckedCast(Type* cast_type, Type* from_type, Expression* expression);
   bool IsWrittenParameterCast(Type* left, Type* right, Expression* expression);
   bool HasCastTarget(Expression* expression);
   void KeepWrittenTarget(Expression* expression, const std::wstring &to_name);
