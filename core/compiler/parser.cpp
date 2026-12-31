@@ -6393,6 +6393,14 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
       else if(Match(TOKEN_ASSESSOR)) {
         // a '?->' before the cast or after it guards this call, on the cast value
         method_call = ParseMethodCall(variable, depth + 1, nil_safe && !inherited_guard);
+        // 'v->As(A)->F()->As(B)->G()' as a statement: a second cast on this call would replace the
+        // receiver's. The value is put in a local and cast there, as it is in an expression.
+        // Not under a '?->', and not for a last cast with no call after it
+        if(method_call && current_method && !nil_safe && !inherited_guard && !method_call->IsTryGuarded() &&
+           method_call->GetMethodName() != L"Try" && IsCastAhead() && !scanner->GetToken()->IsNilSafe() &&
+           Match(TOKEN_AS_ID, SECOND_INDEX) && scanner->PeekAfterParens(3) == TOKEN_ASSESSOR) {
+          return ParseCastOfValue(method_call, line_num, line_pos, file_name, depth + 1);
+        }
         method_call->SetCastType(variable->GetCastType(), false);
         nil_safe = false;
       }

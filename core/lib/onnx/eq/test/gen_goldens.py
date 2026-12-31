@@ -47,6 +47,11 @@ def lcg(seed, count):
     return values
 
 
+def mixed_weights(count):
+    """one weight in -1..1 for each value, repeated in the test"""
+    return lcg(9, count) / 32768.0
+
+
 def number(value):
     return repr(float(value))
 
@@ -123,6 +128,11 @@ def audio():
                 for start in range(0, len(values), 8):
                     lines.append("   " + " ".join(f"{value:.10g}," for value in values[start:start + 8]))
                 lines += ["};", ""]
+            # every value under a weight of its own: errors that cancel in a row and in a
+            # frame, two up and two down at the corners of a rectangle, do not cancel here
+            flat = features.astype(np.float64).ravel()
+            mixed = (flat * mixed_weights(flat.size)).sum()
+            lines += [f"static const double FEATURES_{mels}_AT_{first}_MIXED = {number(mixed)};", ""]
 
     for rate, count in RESAMPLE_CASES:
         signal = torch.from_numpy(lcg(rate, count) / 32768.0)

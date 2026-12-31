@@ -1,0 +1,88 @@
+#~
+A statement that casts its receiver and then casts what a call on it returns,
+'a->As(Dog)->Self()->As(Dog)->Bark();'. The second cast replaced the first one
+on the call, so the chain was refused ("Animal has no method named 'Bark'"),
+and where the second class was another one, 'a->As(Dog)->Friend()->As(Cat)->
+Meow();', the program compiled and was refused when it was loaded ("a method
+called on an object of another class"). The same chains worked where a value
+is used.
+~#
+use Collection;
+
+class Animal {
+	New() {}
+	method : public : Self() ~ Animal { return @self; }
+}
+
+class Dog from Animal {
+	@barks : Int;
+	@friend : Cat;
+	New() { Parent(); @barks := 0; @friend := Cat->New(); }
+	method : public : Me() ~ Dog { return @self; }
+	method : public : Friend() ~ Animal { return @friend; }
+	method : public : Meows() ~ Int { return @friend->Meows(); }
+	method : public : Bark() ~ Nil { @barks += 1; }
+	method : public : Barks() ~ Int { return @barks; }
+}
+
+class Cat from Animal {
+	@meows : Int;
+	New() { Parent(); @meows := 0; }
+	method : public : Meow() ~ Nil { @meows += 1; }
+	method : public : Meows() ~ Int { return @meows; }
+}
+
+class Kennel {
+	@d : Animal;
+	New(d : Animal) { @d := d; }
+	method : public : Get() ~ Animal { return @d; }
+}
+
+class Caster {
+	New() {}
+	# the call returns a Cat, which the second cast refuses
+	method : public : NotADog(a : Animal) ~ Nil {
+		a->As(Dog)->Friend()->As(Dog)->Bark();
+	}
+}
+
+class CastReceiverChainStatement {
+	function : Main(args : String[]) ~ Nil {
+		dog := Dog->New();
+		a : Animal := dog;
+
+		a->As(Dog)->Self()->As(Dog)->Bark();
+		a->As(Dog)->Friend()->As(Cat)->Meow();
+		a->As(Dog)->Self()->As(Dog)->Me()->As(Dog)->Bark();
+		a->As(Dog)->Self()->Self()->As(Dog)->Bark();
+		# nothing follows the last cast: only the call is made, as before
+		a->As(Dog)->Self()->As(Dog);
+
+		kennel : Base := Kennel->New(dog);
+		kennel->As(Kennel)->Get()->As(Dog)->Bark();
+
+		kennels := Vector->New()<Dog>;
+		kennels->AddBack(dog);
+		held : Base := kennels;
+		held->As(Vector<Dog>)->Get(0)->As(Dog)->Bark();
+
+		# the update of a loop runs each time round
+		for(i := 0; i < 3; a->As(Dog)->Self()->As(Dog)->Bark()) {
+			i += 1;
+		};
+
+		# 2 + 1 + 1 + 1 + 3 barks, one meow
+		caster := Caster->New();
+		caster?->NotADog(a);
+		recovered := Runtime->GetErrorKind() = Runtime->ErrorKind->INVALID_CAST;
+
+		barks := dog->Barks();
+		meows := dog->Meows();
+		"barks={$barks} meows={$meows} recovered={$recovered}"->PrintLine();
+		if(barks <> 8 | meows <> 1 | <>recovered) {
+			"FAIL"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}

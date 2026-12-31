@@ -522,6 +522,12 @@ def phi_pixels(image, crops=4):
     return rounded(out)
 
 
+def phi_size(image, tile=4):
+    """image_sizes as the graph takes it: the height and width the tiles were cut from"""
+    views, rows = phi_views(image, tile=tile)
+    return [rows * tile, (len(views) - 1) // rows * tile]
+
+
 def idefics_frames(image, longest=8, tile=4):
     """(the tiles and then the view of the whole picture, rows, columns)"""
     width, height = image.size
@@ -1017,6 +1023,8 @@ def main():
                 "idefics3_exif": idefics_reply([("user", "go?", 1)], [seen]),
                 "phi3v_pixels": {name: phi_pixels({**shots, **deep}[name])
                                 for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed", "cleargif"]},
+                "phi3v_sizes": {name: phi_size({**shots, **deep}[name])
+                               for name in ["wide", "tall", "flat", "deep", "clear", "webp", "palette", "keyed", "cleargif"]},
                 "idefics3_pixels": {name: idefics_pixels({**shots, **deep}[name])
                                   for name in ["wide", "tall", "deep", "clear", "webp", "palette", "keyed", "cleargif",
                                                "thin", "sliver"]}}

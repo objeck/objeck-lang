@@ -96,6 +96,7 @@ class Caller from Thread {
 class Knock from Thread {
   @server : TCPSocketServer;
   @count : static : Int;
+  @first : static : Int;
 
   New(server : TCPSocketServer) {
     Parent();
@@ -106,12 +107,18 @@ class Knock from Thread {
     return @count;
   }
 
+  # the first byte a connection sent: 22 starts a TLS handshake
+  function : First() ~ Int {
+    return @first;
+  }
+
   method : public : Run(arg : System.Base) ~ Nil {
     while(true) {
       client := @server->Accept();
       if(client = Nil) {
         return;
       };
+      @first := client->ReadByte();
       @count += 1;
       client->Close();
     };
@@ -130,6 +137,12 @@ class Mock from Thread {
   @seen_other : static : String;
   @other_port : static : Int;
   @second : Bool;
+  @say : static : String;
+
+  # what every reply's text says until it is set back to Nil, in the shape of each service at once
+  function : Say(text : String) ~ Nil {
+    @say := text;
+  }
 
   New(server : TCPSocketServer) {
     Parent();
@@ -301,6 +314,11 @@ class Mock from Thread {
       }
       else if(path->Has("/tool/")) {
         body := "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"echo\\\":\\\"{$auth}\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}";
+      };
+      if(@say <> Nil) {
+        body := "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"{$@say}\"}]}],";
+        body += "\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"{$@say}\"}]}],";
+        body += "\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"{$@say}\"}]},\"finishReason\":\"STOP\"}]}";
       };
       if(@refuse > 0) {
         @refuse -= 1;
@@ -719,7 +737,7 @@ class AiModelTest {
     secure := OllamaModel->New("m");
     secure->SetEndpoint(AiEndpoint->New("HTTPS://127.0.0.1:{$server->GetPort()}")->SetRetries(0)->SetTimeoutMs(5000));
     reply := secure->Generate("hi");
-    Check("an address that starts HTTPS:// is connected to", <>reply->IsOk() & Knock->Count() = 1);
+    Check("an address that starts HTTPS:// is connected to, with a TLS handshake", <>reply->IsOk() & Knock->Count() = 1 & Knock->First() = 22);
   }
 
   function : TestPaddedKeys(base : String) ~ Nil {
@@ -1168,10 +1186,14 @@ class AiModelTest {
     model->GetOptions()->Set(option, JsonParser->TextToElement(form->ReplaceAll("@1", word)));
     model->Generate("hi");
     sent := Mock->SawBody(word);
+    Mock->Say("Deployed to {$word}");
     later := model->Generate("Deploy to {$word}");
+    Mock->Say(Nil);
     name := model->GetName();
     Check("{$name}: a routing header of a raw tool is no secret", sent & Has(later->GetRequestBody(), "Deploy to {$word}") &
       Has(log->ToString(), "Deploy to {$word}"));
+    Check("{$name}: nor is its word struck from the reply or its log", later->IsOk() & Has(later->GetText(), "Deployed to {$word}") &
+      Has(log->ToString(), "Deployed to {$word}"));
   }
 
   function : RawToolHeader(base : String, model : AiModel, secret : String, tools : String) ~ Nil {

@@ -807,9 +807,15 @@ class AiRequestTest {
     secrets := Vector->New()<String>;
     secrets->AddBack(secret);
     reply->Strike(secrets);
-    Check("an echoed secret is struck from every member", <>Has(reply->GetThinking(), secret)
-      & <>Has(reply->GetCitations()->Get(0)->GetUrl(), secret) & <>Has(reply->GetCitations()->Get(0)->GetTitle(), secret)
-      & <>Has(reply->GetLogprobs()->Get(0)->GetToken(), secret) & <>Has(reply->GetCandidates()->Get(0)->GetText(), secret));
+    # each member is still there, with the mark where the secret was: a strike that emptied or dropped one is not it
+    held := reply->GetCitations()->Size() = 1 & reply->GetLogprobs()->Size() = 1 & reply->GetCandidates()->Size() = 1;
+    if(held) {
+      cited := reply->GetCitations()->Get(0);
+      held := Has(reply->GetThinking(), "I saw [redacted]") & Has(cited->GetUrl(), "https://e.example/[redacted]")
+        & Same(cited->GetTitle(), "[redacted]") & Same(reply->GetLogprobs()->Get(0)->GetToken(), "[redacted]")
+        & Same(reply->GetCandidates()->Get(0)->GetText(), "[redacted]") & Same(reply->GetText(), "x");
+    };
+    Check("an echoed secret is struck from every member", held);
   }
 
   function : Read(stream : AiStream, kinds : String) ~ String {
@@ -1347,6 +1353,9 @@ class AiRequestTest {
     request->GetOptions()->Set("api_key", JsonElement->New("set-secret-777788889999"));
     reply := model->Generate(request);
     text := log->ToString();
+    Check("the setup: the log holds the call, its server, parts and answer", log->Size() = 1 & Has(text, "mcp.example.com/sse")
+      & Has(text, "img.example.com/a.png") & Has(text, "files.example.com/v1/files/abc") & Has(text, "X-Route") & Has(text, "api_key")
+      & Has(text, "hello"));
     Check("no token, header value or address key of a hosted tool or a part is in the log", reply->IsOk() & <>Has(text, token)
       & <>Has(text, header) & <>Has(text, in_url));
     Check("nor the key in the address of an uploaded file", <>Has(text, in_file));
@@ -1358,8 +1367,9 @@ class AiRequestTest {
     model := Script(["a"]);
     model->SetLog(log);
     model->SetOptions(AiOptions->New()->Set("authorization", JsonElement->New("model-secret-123123123123")));
-    model->Generate("hello");
-    Check("nor one among a model's options", <>Has(log->ToString(), "model-secret-123123123123"));
+    reply := model->Generate("hello");
+    Check("nor one among a model's options", reply->IsOk() & log->Size() = 1 & Has(log->ToString(), "authorization")
+      & <>Has(log->ToString(), "model-secret-123123123123"));
 
     # a key the reply echoes in pieces
     key := "splitkey-AAAABBBBCCCCDDDD";
@@ -1680,13 +1690,20 @@ class AiRequestTest {
     log := AiLog->New();
     model := Script(["a"]);
     model->SetLog(log);
-    model->Generate(request);
+    made := model->Generate(request);
     replay := AiLog->Parse(log->ToString());
     again := Empty();
     again->SetLog(replay);
+    same := again->Generate(request);
+    Check("the setup: the call is recorded, and replays as it was made", made->IsOk() & log->Size() = 1 & same->IsOk() & Same(same->GetText(), "a"));
+    replay->Rewind();
     unset := AiRequest->New("x");
     unset->AddTool(AiToolSpec->New("t", "T", schema));
-    Check("and a log tells it from one that was not set", <>again->Generate(unset)->IsOk());
+    Check("and a log tells it from one that was not set", Failed(again->Generate(unset), AiStatus->Kind->CONFIG, "replay"));
+    replay->Rewind();
+    strict := AiRequest->New("x");
+    strict->AddTool(AiToolSpec->New("t", "T", schema)->SetStrict(true));
+    Check("and from a strict one", Failed(again->Generate(strict), AiStatus->Kind->CONFIG, "replay"));
   }
 
   function : TestChatResults() ~ Nil {
@@ -1819,7 +1836,8 @@ class AiRequestTest {
     request->AddHostedTool(server);
     live := model->Generate(request);
     text := log->ToString();
-    Check("none of them is in the log, echoed by the reply or not", live->IsOk() & <>Has(text, by_option) & <>Has(text, by_list)
+    Check("none of them is in the log, echoed by the reply or not", live->IsOk() & log->Size() = 1
+      & Has(text, "\"text\":\"you sent [REDACTED:") & Has(text, "] and [REDACTED:") & <>Has(text, by_option) & <>Has(text, by_list)
       & <>Has(text, by_tool) & <>Has(text, by_hosted));
     Check("and none is kept once the call is over", Has(Redactor->Scrub(by_option), "harbor") & Has(Redactor->Scrub(by_list), "field")
       & Has(Redactor->Scrub(by_tool), "river"));

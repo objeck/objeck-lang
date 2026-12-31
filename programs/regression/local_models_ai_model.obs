@@ -315,6 +315,10 @@ class LocalModelsAiModel {
 
 		Fails("a prompt that fills the context", model->Generate(Text(Run('L', 64))), AiStatus->Kind->CONFIG, "context");
 		Fails("an empty prompt", model->Generate(Text("")), AiStatus->Kind->CONFIG, "no tokens");
+		# no prompt at all was answered
+		none : String;
+		Fails("no prompt", model->Generate(none), AiStatus->Kind->CONFIG, "no text");
+		Fails("no prompt in a request", model->Generate(AiRequest->New(none)), AiStatus->Kind->CONFIG, "no text");
 	}
 
 	function : Run(c : Char, count : Int) ~ String {

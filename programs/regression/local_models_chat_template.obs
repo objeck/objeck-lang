@@ -468,6 +468,21 @@ class Test {
 		template->SetDate(2024, 2, 29);
 		rendered := template->Render(chat, false);
 		Check("strftime_now with a date", rendered <> Nil & rendered->Equals("Thursday 29 February 2024 060"));
+		# a day its month does not have was written
+		template->SetDate(2026, 2, 30);
+		Check("30 February is no date", template->Render(chat, false) = Nil);
+		template->SetDate(2025, 2, 29);
+		Check("29 February of a common year is no date", template->Render(chat, false) = Nil);
+		template->SetDate(1900, 2, 29);
+		Check("1900 was not a leap year", template->Render(chat, false) = Nil);
+		template->SetDate(2026, 4, 31);
+		Check("31 April is no date", template->Render(chat, false) = Nil);
+		template->SetDate(2000, 2, 29);
+		rendered := template->Render(chat, false);
+		Check("2000 was a leap year", rendered <> Nil & rendered->Equals("Tuesday 29 February 2000 060"));
+		template->SetDate(2026, 12, 31);
+		rendered := template->Render(chat, false);
+		Check("31 December", rendered <> Nil & rendered->Equals("Thursday 31 December 2026 365"));
 		template := ChatTemplate->New("{{ strftime_now('%c') }}");
 		Check("a strftime directive that is not run", template->Render(chat, false) = Nil);
 	}

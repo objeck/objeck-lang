@@ -2666,6 +2666,20 @@ class OpenAIFeaturesTest {
 		plain := Transcript("m-said-twice", "text", "q7z");
 		Check("an error with a member twice is no transcript", <>plain->IsOk(), plain->GetError());
 		Check("and its short key is not kept", <>Has(plain->GetError(), "q7z"), plain->GetError());
+		# nor anywhere else of the reply, nor in a log of the call: its body is not kept as text or as JSON
+		raw := plain->GetRaw();
+		kept := plain->GetText() ?? "";
+		if(raw <> Nil) {
+			kept += raw->ToString();
+		};
+		Check("nor in the text or the body of the reply", <>Has(kept, "q7z") & <>Has(kept, "Rejected"), kept);
+		log := AiLog->New();
+		logged := OpenAITranscriber->New("m-said-twice", Nil);
+		logged->SetEndpoint(Endpoint("q7z"));
+		logged->SetLog(log);
+		plain := logged->Transcribe(AiTranscribeRequest->New(Clip())->Set("response_format", JsonElement->New("text")));
+		written := log->ToString();
+		Check("nor in a log of it", <>plain->IsOk() & log->Size() = 1 & Has(written, "m-said-twice") & <>Has(written, "q7z"), written);
 		plain := Transcript("m-said-empty", "text", "EMPTY");
 		Check("a stand-in key is not struck from a transcript", plain->IsOk() & Has(plain->GetText(), "EMPTY"), plain->GetText());
 		# a stand-in written with two spaces is one still

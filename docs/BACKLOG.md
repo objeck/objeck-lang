@@ -14,11 +14,8 @@ goes on. Remove an entry in the change that fixes it.
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
 | A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
 | A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
-| `LocalTextModel->Generate(Nil)` answers, where `TextGenerator` refuses an empty prompt | An unexpected reply | Pass a prompt |
-| `ChatTemplate->SetDate(2026, 2, 30)` is accepted | A date that does not exist is written into the prompt | Pass a real date |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
 | The ONNX library cannot use a Hailo accelerator (no provider exists; LVS calls HailoRT itself with a compiled `.hef`). Deferred until after 2026.12.1 | Models on a Raspberry Pi 5 with a Hailo-10H run on the CPU | None |
-| In an MSYS2 UCRT build the file-time calls do not follow a symbolic link (`file_time_unreadable` fails; the MSVC and Clang builds pass) | A link's times are its own, and a dangling link is read | Use the Clang or MSVC build |
 | Inside a generic class, what a value cast to the class alone returns, `x := b->As(Cell); @v := x->Get()`, is taken as the class's own `T` (passing it to a method that takes `T` is refused) | A wrong type can be stored by code inside the class | Cast with type arguments |
 | `deploy_msys2-ucrt.sh` and `deploy_msys2-clang.sh` need the ONNX Runtime DirectML NuGet package, which a fresh clone does not hold; CI builds neither | The build stops at the ONNX stage with "no Windows ONNX Runtime import library" | Restore the package first |
 
@@ -26,10 +23,9 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| As a statement, `a->As(Dog)->Self()->As(Dog)->Bark();` is refused (`Animal has no method named 'Bark'`), though the same chain works where a value is used | A compile error on a valid chain | Put the result in a local, then call |
+| As a statement, a `?->` in a chain that casts its receiver and then what a call returns still drops the second cast: `a->As(Dog)->Self()?->As(Dog)->Name();` compiles and `obr` refuses it (`Invalid bytecode`), and `a?->As(Dog)->Self()->As(Dog)->Name()->PrintLine();` calls `Animal`'s method. Both work where a value is used (also before 2026.12.1) | Refused when loaded, or the parent's method runs | Put the result in a local, then call |
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
-| `b->As(T)->ToString()` on a class type parameter that has no bound is refused (one with a bound is called as its bound) | Compile error | Assign to a local of type `T` first |
 | A generic class cannot be a type bound | Compile error | Bound by a plain class or interface |
 | `As(U)` to a method's own type parameter is checked against the bound of `U` only while the program runs, not against the type the call gives it: `Pick<U : Animal>(a : Animal) ~ U { return a->As(U); }` called as `Pick(cat)<Dog>` returns the `Cat` as a `Dog`, and `Fill<U : Animal>(a : Animal, into : Cell<U>)` puts it in a `Cell<Dog>`. The same for a cast to a class's type parameter inside a lambda (it runs on its closure, not the instance), for `As(T[])` on an array at `-opt s0` (refused at load above that), and in an instance whose type arguments are not known. A class's type parameter in a method is checked since 2026.12.1. Closing the rest needs the type arguments passed to a generic method as a hidden argument and kept in a closure (docs/DESIGN_GENERIC_CAST_CHECK.md) | A `Cat` is used as a `Dog`: the wrong method is called, and a field is read past the object's end | Check the object where it is made: take a `U`, not its bound, as the parameter |
 | Probing a library parent's overloads leaks small records inside the compiler | Nothing visible | |
@@ -73,7 +69,6 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| `lame_encode_test` reads the MP3 frame by frame but does not decode the audio, so damaged compressed data inside well-formed frames would pass it | Nothing known; a gap in what the test shows | None needed |
 | A clip of a few samples at a rate MP3 does not have (4 stereo frames at 96000 Hz) declares more playable samples in its tag than it was given: the delay and padding LAME reports are copied as they are | The clip plays a fraction of a millisecond long (8 samples where 2 were due, at 48000 Hz) | None needed |
 
 ## Model cache
@@ -81,16 +76,6 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A download that puts a snapshot back while `ModelCache->Remove` is deleting it can lose that snapshot's records and manifest | It is listed as unverified, and is not trusted offline | Fetch it again online |
-
-## AI library tests
-
-| Issue | Effect | Workaround |
-|---|---|---|
-| The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
-| No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
-| The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
-| The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
-| The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 
 ## Speech adapters (`API.AI`)
 
@@ -235,7 +220,6 @@ goes on. Remove an entry in the change that fixes it.
 | A currency word or a scale further from the amount is not seen | "$5 fresh dollars" reads "five dollars fresh dollars": only capitalized words and a few others, such as `more` and `US`, are looked past | Write the symbol or the word, not both |
 | After "the", an amount keeps the plural | "The $5 fee is waived." reads "The five dollars fee is waived."; the amount is right, the grammar is not | Write the amount in words |
 | A measure before a noun keeps the plural | "a 5 min drive" reads "a five minutes drive", and "a 10 kg bag" likewise | Write the measure in words |
-| The shared-normalizer test does not show that its threads overlap | The workers are not started together, so it could pass with them run one after another | None |
 | Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
 | `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
 | `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
@@ -249,7 +233,6 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | A WAV file whose samples are inside a `LIST` chunk of type `wavl` (segments of `data` and `slnt`) is not read; only a top-level `data` chunk is | "The WAV file has no samples ('data' chunk)" for a segmented WAV file, which few programs write | Save it as an ordinary WAV file |
 | An 8-bit WAV of unstated length can end with its padding byte read as a sample | A click at the end of a piped 8-bit recording | Write 16-bit audio |
-| Two audio feature tests are loose: short resampling cases ignore NaN, and errors that cancel in row and frame sums pass | Nothing today |  |
 | `log_mel_window` trusts a hand-built `MelFilters` | Unreachable from audio files; only native callers | Use `make_mel_filters` |
 
 ## Local speech output (`API.Onnx` voice generator)
@@ -303,14 +286,13 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | The picture placement check can be fooled by a custom template that moves pictures only when a turn has two or more | A wrong reply with no error; not the published templates | Use the folder's own template |
-| Two vision-language tests are loose: the DirectML comparison passes when both opens fail, and the pixel check ignores NaN and the second input | Nothing today |  |
+| The DirectML comparison in `local_models_vlm` passes when both probe graphs fail to open | A broken DirectML open would be read as a machine with no adapter, and its checks skipped with a note | None needed. Telling the two apart needs a signal of its own |
 | A custom decoder that exposes only `logits` beside its `past_key_values` inputs is refused at the open, though it could run without its cache | A refused open; no published export is like this | Export with the `present` outputs |
 | No test runs the deprecated `Phi3Session` on DirectML past its first token with a `GroupQueryAttention` graph | Taking its cache guard out would pass the tests | None needed |
 | A custom embedding graph that mixes one feature row into another's position can pass the placement check | A wrong reply with no error; no published export does this | Use the published export |
 | A picture within 32768 pixels a side is decoded whole, whatever its pixel count: a 16384 by 16384 transparent PNG takes about 1.8 GB before it is resized | High memory use, or a failed allocation on a small machine | Make very large pictures smaller first |
 | A transparent gray (gray and alpha) TIFF goes to a vision-language model with its alpha dropped, not over white | What was transparent may be black | Save it as a PNG, or as an RGBA TIFF |
 | `do_convert_rgb: false` in a vision-language model's processor settings is not read; pictures are always converted, transparency over white | A custom folder's setting has no effect; the published folders ask for the conversion | Convert pictures as you want them first |
-| The oversized-picture tests see the refusal's message and not whether the pixels were decoded first | A change that decoded before refusing would still pass | None needed |
 | A custom vision-language decoder that leaves the width of `inputs_embeds` symbolic keeps the configured context, so a prompt past what 2^28 embedding numbers hold is refused only after the embedding graph has run | A late refusal; the published Phi-3 Vision export declares its width | Declare the width in the export |
 | With `model=` naming a text decoder, a damaged `objeck_model.json` still refuses the open; a `description` of `{}` falls back to the folder's own graphs without saying so | A refused open, or graphs found by name | Fix or remove the file |
 | The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |
@@ -330,7 +312,6 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
 | The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
-| Two voice tests are loose: a changed voice is not checked for changed audio, and expected PCM uses the production conversion | Nothing today |  |
 | `VoiceReply->Save` and `AiSpeech->Save` truncate the file they replace before they write the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
 
 ## OpenAI adapter
@@ -346,5 +327,4 @@ goes on. Remove an entry in the change that fixes it.
 | A download is held twice as it is read, as in 2026.12.0, and more while the receive buffer grows by doubling (2026.12.0 read a known length into one array) | A large `OpenAIFiles->Download` can run out of memory on a small machine, which ends the program | Give the worker room for three times the file. Avoiding it takes a download to a file, or a VM call that shortens an array |
 | No test reads a body over 256 MB through the OpenAI download | A limit put back on that path would go unnoticed | None needed by a user |
 | A replay does not see a custom tool declared only in the model's raw `tools` option when it compares a result's kind | A log recorded with a result given by id, replayed with the same result given from a function call, is taken as the same request | Declare the tool with `SetTextInput()` |
-| The routing-header test does not check the reply's text | A reply cleanup that struck the routing word would pass the test | None needed by a user |
 | A request's own raw `tools` list takes the place of its typed tools on Anthropic, Ollama, Gemini and Chat Completions (the Responses API gets both) | Tools added with `AddTool` are not offered when the same request sets raw `tools`; on Anthropic and Gemini, naming one in `tool_choice` then fails at the server, not before sending | Put every tool in one of the two lists |

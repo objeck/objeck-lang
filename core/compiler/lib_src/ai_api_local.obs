@@ -493,6 +493,10 @@ reply->GetText()->PrintLine();
 			if(unsendable <> Nil) {
 				return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the local model does not support {$unsendable}: nothing was generated");
 			};
+			# 'Generate(Nil)': a chat template drops such a message, and the model would answer none
+			if(<>request->IsCompletion() & LacksText(request->GetConversation())) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "a user message has no text: nothing was generated");
+			};
 
 			chat : ChatPrompt;
 			if(<>request->IsCompletion()) {
@@ -647,6 +651,20 @@ reply->GetText()->PrintLine();
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was generated");
 			};
 			return Nil;
+		}
+
+		# whether a user message has no text at all; an empty one is a turn
+		method : private : LacksText(conversation : AiConversation) ~ Bool {
+			entries := conversation->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				if(entry->GetRole()->Equals("user") & <>entry->HasParts()) {
+					if(entry->IsTextless()) {
+						return true;
+					};
+				};
+			};
+			return false;
 		}
 
 		# what the request holds that a local model has no way to use, or Nil

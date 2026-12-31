@@ -482,6 +482,8 @@ if(text <> Nil) {
 		#~
 		Fixes the date strftime_now writes, so a render gives the same text on any day; the time
 		of day is then midnight. Without it, strftime_now writes the local time.
+
+		A date that does not exist, such as 30 February, fails a render that writes the date.
 		@param year e.g. 2026
 		@param month 1 to 12
 		@param day 1 to 31

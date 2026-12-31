@@ -651,11 +651,44 @@ class AiSpeechTest {
 		Push("application/json", "{\"text\":\"a\",\"text\":\"b\"}");
 		heard := transcriber->Transcribe(Clip());
 		Check("or a member twice", heard->GetKind() = AiStatus->Kind->PROTOCOL, heard->GetError());
+		JsonLooking();
 
 		nowhere := OpenAITranscriber->New("gpt-transcribe", "test-key");
 		nowhere->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1/v1")->SetRetries(0)->SetTimeoutMs(5000));
 		heard := nowhere->Transcribe(Clip());
 		Check("no server", heard->IsOk() = false & (heard->GetKind() = AiStatus->Kind->TRANSPORT | heard->GetKind() = AiStatus->Kind->TIMEOUT), heard->GetError());
+	}
+
+	# a body that is not labelled JSON is one when it is a JSON object, a member twice included. Text that only
+	# starts like one is the transcript, and audio stays audio
+	function : JsonLooking() ~ Nil {
+		synthesizer := OpenAISynthesizer->New("m", "test-key");
+		synthesizer->SetEndpoint(Endpoint("/v1"));
+		transcriber := OpenAITranscriber->New("m", "test-key");
+		transcriber->SetEndpoint(Endpoint("/v1"));
+		mp3 := AiSpeechRequest->New("hi")->SetFormat("mp3");
+		asked := AiTranscribeRequest->New(Clip())->Set("response_format", JsonElement->New("text"));
+
+		twice := "{\"error\":{\"message\":\"no\"},\"id\":1,\"id\":2}";
+		Push("audio/mpeg", twice);
+		said := synthesizer->Speak(mp3);
+		Check("an object with a member twice is not audio", said->GetKind() = AiStatus->Kind->PROTOCOL & said->GetAudio() = Nil
+			& Has(said->GetError(), "twice"), said->IsOk() ? "it was taken as audio" : said->GetError());
+		Push("text/plain", twice);
+		heard := transcriber->Transcribe(asked);
+		Check("nor a text transcript", heard->GetKind() = AiStatus->Kind->PROTOCOL & Has(heard->GetError(), "twice"),
+			heard->IsOk() ? heard->GetText() : heard->GetError());
+
+		# what only starts like an object: cut off, not JSON, or with more after it
+		bodies := ["{music} hello", "{\"error\":\"cut off", "{\"a\":1} and then"];
+		each(i : bodies) {
+			Push("text/plain", bodies[i]);
+			heard := transcriber->Transcribe(asked);
+			Check("a transcript that starts like an object is one ({$i})", heard->IsOk() & Same(heard->GetText(), bodies[i]), heard->GetError());
+			Push("audio/mpeg", bodies[i]);
+			said := synthesizer->Speak(mp3);
+			Check("and such bytes stay audio ({$i})", said->IsOk() & Equal(said->GetAudio()->GetData(), bodies[i]->ToByteArray()), said->GetError());
+		};
 	}
 
 	function : Keys() ~ Nil {

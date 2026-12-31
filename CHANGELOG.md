@@ -2175,6 +2175,24 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A number passed to a function value is converted to the parameter's type**: with `f : (Int) ~ Int`, `f(7.5)` passed the bits of the `Float`, and an `Int` for a `Float` parameter became a number near 0. A call by name converted both. Test: `argument_read_through_holder`.
 - **`(v?->Name())->PrintLine();` runs**: a statement that calls the parenthesized result of a `?->` call left that result on the operand stack, and `obr` refused the program as `Invalid bytecode`. Test: `argument_read_through_holder`.
 - **An undefined call in an argument is reported once**: `Show("x", 255->ToHexString(4))` reported `ToHexString` twice, and gave the reason for `Show` as that of `ToHexString`.
+- **Compiler: a statement can cast its receiver and then what a call returns.**
+  `a->As(Dog)->Self()->As(Dog)->Bark();` was refused (`Animal has no method named 'Bark'`), and where the
+  second class was another one, `a->As(Dog)->Friend()->As(Cat)->Meow();`, the program compiled and `obr`
+  refused it as `Invalid bytecode`. It now means what it means where a value is used: the second cast is
+  checked when it runs, and the call after it is one of the cast's class. A statement that compiled before
+  with both casts to the receiver's class ignored the second one. It is now checked, so a call can be the
+  cast class's method where the parent's ran, and a second cast that cannot be made, such as
+  `a->As(Dog)->Title()->As(Dog)->Size();` on a `String`, is a compile error. Chains with a `?->` are not
+  changed (see `docs/BACKLOG.md`). Test: `cast_receiver_chain_statement`.
+- **Compiler: a call on a value cast to a type parameter with no bound compiles.** In a `Cell<T>`,
+  `t->As(T)->ToString()` was "Undefined class reference: 'T'", where `x := t->As(T); x->ToString();`
+  compiled. Test: `generic_unbounded_cast_call`.
+- **`LocalTextModel->Generate(Nil)` fails** ("a user message has no text", `CONFIG`) instead of having the
+  model answer a conversation with no prompt. An empty string is still a turn. Test: `local_models_ai_model`.
+- **`ChatTemplate->SetDate` with a day its month does not have** (30 February) now fails a render that writes
+  the date, as a month of 13 did; the date was written into the prompt. Test: `local_models_chat_template`.
+- **An MSYS2 UCRT build reads the file times of what a symbolic link names**, and `Nil` for a link whose
+  target is gone, as the other builds do. Test: `file_time_unreadable`.
 
 ### Repository and packages
 

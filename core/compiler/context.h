@@ -1495,6 +1495,8 @@ std::vector<std::wstring> alt_error_method_names;
   bool AnalyzeExpressionMethodCall(SymbolEntry* entry, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass);
   bool AnalyzeExpressionMethodCall(Expression* expression, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
   bool AnalyzeExpressionMethodCall(Type* type, const int dimension, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
+  // a single value of a type parameter of this class that has no bound
+  bool IsUnboundedClassParameter(Type* type);
   void AnalyzeMethodCall(MethodCall* method_call, const int depth);
   void AnalyzeCallIndices(MethodCall* method_call, const int depth);
   void AnalyzeNewArrayCall(MethodCall* method_call, const int depth);

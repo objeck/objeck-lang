@@ -8392,6 +8392,21 @@ static bool IsReceiverCast(Expression* expression)
 }
 
 /****************************
+ * A single value of a type parameter of this class that has no bound
+ ****************************/
+bool ContextAnalyzer::IsUnboundedClassParameter(Type* type)
+{
+  if(!type || type->GetType() != CLASS_TYPE || type->GetDimension() != 0 || !current_class) {
+    return false;
+  }
+
+  // (a class of the same name keeps the calls it has always had)
+  Class* declared = current_class->GetGenericClass(type->GetName());
+  return declared && !declared->HasGenericInterface() && !SearchProgramClasses(type->GetName()) &&
+    !SearchLibraryClasses(type->GetName(), program->GetLibUses(current_class->GetFileName()));
+}
+
+/****************************
  * Validates an expression
  * method call
  ****************************/
@@ -8433,6 +8448,13 @@ bool ContextAnalyzer::AnalyzeExpressionMethodCall(Expression* expression, std::w
     if(type == expression->GetCastType() && type->GetType() == CLASS_TYPE && !type->IsResolved() && current_class &&
        current_class->GetGenericClass(type->GetName()) && current_class->GetGenericClass(type->GetName())->HasGenericInterface()) {
       ResolveClassEnumType(type);
+    }
+    // one with no bound is called as System.Base, as a variable of type 'T' is
+    if(type == expression->GetCastType() && IsUnboundedClassParameter(type)) {
+      klass = SearchProgramClasses(L"System.Base");
+      lib_klass = SearchLibraryClasses(L"System.Base", program->GetLibUses(current_class->GetFileName()));
+      encoding.clear();
+      return klass || lib_klass;
     }
   }
   // process non-cast
@@ -9837,6 +9859,10 @@ LibraryClass* ContextAnalyzer::AnalyzeLibraryMethodCall(MethodCall* method_call,
       klass = SearchLibraryClasses(method_call->GetVariable()->GetCastType()->GetName(),
                                            program->GetLibUses(current_class->GetFileName()));
       method_call->SetTypes(entry->GetType());
+      // 't->As(T)->ToString();' where 'T' has no bound
+      if(!klass && IsUnboundedClassParameter(method_call->GetVariable()->GetCastType())) {
+        klass = SearchLibraryClasses(L"System.Base", program->GetLibUses(current_class->GetFileName()));
+      }
     }
     else {
       klass = SearchLibraryClasses(entry->GetType()->GetName(), program->GetLibUses(current_class->GetFileName()));

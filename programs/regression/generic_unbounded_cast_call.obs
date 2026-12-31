@@ -1,0 +1,53 @@
+#~
+A call on a value cast to a type parameter of the class that has no bound,
+'t->As(T)->ToString()', was refused ("Undefined class reference: 'T'"), though
+'x := t->As(T); x->ToString();' compiled. It is now called as System.Base, as
+a call on a variable of type 'T' is, in a statement, in an expression and in a
+lambda.
+~#
+class Thing implements Stringify {
+	New() {}
+	method : public : ToString() ~ String { return "thing"; }
+}
+
+class Cell<T> {
+	@v : T;
+	New(v : T) { @v := v; }
+
+	method : public : AsStatement(t : T) ~ Nil {
+		t->As(T)->ToString()->PrintLine();
+		@v->As(T)->ToString()->PrintLine();
+	}
+
+	method : public : AsValue(t : T) ~ String {
+		a := t->As(T)->ToString();
+		b := @v->As(T)->ToString();
+		return "{$a},{$b}";
+	}
+
+	method : public : InLambda() ~ String {
+		f := \() ~ String : () => @v->As(T)->ToString();
+		return f();
+	}
+
+	method : public : Held() ~ String {
+		x := @v->As(T);
+		return x->ToString();
+	}
+}
+
+class GenericUnboundedCastCall {
+	function : Main(args : String[]) ~ Nil {
+		c := Cell->New(Thing->New())<Thing>;
+		c->AsStatement(Thing->New());
+		got := c->AsValue(Thing->New());
+		lambda := c->InLambda();
+		held := c->Held();
+		"{$got} {$lambda} {$held}"->PrintLine();
+		if(<>got->Equals("thing,thing") | <>lambda->Equals("thing") | <>held->Equals("thing")) {
+			"FAIL"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}

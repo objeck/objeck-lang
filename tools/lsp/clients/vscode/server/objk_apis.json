@@ -4545,7 +4545,7 @@
 					"descriptions": ["**Renders with a context of the caller's, a JSON object whose members are the template's variables: messages, and whatever else the template reads (tools, enable_thinking). The special tokens are given too, add_generation_prompt is false, and tools and documents None, unless the context says otherwise. The members of an object keep their order, as Python's dictionaries do.**\n\n```method : public : RenderJson(context_json:String) ~ String```\n\n\n\ncontext_json: String\n\nreturn: String"]
 				},
 				"SetDate": {
-					"descriptions": ["**Fixes the date strftime_now writes, so a render gives the same text on any day; the time of day is then midnight. Without it, strftime_now writes the local time.**\n\n```method : public : SetDate(year:Int, month:Int, day:Int) ~ Nil```\n\n\n\nyear: Int\n\nmonth: Int\n\nday: Int\n\nreturn: Nil"]
+					"descriptions": ["**Fixes the date strftime_now writes, so a render gives the same text on any day; the time of day is then midnight. Without it, strftime_now writes the local time.\n\nA date that does not exist, such as 30 February, fails a render that writes the date.**\n\n```method : public : SetDate(year:Int, month:Int, day:Int) ~ Nil```\n\n\n\nyear: Int\n\nmonth: Int\n\nday: Int\n\nreturn: Nil"]
 				},
 				"SetSpecialToken": {
 					"descriptions": ["**Gives a special token's text to the template, as the variable of its name. Load sets the ones the folder names; a template of the caller's needs them set here.**\n\n```method : public : SetSpecialToken(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
@@ -38577,6 +38577,7 @@
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsTextInput": ["API.AI.AiMessage"],
+		"IsTextless": ["API.AI.AiMessage"],
 		"IsUtf8": ["Web.HTTP.KeyGuard"],
 		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
 		"Itemized": ["API.AI.AiReply"],

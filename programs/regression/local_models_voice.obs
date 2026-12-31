@@ -307,6 +307,28 @@ class LocalModelsVoice {
 		return right;
 	}
 
+	# the first three frames of "hi." with no noise, as the 16-bit numbers themselves, worked out
+	# from the graphs' rules and not by converting here as the library converts. The key of the
+	# default voice is 174 and of the second 274, whose first sample is past full scale
+	function : DefaultPcm() ~ Int[] {
+		return [28835, 328, 3277, 2949, 28835, 492, 3277, 2965, 28835, 655, 3277, 2982];
+	}
+
+	function : SecondPcm() ~ Int[] {
+		return [32767, 328, 3277, 4587, 32767, 492, 3277, 4604, 32767, 655, 3277, 4620];
+	}
+
+	function : Begins(pcm : Byte[], want : Int[]) ~ Bool {
+		if(pcm->Size() < want->Size() * 2) {
+			return false;
+		};
+		same := true;
+		each(i : want) {
+			same := same & Pcm(pcm, i) = want[i];
+		};
+		return same;
+	}
+
 	function : Samples(synthesizer : VoiceSynthesizer) ~ Nil {
 		Count("the sample rate", synthesizer->GetSampleRate(), 4000);
 		Same("the default voice", synthesizer->GetVoice(), "default");
@@ -323,6 +345,7 @@ class LocalModelsVoice {
 		Count("frames: the sum of the ids, the tail of a short text and the last", reply->GetFrames(), Frames("hi."));
 		Count("four samples a frame, two bytes a sample", reply->GetPcm()->Size(), Frames("hi.") * 8);
 		Report("the samples", Right(reply->GetPcm()));
+		Report("number for number", Begins(reply->GetPcm(), DefaultPcm()));
 		Count("the rate", reply->GetSampleRate(), 4000);
 		Count("the length in milliseconds", reply->GetDurationMs(), Frames("hi.") * 4 * 1000 / 4000);
 		Report("not cut", <>reply->IsCapped());
@@ -450,6 +473,7 @@ class LocalModelsVoice {
 		Same("is the voice", synthesizer->GetVoice(), "second");
 		reply := synthesizer->Speak("hi.");
 		Count("and is spoken with", reply->GetFrames(), Frames("hi.") + 100);
+		Report("in its own audio", Begins(reply->GetPcm(), SecondPcm()));
 
 		Report("a voice that is listed and not there", <>synthesizer->SetVoice("Ghost"));
 		Says("is named with its file", synthesizer->GetError(), "voices/ghost.bin");
@@ -461,10 +485,12 @@ class LocalModelsVoice {
 		Same("a refusal keeps the voice there was", synthesizer->GetVoice(), "second");
 		reply := synthesizer->Speak("hi.");
 		Count("still", reply->GetFrames(), Frames("hi.") + 100);
+		Report("with the same audio", Begins(reply->GetPcm(), SecondPcm()));
 
 		Report("back by id", synthesizer->SetVoice("default"));
 		reply := synthesizer->Speak("hi.");
 		Count("to the first", reply->GetFrames(), Frames("hi."));
+		Report("and its audio", Begins(reply->GetPcm(), DefaultPcm()));
 	}
 
 	function : Normalized(synthesizer : VoiceSynthesizer) ~ Nil {

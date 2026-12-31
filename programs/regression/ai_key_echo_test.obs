@@ -3,7 +3,8 @@
 #~
 No error message of an AI client holds the key the request went out with, however short the key is
 and whatever the server quotes it in: an error, a reply that says it is something else, a reply that
-is no object, or an event of a stream.
+is no object, or an event of a stream. A short key is struck as a word: the same letters inside a longer
+word are left alone.
 
 The server is a local HTTPS listener with a certificate made by openssl.
 ~#
@@ -103,6 +104,7 @@ class AiKeyEchoTest {
 			Anthropic(keys[i]);
 			Gemini(keys[i]);
 		};
+		Words("q7z");
 
 		server->Close();
 		File->Delete(cert);
@@ -111,7 +113,7 @@ class AiKeyEchoTest {
 			"FAIL: {$@failures} of {$@checks} messages"->PrintLine();
 			Runtime->Exit(1);
 		};
-		"PASS: {$@checks} messages, none holds its key"->PrintLine();
+		"PASS: {$@checks} messages, none holds its key and longer words are whole"->PrintLine();
 	}
 
 	# where the services of the OpenAI library are sent, with the key they go out with
@@ -207,6 +209,37 @@ class AiKeyEchoTest {
 		Held("Gemini library, an error", key, <>counted->IsOk(), counted->GetError());
 		reply := GeminiModel->New("m")->SetEndpoint(endpoint)->Generate("hi");
 		Held("GeminiModel, an error", key, <>reply->IsOk(), reply->GetError());
+	}
+
+	# a short key is struck where it stands alone, and a longer word that holds it is kept
+	function : Words(key : String) ~ Nil {
+		said := "Rejected credential {$key} for ticket ab{$key}cd";
+		masked := "Rejected credential [redacted] for ticket ab{$key}cd";
+
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"message\":\"{$said}\",\"type\":\"invalid_request_error\"}}");
+		Kept("OpenAI responses", masked, Responses(key)->Generate("hi")->GetError());
+		Kept("OpenAI chat", masked, Completions(key)->Generate("hi")->GetError());
+		Kept("OpenAI batches", masked, API.OpenAI.Batch->Get(Service(key), "batch_1")->GetError());
+
+		Mock->Set("401 Unauthorized", "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"{$said}\"}}");
+		Kept("Anthropic", masked, Claude(key)->Generate("hi")->GetError());
+
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"code\":401,\"message\":\"{$said}\",\"status\":\"UNAUTHENTICATED\"}}");
+		endpoint := AiEndpoint->New(@gemini_url)->SetKey(key);
+		Kept("Gemini library", masked, API.Google.Gemini.Models->CountTokens(endpoint, GeminiModel->New("m"), AiRequest->New("hi"))->GetError());
+		Kept("GeminiModel", masked, GeminiModel->New("m")->SetEndpoint(endpoint)->Generate("hi")->GetError());
+	}
+
+	function : Kept(name : String, masked : String, error : String) ~ Nil {
+		@checks += 1;
+		if(error = Nil) {
+			@failures += 1;
+			"  [FAIL] {$name}, a key inside a longer word: the call did not fail with a reason"->PrintLine();
+		}
+		else if(<>error->Has(masked)) {
+			@failures += 1;
+			"  [FAIL] {$name}, a key inside a longer word: {$error}"->PrintLine();
+		};
 	}
 
 	# the two hex digits of an ASCII letter

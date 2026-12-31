@@ -38,6 +38,11 @@ static int failures = 0;
 
 typedef std::vector<uint8_t> Bytes;
 
+// the larger of the two differences, and one that is not a number stays: std::max drops it
+static double worse(double worst, double difference) {
+   return difference > worst || std::isnan(difference) ? difference : worst;
+}
+
 // the same whole numbers as gen_goldens.py's lcg: -32768..32767
 static std::vector<int32_t> lcg(uint32_t seed, size_t count) {
    std::vector<int32_t> values(count);
@@ -178,7 +183,7 @@ static void test_fourier() {
             sum_real += real[n] * std::cos(angle) - imaginary[n] * std::sin(angle);
             sum_imaginary += real[n] * std::sin(angle) + imaginary[n] * std::cos(angle);
          }
-         worst = std::max(worst, std::max(std::fabs(sum_real - out_real[k]), std::fabs(sum_imaginary - out_imaginary[k])));
+         worst = worse(worse(worst, std::fabs(sum_real - out_real[k])), std::fabs(sum_imaginary - out_imaginary[k]));
       }
       if(worst > 1e-10) {
          std::printf("  size %zu: off by %g\n", size, worst);
@@ -223,7 +228,7 @@ static void check_mel_goldens(int mels, const MelGolden* goldens, size_t count, 
    CHECK(make_mel_filters(mels, filters, error), "the filters are made");
    double worst = 0.0;
    for(size_t i = 0; i < count; ++i) {
-      worst = std::max(worst, std::fabs(filters.at(goldens[i].mel, (size_t)goldens[i].bin) - goldens[i].weight));
+      worst = worse(worst, std::fabs(filters.at(goldens[i].mel, (size_t)goldens[i].bin) - goldens[i].weight));
    }
    CHECK(count >= 17 && worst <= 1e-15, "the weights are transformers' mel_filter_bank's");
 
@@ -755,7 +760,7 @@ static void test_resample() {
             "to as many samples as torchaudio gives");
       double worst = 0.0;
       for(size_t i = 0; i < std::min(audio.samples.size(), golden.count); ++i) {
-         worst = std::max(worst, std::fabs((double)audio.samples[i] - golden.samples[i]));
+         worst = worse(worst, std::fabs((double)audio.samples[i] - golden.samples[i]));
       }
       if(worst > 1.5e-7) {
          std::printf("  %u Hz: off by %g\n", golden.rate, worst);
@@ -819,7 +824,7 @@ static void test_resample() {
       CHECK(decode_pcm(bytes.data(), bytes.size(), 48000, 1, 64, true, audio, error), "a 64 bit tone is resampled");
       double worst = 0.0;
       for(size_t i = 100; i + 100 < audio.samples.size(); ++i) {
-         worst = std::max(worst, std::fabs(audio.samples[i] - 0.5 * std::sin(2.0 * PI * 1000.0 * (double)i / 16000.0)));
+         worst = worse(worst, std::fabs(audio.samples[i] - 0.5 * std::sin(2.0 * PI * 1000.0 * (double)i / 16000.0)));
       }
       CHECK(audio.samples.size() == 16000 && worst < 2e-3, "a 1 kHz tone at 48 kHz is the same tone at 16 kHz");
    }
@@ -941,8 +946,21 @@ static bool sums_agree(const std::vector<float>& features, int mels, const doubl
    return agree;
 }
 
+// whether every value, each under gen_goldens.py's weight for its place, adds up to transformers':
+// errors that cancel in a row and in a frame, two up and two down at the corners of a rectangle, do not
+// cancel here
+static bool mixed_agrees(const std::vector<float>& features, double mixed) {
+   const std::vector<int32_t> weights = lcg(9, features.size());
+   double total = 0.0;
+   for(size_t i = 0; i < features.size(); ++i) {
+      total += (double)features[i] * (weights[i] / 32768.0);
+   }
+   // the float and double values differ by a step or so each, which weights of both signs cancel
+   return std::fabs(total - mixed) <= 2e-3;
+}
+
 static void check_features(const std::vector<float>& signal, int mels, size_t first, const FeatureGolden* goldens,
-                           size_t count, double sum, const double* row_sums, const double* frame_sums = nullptr) {
+                           size_t count, double sum, double mixed, const double* row_sums, const double* frame_sums = nullptr) {
    MelFilters filters;
    std::string error;
    std::vector<float> features;
@@ -954,7 +972,7 @@ static void check_features(const std::vector<float>& signal, int mels, size_t fi
    }
    double worst = 0.0, total = 0.0;
    for(size_t i = 0; i < count; ++i) {
-      worst = std::max(worst, std::fabs(features[(size_t)goldens[i].mel * WINDOW_FRAMES + (size_t)goldens[i].frame] - goldens[i].value));
+      worst = worse(worst, std::fabs(features[(size_t)goldens[i].mel * WINDOW_FRAMES + (size_t)goldens[i].frame] - goldens[i].value));
    }
    for(const float feature : features) {
       total += feature;
@@ -968,6 +986,18 @@ static void check_features(const std::vector<float>& signal, int mels, size_t fi
    CHECK(count == 45 && worst <= 2e-6, "each value is WhisperFeatureExtractor's");
    CHECK(std::fabs(total - sum) <= sum_within, "and so is the sum of all of them");
    CHECK(sums_agree(features, mels, row_sums, frame_sums), "and the sum of each row, and of each frame where those are given");
+   CHECK(mixed_agrees(features, mixed), "and each value is in its own place, by the weighted sum of all of them");
+   {
+      // errors the row and frame sums cannot see
+      std::vector<float> changed = features;
+      const size_t upper = 10 * WINDOW_FRAMES, lower = 11 * WINDOW_FRAMES;
+      changed[upper + 100] += 0.25f;
+      changed[upper + 101] -= 0.25f;
+      changed[lower + 100] -= 0.25f;
+      changed[lower + 101] += 0.25f;
+      CHECK(sums_agree(changed, mels, row_sums, frame_sums) && !mixed_agrees(changed, mixed),
+            "errors that cancel in every row and frame sum do not pass");
+   }
    if(frame_sums) {
       // the sums can tell a value in the wrong place: each of these keeps the sum of all
       std::vector<float> changed = features;
@@ -989,17 +1019,17 @@ static void check_features(const std::vector<float>& signal, int mels, size_t fi
 
 static void test_features() {
    const std::vector<float> signal = feature_signal();
-   check_features(signal, 80, 0, FEATURES_80_AT_0, sizeof(FEATURES_80_AT_0) / sizeof(FeatureGolden), FEATURES_80_AT_0_SUM,
+   check_features(signal, 80, 0, FEATURES_80_AT_0, sizeof(FEATURES_80_AT_0) / sizeof(FeatureGolden), FEATURES_80_AT_0_SUM, FEATURES_80_AT_0_MIXED,
                   FEATURES_80_AT_0_ROWS);
-   check_features(signal, 80, 12345, FEATURES_80_AT_12345, sizeof(FEATURES_80_AT_12345) / sizeof(FeatureGolden), FEATURES_80_AT_12345_SUM,
+   check_features(signal, 80, 12345, FEATURES_80_AT_12345, sizeof(FEATURES_80_AT_12345) / sizeof(FeatureGolden), FEATURES_80_AT_12345_SUM, FEATURES_80_AT_12345_MIXED,
                   FEATURES_80_AT_12345_ROWS, FEATURES_80_AT_12345_FRAMES);
-   check_features(signal, 80, 470000, FEATURES_80_AT_470000, sizeof(FEATURES_80_AT_470000) / sizeof(FeatureGolden), FEATURES_80_AT_470000_SUM,
+   check_features(signal, 80, 470000, FEATURES_80_AT_470000, sizeof(FEATURES_80_AT_470000) / sizeof(FeatureGolden), FEATURES_80_AT_470000_SUM, FEATURES_80_AT_470000_MIXED,
                   FEATURES_80_AT_470000_ROWS);
-   check_features(signal, 128, 0, FEATURES_128_AT_0, sizeof(FEATURES_128_AT_0) / sizeof(FeatureGolden), FEATURES_128_AT_0_SUM,
+   check_features(signal, 128, 0, FEATURES_128_AT_0, sizeof(FEATURES_128_AT_0) / sizeof(FeatureGolden), FEATURES_128_AT_0_SUM, FEATURES_128_AT_0_MIXED,
                   FEATURES_128_AT_0_ROWS);
-   check_features(signal, 128, 12345, FEATURES_128_AT_12345, sizeof(FEATURES_128_AT_12345) / sizeof(FeatureGolden), FEATURES_128_AT_12345_SUM,
+   check_features(signal, 128, 12345, FEATURES_128_AT_12345, sizeof(FEATURES_128_AT_12345) / sizeof(FeatureGolden), FEATURES_128_AT_12345_SUM, FEATURES_128_AT_12345_MIXED,
                   FEATURES_128_AT_12345_ROWS);
-   check_features(signal, 128, 470000, FEATURES_128_AT_470000, sizeof(FEATURES_128_AT_470000) / sizeof(FeatureGolden), FEATURES_128_AT_470000_SUM,
+   check_features(signal, 128, 470000, FEATURES_128_AT_470000, sizeof(FEATURES_128_AT_470000) / sizeof(FeatureGolden), FEATURES_128_AT_470000_SUM, FEATURES_128_AT_470000_MIXED,
                   FEATURES_128_AT_470000_ROWS, FEATURES_128_AT_470000_FRAMES);
 
    MelFilters filters;
@@ -1040,7 +1070,7 @@ static void test_features() {
       const double expected = power * filters.at(mel, 25) + power / 4.0 * (filters.at(mel, 24) + filters.at(mel, 26));
       const double feature = (std::max(std::log10(std::max(expected, 1e-10)), largest - 8.0) + 4.0) / 4.0;
       for(const size_t frame : { 10, 1500, 2990 }) {
-         worst = std::max(worst, std::fabs(features[(size_t)mel * WINDOW_FRAMES + frame] - feature));
+         worst = worse(worst, std::fabs(features[(size_t)mel * WINDOW_FRAMES + frame] - feature));
       }
    }
    CHECK(near_to((largest + 4.0) / 4.0, 1.09, 0.005) && worst < 1e-5, "a 1 kHz tone's features, by hand");

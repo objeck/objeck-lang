@@ -178,6 +178,37 @@ class File {
   // symbolic link's own, also when its target is gone, so a link is resolved first; one that
   // leads nowhere fails
   static int StatTarget(const wchar_t* name, struct _stat64& buf) {
+#ifdef __GLIBCXX__
+    // MinGW's libstdc++ knows no symbolic links: its is_symlink() is false for every one
+    WIN32_FIND_DATAW found;
+    const HANDLE search = FindFirstFileW(name, &found);
+    if(search != INVALID_HANDLE_VALUE) {
+      FindClose(search);
+      if((found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && found.dwReserved0 == IO_REPARSE_TAG_SYMLINK) {
+        // opening follows the link
+        const HANDLE file = CreateFileW(name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if(file == INVALID_HANDLE_VALUE) {
+          return -1;
+        }
+        std::vector<wchar_t> path(32768, L'\0');
+        const DWORD length = GetFinalPathNameByHandleW(file, path.data(), (DWORD)path.size(), FILE_NAME_NORMALIZED);
+        CloseHandle(file);
+        if(!length || length >= path.size()) {
+          return -1;
+        }
+        // "\\?\C:\a" is "C:\a", and "\\?\UNC\server\a" is "\\server\a"
+        std::wstring target(path.data(), length);
+        if(target.rfind(L"\\\\?\\UNC\\", 0) == 0) {
+          target.replace(0, 8, L"\\\\");
+        }
+        else if(target.rfind(L"\\\\?\\", 0) == 0) {
+          target.erase(0, 4);
+        }
+        return _wstat64(target.c_str(), &buf);
+      }
+    }
+#endif
     std::error_code error_code;
     if(std::filesystem::is_symlink(name, error_code)) {
       const std::filesystem::path target = std::filesystem::canonical(name, error_code);

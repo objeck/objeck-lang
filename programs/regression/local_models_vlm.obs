@@ -545,7 +545,8 @@ class LocalModelsVlm {
 		};
 	}
 
-	# the vision graph's pixel input for a picture, number by number
+	# the vision graph's inputs for a picture, number by number: the pixels, and the second input,
+	# the size of the picture the tiles were cut from (phi3v) or the mask of its tiles (idefics3)
 	function : Pixels(generator : TextGenerator, family : String, shot : String) ~ Nil {
 		inputs := generator->PromptInputs(OnePicture(shot));
 		if(inputs = Nil) {
@@ -561,7 +562,8 @@ class LocalModelsVlm {
 				worst := 0.0;
 				each(i : pixels) {
 					difference := (pixels[i] - want->Get(i)->GetString()->ToFloat())->Abs();
-					worst := difference > worst ? difference : worst;
+					# a value that is not a number is no pixel, and no comparison with it is true
+					worst := (difference > worst | difference <> difference) ? difference : worst;
 				};
 			};
 		};
@@ -569,8 +571,38 @@ class LocalModelsVlm {
 			"the pixels differ by {$worst}"->PrintLine();
 		};
 		Report("{$family} {$shot}: the pixels are the reference's", worst <= 0.00001);
+		if(family->Equals("phi3v")) {
+			Report("{$family} {$shot}: the picture's size is the reference's", Sizes(inputs->Get(3), shot));
+		}
+		else {
+			Report("{$family} {$shot}: the mask covers every tile whole", AllOnes(inputs->Get(3), pixels->Size() / 3));
+		};
 		Report("{$family} {$shot}: one image position for each image token",
 			inputs->Get(1)->GetInts()->Size() > 0 & inputs->Get(0)->GetInts()->Size() > inputs->Get(1)->GetInts()->Size());
+	}
+
+	function : Sizes(tensor : Tensor, shot : String) ~ Bool {
+		sizes := tensor->GetInts();
+		want := @expected->Get("phi3v_sizes")->Get(shot);
+		if(sizes = Nil | want = Nil) {
+			return false;
+		};
+		if(sizes->Size() <> 2 | want->Size() <> 2) {
+			return false;
+		};
+		return sizes[0] = want->Get(0)->GetString()->ToInt() & sizes[1] = want->Get(1)->GetString()->ToInt();
+	}
+
+	function : AllOnes(tensor : Tensor, count : Int) ~ Bool {
+		mask := tensor->GetFloats();
+		if(mask = Nil) {
+			return false;
+		};
+		ones := mask->Size() = count & count > 0;
+		each(i : mask) {
+			ones := ones & mask[i] = 1.0;
+		};
+		return ones;
 	}
 
 	# conversations where a picture could end up with the wrong turn, or too late refused

@@ -1936,6 +1936,11 @@ bundle API.LocalModels {
 			weekday := (y + y / 4 - y / 100 + y / 400 + offsets[month - 1] + day) % 7;
 			before := [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 			leap := (year % 4 = 0 & year % 100 <> 0) | year % 400 = 0;
+			# 30 February is no date either
+			lengths := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+			if(day > lengths[month - 1] + (month = 2 & leap ? 1 : 0)) {
+				return Fail("the date for strftime_now is not a date");
+			};
 			day_of_year := before[month - 1] + day + (month > 2 & leap ? 1 : 0);
 
 			if(<>Fits(format->Size())) {

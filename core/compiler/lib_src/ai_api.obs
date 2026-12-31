@@ -2243,6 +2243,7 @@ if(value = Nil) {
 		@by_call : Bool;      # a result given with its call, which says what it gave its tool
 		@parts : Vector<AiPart>;
 		@problem : String;
+		@textless : Bool;     # made with a Nil text, which reads as ""
 
 		#~
 		Constructor
@@ -2251,9 +2252,18 @@ if(value = Nil) {
 		~#
 		New(role : String, text : String) {
 			@role := role;
+			@textless := text = Nil;
 			@text := text;
 			@text := @text ?? "";
 			@calls := Vector->New()<AiToolCall>;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether the message was given no text at all, which "" does not say
+		method : public : IsTextless() ~ Bool {
+			return @textless;
 		}
 
 		#~

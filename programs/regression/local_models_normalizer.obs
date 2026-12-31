@@ -764,21 +764,30 @@ class Test {
 	function : Shared() ~ Nil {
 		normalizer := TextNormalizer->New();
 		callers := Vector->New()<Caller>;
-		callers->AddBack(Caller->New(normalizer, Repeated("5 km ", 400), Repeated("five kilometers ", 400), 100));
-		callers->AddBack(Caller->New(normalizer, "9", "nine", 5000));
+		callers->AddBack(Caller->New(normalizer, Repeated("5 km ", 400), Repeated("five kilometers ", 400), 30));
+		callers->AddBack(Caller->New(normalizer, "9", "nine", 1000));
 		callers->AddBack(Caller->New(normalizer, Repeated("$2 on March 3, 2026. ", 100),
-			Repeated("two dollars on March third, twenty twenty-six. ", 100), 100));
-		callers->AddBack(Caller->New(normalizer, "a\nb", "a\nb", 5000));
+			Repeated("two dollars on March third, twenty twenty-six. ", 100), 30));
+		callers->AddBack(Caller->New(normalizer, "a\nb", "a\nb", 1000));
+		each(caller in callers) {
+			caller->SetAll(callers);
+		};
 		each(caller in callers) {
 			caller->Execute(Nil);
 		};
 		each(caller in callers) {
 			caller->Join();
 		};
-		each(caller in callers) {
+		each(i : callers) {
+			caller := callers->Get(i);
 			wrong := caller->GetWrong();
 			if(wrong > 0) {
 				"FAIL: a shared normalizer gave {$wrong} wrong texts"->PrintLine();
+				@ok := false;
+			};
+			# the callers of the long texts, whose calls take long enough for the others to make some
+			if(i % 2 = 0 & caller->GetMet() = 0) {
+				"FAIL: shared normalizer caller {$i} had no other call end during one of its own, so nothing was shared"->PrintLine();
 				@ok := false;
 			};
 		};
@@ -802,6 +811,11 @@ class Caller from Thread {
 	@want : String;
 	@count : Int;
 	@wrong : Int;
+	@calls : Int;
+	@met : Int;
+	@all : Vector<Caller>;
+	@gate : static : ThreadMutex;
+	@ready : static : Int;
 
 	New(normalizer : TextNormalizer, text : String, want : String, count : Int) {
 		Parent("caller");
@@ -809,11 +823,33 @@ class Caller from Thread {
 		@text := text;
 		@want := want;
 		@count := count;
+		if(@gate = Nil) {
+			@gate := ThreadMutex->New("callers");
+		};
 	}
 
+	# the callers that run beside this one, itself among them
+	method : public : SetAll(all : Vector<Caller>) ~ Nil {
+		@all := all;
+	}
+
+	# the callers start together, and each goes on calling until every one has made its calls. Both waits
+	# end in any case, so callers that do not run side by side fail the test and do not hang it
 	method : public : Run(param : System.Base) ~ Nil {
-		for(i := 0; i < @count; i += 1;) {
+		critical(@gate) {
+			@ready += 1;
+		};
+		for(waited := 0; @ready < @all->Size() & waited < 2000; waited += 1;) {
+			Thread->Sleep(1);
+		};
+
+		for(i := 0; i < @count | (<>AllDone() & i < @count * 5); i += 1;) {
+			before := OtherCalls();
 			got := @normalizer->Normalize(@text);
+			if(OtherCalls() > before) {
+				@met += 1;
+			};
+			@calls += 1;
 			if(got = Nil) {
 				@wrong += 1;
 			}
@@ -821,6 +857,37 @@ class Caller from Thread {
 				@wrong += 1;
 			};
 		};
+	}
+
+	method : private : AllDone() ~ Bool {
+		each(i : @all) {
+			peer := @all->Get(i);
+			if(peer->GetCalls() < peer->GetCount()) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	method : private : OtherCalls() ~ Int {
+		total := 0;
+		each(i : @all) {
+			total += @all->Get(i)->GetCalls();
+		};
+		return total - @calls;
+	}
+
+	method : public : GetCalls() ~ Int {
+		return @calls;
+	}
+
+	method : public : GetCount() ~ Int {
+		return @count;
+	}
+
+	# calls of this one during which another caller finished a call
+	method : public : GetMet() ~ Int {
+		return @met;
 	}
 
 	method : public : GetWrong() ~ Int {

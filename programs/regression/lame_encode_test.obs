@@ -2,7 +2,7 @@
 #~
 # Game.SDL2.Aux.Lame->PcmToMp3 encodes PCM to MP3.
 #
-# EXTRA_LIBS: lame
+# EXTRA_LIBS: lame,models,onnx,opencv,cipher,json
 #
 # This library had no runtime test at all. It was compiled by CI and never run,
 # which is a distinction worth keeping in mind: a library that builds is not a
@@ -12,13 +12,14 @@
 #
 # The input is a synthesised sine wave rather than a fixture file, so the test
 # carries no binary asset and cannot fail on a missing one. The sizes are not
-# asserted exactly, as they belong to the LAME build. There is no MP3 decoder to
-# call, so the stream is read: every frame from the first byte to the last has to
-# be complete, and their count and size have to be what the VBR tag says. What a
-# player plays, the samples in the frames less the delay and padding the tag
-# gives, has to be the samples put in, so none are dropped at the end. The tag's
-# seek table has to point where the frames are. The compressed audio itself is
-# not decoded. The binding once encoded everything as 22050 Hz mono, so 24000 Hz
+# asserted exactly, as they belong to the LAME build. The stream is read: every
+# frame from the first byte to the last has to be complete, and their count and
+# size have to be what the VBR tag says. What a player plays, the samples in the
+# frames less the delay and padding the tag gives, has to be the samples put in,
+# so none are dropped at the end. The tag's seek table has to point where the
+# frames are. Where the ONNX library is deployed, its audio input decodes the MP3
+# too, and the tone that comes out has to be the tone that went in, all the way
+# through: whole frames around damaged data pass the reader. The binding once encoded everything as 22050 Hz mono, so 24000 Hz
 # speech played slow, and it left the tag frame blank, so a player could only
 # guess the length.
 #
@@ -39,6 +40,7 @@
 # The LAME binding lives in Game.SDL2.Aux, not in an audio bundle of its own --
 # which is part of why it had no test: it is not where anyone would look for it.
 use Game.SDL2.Aux;
+use API.Onnx;
 
 class LameEncodeTest {
 	@failures : Int;
@@ -68,7 +70,10 @@ class LameEncodeTest {
 			return false;
 		};
 
-		base := "{$dir}native/libobjk_lame";
+		return Deployed("{$dir}native/libobjk_lame");
+	}
+
+	method : Deployed(base : String) ~ Bool {
 		dll := "{$base}.dll";
 		so := "{$base}.so";
 		dylib := "{$base}.dylib";
@@ -76,6 +81,67 @@ class LameEncodeTest {
 		return System.IO.Filesystem.File->Exists(dll) |
 			System.IO.Filesystem.File->Exists(so) |
 			System.IO.Filesystem.File->Exists(dylib);
+	}
+
+	# whether there is a decoder to hear the MP3 with
+	method : DecoderPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		return dir <> Nil & Deployed("{$dir}native/libobjk_onnx");
+	}
+
+	# how far the loudest band of 'pcm' and the same band of 'mp3', decoded, are apart at their
+	# worst over the middle of the second, in log-mel units; -1 when either cannot be read
+	method : ToneError(pcm : Byte[], rate : Int, channels : Int, mp3 : Byte[]) ~ Float {
+		put_in := AudioInput->New(pcm, rate, channels, 16, false);
+		came_out := AudioInput->New(mp3);
+		if(<>put_in->IsOpen() | <>came_out->IsOpen()) {
+			return -1.0;
+		};
+		want := put_in->Features(0, 80);
+		got := came_out->Features(0, 80);
+		put_in->Close();
+		came_out->Close();
+		if(want = Nil | got = Nil) {
+			return -1.0;
+		};
+
+		a := want->GetFloats();
+		b := got->GetFloats();
+		# 80 bands of 3000 frames, 100 frames a second
+		band := 0;
+		loudest := a[50];
+		for(i := 1; i < 80; i += 1;) {
+			if(a[i * 3000 + 50] > loudest) {
+				loudest := a[i * 3000 + 50];
+				band := i;
+			};
+		};
+
+		worst := 0.0;
+		for(frame := 10; frame < 90; frame += 1;) {
+			difference := (a[band * 3000 + frame] - b[band * 3000 + frame])->Abs();
+			worst := (difference > worst | difference <> difference) ? difference : worst;
+		};
+		return worst;
+	}
+
+	# the frames stay whole and the data in some of them is lost: only decoding tells
+	method : Silenced(pcm : Byte[], rate : Int, mp3 : Byte[]) ~ Nil {
+		damaged := Copy(mp3, mp3->Size());
+		at := 0;
+		for(frame := 0; frame < 24; frame += 1;) {
+			size := FrameSize(damaged, at);
+			if(frame > 10) {
+				# past the header and the side information of a mono frame
+				for(i := 21; i < size; i += 1;) {
+					damaged[at + i] := 0->As(Byte);
+				};
+			};
+			at += size;
+		};
+		Check("the reader takes frames whose data is lost", Read(damaged) <> Nil);
+		off := ToneError(pcm, rate, 1, damaged);
+		Check("decoding them does not (the tone is off by {$off})", off > 0.2);
 	}
 
 	#~
@@ -116,6 +182,16 @@ class LameEncodeTest {
 		Encodes(192000, 2, 48000, 0);
 		Encodes(192000, 2, 48000, 1);
 		Damaged();
+		if(DecoderPresent()) {
+			tone := Tone(24000, 1, 0);
+			whole := Lame->PcmToMp3(tone, 24000, 1);
+			if(whole <> Nil) {
+				Silenced(tone, 24000, whole);
+			};
+		}
+		else {
+			"note: libobjk_onnx is not deployed, so no MP3 was decoded"->PrintLine();
+		};
 
 		pcm := Tone(24000, 1, 0);
 		Refuses("a rate of 0", pcm, 0, 1);
@@ -203,6 +279,11 @@ class LameEncodeTest {
 			loud := side = 0 ? left : right;
 			quiet := side = 0 ? right : left;
 			Check("{$name}: the sound is in that channel (bits left {$left}, right {$right})", loud > 4000 & loud > quiet * 4);
+		};
+
+		if(DecoderPresent()) {
+			off := ToneError(pcm, rate, channels, mp3);
+			Check("{$name}: decodes to the tone put in (off by {$off})", off >= 0.0 & off < 0.1);
 		};
 	}
 
