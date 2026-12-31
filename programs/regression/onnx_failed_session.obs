@@ -208,7 +208,11 @@ class OnnxFailedSession {
 	~#
 	# the reason is the program's to read, not only on the error stream
 	method : Reason(missing : String) ~ Nil {
-		session := Session->New(missing);
+		# on the CPU, which every machine has: a DirectML build on a machine with no
+		# usable GPU fails at the provider and never gets as far as the file
+		cpu := Map->New()<String, String>;
+		cpu->Insert("ep", "cpu");
+		session := Session->New(missing, cpu);
 		reason := session->GetError();
 		said := false;
 		if(reason <> Nil) {

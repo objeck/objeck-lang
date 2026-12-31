@@ -69,6 +69,11 @@ def main():
 
     failures = []
 
+    # obb takes a directory for a toolchain only when it has these two. A tree of
+    # just bin/ and lib/ (CI's test job) gets stand-ins, removed afterwards.
+    stand_ins = [path for path in (os.path.join(root, name) for name in ("readme.html", "LICENSE"))
+                 if not os.path.exists(path)]
+
     def check(name, cond, detail=""):
         print("  [%s] %s%s" % ("PASS" if cond else "FAIL", name, "" if cond else "\n         " + detail))
         if not cond:
@@ -90,8 +95,17 @@ def main():
         check("the program compiles", built.returncode == 0, built.stdout.decode(errors="replace")[-400:])
         if built.returncode != 0:
             return 1
-        bundled = subprocess.run([obb, "-src_file", program, "-src_dir", content, "-to_dir", out, "-to_name", "my app",
-                                  "-tool_dir", root], env=env, capture_output=True, timeout=300)
+        try:
+            for path in stand_ins:
+                with open(path, "w") as handle:
+                    handle.write("stand-in written by check_obb_bundle.py\n")
+            bundled = subprocess.run([obb, "-src_file", program, "-src_dir", content, "-to_dir", out,
+                                      "-to_name", "my app", "-tool_dir", root],
+                                     env=env, capture_output=True, timeout=300)
+        finally:
+            for path in stand_ins:
+                if os.path.exists(path):
+                    os.remove(path)
         launcher = os.path.join(out, "my app", "my app" + EXE)
         check("obb writes the bundle", bundled.returncode == 0 and os.path.isfile(launcher),
               (bundled.stdout + bundled.stderr).decode(errors="replace")[-400:])

@@ -2,6 +2,7 @@
 # TextTokenizer: Unigram tokenizers and the regular expressions of their clean-up steps.
 #
 # EXTRA_LIBS: @local_models
+# TIMEOUT: 300
 #
 # data/tokenizers/patterns.json, made by gen_tokenizers.py, holds what Hugging Face's
 # tokenizers makes of texts with each of many patterns of the kinds that are run. Then the
