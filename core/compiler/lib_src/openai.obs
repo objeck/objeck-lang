@@ -1974,7 +1974,7 @@ bundle API.OpenAI {
 			start := secure ? 8 : 7;
 			scheme := secure ? "wss://" : "ws://";
 			address := url->SubString(start, url->Size() - start);
-			target := Url->New("{$scheme}{$address}{$path}");
+			target := Url->New(AiEndpoint->Join("{$scheme}{$address}", path));
 
 			made := OpenAISocket->New(rest);
 			made->SetSent(headers);

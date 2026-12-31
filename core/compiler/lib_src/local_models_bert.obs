@@ -1923,6 +1923,35 @@ classifier->Close();
 			return true;
 		}
 
+		# a path of the folder as it is opened and as the lock file is checked against it: "/"
+		# between its parts, and no empty, "." or ".." part, so that "./a//b" and "a\./b" are
+		# "a/b". A ".." takes the part before it, and stays where there is none
+		function : public : Plain(name : String) ~ String {
+			parts := Vector->New()<String>;
+			words := name->ReplaceAll("\\", "/")->Split("/");
+			each(i : words) {
+				word := words[i];
+				if(word->Size() = 0 | word->Equals(".")) {
+					continue;
+				};
+				if(word->Equals("..") & parts->Size() > 0) {
+					if(<>parts->Get(parts->Size() - 1)->Equals("..")) {
+						parts->RemoveBack();
+						continue;
+					};
+				};
+				parts->AddBack(word);
+			};
+			plain := String->New();
+			for(i := 0; i < parts->Size(); i += 1;) {
+				if(i > 0) {
+					plain->Append('/');
+				};
+				plain->Append(parts->Get(i));
+			};
+			return plain;
+		}
+
 		# the settings with a task class's own names ('names', in lower case) spelled as given here,
 		# since they are read in any case, as a session's settings are. Where one is given exactly
 		# and in another case too, the exact one is read and the other left out: it is the class's
@@ -1961,8 +1990,11 @@ classifier->Close();
 			return ["tokenizer.json", "vocab.txt"];
 		}
 
+		# a new one goes at the end: the loaders name the first two by their places
 		function : public : Settings() ~ String[] {
-			return ["config.json", "tokenizer_config.json", "preprocessor_config.json", "objeck_model.json"];
+			return ["config.json", "tokenizer_config.json", "preprocessor_config.json", "objeck_model.json",
+				"generation_config.json", "genai_config.json", "processor_config.json", "special_tokens_map.json",
+				"chat_template.jinja", "chat_template.json"];
 		}
 
 		method : public : Path(name : String) ~ String {

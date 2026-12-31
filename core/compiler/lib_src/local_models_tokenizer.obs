@@ -29,7 +29,7 @@ bundle API.LocalModels {
 	  ByteFallback, Fuse and Strip decoders;
 	- Unigram tokenizers also: the Strip normalizer, a normalizer's Replace with a regular
 	  expression, the Digits pre-tokenizer (individual_digits), and the Metaspace
-	  pre-tokenizer and decoder (prepend_scheme always or never).
+	  pre-tokenizer and decoder (prepend_scheme always, never or first).
 
 	A pre-tokenizer that makes more than 16 pieces a character, plus 1024, fails the call.
 
@@ -295,7 +295,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 						};
 					};
 					if(start > previous) {
-						EncodeSegment(TextUnicode->Slice(points, previous, start), out);
+						EncodeSegment(TextUnicode->Slice(points, previous, start), previous = 0, out);
 					};
 					out->AddBack(token->GetId());
 					previous := stop;
@@ -303,7 +303,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			};
 			if(previous < size) {
-				EncodeSegment(TextUnicode->Slice(points, previous, size), out);
+				EncodeSegment(TextUnicode->Slice(points, previous, size), previous = 0, out);
 			};
 			# a segment that did not encode
 			if(@error <> Nil) {
@@ -353,9 +353,63 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				return Join(tokens, " ");
 			};
 			each(step in @decoders) {
-				tokens := RunDecoder(step, tokens, true);
+				tokens := RunDecoder(step, tokens, true, Room(step, 0));
+				if(tokens = Nil) {
+					Fail(TooLong());
+					return Nil;
+				};
 			};
 			return Join(tokens, "");
+		}
+
+		# The most characters of one text that a decoder step able to make it longer may write,
+		# over all the tokens, decoded at once or streamed: a file whose steps grow a text without
+		# end stops before the memory does. One number for a text of any length, so that the two
+		# refuse the same ids: a share of each part's length would let a stream refuse early
+		# what grows at its start and not as a whole
+		function : private : DecodeLimit() ~ Int {
+			return 4194304;
+		}
+
+		function : private : TooLong() ~ String {
+			return "tokenizer.json's decoder Replace steps write more than 4,194,304 characters of one text";
+		}
+
+		# how many more characters the step may write, 'written' being those of the parts of the
+		# text before this one. A step that cannot make a text longer is not held
+		function : private : Room(step : TokenizerStep, written : Int) ~ Int {
+			if(<>Grows(step)) {
+				return 0x7FFFFFFFFFFF;
+			};
+			return DecodeLimit() - written;
+		}
+
+		# whether a decoder step can make a text longer: a pattern may match nothing at all
+		function : private : Grows(step : TokenizerStep) ~ Bool {
+			kind := step->GetKind();
+			if(kind = TokenizerStep->Kind->REGEX) {
+				return true;
+			};
+			if(kind <> TokenizerStep->Kind->REPLACE) {
+				return false;
+			};
+			return step->GetReplacement()->Size() > step->GetContent()->Size();
+		}
+
+		method : Length(tokens : Vector<TokenizerText>) ~ Int {
+			length := 0;
+			each(token in tokens) {
+				length += token->GetPoints()->Size();
+			};
+			return length;
+		}
+
+		#~
+		@hidden
+		~#
+		# for TokenizerStream: how many steps the decoder has
+		method : public : CountDecoders() ~ Int {
+			return @decoders->Size();
 		}
 
 		#~
@@ -364,8 +418,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# The text of one part of a longer run of ids, for TokenizerStream. 'first' says the part
 		# begins the text, 'after' that tokens came before it, 'last' that none come after it.
 		# Says how much of the text no later token can change, and whether what follows the part
-		# can be decoded on its own.
-		method : public : DecodePart(ids : IntVector, first : Bool, after : Bool, last : Bool) ~ TokenizerPart {
+		# can be decoded on its own. 'written' holds the characters each decoder step wrote for
+		# the parts of the text before this one, which share its limit; the part says what each
+		# wrote for it. Nil past the limit.
+		method : public : DecodePart(ids : IntVector, first : Bool, after : Bool, last : Bool,
+				written : Int[]) ~ TokenizerPart {
 			tokens := Vector->New()<TokenizerText>;
 			each(i : ids) {
 				AddToken(tokens, ids->Get(i), true);
@@ -379,9 +436,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					joined->Append(text);
 					text := joined;
 				};
-				return TokenizerPart->New(text, text->Size(), true, kept);
+				return TokenizerPart->New(text, text->Size(), true, kept, Int->New[0]);
 			};
 
+			wrote := Int->New[@decoders->Size()];
+			index := -1;
 			fused := false;		# the tokens are one text from here on
 			pending := false;		# a run of byte tokens may have more to come
 			partial := false;		# a character's other bytes may be still to come
@@ -389,6 +448,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			unknown := false;		# a chain whose earlier text a later token may change
 			trailing := String->New();	# what may yet be stripped from the end of the text
 			each(step in @decoders) {
+				index += 1;
 				kind := step->GetKind();
 				if(fused & kind <> TokenizerStep->Kind->STRIP & kind <> TokenizerStep->Kind->FUSE & trailing->Size() > 0) {
 					unknown := true;
@@ -444,7 +504,15 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					};
 					# after Fuse a Metaspace step sees one token, the first of the text, wherever
 					# the part lies, and leaves out every delimiter in it
-					tokens := RunDecoder(step, tokens, <>after | (fused & kind = TokenizerStep->Kind->METASPACE));
+					tokens := RunDecoder(step, tokens, <>after | (fused & kind = TokenizerStep->Kind->METASPACE),
+						Room(step, written[index]));
+					if(tokens = Nil) {
+						Fail(TooLong());
+						return Nil;
+					};
+					if(Grows(step)) {
+						wrote[index] := Length(tokens);
+					};
 					if(kind = TokenizerStep->Kind->FUSE | kind = TokenizerStep->Kind->BYTE_LEVEL) {
 						fused := true;
 					};
@@ -454,10 +522,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			text := Join(tokens, "");
 			size := text->Size();
 			if(last) {
-				return TokenizerPart->New(text, size, true, kept);
+				return TokenizerPart->New(text, size, true, kept, wrote);
 			};
 			if(unknown) {
-				return TokenizerPart->New(text, 0, false, kept);
+				return TokenizerPart->New(text, 0, false, kept, wrote);
 			};
 
 			stable := size;
@@ -471,7 +539,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			};
 			closed := stable = size & <>pending & (<>(first & leading) | size > 0);
-			return TokenizerPart->New(text, stable, closed, kept);
+			return TokenizerPart->New(text, stable, closed, kept, wrote);
 		}
 
 		# whether a decoder step changes the character 'cp' where it stands in a text
@@ -520,7 +588,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				if(kind <> TokenizerStep->Kind->REPLACE) {
 					return false;
 				};
-				points := TextUnicode->Replace(points, step->GetContent(), step->GetReplacement());
+				points := TextUnicode->Replace(points, step->GetContent(), step->GetReplacement(), Room(step, 0));
+				if(points = Nil) {
+					return false;
+				};
 			};
 			return false;
 		}
@@ -540,8 +611,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# ------------------------------------------------------------------------------------
 		# encoding
 		# ------------------------------------------------------------------------------------
-		method : EncodeSegment(points : Int[], out : IntVector) ~ Nil {
-			# for Unigram, how long the Replace steps may make the text
+		# 'begins' says the segment begins the text given to Encode: no added token stands
+		# before it
+		method : EncodeSegment(points : Int[], begins : Bool, out : IntVector) ~ Nil {
+			# how long the Replace steps may make the text
 			limit := 16 * points->Size() + 1024;
 			each(step in @normalizers) {
 				points := Normalize(step, points, limit);
@@ -552,7 +625,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 
 			if(@normal_added->IsEmpty()) {
-				EncodeWords(points, out);
+				EncodeWords(points, begins, out);
 				return;
 			};
 
@@ -578,7 +651,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 						};
 					};
 					if(start > previous) {
-						EncodeWords(TextUnicode->Slice(points, previous, start), out);
+						EncodeWords(TextUnicode->Slice(points, previous, start), begins & previous = 0, out);
 					};
 					out->AddBack(token->GetId());
 					previous := stop;
@@ -586,11 +659,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			};
 			if(previous < size) {
-				EncodeWords(TextUnicode->Slice(points, previous, size), out);
+				EncodeWords(TextUnicode->Slice(points, previous, size), begins & previous = 0, out);
 			};
 		}
 
-		# Nil when a Replace step of a Unigram tokenizer would make the text longer than 'limit'
+		# Nil when a Replace step would make the text longer than 'limit'
 		method : Normalize(step : TokenizerStep, points : Int[], limit : Int) ~ Int[] {
 			kind := step->GetKind();
 			# a text already longer, by a Prepend or NFC, may stay as long as it is
@@ -632,14 +705,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				Runtime->Copy(joined, prefix->Size(), points, 0, points->Size());
 				return joined;
 			};
-			if(@unigram) {
-				return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement(), limit);
-			};
-			return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement());
+			return TextUnicode->Replace(points, step->GetContent(), step->GetReplacement(), limit);
 		}
 
 		# one segment between added tokens: split as the tokenizer splits, then BPE each piece
-		method : EncodeWords(points : Int[], out : IntVector) ~ Nil {
+		method : EncodeWords(points : Int[], begins : Bool, out : IntVector) ~ Nil {
 			if(points->Size() = 0) {
 				return;
 			};
@@ -651,8 +721,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			pieces->AddBack(TokenizerText->New(points));
 			each(step in @splitters) {
 				next := Vector->New()<TokenizerText>;
+				first := begins;
 				each(piece in pieces) {
-					Split(step, piece->GetPoints(), next);
+					Split(step, piece->GetPoints(), first, next);
+					first := false;
 				};
 				pieces := next;
 				if(pieces->Size() > limit) {
@@ -669,7 +741,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 		}
 
-		method : Split(step : TokenizerStep, points : Int[], out : Vector<TokenizerText>) ~ Nil {
+		method : Split(step : TokenizerStep, points : Int[], begins : Bool, out : Vector<TokenizerText>) ~ Nil {
 			size := points->Size();
 			kind := step->GetKind();
 			if(kind = TokenizerStep->Kind->DIGITS) {
@@ -712,7 +784,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 
 			if(kind = TokenizerStep->Kind->METASPACE) {
-				SplitMetaspace(step, points, out);
+				SplitMetaspace(step, points, begins, out);
 				return;
 			};
 
@@ -726,15 +798,15 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 		}
 
-		# spaces become the delimiter, one is put in front when there is none, and each piece
-		# begins at a delimiter
-		method : SplitMetaspace(step : TokenizerStep, points : Int[], out : Vector<TokenizerText>) ~ Nil {
+		# spaces become the delimiter, one is put in front when there is none (for "first", only
+		# where 'begins' says the text begins here), and each piece begins at a delimiter
+		method : SplitMetaspace(step : TokenizerStep, points : Int[], begins : Bool, out : Vector<TokenizerText>) ~ Nil {
 			size := points->Size();
 			if(size = 0) {
 				return;
 			};
 			mark := step->GetContent()[0];
-			prefix := step->IsPrefixSpace() & points[0] <> ' ' & points[0] <> mark ? 1 : 0;
+			prefix := step->IsPrefixSpace() & (begins | <>step->IsFirstOnly()) & points[0] <> ' ' & points[0] <> mark ? 1 : 0;
 			text := Int->New[size + prefix];
 			if(prefix = 1) {
 				text[0] := mark;
@@ -1108,8 +1180,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			return text;
 		}
 
-		# 'begins' says the first token begins the text
-		method : RunDecoder(step : TokenizerStep, tokens : Vector<TokenizerText>, begins : Bool) ~ Vector<TokenizerText> {
+		# 'begins' says the first token begins the text. Nil when a Replace step would make the
+		# tokens longer than 'limit' characters together; the other steps make no text longer
+		method : RunDecoder(step : TokenizerStep, tokens : Vector<TokenizerText>, begins : Bool,
+				limit : Int) ~ Vector<TokenizerText> {
 			out := Vector->New()<TokenizerText>;
 			select(step->GetKind()) {
 				label TokenizerStep->Kind->METASPACE {
@@ -1165,16 +1239,29 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				}
 
 				label TokenizerStep->Kind->REPLACE {
+					room := limit;
 					each(token in tokens) {
-						out->AddBack(TokenizerText->New(TextUnicode->Replace(token->GetPoints(), step->GetContent(), step->GetReplacement())));
+						points := TextUnicode->Replace(token->GetPoints(), step->GetContent(), step->GetReplacement(), room);
+						if(points = Nil) {
+							return Nil;
+						};
+						room -= points->Size();
+						if(room < 0) {
+							return Nil;
+						};
+						out->AddBack(TokenizerText->New(points));
 					};
 				}
 
 				label TokenizerStep->Kind->REGEX {
-					# no bound on how far a text grows, as for a decoder's plain Replace
+					room := limit;
 					each(token in tokens) {
-						points := step->GetPattern()->Replace(token->GetPoints(), step->GetReplacement(), 0x7FFFFFFF);
-						out->AddBack(TokenizerText->New(points <> Nil ? points : token->GetPoints()));
+						points := step->GetPattern()->Replace(token->GetPoints(), step->GetReplacement(), room);
+						if(points = Nil) {
+							return Nil;
+						};
+						room -= points->Size();
+						out->AddBack(TokenizerText->New(points));
 					};
 				}
 
@@ -1900,7 +1987,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(scheme = Nil) {
 				return Nil;
 			};
-			if(<>scheme->Equals("always") & <>scheme->Equals("never")) {
+			first := scheme->Equals("first");
+			if(<>first & <>scheme->Equals("always") & <>scheme->Equals("never")) {
 				return Nil;
 			};
 			# the older add_prefix_space: true changes nothing, false goes with "never" only
@@ -1913,7 +2001,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 			step := TokenizerStep->New(TokenizerStep->Kind->METASPACE);
 			step->SetContent(points);
-			step->SetPrefixSpace(scheme->Equals("always"));
+			# "first" decodes as "always" does, and puts the delimiter in front of the text's first
+			# segment only
+			step->SetPrefixSpace(<>scheme->Equals("never"));
+			step->SetFirstOnly(first);
 			return step;
 		}
 
@@ -2046,6 +2137,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 							return Fail("tokenizer.json's Replace steps make the added token '{$content}' too long");
 						};
 					};
+					# finding added tokens walks this far at each character of a text: a very long
+					# Prepend would make that take the square of the text's length
+					if(points->Size() > 1024) {
+						return Fail("tokenizer.json's normalizer makes the added token '{$content}' longer than 1024 characters");
+					};
 					table := @normal_added;
 					# and the token it decodes to is that form; GetId still takes the content
 					@tokens[id] := TextUnicode->Text(points);
@@ -2121,9 +2217,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@given : Int;
 		@first : Bool;
 		@after : Bool;
+		# the characters each decoder step wrote for the parts finished
+		@written : Int[];
 
 		New(tokenizer : TextTokenizer) {
 			@tokenizer := tokenizer;
+			@written := Int->New[tokenizer->CountDecoders()];
 			@window := IntVector->New();
 			@first := true;
 		}
@@ -2131,15 +2230,21 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		#~
 		@hidden
 		~#
+		# the text the id adds; Nil when the decoder's text grows past its limit (see the
+		# tokenizer's GetError)
 		method : public : Add(id : Int) ~ String {
 			@window->AddBack(id);
 			# decoding the window again at every byte of a long run takes the square of its length
 			if(@tokenizer->IsHeldByte(id)) {
 				return "";
 			};
-			part := @tokenizer->DecodePart(@window, @first, @after, false);
+			part := @tokenizer->DecodePart(@window, @first, @after, false, @written);
+			if(part = Nil) {
+				return Nil;
+			};
 			added := Take(part);
 			if(part->IsClosed()) {
+				Count(part);
 				@window := IntVector->New();
 				@given := 0;
 				@first := false;
@@ -2153,9 +2258,14 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		#~
 		@hidden
 		~#
-		# the rest of the text, when no more ids come
+		# the rest of the text, when no more ids come; Nil as for Add
 		method : public : Finish() ~ String {
-			added := Take(@tokenizer->DecodePart(@window, @first, @after, true));
+			part := @tokenizer->DecodePart(@window, @first, @after, true, @written);
+			if(part = Nil) {
+				return Nil;
+			};
+			added := Take(part);
+			Count(part);
 			@window := IntVector->New();
 			@given := 0;
 			return added;
@@ -2164,11 +2274,21 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		#~
 		@hidden
 		~#
-		# what Finish would add, leaving the stream as it is
+		# what Finish would add, leaving the stream as it is; Nil as for Add
 		method : public : Peek() ~ String {
-			part := @tokenizer->DecodePart(@window, @first, @after, true);
+			part := @tokenizer->DecodePart(@window, @first, @after, true, @written);
+			if(part = Nil) {
+				return Nil;
+			};
 			stable := part->GetStable();
 			return stable <= @given ? "" : part->GetText()->SubString(@given, stable - @given);
+		}
+
+		method : private : Count(part : TokenizerPart) ~ Nil {
+			wrote := part->GetWrote();
+			each(i : wrote) {
+				@written[i] += wrote[i];
+			};
 		}
 
 		method : Take(part : TokenizerPart) ~ String {
@@ -2187,18 +2307,21 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@stable : Int;
 		@closed : Bool;
 		@tokens : Bool;
+		@wrote : Int[];
 
-		New(text : String, stable : Int, closed : Bool, tokens : Bool) {
+		New(text : String, stable : Int, closed : Bool, tokens : Bool, wrote : Int[]) {
 			@text := text;
 			@stable := stable;
 			@closed := closed;
 			@tokens := tokens;
+			@wrote := wrote;
 		}
 
 		method : public : GetText() ~ String { return @text; }
 		method : public : GetStable() ~ Int { return @stable; }
 		method : public : IsClosed() ~ Bool { return @closed; }
 		method : public : HasTokens() ~ Bool { return @tokens; }
+		method : public : GetWrote() ~ Int[] { return @wrote; }
 	}
 
 	class : private : TokenizerStep {
@@ -2222,6 +2345,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@content : Int[];
 		@replacement : Int[];
 		@prefix_space : Bool;
+		@first_only : Bool;
 		@use_regex : Bool;
 		@start : Int;
 		@stop : Int;
@@ -2238,6 +2362,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		method : public : SetReplacement(replacement : Int[]) ~ Nil { @replacement := replacement; }
 		method : public : IsPrefixSpace() ~ Bool { return @prefix_space; }
 		method : public : SetPrefixSpace(prefix_space : Bool) ~ Nil { @prefix_space := prefix_space; }
+		method : public : IsFirstOnly() ~ Bool { return @first_only; }
+		method : public : SetFirstOnly(first_only : Bool) ~ Nil { @first_only := first_only; }
 		method : public : IsUseRegex() ~ Bool { return @use_regex; }
 		method : public : SetUseRegex(use_regex : Bool) ~ Nil { @use_regex := use_regex; }
 		method : public : GetStart() ~ Int { return @start; }

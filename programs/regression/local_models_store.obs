@@ -107,6 +107,30 @@ class Repo {
 		if(name->Equals("cpu/net.bin")) {
 			return "net v1";
 		};
+		# settings that name a graph under an ending of its own, that graph, and a voice
+		if(name->Equals("cpu/genai_config.json")) {
+			return "{\"model\": {\"decoder\": {\"filename\": \"onnx/./decoder.graph\"}, \"vision\": {\"filename\": \".//vision.graph\"}, \"embedding\": {\"filename\": \"onnx\\\\embed.graph\"}}}";
+		};
+		if(name->Equals("cpu/decoder.graph")) {
+			return "graph v1";
+		};
+		if(name->Equals("cpu/voices/default.bin")) {
+			return "voice v1";
+		};
+		# a description that names a graph under an ending of its own, which keeps its weights as
+		# the one below does
+		if(name->Equals("described/objeck_model.json")) {
+			return "{\"model\": \"./vision.graph\"}";
+		};
+		if(name->Equals("described/vision.graph")) {
+			return ExtGraph();
+		};
+		if(name->Equals("described/weights.bin")) {
+			return "ext weights v1";
+		};
+		if(name->Equals("described/tensors/block.raw")) {
+			return "ext block v1";
+		};
 		# a graph that keeps its weights in files of other names, as an ONNX graph may
 		if(name->Equals("ext/model.onnx")) {
 			return ExtGraph();
@@ -178,9 +202,16 @@ class Repo {
 		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"57dab4802ed8bb9087824d7acdda1297b00dd380\"}, ";
 		json += "{\"rfilename\": \"ext/tensors/block.raw\", \"size\": 12, \"blobId\": \"bc7e0153cede3fb418ad3cd6693b3346d461d03a\"}, ";
 		json += "{\"rfilename\": \"ext/weights.bin\", \"size\": 14, \"blobId\": \"1b3cf2747f1631f11170a61a941751a23fadc250\"}, ";
+		json += "{\"rfilename\": \"described/objeck_model.json\", \"size\": 27, \"blobId\": \"f1b0a8b22a169efe3b07ab62fe9e8a1f0522b8af\"}, ";
+		json += "{\"rfilename\": \"described/vision.graph\", \"size\": 102, \"blobId\": \"57dab4802ed8bb9087824d7acdda1297b00dd380\"}, ";
+		json += "{\"rfilename\": \"described/weights.bin\", \"size\": 14, \"blobId\": \"1b3cf2747f1631f11170a61a941751a23fadc250\"}, ";
+		json += "{\"rfilename\": \"described/tensors/block.raw\", \"size\": 12, \"blobId\": \"bc7e0153cede3fb418ad3cd6693b3346d461d03a\"}, ";
 		json += "{\"rfilename\": \"cpu/objeck_model.json\", \"size\": 43, \"blobId\": \"4aa7092aa35e22e3d82be2e7a65ed86e928fa97a\"}, ";
 		json += "{\"rfilename\": \"cpu/names.txt\", \"size\": 8, \"blobId\": \"ff9bc6d884efbf0f36d5c056c3c15506f1dbf4d0\"}, ";
 		json += "{\"rfilename\": \"cpu/net.bin\", \"size\": 6, \"blobId\": \"29d5b666d028006a75560c0a8494522c3a3e3690\"}, ";
+		json += "{\"rfilename\": \"cpu/genai_config.json\", \"size\": 151, \"blobId\": \"5eabb3641d35d8b26e7288bcd8337c95947dee5e\"}, ";
+		json += "{\"rfilename\": \"cpu/decoder.graph\", \"size\": 8, \"blobId\": \"be2e610dbfad47fb00bc7abf5270ebcb4e722dc1\"}, ";
+		json += "{\"rfilename\": \"cpu/voices/default.bin\", \"size\": 8, \"blobId\": \"936f48f49ef4d9b33e428e9120c7a6f86f3b1250\"}, ";
 		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
 		json += "]}";
 		return json;
@@ -357,8 +388,10 @@ class LocalModelsStore {
 			Shares();
 			Conflicts();
 			Readers();
+			NamedGraphs();
 			Described();
 			Weights();
+			DescribedWeights();
 			Ways();
 			Held();
 			Updates();
@@ -1016,6 +1049,17 @@ class LocalModelsStore {
 			& Holds(Graph("conflict"), "cpu graph v1"));
 	}
 
+	# the graph a model description names is one too, however it is spelled and whatever it ends in
+	method : DescribedWeights() ~ Nil {
+		named := ["objeck_model.json", "vision.graph"];
+		entire := ["objeck_model.json", "vision.graph", "weights.bin", "tensors/block.raw"];
+		whole := Locked("described_graph_own", "described_graph", "described", entire);
+		Check("described: a variant that locks the graph's weights is served", whole->Fetch("m") <> Nil);
+		unlocked := ModelStore->New("{$@root}/project/described_graph.lock.json", Hub("described_graph"));
+		Check("described: nor is its graph locked over weights that are in no entry", unlocked->Add("m", "lock-org/model", "main", "cpu", "described", named) = Nil
+			& Says(unlocked->GetError(), "described/weights.bin") & Says(unlocked->GetError(), "lock"));
+	}
+
 	# weights a graph keeps in files of other names (weights.bin): the runtime reads them with the graph
 	method : Weights() ~ Nil {
 		all := ["model.onnx", "weights.bin", "tensors/block.raw"];
@@ -1210,13 +1254,37 @@ class LocalModelsStore {
 		store := Locked("readers", "readers", "cpu", ["model.onnx"]);
 		snapshot := Snapshot("readers");
 		folder := "{$snapshot}/cpu";
-		names := ["config.json", "tokenizer.json", "vocab.txt", "tokenizer_config.json"];
+		names := ["config.json", "tokenizer.json", "vocab.txt", "tokenizer_config.json", "generation_config.json",
+			"genai_config.json", "processor_config.json", "special_tokens_map.json", "chat_template.jinja", "chat_template.json"];
 		each(i : names) {
 			name := names[i];
 			Write("{$folder}/{$name}", "{}");
 			Check("readers: an unlocked {$name}", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/{$name}"));
 			File->Delete("{$folder}/{$name}");
 		};
+		Check("readers: the way out is said", Says(Unlocked(store, "{$folder}/genai_config.json"), "deleting an entry"));
+
+		# a speech model's voices: the list and every .bin beside it
+		Directory->Create("{$folder}/voices");
+		voices := ["voices/voices.jsonl", "voices/default.bin", "voices/alba.bin"];
+		each(i : voices) {
+			name := voices[i];
+			Write("{$folder}/{$name}", "another's");
+			Check("readers: an unlocked {$name}", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/{$name}"));
+			File->Delete("{$folder}/{$name}");
+		};
+		Write("{$folder}/voices/notes.txt", "no voice");
+		Check("readers: another file beside the voices is no matter", store->Fetch("m") <> Nil);
+		File->Delete("{$folder}/voices/notes.txt");
+
+		# a locked voice passes, and one beside it that is not locked does not
+		spoken := Locked("voiced", "voiced", "cpu", ["model.onnx", "voices/default.bin"]);
+		voiced := Snapshot("voiced");
+		voiced += "/cpu";
+		Check("readers: a locked voice", spoken->Fetch("m") <> Nil);
+		Write("{$voiced}/voices/alba.bin", "another's");
+		Check("readers: and one that is not", spoken->Fetch("m") = Nil & Says(spoken->GetError(), "cpu/voices/alba.bin"));
+
 		Write("{$folder}/README.md", "read by no task class");
 		Check("readers: a file no class reads is no matter", store->Fetch("m") <> Nil);
 		Write("{$folder}/config.json", "{}");
@@ -1234,6 +1302,33 @@ class LocalModelsStore {
 		Check("tokenizers: its own vocabulary", tokens->Fetch("m") <> Nil);
 		Check("tokenizers: another's tokenizer.json is locked", tokens->Add("j", "lock-org/model", "main", "cpu", "", ["tokenizer.json"]) <> Nil);
 		Check("tokenizers: and would be read in its place", tokens->Fetch("m") = Nil & Says(tokens->GetError(), "tokenizer.json"));
+	}
+
+	# the refusal of a fetch with an unlocked file at 'path', which is then removed
+	function : Unlocked(store : ModelStore, path : String) ~ String {
+		Write(path, "{}");
+		fetched := store->Fetch("m");
+		File->Delete(path);
+		return fetched = Nil ? store->GetError() : "fetched";
+	}
+
+	# a graph a settings file names is checked whatever its ending
+	method : NamedGraphs() ~ Nil {
+		store := Locked("named", "named", "cpu", ["model.onnx", "genai_config.json"]);
+		folder := Snapshot("named");
+		folder += "/cpu";
+		Check("named graphs: what is named need not be there", store->Fetch("m") <> Nil);
+		# named as "onnx/./decoder.graph", ".//vision.graph" and "onnx\\embed.graph"
+		Directory->Create("{$folder}/onnx");
+		names := ["onnx/decoder.graph", "vision.graph", "onnx/embed.graph"];
+		each(i : names) {
+			name := names[i];
+			Write("{$folder}/{$name}", "another's");
+			Check("named graphs: an unlocked {$name}", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/{$name}"));
+			File->Delete("{$folder}/{$name}");
+		};
+		Write("{$folder}/other.graph", "another's");
+		Check("named graphs: a file nothing names is no matter", store->Fetch("m") <> Nil);
 	}
 
 	# the files a vision description reads, under whatever names it gives them

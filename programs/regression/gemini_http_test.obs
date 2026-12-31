@@ -4159,8 +4159,12 @@ class GeminiHttpTest {
 		PushEvents(events);
 		request := AiRequest->New("hi");
 		request->GetOptions()->Set("stream", Given("false"));
-		Same("a stream is read", Handed(Inter("test-key")->Stream(request)), "text:Hi;");
-		Same("and asked for", At(0, "stream"), "true");
+		stream := Inter("test-key")->Stream(request);
+		Same("a stream is read", Handed(stream), "text:Hi;");
+		# the pieces alone would also come from a stream that failed after its first
+		Check("and ends well", stream->GetReply()->IsOk());
+		# the wire type, which the text "true" would share
+		Check("and asked for with a boolean", Raw(0)->Has("\"stream\":true"));
 
 		Reset();
 		Push(200, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}");

@@ -1342,7 +1342,7 @@ class AiLogTest {
     model := Parrot->New(settings);
     log := AiLog->New();
     model->SetLog(log);
-    model->Generate("hello");
+    said := model->Generate("hello")->GetText();
     written := log->ToString();
     # as an earlier build wrote it: a tape of version 2, with the address as it was given
     old := written->ReplaceAll("\"event\":\"log\"", "\"event\":\"tape\"")->ReplaceAll("\"version\":3", "\"version\":2")->ReplaceAll("api_key=[redacted]", "api_key=tape-key-0031");
@@ -1357,7 +1357,8 @@ class AiLogTest {
     Check("that says all else it said", Same(saved, written->ReplaceAll(FirstLine(written), FirstLine(saved)))  | Count(saved, "\"event\":\"model\"") = 1);
     asked := model->GetAsked();
     model->SetLog(tape);
-    Check("the tape itself replays as it did", model->Generate("hello")->IsOk() & model->GetAsked() = asked & tape->GetMismatch() = Nil);
+    reply := model->Generate("hello");
+    Check("the tape itself replays as it did", reply->IsOk() & Same(reply->GetText(), said) & model->GetAsked() = asked & tape->GetMismatch() = Nil);
     again := AiLog->Parse(saved);
     if(again = Nil) {
       problem := AiLog->Problem(saved);
@@ -1365,12 +1366,14 @@ class AiLogTest {
       return;
     };
     model->SetLog(again);
-    Check("and so does the log it was saved as", model->Generate("hello")->IsOk() & model->GetAsked() = asked & again->GetMismatch() = Nil);
+    reply := model->Generate("hello");
+    Check("and so does the log it was saved as", reply->IsOk() & Same(reply->GetText(), said) & model->GetAsked() = asked & again->GetMismatch() = Nil);
     # a model that strikes its address itself, as the provider models do: the log strikes it once more
     struck := Parrot->New("{\"address\":\"http://h.example/v1?api_key=[redacted]\",\"provider\":\"parrot\"}");
     early := AiLog->Parse(Sealed(old));
     struck->SetLog(early);
-    Check("the tape replays on a model that strikes its own address, the settings compared", early <> Nil & struck->Generate("hello")->IsOk() & struck->GetAsked() = 0 & early->GetMismatch() = Nil);
+    reply := struck->Generate("hello");
+    Check("the tape replays on a model that strikes its own address, the settings compared", early <> Nil & reply->IsOk() & Same(reply->GetText(), said) & struck->GetAsked() = 0 & early->GetMismatch() = Nil);
     plain := Parrot->New("{\"address\":\"http://h.example/v1?region=eu\",\"provider\":\"parrot\"}");
     second := AiLog->New();
     plain->SetLog(second);
@@ -1618,6 +1621,7 @@ class AiLogTest {
 
     model->Generate("two");
     reader := FileReader->New(path);
+    Check("the setup: the reader has the file open", reader->IsOpen());
     closer := Closer->New(reader, 300);
     closer->Execute(Nil);
     saved := log->Save(path);
@@ -1630,6 +1634,7 @@ class AiLogTest {
     # one that does not let go: the save gives up, in a bounded time
     model->Generate("three");
     reader := FileReader->New(path);
+    Check("the setup: and has it open again", reader->IsOpen());
     clock := System.Time.Timer->New();
     clock->Start();
     saved := log->Save(path);
@@ -1645,6 +1650,14 @@ class AiLogTest {
       why := log->GetSaveError();
       Check("it says where the log is, and the old file is as it was", Has(why, ".tmp") & now <> Nil & now->Size() = 2);
       Check("the unfinished file it names is there, not taken away by name", Directory->List(dir)->Size() = 2);
+      # it holds the log that could not take the old one's place
+      names := Directory->List(dir);
+      each(i : names) {
+        if(names[i]->EndsWith(".tmp")) {
+          left := AiLog->Load("{$dir}/{$names[i]}");
+          Check("and it holds all of the log", left <> Nil & left->Size() = 3);
+        };
+      };
     };
     Emptied(dir);
     Check("the test leaves no file behind", <>Directory->Exists(dir));

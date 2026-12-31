@@ -624,7 +624,10 @@ if(stream <> Nil) {
 			@ids->AddBack(id);
 			if(@marked <> Nil) {
 				if(@tokenizer->IsSpecial(id)) {
-					Mark(id);
+					if(<>Mark(id)) {
+						Unread();
+						return;
+					};
 				};
 			};
 
@@ -641,7 +644,12 @@ if(stream <> Nil) {
 				Abandon();
 				return;
 			};
-			Accept(@decoder->Add(id));
+			added := @decoder->Add(id);
+			if(added = Nil) {
+				Unread();
+				return;
+			};
+			Accept(added);
 			if(<>@done & @marked <> Nil) {
 				if(@tokenizer->IsSpecial(id)) {
 					Reach();
@@ -651,6 +659,12 @@ if(stream <> Nil) {
 			if(<>@done & @ids->Size() >= @limit) {
 				Finish("length", Nil);
 			};
+		}
+
+		# ends the stream on ids the tokenizer cannot write as text
+		method : Unread() ~ Nil {
+			@error := @tokenizer->GetError();
+			Abandon();
 		}
 
 		# ends the stream without a reply
@@ -714,20 +728,30 @@ if(stream <> Nil) {
 			Give(size - held);
 		}
 
-		# a special token was written, after the text of the ids before it
-		method : Mark(id : Int) ~ Nil {
+		# a special token was written, after the text of the ids before it; false when that text
+		# cannot be had
+		method : Mark(id : Int) ~ Bool {
 			before := Int->New[@ids->Size() - 1];
 			each(i : before) {
 				before[i] := @ids->Get(i);
 			};
-			@places->AddBack(@tokenizer->Decode(before, true)->Size());
+			text := @tokenizer->Decode(before, true);
+			if(text = Nil) {
+				return false;
+			};
+			@places->AddBack(text->Size());
 			@tokens->AddBack(@tokenizer->GetToken(id));
+			return true;
 		}
 
 		# a special token ends the run of byte tokens the decoder may hold a character of: a stop string
 		# that reaches the token ends the reply at it, not at the text that comes after
 		method : Reach() ~ Nil {
 			rest := @decoder->Peek();
+			if(rest = Nil) {
+				Unread();
+				return;
+			};
 			if(rest->Size() = 0) {
 				return;
 			};
@@ -882,7 +906,12 @@ if(stream <> Nil) {
 
 		# the model is done: what was held back is text too, unless a stop string turns up in it
 		method : Finish(reason : String, found : String) ~ Nil {
-			Accept(@decoder->Finish());
+			added := @decoder->Finish();
+			if(added = Nil) {
+				Unread();
+				return;
+			};
+			Accept(added);
 			if(@done) {
 				return;
 			};
@@ -1919,7 +1948,8 @@ reply->GetText()->PrintLine();
 					@error := "genai_config.json's decoder filename '{$filename}' is not a file of the folder";
 					return Nil;
 				};
-				path := "{$@folder}{$filename}";
+				plain := ModelFolder->Plain(filename);
+				path := "{$@folder}{$plain}";
 				if(File->Exists(path)) {
 					return path;
 				};

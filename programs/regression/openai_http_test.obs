@@ -1250,8 +1250,16 @@ class OpenAiHttpTest {
 				conversation->AddUser("Again.");
 				Push(done);
 				after := Chat()->Generate(AiRequest->New(conversation));
-				sent := after->IsOk() ? At(Mock->Sent(), "messages/1/audio/id") : after->GetError();
-				Says("{$replayed}: a spoken choice goes back by its audio's id", sent, "audio_2");
+				if(replayed = 0) {
+					sent := after->IsOk() ? At(Mock->Sent(), "messages/1/audio/id") : after->GetError();
+					Says("{$replayed}: a spoken choice goes back by its audio's id", sent, "audio_2");
+				}
+				else {
+					# a log does not say which tenant answered, so the id is not sent again
+					sent := after->IsOk() ? Mock->Sent()->ToString() : after->GetError();
+					Check("{$replayed}: a replayed spoken choice goes back as its transcript: {$sent}",
+						<>sent->Has("audio_2") & sent->Has("Hi"));
+				};
 			};
 		};
 		File->Delete("openai_http_test_saved.jsonl");

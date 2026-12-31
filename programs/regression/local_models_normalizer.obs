@@ -33,6 +33,8 @@ class Test {
 		WeakSigns();
 		Doubts();
 		Shared();
+		Dialled();
+		MonthCounts();
 		Ranges();
 		Dangling();
 		Reviews();
@@ -685,6 +687,77 @@ class Test {
 		Reads("Only $.99 today.", "Only ninety-nine cents today.");
 		Reads("-$.05 or $.5.", "minus five cents or point five dollars.");
 		Kept("$. $.x $..5");
+	}
+
+	# a phone number written in groups is left, its digits being no counts
+	function : Dialled() ~ Nil {
+		Kept("Call +44 20 7946 0958 now.");
+		Kept("Fax: +33 1 23 45 67 89");
+		Kept("Ring 020 7946 0958.");
+		Kept("(+44) 20 7946 0958, +44 (0)20 7946 0958 or 0044 20 7946 0958");
+		Kept("+1 212 555 0123 and 212 555 0123");
+		# too short for one, and a number that only has a sign
+		Reads("+5 10 times", "plus five ten times");
+		Reads("+44 votes, 20 against", "plus forty-four votes, twenty against");
+		Reads("+44, 20 and 7946", "plus forty-four, twenty and seven thousand nine hundred forty-six");
+		Reads("0.5 12 3456 78901", "zero point five twelve three thousand four hundred fifty-six seventy-eight thousand nine hundred one");
+		Reads("Rooms 101, 102 and 103", "Rooms one hundred one, one hundred two and one hundred three");
+		# a number after the phone number's sentence is read
+		Reads("Ring 020 7946 0958. 5 of us did.", "Ring 020 7946 0958. five of us did.");
+
+		# a decimal is a measurement's, unless the words say a phone number
+		Reads("Measurements: +12 3456.78 volts.",
+			"Measurements: plus twelve three thousand four hundred fifty-six point seven eight volts.");
+		Reads("Logged 05 3456789.5 and 7 more.",
+			"Logged zero five three million four hundred fifty-six thousand seven hundred eighty-nine point five and seven more.");
+		Kept("Phone: +44 20 7946.0958");
+		Kept("Call me on +44 20 7946.0958 today.");
+		# one short group after a country code, or a long one before more, is no phone number
+		Reads("Gains of +12 345678 units.", "Gains of plus twelve three hundred forty-five thousand six hundred seventy-eight units.");
+		Reads("Up +123456 20 30 today.", "Up plus one hundred twenty-three thousand four hundred fifty-six twenty thirty today.");
+		Kept("+44 7946095800");
+
+		# a row with more digits than a number has is read, all of it, and once
+		row := Repeated("00 ", 20000);
+		read := Repeated("zero zero ", 20000);
+		Reads("{$row}end", "{$read}end");
+	}
+
+	# after "in" a month and a number are a date only with "5th" or a year
+	function : MonthCounts() ~ Nil {
+		Reads("In October 12, in November 15, and in December 20 people enrolled.",
+			"In October twelve, in November fifteen, and in December twenty people enrolled.");
+		Reads("Born in May 5, 1990, in June 6th.", "Born in May fifth, nineteen ninety, in June sixth.");
+		Reads("on October 12, November 15.", "on October twelfth, November fifteenth.");
+		# "in" alone says nothing of a count
+		Reads("The new rate kicks in October 12.", "The new rate kicks in October twelfth.");
+		Reads("Sales end in November 15, and start in December 20.",
+			"Sales end in November fifteenth, and start in December twentieth.");
+		Reads("We meet in October 12, in November 15.", "We meet in October twelfth, in November fifteenth.");
+		Reads("In October 12, in November 15 people enrolled.", "In October twelve, in November fifteen people enrolled.");
+		Reads("Are you in? October 3, then.", "Are you in? October third, then.");
+		# only a list that begins its sentence counts: elsewhere the first clause is a date
+		Reads("The rate kicks in October 12, and in November 15 people enroll.",
+			"The rate kicks in October twelfth, and in November fifteen people enroll.");
+		Reads("It was sold. In October 12, and in November 15 people left.",
+			"It was sold. In October twelve, and in November fifteen people left.");
+
+		# "I" joined to a dash is still the pronoun, "I-95" is a road
+		Reads("the 5 am I\u2014first or last?", "the five am I\u2014first or last?");
+		Reads("Is it 5 am I-- or you?", "Is it five am I-- or you?");
+		# but after "at" or the like it is a time
+		Reads("At 5 am I\u2014like everyone else\u2014will leave.", "At five a.m. I\u2014like everyone else\u2014will leave.");
+		Reads("Call by 5 am I-- or so.", "Call by five a.m. I-- or so.");
+		Reads("At exactly 5 am I\u2014like the rest\u2014left.", "At exactly five a.m. I\u2014like the rest\u2014left.");
+		Reads("Call by just about 5 am I-- or so.", "Call by just about five a.m. I-- or so.");
+		Reads("At approx. 5 am I\u2014or they\u2014left.", "At approximately five a.m. I\u2014or they\u2014left.");
+		Reads("Exactly 5 am I\u2014or so they say.", "Exactly five am I\u2014or so they say.");
+		Reads("At 5 am I-95 was closed.", "At five a.m. I-95 was closed.");
+		# the other hyphens join a number too, and so does an en dash before one
+		Reads("At 5 am I\u201095 was closed.", "At five a.m. I\u201095 was closed.");
+		Reads("At 5 am I\u201195 was closed.", "At five a.m. I\u201195 was closed.");
+		Reads("At 5 am I\u201395 was closed.", "At five a.m. I\u201395 was closed.");
+		Reads("Is it 5 am I\u2013or you?", "Is it five am I\u2013or you?");
 	}
 
 	# one normalizer used by several threads at once

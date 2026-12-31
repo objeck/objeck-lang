@@ -105,6 +105,7 @@ class LocalModelsSpeech {
 
 		Exports();
 		Folders();
+		Unreadable();
 
 		"passed={$@passed}, failed={$@failed}"->PrintLine();
 		if(@failed > 0) {
@@ -430,6 +431,63 @@ class LocalModelsSpeech {
 		Directory->Delete("{$folder}/onnx");
 		Directory->Delete(folder);
 		return made;
+	}
+
+	# a segment whose tokens cannot be read back fails the transcript, also when the text as a
+	# whole can be: the decoder takes out "bt", which lies across the two segments of this scene,
+	# and grows a "b" that stays, the first segment's, past its limit
+	function : Unreadable() ~ Nil {
+		folder := "temp_speech_unread_{$Runtime->GetProcessId()}";
+		if(Directory->Exists(folder) | File->Exists(folder)) {
+			return;
+		};
+		names := ["onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "config.json", "preprocessor_config.json",
+			"generation_config.json", "tokenizer_config.json"];
+		Directory->Create(folder);
+		Directory->Create("{$folder}/onnx");
+		each(i : names) {
+			File->Copy("data/whisper/{$(names[i])}", "{$folder}/{$(names[i])}");
+		};
+
+		many := String->New();
+		for(i := 0; i < 256; i += 1;) {
+			many->Append('b');
+		};
+		level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}";
+		steps := String->New("\"decoder\":{\"type\":\"Sequence\",\"decoders\":[");
+		steps->Append(level);
+		steps->Append(",{\"type\":\"Replace\",\"pattern\":{\"String\":\"bt\"},\"content\":\"t\"}");
+		for(i := 0; i < 3; i += 1;) {
+			steps->Append(",{\"type\":\"Replace\",\"pattern\":{\"String\":\"b\"},\"content\":\"{$many}\"}");
+		};
+		steps->Append("]}");
+		was := String->New("\"decoder\":");
+		was->Append(level);
+		tokenizer := JsonParser->FileToText("data/whisper/tokenizer.json")->ReplaceAll(" ", "");
+		writer := FileWriter->New("{$folder}/tokenizer.json");
+		writer->WriteString(tokenizer->ReplaceAll(was, steps));
+		writer->Close();
+
+		made := SpeechRecognizer->New(folder);
+		Report("a decoder that can grow without end opens", made->IsOpen());
+		if(made->IsOpen()) {
+			heard := Hear(made, [0, 0, 0, 97, 35, 98, 0, 0, 116, 111, 32, 109, 101], SpeechOptions->New());
+			Report("a segment that cannot be read back fails the call", <>heard->IsOk());
+			error := heard->GetError();
+			Report("saying why: {$error}", error <> Nil & error->Has("cannot be read back"));
+			# the same tokens read as one segment have no "b" left to grow
+			whole := Hear(made, [0, 0, 0, 97, 35, 98, 0, 0, 116, 111, 32, 109, 101],
+				SpeechOptions->New()->SetTimestamps(false));
+			Report("as one text they can be read", whole->IsOk());
+			made->Close();
+		};
+
+		File->Delete("{$folder}/tokenizer.json");
+		each(i : names) {
+			File->Delete("{$folder}/{$(names[i])}");
+		};
+		Directory->Delete("{$folder}/onnx");
+		Directory->Delete(folder);
 	}
 
 	function : Shared(recognizer : SpeechRecognizer) ~ Nil {

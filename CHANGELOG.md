@@ -1217,6 +1217,31 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`API.AI` keeps a query on an endpoint's base address behind the path.** `.../v1?x=1` was asked for as
+  `.../v1?x=1/chat/completions`; it is `.../v1/chat/completions?x=1` now, for models, embedders, the provider
+  services and the OpenAI WebSockets. A slash before the query no longer keeps the Gemini file and webhook calls
+  from leaving `/v1beta` off, and an `AiRest` path with no slash of its own gets one behind an address that has a
+  path.
+- **A key a server sends back in pieces is no longer kept in pieces** in `GetResponseBody()`, `GetLogprobs()`
+  or the `AiLog` of a recorded call, whether it is split over the blocks of an answer or the tokens of its log
+  probabilities (whose alternatives are then dropped). Each block keeps its own words, the body stays JSON,
+  and a citation whose offsets no longer fit says -1. A key written plainly in one piece and with percent escapes
+  in others is taken out of both, and a key of one to three characters no longer turns a count in a kept body into
+  something that is not JSON. A key shorter than 8 characters is left in an answer's words, as before, and so
+  in a log of them; the kept body strikes it even when blocks split it.
+- **A path given to `AiRest` cannot name another server.** `Send("GET", "@host/x", ...)` or `":81/x"` on an
+  address with no path of its own would have sent the endpoint's key there; the path now stays a path, and a
+  request whose scheme, host or port differs from the endpoint's is refused.
+- **Smaller `API.AI` fixes:** an `AiPart` added to itself is refused instead of overflowing the stack when the
+  call is logged, and `AiPart->GetParts()` returns a copy of the list; `GetJson` holds a reply to the schema as
+  it was when the call was made; a spoken Chat Completions turn sent to another endpoint, or to another tenant
+  of one (by query, key or header), goes as its transcript, not the first one's audio id, and fails when there
+  is no transcript (which tenant that was is taken from the request as sent; a turn replayed from a log never
+  sends its audio id to a live service);
+  `CachedContent->Create` fails on a raw `cachedContent` option instead of leaving it out; a Gemini thought
+  that carries an image keeps it (`GetData()`); `GeminiModel->ParseStream` reads a two-answer recording with a
+  token count between the answers; and a replay compares a header value as it is sent, without the blanks
+  around it.
 - **code_doc and `doc_coverage.py` list the accessors of `get` / `get set` fields**: `@x : get : T` and `@x : get set : T` have the compiler write the methods, and the source-text doc tools did not see them. The doc comment before the field now documents each accessor. The site and VS Code highlighting color `get` and `set` as modifiers. Test: `tools/docs/test_code_doc_accessors.py`.
 - **`Console->ReadLine` and `ReadString` return the whole line:** zero bytes are kept and there is no 8191-character
   cut. Programs built with this release need this release's VM.
@@ -1227,6 +1252,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Local tokenizers open two more kinds of file** (Unigram with a `Digits` pre-tokenizer, and decoder `Replace`
   steps with a regular expression), and no longer lose a character while streaming or decode mixed BPE ByteLevel
   pieces wrongly.
+- **`ModelStore` holds every file a model reads to the lock file:** also `generation_config.json`,
+  `genai_config.json`, `processor_config.json`, `special_tokens_map.json`, the chat template files, the graphs
+  the settings name and a speech model's voices. One that is in a locked folder and not locked was read
+  unchecked; `Fetch` and `Add` now refuse the folder.
+- **The text normaliser leaves phone numbers written in spaced groups** (`+44 20 7946 0958`, `020 7946 0958`),
+  counts people all through a sentence that begins `In October 12, in November 15 people ...` instead of
+  reading days, and takes `am I—` for the verb unless a word such as `at` comes before the time.
+- **Local tokenizers open a Metaspace step with `"prepend_scheme": "first"`,** and stop a `tokenizer.json`
+  whose `Replace`, `Prepend` or decoder steps would make a text or an added token grow without bound.
+  A speech segment whose tokens cannot be read back fails the transcription instead of leaving its text out.
 - **A `null` draw limit in `generation_config.json` is honoured,** and `GetContextLength` reports the DirectML
   buffer's length.
 - **On Windows, a UDP read into a buffer smaller than the datagram returns the bytes that fit** instead of -1.

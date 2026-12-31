@@ -116,6 +116,7 @@ class LocalModelsTextGenerator {
 		BadFolders();
 		SharedBuffer();
 		SharedFolder();
+		DecoderGrowth();
 		generator->Close();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -625,6 +626,56 @@ class LocalModelsTextGenerator {
 		Report("logits of the wrong shape are found", generator->Complete("Ha", Nil) = Nil);
 		Says("saying which", generator->GetError(), "logits");
 		generator->Close();
+	}
+
+	# a tokenizer whose decoder grows a text past its limit fails the reply, streamed or not
+	function : DecoderGrowth() ~ Nil {
+		folder := "local_models_test_growth_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		all := ["tokenizer_config.json", "config.json", "generation_config.json", "model.onnx"];
+		each(i : all) {
+			File->Copy("data/decoder/{$all[i]}", "{$folder}/{$all[i]}");
+		};
+
+		# the ByteLevel decoder, then three steps that each write "l" 256 times
+		text := FileReader->ReadFile("data/decoder/tokenizer.json");
+		level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}";
+		steps := String->New();
+		steps->Append(level);
+		many := String->New();
+		for(i := 0; i < 256; i += 1;) {
+			many->Append('l');
+		};
+		for(i := 0; i < 3; i += 1;) {
+			steps->Append(",{\"type\":\"Replace\",\"pattern\":{\"String\":\"l\"},\"content\":\"{$many}\"}");
+		};
+		was := String->New("\"decoder\":");
+		was->Append(level);
+		now := String->New("\"decoder\":{\"type\":\"Sequence\",\"decoders\":[");
+		now->Append(steps);
+		now->Append("]}");
+		Write("{$folder}/tokenizer.json", text->Replace(was, now));
+
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("a decoder that can grow without end opens", generator->IsOpen());
+		if(generator->IsOpen()) {
+			# the reply is "ello, world!"
+			Report("its reply past the limit fails", generator->Complete("H", Nil) = Nil);
+			Says("saying why", generator->GetError(), "4,194,304");
+			stream := generator->StreamCompletion("H", Nil);
+			pieces := Pieces(stream);
+			Report("a stream gives the text before", pieces->Size() > 0 & pieces->Get(0)->Equals("e"));
+			Report("and no reply", stream->GetReply() = Nil);
+			Says("and says why", stream->GetError(), "4,194,304");
+			stream->Close();
+		};
+		generator->Close();
+
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		File->Delete("{$folder}/tokenizer.json");
+		Directory->Delete(folder);
 	}
 
 	# ------------------------------------------------------------------------------------

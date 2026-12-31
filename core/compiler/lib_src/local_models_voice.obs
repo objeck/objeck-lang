@@ -667,6 +667,10 @@ bundle API.LocalModels {
 					return Nil;
 				};
 				written := @tokenizer->Decode(ids);
+				if(written = Nil) {
+					@error := @tokenizer->GetError();
+					return Nil;
+				};
 				words := written->SplitWhitespace();
 				tail := words->Size() <= @short_words ? @frames_after_short : @frames_after;
 				# with no limit named the budget goes by the chunk's length, which past 100 tokens (a

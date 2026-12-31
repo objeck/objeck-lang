@@ -52,6 +52,8 @@ class Test {
 		ByteRuns();
 		ManyPrepends();
 		ManyPieces();
+		FirstMetaspace();
+		GrowthLimits();
 
 		File->Delete("{$@folder}/tokenizer.json");
 		Directory->Delete(@folder);
@@ -272,8 +274,8 @@ class Test {
 		Refused("a score that is text", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",\"0\"]]}}"), "score");
 		Refused("a pre-tokenizer not run",
 			Open("{\"pre_tokenizer\":{\"type\":\"WhitespaceSplit\"},\"model\":{$model}}"), "WhitespaceSplit");
-		Refused("Metaspace with prepend_scheme first",
-			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"first\"},\"model\":{$model}}"), "Metaspace");
+		Refused("Metaspace with an unknown prepend_scheme",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"sometimes\"},\"model\":{$model}}"), "Metaspace");
 		Refused("a delimiter of two characters",
 			Open("{\"decoder\":{\"type\":\"Metaspace\",\"replacement\":\"ab\"},\"model\":{$model}}"), "Metaspace");
 		Refused("a normalizer not run", Open("{\"normalizer\":{\"type\":\"Precompiled\"},\"model\":{$model}}"), "Precompiled");
@@ -339,6 +341,208 @@ class Test {
 		Gives(tokenizer, "a fraction in a score", "aa", "2");
 		Gives(tokenizer, "a fraction with an exponent", "cc", "4");
 		Gives(tokenizer, "both", "aacc", "2 4");
+
+		# the same under a locale whose decimal point is a comma, where the system has one: without
+		# the conversion "-0.9" is read as -0 there, and the other pieces win
+		locale := Runtime->GetProperty("locale");
+		names := ["de-DE", "de_DE.UTF-8", "de_DE.utf8"];
+		each(i : names) {
+			Runtime->SetLocale(names[i]);
+			if("0,5"->ToFloat() = 0.5) {
+				tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-0.9],[\"aa\",-1.5],[\"c\",-5e-1],[\"cc\",-9.5E-1]]}}");
+				Gives(tokenizer, "under a comma locale, a fraction in a score", "aa", "2");
+				Gives(tokenizer, "under a comma locale, both", "aacc", "2 4");
+				break;
+			};
+		};
+		Runtime->SetLocale(locale);
+	}
+
+	# "prepend_scheme": "first" puts the delimiter in front of the text's first segment only,
+	# not of one after an added token; expected ids are what tokenizers 0.23.3 gives
+	function : FirstMetaspace() ~ Nil {
+		space := "{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"first\"}";
+		added := "[{\"id\":6,\"content\":\"<s>\",\"special\":true,\"normalized\":false}]";
+		vocab := "[[\"<unk>\",0],[\"▁a\",-1],[\"a\",-2],[\"▁b\",-1],[\"b\",-2],[\"▁\",-3],[\"<s>\",0],[\"x\",-2],[\"▁x\",-1]]";
+		tokenizer := Open("{\"added_tokens\":{$added},\"pre_tokenizer\":{$space},\"decoder\":{$space},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Check("Metaspace with prepend_scheme first opens", tokenizer->IsOpen());
+		if(<>tokenizer->IsOpen()) {
+			return;
+		};
+		Gives(tokenizer, "first: a text", "a b", "1 3");
+		Gives(tokenizer, "first: a space in front already", " a b", "1 3");
+		Gives(tokenizer, "first: nothing after an added token", "a<s>b", "1 6 4");
+		Gives(tokenizer, "first: a space after an added token", "a<s> b", "1 6 3");
+		Gives(tokenizer, "first: an added token first", "<s>a b", "6 2 3");
+		Gives(tokenizer, "first: the segments between two", "ab<s>ab a", "1 4 6 2 4 1");
+		Streams(tokenizer, "first: decoded as always is", [1, 6, 4], "ab");
+		Streams(tokenizer, "first: a text that begins with a token", [6, 2, 3], "a b");
+
+		# the pieces a Digits step made before it: only the one that begins the text
+		digits := "{\"type\":\"Digits\",\"individual_digits\":true}";
+		added := "[{\"id\":6,\"content\":\"<s>\",\"special\":true,\"normalized\":true}]";
+		vocab := "[[\"<unk>\",0],[\"▁a\",-1],[\"a\",-2],[\"1\",-2],[\"▁1\",-1],[\"▁\",-3],[\"<s>\",0],[\"b\",-2],[\"▁b\",-1]]";
+		tokenizer := Open("{\"added_tokens\":{$added},\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":[{$digits},{$space}]},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Gives(tokenizer, "first after Digits: a text", "1a b1", "4 2 8 3");
+		Gives(tokenizer, "first after Digits: after a normalized added token", "a<s>a1", "1 6 2 3");
+		Gives(tokenizer, "first after Digits: a normalized added token first", "<s>1a", "6 3 2");
+	}
+
+	# a file cannot make a text grow without end: the clean-up of a BPE tokenizer and the
+	# decoder's steps are bounded as a Unigram clean-up is, and so is a Prepend's part in
+	# finding added tokens
+	function : GrowthLimits() ~ Nil {
+		bpe := "{\"type\":\"BPE\",\"vocab\":{\"a\":0,\"b\":1},\"merges\":[]}";
+		double := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"a\"},\"content\":\"aa\"}";
+		tokenizer := Open("{\"normalizer\":{$(Steps(double, 10))},\"model\":{$bpe}}");
+		Fails(tokenizer, "BPE: ten doublings", Repeated("a", 1000), "16 times");
+		tokenizer := Open("{\"normalizer\":{$(Steps(double, 3))},\"model\":{$bpe}}");
+		ids := tokenizer->Encode(Repeated("a", 1000));
+		passed := ids <> Nil;
+		if(passed) {
+			passed := ids->Size() = 8000;
+		};
+		Check("BPE: three doublings are run", passed);
+
+		model := "{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-1]]}";
+
+		# a decoder step that can grow a text writes at most 4,194,304 characters of it, held as it
+		# writes. A match of no width grows a text that no look at the file shows
+		wide := Repeated("a", 255);
+		widen := "{\"type\":\"Replace\",\"pattern\":{\"Regex\":\"(?=a)\"},\"content\":\"{$wide}\"}";
+		tokenizer := Open("{\"decoder\":{$(Decoders(widen, 3))},\"model\":{$model}}");
+		DecodeFails(tokenizer, "three empty matches that each grow a text 256 times", [1]);
+		Check("streaming them fails too", TokenizerStream->New(tokenizer)->Add(1) = Nil);
+
+		# the limit is each step's, over the whole text, at once and streamed alike: a step that
+		# shrinks the text afterwards does not give it back. Each token is 65,536 characters
+		# after the second step and 256 after the third, so 65 of them pass the limit
+		many := Repeated("a", 256);
+		grow := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"a\"},\"content\":\"{$many}\"}";
+		shorter := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"{$many}\"},\"content\":\"a\"}";
+		steps := Joined(grow, 2);
+		steps->Append(',');
+		steps->Append(shorter);
+		tokenizer := Open("{\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$steps}]},\"model\":{$model}}");
+		ids := Int->New[65];
+		each(i : ids) {
+			ids[i] := 1;
+		};
+		Both(tokenizer, "65 tokens past a step's limit", ids, Nil);
+		Both(tokenizer, "one token within it", [1], many);
+
+		# five doublings, then each run of 32 is one again: 100 tokens pass through 3,200
+		# characters, at once and streamed
+		run := Repeated("a", 32);
+		steps := Joined(double, 5);
+		steps->Append(",{\"type\":\"Replace\",\"pattern\":{\"String\":\"");
+		steps->Append(run);
+		steps->Append("\"},\"content\":\"a\"}");
+		tokenizer := Open("{\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$steps}]},\"model\":{$model}}");
+		hundred := Int->New[100];
+		each(i : hundred) {
+			hundred[i] := 1;
+		};
+		Both(tokenizer, "a text that is longer part of the way", hundred, Repeated("a", 100));
+
+		# a step that grows a short text far more than 16 times is run
+		tokenizer := Open("{\"decoder\":{$(Decoders(double, 5))},\"model\":{$model}}");
+		Decodes(tokenizer, "five doublings of a short text", [1], Repeated("a", 32));
+		marker := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"a\"},\"content\":\"[BEGIN OF THE TRANSCRIPT, AS IT WAS HEARD]\"}";
+		tokenizer := Open("{\"decoder\":{$marker},\"model\":{$model}}");
+		Decodes(tokenizer, "a marker written as a long text", [1], "[BEGIN OF THE TRANSCRIPT, AS IT WAS HEARD]");
+		seventeen := Repeated("b", 17);
+		long := "{\"type\":\"Replace\",\"pattern\":{\"Regex\":\"a\"},\"content\":\"{$seventeen}\"}";
+		tokenizer := Open("{\"decoder\":{$long},\"model\":{$model}}");
+		Decodes(tokenizer, "a pattern that writes 17 characters", [1], seventeen);
+
+		# the look at a byte token, which runs the Replace steps too, is held as well
+		held := Joined(grow, 40);
+		held->Append(",{\"type\":\"ByteFallback\"}");
+		tokenizer := Open("{\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$held}]},\"model\":{$model}}");
+		Check("forty steps that grow before ByteFallback", TokenizerStream->New(tokenizer)->Add(1) = Nil);
+
+		added := "[{\"id\":1,\"content\":\"<t>\",\"normalized\":true}]";
+		vocab := "[[\"<unk>\",0],[\"<t>\",0],[\"a\",-1],[\"x\",-1]]";
+		ex := Repeated("x", 2000);
+		prepend := "{\"type\":\"Prepend\",\"prepend\":\"{$ex}\"}";
+		Refused("a Prepend that makes an added token 2,003 characters",
+			Open("{\"added_tokens\":{$added},\"normalizer\":{$prepend},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}"), "1024");
+		ex := Repeated("x", 100);
+		prepend := "{\"type\":\"Prepend\",\"prepend\":\"{$ex}\"}";
+		tokenizer := Open("{\"added_tokens\":{$added},\"normalizer\":{$prepend},\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Check("a Prepend of 100 characters beside an added token", tokenizer->IsOpen());
+	}
+
+	# the same ids decoded at once and streamed give 'want', or are both refused when it is Nil
+	function : Both(tokenizer : TextTokenizer, what : String, ids : Int[], want : String) ~ Nil {
+		whole := tokenizer->Decode(ids);
+		stream := TokenizerStream->New(tokenizer);
+		pieces := String->New();
+		each(i : ids) {
+			piece := stream->Add(ids[i]);
+			if(piece = Nil) {
+				pieces := Nil;
+				break;
+			};
+			pieces->Append(piece);
+		};
+		if(pieces <> Nil) {
+			rest := stream->Finish();
+			if(rest = Nil) {
+				pieces := Nil;
+			}
+			else {
+				pieces->Append(rest);
+			};
+		};
+		if(want = Nil) {
+			Check("{$what}: refused at once", whole = Nil);
+			Check("{$what}: and streamed", pieces = Nil);
+		}
+		else {
+			passed := whole <> Nil;
+			if(passed) {
+				passed := whole->Equals(want);
+			};
+			Check("{$what}: decoded at once", passed);
+			passed := pieces <> Nil;
+			if(passed) {
+				passed := pieces->Equals(want);
+			};
+			Check("{$what}: and streamed", passed);
+		};
+	}
+
+	function : DecodeFails(tokenizer : TextTokenizer, what : String, ids : Int[]) ~ Nil {
+		passed := tokenizer->IsOpen();
+		if(passed) {
+			passed := tokenizer->Decode(ids) = Nil;
+		};
+		error := tokenizer->GetError();
+		if(passed) {
+			passed := error <> Nil;
+		};
+		if(passed) {
+			passed := error->Has("4,194,304");
+		};
+		Check("not decoded: {$what}: {$error}", passed);
+	}
+
+	function : Decoders(step : String, count : Int) ~ String {
+		steps := Joined(step, count);
+		return "{\"type\":\"Sequence\",\"decoders\":[{$steps}]}";
+	}
+
+	function : Joined(step : String, count : Int) ~ String {
+		steps := String->New();
+		for(i := 0; i < count; i += 1;) {
+			if(i > 0) {
+				steps->Append(',');
+			};
+			steps->Append(step);
+		};
+		return steps;
 	}
 
 	# a normalizer that erases a text, then puts something in front of it: tokenizers gives

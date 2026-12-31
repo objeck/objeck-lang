@@ -2815,7 +2815,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 			};
 
 			body := BuildBody(request);
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/interactions", headers, body, "the Gemini API", key, false, 600000, Nil);
+			outcome := AiWire->Post(endpoint, AiEndpoint->Join(endpoint->GetUrl(), "/interactions"), headers, body, "the Gemini API", key, false, 600000, Nil);
 			if(<>outcome->IsOk()) {
 				failed := AiSpeech->Failed(outcome->Failure()->GetKind(), outcome->GetError());
 				failed->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());

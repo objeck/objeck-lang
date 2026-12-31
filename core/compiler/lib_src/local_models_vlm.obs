@@ -1194,13 +1194,14 @@ bundle API.LocalModels {
 					Fail("{$source}: the {$keys[i]} graph '{$name}' is not a file of the folder");
 					return Nil;
 				};
-				paths[i] := "{$folder}{$name}";
+				plain := ModelFolder->Plain(name);
+				paths[i] := "{$folder}{$plain}";
 				if(<>File->Exists(paths[i])) {
 					Fail("'{$folder}' has no '{$name}', the {$keys[i]} graph {$source} names");
 					return Nil;
 				};
 				if(i < 2) {
-					@graphs->AddBack(name);
+					@graphs->AddBack(plain);
 				};
 			};
 			return paths;
@@ -1212,7 +1213,11 @@ bundle API.LocalModels {
 				return true;
 			};
 			name := ImageSettings->Text(ImageSettings->Member(genai_model, "decoder"), "filename");
-			return name <> Nil & File->Exists("{$folder}{$name}");
+			if(name = Nil) {
+				return false;
+			};
+			plain := ModelFolder->Plain(name);
+			return File->Exists("{$folder}{$plain}");
 		}
 
 		# every member of 'element' is one that is read, so a misspelt one is not passed over

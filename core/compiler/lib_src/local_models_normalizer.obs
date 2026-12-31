@@ -44,13 +44,15 @@ bundle API.LocalModels {
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
 	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
-	  line, and "am" before "I" is the verb.
+	  line, and "am" before "I" is the verb, but not before "I" with a dash
+	  joined to it when "at", "by" or the like stands before the time.
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
 	  date only if the number is written "5th", or a year, punctuation or the end of the text
-	  follows it: in "October 12 people" it counts the people. "March", "April", "May",
-	  "June", "August", "Jan" and "Mar" also need "5th", a year or "on" before them. A month
+	  follows it: in "October 12 people" it counts the people, and so it does all through a
+	  list that ends that way and begins its sentence, "In October 12, in November 15 people".
+	  "March", "April", "May", "June", "August", "Jan" and "Mar" also need "5th", a year or "on" before them. A month
 	  and its day, and a title and its name, are read together only on one line. A numeric
 	  date that does not exist is left as written.
 	- Units after a number, attached or after a space on the same line (as "million" after
@@ -63,7 +65,9 @@ bundle API.LocalModels {
 
 	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), digits in groups
 	of three with a space between ("12 500"), "Sr.", "Jr.", fractions and dates
-	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers, "St.",
+	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers (also in
+	groups with spaces: "+44 20 7946 0958", "020 7946 0958", "212 555 0123"; up to 15 digits,
+	and with a group such as "3456.78" only after "phone", "call", "fax" and the like), "St.",
 	"m", "in", "s", "min", "sec", "mm", "ft", "GB" and "TB" after a number, Roman numerals, and numbers joined to letters ("A4",
 	"COVID-19").
 
@@ -83,6 +87,8 @@ bundle API.LocalModels {
 		@held : Bool[];
 		# the chunks of sentences that name a currency other than the US dollar
 		@abroad : Bool[];
+		# the chunks of phone numbers written in groups
+		@dialled : Bool[];
 		# the numbers that read two ways, in sentences that name money
 		@unclear : Bool[];
 
@@ -254,7 +260,7 @@ bundle API.LocalModels {
 			core := Part(word, start, stop);
 			trail := Part(word, stop, size);
 
-			if(OfPhone(i) | InGroups(i)) {
+			if(OfPhone(i) | InGroups(i) | @dialled[i]) {
 				return 0;
 			};
 			if(@held[i]) {
@@ -358,6 +364,8 @@ bundle API.LocalModels {
 			@held := Bool->New[count];
 			@abroad := Bool->New[count];
 			@unclear := Bool->New[count];
+			@dialled := Bool->New[count];
+			Dialled();
 			first := 0;
 			for(i := 0; i < count; i += 1;) {
 				if(Ends(i)) {
@@ -792,6 +800,177 @@ bundle API.LocalModels {
 				return false;
 			};
 			return AllDigits(Part(line, 0, 3)) & AllDigits(Part(line, 4, 8));
+		}
+
+		# marks the phone numbers written in groups: "+44 20 7946 0958" begins with a country
+		# code, "020 7946 0958" with a zero, and "212 555 0123" is three, three and four digits
+		method : private : Dialled() ~ Nil {
+			count := @words->Size();
+			i := 0;
+			while(i < count) {
+				last := DialledEnd(i);
+				if(last > i) {
+					for(j := i; j <= last; j += 1;) {
+						@dialled[j] := true;
+					};
+					i := last + 1;
+				}
+				else {
+					# past a row too long to be a number, which is scanned once
+					i := last < 0 ? 0 - last : i + 1;
+				};
+			};
+		}
+
+		# the last chunk of the phone number that begins at i, or i when none does; after a row of
+		# groups with more digits than a number has, the chunk that follows it, negated
+		method : private : DialledEnd(i : Int) ~ Int {
+			head := Bare(i);
+			size := head->Size();
+			if(size < 2) {
+				return i;
+			};
+
+			# "+44" or "020": a country code, or the zero dialled before a number
+			international := head->Get(0) = '+' & IsDigit(head->Get(1)) & head->Find('.') < 0;
+			if(international | (head->Get(0) = '0' & IsDigit(head->Get(1)))) {
+				# "3456.78" is a measurement's decimal, unless the words say a phone number
+				named := CalledPhone(i);
+				if(<>named & IsDecimal(head)) {
+					return i;
+				};
+				if(international) {
+					head := Part(head, 1, size);
+				};
+				digits := Dialable(head);
+				if(digits < 1) {
+					return i;
+				};
+				# a country code is short
+				if(international & Follows(i + 1) & LeadingDigits(head) > 4) {
+					return i;
+				};
+				last := i;
+				first := 0;
+				while(Follows(last + 1)) {
+					group := Bare(last + 1);
+					more := Dialable(group);
+					if(more < 1 | (<>named & IsDecimal(group))) {
+						break;
+					};
+					digits += more;
+					last += 1;
+					if(last = i + 1) {
+						first := more;
+					};
+					# E.164 has no more than 15 digits
+					if(digits > 15) {
+						while(Follows(last + 1)) {
+							if(Dialable(Bare(last + 1)) < 1) {
+								break;
+							};
+							last += 1;
+						};
+						return 0 - (last + 1);
+					};
+				};
+				# "+12 345678" is no grouping of a number: one group after a country code is long
+				if(international & last = i + 1 & first < 7) {
+					return i;
+				};
+				least := international ? 8 : 9;
+				return digits >= least ? last : i;
+			};
+
+			if(size = 3 & AllDigits(head) & Follows(i + 1) & Follows(i + 2)) {
+				middle := Bare(i + 1);
+				line := Bare(i + 2);
+				if(middle->Size() = 3 & AllDigits(middle) & line->Size() = 4 & AllDigits(line)) {
+					return i + 2;
+				};
+			};
+			return i;
+		}
+
+		# whether one of the four words before the chunk at i, in its sentence, says that a
+		# phone number follows
+		method : private : CalledPhone(i : Int) ~ Bool {
+			names := ["phone", "telephone", "tel", "fax", "call", "ring", "dial", "mobile", "cell",
+				"whatsapp", "hotline"];
+			for(j := i - 1; j >= 0 & j >= i - 4; j -= 1;) {
+				word := Bare(j)->ToLower();
+				while(word->EndsWith(':') | word->EndsWith('.')) {
+					word := word->SubString(word->Size() - 1);
+				};
+				if(IsOneOf(word, names)) {
+					return true;
+				};
+				whole := @words->Get(j);
+				if(whole->EndsWith('.') | whole->EndsWith('!') | whole->EndsWith('?')) {
+					return false;
+				};
+			};
+			return false;
+		}
+
+		# digits, one point, digits
+		function : private : IsDecimal(group : String) ~ Bool {
+			point := group->Find('.');
+			if(point < 1 | point + 1 >= group->Size()) {
+				return false;
+			};
+			if(group->FindLast('.') <> point) {
+				return false;
+			};
+			return AllDigits(Part(group, 0, point)) & AllDigits(Part(group, point + 1, group->Size()));
+		}
+
+		# how many digits a group begins with
+		function : private : LeadingDigits(group : String) ~ Int {
+			count := 0;
+			while(count < group->Size()) {
+				if(<>IsDigit(group->Get(count))) {
+					break;
+				};
+				count += 1;
+			};
+			return count;
+		}
+
+		# how many digits a group of a phone number has: digits, dashes, periods and brackets
+		# only; 0 for anything else
+		function : private : Dialable(group : String) ~ Int {
+			digits := 0;
+			size := group->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := group->Get(i);
+				if(IsDigit(c)) {
+					digits += 1;
+				}
+				else if(c <> '-' & c <> '.' & c <> '(' & c <> ')') {
+					return 0;
+				};
+			};
+			return digits;
+		}
+
+		# whether the chunk at i goes on from the one before it: one space between them, and no
+		# punctuation that ends a clause
+		method : private : Follows(i : Int) ~ Bool {
+			if(i < 1 | i >= @words->Size()) {
+				return false;
+			};
+			gap := @gaps->Get(i);
+			if(gap->Size() <> 1) {
+				return false;
+			};
+			space := gap->Get(0)->As(Int);
+			if(space <> 0x20 & space <> 0xA0 & space <> 0x202F & space <> 0x2009 & space <> 0x2007) {
+				return false;
+			};
+			before := @words->Get(i - 1);
+			last := before->Get(before->Size() - 1);
+			return last <> '.' & last <> ',' & last <> ';' & last <> ':' & last <> '!' & last <> '?';
 		}
 
 		# whether the chunk at i and one beside it may be one number written in groups, "12 500"
@@ -2157,8 +2336,12 @@ bundle API.LocalModels {
 				half := Meridiem(Part(next, 0, end));
 				# "which of the 5 am I": the verb
 				if((next->Equals("am") | next->Equals("AM")) & i + 2 < @words->Size()) {
-					if(SameLine(i + 2) & Stripped(@words->Get(i + 2))->Equals("I")) {
-						half := Nil;
+					if(SameLine(i + 2)) {
+						pronoun := Stripped(@words->Get(i + 2));
+						# "At 5 am I—like the rest—left": the word before says it is a time
+						if(IsPronoun(pronoun) & (pronoun->Size() = 1 | <>AfterTimeWord(i))) {
+							half := Nil;
+						};
 					};
 				};
 				if(half <> Nil) {
@@ -2207,6 +2390,58 @@ bundle API.LocalModels {
 			};
 			out->Append(after);
 			return used;
+		}
+
+		# whether a word that a time follows stands before the chunk at i, on its line, with any
+		# of the words that qualify a time between: "at", "at exactly", "by about"
+		method : private : AfterTimeWord(i : Int) ~ Bool {
+			for(j := i; j > 0 & SameLine(j); j -= 1;) {
+				before := Bare(j - 1)->ToLower();
+				written := @words->Get(j - 1)->ToLower();
+				if(<>written->EndsWith(before) & <>written->EndsWith("approx.")) {
+					return false;
+				};
+				if(before->Equals("at") | before->Equals("by") | before->Equals("until") | before->Equals("till") |
+						before->Equals("before") | before->Equals("after") | before->Equals("around") | before->Equals("from")) {
+					return true;
+				};
+				if(<>(before->Equals("exactly") | before->Equals("precisely") | before->Equals("about") |
+						before->Equals("approximately") | before->Equals("approx") | before->Equals("roughly") |
+						before->Equals("just") | before->Equals("right") | before->Equals("nearly") |
+						before->Equals("almost") | before->Equals("only") | before->Equals("promptly"))) {
+					return false;
+				};
+			};
+			return false;
+		}
+
+		# whether a word is "I", on its own or with a dash joined to it: "I", "I—or", "I--".
+		# A single hyphen joined to more makes another word, "I-95", whichever hyphen it is, and
+		# so does an en dash before a number
+		function : private : IsPronoun(word : String) ~ Bool {
+			size := word->Size();
+			if(size = 0 | word->Get(0) <> 'I') {
+				return false;
+			};
+			if(size = 1) {
+				return true;
+			};
+			dash := word->Get(1);
+			if(<>IsDash(dash)) {
+				return false;
+			};
+			if(size = 2) {
+				return true;
+			};
+			next := word->Get(2);
+			# the hyphen-minus, the soft hyphen, the hyphen and the non-breaking one, and their
+			# other forms
+			cp := dash->As(Int);
+			if(cp = '-' | cp = 0x00AD | cp = 0x2010 | cp = 0x2011 | cp = 0x2043 | cp = 0xFE63 | cp = 0xFF0D) {
+				return IsDash(next);
+			};
+			# the figure dash and the en dash
+			return <>(IsDigit(next) & (cp = 0x2012 | cp = 0x2013));
 		}
 
 		# whether no line break comes before the chunk at i
@@ -2412,6 +2647,12 @@ bundle API.LocalModels {
 					if(day > Days(MonthNumber(month), year)) {
 						return 0;
 					};
+					# "In October 12, in November 15 people enrolled": the list's last number counts
+					# people, so the ones before it count them too. Only a list that begins its
+					# sentence: "The rate starts in October 12, and in November 15 people join" is a date
+					if(year < 0 & IsDigit(word->Get(word->Size() - 1)) & AfterIn(i) & BeginsSentence(i) & CountedList(i)) {
+						return 0;
+					};
 					# "In October 12 people joined": a bare number that a word follows may be
 					# counting it
 					if(year < 0 & tail->Size() = 0 & i + 2 < count & IsDigit(word->Get(word->Size() - 1))) {
@@ -2521,6 +2762,85 @@ bundle API.LocalModels {
 				return used;
 			};
 			return 0;
+		}
+
+		# whether "in" stands before the chunk at i, on its line
+		method : private : AfterIn(i : Int) ~ Bool {
+			if(i < 1 | <>SameLine(i)) {
+				return false;
+			};
+			before := Bare(i - 1);
+			return before->ToLower()->Equals("in") & @words->Get(i - 1)->EndsWith(before);
+		}
+
+		# whether the "in" before the month at i opens its sentence, or follows items like it
+		# that do: "In October 12, in November 15, and in December 20"
+		method : private : BeginsSentence(i : Int) ~ Bool {
+			month := i;
+			# no further back than CountedList looks on
+			for(items := 0; items < 64; items += 1;) {
+				before := month - 2;
+				if(before >= 0) {
+					word := @words->Get(before)->ToLower();
+					if(word->Equals("and") | word->Equals("or")) {
+						before -= 1;
+					};
+				};
+				if(before < 0) {
+					return true;
+				};
+				if(Ends(before) | @words->Get(before)->EndsWith(":")) {
+					return true;
+				};
+				if(before < 2) {
+					return false;
+				};
+				number := Split(before);
+				if(<>number[1]->Equals(",") | Day(number[0]) <= 0) {
+					return false;
+				};
+				if(Month(Split(before - 1)[0]) = Nil | <>AfterIn(before - 1)) {
+					return false;
+				};
+				month := before - 1;
+			};
+			return false;
+		}
+
+		# whether the month at i and its number begin a list, "in October 12, in November 15,
+		# and in December 20 people", whose last number is followed by what it counts
+		method : private : CountedList(i : Int) ~ Bool {
+			count := @words->Size();
+			number := i + 1;
+			# looked no further than 64 months on, so that a long list is not walked from each
+			for(items := 0; items < 64 & Split(number)[1]->Equals(","); items += 1;) {
+				at := number + 1;
+				if(at < count) {
+					word := @words->Get(at)->ToLower();
+					if(word->Equals("and") | word->Equals("or")) {
+						at += 1;
+					};
+				};
+				if(at + 2 >= count) {
+					return false;
+				};
+				if(<>@words->Get(at)->ToLower()->Equals("in") | <>SameLine(at + 2)) {
+					return false;
+				};
+				month := Split(at + 1);
+				next := Split(at + 2);
+				if(Month(month[0]) = Nil | Day(next[0]) <= 0) {
+					return false;
+				};
+				if(<>IsDigit(next[0]->Get(next[0]->Size() - 1))) {
+					return false;
+				};
+				number := at + 2;
+				if(next[1]->Size() = 0) {
+					return number + 1 < count & SameLine(number + 1);
+				};
+			};
+			return false;
 		}
 
 		method : private : MonthNumber(name : String) ~ Int {

@@ -865,6 +865,88 @@ bundle Web.HTTP {
 				return text;
 			};
 
+			# a number, a true, a false or a null of a document is the protocol's, such as a count of tokens,
+			# and struck it would leave no JSON: only the strings are looked at
+			if(IsDocument(text)) {
+				return StrikeShortStrings(text, key);
+			};
+			if(text->Find('\n') < 0) {
+				return StrikeShortLine(text, key);
+			};
+
+			lines := String->New();
+			size := text->Size();
+			begin := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | text->Get(i) = '\n') {
+					if(i > begin) {
+						lines->Append(StrikeShortLine(text->SubString(begin, i - begin), key));
+					};
+					if(i < size) {
+						lines->Append('\n');
+					};
+					begin := i + 1;
+				};
+			};
+
+			return lines->ToString();
+		}
+
+		# whether a text is a JSON object or array
+		function : private : IsDocument(text : String) ~ Bool {
+			trimmed := text->Trim();
+			return (trimmed->StartsWith("{") | trimmed->StartsWith("[")) & IsWellFormedJson(text);
+		}
+
+		# one line: a document, or a document after "data:", or text
+		function : private : StrikeShortLine(line : String, key : String) ~ String {
+			size := line->Size();
+			at := line->StartsWith("data:") ? 5 : 0;
+			while(at > 0 & at < size & line->Get(at) = ' ') {
+				at += 1;
+			};
+			if(at >= size) {
+				return StrikeShortText(line, key);
+			};
+			body := line->SubString(at, size - at);
+			if(IsDocument(body)) {
+				return line->SubString(0, at) + StrikeShortStrings(body, key);
+			};
+
+			return StrikeShortText(line, key);
+		}
+
+		# a well formed document with the short key out of its strings, and the rest as it was
+		function : private : StrikeShortStrings(text : String, key : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				if(text->Get(i) = '"') {
+					end := EndOfJsonString(text, i);
+					if(end <= i) {
+						end := i + 1;
+					};
+					token := text->SubString(i, end - i);
+					if(NamesError(token, text, end)) {
+						out->Append(token);
+					}
+					else {
+						out->Append(StrikeShortToken(token, key));
+					};
+					i := end;
+				}
+				else {
+					out->Append(text->Get(i));
+					i += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# a text that is no document: each quoted string as it reads, and what stands between them
+		function : private : StrikeShortText(text : String, key : String) ~ String {
 			out := String->New();
 			size := text->Size();
 			begin := 0;

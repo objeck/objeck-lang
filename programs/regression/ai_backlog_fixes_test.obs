@@ -1,0 +1,1198 @@
+# EXTRA_LIBS: gemini,openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 180
+#~
+Fixes in API.AI from the backlog, against a loopback server and recorded bodies. No key and no
+network beyond 127.0.0.1.
+
+  * A query on an endpoint's base address landed before the path the model adds
+    (.../v1?x=1/chat/completions).
+  * A tool result part that held itself overflowed the stack when the call was logged.
+  * GetJson held a reply to the schema object the caller gave, as it was by then.
+  * CachedContent->Create left out a raw "cachedContent" member of the model without saying so.
+  * A Chat Completions turn with audio went to another endpoint as the first one's audio id.
+  * A key a service sent back in two halves stayed in two pieces in GetResponseBody() and the log.
+  * A header value with blanks around it was compared as given on a replay, not as sent.
+  * A Gemini thought part with inline data was read as an empty thinking part.
+  * GeminiModel->ParseStream refused a two-answer recording with a token count between them.
+  * The path of an AiRest request could name another host, which was then sent the key.
+  * A key spelled over the tokens of the log probabilities stayed in GetResponseBody() and the log.
+  * A response written again without a split key could be no JSON, and its offsets were off.
+  * An audio id went to another tenant of a gateway, or elsewhere when there was no transcript.
+  * The list of a part's parts was the part's own, and a schema's strings were the caller's.
+  * A reply was taken for the tenant the endpoint named when it was read, not when it was asked.
+  * An audio id replayed from a log was sent live by whoever asked at the same address.
+  * A key written plainly and with percent escapes in pieces left the escaped one to be put together.
+  * A short key struck from a kept body left numbers it matched as no JSON.
+  * A slash before a query kept Under from its ending, and a path with none ran into the address.
+  * A header string changed after a request had gone moved the turn's audio id to another tenant.
+  * A replayed turn's audio id went to a tenant that had been given the same id for something else.
+  * A short key split over two blocks stayed, in halves, in the kept answer.
+~#
+use API.AI, API.Google.Gemini, Data.JSON, Collection, System.Concurrency, System.IO.Net;
+
+class StubState {
+	@requests : static : Int;
+	@line : static : String;
+	@body : static : String;
+	@mutex : static : ThreadMutex;
+	@collected : static : Int;
+
+	@altered : static : AiEndpoint;
+	@tenant : static : String;
+	@refusals : static : Int;
+
+	# the endpoint given another tenant's header while its next request is being answered
+	function : Alter(endpoint : AiEndpoint) ~ Nil {
+		critical(@mutex) {
+			@altered := endpoint;
+		};
+	}
+
+	function : Altering() ~ Nil {
+		critical(@mutex) {
+			if(@altered <> Nil) {
+				@altered->AddHeader("X-Tenant", "b");
+				@altered := Nil;
+			};
+		};
+	}
+
+	# the next request is answered 429, to be asked again
+	function : Refuse() ~ Nil {
+		critical(@mutex) {
+			@refusals := 1;
+		};
+	}
+
+	function : Refused() ~ Bool {
+		refused := false;
+		critical(@mutex) {
+			if(@refusals > 0) {
+				@refusals -= 1;
+				refused := true;
+			};
+		};
+		return refused;
+	}
+
+	# the X-Tenant of the last request, or Nil
+	function : Tenant(value : String) ~ Nil {
+		critical(@mutex) {
+			@tenant := value;
+		};
+	}
+
+	function : Tenant() ~ String {
+		return @tenant;
+	}
+
+	# a request that came to the server no endpoint names
+	function : Collected() ~ Nil {
+		critical(@mutex) {
+			@collected += 1;
+		};
+	}
+
+	function : Collections() ~ Int {
+		return @collected;
+	}
+
+	function : Init() ~ Nil {
+		@mutex := ThreadMutex->New("stub");
+	}
+
+	function : Arrived(line : String, body : String) ~ Nil {
+		critical(@mutex) {
+			@requests += 1;
+			@line := line;
+			@body := body;
+		};
+	}
+
+	function : Requests() ~ Int {
+		return @requests;
+	}
+
+	function : Line() ~ String {
+		return @line;
+	}
+
+	function : Body() ~ String {
+		return @body;
+	}
+}
+
+class Handler from Thread {
+	@client : TCPSocket;
+	@foreign : Bool;
+
+	New(client : TCPSocket, foreign : Bool) {
+		Parent();
+		@client := client;
+		@foreign := foreign;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		request := @client->ReadLine();
+		length := 0;
+		tenant : String;
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			if(line->ToLower()->StartsWith("content-length:")) {
+				length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+			}
+			else if(line->ToLower()->StartsWith("x-tenant:")) {
+				tenant := line->SubString(9, line->Size() - 9)->Trim();
+			};
+			line := @client->ReadLine();
+		};
+		body := "";
+		if(length > 0) {
+			bytes := Byte->New[length];
+			read := 0;
+			got := 1;
+			while(read < length & got > 0) {
+				got := @client->ReadBuffer(read, length - read, bytes);
+				read += got > 0 ? got : 0;
+			};
+			body := bytes->ToString();
+		};
+		StubState->Arrived(request, body);
+		StubState->Tenant(tenant);
+		StubState->Altering();
+		if(@foreign) {
+			StubState->Collected();
+		};
+		if(StubState->Refused()) {
+			@client->WriteString("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+			Drained();
+			return;
+		};
+
+		type := "application/json";
+		reply := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"a\\\":1}\"},\"finish_reason\":\"stop\"}]}";
+		status := "200 OK";
+		if(request->Has("/short/")) {
+			if(request->Has(":streamGenerateContent")) {
+				type := "text/event-stream";
+				reply := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"turn 1 \"}]}}]}\r\n\r\n"
+					+ "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"of 2\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}\r\n\r\n";
+			}
+			else if(request->Has("/err/")) {
+				status := "400 Bad Request";
+				reply := "{\"error\":{\"code\":1,\"type\":\"invalid_request_error\",\"message\":\"bad key 1 given\"},\"n\":1}";
+			}
+			else if(request->Has("/messages")) {
+				reply := "{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"turn 1 of 2\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+			}
+			else {
+				reply := "{\"id\":\"c6\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"turn 1 of 2\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}";
+			};
+		}
+		else if(request->Has("/lp/") | request->Has("/both/")) {
+			reply := Logprobs(request);
+		}
+		else if(request->Has("/cookie/")) {
+			reply := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"got sk-echo-0123\"},{\"text\":\"456789-tail ok\"},{\"functionCall\":{\"name\":\"f\",\"args\":{\"cookie\":false,\"n\":1}}}]},\"finishReason\":\"STOP\","
+				+ "\"groundingMetadata\":{\"groundingChunks\":[{\"web\":{\"uri\":\"https://example.com/g\",\"title\":\"g\"}}],\"groundingSupports\":[{\"segment\":{\"startIndex\":0,\"endIndex\":16,\"text\":\"got sk-echo-0123\"},\"groundingChunkIndices\":[0]}]},"
+				+ "\"citationMetadata\":{\"citationSources\":[{\"startIndex\":0,\"endIndex\":3,\"uri\":\"https://example.com/c\"}]}}]}";
+		}
+		else if(request->Has("/steps/")) {
+			reply := "{\"id\":\"i\",\"object\":\"interaction\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"got sk-echo-0123\"},{\"type\":\"text\",\"text\":\"456789-tail ok\"}]}]}";
+		}
+		else if(request->Has("/cited/")) {
+			reply := "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":["
+				+ "{\"type\":\"output_text\",\"text\":\"see sk-echo-0123\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://example.com/a\",\"title\":\"a\",\"start_index\":0,\"end_index\":3}]},"
+				+ "{\"type\":\"output_text\",\"text\":\"456789-tail ok\",\"annotations\":[]},"
+				+ "{\"type\":\"output_text\",\"text\":\" and\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://example.com/b\",\"title\":\"b\",\"start_index\":1,\"end_index\":4}]}]}]}";
+		}
+		else if(request->Has("/shared/")) {
+			# a gateway that gives each of its tenants the same audio id
+			who := tenant;
+			who := who ?? "nobody";
+			data := who->Equals("a") ? "QUFB" : "QkJC";
+			reply := "{\"id\":\"c8\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_1\",\"data\":\"{$data}\",\"transcript\":\"words for {$who}\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+		}
+		else if(request->Has("/halves/")) {
+			# a short key in two pieces
+			if(request->Has(":streamGenerateContent")) {
+				type := "text/event-stream";
+				reply := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"got abc\"}]}}]}\r\n\r\n"
+					+ "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"123 ok\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n";
+			}
+			else if(request->Has(":generateContent")) {
+				reply := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"got abc\"},{\"text\":\"123 ok\"}]},\"finishReason\":\"STOP\"}]}";
+			}
+			else if(request->Has("/responses")) {
+				reply := "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"got abc\",\"annotations\":[]},{\"type\":\"output_text\",\"text\":\"123 ok\",\"annotations\":[]}]}]}";
+			}
+			else if(request->Has("/interactions")) {
+				reply := "{\"id\":\"i\",\"object\":\"interaction\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"got abc\"},{\"type\":\"text\",\"text\":\"123 ok\"}]}]}";
+			}
+			else {
+				reply := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"got abc\"},{\"type\":\"text\",\"text\":\"123 ok\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+			};
+		}
+		else if(request->Has("/mute/")) {
+			reply := "{\"id\":\"c3\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_first\",\"data\":\"UklGRg==\",\"transcript\":\"\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+		}
+		else if(request->Has("/spoken/") & body->Has("\"stream\":true")) {
+			type := "text/event-stream";
+			reply := "data: {\"id\":\"c7\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"audio\":{\"id\":\"audio_first\",\"data\":\"UklGRg==\",\"transcript\":\"spoken words\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+		}
+		else if(request->Has("/spoken/")) {
+			reply := "{\"id\":\"c2\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_first\",\"data\":\"UklGRg==\",\"transcript\":\"spoken words\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+		}
+		else if(request->Has("/echo/") & request->Has(":streamGenerateContent")) {
+			type := "text/event-stream";
+			reply := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"got sk-echo-0123\"}]}}]}\r\n\r\n"
+				+ "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"456789-tail ok\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n";
+		}
+		else if(request->Has("/echo/") & request->Has(":generateContent")) {
+			reply := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"got sk-echo-0123\"},{\"text\":\"456789-tail ok\"}]},\"finishReason\":\"STOP\"}]}";
+		}
+		else if(request->Has("/echo/") & request->Has("/responses")) {
+			reply := "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"got sk-echo-0123\",\"annotations\":[]},{\"type\":\"output_text\",\"text\":\"456789-tail ok\",\"annotations\":[]}]}]}";
+		}
+		else if(request->Has("/echo/") & request->Has("/messages")) {
+			reply := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"got sk-echo-0123\"},{\"type\":\"text\",\"text\":\"456789-tail ok\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		}
+		else if(request->Has(":generateContent")) {
+			reply := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		}
+		else if(request->Has(":streamGenerateContent")) {
+			type := "text/event-stream";
+			reply := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n";
+		};
+
+		@client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: {$type}\r\nContent-Length: {$reply->Size()}\r\nConnection: close\r\n\r\n{$reply}");
+		Drained();
+	}
+
+	method : private : Drained() ~ Nil {
+		# the client closes first: closing this side first on Windows loopback can lose the reply
+		@client->SetRecvTimeout(2000);
+		drain := Byte->New[1024];
+		while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+		};
+		@client->Close();
+	}
+
+	# an answer that holds "demo-credential-87", or in "plain" none, in pieces over the tokens of its
+	# log probabilities
+	method : private : Logprobs(request : String) ~ String {
+		first := "demo-";
+		second := "cre";
+		third := "dential";
+		fourth := "-87";
+		if(request->Has("/both/")) {
+			first := "demo-";
+			second := "secret-123 ";
+			third := "demo%2D";
+			fourth := "secret-123";
+		};
+		if(request->Has("/both/") & request->Has("/messages")) {
+			return "{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"{$first}\"},{\"type\":\"text\",\"text\":\"{$second}\"},"
+				+ "{\"type\":\"text\",\"text\":\"{$third}\"},{\"type\":\"text\",\"text\":\"{$fourth}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		};
+		if(request->Has("/plain/")) {
+			first := "plain";
+			second := " wor";
+			third := "ds, no";
+			fourth := " key";
+		};
+		one := "{$Token(first)},{$Token(second)}";
+		two := "{$Token(third)},{$Token(fourth)}";
+		if(request->Has("/responses")) {
+			return "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":["
+				+ "{\"type\":\"output_text\",\"text\":\"{$first}{$second}\",\"annotations\":[],\"logprobs\":[{$one}]},"
+				+ "{\"type\":\"output_text\",\"text\":\"{$third}{$fourth}\",\"annotations\":[],\"logprobs\":[{$two}]}]}]}";
+		};
+		if(request->Has(":generateContent")) {
+			return "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"{$first}{$second}{$third}{$fourth}\"}]},\"finishReason\":\"STOP\",\"logprobsResult\":{\"chosenCandidates\":[{$one},{$two}],\"topCandidates\":[{\"candidates\":[{$one}]}]}}]}";
+		};
+		return "{\"id\":\"c4\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{$first}{$second}{$third}{$fourth}\"},\"logprobs\":{\"content\":[{$one},{$two}]},\"finish_reason\":\"stop\"}]}";
+	}
+
+	method : private : Token(token : String) ~ String {
+		bytes := "";
+		each(i : token) {
+			if(bytes->Size() > 0) {
+				bytes += ",";
+			};
+			bytes += token->Get(i)->As(Int)->ToString();
+		};
+		return "{\"token\":\"{$token}\",\"logprob\":-0.5,\"bytes\":[{$bytes}],\"top_logprobs\":[{\"token\":\"{$token}\",\"logprob\":-0.5,\"bytes\":[{$bytes}]}]}";
+	}
+}
+
+class Stub from Thread {
+	@server : TCPSocketServer;
+	@foreign : Bool;
+
+	New(server : TCPSocketServer, foreign : Bool) {
+		Parent();
+		@server := server;
+		@foreign := foreign;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Handler->New(client, @foreign)->Execute(Nil);
+		};
+	}
+}
+
+class AiBacklogFixesTest {
+	@failures : static : Int;
+	@url : static : String;
+	@port : static : Int;
+	@other_port : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Has(part);
+	}
+
+	function : Asked(path : String, what : String) ~ Nil {
+		line := StubState->Line();
+		Check(line <> Nil & line->Equals("POST {$path} HTTP/1.1"), "{$what}: asked for '{$line}', not '{$path}'");
+	}
+
+	function : Drain(stream : AiStream) ~ AiReply {
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		return stream->GetReply();
+	}
+
+	function : QueryAddresses() ~ Nil {
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1?tag=a1"));
+		reply := chat->Generate("hi");
+		Check(reply->IsOk(), "Chat Completions with a query on the address: '{$reply->GetError()}'");
+		Asked("/v1/chat/completions?tag=a1", "Chat Completions");
+		Drain(chat->Stream("hi"));
+		Asked("/v1/chat/completions?tag=a1", "a Chat Completions stream");
+
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1/?tag=a1&x=2"));
+		chat->Generate("hi");
+		Asked("/v1/chat/completions?tag=a1&x=2", "a slash before the query");
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1/"));
+		chat->Generate("hi");
+		Asked("/v1/chat/completions", "an address with no query is left as it was");
+
+		OpenAIModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1?tag=a1"))->Generate("hi");
+		Asked("/v1/responses?tag=a1", "Responses");
+		AnthropicModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1?tag=a1"))->Generate("hi");
+		Asked("/v1/messages?tag=a1", "Anthropic");
+
+		gemini := GeminiModel->New("g", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1beta?tag=a1"));
+		reply := gemini->Generate("hi");
+		Check(reply->IsOk(), "Gemini with a query on the address: '{$reply->GetError()}'");
+		Asked("/v1beta/models/g:generateContent?tag=a1", "Gemini");
+		reply := Drain(gemini->Stream("hi"));
+		Check(reply->IsOk(), "a Gemini stream with one: '{$reply->GetError()}'");
+		Asked("/v1beta/models/g:streamGenerateContent?alt=sse&tag=a1", "a path with a query of its own");
+
+		OllamaModel->New("o")->SetEndpoint(AiEndpoint->New("{$@url}?tag=a1"))->Generate("hi");
+		Asked("/api/chat?tag=a1", "Ollama");
+		OpenAIEmbedder->New("e", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1?tag=a1"))->Embed(["hi"]);
+		Asked("/v1/embeddings?tag=a1", "an embedder");
+
+		# the services, which go by AiRest, one of them leaving "/v1beta" off the address
+		CachedContent->Create(AiEndpoint->New("{$@url}/v1beta?tag=a1"), GeminiModel->New("g", Nil), AiRequest->New("hi"), 60, Nil);
+		Asked("/v1beta/cachedContents?tag=a1", "a Gemini service");
+		rest := AiRest->New(AiEndpoint->New("{$@url}/v1beta?tag=a1"), "the server", "NO_SUCH_VARIABLE", "example.invalid")->Under("/v1beta");
+		opened := rest->Open("POST", "/v1/hooks?page=2", "{}"->ToByteArray(), "application/json", Vector->New()<String>);
+		if(opened->IsOk()) {
+			opened->Get()->Close();
+		};
+		Asked("/v1/hooks?page=2&tag=a1", "an ending left off an address with a query");
+	}
+
+	function : CachedMember() ~ Nil {
+		endpoint := AiEndpoint->New("{$@url}/v1beta");
+		model := GeminiModel->New("g", Nil);
+		model->GetOptions()->Set("cachedContent", JsonElement->New("cachedContents/other"));
+		before := StubState->Requests();
+		made := CachedContent->Create(endpoint, model, AiRequest->New("hi"), 60, Nil);
+		Check(<>made->IsOk() & made->GetKind() = AiStatus->Kind->CONFIG & Has(made->GetError(), "cached content"),
+			"a raw cachedContent member is said, not left out: {$made->GetKindName()} '{$made->GetError()}'");
+		Check(StubState->Requests() = before, "and nothing is sent");
+	}
+
+	function : SelfHeld() ~ Nil {
+		held := AiPart->ToolResult("c1", "f", "r", false);
+		held->AddPart(held);
+		said := AiReply->Say("ok");
+		said->AddPart(held);
+		scripted := ScriptedModel->New(Nil)->Add(said);
+		log := AiLog->New();
+		scripted->SetLog(log);
+		reply := scripted->Generate("hi");
+		Check(reply->IsOk() & log->Size() = 1, "a reply with a part that was added to itself is logged: '{$reply->GetError()}'");
+		Check(held->Problem() <> Nil & held->Problem()->Has("itself"), "and the part says what is wrong: '{$held->Problem()}'");
+		Check(held->GetParts()->Size() = 0, "it does not hold itself");
+
+		# through another part
+		result := AiPart->ToolResult("c1", "f", "r", false);
+		text := AiPart->Text("t");
+		result->AddPart(text);
+		text->AddPart(result);
+		Check(text->GetParts()->Size() = 0 & text->Problem()->Has("itself"), "nor through another part");
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		conversation->AddToolResult(result);
+		before := StubState->Requests();
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+		reply := chat->Generate(AiRequest->New(conversation));
+		Check(<>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & StubState->Requests() = before,
+			"a result with such a part is not sent: {$reply->GetKindName()} '{$reply->GetError()}'");
+
+		# one part in two places is no cycle
+		twice := AiPart->Text("same");
+		result := AiPart->ToolResult("c1", "f", "r", false);
+		result->AddPart(twice)->AddPart(twice);
+		Check(result->Problem() = Nil & result->GetParts()->Size() = 2, "a part held twice is fine: '{$result->Problem()}'");
+	}
+
+	function : SchemaAsAsked() ~ Nil {
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"required\":[\"a\"]}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetSchema("s", schema);
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+		reply := chat->Generate(request);
+		# the program goes on to use the object for something else
+		schema->Get("required")->Add(JsonElement->New("b"));
+		schema->Insert("type", "array");
+		Check(reply->GetJson() <> Nil, "a schema changed after the call does not change the answer: '{$reply->GetJsonError()}'");
+		# the call after it is held to the schema as it is now
+		reply := chat->Generate(request);
+		Check(reply->IsOk() & reply->GetJson() = Nil, "and the next call is held to the changed one");
+	}
+
+	function : AudioElsewhere() ~ Nil {
+		first := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/spoken/v1"))->As(OpenAIChatModel);
+		chat := AiChat->New(first);
+		reply := chat->Send("say something");
+		Check(reply->IsOk(), "a spoken reply: '{$reply->GetError()}'");
+		request := AiRequest->New(chat->GetConversation());
+		body := first->BuildBody(request)->ToString();
+		Check(body->Has("audio_first"), "its audio goes back by id to the endpoint that made it: {$body}");
+
+		elsewhere := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/elsewhere/v1"))->As(OpenAIChatModel);
+		body := elsewhere->BuildBody(request)->ToString();
+		Check(<>body->Has("audio_first") & body->Has("\"content\":\"spoken words\""),
+			"another endpoint is sent the transcript: {$body}");
+	}
+
+	function : SplitEcho(name : String, model : AiModel, streamed : Bool) ~ Nil {
+		log := AiLog->New();
+		model->SetLog(log);
+		reply : AiReply;
+		if(streamed) {
+			reply := Drain(model->Stream("hi"));
+		}
+		else {
+			reply := model->Generate("hi");
+		};
+		text := reply->GetText();
+		Check(reply->IsOk() & text->Has("ok") & <>text->Has("456789-tail"), "{$name}: the reply's text is masked: '{$reply->GetError()}' '{$text}'");
+		body := reply->GetResponseBody();
+		Check(body <> Nil & <>body->Has("456789-tail") & <>body->Has("sk-echo-0123"), "{$name}: GetResponseBody() has neither half: {$body}");
+		held := log->ToString();
+		Check(<>held->Has("456789-tail") & <>held->Has("sk-echo-0123"), "{$name}: nor has the log");
+	}
+
+	function : SplitEchoes() ~ Nil {
+		key := "sk-echo-0123" + "456789-tail";
+		gemini := GeminiModel->New("g", key)->SetEndpoint(AiEndpoint->New("{$@url}/echo/v1beta"));
+		SplitEcho("Gemini", gemini, false);
+		SplitEcho("a Gemini stream", gemini, true);
+		SplitEcho("Responses", OpenAIModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/echo/v1")), false);
+		SplitEcho("Anthropic", AnthropicModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/echo/v1")), false);
+	}
+
+	function : Routed(value : String, log : AiLog) ~ AiReply {
+		endpoint := AiEndpoint->New("{$@url}/v1")->AddHeader("X-Route", value);
+		model := OpenAIChatModel->New("m", Nil)->SetEndpoint(endpoint);
+		model->SetLog(log);
+		return model->Generate("hi");
+	}
+
+	function : HeaderBlanks() ~ Nil {
+		log := AiLog->New();
+		Check(Routed("  blue ", log)->IsOk(), "a header with blanks around its value is recorded");
+		before := StubState->Requests();
+		log->Rewind();
+		reply := Routed("blue", log);
+		Check(reply->IsOk(), "and replays with the value as it was sent: '{$reply->GetError()}'");
+		log->Rewind();
+		reply := Routed("green", log);
+		Check(<>reply->IsOk() & StubState->Requests() = before, "another value still stops the replay");
+	}
+
+	function : ThoughtImage() ~ Nil {
+		model := GeminiModel->New("g", Nil);
+		reply := model->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0=\"}},{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}");
+		parts := reply->GetParts();
+		Check(reply->IsOk() & parts->Size() = 2, "a thought with data is read: '{$reply->GetError()}'");
+		if(parts->Size() = 2) {
+			thought := parts->Get(0);
+			data := thought->GetData();
+			media := thought->GetMediaType();
+			Check(thought->GetKind() = AiPart->Kind->THINKING & data <> Nil & data->Size() = 5 & media <> Nil & media->Equals("image/png"),
+				"the thought holds its image");
+		};
+		Check(reply->GetMedia()->Size() = 0, "a draft the model thought with is not one of the reply's media");
+
+		# and a log gives it back
+		log := AiLog->New();
+		scripted := ScriptedModel->New(Nil)->Add(reply);
+		scripted->SetLog(log);
+		scripted->Generate("draw");
+		log->Rewind();
+		replayed := scripted->Generate("draw");
+		kept := replayed->GetParts();
+		Check(replayed->IsOk() & log->GetMismatch() = Nil & kept->Size() = 2, "it replays: '{$replayed->GetError()}'");
+		if(kept->Size() = 2) {
+			data := kept->Get(0)->GetData();
+			Check(data <> Nil & data->Size() = 5, "with the image");
+		};
+		reply := model->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"!!\"}},{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}");
+		Check(<>reply->IsOk(), "data that is not base64 is refused in a thought too");
+	}
+
+	function : Data(json : String) ~ String {
+		return "data: {$json}\n\n";
+	}
+
+	function : TwoAnswers() ~ Nil {
+		zero := "{\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"STOP\"}]}";
+		count := "{\"candidates\":[{\"index\":0,\"tokenCount\":1}]}";
+		one := "{\"candidates\":[{\"index\":1,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]},\"finishReason\":\"STOP\"}]}";
+		events := "{$Data(zero)}{$Data(count)}{$Data(one)}";
+		reply := Drain(GeminiModel->New("g", Nil)->ParseStream(events));
+		Check(reply->IsOk() & reply->GetCandidates()->Size() = 1, "a token count between two answers: '{$reply->GetError()}'");
+
+		# an answer still has to end
+		cut := "{\"candidates\":[{\"index\":1,\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"b\"}]}}]}";
+		events := "{$Data(zero)}{$Data(count)}{$Data(cut)}";
+		reply := Drain(GeminiModel->New("g", Nil)->ParseStream(events));
+		Check(<>reply->IsOk(), "a second answer that never ends is still refused");
+	}
+
+	function : Kept(rest : AiRest, path : String, what : String) ~ Nil {
+		before := StubState->Collections();
+		sent := rest->Send("POST", path, "{}"->ToByteArray(), "application/json");
+		Check(StubState->Collections() = before, "{$what}: the server the path names was asked: {$StubState->Line()}");
+		if(<>sent->IsOk()) {
+			Check(sent->GetKind() = AiStatus->Kind->CONFIG, "{$what}: {$sent->GetKindName()} '{$sent->GetError()}'");
+		};
+	}
+
+	# the second server stands for another host: nothing but a path would name it
+	function : PathStaysPath() ~ Nil {
+		# with a query on the address
+		endpoint := AiEndpoint->New("{$@url}?api_key=demo-secret")->SetKey("demo-bearer-0123456789");
+		rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE", "example.invalid");
+		Kept(rest, "@127.0.0.1:{$@other_port}/upload", "a path with a '@', behind a query");
+		Asked("/@127.0.0.1:{$@other_port}/upload?api_key=demo-secret", "it is a path of the endpoint");
+
+		# and with none
+		endpoint := AiEndpoint->New(@url)->SetKey("demo-bearer-0123456789");
+		rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE", "example.invalid");
+		Kept(rest, "@127.0.0.1:{$@other_port}/upload", "a path with a '@'");
+		Asked("/@127.0.0.1:{$@other_port}/upload", "it is a path of the endpoint");
+
+		# an ending that cuts into the server's name is refused
+		before := StubState->Requests();
+		rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE", "example.invalid")->Under(":{$@port}");
+		Kept(rest, ":{$@other_port}/upload", "a port in the path after Under");
+		rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE", "example.invalid")->Under("127.0.0.1:{$@port}");
+		Kept(rest, "127.0.0.1:{$@other_port}/upload", "a host in the path after Under");
+		rest := AiRest->New(endpoint, "the server", "NO_SUCH_VARIABLE", "example.invalid")->Under("//127.0.0.1:{$@port}");
+		Kept(rest, "//127.0.0.1:{$@other_port}/upload", "an authority in the path after Under");
+		Check(StubState->Requests() = before, "and nothing is sent");
+	}
+
+	function : NoFragments(name : String, model : AiModel) ~ Nil {
+		log := AiLog->New();
+		model->SetLog(log);
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetLogprobs(1);
+		reply := model->Generate(request);
+		Check(reply->IsOk() & <>reply->GetText()->Has("dential"), "{$name}: an answer with log probabilities: '{$reply->GetError()}' '{$reply->GetText()}'");
+		body := reply->GetResponseBody();
+		Check(body <> Nil, "{$name}: the body is kept");
+		if(body = Nil) {
+			return;
+		};
+		Check(System.Utility.StrictJson->Parse(body) <> Nil, "{$name}: and is JSON: {$body}");
+		held := log->ToString();
+		# "demo-" and "dential" as text and as bytes
+		halves := ["demo-", "dential", "100,101,109,111", "100,101,110,116"];
+		each(i : halves) {
+			part := halves[i];
+			Check(<>body->Has(part), "{$name}: GetResponseBody() holds '{$part}': {$body}");
+			Check(<>held->Has(part), "{$name}: the log holds '{$part}'");
+		};
+		logprobs := reply->GetLogprobs();
+		each(i : logprobs) {
+			logprob := logprobs->Get(i);
+			token := logprob->GetToken();
+			Check(<>token->Has("demo-") & <>token->Has("dential"), "{$name}: GetLogprobs() holds '{$token}'");
+			others := logprob->GetAlternatives();
+			each(j : others) {
+				token := others->Get(j)->GetToken();
+				Check(<>token->Has("demo-") & <>token->Has("dential"), "{$name}: an alternative holds '{$token}'");
+			};
+		};
+	}
+
+	function : SplitLogprobs() ~ Nil {
+		key := "demo-credential-87";
+		NoFragments("Responses", OpenAIModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/lp/v1")));
+		NoFragments("Chat Completions", OpenAIChatModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/lp/v1")));
+		NoFragments("Gemini", GeminiModel->New("g", key)->SetEndpoint(AiEndpoint->New("{$@url}/lp/v1beta")));
+
+		# with no key among them they are left as they came
+		model := OpenAIModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/lp/plain/v1"));
+		model->SetLog(AiLog->New());
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetLogprobs(1);
+		reply := model->Generate(request);
+		body := reply->GetResponseBody();
+		Check(Has(body, "\"plain\"") & Has(body, "[112,108,97,105,110]"), "tokens with no key stay: {$body}");
+		logprobs := reply->GetLogprobs();
+		Check(logprobs->Size() = 4, "four of them: {$logprobs->Size()}");
+		if(logprobs->Size() = 4) {
+			Check(logprobs->Get(0)->GetToken()->Equals("plain") & logprobs->Get(0)->GetAlternatives()->Size() = 1,
+				"with their alternatives");
+		};
+	}
+
+	function : Words(body : String, block : Int) ~ String {
+		json := System.Utility.StrictJson->Parse(body);
+		if(json = Nil) {
+			return Nil;
+		};
+		if(json->Has("candidates")) {
+			text := json->Get("candidates")->Get(0)->Get("content")->Get("parts")->Get(block)->Get("text");
+			return text = Nil ? Nil : text->GetString();
+		};
+		return json->Get("output")->Get(0)->Get("content")->Get(block)->Get("text")->GetString();
+	}
+
+	function : Rewritten() ~ Nil {
+		key := "sk-echo-0123" + "456789-tail";
+		log := AiLog->New();
+		model := GeminiModel->New("g", key)->SetEndpoint(AiEndpoint->New("{$@url}/cookie/v1beta"));
+		model->SetLog(log);
+		reply := model->Generate("hi");
+		body := reply->GetResponseBody();
+		Check(reply->IsOk() & body <> Nil, "a split key beside a call with a member named cookie: '{$reply->GetError()}'");
+		if(body <> Nil) {
+			Check(System.Utility.StrictJson->Parse(body) <> Nil, "the body written again is JSON: {$body}");
+			Check(body->Has("\"cookie\":false") & <>body->Has("456789-tail"), "with the call as it came: {$body}");
+			first := Words(body, 0);
+			second := Words(body, 1);
+			Check(first <> Nil & first->Equals("got [redacted]") & second <> Nil & second->Equals(" ok"),
+				"each block keeps its own words: '{$first}' '{$second}'");
+		};
+
+		# nor do the passages and offsets a grounded answer gives still name them
+		if(body <> Nil) {
+			Check(<>body->Has("sk-echo-0123") & <>body->Has("startIndex"), "no passage or offset of them is left: {$body}");
+		};
+		citations := reply->GetCitations();
+		Check(citations->Size() > 0, "the grounded answer is cited");
+		each(i : citations) {
+			citation := citations->Get(i);
+			text := citation->GetText();
+			Check(citation->GetStart() = -1 & (text = Nil | <>Has(text, "sk-echo")), "and no citation spans or quotes them: {$citation->GetStart()} '{$text}'");
+		};
+
+		# the other APIs keep their blocks too
+		steps := GeminiInteractionModel->New("g", key)->SetEndpoint(AiEndpoint->New("{$@url}/steps/v1beta"));
+		steps->SetLog(AiLog->New());
+		reply := steps->Generate("hi");
+		body := reply->GetResponseBody();
+		Check(reply->IsOk() & body <> Nil & System.Utility.StrictJson->Parse(body) <> Nil, "a split key in an interaction: '{$reply->GetError()}'");
+		Check(Has(body, "got [redacted]") & Has(body, "\" ok\"") & <>Has(body, "456789-tail"), "block by block: {$body}");
+
+		# offsets into words that masking moved are dropped, others stay
+		cited := OpenAIModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}/cited/v1"));
+		cited->SetLog(AiLog->New());
+		reply := cited->Generate("hi");
+		body := reply->GetResponseBody();
+		json := System.Utility.StrictJson->Parse(body);
+		Check(reply->IsOk() & json <> Nil, "a split key in a cited answer: '{$reply->GetError()}'");
+		if(json <> Nil) {
+			content := json->Get("output")->Get(0)->Get("content");
+			Check(content->Get(0)->Get("annotations")->Size() = 0, "no offsets into a block that lost words: {$body}");
+			Check(content->Get(2)->Get("annotations")->Size() = 1, "those of a block that did not are kept: {$body}");
+			first := Words(body, 0);
+			third := Words(body, 2);
+			Check(first->Equals("see [redacted]") & third->Equals(" and"), "block by block: '{$first}' '{$third}'");
+		};
+		citations := reply->GetCitations();
+		Check(citations->Size() = 2, "both citations are there: {$citations->Size()}");
+		each(i : citations) {
+			Check(citations->Get(i)->GetStart() = -1 & citations->Get(i)->GetEnd() = -1,
+				"with no span into words that moved: {$citations->Get(i)->GetStart()}");
+		};
+	}
+
+	function : Speaker(path : String, key : String) ~ OpenAIChatModel {
+		return OpenAIChatModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}{$path}"))->As(OpenAIChatModel);
+	}
+
+	function : Spoken(model : OpenAIChatModel) ~ AiRequest {
+		chat := AiChat->New(model);
+		reply := chat->Send("say something");
+		Check(reply->IsOk(), "a spoken reply: '{$reply->GetError()}'");
+		return AiRequest->New(chat->GetConversation());
+	}
+
+	function : AudioTenants() ~ Nil {
+		# two tenants of a gateway, told apart by the query alone, which is masked
+		first := Speaker("/spoken/v1?api_key=tenant-a-secret", "gateway-key-0123");
+		request := Spoken(first);
+		body := first->BuildBody(request)->ToString();
+		Check(body->Has("audio_first"), "the audio goes back to the tenant that made it: {$body}");
+		body := Speaker("/spoken/v1?api_key=tenant-b-secret", "gateway-key-0123")->BuildBody(request)->ToString();
+		Check(<>body->Has("audio_first") & body->Has("spoken words"), "another tenant is sent the transcript: {$body}");
+		# and by the key, or a header
+		body := Speaker("/spoken/v1?api_key=tenant-a-secret", "another-key-4567")->BuildBody(request)->ToString();
+		Check(<>body->Has("audio_first"), "so is another key: {$body}");
+		tenant := OpenAIChatModel->New("m", "gateway-key-0123")->SetEndpoint(
+			AiEndpoint->New("{$@url}/spoken/v1?api_key=tenant-a-secret")->AddHeader("X-Tenant", "b"))->As(OpenAIChatModel);
+		body := tenant->BuildBody(request)->ToString();
+		Check(<>body->Has("audio_first"), "and another tenant header: {$body}");
+		Check(<>request->GetConversation()->GetEntries()->Get(1)->GetEndpoint()->Has("tenant-a-secret"), "the address is kept masked");
+
+		# with no transcript there is nothing to send in its place: nothing goes
+		mute := Speaker("/mute/v1?api_key=tenant-a-secret", "gateway-key-0123");
+		request := Spoken(mute);
+		body := mute->BuildBody(request)->ToString();
+		Check(body->Has("audio_first"), "audio with no transcript goes back where it was made: {$body}");
+		before := StubState->Requests();
+		reply := Speaker("/mute/v1?api_key=tenant-b-secret", "gateway-key-0123")->Generate(request);
+		Check(<>reply->IsOk() & StubState->Requests() = before, "and not elsewhere: {$reply->GetKindName()} '{$reply->GetError()}'");
+		reply := Speaker("/elsewhere/v1", "gateway-key-0123")->Generate(request);
+		Check(<>reply->IsOk() & StubState->Requests() = before, "nor to another endpoint: '{$reply->GetError()}'");
+	}
+
+	function : Maker(api : String, address : String, key : String) ~ AiModel {
+		endpoint := AiEndpoint->New("{$@url}{$address}");
+		select(api->Get(0)) {
+			label 'r' {
+				return OpenAIModel->New("m", key)->SetEndpoint(endpoint);
+			}
+			label 'a' {
+				return AnthropicModel->New("m", key)->SetEndpoint(endpoint);
+			}
+			label 'g' {
+				return GeminiModel->New("g", key)->SetEndpoint(endpoint);
+			}
+			label 'i' {
+				return GeminiInteractionModel->New("g", key)->SetEndpoint(endpoint);
+			}
+			other {
+				return OpenAIChatModel->New("m", key)->SetEndpoint(endpoint);
+			}
+		};
+	}
+
+	# the user's words and the spoken reply, as the next request's history
+	function : Said(reply : AiReply, what : String) ~ AiConversation {
+		Check(reply->IsOk(), "{$what}: '{$reply->GetError()}'");
+		conversation := AiConversation->New();
+		conversation->AddUser("say something");
+		conversation->AddAssistant(reply, Maker("c", "/v1", "gateway-key-0123")->GetName());
+		conversation->AddUser("again");
+		return conversation;
+	}
+
+	# the audio id of a spoken reply goes back to tenant A, who asked, and not to what the endpoint became since
+	function : AsAsked(what : String, reply : AiReply, asked : OpenAIChatModel) ~ Nil {
+		request := AiRequest->New(Said(reply, what));
+		body := asked->BuildBody(request)->ToString();
+		Check(<>body->Has("audio_first") & body->Has("spoken words"), "{$what}: the tenant the endpoint became is sent the transcript: {$body}");
+		body := Speaker("/spoken/v1?api_key=tenant-a-secret", "gateway-key-0123")->BuildBody(request)->ToString();
+		Check(body->Has("audio_first"), "{$what}: the tenant that asked gets its audio back: {$body}");
+	}
+
+	function : StampedAsSent() ~ Nil {
+		each(streamed : 2) {
+			endpoint := AiEndpoint->New("{$@url}/spoken/v1?api_key=tenant-a-secret");
+			model := OpenAIChatModel->New("m", "gateway-key-0123")->SetEndpoint(endpoint)->As(OpenAIChatModel);
+			reply : AiReply;
+			if(streamed = 1) {
+				stream := model->Stream("say something");
+				endpoint->AddHeader("X-Tenant", "b");
+				reply := Drain(stream);
+			}
+			else {
+				StubState->Alter(endpoint);
+				reply := model->Generate("say something");
+			};
+			AsAsked(streamed = 1 ? "a spoken stream" : "a spoken reply", reply, model);
+
+			# a request that is asked again goes with what the first one went with
+			endpoint := AiEndpoint->New("{$@url}/spoken/v1?api_key=tenant-a-secret");
+			model := OpenAIChatModel->New("m", "gateway-key-0123")->SetEndpoint(endpoint)->As(OpenAIChatModel);
+			StubState->Refuse();
+			StubState->Alter(endpoint);
+			before := StubState->Requests();
+			reply := streamed = 1 ? Drain(model->Stream("say something")) : model->Generate("say something");
+			Check(reply->IsOk() & StubState->Requests() = before + 2, "asked twice: '{$reply->GetError()}'");
+			Check(StubState->Tenant() = Nil, "the second without the header added since: '{$StubState->Tenant()}'");
+			AsAsked("a reply asked for twice", reply, model);
+		};
+	}
+
+	# a conversation recorded, then replayed with no server, then taken on live. A log does not say which tenant
+	# of the address it was, so no replayed audio id goes out, to the same key or another
+	function : AudioReplayed(path : String, mute : Bool) ~ Nil {
+		key := "gateway-key-0123";
+		file := "ai_backlog_fixes_audio.log.json";
+		model := Speaker(path, key);
+		log := AiLog->New();
+		model->SetLog(log);
+		reply := model->Generate("say something");
+		conversation := Said(reply, "a spoken reply to record");
+		reply := model->Generate(AiRequest->New(conversation));
+		Check(reply->IsOk() & StubState->Body()->Has("audio_first"), "while it is recorded the tenant is sent its audio id: '{$reply->GetError()}'");
+		Check(log->Save(file), "the log is saved");
+		log := AiLog->Load(file);
+		System.IO.Filesystem.File->Delete(file);
+		Check(log <> Nil, "and read back");
+		if(log = Nil) {
+			return;
+		};
+
+		before := StubState->Requests();
+		model := Speaker(path, key);
+		model->SetLog(log);
+		reply := model->Generate("say something");
+		conversation := Said(reply, "replayed");
+		reply := model->Generate(AiRequest->New(conversation));
+		Check(reply->IsOk() & StubState->Requests() = before & log->GetMismatch() = Nil,
+			"both turns replay without a request: '{$reply->GetError()}' '{$log->GetMismatch()}'");
+
+		live := [Speaker(path, key), Speaker(path, "another-key-4567"),
+			OpenAIChatModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$@url}{$path}")->AddHeader("X-Tenant", "b"))->As(OpenAIChatModel)];
+		who := ["the same key", "another key", "another tenant header"];
+		each(i : live) {
+			whom := who[i];
+			before := StubState->Requests();
+			reply := live[i]->Generate(AiRequest->New(conversation));
+			if(mute) {
+				Check(<>reply->IsOk() & StubState->Requests() = before, "{$whom}: with no transcript nothing is sent: '{$reply->GetError()}'");
+			}
+			else {
+				sent := StubState->Body();
+				Check(reply->IsOk() & StubState->Requests() = before + 1, "{$whom}: the call goes on live: '{$reply->GetError()}'");
+				Check(<>sent->Has("audio_first") & sent->Has("spoken words"), "{$whom}: with the transcript, not the replayed audio id: {$sent}");
+			};
+		};
+	}
+
+	function : Tenanted(tenant : String) ~ OpenAIChatModel {
+		return OpenAIChatModel->New("m", "gateway-key-0123")->SetEndpoint(
+			AiEndpoint->New("{$@url}/spoken/v1")->AddHeader("X-Tenant", tenant))->As(OpenAIChatModel);
+	}
+
+	# the program changes the string it gave as a header's value after the request has gone: the turn is still
+	# stamped with what was sent
+	function : ChangedStrings() ~ Nil {
+		tenant := String->New("tenant-a");
+		model := Tenanted(tenant);
+		stream := model->Stream("say something");
+		tenant->Append("-next");
+		reply := Drain(stream);
+		conversation := Said(reply, "a stream whose header string was changed");
+		body := Tenanted("tenant-a-next")->BuildBody(AiRequest->New(conversation))->ToString();
+		Check(<>body->Has("audio_first") & body->Has("spoken words"), "the tenant the string became is sent the transcript: {$body}");
+		body := Tenanted("tenant-a")->BuildBody(AiRequest->New(conversation))->ToString();
+		Check(body->Has("audio_first"), "the tenant that asked gets its audio back: {$body}");
+	}
+
+	function : Shared(tenant : String) ~ OpenAIChatModel {
+		return OpenAIChatModel->New("m", "gateway-key-0123")->SetEndpoint(
+			AiEndpoint->New("{$@url}/shared/v1")->AddHeader("X-Tenant", tenant))->As(OpenAIChatModel);
+	}
+
+	# a gateway gives two tenants the same audio id: one's recorded turn does not go
+	# to the other as an id
+	function : ReusedIds() ~ Nil {
+		file := "ai_backlog_fixes_shared.log.json";
+		model := Shared("a");
+		log := AiLog->New();
+		model->SetLog(log);
+		conversation := Said(model->Generate("say something"), "tenant a's reply to record");
+		reply := model->Generate(AiRequest->New(conversation));
+		Check(reply->IsOk() & log->Save(file), "recorded: '{$reply->GetError()}'");
+		log := AiLog->Load(file);
+		System.IO.Filesystem.File->Delete(file);
+		# tenant b is given audio_1 too
+		Check(Shared("b")->Generate("say something")->IsOk(), "tenant b's own reply");
+
+		model := Shared("a");
+		model->SetLog(log);
+		before := StubState->Requests();
+		conversation := Said(model->Generate("say something"), "replayed");
+		reply := model->Generate(AiRequest->New(conversation));
+		Check(reply->IsOk() & StubState->Requests() = before & log->GetMismatch() = Nil, "replayed without a request: '{$log->GetMismatch()}'");
+
+		reply := Shared("b")->Generate(AiRequest->New(conversation));
+		sent := StubState->Body();
+		Check(reply->IsOk() & <>sent->Has("audio_1") & sent->Has("words for a"), "b is sent the transcript of a's turn: {$sent}");
+		reply := Shared("a")->Generate(AiRequest->New(conversation));
+		sent := StubState->Body();
+		Check(reply->IsOk() & <>sent->Has("audio_1") & sent->Has("words for a"), "so is a: a log does not say whose turn it was: {$sent}");
+	}
+
+	# a key too short to be struck from an answer's words, spelled over two of its blocks: the kept answer and a
+	# log hold neither half
+	function : ShortHalves() ~ Nil {
+		apis := ["g", "g", "a", "r", "i"];
+		names := ["Gemini", "a Gemini stream", "Anthropic", "Responses", "Gemini interactions"];
+		each(i : apis) {
+			name := names[i];
+			api := apis[i];
+			address := api->Equals("g") | api->Equals("i") ? "/halves/v1beta" : "/halves/v1";
+			model := Maker(api, address, "abc123");
+			log := AiLog->New();
+			model->SetLog(log);
+			reply := i = 1 ? Drain(model->Stream("hi")) : model->Generate("hi");
+			body := reply->GetResponseBody();
+			Check(reply->IsOk() & reply->GetText()->Equals("got abc123 ok"), "{$name}: the words are the model's: '{$reply->GetText()}' '{$reply->GetError()}'");
+			Check(body <> Nil & <>Has(body, "got abc") & <>Has(body, "123 ok") & Has(body, "[redacted]"), "{$name}: the kept answer holds neither half: {$body}");
+		};
+	}
+
+	# the strings of an answer's blocks and tokens, read as one and with the escape undone
+	function : Pieces(json : JsonElement, out : String) ~ Nil {
+		if(json = Nil) {
+			return;
+		};
+		if(json->GetType() = JsonElement->JsonType->OBJECT) {
+			names := json->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				value := json->Get(name);
+				if((name->Equals("text") | name->Equals("token") | name->Equals("content")) & value->GetType() = JsonElement->JsonType->STRING) {
+					out->Append(value->GetString());
+				}
+				else if(<>name->Equals("top_logprobs") & <>name->Equals("topCandidates")) {
+					Pieces(value, out);
+				};
+			};
+		}
+		else if(json->GetType() = JsonElement->JsonType->ARRAY) {
+			each(i : json->Size()) {
+				Pieces(json->Get(i), out);
+			};
+		};
+	}
+
+	function : Hidden(json : JsonElement, what : String) ~ Nil {
+		pieces := String->New();
+		Pieces(json, pieces);
+		key := "demo-" + "secret-123";
+		Check(<>pieces->ReplaceAll("%2D", "-")->Has(key), "{$what}: the key can be put together: '{$pieces}'");
+	}
+
+	function : BothSpellings() ~ Nil {
+		key := "demo-" + "secret-123";
+		apis := ["c", "r", "g", "a"];
+		names := ["Chat Completions", "Responses", "Gemini", "Anthropic"];
+		each(i : apis) {
+			address := i = 3 ? "/both/v1" : "/both/lp/v1";
+			model := Maker(apis[i], address, key);
+			model->SetLog(AiLog->New());
+			reply := model->Generate("hi");
+			name := names[i];
+			body := reply->GetResponseBody();
+			Check(reply->IsOk() & body <> Nil, "{$name}: a key in both spellings: '{$reply->GetError()}'");
+			if(body <> Nil) {
+				json := System.Utility.StrictJson->Parse(body);
+				Check(json <> Nil, "{$name}: the kept body is JSON: {$body}");
+				Hidden(json, "{$name}, the kept body");
+				Hidden(reply->GetRaw(), "{$name}, the raw reply");
+				Check(<>reply->GetText()->ReplaceAll("%2D", "-")->Has(key), "{$name}: nor in the text: '{$reply->GetText()}'");
+			};
+		};
+	}
+
+	function : Strict(text : String) ~ Bool {
+		return text <> Nil & System.Utility.StrictJson->Parse(text) <> Nil;
+	}
+
+	function : ShortKeys() ~ Nil {
+		model := Maker("a", "/short/v1", "1")->As(AnthropicModel);
+		model->SetLog(AiLog->New());
+		model->SetMaxTokens(1);
+		reply := model->Generate("give 1");
+		body := reply->GetResponseBody();
+		sent := reply->GetRequestBody();
+		Check(reply->IsOk() & Strict(body), "a key of one character, the kept answer: '{$reply->GetError()}' {$body}");
+		Check(Has(body, "\"input_tokens\":1") & Has(body, "turn [redacted] of 2"), "numbers stay, words are struck: {$body}");
+		Check(Strict(sent) & Has(sent, "\"max_tokens\":1") & (Has(sent, "give [redacted]") | Has(sent, "give [REDACTED]")),
+			"so for the kept request: {$sent}");
+
+		# and a log with them in it is saved, read back and replayed
+		log := model->GetLog();
+		path := "ai_backlog_fixes_short.log.json";
+		Check(log->Save(path), "the log with them is saved");
+		log := AiLog->Load(path);
+		System.IO.Filesystem.File->Delete(path);
+		Check(log <> Nil, "and read back");
+		if(log <> Nil) {
+			model := Maker("a", "/short/v1", "1")->As(AnthropicModel);
+			model->SetLog(log);
+			model->SetMaxTokens(1);
+			before := StubState->Requests();
+			reply := model->Generate("give 1");
+			Check(reply->IsOk() & StubState->Requests() = before, "and replayed: '{$reply->GetError()}'");
+		};
+
+		chat := Maker("c", "/short/v1", "1");
+		chat->SetLog(AiLog->New());
+		reply := chat->Generate("hi");
+		body := reply->GetResponseBody();
+		Check(reply->IsOk() & Strict(body) & Has(body, "\"prompt_tokens\":1") & Has(body, "turn [redacted] of 2"), "Chat Completions: {$body}");
+
+		# a stream's kept answer
+		flow := Maker("g", "/short/v1beta", "1");
+		flow->SetLog(AiLog->New());
+		reply := Drain(flow->Stream("hi"));
+		body := reply->GetResponseBody();
+		Check(reply->IsOk() & Has(body, "\"promptTokenCount\":1") & Has(body, "turn [redacted] "), "a stream's kept events: '{$reply->GetError()}' {$body}");
+		Check(Strict(body), "and they are JSON: {$body}");
+
+		model := Maker("a", "/short/err/v1", "1")->As(AnthropicModel);
+		model->SetLog(AiLog->New());
+		reply := model->Generate("hi");
+		body := reply->GetResponseBody();
+		Check(<>reply->IsOk() & Has(reply->GetError(), "bad key [redacted] given"), "an error is still read: '{$reply->GetError()}'");
+		Check(Strict(body) & Has(body, "\"n\":1"), "and kept as JSON: {$body}");
+	}
+
+	function : Server() ~ AiRest {
+		return AiRest->New(AiEndpoint->New(@url), "the server", "NO_SUCH_VARIABLE", "example.invalid");
+	}
+
+	function : JoinedPaths() ~ Nil {
+		data := "hi"->ToByteArray();
+		bases := ["/v1beta/?region=eu", "/v1beta?region=eu", "/v1beta//?region=eu", "/v1beta/?region=eu#top"];
+		each(i : bases) {
+			base := bases[i];
+			endpoint := AiEndpoint->New("{$@url}{$base}")->SetKey("demo-bearer-0123456789");
+			FileManager->Upload(endpoint, "f", data, "text/plain");
+			Asked("/upload/v1beta/files?region=eu", "an upload on '{$base}'");
+		};
+		FileManager->Upload(AiEndpoint->New("{$@url}/v1beta/#top")->SetKey("demo-bearer-0123456789"), "f", data, "text/plain");
+		Asked("/upload/v1beta/files", "an upload on an address with a fragment");
+
+		# a path with no slash of its own, behind an address that has a path
+		addresses := ["/v1", "/v1/", "/v1?tag=a1", "/v1/?tag=a1#top", "/v1#top"];
+		wanted := ["/v1/files", "/v1/files", "/v1/files?tag=a1", "/v1/files?tag=a1", "/v1/files"];
+		each(i : addresses) {
+			address := addresses[i];
+			rest := AiRest->New(AiEndpoint->New("{$@url}{$address}"), "the server", "NO_SUCH_VARIABLE", "example.invalid");
+			rest->Send("POST", "files", "{}"->ToByteArray(), "application/json");
+			Asked(wanted[i], "'files' behind '{$address}'");
+		};
+		rest := AiRest->New(AiEndpoint->New("{$@url}/v1?tag=a1"), "the server", "NO_SUCH_VARIABLE", "example.invalid");
+		rest->Send("POST", "files?x=1", "{}"->ToByteArray(), "application/json");
+		Asked("/v1/files?x=1&tag=a1", "a path with a query of its own");
+	}
+
+	function : OwnLists() ~ Nil {
+		# the strings of a schema are the caller's to change after the call
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"required\":[\"a\"],\"properties\":{\"a\":{\"type\":\"integer\"}}}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetSchema("s", schema);
+		chat := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+		reply := chat->Generate(request);
+		schema->Get("required")->Get(0)->GetString()->Append("b");
+		schema->Get("properties")->Get("a")->Get("type")->GetString()->Append("x");
+		Check(reply->GetJson() <> Nil, "a schema's strings changed after the call do not change the answer: '{$reply->GetJsonError()}'");
+
+		result := AiPart->ToolResult("c1", "f", "r", false);
+		result->AddPart(AiPart->Text("ok"));
+		result->GetParts()->AddBack(result);
+		Check(result->GetParts()->Size() = 1 & result->Problem() = Nil, "the list of a part's parts is a copy: {$result->GetParts()->Size()}");
+		said := AiReply->Say("ok");
+		said->AddPart(result);
+		log := AiLog->New();
+		scripted := ScriptedModel->New(Nil)->Add(said);
+		scripted->SetLog(log);
+		Check(scripted->Generate("hi")->IsOk() & log->Size() = 1, "and a reply with it is logged");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		StubState->Init();
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(16)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		@url := "http://127.0.0.1:{$@port}";
+		Stub->New(server, false)->Execute(Nil);
+		second := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>second->Listen(16)) {
+			"  [FAIL] the second server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@other_port := second->GetPort();
+		Stub->New(second, true)->Execute(Nil);
+
+		QueryAddresses();
+		CachedMember();
+		SchemaAsAsked();
+		AudioElsewhere();
+		SplitEchoes();
+		HeaderBlanks();
+		ThoughtImage();
+		TwoAnswers();
+		PathStaysPath();
+		SplitLogprobs();
+		Rewritten();
+		AudioTenants();
+		StampedAsSent();
+		AudioReplayed("/spoken/v1", false);
+		AudioReplayed("/mute/v1", true);
+		ChangedStrings();
+		ReusedIds();
+		ShortHalves();
+		BothSpellings();
+		ShortKeys();
+		JoinedPaths();
+		# last: without their fixes these end the program
+		SelfHeld();
+		OwnLists();
+
+		if(@failures > 0) {
+			"FAIL: ai_backlog_fixes_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_backlog_fixes_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

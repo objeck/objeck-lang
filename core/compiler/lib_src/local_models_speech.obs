@@ -1314,6 +1314,9 @@ bundle API.LocalModels {
 
 				window := (total - seek)->Min(480000);
 				step := Segments(transcript, said, ids, seek, total, options->HasTimestamps(), average, no_speech);
+				if(step < 0) {
+					return Unread();
+				};
 				# the window's tokens ran out before its end token. Its words are whole only when the next
 				# window starts inside it, where the last whole segment ended
 				if(<>done & step >= window) {
@@ -1327,7 +1330,7 @@ bundle API.LocalModels {
 			};
 			text := Text(said);
 			if(text = Nil) {
-				return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the tokens cannot be read back: {$(@tokenizer->GetError())}");
+				return Unread();
 			};
 			seed := temperature > 0.0 ? generator->GetSeed() : 0;
 			transcript->SetLanguage(language, detected, probability);
@@ -1340,6 +1343,11 @@ bundle API.LocalModels {
 				return Timeout(options);
 			};
 			return transcript;
+		}
+
+		# a transcript whose tokens the tokenizer cannot write as text
+		method : private : Unread() ~ SpeechTranscript {
+			return SpeechTranscript->Failed(SpeechTranscript->Failure->MODEL, "the tokens cannot be read back: {$(@tokenizer->GetError())}");
 		}
 
 		# the probability the first pass gives to each language, or Nil with why in @error
@@ -1381,7 +1389,8 @@ bundle API.LocalModels {
 		}
 
 		# Cuts a window's tokens into segments as openai/whisper does, and gives the samples to the
-		# next window's start: where the last pair of timestamps ended, or the whole window
+		# next window's start: where the last pair of timestamps ended, or the whole window.
+		# -1 when a segment's tokens cannot be read back
 		method : private : Segments(transcript : SpeechTranscript, said : Vector<IntRef>, ids : Vector<IntRef>, seek : Int,
 				total : Int, timestamps : Bool, average : Float, no_speech : Float) ~ Int {
 			window := (total - seek)->Min(480000);
@@ -1411,7 +1420,9 @@ bundle API.LocalModels {
 					tail := cuts->Get(c)->Get();
 					start := (ids->Get(head)->Get() - begin)->Max(0) * 320;
 					stop := (ids->Get(tail - 1)->Get() - begin)->Max(0) * 320;
-					Add(transcript, said, ids, head, tail, seek + start, seek + stop, average, no_speech);
+					if(<>Add(transcript, said, ids, head, tail, seek + start, seek + stop, average, no_speech)) {
+						return -1;
+					};
 					head := tail;
 				};
 				if(<>single_ending) {
@@ -1429,32 +1440,36 @@ bundle API.LocalModels {
 				if(last > begin) {
 					duration := (last - begin) * 320;
 				};
-				Add(transcript, said, ids, 0, count, seek, seek + duration, average, no_speech);
+				if(<>Add(transcript, said, ids, 0, count, seek, seek + duration, average, no_speech)) {
+					return -1;
+				};
 			};
 			# a step of nothing would read the same window for ever
 			return step > 0 ? step : window;
 		}
 
-		# one segment of the ids [head, tail), at samples [start, stop)
+		# one segment of the ids [head, tail), at samples [start, stop); false when they cannot be
+		# read back
 		method : private : Add(transcript : SpeechTranscript, said : Vector<IntRef>, ids : Vector<IntRef>, head : Int, tail : Int,
-				start : Int, stop : Int, average : Float, no_speech : Float) ~ Nil {
+				start : Int, stop : Int, average : Float, no_speech : Float) ~ Bool {
 			slice := Vector->New()<IntRef>;
 			for(i := head; i < tail; i += 1;) {
 				slice->AddBack(ids->Get(i));
 			};
 			text := Text(slice);
-			# as openai/whisper: an instant and a blank hold nothing
-			blank := start = stop;
-			if(text <> Nil) {
-				blank := blank | text->Trim()->Size() = 0;
+			if(text = Nil) {
+				return false;
 			};
+			# as openai/whisper: an instant and a blank hold nothing
+			blank := start = stop | text->Trim()->Size() = 0;
 			kept := Int->New[blank ? 0 : slice->Size()];
 			each(i : kept) {
 				kept[i] := slice->Get(i)->Get();
 				said->AddBack(slice->Get(i));
 			};
-			transcript->GetSegments()->AddBack(SpeechSegment->New(start / 16, stop / 16, blank | text = Nil ? "" : text, kept,
+			transcript->GetSegments()->AddBack(SpeechSegment->New(start / 16, stop / 16, blank ? "" : text, kept,
 				average, no_speech));
+			return true;
 		}
 
 		# the text of the ids that are not special or timestamps

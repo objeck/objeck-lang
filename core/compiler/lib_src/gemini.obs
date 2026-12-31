@@ -1415,6 +1415,11 @@ if(cache->IsOk()) {
 			};
 
 			built := model->BuildBody(request);
+			# the request names none, so this is the model's raw option: left out, the cache would not be built on it
+			if(built->Get("cachedContent") <> Nil | built->Get("cached_content") <> Nil) {
+				return AiResult->New(AiStatus->Kind->CONFIG,
+					"a cache can't be built on cached content: take the raw 'cachedContent' option off the model: nothing was sent")<CachedContentItem>;
+			};
 			body := GeminiService->NewObject();
 			id := model->GetModelId();
 			body->Insert("model", JsonElement->New(GeminiService->ResourceName("models", id)));

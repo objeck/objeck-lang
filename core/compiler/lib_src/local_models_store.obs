@@ -53,10 +53,13 @@ bundle API.LocalModels {
 	  is missing or is not held by the lock file. A cache that already holds the locked files is used without a request. A
 	  download that differs replaces nothing and is not kept.
 	- The folder Fetch and Add give holds nothing the task classes open that the lock file
-	  does not hold as it is: graphs, config.json, the tokenizer and its settings,
-	  preprocessor_config.json and objeck_model.json, and the labels and the graph that
-	  objeck_model.json names. Other files are not looked at, and a local folder is the
-	  project's own.
+	  does not hold as it is: graphs, config.json, the tokenizer and its settings
+	  (tokenizer_config.json, special_tokens_map.json), generation_config.json,
+	  genai_config.json, preprocessor_config.json, processor_config.json, a chat template
+	  file (chat_template.jinja or .json) and objeck_model.json, and the labels and the graph
+	  that objeck_model.json names, the graphs it and genai_config.json name, and a speech
+	  model's voices (voices/voices.jsonl and every voices/*.bin). Other files are not looked at,
+	  and a local folder is the project's own.
 	- Update is the only call that moves a commit.
 
 	The licence the Hub reports is recorded and shown. It is not enforced, and nothing is
@@ -871,6 +874,19 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			each(link in links) {
 				return "'{$link}' is a link to a folder, so the graphs in it cannot be checked";
 			};
+			# the graphs the folder's settings name, under any ending, each as the folder lists it:
+			# one that opens by a spelling the folder does not list is checked by that spelling
+			named_graphs := NamedGraphs(folder);
+			for(i := 0; i < named_graphs->Size(); i += 1;) {
+				name := AsListed(files, folder, named_graphs->Get(i));
+				named_graphs->Set(name, i);
+				if(<>Contains(own, name) & File->Exists(HubClient->Join(folder, name))) {
+					problem := Unheld(folder, root, name, commit, locked);
+					if(problem <> Nil) {
+						return problem;
+					};
+				};
+			};
 			# every graph, since the "model" option can name any
 			each(file in files) {
 				if(IsGraph(file) & <>Contains(own, file)) {
@@ -885,7 +901,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			# outside it has an entry "location" with the file's path from the graph's folder
 			each(file in files) {
 				lower := file->ToLower();
-				if(lower->EndsWith(".onnx")) {
+				if(lower->EndsWith(".onnx") | (Has(named_graphs, file) & <>lower->EndsWith(".ort"))) {
 					graph := Under(root, file);
 					places := Locations(HubClient->Join(folder, file));
 					if(places = Nil) {
@@ -928,6 +944,16 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 
+			# and the voices a VoiceSynthesizer lists and speaks in
+			each(file in files) {
+				if(IsVoice(file) & <>Contains(own, file)) {
+					problem := Unheld(folder, root, file, commit, locked);
+					if(problem <> Nil) {
+						return problem;
+					};
+				};
+			};
+
 			# and what a vision model's description names, under whatever name: its labels and
 			# its graph
 			description := HubClient->Join(folder, "objeck_model.json");
@@ -936,15 +962,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				each(j : named) {
 					name := named[j];
 					if(name <> Nil) {
-						# as it is named in the folder: Windows opens it whatever the case of its letters
-						if(<>Has(files, name) & File->Exists(HubClient->Join(folder, name))) {
-							lower := name->ToLower();
-							each(entry in files) {
-								if(entry->ToLower()->Equals(lower)) {
-									name := entry;
-								};
-							};
-						};
+						name := AsListed(files, folder, name);
 						if(<>Contains(own, name) & File->Exists(HubClient->Join(folder, name))) {
 							problem := Unheld(folder, root, name, commit, locked);
 							if(problem <> Nil) {
@@ -978,8 +996,22 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			return Nil;
 		}
 
+		# a path of the folder as the folder lists it: Windows opens a file whatever the case of
+		# its letters. One that is listed by no spelling stays as it is
+		function : private : AsListed(files : Vector<String>, folder : String, name : String) ~ String {
+			if(<>Has(files, name) & File->Exists(HubClient->Join(folder, name))) {
+				lower := name->ToLower();
+				each(entry in files) {
+					if(entry->ToLower()->Equals(lower)) {
+						return entry;
+					};
+				};
+			};
+			return name;
+		}
+
 		# the files a model description names, "labels" and "model", each a path of the folder
-		# written with "/"; Nil for one it does not name. A description that cannot be read names
+		# written plainly (ModelFolder->Plain); Nil for one it does not name. A description that cannot be read names
 		# none: the task classes refuse it
 		function : Named(description : String) ~ String[] {
 			named := String->New[2];
@@ -1000,10 +1032,9 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				value := root->Get(keys[i]);
 				if(value <> Nil) {
 					if(value->GetType() = JsonElement->JsonType->STRING) {
-						name := value->GetString()->ReplaceAll("\\", "/");
-						while(name->StartsWith("./")) {
-							name := name->SubString(2, name->Size() - 2);
-						};
+						name := value->GetString();
+						# a path outside the folder is the task class's to refuse
+						name := ModelFolder->Within(name) ? ModelFolder->Plain(name) : name->ReplaceAll("\\", "/");
 						if(name->Size() > 0) {
 							named[i] := name;
 						};
@@ -1011,6 +1042,77 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 			return named;
+		}
+
+		# voices/voices.jsonl, or a .bin file of voices/: what a VoiceSynthesizer reads there
+		function : IsVoice(name : String) ~ Bool {
+			lower := name->ToLower();
+			if(lower->Equals("voices/voices.jsonl")) {
+				return true;
+			};
+			return lower->StartsWith("voices/") & lower->EndsWith(".bin") & lower->FindLast('/') = 6;
+		}
+
+		# the graphs a folder's settings name for themselves, written plainly: "model" and
+		# "graphs" of objeck_model.json and the "filename"s of genai_config.json's "model"
+		function : NamedGraphs(folder : String) ~ Vector<String> {
+			graphs := Vector->New()<String>;
+			parts := ["vision", "embedding", "decoder"];
+			described := ObjectIn(HubClient->Join(folder, "objeck_model.json"));
+			if(described <> Nil) {
+				AddGraph(graphs, described->Get("model"));
+				each(i : parts) {
+					AddGraph(graphs, Member(described->Get("graphs"), parts[i]));
+				};
+			};
+			genai := ObjectIn(HubClient->Join(folder, "genai_config.json"));
+			if(genai <> Nil) {
+				each(i : parts) {
+					AddGraph(graphs, Member(Member(genai->Get("model"), parts[i]), "filename"));
+				};
+			};
+			return graphs;
+		}
+
+		# the JSON object a file holds; Nil when there is none, or none that can be read
+		function : private : ObjectIn(path : String) ~ JsonElement {
+			if(<>File->Exists(path)) {
+				return Nil;
+			};
+			# as large as the task classes read
+			text := File->Size(path) <= 16 * 1024 * 1024 ? JsonParser->FileToText(path) : Nil;
+			if(text = Nil) {
+				return Nil;
+			};
+			parser := JsonParser->New(text);
+			if(<>parser->Parse()) {
+				return Nil;
+			};
+			root := parser->GetRoot();
+			return root->GetType() = JsonElement->JsonType->OBJECT ? root : Nil;
+		}
+
+		function : private : Member(element : JsonElement, key : String) ~ JsonElement {
+			if(element = Nil) {
+				return Nil;
+			};
+			return element->GetType() = JsonElement->JsonType->OBJECT ? element->Get(key) : Nil;
+		}
+
+		function : private : AddGraph(graphs : Vector<String>, value : JsonElement) ~ Nil {
+			if(value = Nil) {
+				return;
+			};
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				name := value->GetString();
+				# one outside the folder is refused when it is opened
+				if(ModelFolder->Within(name)) {
+					name := ModelFolder->Plain(name);
+					if(name->Size() > 0) {
+						graphs->AddBack(name);
+					};
+				};
+			};
 		}
 
 		function : Has(files : Vector<String>, name : String) ~ Bool {
@@ -1028,7 +1130,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			full := Under(root, file);
 			hash := locked->Find("{$commit}/{$full}");
 			if(hash = Nil) {
-				return "'{$full}' is read by a task class and is not in the lock file: lock it too, or move it away";
+				return "'{$full}' is read by a task class and is not in the lock file: Add the model with it among its files, after deleting an entry already there from the lock file, or move it away";
 			};
 			actual := HubClient->HashOf(HubClient->Join(folder, file), "sha256");
 			same := false;
