@@ -1538,7 +1538,11 @@ class LocalModelsStore {
 			"  SKIPPED: a folder could not be made unreadable, as for root"->PrintLine();
 		};
 		# a file that cannot be deleted in a folder that takes files, as another user's in a shared one
-		if(Runtime->GetPlatform()->Has("Windows")) {
+		bypassed := DenialBypassed();
+		if(bypassed) {
+			"  SKIPPED: the restore privilege lifts a denial, as being root does"->PrintLine();
+		};
+		if(<>bypassed & Runtime->GetPlatform()->Has("Windows")) {
 			pinned := "{$folder}/model.onnx"->ReplaceAll("/", "\\");
 			parent := folder->ReplaceAll("/", "\\");
 			Runtime->Command("icacls \"{$pinned}\" /deny *S-1-1-0:(DE) > nul");
@@ -1561,30 +1565,58 @@ class LocalModelsStore {
 		# a manifest that cannot be deleted would be left behind
 		manifests := "{$snapshot}/../../manifests";
 		commit := Repo->First();
-		SetDeletable(manifests, "{$commit}.json", false);
-		Check("manifest: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
-			& Says(cache->GetError(), "its manifest") & Says(cache->GetError(), "nothing was changed"));
-		SetDeletable(manifests, "{$commit}.json", true);
-		Check("manifest: and the model is as it was", cache->Verify("lock-org/model", Repo->First()));
+		if(<>bypassed) {
+			SetDeletable(manifests, "{$commit}.json", false);
+			Check("manifest: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
+				& Says(cache->GetError(), "its manifest") & Says(cache->GetError(), "nothing was changed"));
+			SetDeletable(manifests, "{$commit}.json", true);
+			Check("manifest: and the model is as it was", cache->Verify("lock-org/model", Repo->First()));
+		};
 		Check("stuck: writable again, it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
 	}
 
-	method : SetDeletable(folder : String, name : String, deletable : Bool) ~ Nil {
+	# whether this is a Windows process that holds the restore privilege and renames a file it is denied,
+	# which is how Remove finds such a file. One started from Git Bash by an elevated account does. A denial
+	# that fails for any other reason is a failure of the test. (Root on POSIX has returned before this)
+	method : DenialBypassed() ~ Bool {
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			return false;
+		};
+		# by its full path: Git has a whoami of its own
+		if(Runtime->Command("%SystemRoot%\\System32\\whoami.exe /priv | findstr /r SeRestorePrivilege.*Enabled > nul") <> 0) {
+			return false;
+		};
+		folder := "{$@root}/denied";
+		path := "{$folder}/probe";
+		moved := "{$folder}/moved";
+		Directory->Create(folder);
+		File->CreateNew(path);
+		Check("denied: the setup", File->Exists(path));
+		denied := SetDeletable(folder, "probe", false);
+		Check("denied: the probe is denied", denied);
+		bypassed := denied & File->Rename(path, moved);
+		SetDeletable(folder, "probe", true);
+		File->Delete(path);
+		File->Delete(moved);
+		Directory->Delete(folder);
+		return bypassed;
+	}
+
+	# whether every command that changes the permissions succeeded
+	method : SetDeletable(folder : String, name : String, deletable : Bool) ~ Bool {
 		if(Runtime->GetPlatform()->Has("Windows")) {
 			path := folder->ReplaceAll("/", "\\");
 			if(deletable) {
-				Runtime->Command("icacls \"{$path}\" /remove:d *S-1-1-0 > nul");
-				Runtime->Command("icacls \"{$path}\\{$name}\" /remove:d *S-1-1-0 > nul");
-			}
-			else {
-				Runtime->Command("icacls \"{$path}\\{$name}\" /deny *S-1-1-0:(DE) > nul");
-				Runtime->Command("icacls \"{$path}\" /deny *S-1-1-0:(DC) > nul");
+				first := Runtime->Command("icacls \"{$path}\" /remove:d *S-1-1-0 > nul");
+				second := Runtime->Command("icacls \"{$path}\\{$name}\" /remove:d *S-1-1-0 > nul");
+				return first = 0 & second = 0;
 			};
-		}
-		else {
-			mode := deletable ? "u+w" : "a-w";
-			Runtime->Command("chmod {$mode} '{$folder}'");
+			first := Runtime->Command("icacls \"{$path}\\{$name}\" /deny *S-1-1-0:(DE) > nul");
+			second := Runtime->Command("icacls \"{$path}\" /deny *S-1-1-0:(DC) > nul");
+			return first = 0 & second = 0;
 		};
+		mode := deletable ? "u+w" : "a-w";
+		return Runtime->Command("chmod {$mode} '{$folder}'") = 0;
 	}
 
 	method : SetReadable(folder : String, readable : Bool) ~ Nil {

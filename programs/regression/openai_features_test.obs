@@ -286,9 +286,10 @@ class MockServer from System.Concurrency.Thread {
 		combined->Append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
 		accept := Cipher.Encrypt->Base64(Cipher.Hash->SHA1(combined->ToByteArray()));
 		OpenAIFeaturesTest->Rotate();
+		# recorded first: the test reads it as soon as the client has the 101
+		OpenAIFeaturesTest->Upgraded(request);
 		client->WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
 
-		OpenAIFeaturesTest->Upgraded(request);
 		path := request->GetPath();
 		if(path->Equals("/v1/realtime")) {
 			Realtime(client);
@@ -402,10 +403,7 @@ class MockServer from System.Concurrency.Thread {
 			# a piece that cannot be read, then a response that looks whole
 			Send(client, "{\"type\":\"response.output_text.delta\",\"delta\":7}");
 			Send(client, OpenAIFeaturesTest->SocketFirst());
-			message := Receive(client);
-			if(message <> Nil) {
-				Send(client, OpenAIFeaturesTest->SocketSecond());
-			};
+			OpenAIFeaturesTest->Drained(Drain(client));
 			return;
 		};
 		Send(client, OpenAIFeaturesTest->SocketDelta());
@@ -435,6 +433,51 @@ class MockServer from System.Concurrency.Thread {
 			frame[start + i] := payload[i];
 		};
 		client->WriteBuffer(frame);
+	}
+
+	# every frame to the end of the connection, whatever its kind, so that all it sent has been read. A
+	# request that comes is answered, as on a connection left open. True only once the client's close frame
+	# has come: a failed read does not say that everything it sent arrived
+	method : Drain(client : TCPSocket) ~ Bool {
+		closed := false;
+		first := Byte->New[1];
+		second := Byte->New[1];
+		while(ReadAll(client, first)) {
+			if(<>ReadAll(client, second)) {
+				return false;
+			};
+			length := (second[0] and 0x7f)->As(Int);
+			if(length = 127) {
+				return false;
+			};
+			if(length = 126) {
+				extended := Byte->New[2];
+				if(<>ReadAll(client, extended)) {
+					return false;
+				};
+				length := ((extended[0] and 0xff)->As(Int) << 8) or (extended[1] and 0xff)->As(Int);
+			};
+			mask := Byte->New[4];
+			if(<>ReadAll(client, mask)) {
+				return false;
+			};
+			payload := Byte->New[length];
+			if(<>ReadAll(client, payload)) {
+				return false;
+			};
+			each(i : length) {
+				payload[i] := (payload[i] xor mask[i % 4])->As(Byte);
+			};
+			OpenAIFeaturesTest->Received(payload->ToString());
+			opcode := (first[0] and 0x0f)->As(Int);
+			if(opcode = 1) {
+				Send(client, OpenAIFeaturesTest->SocketSecond());
+			}
+			else if(opcode = 8) {
+				closed := true;
+			};
+		};
+		return closed;
 	}
 
 	# the next masked text frame of the client; Nil once it closes
@@ -1025,6 +1068,44 @@ class OpenAIFeaturesTest {
 
 	function : Upgraded(request : MockRequest) ~ Nil {
 		@upgrade := request;
+	}
+
+	# set once the server has read to the end of the connection whose response could not be read
+	@drained : static : Bool;
+	@drained_whole : static : Bool;
+	@drain_lock : static : System.Concurrency.ThreadMutex;
+
+	function : Drained(whole : Bool) ~ Nil {
+		critical(@drain_lock) {
+			@drained := true;
+			@drained_whole := whole;
+		};
+	}
+
+	function : WaitDrained() ~ Bool {
+		done := false;
+		whole := false;
+		for(i := 0; i < 600; i += 1;) {
+			critical(@drain_lock) {
+				done := @drained;
+				whole := @drained_whole;
+			};
+			if(done) {
+				return whole;
+			};
+			System.Concurrency.Thread->Sleep(50);
+		};
+		return false;
+	}
+
+	# whether any recorded message holds the text
+	function : Recorded(text : String, messages : Vector<String>) ~ Bool {
+		each(i : messages) {
+			if(messages->Get(i)->Find(text) > -1) {
+				return true;
+			};
+		};
+		return false;
 	}
 
 	function : Received(message : String) ~ Nil {
@@ -3126,16 +3207,18 @@ class OpenAIFeaturesTest {
 		};
 
 		# a response that failed leaves events on the connection: the next request must not read them
+		@drain_lock := System.Concurrency.ThreadMutex->New("drained");
+		@drained := false;
 		socket := Socket("m-ws-bad");
 		if(socket <> Nil) {
 			bad := socket->Generate("x");
 			Check("a socket response with a piece that cannot be read fails", <>bad->IsOk() & bad->GetError()->Size() > 0);
-			before := @messages->Size();
 			Check("and closes the connection", <>socket->IsOpen());
-			next := socket->Generate("Another");
+			next := socket->Generate("never-to-be-sent");
 			Check("and the next request does not read the events of the last", <>next->IsOk(), next->GetText());
-			Check("nor is it sent", @messages->Size() = before);
 			socket->Close();
+			Check("the server reads the connection to its end", WaitDrained());
+			Check("nor is it sent", <>Recorded("never-to-be-sent", @messages));
 		};
 
 		# a stream closed before its end leaves the same events on the connection

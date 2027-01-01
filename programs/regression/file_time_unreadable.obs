@@ -92,7 +92,9 @@ class FileTimeUnreadable {
 		if(modified <> Nil) {
 			now := System.Time.Date->New(true)->GetUnixTime();
 			then := modified->GetUnixTime();
-			Check("present: modified within the last hour", now - then >= 0 & now - then < 3600);
+			# the file's time and the current time need not agree to the second, so a file just written may
+			# carry a time a little ahead
+			Check("present: modified within the last hour", now - then >= -5 & now - then < 3600);
 			Check("present: a real month and day", modified->GetMonth() >= 1 & modified->GetMonth() <= 12 & modified->GetDay() >= 1);
 		};
 		Check("present: local time too", File->ModifiedTime(path) <> Nil);
