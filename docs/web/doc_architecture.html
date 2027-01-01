@@ -243,6 +243,7 @@
 
     style G fill:#fff4e1
     style K fill:#e1ffe1</pre>
+    <p><strong>Probabilistic programs.</strong> <code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> are contextual words: the parser turns a <code>model</code> declaration into a class, which the rest of the compiler treats as any other, and a program that does not use the words compiles as before (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/probabilistic.md" target="_blank" rel="noopener">Probabilistic programs</a>).</p>
     <h3 id="optimization-levels">Optimization Levels</h3>
     <p>The authoritative per-level pass list is <a href="https://github.com/objeck/objeck-lang/blob/master/docs/optimization_pipeline.md" target="_blank" rel="noopener">optimization_pipeline.md</a>; this table is the summary. A <code>-tar lib</code> build stops after dead-block elimination (<code>is_lib</code> in <code>ItermediateOptimizer::OptimizeMethod</code>, <code>core/compiler/optimization.cpp</code>), and <code>--debug</code> forces s0; library code that a program links is optimized when the program is compiled, at the program's level.</p>
     <table class="ref-table">
@@ -494,13 +495,13 @@
             nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
-            local_models: text, embeddings and vision
+            local_models: text, embeddings, vision and speech
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
-            ai_api · openai · gemini · ollama
+            ai_api · ai_api_local · openai · gemini · ollama
             agent · mcp · llm_util · rag
-            ai: search, games, optimization, reinforcement learning
+            ai: search, games, optimization, probability, RL
             opencv: computer vision
         Web and Networking
             net: HTTP/1.1, HTTPS, WebSocket
@@ -522,6 +523,8 @@
     APP --&gt; AIAPI["API.AI"]
     APP --&gt; LM["API.LocalModels"]
     TOP --&gt; AIAPI
+    AIAPI --&gt; LOCAL["LocalTextModel&lt;br/&gt;LocalTranscriber&lt;br/&gt;LocalSynthesizer"] --&gt; LM
+    AIAPI -.-&gt; LOG["AiLog&lt;br/&gt;record and replay"]
     AIAPI --&gt; HTTP["Web.HTTP"] --&gt; SVC["Claude, OpenAI,&lt;br/&gt;Gemini, Ollama"]
     TOP -.-&gt;|"rag_adapters"| LM
     LM --&gt; ONNX["API.Onnx"] --&gt; MOD["libobjk_onnx"] --&gt; ORT["ONNX Runtime&lt;br/&gt;and OpenCV"]
@@ -533,7 +536,7 @@
     click ONNX href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/onnx.obs" "onnx.obs"
     click MOD href "doc_native_boundary.html#onnx-runtime" "ONNX in native code"
     click HUB href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_hub.obs" "ai_hub.obs"</pre>
-    <p>A local model behind the <code>API.AI</code> interface is designed (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_AI_API.md" target="_blank" rel="noopener">DESIGN_AI_API.md</a>) and not built. Speech classes are not built either (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_SPEECH.md" target="_blank" rel="noopener">DESIGN_SPEECH.md</a>).</p>
+    <p><code>LocalTextModel</code> (library <code>ai_api_local</code>) puts a local text model behind the same <code>AiModel</code> interface as a hosted one, so an agent can run on a model file. Speech has one interface too: <code>AiTranscriber</code> (OpenAI, Gemini, Ollama or local) and <code>AiSynthesizer</code> (OpenAI, Gemini or local); the local ones run <code>SpeechRecognizer</code> and <code>VoiceSynthesizer</code> of <code>API.LocalModels</code> (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_SPEECH.md" target="_blank" rel="noopener">DESIGN_SPEECH.md</a>). An <code>AiLog</code> records what a model and an agent answered and replays it with no model, tool or key.</p>
     <h3 id="library-dependencies">Library Dependencies</h3>
 <pre class="mermaid">graph TB
     subgraph "Core Dependencies"

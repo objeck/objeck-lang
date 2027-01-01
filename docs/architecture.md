@@ -212,6 +212,10 @@ flowchart LR
     style K fill:#e1ffe1
 ```
 
+**Probabilistic programs.** `model`, `sample`, `observe` and `infer` are contextual words: the parser
+turns a `model` declaration into a class, which the rest of the compiler treats as any other, and a
+program that does not use the words compiles as before ([Probabilistic programs](libraries/probabilistic.md)).
+
 ### Optimization Levels
 
 The authoritative per-level pass list is [optimization_pipeline.md](optimization_pipeline.md); this table is the summary. A `-tar lib` build stops after dead-block elimination (`is_lib` in `ItermediateOptimizer::OptimizeMethod`, `core/compiler/optimization.cpp`), and `--debug` forces s0; library code that a program links is optimized when the program is compiled, at the program's level.
@@ -527,13 +531,13 @@ mindmap
             nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
-            local_models: text, embeddings and vision
+            local_models: text, embeddings, vision and speech
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
-            ai_api · openai · gemini · ollama
+            ai_api · ai_api_local · openai · gemini · ollama
             agent · mcp · llm_util · rag
-            ai: search, games, optimization, reinforcement learning
+            ai: search, games, optimization, probability, RL
             opencv: computer vision
         Web and Networking
             net: HTTP/1.1, HTTPS, WebSocket
@@ -562,6 +566,8 @@ flowchart TB
     APP --> AIAPI["API.AI"]
     APP --> LM["API.LocalModels"]
     TOP --> AIAPI
+    AIAPI --> LOCAL["LocalTextModel<br/>LocalTranscriber<br/>LocalSynthesizer"] --> LM
+    AIAPI -.-> LOG["AiLog<br/>record and replay"]
     AIAPI --> HTTP["Web.HTTP"] --> SVC["Claude, OpenAI,<br/>Gemini, Ollama"]
     TOP -.->|"rag_adapters"| LM
     LM --> ONNX["API.Onnx"] --> MOD["libobjk_onnx"] --> ORT["ONNX Runtime<br/>and OpenCV"]
@@ -575,8 +581,12 @@ flowchart TB
     click HUB href "https://github.com/objeck/objeck-lang/blob/master/core/compiler/lib_src/ai_hub.obs" "ai_hub.obs"
 ```
 
-A local model behind the `API.AI` interface is designed ([DESIGN_AI_API.md](DESIGN_AI_API.md))
-and not built. Speech classes are not built either ([DESIGN_SPEECH.md](DESIGN_SPEECH.md)).
+`LocalTextModel` (library `ai_api_local`) puts a local text model behind the same `AiModel`
+interface as a hosted one, so an agent can run on a model file. Speech has one interface too:
+`AiTranscriber` (OpenAI, Gemini, Ollama or local) and `AiSynthesizer` (OpenAI, Gemini or local);
+the local ones run `SpeechRecognizer` and `VoiceSynthesizer` of `API.LocalModels`
+([DESIGN_SPEECH.md](DESIGN_SPEECH.md)). An `AiLog` records what a model and an agent answered and
+replays it with no model, tool or key.
 
 ### Library Dependencies
 
