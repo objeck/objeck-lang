@@ -15567,18 +15567,7 @@ while(stream->HasNext()) {
 		method : public : ParseStream(events : String) ~ AiStream {
 			source := OpenAIChatSource->New(@self, events, Target(), @model);
 			# the limit the model asks under tells a reply that used it all from one that ended
-			limit := @max_tokens;
-			options := GetOptions();
-			if(options <> Nil) {
-				if(options->Has("max_tokens")) {
-					limit := options->GetMaxTokens();
-				};
-			};
-			if(limit > 0) {
-				asked := AiJs->Object();
-				asked->Insert("max_completion_tokens", limit);
-				source->Limits(asked);
-			};
+			source->Limits(BuildBody(AiRequest->New("x")));
 			stream := AiStream->New();
 			stream->Waits(source, Nil, Nil, Nil, Nil, Nil, Vector->New()<String>, AiJs->Now());
 			return stream;

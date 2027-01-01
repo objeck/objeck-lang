@@ -397,6 +397,32 @@ class AiSpeechTest {
 			Check("a file that may not be written is not replaced", <>short->Save(path) & Equal(FileReader->ReadBinaryFile(path), wav));
 		};
 		SetReadOnly(path, false);
+
+		# where no new file can be made beside it, the old one is not written over
+		kept := FileReader->ReadBinaryFile(path);
+		SetNoNewFiles("ai_speech_test.tmp", true);
+		if(<>File->CreateNew("ai_speech_test.tmp/probe")) {
+			Check("a file in a folder that takes no new file is not written over", <>short->Save(path)
+				& Equal(FileReader->ReadBinaryFile(path), kept));
+		};
+		SetNoNewFiles("ai_speech_test.tmp", false);
+		File->Delete("ai_speech_test.tmp/probe");
+	}
+
+	function : SetNoNewFiles(folder : String, on : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			dos := folder->ReplaceAll("/", "\\");
+			if(on) {
+				Runtime->Command("icacls \"{$dos}\" /deny *S-1-1-0:(WD) > nul");
+			}
+			else {
+				Runtime->Command("icacls \"{$dos}\" /remove:d *S-1-1-0 > nul");
+			};
+		}
+		else {
+			mode := on ? "a-w" : "u+w";
+			Runtime->Command("chmod {$mode} \"{$folder}\"");
+		};
 	}
 
 	function : SetReadOnly(path : String, on : Bool) ~ Nil {

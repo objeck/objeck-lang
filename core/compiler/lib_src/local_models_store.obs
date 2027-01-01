@@ -2329,18 +2329,24 @@ each(entry in cache->List()) {
 				return false;
 			};
 			# the refs first: no ref is left naming a snapshot that is not there
-			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit)) {
+			gone := Vector->New()<String>;
+			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit, gone)) {
 				PutBack(aside, snapshot);
 				return false;
 			};
 			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified"), commit));
 			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified-linked"), commit));
-			File->Delete(path);
 			Directory->Delete(aside);
 			if(Directory->Exists(aside)) {
-				@error := "'{$repo}' at {$commit} is out of the cache, but not all its files could be deleted: they are in '{$aside}'";
+				# what could not be deleted stays a model of the cache, to be fetched or removed again
+				each(ref in gone) {
+					HubClient->WriteText(ref, commit);
+				};
+				@error := "'{$repo}' at {$commit} is not removed: not all its files could be deleted. What is left stays in the cache; fetch it again, or remove it again";
+				PutBack(aside, snapshot);
 				return false;
 			};
+			File->Delete(path);
 			return true;
 		}
 
@@ -2369,28 +2375,24 @@ each(entry in cache->List()) {
 			return Nil;
 		}
 
-		# the first file in 'folder' or below it that cannot be renamed, so cannot be deleted; Nil
-		# when none. Each is renamed and renamed back, under a short name for Windows' path limit
+		# the first file or folder in 'folder' or below it that cannot be renamed, so cannot be deleted;
+		# Nil when none. Each is renamed and renamed back, under a short name for Windows' path limit
 		method : Pinned(folder : String) ~ String {
 			names := Directory->List(folder);
 			each(i : names) {
 				path := HubClient->Join(folder, names[i]);
-				if(Directory->Exists(path)) {
-					if(SymbolicLink->Location(path) = Nil) {
-						inside := Pinned(path);
-						if(inside <> Nil) {
-							return inside;
-						};
+				if(Directory->Exists(path) & SymbolicLink->Location(path) = Nil) {
+					inside := Pinned(path);
+					if(inside <> Nil) {
+						return inside;
 					};
-				}
-				else {
-					number := Int->Random(1000000000);
-					probe := HubClient->Join(folder, "{$number}.rm");
-					if(<>File->Rename(path, probe)) {
-						return path;
-					};
-					File->Rename(probe, path);
 				};
+				number := Int->Random(1000000000);
+				probe := HubClient->Join(folder, "{$number}.rm");
+				if(<>File->Rename(path, probe)) {
+					return path;
+				};
+				File->Rename(probe, path);
 			};
 			return Nil;
 		}
@@ -2629,14 +2631,13 @@ each(entry in cache->List()) {
 		}
 
 		# removes the refs that name a commit; false with @error when one cannot be
-		method : RemoveRefs(folder : String, commit : String) ~ Bool {
+		method : RemoveRefs(folder : String, commit : String, gone : Vector<String>) ~ Bool {
 			if(<>Directory->Exists(folder)) {
 				return true;
 			};
 			files := Vector->New()<String>;
 			links := Vector->New()<String>;
 			Walk(folder, "", files, links);
-			gone := Vector->New()<String>;
 			each(file in files) {
 				path := HubClient->Join(folder, file);
 				text := FileReader->ReadFile(path);

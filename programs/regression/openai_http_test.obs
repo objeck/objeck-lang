@@ -2236,6 +2236,9 @@ class OpenAiHttpTest {
 		PushEvents(heard + used + expires + done);
 		Says("one that used its whole limit was cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
 		Says("and ParseStream says so of the same events", Read(limited->ParseStream(Q(heard + used + expires + done)))->GetStopReason(), "length");
+		by_name := Chat();
+		by_name->GetOptions()->Set("max_completion_tokens", JsonElement->New(20));
+		Says("also of a limit set as a raw option", Read(by_name->ParseStream(Q(heard + used + expires + done)))->GetStopReason(), "length");
 		PushEvents(heard + expires + done);
 		Says("with a limit and no usage it may have been cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
 		limited := Chat();

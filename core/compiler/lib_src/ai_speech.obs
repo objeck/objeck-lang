@@ -206,9 +206,10 @@ if(audio <> Nil) {
 		}
 
 		# The new file is written beside the one it replaces and renamed over it, so a write that fails, as
-		# on a full disk, leaves what was there. It is written in place for a link, an empty file or a
-		# device, and when a rename cannot do it: the folder takes no new file, or a program that has the
-		# old one open does not let it be replaced; what was there is then put back if the write fails
+		# on a full disk, leaves what was there. Where no new file can be made beside it, it is not
+		# replaced. It is written in place for a link, an empty file or a device, and when a program that
+		# has the old one open does not let it be renamed over; what was there is then put back if the
+		# write fails
 		function : private : Replace(path : String, data : Byte[]) ~ Bool {
 			if(data = Nil | path->StartsWith("/dev/") | SymbolicLink->Location(path) <> Nil) {
 				return FileWriter->WriteFile(path, data);
@@ -229,17 +230,20 @@ if(audio <> Nil) {
 
 			process := Runtime->GetProcessId();
 			number := Int->Random(1000000000);
-			part := "{$path}.{$process}-{$number}.part";
+			# a short name in the same folder, as a longer one than the file's can pass Windows' path limit
+			slash := path->FindLast('/');
+			back := path->FindLast('\\');
+			if(back > slash) {
+				slash := back;
+			};
+			folder := slash < 0 ? "" : path->SubString(slash + 1);
+			part := "{$folder}{$process}-{$number}.part";
 			# a copy of the old file keeps its permissions when it is written over
 			made := there ? File->Copy(path, part, false) : File->CreateNew(part);
 			if(<>made) {
 				File->Delete(part);
-				# a folder that takes no new file; else there is no room for the copy
-				if(File->CreateNew(part)) {
-					File->Delete(part);
-					return false;
-				};
-				return WriteOver(path, data);
+				# no new file can be made, or there is no room: a file that is there is left alone
+				return there ? false : FileWriter->WriteFile(path, data);
 			};
 			if(<>FileWriter->WriteFile(part, data)) {
 				File->Delete(part);
