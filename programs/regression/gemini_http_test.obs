@@ -4323,6 +4323,29 @@ class GeminiHttpTest {
 		};
 		reply := Got(Gem("test-key")->ParseStream(long));
 		Check("recorded: 9 MiB after the answer, with no [DONE], is not read", <>reply->IsOk());
+
+		# the first of two answers ends while the second is still to come
+		two := String->New(answer);
+		two->Append(J(Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}")));
+		each(i : 9000) {
+			two->Append(comment);
+		};
+		reply := Got(Gem("test-key")->ParseStream(two));
+		Check("recorded: 9 MiB after two answers is not read", <>reply->IsOk());
+
+		# a CR LF ending is two bytes of the limit: 8191 such lines are just past it
+		windows := String->New(":");
+		each(i : 1022) {
+			windows->Append('x');
+		};
+		windows->Append('\r');
+		windows->Append('\n');
+		crlf := String->New(answer);
+		each(i : 8191) {
+			crlf->Append(windows);
+		};
+		reply := Got(Gem("test-key")->ParseStream(crlf));
+		Check("recorded: 8 MiB of comments ending CR LF is not read", <>reply->IsOk());
 	}
 
 	# a recording does not say how many answers were asked for

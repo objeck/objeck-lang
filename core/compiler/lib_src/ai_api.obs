@@ -13616,6 +13616,20 @@ reply := stream->GetReply();
 			};
 		}
 
+		# how many bytes of a recorded body are not read yet, each line ending as it came
+		method : public : GetUnreadSize() ~ Int {
+			size := 0;
+			if(@lines <> Nil) {
+				for(i := @line; i < @lines->Size(); i += 1;) {
+					line := @lines->Get(i);
+					bytes := line->ToByteArray();
+					ending := @ends->Get(i);
+					size += bytes->Size() + ending->Get();
+				};
+			};
+			return size;
+		}
+
 		# the lines of a recorded body that are not read yet, which stay unread; nothing for a connection
 		method : public : GetUnread() ~ String {
 			text := String->New();
@@ -25942,6 +25956,7 @@ model->Generate(request)->GetText()->PrintLine();
 		@expected : Int;             # candidates asked for
 		@message : GeminiMessage;
 		@tail : System.Utility.TailEvents;
+		@sized : Bool;               # what follows a recording's last answer has been measured
 		@bounded : Bool;
 		@done : Bool;                # the end mark [DONE] has been read
 		@out : AiHandout;
@@ -26043,11 +26058,12 @@ model->Generate(request)->GetText()->PrintLine();
 				@bounded := true;
 				@sse->Ended();
 				@body->Bound();
-				# a recording is read already: what follows its answer is held to the same limit, [DONE] or not
-				if(@opened = Nil & <>Late()) {
-					unread := @body->GetUnread();
-					bytes := unread->ToByteArray();
-					if(bytes->Size() > Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int)) {
+			};
+			# a recording is read already: what follows its last answer is held to the same limit, [DONE] or not
+			if(@opened = Nil & <>@sized & @message->IsEnded(@expected)) {
+				if(<>Late()) {
+					@sized := true;
+					if(@body->GetUnreadSize() > Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int)) {
 						@error := "the body did not end within 8388608 bytes of the end of the reply";
 						End();
 					};

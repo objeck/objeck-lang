@@ -2238,7 +2238,8 @@ each(entry in cache->List()) {
 		be read or written, so what is in it cannot be
 		deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
 		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
-		refusal. A snapshot that holds no file and has no manifest, as a download that failed
+		refusal. False also when the snapshot went and only its manifest could not be deleted,
+		as one another program has just opened: the error says so. A snapshot that holds no file and has no manifest, as a download that failed
 		can leave one, is removed.
 		@param repo the repository, e.g. Xenova/bert-base-uncased
 		@param commit the commit, 40 hex digits
