@@ -254,7 +254,14 @@ if(audio <> Nil) {
 
 		# writes over a file that cannot be replaced, keeping its bytes until the write has worked
 		function : private : WriteOver(path : String, data : Byte[]) ~ Bool {
-			old := File->Exists(path) ? FileReader->ReadBinaryFile(path) : Nil;
+			old : Byte[];
+			if(File->Exists(path)) {
+				old := FileReader->ReadBinaryFile(path);
+				# what cannot be read could not be put back, so it is not written over
+				if(old = Nil) {
+					return false;
+				};
+			};
 			if(FileWriter->WriteFile(path, data)) {
 				return true;
 			};

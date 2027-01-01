@@ -2234,7 +2234,8 @@ each(entry in cache->List()) {
 		that names it. Refused, with nothing removed, when the snapshot has no manifest or a
 		damaged one; when it holds a file the manifest does not list, or a link to a folder (the
 		reason names them); when a folder of the repository that would be gone through is a
-		link; when a folder of the snapshot cannot be read or written, so what is in it cannot be
+		link; when a file of the snapshot is protected or another user's, or a folder of it cannot
+		be read or written, so what is in it cannot be
 		deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
 		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
 		refusal. A snapshot that holds no file and has no manifest, as a download that failed
@@ -2319,6 +2320,14 @@ each(entry in cache->List()) {
 				PutBack(aside, snapshot);
 				return false;
 			};
+			# a folder that takes files may still not give one up: another user's, or a protected one
+			pinned := Pinned(aside);
+			if(pinned <> Nil) {
+				name := pinned->SubString(aside->Size(), pinned->Size() - aside->Size());
+				@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: '{$snapshot}{$name}' cannot be deleted, as it is protected or another user's";
+				PutBack(aside, snapshot);
+				return false;
+			};
 			# the refs first: no ref is left naming a snapshot that is not there
 			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit)) {
 				PutBack(aside, snapshot);
@@ -2355,6 +2364,32 @@ each(entry in cache->List()) {
 					if(stuck <> Nil) {
 						return stuck;
 					};
+				};
+			};
+			return Nil;
+		}
+
+		# the first file in 'folder' or below it that cannot be renamed, so cannot be deleted; Nil
+		# when none. Each is renamed and renamed back, under a short name for Windows' path limit
+		method : Pinned(folder : String) ~ String {
+			names := Directory->List(folder);
+			each(i : names) {
+				path := HubClient->Join(folder, names[i]);
+				if(Directory->Exists(path)) {
+					if(SymbolicLink->Location(path) = Nil) {
+						inside := Pinned(path);
+						if(inside <> Nil) {
+							return inside;
+						};
+					};
+				}
+				else {
+					number := Int->Random(1000000000);
+					probe := HubClient->Join(folder, "{$number}.rm");
+					if(<>File->Rename(path, probe)) {
+						return path;
+					};
+					File->Rename(probe, path);
 				};
 			};
 			return Nil;

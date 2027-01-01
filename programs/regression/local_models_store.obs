@@ -1537,6 +1537,18 @@ class LocalModelsStore {
 			SetReadable(folder, true);
 			"  SKIPPED: a folder could not be made unreadable, as for root"->PrintLine();
 		};
+		# a file that cannot be deleted in a folder that takes files, as another user's in a shared one
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			pinned := "{$folder}/model.onnx"->ReplaceAll("/", "\\");
+			parent := folder->ReplaceAll("/", "\\");
+			Runtime->Command("icacls \"{$pinned}\" /deny *S-1-1-0:(DE) > nul");
+			Runtime->Command("icacls \"{$parent}\" /deny *S-1-1-0:(DC) > nul");
+			Check("pinned: not removed, and said which file", <>cache->Remove("lock-org/model", Repo->First())
+				& Says(cache->GetError(), "cannot be deleted") & Says(cache->GetError(), "nothing was changed"));
+			Check("pinned: the refs and the manifest are as they were", cache->Verify("lock-org/model", Repo->First()));
+			Runtime->Command("icacls \"{$parent}\" /remove:d *S-1-1-0 > nul");
+			Runtime->Command("icacls \"{$pinned}\" /remove:d *S-1-1-0 > nul");
+		};
 		Check("stuck: writable again, it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
 	}
 

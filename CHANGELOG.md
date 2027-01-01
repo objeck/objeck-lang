@@ -1220,7 +1220,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`VoiceReply->Save` and `AiAudio->Save` keep the old file until the new one is whole.** The sound is written
   beside the file and renamed over it, so a write that fails, as on a full disk, leaves the old recording and no
   partial file. A link and an empty file are written in place, as before; so are a file another program holds
-  open and one in a folder that takes no new file, and there the old bytes are put back if the write fails.
+  open and one in a folder that takes no new file, and there the old bytes are put back if the write fails; a
+  file that cannot be read, so could not be put back, is not written over.
 - **`ObjectDetector` ("yolo-v8") and `PoseEstimator` ("yolo-v8-pose") leave out a box or person whose score
   equals the threshold,** as Ultralytics does.
 - **`TextGenerator` finds `onnx/model_q4.onnx` without the `model` setting,** when a folder has no other graph.
@@ -1233,7 +1234,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`FaceSession->Recognize` refuses a recognizer that does not give ArcFace's 512 numbers;** one that gave 128
   was returned as a face's embedding.
 - **Model store and cache:** `ModelCache->Remove` removes nothing, and says why, when a folder of the snapshot
-  cannot be read or written, rather than stopping halfway; a lock entry with another size than the file leaves nothing
+  cannot be read or written or a file in it cannot be deleted, rather than stopping halfway; a lock entry with another size than the file leaves nothing
   cached; a cache folder given as `\\?\C:\...` is used as `C:\...`; and on Windows a locked settings file in
   another letter case, such as `Generation_Config.json`, is no longer refused as unlocked.
 - **A negative `AgentBudget` or `AgentScope` limit ends the run with an error,** before any model call. It meant

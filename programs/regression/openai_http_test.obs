@@ -2235,6 +2235,7 @@ class OpenAiHttpTest {
 		limited->GetOptions()->SetMaxTokens(20);
 		PushEvents(heard + used + expires + done);
 		Says("one that used its whole limit was cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
+		Says("and ParseStream says so of the same events", Read(limited->ParseStream(Q(heard + used + expires + done)))->GetStopReason(), "length");
 		PushEvents(heard + expires + done);
 		Says("with a limit and no usage it may have been cut", Read(limited->Stream("hi"))->GetStopReason(), "length");
 		limited := Chat();
