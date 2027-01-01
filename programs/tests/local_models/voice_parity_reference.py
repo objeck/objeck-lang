@@ -6,7 +6,9 @@ Runtime, as transformers.js generate() runs them, with the seeded noise of voice
   python -I voice_parity_reference.py <model folder> <reference folder> [<threads>]
 
 It needs numpy, onnxruntime and tokenizers. The audio it writes depends on the ONNX Runtime
-version and the thread count, so make it with the ones the library under test uses. Set
+version and the thread count, so make it with the ones the library under test uses. It is the
+decoder's own, with no fade-in: for a model whose fade_in_duration is not 0 the first samples
+differ from the library's. Set
 VOICE_ORT_PATH to a folder holding another onnxruntime package to use that one instead.
 """
 import sys, os, json, math, time, struct

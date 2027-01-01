@@ -1228,7 +1228,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   partial file. **Where no new file can be made beside it,** as in a folder you may not write to, `Save` now
   returns false rather than write over the old file, as 2026.12.0 did. A link and an empty file are written in
   place, as before; so are a link's target and a file another program holds open, whose old bytes are written
-  back if the write fails.
+  back if the write fails; when writing them back fails too, the file is left cut short.
 - **`ObjectDetector` ("yolo-v8") and `PoseEstimator` ("yolo-v8-pose") leave out a box or person whose score
   equals the threshold,** as Ultralytics does.
 - **`TextGenerator` finds `onnx/model_q4.onnx` without the `model` setting,** when a folder has no other graph.

@@ -1261,7 +1261,10 @@ bundle API.LocalModels {
 
 		#~
 		Writes the audio to a WAV file. A file that is there is replaced once the new one is whole, so a write
-		that fails, as on a full disk, leaves it as it was and leaves no partial file.
+		that fails, as on a full disk, leaves it as it was and leaves no partial file. A link's target, and a file another
+		program holds open, are written in place: what was there is written back if that fails, and the file
+		is left cut short when writing it back fails too. Where no new file can be made beside the old one,
+		nothing is written.
 		@param path the file
 		@return true when it was written
 		~#

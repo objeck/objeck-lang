@@ -187,7 +187,10 @@ if(audio <> Nil) {
 		#~
 		Writes the sound to a file: a WAV file as ToWav gives it, raw samples as a WAV file when the name
 		ends in ".wav", and anything else as it is. A file that is there is replaced once the new one is whole, so
-		a write that fails, as on a full disk, leaves it as it was
+		a write that fails, as on a full disk, leaves it as it was. A link's target, and a file another
+		program holds open, are written in place: what was there is written back if that fails, and the file
+		is left cut short when writing it back fails too. Where no new file can be made beside the old one,
+		nothing is written
 		@param path the file
 		@return true when it was written
 		~#
