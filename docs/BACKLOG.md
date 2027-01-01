@@ -69,7 +69,6 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A clip of a few samples at a rate MP3 does not have (4 stereo frames at 96000 Hz) declares more playable samples in its tag than it was given: the delay and padding LAME reports are copied as they are | The clip plays a fraction of a millisecond long (8 samples where 2 were due, at 48000 Hz) | None needed |
-| On Windows, `AiAudio->Save` and `VoiceReply->Save` to a path close to 260 characters write the old file in place, as the temporary file's name is longer (read from the code, not tried) | A failed write can then lose the old recording, as in 2026.12.0 | Save to a shorter path |
 
 ## Model cache
 

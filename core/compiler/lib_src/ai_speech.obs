@@ -208,7 +208,7 @@ if(audio <> Nil) {
 		# The new file is written beside the one it replaces and renamed over it, so a write that fails, as
 		# on a full disk, leaves what was there. It is written in place for a link, an empty file or a
 		# device, and when a rename cannot do it: the folder takes no new file, or a program that has the
-		# old one open does not let it be replaced
+		# old one open does not let it be replaced; what was there is then put back if the write fails
 		function : private : Replace(path : String, data : Byte[]) ~ Bool {
 			if(data = Nil | path->StartsWith("/dev/") | SymbolicLink->Location(path) <> Nil) {
 				return FileWriter->WriteFile(path, data);
@@ -239,7 +239,7 @@ if(audio <> Nil) {
 					File->Delete(part);
 					return false;
 				};
-				return FileWriter->WriteFile(path, data);
+				return WriteOver(path, data);
 			};
 			if(<>FileWriter->WriteFile(part, data)) {
 				File->Delete(part);
@@ -249,7 +249,19 @@ if(audio <> Nil) {
 				return true;
 			};
 			File->Delete(part);
-			return FileWriter->WriteFile(path, data);
+			return WriteOver(path, data);
+		}
+
+		# writes over a file that cannot be replaced, keeping its bytes until the write has worked
+		function : private : WriteOver(path : String, data : Byte[]) ~ Bool {
+			old := File->Exists(path) ? FileReader->ReadBinaryFile(path) : Nil;
+			if(FileWriter->WriteFile(path, data)) {
+				return true;
+			};
+			if(old <> Nil) {
+				FileWriter->WriteFile(path, old);
+			};
+			return false;
 		}
 
 		#~

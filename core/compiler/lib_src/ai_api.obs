@@ -13659,7 +13659,8 @@ reply := stream->GetReply();
 			left := Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int);
 			line := ReadLine();
 			while(line <> Nil) {
-				left -= line->Size() + 1;
+				bytes := line->ToByteArray();
+				left -= bytes->Size() + 1;
 				if(left < 0) {
 					return "the body did not end within 8388608 bytes of the end of the reply";
 				};

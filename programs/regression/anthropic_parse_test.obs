@@ -824,6 +824,18 @@ class AnthropicParseTest {
     };
     reply := Model()->ParseStream("{$whole}{$comments}")->GetReply();
     Check("1 MiB of comments after message_stop is read", reply->IsOk() & Same(reply->GetText(), "Hi"));
+    # the limit is in bytes, so comments of two-byte characters reach it with half as many
+    wide := String->New(": ");
+    each(i : 4096) {
+      wide->Append('\u00e9');
+    };
+    wide->Append('\n');
+    stuffed := String->New(whole);
+    each(i : 1536) {
+      stuffed->Append(wide);
+    };
+    reply := Model()->ParseStream(stuffed)->GetReply();
+    Check("12 MiB of comments in two-byte characters is not read", <>reply->IsOk());
     more := String->New(whole);
     each(i : 9) {
       more->Append(comments);

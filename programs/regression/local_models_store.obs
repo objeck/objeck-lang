@@ -53,6 +53,13 @@ class Served {
 }
 
 class Repo {
+	# true to leave config.json's size out of the Hub's answer
+	@bare : static : Bool;
+
+	function : Bare(on : Bool) ~ Nil {
+		@bare := on;
+	}
+
 	function : First() ~ String {
 		return "1111111111111111111111111111111111111111";
 	}
@@ -222,6 +229,9 @@ class Repo {
 		json += "{\"rfilename\": \"cpu/Generation_Config.json\", \"size\": 12, \"blobId\": \"436307086f8f54e0efb0329fd9aa1a16f97c3e40\"}, ";
 		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
 		json += "]}";
+		if(@bare) {
+			json := json->ReplaceAll("\"size\": 22, ", "");
+		};
 		return json;
 	}
 }
@@ -1459,6 +1469,13 @@ class LocalModelsStore {
 			& Says(store->GetError(), "22 bytes, not 23"));
 		snapshot := Snapshot("sized_fresh");
 		Check("size: and the file is not cached", <>File->Exists("{$snapshot}/cpu/config.json"));
+
+		Repo->Bare(true);
+		again := ModelStore->New(path, Hub("sized_bare"));
+		Check("size: nor when the Hub gives no size", again->Fetch("m") = Nil & Says(again->GetError(), "22 bytes, not 23"));
+		bare := Snapshot("sized_bare");
+		Check("size: and nothing is cached then either", <>File->Exists("{$bare}/cpu/config.json"));
+		Repo->Bare(false);
 	}
 
 	# Windows opens a settings file whatever the case of its name: the lock file's word for it holds
@@ -1502,12 +1519,41 @@ class LocalModelsStore {
 			return;
 		};
 		Check("stuck: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
-			& Says(cache->GetError(), "cannot be written") & Says(cache->GetError(), "nothing was changed"));
+			& Says(cache->GetError(), "cannot be read or written") & Says(cache->GetError(), "nothing was changed"));
 		Check("stuck: every file is where it was", File->Exists("{$snapshot}/model.onnx"));
 		Check("stuck: the folder's too", File->Exists("{$folder}/model.onnx") & File->Exists("{$folder}/config.json"));
 		SetWritable(folder, true);
 		Check("stuck: the model is still listed as recorded", cache->Verify("lock-org/model", Repo->First()));
+		# a folder that cannot be read lists as empty, and must not pass for empty
+		SetReadable(folder, false);
+		listed := Directory->List(folder);
+		if(listed->Size() = 0) {
+			Check("unreadable: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
+				& Says(cache->GetError(), "cannot be read or written") & Says(cache->GetError(), "nothing was changed"));
+			SetReadable(folder, true);
+			Check("unreadable: and the model is as it was", cache->Verify("lock-org/model", Repo->First()));
+		}
+		else {
+			SetReadable(folder, true);
+			"  SKIPPED: a folder could not be made unreadable, as for root"->PrintLine();
+		};
 		Check("stuck: writable again, it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
+	}
+
+	method : SetReadable(folder : String, readable : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			path := folder->ReplaceAll("/", "\\");
+			if(readable) {
+				Runtime->Command("icacls \"{$path}\" /remove:d *S-1-1-0 > nul");
+			}
+			else {
+				Runtime->Command("icacls \"{$path}\" /deny *S-1-1-0:(RD) > nul");
+			};
+		}
+		else {
+			mode := readable ? "755" : "000";
+			Runtime->Command("chmod {$mode} '{$folder}'");
+		};
 	}
 
 	# a folder that takes no new file and gives up none of the files in it

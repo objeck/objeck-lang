@@ -835,6 +835,16 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				File->Delete(partial);
 				return Nil;
 			};
+			if(@locked_sizes <> Nil) {
+				wanted := @locked_sizes->Find("{$commit}/{$name}");
+				if(wanted <> Nil) {
+					if(wanted->Get() <> got_size) {
+						@error := "'{$name}' from '{$repo}' differs from the lock file: it is {$got_size} bytes, not {$(wanted->Get())}";
+						File->Delete(partial);
+						return Nil;
+					};
+				};
+			};
 			# the rename below keeps the time, so it is that of the file kept
 			time := ModifiedAt(partial);
 			read_at := CacheTime(mark);

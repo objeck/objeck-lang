@@ -2234,7 +2234,7 @@ each(entry in cache->List()) {
 		that names it. Refused, with nothing removed, when the snapshot has no manifest or a
 		damaged one; when it holds a file the manifest does not list, or a link to a folder (the
 		reason names them); when a folder of the repository that would be gone through is a
-		link; when a folder of the snapshot cannot be written, so what is in it cannot be
+		link; when a folder of the snapshot cannot be read or written, so what is in it cannot be
 		deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
 		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
 		refusal. A snapshot that holds no file and has no manifest, as a download that failed
@@ -2262,7 +2262,7 @@ each(entry in cache->List()) {
 			# looked at before anything moves: deleting would stop there, with the rest gone
 			stuck := Unwritable(snapshot);
 			if(stuck <> Nil) {
-				@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: '{$stuck}' cannot be written, so what is in it cannot be deleted. Make it writable, then remove it";
+				@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: '{$stuck}' cannot be read or written, so what is in it cannot be deleted. Allow both, then remove it";
 				return false;
 			};
 			path := HubManifest->PathOf(repo_dir, commit);
@@ -2335,12 +2335,18 @@ each(entry in cache->List()) {
 			return true;
 		}
 
-		# the first folder of these, 'folder' or one below it, that holds something and takes no new
-		# file, so may not give up what it holds; Nil when none. A link to a folder is not followed
+		# the first folder of these, 'folder' or one below it, that takes no new file or cannot be
+		# read, so may not give up what it holds; Nil when none. A link to a folder is not followed
 		method : Unwritable(folder : String) ~ String {
+			probe := HubClient->TempName(HubClient->Join(folder, "x"), "writable");
+			if(probe = Nil) {
+				return folder;
+			};
+			# a folder that cannot be read lists as empty, without even the file just made
 			names := Directory->List(folder);
+			File->Delete(probe);
 			if(names->Size() = 0) {
-				return Nil;
+				return folder;
 			};
 			each(i : names) {
 				path := HubClient->Join(folder, names[i]);
@@ -2351,11 +2357,6 @@ each(entry in cache->List()) {
 					};
 				};
 			};
-			probe := HubClient->TempName(HubClient->Join(folder, "x"), "writable");
-			if(probe = Nil) {
-				return folder;
-			};
-			File->Delete(probe);
 			return Nil;
 		}
 
