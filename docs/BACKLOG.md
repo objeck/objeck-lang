@@ -81,6 +81,7 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | There is no adapter for Google's `gemini-transcribe-1` speech recognition model; `GeminiTranscriber` asks a chat model to transcribe | The words of a Gemini transcript can be reworded, and it has no timestamps | Transcribe with OpenAI, Ollama or `LocalTranscriber` |
+| `AiAudio->Save` and `VoiceReply->Save` write through a link, and over a file another program holds open, then write the old bytes back if that fails. If writing them back fails too, as under a file size limit below the old file's size, the recording is cut short | Only when two writes to the same file fail in a row | Save to a new name |
 
 ## AI models (`API.AI`)
 
@@ -148,7 +149,6 @@ goes on. Remove an entry in the change that fixes it.
 | `ai_model_real.obs` checks the folder's sampling defaults in the request the log records, not in the generator's own draws | A generator that drew with other settings than the request says would pass it | The decoder tests in `local_models_ai_model.obs` check the draws themselves |
 | `SetChatTemplate` while a logged call on the same `LocalTextModel` is under way on another thread can come between the log taking the settings and the prompt being rendered | The call is recorded under the earlier template's hash, and a replay with that template returns its reply | Set a template before sharing the model |
 | A chat template that writes the clock to the second (`strftime_now("%S")`) can differ between `LocalTextModel`'s two renders of a conversation | A call that crosses a second is refused as if the template had changed a message | Set a template without the seconds, or send the call again |
-| `ai_model_real.obs` compares a streamed reply's text, usage and stop reason, not how many pieces it came in | A stream that held the whole reply back would pass it | The decoder tests in `local_models_ai_model.obs` require several pieces |
 | `ep` `coreml` in a build of `libobjk_onnx` without CoreML, beside an ONNX Runtime that offers it, opens the session without CoreML | It runs on the cpu, and `GetSettings` and a log name `coreml` | Use a CoreML build, or name `cpu` |
 | `LocalTextModel` takes a `</think>` that starts a line of an earlier answer for the end of its reasoning, also when the answer only quotes it there | A template that cuts reasoning leaves out what came before it, and the call is not refused | Keep a quoted tag off the start of a line |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
@@ -233,7 +233,6 @@ goes on. Remove an entry in the change that fixes it.
 | A seed gives the same audio only on the same ONNX Runtime version and thread count: the noise is the same everywhere, the runtime's arithmetic is not (1 step of 16-bit PCM between thread counts, up to 32 between 1.22.1 and 1.32.0) | Audio that is equal to the ear and not to the byte | Compare with a tolerance |
 | The decoder's working memory grows with the sentence (the process peaks near 1.5 GB for 40 seconds of speech on Phonon 31M), and after a long sentence the runtime's arena can keep it until the next sentence or the close. It does not add up from sentence to sentence | A process that spoke one very long sentence stays large until it speaks again | Speak sentence by sentence; pass a frame limit for text that is not split |
 | `VoiceSynthesizer` returns the audio of a whole text at once | The first sound waits for the last sentence | Speak a sentence at a time |
-| `voice_parity.obs` needs a downloaded model and reference audio made outside the repository; the script that makes the reference is not in it | The parity numbers cannot be reproduced from the repository alone | Add the reference script with stage V6 |
 
 ## Generic cast check tests
 

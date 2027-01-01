@@ -2,6 +2,7 @@
 VoiceSynthesizer against Phonon 31M run by ONNX Runtime in Python, on a downloaded model
 folder. Not part of the regression suite, which needs no download:
 
+  python -I voice_parity_reference.py <model folder> <reference folder>
   obc -src voice_parity.obs -lib cipher,collect,xml,json,@local_models -dest voice_parity.obe
   obr voice_parity.obe <model folder> <reference folder> [<folder for WAV files>]
 

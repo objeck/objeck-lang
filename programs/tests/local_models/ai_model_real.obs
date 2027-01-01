@@ -156,7 +156,9 @@ class AiModelReal {
 			whole := stream->GetReply();
 			stream->Close();
 			written += reply->GetOutputTokens();
-			if(<>whole->IsOk() | pieces < 1 | <>streamed->Equals(reply->GetText()) | <>whole->GetText()->Equals(reply->GetText())) {
+			# a reply of some length comes in pieces as it is written, not all at the end
+			few := reply->GetOutputTokens() > 8 & pieces < 3;
+			if(<>whole->IsOk() | pieces < 1 | few | <>streamed->Equals(reply->GetText()) | <>whole->GetText()->Equals(reply->GetText())) {
 				differs->Append(" stream");
 			}
 			else if(<>whole->GetStopReason()->Equals(reply->GetStopReason()) |

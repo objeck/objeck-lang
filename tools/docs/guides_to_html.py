@@ -674,7 +674,12 @@ def latest_release():
     if not m:
         sys.exit("cannot read the newest release from CHANGELOG.md")
     picks = []
-    for sect in ("Performance", "Security", "Changed", "Added", "Fixed"):
+    # a release that names its highlights shows those, the first three
+    hm = re.search(r"^### Highlights\s*$(.*?)(?=^### |\Z)", m.group(3), re.M | re.S)
+    if hm:
+        bold = re.findall(r"^- \*\*(.+?)\*\*", hm.group(1), re.M)
+        picks = [("New", re.sub(r"`([^`]*)`", r"\1", b).strip().rstrip(".:")) for b in bold[:3]]
+    for sect in () if picks else ("Performance", "Security", "Changed", "Added", "Fixed"):
         sm = re.search(r"^### %s\s*$(.*?)(?=^### |\Z)" % sect, m.group(3), re.M | re.S)
         if not sm:
             continue

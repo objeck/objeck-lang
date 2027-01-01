@@ -26043,6 +26043,15 @@ model->Generate(request)->GetText()->PrintLine();
 				@bounded := true;
 				@sse->Ended();
 				@body->Bound();
+				# a recording is read already: what follows its answer is held to the same limit, [DONE] or not
+				if(@opened = Nil & <>Late()) {
+					unread := @body->GetUnread();
+					bytes := unread->ToByteArray();
+					if(bytes->Size() > Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int)) {
+						@error := "the body did not end within 8388608 bytes of the end of the reply";
+						End();
+					};
+				};
 			};
 		}
 

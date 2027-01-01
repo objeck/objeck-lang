@@ -2357,7 +2357,13 @@ each(entry in cache->List()) {
 				PutBack(aside, snapshot);
 				return false;
 			};
-			File->Delete(path);
+			# one that another program opened since it was tried above
+			if(File->Exists(path)) {
+				if(<>File->Delete(path)) {
+					@error := "'{$repo}' at {$commit} is removed, but its manifest '{$path}' could not be deleted";
+					return false;
+				};
+			};
 			return true;
 		}
 

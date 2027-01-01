@@ -884,6 +884,7 @@ class GeminiHttpTest {
 		TestBrokenAndBlocked();
 		TestReplayedArguments();
 		TestBrokenOfTwo();
+		TestRecordedTail();
 		TestRecordedOfTwo();
 		# its keys stay secrets for the rest of the run, so it is the last
 		TestProtocolWords();
@@ -4299,6 +4300,29 @@ class GeminiHttpTest {
 		Broken("held open", reply, "MALFORMED_RESPONSE");
 		Check("held open: not waited for", elapsed < 4.0);
 		System.Concurrency.Thread->Sleep(4000);
+	}
+
+	# what follows the answer of a recording is limited as a connection's is
+	function : TestRecordedTail() ~ Nil {
+		"-- a recorded stream with a long tail and no end mark"->PrintLine();
+		answer := J(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'ok'}]},'finishReason':'STOP'}]}"));
+		comment := String->New(":");
+		each(i : 1022) {
+			comment->Append('x');
+		};
+		comment->Append('\n');
+		short := String->New(answer);
+		each(i : 1000) {
+			short->Append(comment);
+		};
+		reply := Got(Gem("test-key")->ParseStream(short));
+		Check("recorded: 1 MiB of comments after the answer is read", reply->IsOk());
+		long := String->New(answer);
+		each(i : 9000) {
+			long->Append(comment);
+		};
+		reply := Got(Gem("test-key")->ParseStream(long));
+		Check("recorded: 9 MiB after the answer, with no [DONE], is not read", <>reply->IsOk());
 	}
 
 	# a recording does not say how many answers were asked for

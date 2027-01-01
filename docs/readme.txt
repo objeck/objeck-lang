@@ -1,4 +1,4 @@
-v2026.12.1 (Unreleased)
+v2026.12.1 (2027-01-01)
 ===
 Objeck gains one API for AI models, local ONNX models, probabilistic programs as syntax and record and replay for agents; no API key goes over a TLS connection the VM does not verify; and generics, overloads, JSON parsing and the AI libraries are stricter or changed, so check your code.
 

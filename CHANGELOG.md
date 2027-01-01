@@ -2,7 +2,13 @@
 
 All notable changes to Objeck will be documented in this file.
 
-## [v2026.12.1] - Unreleased
+## [v2026.12.1] - 2027-01-01
+
+### Highlights
+
+- **One API for every AI model:** Claude, OpenAI, Gemini, Ollama and models on your machine.
+- **Local models with ONNX Runtime:** text, vision and speech.
+- **Probabilistic programs as syntax, and record and replay for agents.**
 
 ### Breaking changes
 
@@ -1221,8 +1227,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   beside the file and renamed over it, so a write that fails, as on a full disk, leaves the old recording and no
   partial file. **Where no new file can be made beside it,** as in a folder you may not write to, `Save` now
   returns false rather than write over the old file, as 2026.12.0 did. A link and an empty file are written in
-  place, as before; so are a link's target and a file another program holds open, whose old bytes are put back
-  if the write fails.
+  place, as before; so are a link's target and a file another program holds open, whose old bytes are written
+  back if the write fails.
 - **`ObjectDetector` ("yolo-v8") and `PoseEstimator` ("yolo-v8-pose") leave out a box or person whose score
   equals the threshold,** as Ultralytics does.
 - **`TextGenerator` finds `onnx/model_q4.onnx` without the `model` setting,** when a folder has no other graph.
@@ -1236,7 +1242,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   was returned as a face's embedding.
 - **Model store and cache:** `ModelCache->Remove` removes nothing, and says why, when a folder of the snapshot
   cannot be read or written, a file in it or its manifest cannot be deleted, or a ref cannot be read, and keeps the model listed when some of its
-  files still could not be deleted, rather than stopping halfway; a lock entry with another size than the file leaves nothing
+  files still could not be deleted, rather than stopping halfway, and says so when only the manifest stayed; a lock entry with another size than the file leaves nothing
   cached; a cache folder given as `\\?\C:\...` is used as `C:\...`; and on Windows a locked settings file in
   another letter case, such as `Generation_Config.json`, is no longer refused as unlocked.
 - **A negative `AgentBudget` or `AgentScope` limit ends the run with an error,** before any model call. It meant
@@ -1249,7 +1255,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`VoiceSynthesizer` no longer ends a sentence at "Dr.", "St." and other abbreviations** before a small
   letter.
 - **An 8-bit WAV of unstated length** (written to a pipe) no longer has its padding byte read as a sample.
-- **Every `ParseStream` refuses more than 8 MiB after the end of a reply,** as a live stream does.
+- **Every `ParseStream` refuses more than 8 MiB after the end of a reply,** as a live stream does; a Gemini
+  recording needs no `[DONE]` for it.
 - **A call hands out a copy of the reply your model returns,** so a model that returns the same `AiReply` object
   twice no longer changes the first reply's schema to the later request's. The object your model holds is left
   as it was.
