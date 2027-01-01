@@ -1549,7 +1549,42 @@ class LocalModelsStore {
 			Runtime->Command("icacls \"{$parent}\" /remove:d *S-1-1-0 > nul");
 			Runtime->Command("icacls \"{$pinned}\" /remove:d *S-1-1-0 > nul");
 		};
+		# a ref that cannot be read may name this snapshot
+		ref := "{$snapshot}/../../refs/main";
+		SetReadable(ref, false);
+		if(FileReader->ReadFile(ref) = Nil) {
+			Check("ref: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
+				& Says(cache->GetError(), "cannot read the ref"));
+		};
+		SetReadable(ref, true);
+		Check("ref: and the model is as it was", cache->Verify("lock-org/model", Repo->First()));
+		# a manifest that cannot be deleted would be left behind
+		manifests := "{$snapshot}/../../manifests";
+		commit := Repo->First();
+		SetDeletable(manifests, "{$commit}.json", false);
+		Check("manifest: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
+			& Says(cache->GetError(), "its manifest") & Says(cache->GetError(), "nothing was changed"));
+		SetDeletable(manifests, "{$commit}.json", true);
+		Check("manifest: and the model is as it was", cache->Verify("lock-org/model", Repo->First()));
 		Check("stuck: writable again, it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
+	}
+
+	method : SetDeletable(folder : String, name : String, deletable : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			path := folder->ReplaceAll("/", "\\");
+			if(deletable) {
+				Runtime->Command("icacls \"{$path}\" /remove:d *S-1-1-0 > nul");
+				Runtime->Command("icacls \"{$path}\\{$name}\" /remove:d *S-1-1-0 > nul");
+			}
+			else {
+				Runtime->Command("icacls \"{$path}\\{$name}\" /deny *S-1-1-0:(DE) > nul");
+				Runtime->Command("icacls \"{$path}\" /deny *S-1-1-0:(DC) > nul");
+			};
+		}
+		else {
+			mode := deletable ? "u+w" : "a-w";
+			Runtime->Command("chmod {$mode} '{$folder}'");
+		};
 	}
 
 	method : SetReadable(folder : String, readable : Bool) ~ Nil {

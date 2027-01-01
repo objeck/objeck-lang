@@ -2328,6 +2328,17 @@ each(entry in cache->List()) {
 				PutBack(aside, snapshot);
 				return false;
 			};
+			# the manifest is deleted last, so it is tried for that now, as the files were
+			if(File->Exists(path)) {
+				number := Int->Random(1000000000);
+				probe := HubClient->Join(HubClient->Join(repo_dir, "manifests"), "{$number}.rm");
+				if(<>File->Rename(path, probe)) {
+					@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: its manifest '{$path}' cannot be deleted";
+					PutBack(aside, snapshot);
+					return false;
+				};
+				File->Rename(probe, path);
+			};
 			# the refs first: no ref is left naming a snapshot that is not there
 			gone := Vector->New()<String>;
 			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit, gone)) {
@@ -2641,7 +2652,15 @@ each(entry in cache->List()) {
 			each(file in files) {
 				path := HubClient->Join(folder, file);
 				text := FileReader->ReadFile(path);
-				if(text <> Nil & text->Trim()->Equals(commit)) {
+				if(text = Nil) {
+					@error := "cannot read the ref '{$path}', so it is not known what it names";
+					# those already removed are written back
+					each(ref in gone) {
+						HubClient->WriteText(ref, commit);
+					};
+					return false;
+				};
+				if(text->Trim()->Equals(commit)) {
 					if(<>File->Delete(path)) {
 						@error := "cannot remove the ref '{$path}'";
 						# those already removed are written back

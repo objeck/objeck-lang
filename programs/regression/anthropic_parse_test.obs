@@ -836,6 +836,19 @@ class AnthropicParseTest {
     };
     reply := Model()->ParseStream(stuffed)->GetReply();
     Check("12 MiB of comments in two-byte characters is not read", <>reply->IsOk());
+    # a CR LF ending is two bytes of the limit
+    windows := String->New(":");
+    each(i : 1022) {
+      windows->Append('x');
+    };
+    windows->Append('\r');
+    windows->Append('\n');
+    stuffed := String->New(whole);
+    each(i : 8191) {
+      stuffed->Append(windows);
+    };
+    reply := Model()->ParseStream(stuffed)->GetReply();
+    Check("8 MiB of comments ending CR LF is not read", <>reply->IsOk());
     more := String->New(whole);
     each(i : 9) {
       more->Append(comments);

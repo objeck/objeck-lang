@@ -13558,6 +13558,7 @@ reply := stream->GetReply();
 		@http : Web.HTTP.HttpStream;
 		@lines : Vector<String>;    # of a recorded body, which has no connection
 		@line : Int;
+		@ends : Vector<IntRef>;   # how many characters ended each of a text's lines
 		@policy : Web.HTTP.TailPolicy;   # what may follow the reply, when it is not a ping alone
 
 		New(http : Web.HTTP.HttpStream) {
@@ -13568,6 +13569,7 @@ reply := stream->GetReply();
 		# a text's lines, without their endings (LF, CR LF or CR)
 		New(text : String) {
 			@lines := Vector->New()<String>;
+			@ends := Vector->New()<IntRef>;
 			if(text <> Nil) {
 				line := String->New();
 				size := text->Size();
@@ -13577,11 +13579,14 @@ reply := stream->GetReply();
 					if(c = '\n' | c = '\r') {
 						@lines->AddBack(line);
 						line := String->New();
+						ending := 1;
 						if(c = '\r' & i + 1 < size) {
 							if(text->Get(i + 1) = '\n') {
 								i += 1;
+								ending := 2;
 							};
 						};
+						@ends->AddBack(ending);
 					}
 					else {
 						line->Append(c);
@@ -13590,6 +13595,7 @@ reply := stream->GetReply();
 				};
 				if(line->Size() > 0) {
 					@lines->AddBack(line);
+					@ends->AddBack(0);
 				};
 			};
 		}
@@ -13660,7 +13666,8 @@ reply := stream->GetReply();
 			line := ReadLine();
 			while(line <> Nil) {
 				bytes := line->ToByteArray();
-				left -= bytes->Size() + 1;
+				ending := @ends->Get(@line - 1);
+				left -= bytes->Size() + ending->Get();
 				if(left < 0) {
 					return "the body did not end within 8388608 bytes of the end of the reply";
 				};

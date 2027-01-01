@@ -211,7 +211,7 @@ if(audio <> Nil) {
 		# has the old one open does not let it be renamed over; what was there is then put back if the
 		# write fails
 		function : private : Replace(path : String, data : Byte[]) ~ Bool {
-			if(data = Nil | path->StartsWith("/dev/") | SymbolicLink->Location(path) <> Nil) {
+			if(data = Nil | path->StartsWith("/dev/")) {
 				return FileWriter->WriteFile(path, data);
 			};
 
@@ -219,6 +219,10 @@ if(audio <> Nil) {
 			if(there) {
 				if(File->Size(path) <= 0) {
 					return FileWriter->WriteFile(path, data);
+				};
+				# written through, so that the link stays one
+				if(SymbolicLink->Location(path) <> Nil) {
+					return WriteOver(path, data);
 				};
 				# one that may not be written is not replaced either; opening to append changes nothing
 				probe := FileWriter->New(path, true);

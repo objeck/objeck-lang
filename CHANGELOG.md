@@ -1221,7 +1221,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   beside the file and renamed over it, so a write that fails, as on a full disk, leaves the old recording and no
   partial file. **Where no new file can be made beside it,** as in a folder you may not write to, `Save` now
   returns false rather than write over the old file, as 2026.12.0 did. A link and an empty file are written in
-  place, as before; so is a file another program holds open, whose old bytes are put back if the write fails.
+  place, as before; so are a link's target and a file another program holds open, whose old bytes are put back
+  if the write fails.
 - **`ObjectDetector` ("yolo-v8") and `PoseEstimator` ("yolo-v8-pose") leave out a box or person whose score
   equals the threshold,** as Ultralytics does.
 - **`TextGenerator` finds `onnx/model_q4.onnx` without the `model` setting,** when a folder has no other graph.
@@ -1234,7 +1235,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`FaceSession->Recognize` refuses a recognizer that does not give ArcFace's 512 numbers;** one that gave 128
   was returned as a face's embedding.
 - **Model store and cache:** `ModelCache->Remove` removes nothing, and says why, when a folder of the snapshot
-  cannot be read or written or a file in it cannot be deleted, and keeps the model listed when some of its
+  cannot be read or written, a file in it or its manifest cannot be deleted, or a ref cannot be read, and keeps the model listed when some of its
   files still could not be deleted, rather than stopping halfway; a lock entry with another size than the file leaves nothing
   cached; a cache folder given as `\\?\C:\...` is used as `C:\...`; and on Windows a locked settings file in
   another letter case, such as `Generation_Config.json`, is no longer refused as unlocked.
