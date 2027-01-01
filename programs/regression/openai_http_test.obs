@@ -2231,6 +2231,22 @@ class OpenAiHttpTest {
 		Says("its words", reply->GetText(), "Hi");
 		Says("it stopped by itself", reply->GetStopReason(), "end");
 		Says("ParseStream reads it too", Read(Chat()->ParseStream(Q(heard + used + expires + done)))->GetStopReason(), "end");
+		# a recording with its finish reason and no end mark: what follows is limited all the same
+		answer := Q("data: {'id':'c','object':'chat.completion.chunk','model':'m','choices':[{'index':0,'delta':{'role':'assistant','content':'ok'},'finish_reason':'stop'}]}\n\n");
+		comment := String->New(":");
+		each(i : 1022) {
+			comment->Append('x');
+		};
+		comment->Append('\n');
+		tail := String->New(answer);
+		each(i : 1000) {
+			tail->Append(comment);
+		};
+		Check("1 MiB of comments after the answer, with no end mark, is read", Read(Chat()->ParseStream(tail))->IsOk());
+		each(i : 8000) {
+			tail->Append(comment);
+		};
+		Check("9 MiB there is not read", <>Read(Chat()->ParseStream(tail))->IsOk());
 		limited := Chat();
 		limited->GetOptions()->SetMaxTokens(20);
 		PushEvents(heard + used + expires + done);

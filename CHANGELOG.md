@@ -1255,8 +1255,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`VoiceSynthesizer` no longer ends a sentence at "Dr.", "St." and other abbreviations** before a small
   letter.
 - **An 8-bit WAV of unstated length** (written to a pipe) no longer has its padding byte read as a sample.
-- **Every `ParseStream` refuses more than 8 MiB after the end of a reply,** as a live stream does; a Gemini
-  recording needs no `[DONE]` for it.
+- **Every `ParseStream` refuses more than 8 MiB after the end of a reply,** as a live stream does; a Gemini or
+  OpenAI chat recording needs no `[DONE]` for it.
 - **A call hands out a copy of the reply your model returns,** so a model that returns the same `AiReply` object
   twice no longer changes the first reply's schema to the later request's. The object your model holds is left
   as it was.

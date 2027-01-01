@@ -4346,6 +4346,17 @@ class GeminiHttpTest {
 		};
 		reply := Got(Gem("test-key")->ParseStream(crlf));
 		Check("recorded: 8 MiB of comments ending CR LF is not read", <>reply->IsOk());
+
+		# a refused prompt has no answer, and is held to the limit all the same
+		blocked := J(Data("{'promptFeedback':{'blockReason':'SAFETY'}}"));
+		reply := Got(Gem("test-key")->ParseStream(blocked));
+		Check("recorded: a refused prompt is refused", reply->GetKind() = AiStatus->Kind->REFUSED);
+		long := String->New(blocked);
+		each(i : 9000) {
+			long->Append(comment);
+		};
+		reply := Got(Gem("test-key")->ParseStream(long));
+		Check("recorded: 9 MiB after a refused prompt is not read", <>reply->IsOk() & reply->GetKind() <> AiStatus->Kind->REFUSED);
 	}
 
 	# a recording does not say how many answers were asked for
