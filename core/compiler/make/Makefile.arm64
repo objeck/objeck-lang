@@ -13,7 +13,7 @@ LOGGER_PATH=../shared
 EXE=obc
 
 $(EXE): $(SRC) $(OBJ_LIBS)
-	$(CXX) -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz
+	$(CXX) -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz -pthread
 
 % : %.mod
 %.o : %.mod

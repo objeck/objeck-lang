@@ -16,7 +16,7 @@ EXE=sys_obc
 %.o : %.mod
 
 $(EXE): $(SRC) $(OBJ_LIBS)
-	$(CXX) -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz
+	$(CXX) -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz -pthread
 
 %.o: %.cpp
 	$(CXX) $(ARGS) -c $< 

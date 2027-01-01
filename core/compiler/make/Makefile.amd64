@@ -8,7 +8,7 @@ EXE=obc
 %.o : %.mod
 
 $(EXE): $(SRC) $(OBJ_LIBS)
-	$(CXX) -m64 -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz
+	$(CXX) -m64 -flto=auto -o $(EXE) $(SRC) $(OBJ_LIBS) -lz -pthread
 
 %.o: %.cpp
 	$(CXX) -m64 $(ARGS) -c $< 
@@ -18,11 +18,11 @@ sys.a:
 
 # unit test for the control-flow graph: `make cfg_test && ./cfg_test`
 cfg_test: cfg_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS)
-	$(CXX) -m64 -flto=auto -o cfg_test cfg_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS) -lz
+	$(CXX) -m64 -flto=auto -o cfg_test cfg_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS) -lz -pthread
 
 # unit test for the library type-string parser: `make types_test && ./types_test`
 types_test: types_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS)
-	$(CXX) -m64 -flto=auto -o types_test types_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS) -lz
+	$(CXX) -m64 -flto=auto -o types_test types_test.o $(filter-out posix_main.o,$(SRC)) $(OBJ_LIBS) -lz -pthread
 
 # Auto-generated header dependencies (see -MMD -MP in ARGS). Without these make
 # never learned that the objects include ../shared/version.h and friends, so a
