@@ -918,6 +918,22 @@ bundle API.LocalModels {
 			if(chat->Size() < 2) {
 				return true;
 			};
+			if(<>KeepsPlaces(chat, template, false)) {
+				return false;
+			};
+			# A template may move a message's pictures only where there are two or more, and the
+			# first message that has any was given one: a chat with such a message is asked again
+			for(i := 0; i < chat->Size(); i += 1;) {
+				if(chat->GetImageCount(i) > 1) {
+					return KeepsPlaces(chat, template, true);
+				};
+			};
+			return true;
+		}
+
+		# One rendering of that check. With 'several', a message with one picture keeps its
+		# one, and each with more has two or more of its own number
+		method : KeepsPlaces(chat : ChatPrompt, template : ChatTemplate, several : Bool) ~ Bool {
 			marked := ChatPrompt->New();
 			marks := Vector->New()<String>;
 			counts := IntVector->New();
@@ -942,6 +958,9 @@ bundle API.LocalModels {
 				if(chat->GetImageCount(i) > 0) {
 					pictured += 1;
 					count := pictured;
+					if(several) {
+						count := chat->GetImageCount(i) > 1 ? pictured + 1 : 1;
+					};
 				};
 				if(<>role->Equals("system")) {
 					# more than these: no context holds such a conversation
@@ -1081,19 +1100,29 @@ bundle API.LocalModels {
 		~#
 		# The native library holds 2^28 numbers of a sequence's embeddings, the prompt's and the
 		# reply's. A decoder whose rows are so wide that those are fewer tokens than the model's
-		# context has that many for its context, known before any graph is run
+		# context has that many for its context, known before any graph is run. The width is what
+		# the decoder says it takes, else, where it leaves that unsaid, what the embedding graph
+		# says it gives
 		method : public : Limit(context : Int, decoder : Session) ~ Int {
-			spec := decoder->GetModelInfo()->Find("inputs_embeds");
-			if(spec = Nil) {
-				return context;
+			width := EmbeddingWidth(decoder);
+			if(width < 1 & @embedder <> Nil) {
+				width := EmbeddingWidth(@embedder);
 			};
-			shape := spec->GetShape();
-			width := shape->Size() = 3 ? shape[2] : 0;
 			if(width < 1 | 268435456 / Int->Max(width, 1) >= context) {
 				return context;
 			};
 			@note := " (its embeddings, {$width} numbers a token, leave room for no more)";
 			return 268435456 / width;
+		}
+
+		# the width a graph declares for its "inputs_embeds", or 0
+		method : private : EmbeddingWidth(session : Session) ~ Int {
+			spec := session->GetModelInfo()->Find("inputs_embeds");
+			if(spec = Nil) {
+				return 0;
+			};
+			shape := spec->GetShape();
+			return shape->Size() = 3 ? shape[2] : 0;
 		}
 
 		# why the context is less than the model's own, or nothing

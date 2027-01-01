@@ -132,8 +132,9 @@ options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
 		}
 
 		#~
-		Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at
-		the cut, those with the lower ids
+		Sets how many of the likeliest tokens a draw is made from. Every token with the same score
+		as the least likely of them is kept too, as in Hugging Face's transformers, so where scores
+		tie at the cut a draw is made from more
 		@param top_k 0 for no limit
 		@return self
 		~#
@@ -472,6 +473,8 @@ if(stream <> Nil) {
 		@marked : Vector<String>;
 		@tokens : Vector<String>;
 		@places : IntVector;
+		# for each, the characters before it that the decoder strips if nothing follows them
+		@tails : Vector<String>;
 		@reached : String;           # the one of them that Marked found
 		@kept : Int;                 # the held characters that may yet be the start of one
 
@@ -508,6 +511,7 @@ if(stream <> Nil) {
 					@marked := marked;
 					@tokens := Vector->New()<String>;
 					@places := IntVector->New();
+					@tails := Vector->New()<String>;
 				};
 			};
 			@ids := IntVector->New();
@@ -739,7 +743,16 @@ if(stream <> Nil) {
 			if(text = Nil) {
 				return false;
 			};
+			whole := @tokenizer->DecodeKeepingEnd(before);
+			if(whole = Nil) {
+				return false;
+			};
+			tail := "";
+			if(whole->Size() > text->Size() & whole->StartsWith(text)) {
+				tail := whole->SubString(text->Size(), whole->Size() - text->Size());
+			};
 			@places->AddBack(text->Size());
+			@tails->AddBack(tail);
 			@tokens->AddBack(@tokenizer->GetToken(id));
 			return true;
 		}
@@ -752,16 +765,23 @@ if(stream <> Nil) {
 				Unread();
 				return;
 			};
+			# a stop string can spell a character before the token that the decoder strips from
+			# the end of a text; the model wrote it, so it is looked at here
+			kept := rest;
+			tail := @tails->Get(@tails->Size() - 1);
 			if(rest->Size() = 0) {
+				kept := tail;
+			};
+			if(kept->Size() = 0) {
 				return;
 			};
 			held := @pending;
 			@pending := String->New(held);
-			@pending->Append(rest);
+			@pending->Append(kept);
 			there := Marked() >= 0;
 			@pending := held;
 			if(there) {
-				Accept(rest);
+				Accept(kept);
 			};
 		}
 
@@ -802,6 +822,13 @@ if(stream <> Nil) {
 			taken := 0;
 			for(i := index; i < @places->Size(); i += 1;) {
 				place := @places->Get(i) - since;
+				# past the characters that would have been stripped, where the text went on and has them
+				tail := @tails->Get(i);
+				if(tail->Size() > 0 & place >= 0 & place + tail->Size() <= size) {
+					if(text->SubString(place, tail->Size())->Equals(tail)) {
+						place += tail->Size();
+					};
+				};
 				# one whose text has not come yet, which the decoder held back, waits for it
 				if(place <= size) {
 					if(place > taken) {
@@ -1382,15 +1409,21 @@ reply->GetText()->PrintLine();
 			if(buffered & <>probe->Start([0])) {
 				reason := probe->GetError();
 				probe->Close();
-				# a shape the caller fixed stays fixed without the buffer, and the whole sequence
-				# cannot be run through it
-				if(FixesShapes(options)) {
-					@error := "{$reason}. The model is not run without the buffer while \"free_dimension\" settings fix its shapes: set \"kv_share_buffer\" to fewer tokens, with those lengths to match, or to 0 without the \"free_dimension\" settings";
-					CloseSessions();
-					return;
-				};
 				@session->Close();
 				@session := VisionLanguage->Start(graph, options, options, @retried);
+				# a length the caller fixed stays fixed without the buffer, and the whole sequence
+				# cannot be run through it. A setting that fixes none, such as a batch of 1, is no bar
+				if(FixesShapes(options)) {
+					fixed := true;
+					if(@session->IsOpen()) {
+						fixed := FixesLengths(@session);
+					};
+					if(fixed) {
+						@error := "{$reason}. The model is not run without the buffer while \"free_dimension\" settings fix its shapes: set \"kv_share_buffer\" to fewer tokens, with those lengths to match, or to 0 without the \"free_dimension\" settings";
+						CloseSessions();
+						return;
+					};
+				};
 				if(<>@session->IsOpen()) {
 					reason := @session->GetError();
 					@error := "the graph '{$graph}' did not open: {$reason}";
@@ -1621,6 +1654,25 @@ reply->GetText()->PrintLine();
 		~#
 		method : public : UseChatTemplate(template : ChatTemplate) ~ Nil {
 			@template := template;
+		}
+
+		#~
+		@hidden
+		~#
+		# the chat template's clock, held over renders that are to write one time (ChatTemplate->HoldClock)
+		method : public : HoldClock() ~ Nil {
+			if(@template <> Nil) {
+				@template->HoldClock();
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : ReleaseClock() ~ Nil {
+			if(@template <> Nil) {
+				@template->ReleaseClock();
+			};
 		}
 
 		#~
@@ -1992,6 +2044,34 @@ reply->GetText()->PrintLine();
 			return false;
 		}
 
+		# whether an input of the session's graph has a sequence length of a fixed size, as
+		# the graph declares it under the settings the session was opened with
+		function : private : FixesLengths(session : Session) ~ Bool {
+			info := session->GetModelInfo();
+			if(info = Nil) {
+				return true;
+			};
+			inputs := info->GetInputs();
+			each(i : inputs) {
+				spec := inputs->Get(i);
+				name := spec->GetName();
+				at := -1;
+				if(name->Equals("input_ids") | name->Equals("attention_mask") | name->Equals("position_ids")) {
+					at := 1;
+				}
+				else if(name->StartsWith("past_key_values.")) {
+					at := 2;
+				};
+				shape := spec->GetShape();
+				if(at >= 0 & at < shape->Size()) {
+					if(shape[at] > 0) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
 		# the settings that are a session's, without the generator's own
 		function : private : SessionOptions(config : Map<String, String>, vision : Bool) ~ Map<String, String> {
 			options := Map->New()<String, String>;
@@ -2129,22 +2209,13 @@ reply->GetText()->PrintLine();
 			return copy;
 		}
 
-		# whether two paths name one file, however they are spelt; on Windows a file name's
-		# case does not tell two files apart
+		# whether two paths name one file: the file behind the path, so that a link to it, and
+		# on a file system that does not tell names apart by case another spelling, is the same
 		function : private : SameFile(left : String, right : String) ~ Bool {
 			if(left->Equals(right)) {
 				return true;
 			};
-			full := File->GetFullName(left);
-			second := File->GetFullName(right);
-			if(full = Nil | second = Nil) {
-				return false;
-			};
-			if(Runtime->GetPlatform()->Has("Windows")) {
-				full := full->ToLower();
-				second := second->ToLower();
-			};
-			return full->Equals(second);
+			return OnnxRuntime->IsSameFile(left, right);
 		}
 
 		# a text model's decoder: it is fed token ids, and no embeddings

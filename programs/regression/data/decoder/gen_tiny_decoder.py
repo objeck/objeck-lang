@@ -40,6 +40,10 @@ part_nan.onnx is model.onnx but for the N row, where the end token has a score a
 part_inf.onnx is model.onnx but for the N row, which says "ok" and then has +Inf as the end token's
 score, so that a generation breaks after some of its text.
 
+ranked.onnx is model.onnx with a score of its own added to every token, all below a quarter, so
+that no two tokens tie. top_k keeps every token tied with the k-th, so a test of which top_k
+holds needs scores that differ.
+
 external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
 as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
 
@@ -104,7 +108,7 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False):
+          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False, ranked=False):
     rows, second, of_token = script()
     if part_inf:
         rows = rows.copy()
@@ -257,8 +261,14 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
     else:
         node("Where", ["is_nan", "nan", "scored"], "row_logits")
 
+    last_row = "row_logits"
+    if ranked:
+        # a permutation of the ids, so that no two tokens have one score
+        values.append(constant("ranks", [(i * 101 % VOCABULARY) / 1000 for i in range(VOCABULARY)], np.float32))
+        last_row = node("Add", ["row_logits", "ranks"], "ranked_logits")
+
     if last_only:
-        node("Unsqueeze", ["row_logits", "axes02"], "columns")
+        node("Unsqueeze", [last_row, "axes02"], "columns")
         node("Reshape", ["columns", "last_shape"], "logits_float")
         values.append(constant("last_shape", [1, 1, VOCABULARY]))
     else:
@@ -270,7 +280,7 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
         node("Equal", ["all_ids", "wrong"], "is_wrong")
         node("Cast", ["is_wrong"], "wrong_hot", to=TensorProto.FLOAT)
         node("Mul", ["wrong_hot", "ten"], "wrong_logits")
-        node("Where", ["is_last3", "row_logits", "wrong_logits"], "by_position")
+        node("Where", ["is_last3", last_row, "wrong_logits"], "by_position")
         if long_logits:
             node("Add", ["fed", "one"], "one_more")
             node("Unsqueeze", ["one_more", "axis0"], "one_more1")
@@ -382,6 +392,7 @@ def main():
         "slow": {"slow": True},
         "part_nan": {"part_nan": True},
         "part_inf": {"part_inf": True},
+        "ranked": {"ranked": True},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))

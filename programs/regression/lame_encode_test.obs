@@ -182,6 +182,7 @@ class LameEncodeTest {
 		Encodes(192000, 2, 48000, 0);
 		Encodes(192000, 2, 48000, 1);
 		Damaged();
+		FewSamples();
 		if(DecoderPresent()) {
 			tone := Tone(24000, 1, 0);
 			whole := Lame->PcmToMp3(tone, 24000, 1);
@@ -219,6 +220,59 @@ class LameEncodeTest {
 		};
 
 		Finish();
+	}
+
+	#~
+	A few samples at a rate MP3 does not have: 4 stereo frames at 96000 Hz are 2 at 48000 Hz,
+	and the tag said 8 played, LAME's delay and padding being copied as they were. The tag's
+	checksum has to stand after the padding in it is changed
+	~#
+	method : FewSamples() ~ Nil {
+		mp3 := Lame->PcmToMp3(Byte->New[16], 96000, 2);
+		found : Int[];
+		if(mp3 <> Nil) {
+			found := Read(mp3);
+		};
+		if(found = Nil) {
+			Check("4 stereo frames at 96000 Hz are a whole stream", false);
+			return;
+		};
+
+		tag := TagAt(mp3);
+		delay := Octet(mp3, tag + 141) * 16 + Octet(mp3, tag + 142) / 16;
+		padding := (Octet(mp3, tag + 142) % 16) * 256 + Octet(mp3, tag + 143);
+		playable := found[0] * 1152 - delay - padding;
+		Check("4 stereo frames at 96000 Hz play 2 samples (found {$playable})", playable = 2);
+
+		stored := Octet(mp3, tag + 154) * 256 + Octet(mp3, tag + 155);
+		computed := Checksum(mp3, tag + 154);
+		Check("and the tag's checksum is right", stored = computed);
+
+		# LAME's own checksum, on a stream whose tag is not changed
+		whole := Lame->PcmToMp3(Tone(44100, 2, 0), 44100, 2);
+		if(whole <> Nil) {
+			tag := TagAt(whole);
+			stored := Octet(whole, tag + 154) * 256 + Octet(whole, tag + 155);
+			computed := Checksum(whole, tag + 154);
+			Check("as LAME's is on a stream left as it wrote it", stored = computed);
+		};
+	}
+
+	# CRC-16/ARC over the first 'count' bytes
+	function : Checksum(bytes : Byte[], count : Int) ~ Int {
+		crc := 0;
+		each(i : count) {
+			crc := crc xor Octet(bytes, i);
+			each(b : 8) {
+				if((crc and 1) = 1) {
+					crc := (crc >> 1) xor 40961;
+				}
+				else {
+					crc := crc >> 1;
+				};
+			};
+		};
+		return crc;
 	}
 
 	method : Refuses(what : String, pcm : Byte[], rate : Int, channels : Int) ~ Nil {

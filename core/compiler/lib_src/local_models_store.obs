@@ -2093,6 +2093,8 @@ each(entry in cache->List()) {
 	class ModelCache {
 		@hub : HubClient;
 		@error : String;
+		@deleting : () ~ Nil;
+		@watched : Bool;
 
 		#~
 		The cache OBJECK_HUB_CACHE names, by default .objeck/hub in the user's home folder.
@@ -2123,6 +2125,16 @@ each(entry in cache->List()) {
 		~#
 		method : public : GetError() ~ String {
 			return @error;
+		}
+
+		#~
+		@hidden
+		~#
+		# what a test runs as Remove is about to delete a snapshot's files, which takes long for
+		# a large model: a download may arrive meanwhile
+		method : public : WatchRemove(deleting : () ~ Nil) ~ Nil {
+			@deleting := deleting;
+			@watched := true;
 		}
 
 		#~
@@ -2329,25 +2341,30 @@ each(entry in cache->List()) {
 				PutBack(aside, snapshot);
 				return false;
 			};
-			# the manifest is deleted last, so it is tried for that now, as the files were
+			# the manifest is moved out of the way too, before the files are deleted: a download that
+			# puts the snapshot back meanwhile writes a manifest of its own, which stays
+			moved : String;
 			if(File->Exists(path)) {
 				number := Int->Random(1000000000);
-				probe := HubClient->Join(HubClient->Join(repo_dir, "manifests"), "{$number}.rm");
-				if(<>File->Rename(path, probe)) {
+				moved := HubClient->Join(HubClient->Join(repo_dir, "manifests"), "{$number}.rm");
+				if(<>MoveManifest(repo, path, moved)) {
 					@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: its manifest '{$path}' cannot be deleted";
 					PutBack(aside, snapshot);
 					return false;
 				};
-				File->Rename(probe, path);
 			};
 			# the refs first: no ref is left naming a snapshot that is not there
 			gone := Vector->New()<String>;
 			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit, gone)) {
+				RestoreManifest(moved, path);
 				PutBack(aside, snapshot);
 				return false;
 			};
 			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified"), commit));
 			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified-linked"), commit));
+			if(@watched) {
+				@deleting();
+			};
 			Directory->Delete(aside);
 			if(Directory->Exists(aside)) {
 				# what could not be deleted stays a model of the cache, to be fetched or removed again
@@ -2355,16 +2372,44 @@ each(entry in cache->List()) {
 					HubClient->WriteText(ref, commit);
 				};
 				@error := "'{$repo}' at {$commit} is not removed: not all its files could be deleted. What is left stays in the cache; fetch it again, or remove it again";
+				RestoreManifest(moved, path);
 				PutBack(aside, snapshot);
 				return false;
 			};
-			# one that another program opened since it was tried above
-			File->Delete(path);
-			if(File->Exists(path)) {
-				@error := "'{$repo}' at {$commit} is removed, but its manifest '{$path}' could not be deleted";
-				return false;
+			# one that another program opened since it was moved
+			if(moved <> Nil) {
+				File->Delete(moved);
+				if(File->Exists(moved)) {
+					@error := "'{$repo}' at {$commit} is removed, but its manifest '{$moved}' could not be deleted";
+					return false;
+				};
 			};
 			return true;
+		}
+
+		# renames the manifest, under the lock it is written with
+		method : MoveManifest(repo : String, path : String, moved : String) ~ Bool {
+			cache := @hub->GetCacheDir();
+			locks := HubClient->Join(HubClient->RepoDir(HubClient->Join(cache, ".locks"), repo), "manifest");
+			held := HubClient->TakeLock(locks, 10000);
+			done := File->Rename(path, moved);
+			if(held <> 0) {
+				HubClient->DropLock(locks, held);
+			};
+			return done;
+		}
+
+		# puts back the manifest of a snapshot that stays; one written since is newer, and stays
+		method : RestoreManifest(moved : String, path : String) ~ Nil {
+			if(moved = Nil) {
+				return;
+			};
+			if(File->Exists(path)) {
+				File->Delete(moved);
+			}
+			else {
+				File->Rename(moved, path);
+			};
 		}
 
 		# the first folder of these, 'folder' or one below it, that takes no new file or cannot be

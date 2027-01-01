@@ -684,7 +684,7 @@ def rectangle(size):
     return nodes, constants
 
 
-def yolo(name, transposed=False, logits=False):
+def yolo(name, transposed=False, logits=False, raw=False):
     size = 32
     nodes, constants = rectangle(size)
     nodes[0] = node("ReduceMin", ["images"], "darkest", axes=[1], keepdims=1)
@@ -703,8 +703,24 @@ def yolo(name, transposed=False, logits=False):
         node("Concat", ["cx", "cy", "w", "h", "p0", "p7"], "c2", axis=1),
         node("Concat", ["c0", "c1", "c2", "rest"], "rows_first", axis=0),
         node("Transpose", ["rows_first"], "across", perm=[1, 0]),
-        node("Unsqueeze", ["across" if not transposed else "rows_first", "zero_axis"], "output0"),
+        node("Unsqueeze", ["across" if not transposed else "rows_first", "zero_axis"],
+             "probabilities" if raw else "output0"),
     ]
+    if raw:
+        # the same head with each class's score before its sigmoid: a logit, -20 and under
+        # for none
+        nodes += [
+            node("Slice", ["probabilities", "from_box", "to_box", "numbers"], "boxes"),
+            node("Slice", ["probabilities", "to_box", "to_scores", "numbers"], "scores"),
+            node("Clip", ["scores", "least", "most"], "clipped"),
+            node("Sub", ["unit", "clipped"], "rest_of"),
+            node("Div", ["clipped", "rest_of"], "odds"),
+            node("Log", ["odds"], "logits"),
+            node("Concat", ["boxes", "logits"], "output0", axis=1),
+        ]
+        constants += [("from_box", ints(0)), ("to_box", ints(4)), ("to_scores", ints(6)),
+                      ("numbers", ints(1)), ("least", np.array(1e-9, dtype=np.float32)),
+                      ("most", np.array(0.999999, dtype=np.float32)), ("unit", np.array(1, dtype=np.float32))]
     high = 3.0 if logits else 0.6
     rest = np.zeros((5, 6), dtype=np.float32)
     # one that reaches below the picture, and is cut to it
@@ -880,6 +896,80 @@ def alpha_pictures():
         image.save(path("pictures", "alpha_o%d.tif" % orientation), tiffinfo={274: orientation})
     # four samples that are inks, not colors and an alpha
     Image.new("CMYK", (4, 1), (0, 255, 255, 0)).save(path("pictures", "cmyk.tif"))
+    gray_alpha_pictures()
+
+
+def gray_alpha_tiff(name, gray, alpha, associated=False, white_is_zero=False, deflate=False, tile=0,
+                    orientation=0):
+    """An 8-bit gray TIFF with an alpha, little-endian, written by hand: Pillow writes none of
+    most of these kinds. 'deflate' compresses, with the predictor of horizontal differences."""
+    height, width = gray.shape
+    samples = np.stack([gray, alpha], axis=2).astype(np.uint8)
+    if tile:
+        whole = np.zeros((-(-height // tile) * tile, -(-width // tile) * tile, 2), dtype=np.uint8)
+        whole[:height, :width] = samples
+        blocks = [whole[y:y + tile, x:x + tile] for y in range(0, whole.shape[0], tile)
+                  for x in range(0, whole.shape[1], tile)]
+    else:
+        blocks = [samples]
+
+    data = b""
+    offsets, counts = [], []
+    for block in blocks:
+        if deflate:
+            stored = block.astype(np.int16)
+            stored[:, 1:] -= block[:, :-1].astype(np.int16)
+            encoded = zlib.compress((stored & 255).astype(np.uint8).tobytes())
+        else:
+            encoded = block.tobytes()
+        offsets.append(8 + len(data))
+        counts.append(len(encoded))
+        data += encoded + bytes(len(encoded) % 2)
+
+    def short(tag, value):
+        return struct.pack("<HHIHH", tag, 3, 1, value, 0)
+
+    def long(tag, values):
+        nonlocal data
+        if len(values) == 1:
+            return struct.pack("<HHII", tag, 4, 1, values[0])
+        at = 8 + len(data)
+        data += struct.pack("<%dI" % len(values), *values)
+        return struct.pack("<HHII", tag, 4, len(values), at)
+
+    entries = [long(256, [width]), long(257, [height]), struct.pack("<HHIHH", 258, 3, 2, 8, 8),
+               short(259, 8 if deflate else 1), short(262, 0 if white_is_zero else 1)]
+    if not tile:
+        entries.append(long(273, offsets))
+    if orientation:
+        entries.append(short(274, orientation))
+    entries.append(short(277, 2))
+    if not tile:
+        entries += [long(278, [height]), long(279, counts)]
+    entries.append(short(284, 1))
+    if deflate:
+        entries.append(short(317, 2))
+    if tile:
+        entries += [short(322, tile), short(323, tile), long(324, offsets), long(325, counts)]
+    entries.append(short(338, 1 if associated else 2))
+
+    directory = struct.pack("<H", len(entries)) + b"".join(entries) + struct.pack("<I", 0)
+    with open(path("pictures", name), "wb") as out:
+        out.write(b"II" + struct.pack("<HI", 42, 8 + len(data)) + data + directory)
+
+
+def gray_alpha_pictures():
+    """4 x 1 gray pictures with an alpha, each of which is 255, 177, 50, 253 over white"""
+    gray = np.array([[10, 100, 50, 200]], dtype=np.uint8)
+    alpha = np.array([[0, 128, 255, 10]], dtype=np.uint8)
+    gray_alpha_tiff("gray_alpha.tif", gray, alpha)
+    multiplied = np.array([[0, 50, 50, 8]], dtype=np.uint8)
+    gray_alpha_tiff("gray_alpha_multiplied.tif", multiplied, alpha, associated=True)
+    gray_alpha_tiff("gray_alpha_white.tif", 255 - gray, alpha, white_is_zero=True)
+    gray_alpha_tiff("gray_alpha_deflate.tif", np.concatenate([gray, gray[:, ::-1]]),
+                    np.concatenate([alpha, alpha[:, ::-1]]), deflate=True)
+    gray_alpha_tiff("gray_alpha_tiles.tif", np.tile(gray, 5), np.tile(alpha, 5), deflate=True, tile=16)
+    gray_alpha_tiff("gray_alpha_o6.tif", gray, alpha, orientation=6)
 
 
 def deep_pictures():
@@ -1184,6 +1274,10 @@ def descriptions():
     write_json("yolo_nameless.json", nameless)
     write_json("yolo_three.json", dict(detect, labels=["a", "b", "c"]))
     write_json("yolo_logits.json", dict(detect, model="bad_yolo_logits.onnx"))
+    raw = dict(detect, model="yolo_raw_logits.onnx")
+    write_json("yolo_raw_logits.json", raw)
+    write_json("yolo_sigmoid.json", dict(raw, activation="sigmoid"))
+    write_json("yolo_bad_activation.json", dict(raw, activation="softmax"))
     write_json("yolo_iou.json", dict(detect, iou=2))
     no_decoder = dict(detect)
     del no_decoder["decoder"]
@@ -1301,6 +1395,7 @@ def main():
     yolo("yolo")
     yolo("yolo_transposed", transposed=True)
     yolo("bad_yolo_logits", logits=True)
+    yolo("yolo_raw_logits", raw=True)
     scrfd("scrfd")
     scrfd("bad_scrfd_six", outputs=6)
     # 24x24 makes grids of 3, 2 and 1: not the input over the stride, rounded down

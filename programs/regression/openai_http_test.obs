@@ -171,6 +171,7 @@ class OpenAiHttpTest {
 		Guesses();
 		StandInKey();
 		Replays();
+		RawCustomReplay();
 		HeaderNames();
 		Reasoning();
 		FromCandidate();
@@ -1507,6 +1508,43 @@ class OpenAiHttpTest {
 		Mock->Push(200, "text/event-stream", Q(text));
 	}
 
+	# a result given by id and the same one given from a call are one request only when the call says of its
+	# tool what the request does: a custom tool the model sets raw is known to the log too
+	function : RawCustomReplay() ~ Nil {
+		"-- a replay, and a custom tool the model sets raw"->PrintLine();
+		path := "openai_http_test_raw_tool.jsonl";
+		model := Responses();
+		model->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"custom\",\"name\":\"raw_query\"}]"));
+		log := AiLog->New();
+		model->SetLog(log);
+		done := Message("ok");
+		Push(Response("[{$done}]"));
+		reply := model->Generate(ResultById(Nil));
+		Check("recorded {$reply->GetError()}", reply->IsOk());
+		Check("and saved", log->Save(path));
+		model->SetLog(AiLog->Load(path));
+		reply := model->Generate(ResultById(Nil));
+		Check("the same result by id is replayed {$reply->GetError()}", reply->IsOk());
+		model->SetLog(AiLog->Load(path));
+		reply := model->Generate(ResultById(AiToolCall->New("c1", "raw_query", Nil)));
+		Fails("given from a function call, it is another request", reply, AiStatus->Kind->CONFIG, "the replay stopped");
+		File->Delete(path);
+	}
+
+	# a request that goes on from a reply by its id, with one result: from 'call', or by id and name for Nil
+	function : ResultById(call : AiToolCall) ~ AiRequest {
+		conversation := AiConversation->New();
+		if(call = Nil) {
+			conversation->AddToolResult("c1", "raw_query", "1 row", false);
+		}
+		else {
+			conversation->AddToolResult(call, "1 row", false);
+		};
+		request := AiRequest->New(conversation);
+		request->SetPreviousReplyId("resp_before");
+		return request;
+	}
+
 	function : Endpoint() ~ AiEndpoint {
 		port := Mock->GetPort();
 		return AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key");
@@ -2017,6 +2055,16 @@ class OpenAiHttpTest {
 		Chat()->Generate(AiRequest->New(conversation));
 		Says("the audio is referred to", At(Mock->Sent(), "messages/1/audio/id"), "audio_1");
 		Says("in place of its transcript", At(Mock->Sent(), "messages/1/content"), "<none>");
+		Push(Completion("{'role':'assistant','content':'Written words','audio':{'id':'audio_3','data':'aGk=','transcript':'Spoken words','expires_at':5}}", "stop"));
+		both := Chat()->Generate("write one thing and say another");
+		conversation := AiConversation->New();
+		conversation->AddUser("write one thing and say another");
+		conversation->AddAssistant(both, "openai");
+		conversation->AddUser("again");
+		Push(Completion("{'role':'assistant','content':'ok'}", "stop"));
+		Chat()->Generate(AiRequest->New(conversation));
+		Says("a turn that wrote and spoke refers to the audio", At(Mock->Sent(), "messages/1/audio/id"), "audio_3");
+		Says("and keeps what it wrote", At(Mock->Sent(), "messages/1/content"), "Written words");
 
 		Fails("a choice with no message", Chat()->ParseBody(Q("{'choices':[{'index':0,'finish_reason':'stop'}]}")), AiStatus->Kind->PROTOCOL, "message");
 		Fails("a custom call with no text", Chat()->ParseBody(Q(Completion("{'role':'assistant','tool_calls':[{'id':'c','type':'custom','custom':{'name':'f'}}]}", "tool_calls"))), AiStatus->Kind->PROTOCOL, "custom");

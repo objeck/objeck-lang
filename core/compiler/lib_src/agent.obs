@@ -4519,14 +4519,24 @@ result->GetText()->PrintLine();
 				@last_error := Nil;
 				http_retries := 0;
 				refused := false;
-				if(<>@replaying) {
-					@model->SetDeadlineMs(limit);
-				};
 
 				# read before every attempt and after the trace has seen it start, which is where a
 				# replay compares it: a sink, or a model that fails, may have changed the request
+				left := limit;
 				if(@tape <> Nil) {
+					asking := @clock->Ms();
 					@tape->Asks(@model->GetName(), @model->GetSettings(), @model->PeekOptions());
+					# a model may take seconds to say what it is the first time (LocalTextModel hashes its
+					# files): that is time of this call's
+					if(left > 0 & <>@replaying) {
+						left -= @clock->Ms() - asking;
+						if(left < 1) {
+							left := 1;
+						};
+					};
+				};
+				if(<>@replaying) {
+					@model->SetDeadlineMs(left);
 				};
 				if(@tape <> Nil & <>@replaying) {
 					going := AgentTool->Request(@conversation, tools);
@@ -4542,11 +4552,11 @@ result->GetText()->PrintLine();
 					slot := AgentSlot->New();
 					Reap();
 					worker := AgentWorker->New(slot)->ForModel(@model, Snapshot(), tools)->Recorded(@tape)->Under(@scope)
-						->Halting(AgentHalt->New(@token, @clock, limit));
+						->Halting(AgentHalt->New(@token, @clock, left));
 					worker->Execute(Nil);
 					how : String;
 					try {
-						how := Await(slot, limit);
+						how := Await(slot, left);
 						# A reply that is there when the loop looks does not mean that nobody cancelled.
 						# The wait looks at the token only between its 10 ms slices, and only while the
 						# reply is still missing: when the loop's thread is held up for as long as the
@@ -4582,7 +4592,7 @@ result->GetText()->PrintLine();
 					};
 				}
 				else {
-					halt := AgentHalt->New(@token, @clock, limit);
+					halt := AgentHalt->New(@token, @clock, left);
 					reply := @model->Generate(AgentTool->Request(@conversation, tools)->SetRecorder(@tape)->SetHalt(halt));
 					answered := reply;
 					http_retries := reply->GetAttempts() - 1;

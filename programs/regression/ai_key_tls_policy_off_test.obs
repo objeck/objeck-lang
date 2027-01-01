@@ -315,9 +315,11 @@ class AiKeyTlsPolicyOff {
 		openai := OpenAIModel->New("m", "sk-dummy-passed")->SetEndpoint(AiEndpoint->New(openai_url)->SetCertificate(@cert));
 		response := openai->Generate("hi");
 		Check("OpenAI refuses to send it", <>response->IsOk() & Has(response->GetError(), "refusing to use an API key"));
-		# no certificate: a WebSocket cannot pin one, and says so before it looks at the key
 		socket := API.OpenAI.Responses.ResponsesSocket->Open(AiEndpoint->New(openai_url)->SetKey("sk-dummy-passed"), "m");
 		Check("OpenAI's WebSocket refuses", <>socket->IsOk() & Has(socket->GetError(), "refusing to use an API key"));
+		pinned := AiEndpoint->New(openai_url)->SetKey("sk-dummy-passed")->SetCertificate(@cert);
+		socket := API.OpenAI.Responses.ResponsesSocket->Open(pinned, "m");
+		Check("and with the certificate pinned", <>socket->IsOk() & Has(socket->GetError(), "refusing to use an API key"));
 		reply := AnthropicCall("https://localhost:{$@secure_port}/v1", "sk-dummy-passed");
 		Check("Anthropic refuses to send it", <>reply->IsOk() & Has(reply->GetError(), "refusing to use an API key"));
 		endpoint := AiEndpoint->New("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert);

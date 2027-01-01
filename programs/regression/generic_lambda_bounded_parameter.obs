@@ -1,0 +1,65 @@
+#~
+A lambda written without types, passed to a method of a generic class whose
+parameter is a '(T) ~ Bool' of a bounded 'T'.
+
+Where the generic class was declared above the caller its 'T' had already been
+read as the bound, and the lambda's parameter was typed as the bound: on a
+'Shelf<Dog>', 'd->Barks()' was "Undefined function/method call".
+~#
+
+class Animal {
+	New() {}
+	method : public : Legs() ~ Int { return 4; }
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+	method : public : Barks() ~ Bool { return true; }
+	method : public : Volume() ~ Int { return 7; }
+}
+
+class Shelf<T : Animal> {
+	@item : T;
+
+	New(item : T) { @item := item; }
+
+	method : public : Check(pred : (T) ~ Bool) ~ Bool {
+		return pred(@item);
+	}
+
+	method : public : Measure(size : (T) ~ Int) ~ Int {
+		return size(@item);
+	}
+}
+
+class GenericLambdaBoundedParameter {
+	function : Main(args : String[]) ~ Nil {
+		shelf := Shelf->New(Dog->New())<Dog>;
+
+		barks := shelf->Check(\(d) => d->Barks());
+		volume := shelf->Measure(\(d) => d->Volume() + d->Legs());
+		# a bound's method is called as before
+		legs := shelf->Measure(\(d) => d->Legs());
+
+		later := Later->New(Dog->New())<Dog>;
+		again := later->Check(\(d) => d->Barks());
+
+		"barks={$barks} volume={$volume} legs={$legs} again={$again}"->PrintLine();
+		if(<>barks | volume <> 11 | legs <> 4 | <>again) {
+			"FAIL"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+}
+
+# declared below its caller
+class Later<T : Animal> {
+	@item : T;
+
+	New(item : T) { @item := item; }
+
+	method : public : Check(pred : (T) ~ Bool) ~ Bool {
+		return pred(@item);
+	}
+}

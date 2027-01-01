@@ -257,7 +257,8 @@ if(painted <> Nil) {
 		@rows : Int;
 		@columns : Int;
 		@planar : Bool;
-		@half : Bool;
+		# 1 for an FP16 graph's scores, 2 for a BF16 graph's, else 0
+		@held : Int;
 
 		#~
 		@param scores classes x rows x columns numbers
@@ -313,16 +314,16 @@ if(painted <> Nil) {
 		#~
 		@hidden
 		~#
-		# the scores are an FP16 graph's, which are compared as FP16 once interpolated
-		method : public : SetHalf() ~ Nil {
-			@half := true;
+		# the scores are an FP16 (1) or BF16 (2) graph's, which are compared as that once interpolated
+		method : public : SetHeld(held : Int) ~ Nil {
+			@held := held;
 		}
 
 		#~
 		@hidden
 		~#
-		method : public : IsHalf() ~ Bool {
-			return @half;
+		method : public : GetHeld() ~ Int {
+			return @held;
 		}
 	}
 
@@ -447,8 +448,12 @@ class ClassIdDecoder implements SegmentationDecoder {
 				return Nil;
 			};
 			scores := ClassScores->New(values, classes, rows, columns, planar);
-			if(output->GetDatatype()->Equals("FP16")) {
-				scores->SetHalf();
+			datatype := output->GetDatatype();
+			if(datatype->Equals("FP16")) {
+				scores->SetHeld(1);
+			}
+			else if(datatype->Equals("BF16")) {
+				scores->SetHeld(2);
 			};
 			return scores;
 		}
@@ -673,7 +678,7 @@ if(mask <> Nil) {
 			grid := input[0]->ToGrid(columns, rows);
 
 			found := ClassMap->ArgMax(values, classes, rows, columns, planar, width, height, grid[0], grid[1],
-				grid[2], grid[3], scores->IsHalf());
+				grid[2], grid[3], scores->GetHeld());
 			if(found = Nil) {
 				@error := "the model gave scores that are not numbers, or the image is too large";
 				return Nil;
@@ -1001,8 +1006,9 @@ class FractionsDecoder implements KeypointDecoder {
 
 	A Hugging Face export of ViTPose whose graph takes the picture alone needs nothing more: its
 	preprocessor_config.json says it is one, and config.json names the points (id2label) and the
-	lines between them (edges). A ViTPose++ export, which also takes dataset_index, is not read.
-	Any other model needs a description, objeck_model.json:
+	lines between them (edges). A ViTPose++ export also takes dataset_index, which a description
+	gives: {"dataset_index": 0} for the COCO points. Any other model needs a description,
+	objeck_model.json:
 
 ```
 {
@@ -1149,7 +1155,7 @@ estimator->Close();
 			own := finder <> Nil | reader <> Nil;
 			@model := VisionModel->New();
 			if(<>@model->Read(folder, config, "pose-estimation",
-					["decoder", "labels", "keypoints", "skeleton", "iou", "box_padding", "codec", "output"])) {
+					["decoder", "labels", "keypoints", "skeleton", "iou", "box_padding", "codec", "output", "dataset_index"])) {
 				@error := @model->GetError();
 				return;
 			};
@@ -1173,6 +1179,10 @@ estimator->Close();
 				};
 				if(ImageSettings->Member(description, "codec") <> Nil) {
 					@error := "{$file}: \"codec\" is for a \"heatmap\" model";
+					return;
+				};
+				if(ImageSettings->Member(description, "dataset_index") <> Nil) {
+					@error := "{$file}: \"dataset_index\" is for a \"heatmap\" model";
 					return;
 				};
 				# (the usual decoder needs their number to read a candidate)
@@ -1215,6 +1225,14 @@ estimator->Close();
 				if(@padding <= 0.0) {
 					@error := "nothing says how far around a person's box the model looks: \"box_padding\" of objeck_model.json (1.25 for ViTPose and MMPose models)";
 					return;
+				};
+				if(ImageSettings->Member(description, "dataset_index") <> Nil) {
+					dataset := ImageSettings->Whole(description, "dataset_index");
+					if(dataset < 0) {
+						@error := "{$file}: \"dataset_index\" is not a whole number from 0";
+						return;
+					};
+					@model->SetDataset(dataset);
 				};
 				# Models are trained with different ways of laying their heatmaps over a person's
 				# box, and one read the other way gives points that are off with nothing to show it.

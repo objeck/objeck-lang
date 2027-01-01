@@ -200,6 +200,14 @@ def two_inputs():
     save("heat_plus", [pool("pixel_values", "heatmaps")],
          [value_info("pixel_values", ["batch", 3, 64, 48]), dataset],
          [value_info("heatmaps", ["batch", 3, 16, 12])])
+    # one whose heatmaps are divided by the number plus one, so the points' scores say which
+    # number it was given
+    save("heat_dataset", [pool("pixel_values", "grid"), node("Cast", ["dataset_index"], "number", to=TensorProto.FLOAT),
+                          node("Add", ["number", "one"], "divisor"), node("Unsqueeze", ["divisor", "axes"], "wide"),
+                          node("Div", ["grid", "wide"], "heatmaps")],
+         [value_info("pixel_values", ["batch", 3, 64, 48]), dataset],
+         [value_info("heatmaps", ["batch", 3, 16, 12])],
+         [("one", floats(1)), ("axes", np.array([1, 2, 3], dtype=np.int64))])
 
 
 def narrow_scores():
@@ -211,6 +219,12 @@ def narrow_scores():
         scores = numpy_helper.from_array(np.array([[[[1, 1]], [[1, 1.0009765625]]]], dtype=kind), "scores")
         save(name, [node("Constant", [], "logits", value=scores)], [image],
              [helper.make_tensor_value_info("logits", number, [1, 2, 1, 2])])
+    # the same in BF16, whose next number above 1 is 1.0078125. numpy has no BF16, so the
+    # tensor is written as the top halves of FP32 numbers
+    scores = TensorProto(name="scores", data_type=TensorProto.BFLOAT16, dims=[1, 2, 1, 2])
+    scores.raw_data = (np.array([1, 1, 1, 1.0078125], dtype=np.float32).view(np.uint32) >> 16).astype("<u2").tobytes()
+    save("seg_bf16", [node("Constant", [], "logits", value=scores)], [image],
+         [helper.make_tensor_value_info("logits", TensorProto.BFLOAT16, [1, 2, 1, 2])])
 
 
 def fallbacks():
@@ -271,7 +285,7 @@ def descriptions():
     write_json("seg_half.json", dict(seg, model="seg_half.onnx"))
     write_json("seg_ids.json", dict(seg, model="seg_ids.onnx"))
     write_json("seg_named.json", dict(seg, decoder="class-scores"))
-    for name in ("seg_fp16", "seg_fp32_tie"):
+    for name in ("seg_fp16", "seg_bf16", "seg_fp32_tie"):
         write_json(name + ".json", dict(seg, model=name + ".onnx", labels=["low", "high"]))
     write_json("seg_narrow.json", {"task": "image-segmentation", "model": "seg_narrow.onnx",
                                    "image": dict(stretched, size=[5, 3], layout="nhwc")})
@@ -375,6 +389,13 @@ def descriptions():
     write_json(os.path.join("vitpose_plus", "config.json"), names)
     write_json(os.path.join("vitpose_plus", "preprocessor_config.json"), vitpose)
     model_folder("vitpose_plus", "heat_plus")
+    write_json(os.path.join("vitpose_dataset", "config.json"), names)
+    write_json(os.path.join("vitpose_dataset", "preprocessor_config.json"), vitpose)
+    write_json(os.path.join("vitpose_dataset", "objeck_model.json"), {"dataset_index": 1})
+    write_json(os.path.join("vitpose_dataset", "zero.json"), {"dataset_index": 0})
+    write_json(os.path.join("vitpose_dataset", "word.json"), {"dataset_index": "coco"})
+    model_folder("vitpose_dataset", "heat_dataset")
+    write_json("heat_dataset_none.json", dict(heat, dataset_index=0))
     for name, asked in (("vitpose_no_affine", False), ("vitpose_affine_word", "false")):
         write_json(os.path.join(name, "config.json"), names)
         write_json(os.path.join(name, "preprocessor_config.json"), dict(vitpose, do_affine_transform=asked))

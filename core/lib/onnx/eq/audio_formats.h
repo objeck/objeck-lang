@@ -60,13 +60,6 @@ class MonoDecoder {
 // frames asked of a decoder in one call
 const size_t DECODE_BLOCK = 4096;
 
-// A compressed file can hold hours of digital silence in a few kilobytes, and decoded audio is
-// held in memory (4 bytes a sample at 16 kHz). Past FREE_SECONDS a compressed file may decode to
-// no more than this many of those samples for each of its bytes. Speech is below 20 of them a
-// byte and libFLAC's digital silence about 600.
-const uint64_t FREE_SECONDS = 600;
-const uint64_t MAX_SAMPLES_PER_BYTE = 1024;
-
 //
 // FLAC, through dr_flac.
 //

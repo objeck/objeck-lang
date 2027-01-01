@@ -358,6 +358,13 @@ class LocalModelsAiModel {
 		Fails("turns the template drops", model->Generate(AiRequest->New(conversation)),
 			AiStatus->Kind->UNSUPPORTED, "an assistant message");
 
+		# a template cannot write the numbers that stand in for a message without reading the message
+		model->SetChatTemplate("90817100000071809");
+		Fails("a template that writes what stood for a message", model->Generate("90817100000071809"),
+			AiStatus->Kind->UNSUPPORTED, "a user message");
+
+		ClockAcrossSeconds(model);
+
 		model->SetChatTemplate("{{ raise_exception('roles must alternate') }}");
 		Fails("a template that refuses", model->Generate("H"), AiStatus->Kind->CONFIG, "roles must alternate");
 		Report("a bad template is refused", <>model->SetChatTemplate("{% include 'x' %}"));
@@ -384,6 +391,30 @@ class LocalModelsAiModel {
 		Answers("a completion needs none", plain->Generate(Text("H")), "ello, world!");
 		plain->Close();
 		Discard(folder);
+	}
+
+	# a template that writes the time to the second: its two renders of a conversation write one time, though
+	# a second turns between them
+	function : ClockAcrossSeconds(model : LocalTextModel) ~ Nil {
+		slow := "{% for m in messages %}{{ m.content }}{% endfor %}{% for i in range(90000) %}{% set x = i + 1 %}{% endfor %}{{ strftime_now('%S') }}";
+		Report("a template that writes the seconds is taken", model->SetChatTemplate(slow));
+
+		# how long one render takes, so the call below can start that long and half again before a second turns
+		probe := ChatTemplate->New(slow);
+		chat := ChatPrompt->New();
+		chat->AddMessage("user", "H");
+		probe->Render(chat, false);
+		timer := System.Time.Timer->New(true);
+		probe->Render(chat, false);
+		cost := (timer->GetElapsedTime() * 1000.0)->As(Int);
+
+		now := System.Time.Date->New()->GetSeconds();
+		while(System.Time.Date->New()->GetSeconds() = now) {
+			Thread->Sleep(1);
+		};
+		Thread->Sleep((1000 - (cost * 3 / 2) % 1000) % 1000);
+		reply := model->Generate("H");
+		Report("a second that turns between the renders refuses nothing", reply->GetKind() <> AiStatus->Kind->UNSUPPORTED);
 	}
 
 	# the prompt a recorded reply was made from
@@ -942,11 +973,19 @@ class LocalModelsAiModel {
 		generator->Close();
 	}
 
+	# the folder's graph is replaced by one whose tokens all score differently: top_k keeps every
+	# token tied with the k-th, and model.onnx ties all but one
+	function : Rank(folder : String) ~ Nil {
+		File->Delete("{$folder}/model.onnx");
+		File->Copy("data/decoder/ranked.onnx", "{$folder}/model.onnx");
+	}
+
 	# the cap that holds is seen in what is drawn: one seed and temperature give other text under
 	# another cap
 	function : Caps() ~ Nil {
 		folder := Scratch("local_models_test_ai_caps", Files());
-		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		Rank(folder);
+		generator := TextGenerator->New(folder, Cpu(Nil));
 		none := Under(generator, 0);
 		one := Under(generator, 1);
 		three := Under(generator, 3);
@@ -1452,6 +1491,7 @@ class LocalModelsAiModel {
 
 		# a draw of the folder's own top_k
 		folder := Scratch("local_models_test_ai_draws", Files());
+		Rank(folder);
 		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258], \"do_sample\": true, \"temperature\": 100}");
 		generator := TextGenerator->New(folder, Cpu(Nil));
 		own := Drawn(generator, -1);

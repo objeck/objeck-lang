@@ -203,11 +203,18 @@ class OneBox implements DetectionDecoder {
 	# then a probability for each class
 	class : private : YoloV8Decoder implements DetectionDecoder {
 		@classes : Int;
+		# whether the graph gives each class's score before its sigmoid
+		@logits : Bool;
 		@error : String;
 
 		# classes: how many the labels name, or 0
 		New(classes : Int) {
 			@classes := classes;
+		}
+
+		New(classes : Int, logits : Bool) {
+			@classes := classes;
+			@logits := logits;
 		}
 
 		method : public : GetError() ~ String {
@@ -286,7 +293,7 @@ class OneBox implements DetectionDecoder {
 					count := turned ? first : second;
 					scores := Float->New[count];
 					ids := Int->New[count];
-					if(Best(values, count, (turned ? second : first) - 4, turned, scores, ids)) {
+					if(Best(values, count, (turned ? second : first) - 4, turned, @logits, scores, ids)) {
 						readings += 1;
 						across := turned;
 						best_scores := scores;
@@ -295,7 +302,7 @@ class OneBox implements DetectionDecoder {
 				};
 			};
 			if(readings = 0) {
-				@error := "the yolo-v8 decoder expects each class's probability, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
+				@error := "the yolo-v8 decoder expects each class's probability, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does, or say \"activation\": \"sigmoid\" in objeck_model.json";
 				return Nil;
 			};
 			if(readings > 1) {
@@ -352,9 +359,10 @@ class OneBox implements DetectionDecoder {
 			return true;
 		}
 
-		# each candidate's likeliest class; false when a score is not a probability
+		# each candidate's likeliest class; false when a score is not a probability. With 'logits'
+		# the numbers are taken through the sigmoid first
 		function : native : Best(values : Float[], candidates : Int, classes : Int, across : Bool,
-				scores : Float[], ids : Int[]) ~ Bool {
+				logits : Bool, scores : Float[], ids : Int[]) ~ Bool {
 			numbers := classes + 4;
 			for(i := 0; i < candidates; i += 1;) {
 				best := 0;
@@ -362,6 +370,9 @@ class OneBox implements DetectionDecoder {
 				for(c := 0; c < classes; c += 1;) {
 					at := across ? i * numbers + 4 + c : (4 + c) * candidates + i;
 					value := values[at];
+					if(logits) {
+						value := 1.0 / (1.0 + (0.0 - value)->Exp());
+					};
 					if(<>(value >= -0.000001 & value <= 1.000001)) {
 						return false;
 					};
@@ -528,8 +539,17 @@ class OneBox implements DetectionDecoder {
 		@only_width : Int;
 		@only_height : Int;
 		@error : String;
+		# the number of a dataset a ViTPose++ export takes beside the picture, where the folder
+		# gives one
+		@has_dataset : Bool;
+		@dataset : Int;
 
 		New() {
+		}
+
+		method : public : SetDataset(dataset : Int) ~ Nil {
+			@has_dataset := true;
+			@dataset := dataset;
 		}
 
 		method : public : GetError() ~ String {
@@ -751,11 +771,34 @@ class OneBox implements DetectionDecoder {
 				return Fail("the graph '{$graph}' reported no signature");
 			};
 			inputs := info->GetInputs();
-			if(inputs->Size() <> 1) {
-				each(spec in inputs) {
-					if(spec->GetName()->Equals("dataset_index")) {
-						return Fail("the graph '{$graph}' is a ViTPose++ export: beside the picture it takes dataset_index, which is not given. Export it with dataset_index fixed, so that the picture is its one input");
-					};
+			number : TensorSpec;
+			picture : TensorSpec;
+			each(spec in inputs) {
+				if(spec->GetName()->Equals("dataset_index")) {
+					number := spec;
+				}
+				else {
+					picture := spec;
+				};
+			};
+			if(@has_dataset) {
+				if(number = Nil) {
+					return Fail("{$@description_name} has a \"dataset_index\", and the graph '{$graph}' takes none");
+				};
+				sizes := number->GetShape();
+				one := false;
+				if(sizes->Size() = 1) {
+					one := sizes[0] < 0 | sizes[0] = 1;
+				};
+				if(<>(one & number->GetDatatype()->Equals("INT64"))) {
+					asked := number->ToString();
+					return Fail("the graph '{$graph}' does not take one INT64 dataset_index a picture: {$asked}");
+				};
+			};
+			taken := @has_dataset ? 2 : 1;
+			if(inputs->Size() <> taken | picture = Nil) {
+				if(number <> Nil & <>@has_dataset) {
+					return Fail("the graph '{$graph}' is a ViTPose++ export: beside the picture it takes dataset_index, which is not given. Give it as \"dataset_index\" in objeck_model.json (0 is COCO), or export the graph with it fixed, so that the picture is its one input");
 				};
 				names := "";
 				each(spec in inputs) {
@@ -764,7 +807,7 @@ class OneBox implements DetectionDecoder {
 				};
 				return Fail("a vision graph takes one image, and '{$graph}' has the inputs{$names}");
 			};
-			spec := inputs->Get(0);
+			spec := picture;
 			@input_name := spec->GetName();
 			shape := spec->GetShape();
 			got := spec->ToString();
@@ -909,7 +952,9 @@ class OneBox implements DetectionDecoder {
 				results := @session->RunImage(image, settings, @preprocessor->Factors(), alignment, @input_name, outputs, placed);
 			}
 			else {
-				results := @session->RunRegion(image, settings, @preprocessor->Factors(), region, @input_name, outputs, placed);
+				dataset := @has_dataset ? @dataset : -1;
+				results := @session->RunRegion(image, settings, @preprocessor->Factors(), region, dataset, @input_name,
+					outputs, placed);
 			};
 			if(results = Nil) {
 				status := placed[0]->As(Int);
@@ -1692,7 +1737,7 @@ embedder->Close();
 		method : public : Open(folder : String, config : Map<String, String>, decoder : DetectionDecoder, face : String) ~ Nil {
 			@model := VisionModel->New();
 			task := face = Nil ? "object-detection" : "face-detection";
-			keys := face = Nil ? ["labels", "decoder", "iou", "class_agnostic"] : ["decoder", "iou"];
+			keys := face = Nil ? ["labels", "decoder", "iou", "class_agnostic", "activation"] : ["decoder", "iou"];
 			if(<>@model->Read(folder, config, task, keys)) {
 				@error := @model->GetError();
 				return;
@@ -1716,6 +1761,19 @@ embedder->Close();
 				@labels := [face];
 			};
 
+			# whether the yolo-v8 decoder is to apply the sigmoid to the scores
+			logits := false;
+			if(ImageSettings->Member(description, "activation") <> Nil) {
+				word := ImageSettings->Text(description, "activation");
+				word := word ?? "?";
+				logits := word->Equals("sigmoid");
+				if(<>(logits | word->Equals("none"))) {
+					name := @model->GetDescriptionName();
+					@error := "{$name}: \"activation\" is not \"sigmoid\" or \"none\"";
+					return;
+				};
+			};
+
 			# the decoder: the caller's, else the one the description names
 			@decoder := decoder;
 			kind := ImageSettings->Text(description, "decoder");
@@ -1734,7 +1792,7 @@ embedder->Close();
 					return;
 				};
 				if(face = Nil & kind->Equals("yolo-v8")) {
-					@decoder := YoloV8Decoder->New(names->Size());
+					@decoder := YoloV8Decoder->New(names->Size(), logits);
 				}
 				else if(face <> Nil & kind->Equals("scrfd")) {
 					@decoder := ScrfdDecoder->New();
@@ -1996,6 +2054,10 @@ embedder->Close();
 
 	Of two boxes of one class that overlap by more than "iou" (0.45) of their union, the one
 	with the lower score is dropped; "class_agnostic": true drops them across classes too.
+
+	A "yolo-v8" model's scores are probabilities, as Ultralytics exports them. For one that gives
+	them before the sigmoid, say "activation": "sigmoid" (else "none"), and name its classes as
+	"labels": the numbers alone no longer say which dimension holds a candidate.
 
 ```
 detector := ObjectDetector->New(folder);

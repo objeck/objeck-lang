@@ -11,6 +11,7 @@ where its behaviour lives now: API.OpenAI's services and API.AI's OpenAI models.
   * an image handed over as PNG bytes was labelled image/jpeg
   * File->Retrieve returned the error body of a failed download as the file
   * a transcript asked for as plain text crashed the reader, which expected JSON
+  * a WebSocket was refused for an endpoint with a pinned certificate
 ~#
 use API.AI, API.OpenAI;
 use Data.JSON;
@@ -149,6 +150,15 @@ class MockServer from System.Concurrency.Thread {
 				};
 				body := bytes->ToString();
 			};
+		};
+
+		socket_key := headers->Find("sec-websocket-key");
+		if(socket_key <> Nil) {
+			combined := String->New(socket_key);
+			combined->Append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+			accept := Cipher.Encrypt->Base64(Cipher.Hash->SHA1(combined->ToByteArray()));
+			client->WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {$accept}\r\n\r\n");
+			return;
 		};
 
 		OpenAIFixesTest->Answer(MockRequest->New(verb, target, headers, body))->Write(client);
@@ -328,6 +338,15 @@ class OpenAIFixesTest {
 		Check("a plain text transcript is returned as it is", text->IsOk() & text->GetText()->Equals("plain words"));
 	}
 
+	function : TestSocketPin() ~ Nil {
+		# the certificate is the test's own, which only the pin trusts
+		opened := API.OpenAI.Responses.ResponsesSocket->Open(@endpoint, "m");
+		Check("a WebSocket connects to a server whose certificate the endpoint pins", opened->IsOk());
+		if(opened->IsOk()) {
+			opened->Get()->Close();
+		};
+	}
+
 	function : MakeServerCert(cert : String, key : String) ~ Bool {
 		dir := "{$cert}.ca";
 		System.IO.Filesystem.Directory->Delete(dir);
@@ -379,6 +398,7 @@ class OpenAIFixesTest {
 		TestImageMime();
 		TestRetrieve();
 		TestTextTranscript();
+		TestSocketPin();
 
 		System.IO.Filesystem.File->Delete(cert);
 		System.IO.Filesystem.File->Delete(key);

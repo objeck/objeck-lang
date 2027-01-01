@@ -6395,9 +6395,11 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
         method_call = ParseMethodCall(variable, depth + 1, nil_safe && !inherited_guard);
         // 'v->As(A)->F()->As(B)->G()' as a statement: a second cast on this call would replace the
         // receiver's. The value is put in a local and cast there, as it is in an expression.
-        // Not under a '?->', and not for a last cast with no call after it
+        // Not under a '?->', and not for a last cast with no call after it. A '?->' before the second
+        // cast starts the guard after this value, so the value can wait in a local there too:
+        // 'v->As(A)->F()?->As(B)->G()' kept one cast for both, and obr refused the program
         if(method_call && current_method && !nil_safe && !inherited_guard && !method_call->IsTryGuarded() &&
-           method_call->GetMethodName() != L"Try" && IsCastAhead() && !scanner->GetToken()->IsNilSafe() &&
+           method_call->GetMethodName() != L"Try" && IsCastAhead() &&
            Match(TOKEN_AS_ID, SECOND_INDEX) && scanner->PeekAfterParens(3) == TOKEN_ASSESSOR) {
           return ParseCastOfValue(method_call, line_num, line_pos, file_name, depth + 1);
         }
@@ -6494,7 +6496,16 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
   }
   // type cast
   else {
-    ParseCastTypeOf(method_call, depth + 1);
+    // 'v?->As(A)->F()->As(B)->G()' as a statement: 'method_call' is the Try() of the receiver, and F()
+    // hangs off it. The second cast is of what F() returns. Set on the Try(), it replaced the
+    // receiver's cast and G() was looked up in what F() is declared to return
+    MethodCall* cast_target = method_call;
+    if(cast_target && cast_target->GetVariable() && cast_target->GetVariable()->GetCastType() && IsCastAhead()) {
+      while(cast_target->GetMethodCall()) {
+        cast_target = cast_target->GetMethodCall();
+      }
+    }
+    ParseCastTypeOf(cast_target, depth + 1);
   }
 
   // 'a?->b()' becomes 'a->Try()->b()'. Try() guards the whole remainder of the

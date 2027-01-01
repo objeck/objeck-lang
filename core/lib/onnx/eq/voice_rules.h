@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -135,6 +136,13 @@ static inline double voice_log(double value) {
 // deviation is its square root, as the reference runtimes scale it). The polar method:
 // no sine or cosine. A temperature of 0, or one that is not a number, gives zeros and
 // leaves the generator where it was.
+//
+// A value too small for a normal float is zero. A thread set to flush such values would
+// make it zero and another would not, and one seed has to give the same bits on both.
+static inline float voice_noise_value(double value) {
+   return std::fabs(value) < (double)std::numeric_limits<float>::min() ? 0.0f : (float)value;
+}
+
 static inline void voice_noise(VoiceRandom& random, float* out, size_t count, double temperature) {
    if(!out) {
       return;
@@ -169,9 +177,9 @@ static inline void voice_noise(VoiceRandom& random, float* out, size_t count, do
       factor = std::sqrt(factor / s);
       const double first = voice_exact(u * factor);
       const double second = voice_exact(v * factor);
-      out[made++] = (float)voice_exact(first * scale);
+      out[made++] = voice_noise_value(voice_exact(first * scale));
       if(made < count) {
-         out[made++] = (float)voice_exact(second * scale);
+         out[made++] = voice_noise_value(voice_exact(second * scale));
       }
    }
 }

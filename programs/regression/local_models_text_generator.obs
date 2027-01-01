@@ -99,6 +99,20 @@ class LocalModelsTextGenerator {
 			MisspelledOptions();
 			return;
 		};
+		# and one whose environment says there is no memory for a KV buffer, run by NoBufferMemory
+		if(args->Size() > 0 & args[0]->Equals("nomemory")) {
+			HarmlessFixedDimension();
+			return;
+		};
+		# and the ones of KvSeams
+		if(args->Size() > 0 & args[0]->Equals("guard")) {
+			DamagedGuard();
+			return;
+		};
+		if(args->Size() > 0 & args[0]->Equals("trace")) {
+			TracedRuns();
+			return;
+		};
 
 		generator := TextGenerator->New("data/decoder", Cpu(Nil));
 		if(<>generator->IsOpen()) {
@@ -111,10 +125,12 @@ class LocalModelsTextGenerator {
 		Graphs();
 		Chats(generator);
 		StopStrings(generator);
+		StrippedStop();
 		Streaming(generator);
 		Kept(generator);
 		Unknown(generator);
 		Sampling(generator);
+		TopKTies();
 		Options(generator);
 		Lifetime();
 		LowLevel();
@@ -123,8 +139,11 @@ class LocalModelsTextGenerator {
 		QuantizedFolder();
 		DamagedDescription();
 		WarnedOptions();
+		NoBufferMemory();
+		KvSeams();
 		SharedBuffer();
 		SharedFolder();
+		CaseSensitiveFolder();
 		DecoderGrowth();
 		generator->Close();
 
@@ -308,6 +327,31 @@ class LocalModelsTextGenerator {
 		reply := generator->Complete("H", generator->GetDefaultOptions()->SetStop(["world"])->SetMaxTokens(8));
 		Same("text held for a stop string is given when the reply ends", reply->GetText(), "ello, wo");
 		Same("as length", reply->GetStopReason(), "length");
+	}
+
+	# A decoder that strips a character off the end of a text. The script writes 'a', a special
+	# token, then 'b': a stop string that spells the 'a' before the token is reached at the
+	# token, though on its own the text up to there would have the 'a' taken off
+	function : StrippedStop() ~ Nil {
+		folder := "local_models_test_strip_{$Runtime->GetProcessId()}";
+		CopiedDecoder(folder, "model.onnx");
+		byte_level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}";
+		strip := "{\"type\":\"Strip\",\"content\":\"a\",\"start\":0,\"stop\":1}";
+		text := FileReader->ReadFile("{$folder}/tokenizer.json");
+		text := text->ReplaceAll("\"decoder\":{$byte_level}",
+			"\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$byte_level},{$strip}]}");
+		Write("{$folder}/tokenizer.json", text);
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(generator->IsOpen()) {
+			Stopped(generator, "K", ["a<|endoftext|>"], "", "a<|endoftext|>", 2, "a stop string with a character that is stripped");
+			Stopped(generator, "K", ["b<|endoftext|>"], "ab", Nil, 4, "one that is not there");
+		}
+		else {
+			error := generator->GetError();
+			Report("the stripping decoder's folder opens: {$error}", false);
+		};
+		generator->Close();
+		Directory->Delete(folder);
 	}
 
 	function : Pieces(stream : TextStream) ~ Vector<String> {
@@ -497,6 +541,26 @@ class LocalModelsTextGenerator {
 		stream->Close();
 		Report("Chat returns Nil", generator->Chat(chat, Nil) = Nil);
 		Says("with the reason", generator->GetError(), "no logit that is a number");
+	}
+
+	# after 'R' the graph scores 'x' 10, 'y' 9 and every other token 0, so the third of top-k 3
+	# ties with all of those, and they are kept, as transformers keeps them. At a temperature of
+	# 1000 the scores are as good as equal, and a draw is then almost always one of them
+	function : TopKTies() ~ Nil {
+		session := Session->New("data/decoder/model.onnx", Cpu(Nil));
+		others := 0;
+		for(seed := 1; seed <= 10; seed += 1;) {
+			generator := TokenGenerator->New(session, 0, 0, 1000.0, 3, 1.0, 1.0, seed);
+			if(generator->Start([82])) {
+				id := generator->Next();
+				if(id >= 0 & id <> 120 & id <> 121 & id <> 0) {
+					others += 1;
+				};
+			};
+			generator->Close();
+		};
+		Report("top-k keeps every token tied with the k-th: {$others} of 10 draws", others >= 5);
+		session->Close();
 	}
 
 	function : Refused(generator : TextGenerator, options : TextOptions, part : String) ~ Nil {
@@ -1128,7 +1192,8 @@ class LocalModelsTextGenerator {
 		# not open, so a reply here was written in place.
 		folder := "local_models_test_kv_{$Runtime->GetProcessId()}";
 		Directory->Create(folder);
-		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "genai_config.json", "fixed.onnx", "model.onnx", "gqa.onnx"];
+		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "genai_config.json", "fixed.onnx", "model.onnx", "gqa.onnx",
+			"alias.onnx"];
 		each(i : all) {
 			File->Delete("{$folder}/{$all[i]}");
 		};
@@ -1186,6 +1251,17 @@ class LocalModelsTextGenerator {
 			Report("the named decoder as '{$forms[i]}' writes in place: {$error}", generator->IsOpen());
 			generator->Close();
 		};
+		# and so is another name for the same file, here a hard link: it is the file that counts
+		linking := "ln \"{$folder}/fixed.onnx\" \"{$folder}/alias.onnx\"";
+		if(Directory->GetSlash() = '\\') {
+			linking := "mklink /H \"{$folder}\\alias.onnx\" \"{$folder}\\fixed.onnx\" > nul";
+		};
+		Runtime->Command(linking);
+		Report("a hard link to the decoder is made", File->Exists("{$folder}/alias.onnx"));
+		generator := TextGenerator->New(folder, Cpu("alias.onnx"));
+		error := generator->GetError();
+		Report("the named decoder under a link's name writes in place: {$error}", generator->IsOpen());
+		generator->Close();
 		# on Windows a file name's case does not matter, so neither does it here
 		if(Runtime->GetPlatform()->Has("Windows")) {
 			generator := TextGenerator->New(folder, Cpu("FIXED.ONNX"));
@@ -1360,6 +1436,186 @@ class LocalModelsTextGenerator {
 		if(<>unknown | <>said | status <> 0) {
 			text->PrintLine();
 		};
+	}
+
+	# A Windows folder can tell names apart by case, and Fixed.onnx beside fixed.onnx is then
+	# another graph: one with a cache that grows, which is not given the named decoder's buffer
+	function : CaseSensitiveFolder() ~ Nil {
+		if(Directory->GetSlash() <> '\\') {
+			return;
+		};
+		folder := "local_models_test_case_{$Runtime->GetProcessId()}";
+		Directory->Create(folder);
+		# made so while it is empty
+		if(Runtime->Command("fsutil.exe file setCaseSensitiveInfo \"{$folder}\" enable > nul 2>&1") <> 0) {
+			"  (skipped: this machine does not make a folder case-sensitive)"->PrintLine();
+			Directory->Delete(folder);
+			return;
+		};
+		File->Copy("data/decoder_gqa/tokenizer.json", "{$folder}/tokenizer.json");
+		File->Copy("data/decoder_gqa/tokenizer_config.json", "{$folder}/tokenizer_config.json");
+		File->Copy("data/decoder_gqa/fixed.onnx", "{$folder}/fixed.onnx");
+		File->Copy("data/decoder/model.onnx", "{$folder}/Fixed.onnx");
+		Write("{$folder}/config.json", "{\"max_position_embeddings\": 24, \"num_attention_heads\": 2, \"hidden_size\": 16}");
+		Write("{$folder}/genai_config.json", Genai("true"));
+		generator := TextGenerator->New(folder, Cpu("Fixed.onnx"));
+		error := generator->GetError();
+		Report("a graph whose name differs from the decoder's only in case opens: {$error}", generator->IsOpen());
+		if(generator->IsOpen()) {
+			reply := generator->Complete("H", Nil);
+			Report("and is not given the named decoder's buffer", reply <> Nil);
+			if(reply <> Nil) {
+				Same("its own text", reply->GetText(), "ello, world!");
+			};
+		};
+		generator->Close();
+		Directory->Delete(folder);
+	}
+
+	# With no memory for the buffer the model is run without it. A free_dimension setting that
+	# fixes no length of a sequence is no bar to that; one that fixes a length is
+	function : HarmlessFixedDimension() ~ Nil {
+		config := Cpu(Nil);
+		config->Insert("free_dimension.batch_size", "1");
+		generator := TextGenerator->New("data/decoder_gqa", config);
+		if(generator->IsOpen()) {
+			reply := generator->Complete("See", generator->GetDefaultOptions()->SetMaxTokens(4));
+			if(reply <> Nil) {
+				"batch: replied {$(reply->GetOutputTokens())}, shared {$(reply->IsKvShared())}"->PrintLine();
+			};
+		}
+		else {
+			"batch: {$(generator->GetError())}"->PrintLine();
+		};
+		generator->Close();
+
+		config := Cpu(Nil);
+		config->Insert("free_dimension.batch_size", "1");
+		config->Insert("free_dimension.sequence_length", "1");
+		config->Insert("free_dimension.past_sequence_length", "24");
+		config->Insert("free_dimension.total_sequence_length", "24");
+		generator := TextGenerator->New("data/decoder_gqa", config);
+		if(<>generator->IsOpen()) {
+			"lengths: {$(generator->GetError())}"->PrintLine();
+		};
+		generator->Close();
+	}
+
+	# the environment setting is the child's own, so the sessions are opened in another process
+	function : NoBufferMemory() ~ Nil {
+		text := Child("nomemory", "OBJECK_ONNX_NO_KV_MEMORY");
+		if(text = Nil) {
+			return;
+		};
+		batch := text->Has("batch: replied 4, shared false");
+		Report("a fixed batch does not stop the run without the buffer", batch);
+		lengths := text->Has("lengths: ") & text->Has("while \"free_dimension\" settings fix its shapes");
+		Report("a fixed sequence length still does", lengths);
+		if(<>batch | <>lengths) {
+			text->PrintLine();
+		};
+	}
+
+	# The guard is damaged before each run (token_generator.h): after a run that fails, as the
+	# first graph's does, and after one that does not
+	function : DamagedGuard() ~ Nil {
+		graphs := ["data/decoder/model.onnx", "data/decoder_gqa/model.onnx"];
+		each(i : graphs) {
+			session := Session->New(graphs[i], Shared(Nil, 64));
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			if(generator->Start([72]) & generator->Next() = -1) {
+				"graph {$i}: {$(generator->GetError())}"->PrintLine();
+			};
+			generator->Close();
+			session->Close();
+		};
+	}
+
+	function : TracedRuns() ~ Nil {
+		session := Session->New("data/decoder_gqa/fixed.onnx", Shared(Nil, 24));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		if(generator->IsOpen()) {
+			written := Tokens(generator, [83, 101, 101], 5);
+			"traced {$(written->Size())}"->PrintLine();
+		};
+		generator->Close();
+		session->Close();
+	}
+
+	# what no reply shows: that the guard bytes are read after a run that failed, and that the
+	# buffer is one allocation kept from run to run
+	function : KvSeams() ~ Nil {
+		text := Child("guard", "OBJECK_ONNX_DAMAGE_KV_GUARD");
+		if(text <> Nil) {
+			failed := false;
+			whole := false;
+			lines := text->Split("\n");
+			each(i : lines) {
+				line := lines[i];
+				if(line->StartsWith("graph 0: ")) {
+					failed := line->Has("outside the KV buffer") & line->Has("the run then failed");
+				}
+				else if(line->StartsWith("graph 1: ")) {
+					whole := line->Has("outside the KV buffer") & <>line->Has("the run then failed");
+				};
+			};
+			Report("the guards are read after a run that failed", failed);
+			Report("and after one that did not", whole);
+			if(<>failed | <>whole) {
+				text->PrintLine();
+			};
+		};
+
+		text := Child("trace", "OBJECK_ONNX_TRACE_KV");
+		if(text <> Nil) {
+			first : String;
+			runs := 0;
+			same := true;
+			lines := text->Split("\n");
+			each(i : lines) {
+				line := lines[i]->Trim();
+				if(line->StartsWith("kv run: ")) {
+					runs += 1;
+					if(first = Nil) {
+						first := line;
+					}
+					else if(<>first->Equals(line)) {
+						same := false;
+					};
+				};
+			};
+			Report("every run is bound to the one buffer: {$runs} runs", runs >= 5 & same);
+			if(runs < 5 | <>same) {
+				text->PrintLine();
+			};
+		};
+	}
+
+	# this program run again with 'argument', with 'setting' set to 1 in its environment; what
+	# it wrote, or Nil when it cannot be run
+	function : Child(argument : String, setting : String) ~ String {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "local_models_text_generator.obe";
+		};
+		if(<>File->Exists(obe)) {
+			Report("run this test from the folder that holds local_models_text_generator.obe", false);
+			return Nil;
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		output := "{$(Runtime->GetTempDir())}/local_models_{$argument}_{$(Runtime->GetProcessId())}.txt";
+		command := "\"{$vm}\" \"{$obe}\" {$argument} > \"{$output}\" 2>&1";
+		command := windows ? "set {$setting}=1&& {$command}" : "{$setting}=1 {$command}";
+		status := Runtime->Command(command);
+		text := FileReader->ReadFile(output);
+		text := text ?? "";
+		File->Delete(output);
+		if(status <> 0) {
+			Report("the run with '{$argument}' ends well: {$text}", false);
+		};
+		return text;
 	}
 
 	function : BadFolders() ~ Nil {

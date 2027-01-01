@@ -31,7 +31,10 @@ bundle API.LocalModels {
 	  be "thousand", "million", "billion" or "trillion" in any capitals. An amount is read
 	  with its scale and currency or not at all: with any other scale ("$5 billion-plus", "$5
 	  mln", "$5 million" with a dash and more stuck to it) or with another currency's word or
-	  code it is left as written. So is "¥", which may be yen or yuan.
+	  code it is left as written, also where a word or two stand before that word ("$5 fresh
+	  dollars"). So is "¥", which may be yen or yuan. After "a" or "an", an amount before a
+	  word that it may describe keeps the singular ("a five dollar government contract"). Cents
+	  of a euro are "euro cents" where the text has a "$" too.
 	- A sentence with money, a scale somewhere and a number without one of its own ("$5 to
 	  $10 million", "$5, 10, and 20 million", "In 2024 they raised $5 million") keeps all its
 	  numbers as written; a percentage cannot take a scale, and does not count.
@@ -39,11 +42,15 @@ bundle API.LocalModels {
 	  with three digits after one point, after one to three that do not begin with 0, is left
 	  ("€1.250", "1.250 US dollars"): the point may be a thousands point.
 	- In a sentence that names another currency than the US dollar ("MXN", "pesos",
-	  "Canadian dollars", "HK$"), "$" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at ".", "!" or "?" before a
-	  capital.
+	  "Canadian dollars", "HK$"), "$" amounts are left, as they may be that currency's; and so
+	  are all that follow a sentence saying that prices, amounts, fees or the like are in one.
+	  A sentence ends at a blank line, or at ".", "!" or "?" before a capital. A word in
+	  Cyrillic, Arabic or another script that English does not write money in may name money.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
-	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
+	  after "at", and is left as written; so is one that the text calls a duration
+	  ("Duration: 09:00", "09:00 (mm:ss)"). "pm" that a resolution, a width or the like is
+	  said to be in is picometres, and is left. "am" or "pm" is read with a number only on the same
 	  line, and "am" before "I" is the verb, but not before "I" with a dash
 	  joined to it when "at", "by" or the like stands before the time.
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
@@ -58,6 +65,7 @@ bundle API.LocalModels {
 	- Units after a number, attached or after a space on the same line (as "million" after
 	  a price must be): km, cm, kg, mg, lb, lbs, oz,
 	  mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, °C, °F.
+	  Between "a" or "an" and what it measures a unit is singular: "a ten kilogram bag".
 	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
 	  a capitalized word or a number, which may be a street's name).
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
@@ -92,6 +100,8 @@ bundle API.LocalModels {
 		@dialled : Bool[];
 		# the numbers that read two ways, in sentences that name money
 		@unclear : Bool[];
+		# whether the text has a "$" anywhere
+		@dollars : Bool;
 
 		# the words of numbers, units and months, built when first needed
 		@ones : String[];
@@ -379,17 +389,24 @@ bundle API.LocalModels {
 			@dialled := Bool->New[count];
 			Dialled();
 			first := 0;
+			declared := false;
 			for(i := 0; i < count; i += 1;) {
+				if(@words->Get(i)->Has('$')) {
+					@dollars := true;
+				};
 				if(Ends(i)) {
 					if(Shares(first, i) | Dashed(first, i)) {
 						for(j := first; j <= i; j += 1;) {
 							@held[j] := true;
 						};
 					};
-					if(Abroad(first, i)) {
+					if(declared | Abroad(first, i)) {
 						for(j := first; j <= i; j += 1;) {
 							@abroad[j] := true;
 						};
+					};
+					if(<>declared) {
+						declared := Declares(first, i);
 					};
 					KeepSums(first, i);
 					first := i + 1;
@@ -551,6 +568,33 @@ bundle API.LocalModels {
 			return false;
 		}
 
+		# whether the chunks from first to last say which currency a text's amounts are in, and
+		# it is not the US dollar: "Prices are in MXN.", "All amounts are in Canadian dollars."
+		method : private : Declares(first : Int, last : Int) ~ Bool {
+			subjects := ["prices", "amounts", "figures", "values", "costs", "fees", "sums", "totals", "rates"];
+			named := false;
+			for(i := first; i <= last & <>named; i += 1;) {
+				named := IsOneOf(Bare(i)->ToLower(), subjects);
+			};
+			if(<>named) {
+				return false;
+			};
+
+			for(i := first; i < last; i += 1;) {
+				if(Bare(i)->ToLower()->Equals("in")) {
+					previous := "";
+					for(k := i + 1; k <= last & k <= i + 2; k += 1;) {
+						word := Stripped(@words->Get(k));
+						if(Elsewhere(word, previous)) {
+							return true;
+						};
+						previous := word;
+					};
+				};
+			};
+			return false;
+		}
+
 		# whether a word, after the one before it, names a currency other than the US dollar
 		function : private : Elsewhere(word : String, before : String) ~ Bool {
 			lower := word->ToLower();
@@ -655,7 +699,7 @@ bundle API.LocalModels {
 				split := at = size;
 				if(<>split) {
 					c := word->Get(at);
-					if(IsCurrencySign(c)) {
+					if(IsCurrencySign(c) | IsOtherScript(c)) {
 						return true;
 					};
 					split := <>(IsUpper(c) | IsLower(c));
@@ -671,6 +715,16 @@ bundle API.LocalModels {
 				};
 			};
 			return false;
+		}
+
+		# a letter of a script that English does not write money in: Cyrillic to Arabic, those of
+		# India and South-East Asia, Georgian, Japanese, Chinese and Korean. Its word may be a
+		# currency's
+		function : private : IsOtherScript(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return (cp >= 0x0400 & cp <= 0x06FF) | (cp >= 0x0750 & cp <= 0x077F) | (cp >= 0x0900 & cp <= 0x0EFF) |
+				(cp >= 0x10A0 & cp <= 0x10FF) | (cp >= 0x3040 & cp <= 0x30FF) | (cp >= 0x4E00 & cp <= 0x9FFF) |
+				(cp >= 0xAC00 & cp <= 0xD7A3) | (cp >= 0xFB1D & cp <= 0xFDFF) | (cp >= 0xFE70 & cp <= 0xFEFC);
 		}
 
 		# "$", the signs beside it in Latin-1, Unicode's block of currency signs and the
@@ -1557,7 +1611,8 @@ bundle API.LocalModels {
 
 			# "a $5 bill", "a $5 million contract": the amount says what kind, so it keeps the singular
 			counted := many;
-			if(sign = 0 & lead->Size() = 0 & after->Size() = 0 & Priced(i, i + used)) {
+			modifier := sign = 0 & lead->Size() = 0 & after->Size() = 0 & Priced(i, i + used);
+			if(modifier) {
 				counted := one;
 			};
 
@@ -1612,6 +1667,10 @@ bundle API.LocalModels {
 				# another currency's word or code, this one's out of its place, "US dollars"
 				else if(IsCurrency(head) | Restated(j)) {
 					return 0;
+				}
+				# "$5 fresh dollars", which would be "five dollars fresh dollars"
+				else if(after->Size() = 0 & Described(j)) {
+					return 0;
 				};
 			};
 
@@ -1622,6 +1681,12 @@ bundle API.LocalModels {
 				first := written;
 				counted := written;
 				space := @gaps->Get(j);
+			};
+
+			# "$0.50 and €0.50": where there are dollars too, the euro's cents are said to be its
+			if(symbol = 0x20AC & value = 0 & @dollars) {
+				cent := "euro cent";
+				cents := "euro cents";
 			};
 
 			said := String->New();
@@ -1646,7 +1711,7 @@ bundle API.LocalModels {
 					said->Append(Cardinal(value));
 					# with cents to follow, a written word is already said
 					said->Append(hundredths = 0 ? space : " ");
-					said->Append(hundredths = 0 ? first : (value = 1 ? one : many));
+					said->Append(hundredths = 0 ? first : ((value = 1 | modifier) ? one : many));
 					if(hundredths > 0) {
 						said->Append(" and ");
 					};
@@ -1654,7 +1719,8 @@ bundle API.LocalModels {
 				if(hundredths > 0) {
 					said->Append(Cardinal(hundredths));
 					said->Append(' ');
-					said->Append(hundredths = 1 ? cent : cents);
+					# "a fifty cent fee"; "pence" stays, as in "a fifty pence piece"
+					said->Append((hundredths = 1 | (modifier & symbol <> 0xA3)) ? cent : cents);
 				};
 			}
 			else {
@@ -1738,10 +1804,9 @@ bundle API.LocalModels {
 			return false;
 		}
 
-		# whether "a", "an" or "the" stands before the amount at i and what it is the price of
-		# at next: a closed list of nouns, because any other word may be a verb or the start
-		# of something else
-		method : private : Priced(i : Int, next : Int) ~ Bool {
+		# whether "a" or "an" stands before the chunk at i, and at next a word that it may
+		# describe: "a $5 government contract", "a 10 kg bag"
+		method : private : Attributive(i : Int, next : Int) ~ Bool {
 			if(i < 1 | next >= @words->Size()) {
 				return false;
 			};
@@ -1755,8 +1820,77 @@ bundle API.LocalModels {
 			};
 			# a capital "A" inside a sentence is a letter: "plan A"
 			if(<>(article->Equals("a") | article->Equals("an") | article->Equals("An") |
-					article->Equals("the") | article->Equals("The") |
 					(article->Equals("A") & <>InSentence(i - 1)))) {
+				return false;
+			};
+
+			word := Bare(next);
+			if(word->Size() = 0 | <>@words->Get(next)->StartsWith(word)) {
+				return false;
+			};
+			first := word->Get(0);
+			if(<>(IsUpper(first) | IsLower(first))) {
+				return false;
+			};
+			return <>IsFollower(word->ToLower());
+		}
+
+		# a word that shows that what stands before it describes nothing: "to", "is", "buys"
+		function : private : IsFollower(word : String) ~ Bool {
+			followers := ["to", "for", "of", "from", "in", "on", "at", "by", "with", "and", "or", "but", "than",
+				"that", "which", "who", "if", "when", "plus", "is", "was", "are", "were", "will", "would", "can",
+				"could", "may", "might", "must", "should", "has", "had", "have", "buys", "gets", "goes", "covers",
+				"pays", "makes", "gives"];
+			return IsOneOf(word, followers);
+		}
+
+		# whether one or two words that may describe money stand at i, and then a currency's
+		# word: "$5 fresh dollars", "$5 crisp clean pesos", "$5 fresh US dollars"
+		method : private : Described(i : Int) ~ Bool {
+			others := ["per", "a", "an", "the", "each", "every", "as", "into", "against", "vs", "versus",
+				"off", "no", "not", "some", "any", "your", "our", "their", "his", "her", "its", "my", "this",
+				"these", "those", "equals"];
+			for(k := i; k < i + 2 & k + 1 < @words->Size(); k += 1;) {
+				if(<>SameLine(k) | <>SameLine(k + 1)) {
+					return false;
+				};
+				word := @words->Get(k);
+				each(n : word) {
+					c := word->Get(n);
+					if(<>(IsLower(c) | IsUpper(c) | c = '-')) {
+						return false;
+					};
+				};
+				lower := word->ToLower();
+				if(IsFollower(lower) | IsOneOf(lower, others)) {
+					return false;
+				};
+				if(IsCurrency(Stripped(@words->Get(k + 1)))) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether the amount at i says what kind the word at next is, so that it keeps the
+		# singular: after "a" or "an", where an amount before a noun can be nothing else, and
+		# after "the" only before a noun of a closed list, as "the $5 is gone" may go on so
+		method : private : Priced(i : Int, next : Int) ~ Bool {
+			if(Attributive(i, next)) {
+				return true;
+			};
+			if(i < 1 | next >= @words->Size()) {
+				return false;
+			};
+			if(<>SameLine(i) | <>SameLine(next)) {
+				return false;
+			};
+
+			article := Bare(i - 1);
+			if(<>@words->Get(i - 1)->EndsWith(article)) {
+				return false;
+			};
+			if(<>(article->Equals("the") | article->Equals("The"))) {
 				return false;
 			};
 
@@ -2339,9 +2473,9 @@ bundle API.LocalModels {
 
 			used := 1;
 			after := trail;
-			unit : String;
+			symbol : String;
 			if(stop < size) {
-				unit := Unit(Part(core, stop, size), single);
+				symbol := Part(core, stop, size);
 			}
 			else if(trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
 				next := @words->Get(i + 1);
@@ -2349,12 +2483,20 @@ bundle API.LocalModels {
 				while(end > 0 & IsClosing(next->Get(end - 1))) {
 					end -= 1;
 				};
-				unit := Unit(Part(next, 0, end), single);
+				symbol := Part(next, 0, end);
 				after := Part(next, end, next->Size());
 				used := 2;
 			};
+			if(symbol = Nil) {
+				return 0;
+			};
+			unit := Unit(symbol, single);
 			if(unit = Nil) {
 				return 0;
+			};
+			# "a 10 kg bag": before what it measures the unit keeps the singular
+			if(<>single & after->Size() = 0 & Attributive(i, i + used)) {
+				unit := Unit(symbol, true);
 			};
 
 			out->Append(lead);
@@ -2448,6 +2590,11 @@ bundle API.LocalModels {
 				};
 			};
 
+			# "a 5 pm resolution": picometres
+			if(used = 2 & minutes < 0 & Picometers(i)) {
+				return 0;
+			};
+
 			# a bare number is not a time, and "0am" or "17pm" is not one either
 			if(minutes < 0 & half = Nil) {
 				return 0;
@@ -2456,7 +2603,7 @@ bundle API.LocalModels {
 				return 0;
 			};
 			# on its own H:MM may be a score or a ratio, whatever stands before it
-			if(half = Nil & <>LeadingZero(core) & <>Zoned(i, trail)) {
+			if(half = Nil & <>Zoned(i, trail) & (<>LeadingZero(core) | Lasting(i))) {
 				return 0;
 			};
 
@@ -2484,12 +2631,67 @@ bundle API.LocalModels {
 			return used;
 		}
 
+		# whether "pm" after the number at i is the unit, by what is said to measure so much
+		method : private : Picometers(i : Int) ~ Bool {
+			if(i + 1 >= @words->Size() | <>Bare(i + 1)->Equals("pm")) {
+				return false;
+			};
+			measured := ["resolution", "precision", "accuracy", "wide", "thick", "wavelength", "pixel", "pixels",
+				"spacing", "displacement", "linewidth", "radius", "diameter", "uncertainty"];
+			# "5 pm resolution"
+			if(@words->Get(i + 1)->Equals("pm") & i + 2 < @words->Size()) {
+				if(SameLine(i + 2) & IsOneOf(Bare(i + 2)->ToLower(), measured)) {
+					return true;
+				};
+			};
+			# "a resolution of 5 pm"
+			if(i < 2 | <>SameLine(i) | <>SameLine(i - 1)) {
+				return false;
+			};
+			return Bare(i - 1)->Equals("of") & IsOneOf(Bare(i - 2)->ToLower(), measured);
+		}
+
+		# whether the text says that the H:MM at i is how long something takes: "Duration: 09:00",
+		# "09:00 (mm:ss)", "09:00 minutes"
+		method : private : Lasting(i : Int) ~ Bool {
+			if(i + 1 < @words->Size()) {
+				if(SameLine(i + 1)) {
+					forms := ["mm:ss", "hh:mm", "h:mm", "minutes", "mins", "elapsed", "remaining"];
+					if(IsOneOf(Bare(i + 1)->ToLower(), forms)) {
+						return true;
+					};
+				};
+			};
+			labels := ["duration", "runtime", "elapsed", "length"];
+			for(j := i - 1; j >= 0 & j >= i - 2; j -= 1;) {
+				if(<>SameLine(j + 1)) {
+					return false;
+				};
+				before := Bare(j)->ToLower();
+				if(IsOneOf(before, labels)) {
+					return true;
+				};
+				# "a duration of", "elapsed time:"
+				if(<>(before->Equals("of") | before->Equals("time"))) {
+					return false;
+				};
+			};
+			return false;
+		}
+
 		# whether a word that a time follows stands before the chunk at i, on its line, with any
 		# of the words that qualify a time between: "at", "at exactly", "by about"
 		method : private : AfterTimeWord(i : Int) ~ Bool {
 			for(j := i; j > 0 & SameLine(j); j -= 1;) {
 				before := Bare(j - 1)->ToLower();
 				written := @words->Get(j - 1)->ToLower();
+				# "(exactly)": brackets around the word alone end nothing
+				size := written->Size();
+				if(size > 2) {
+					if((written->Get(0) = '(' & written->Get(size - 1) = ')') | (written->Get(0) = '[' & written->Get(size - 1) = ']')) {
+						written := Part(written, 1, size - 1);
+					};
+				};
 				if(<>written->EndsWith(before) & <>written->EndsWith("approx.")) {
 					return false;
 				};

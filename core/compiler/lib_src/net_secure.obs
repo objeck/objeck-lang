@@ -1852,6 +1852,7 @@ if(client->Connect()) {
 		@ping_limits : RequestLimits;
 		@url : Web.HTTP.Url;
 		@open_ms : Int;   # see SetOpenTimeout
+		@pem : String;    # see SetCertificate
 
 		@status_code : Int;
 		@status_msg : String;
@@ -1914,6 +1915,14 @@ if(client->Connect()) {
 		}
 
 		#~
+		Pins the certificate the server presents, before Connect
+		@param pem PEM file used as the trust anchor, or Nil for the system store
+		~#
+		method : public : SetCertificate(pem : String) ~ Nil {
+			@pem := pem;
+		}
+
+		#~
 		Opens a connection to a web socket
 		@return true if connected, false otherwise
 
@@ -1952,7 +1961,10 @@ if(client->Connect()) {
 					limits->SetConnectTimeout(@open_ms);
 					limits->SetDeadline(@open_ms);
 					limits->Begin();
-					socket := limits->SecureConnect(address, port, Nil);
+					socket := limits->SecureConnect(address, port, @pem);
+				}
+				else if(@pem <> Nil) {
+					socket := TCPSecureSocket->New(address, port, @pem);
 				}
 				else {
 					socket := TCPSecureSocket->New(address, port);

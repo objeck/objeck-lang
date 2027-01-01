@@ -43,6 +43,8 @@ static bool image_fill_block(std::vector<uint8_t>& block, const cv::Mat& pixels,
 //   9: in/out  region       : Float[6]    Nil, or the person whose part of the picture the model
 //                                         is shown (image_person_region), of align_width x
 //                                         align_height pixels
+//  10: in      dataset      : Int         the dataset_index of a ViTPose++ graph, which takes
+//                                         one beside the picture; or -1
 //
 // With alignment points the model is run once for each face, and the outputs, each of one
 // row, are stacked: face by row.
@@ -58,6 +60,7 @@ static void image_run(VMContext& context) {
    APITOOLS_ARRAY(region_array, 9, APITOOLS_FLOAT_ARRAY);
    const wchar_t* name_arg = APITools_GetStringValue(context, 6);
    const std::vector<std::wstring> wanted_output_names = APITools_GetStringsValues(context, 7);
+   const long long dataset = (long long)APITools_GetIntValue(context, 10);
    APITOOLS_ARGS_OK;
 
    if(!session) {
@@ -132,6 +135,13 @@ static void image_run(VMContext& context) {
          return;
       }
       const ONNXTensorElementDataType elem_type = type_info.GetTensorTypeAndShapeInfo().GetElementType();
+
+      // whether the dataset's number is fed too
+      bool numbered = false;
+      for(size_t i = 0; i < model_input_count && dataset >= 0 && !numbered; ++i) {
+         Ort::AllocatedStringPtr name = session->GetInputNameAllocated(i, allocator);
+         numbered = std::string(name.get()) == "dataset_index";
+      }
 
       std::vector<std::string> output_name_bytes;
       if(wanted_output_names.empty()) {
@@ -212,8 +222,19 @@ static void image_run(VMContext& context) {
             }
             Ort::Value input = Ort::Value::CreateTensor(memory, block.data(), block.size(), shape.data(),
                                                         shape.size(), elem_type);
-            std::vector<Ort::Value> outputs = session->Run(Ort::RunOptions{ nullptr }, &input_name_ptr, &input, 1,
-                                                           output_name_ptrs.data(), output_name_ptrs.size());
+            std::vector<Ort::Value> outputs;
+            if(numbered) {
+               int64_t number = dataset;
+               const int64_t one = 1;
+               const char* names[] = { input_name_ptr, "dataset_index" };
+               Ort::Value inputs[] = { std::move(input), Ort::Value::CreateTensor<int64_t>(memory, &number, 1, &one, 1) };
+               outputs = session->Run(Ort::RunOptions{ nullptr }, names, inputs, 2, output_name_ptrs.data(),
+                                      output_name_ptrs.size());
+            }
+            else {
+               outputs = session->Run(Ort::RunOptions{ nullptr }, &input_name_ptr, &input, 1, output_name_ptrs.data(),
+                                      output_name_ptrs.size());
+            }
 
             for(size_t i = 0; i < outputs.size() && placed.status == IMAGE_OK; ++i) {
                if(!outputs[i].IsTensor()) {

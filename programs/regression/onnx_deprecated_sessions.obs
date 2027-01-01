@@ -7,6 +7,7 @@
 # too, reads an output of FP32 or FP16, and refuses another type, or a shape it cannot read.
 #
 # Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
+# One check more runs Phi3Session on DirectML where a session opens there.
 #
 # EXTRA_LIBS: opencv,onnx,models,cipher,json
 ~#
@@ -263,6 +264,60 @@ class OnnxDeprecatedSessions {
 			};
 		};
 		session->Close();
+	}
+
+	# ONNX Runtime's DirectML GroupQueryAttention gives wrong output, and no error, with a KV
+	# cache that grows, so the session runs the whole sequence for every token there. The tiny
+	# decoder of data/decoder_gqa makes every token depend on all before it, so a cache gone
+	# wrong writes other tokens than the CPU's
+	function : OnDirectML() ~ Nil {
+		model := "data/decoder_gqa/model.onnx";
+		if(<>OnnxRuntime->HasProvider("dml") | <>DmlOpens("data/vision/session_slm.onnx")) {
+			"note: no DirectML session opens here, so the GroupQueryAttention check did not run"->PrintLine();
+			return;
+		};
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		want := Written(model, Cpu());
+		got := Written(model, config);
+		Report("{$model} on the CPU writes its tokens", want <> Nil & want->Size() = 24);
+		Report("{$model} on DirectML writes the CPU's tokens", Equal(got, want));
+	}
+
+	function : DmlOpens(model : String) ~ Bool {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		session := Session->New(model, config);
+		opens := session->IsOpen();
+		session->Close();
+		return opens;
+	}
+
+	# 24 tokens of greedy text after "see", or Nil
+	function : Written(model : String, config : Map<String, String>) ~ Int[] {
+		session := Phi3Session->New(model, config);
+		Report("{$model} opens", session->IsOpen());
+		result := session->Generate([115, 101, 101], 24, 0.0, [258]);
+		tokens : Int[];
+		if(result <> Nil) {
+			tokens := result->GetTokens();
+		};
+		session->Close();
+		return tokens;
+	}
+
+	function : Equal(got : Int[], want : Int[]) ~ Bool {
+		if(got = Nil | want = Nil) {
+			return false;
+		};
+		if(got->Size() <> want->Size()) {
+			return false;
+		};
+		same := true;
+		each(i : got) {
+			same := same & got[i] = want[i];
+		};
+		return same;
 	}
 
 	function : Detected(model : String, picture : Byte[], threshold : Float, score : Float) ~ Nil {
@@ -584,6 +639,7 @@ class OnnxDeprecatedSessions {
 		Generated("session_slm_heads", false);
 		Generated("session_slm_turned", false);
 		Generated("session_slm_value", false);
+		OnDirectML();
 
 		Unreadable("no bytes", Byte->New[0]);
 		Unreadable("an image too large", TooLarge());

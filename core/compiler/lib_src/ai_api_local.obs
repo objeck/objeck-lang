@@ -98,6 +98,7 @@ reply->GetText()->PrintLine();
 		@identity : JsonElement;
 		@template_hash : String;     # of a template of the caller's
 		@template_error : String;    # why the last SetChatTemplate returned false
+		@salt : Int;                 # part of the numbers that stand for messages, see Marker
 		@max_tokens : Int;
 		@has_max_tokens : Bool;
 		@temperature : Float;
@@ -131,6 +132,7 @@ reply->GetText()->PrintLine();
 
 		method : private : Load(folder : String, config : Map<String, String>) ~ Nil {
 			@lock := ThreadMutex->New("local-text-model");
+			@salt := Int->Random(100000000, 999999999);
 			@folder := folder;
 			@name := NameOf(Stored(Spelled(folder)));
 			settings := Map->New()<String, String>;
@@ -527,8 +529,11 @@ reply->GetText()->PrintLine();
 								"the model folder has no chat template that can be run, so it takes no conversation: send a completion (AiRequest->Completion) or give a template with SetChatTemplate");
 						}
 						else {
+							# both renders write one time: a prompt made a second later is not a changed one
+							@generator->HoldClock();
 							marked := @generator->RenderChat(Marked(chat));
 							stream := @generator->Stream(chat, options);
+							@generator->ReleaseClock();
 						};
 						if(failure = Nil & stream = Nil) {
 							why := @generator->GetError();
@@ -737,9 +742,10 @@ reply->GetText()->PrintLine();
 		}
 
 		# Stands for message 'at' in a rendering that shows what the template writes. Digits, so that no
-		# filter changes it, and nothing a message's own words can be taken for
-		function : private : Marker(at : Int) ~ String {
-			return "90817{$(1000000 + at)}71809";
+		# filter changes it, with some picked by chance for each model, so that a template cannot be written
+		# to give them without reading the message, nor a message's own words be taken for them
+		method : private : Marker(at : Int) ~ String {
+			return "90817{$(1000000 + at)}{$@salt}71809";
 		}
 
 		# the conversation with a marker for the text of each message that has any

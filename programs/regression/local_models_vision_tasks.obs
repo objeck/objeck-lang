@@ -659,6 +659,22 @@ class LocalModelsVisionTasks {
 		Says("are said", logits->GetError(), "probability");
 		logits->Close();
 
+		# a head that gives each score before its sigmoid is read when the description says so
+		unsaid := Detector("yolo_raw_logits.json");
+		Report("logits nothing says of are refused", unsaid->Detect(scene, 0.3) = Nil);
+		Says("and the setting is named", unsaid->GetError(), "\"activation\": \"sigmoid\"");
+		unsaid->Close();
+		sigmoid := Detector("yolo_sigmoid.json");
+		boxes := sigmoid->Detect(scene, 0.3);
+		Report("logits: three boxes", boxes <> Nil & boxes->Size() = 3);
+		if(boxes <> Nil & boxes->Size() = 3) {
+			Box("logits: the rectangle", boxes[0], "square", 0.9, 12.0, 8.0, 28.0, 24.0);
+			Box("logits: the same box of another class", boxes[1], "other", 0.7, 12.0, 8.0, 28.0, 24.0);
+			Box("logits: a box held to the picture", boxes[2], "square", 0.6, 0.0, 42.0, 8.0, 6.0);
+		};
+		sigmoid->Close();
+		NoDetector("yolo_bad_activation.json", "activation");
+
 		# a head of fewer candidates than classes whose numbers read as scores either way
 		either := Detector("yolo_either.json");
 		Report("a head that reads both ways is not guessed at", either->Detect(scene, 0.5) = Nil);

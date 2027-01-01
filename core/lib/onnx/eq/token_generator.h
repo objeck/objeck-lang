@@ -15,14 +15,15 @@
 //   position_ids                       INT64 [1, n], when declared
 //   use_cache_branch                   BOOL  [1], when declared: true once there is a cache
 //   past_key_values.<name>             FP32 or FP16 [1, heads, past, size], with a
-//                                      present.<name> output for each
+//                                      present.<name> output for each, or for none
 //   encoder_hidden_states              FP32 or FP16 [1, rows, width]: a decoder with
 //                                      cross attention, such as Whisper's (below)
 //   logits                             FP32 or FP16 [1, n, vocabulary] or, for a graph that
 //                                      gives the last position only, [1, 1, vocabulary]; required
 //
 // Any other input is refused by name. A graph with no past_key_values inputs has the
-// whole sequence run again for each token.
+// whole sequence run again for each token, and so has one that gives no present output
+// at all, its past fed empty each time.
 // So does a session whose attention gives wrong results with a growing cache (DirectML's
 // GroupQueryAttention, graph_scan.h).
 //
@@ -82,6 +83,7 @@
 #include "whisper_rules.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -161,6 +163,9 @@ struct TokenGeneratorState {
    // the allocator is declared before the buffers, so that they are freed into it
    std::unique_ptr<Ort::Allocator> device_allocator;
    std::vector<SharedKvTensor> buffers;   // in the order of past_names; empty until a start
+   // for tests, from the environment when the generator was made (see run_shared)
+   bool damage_guard = false;         // OBJECK_ONNX_DAMAGE_KV_GUARD
+   bool trace_runs = false;           // OBJECK_ONNX_TRACE_KV
 
    bool keep_cache = true;            // false: run the whole sequence for every token
 
@@ -456,6 +461,16 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
    if(!has_logits) {
       return "the graph has no 'logits' output";
    }
+   // A graph that gives no present output at all has no cache to hand on: it is run as with
+   // the cache turned off, the whole sequence for every token and its past inputs empty
+   bool any_present = false;
+   for(const char given : present) {
+      any_present = any_present || given;
+   }
+   if(!any_present && !present.empty() && !generator.shared && !generator.reads_encoder) {
+      generator.keep_cache = false;
+      return std::string();
+   }
    for(size_t k = 0; k < present.size(); ++k) {
       if(!present[k]) {
          return "the graph has the input '" + generator.past_names[k] + "' and no output '" +
@@ -479,6 +494,16 @@ static size_t shared_tensor_bytes(const TokenGeneratorState& generator, size_t k
    return (size_t)bytes;
 }
 
+// whether the environment has the setting, whatever it says
+static bool environment_has(const char* name) {
+#ifdef _WIN32
+   size_t set = 0;
+   return getenv_s(&set, nullptr, 0, name) == 0 && set > 0;
+#else
+   return std::getenv(name) != nullptr;
+#endif
+}
+
 // Makes the buffers of a KV cache written in place, each of [1, heads, rows, size]. An empty
 // result, or why not. Nothing of the generator is changed.
 static std::string make_shared_buffers(TokenGeneratorState& generator, int64_t rows, std::vector<SharedKvTensor>& made) {
@@ -491,12 +516,7 @@ static std::string make_shared_buffers(TokenGeneratorState& generator, int64_t r
                            : "set the session's kv_share_buffer to 0 for a cache that grows");
    std::vector<SharedKvTensor> buffers(count);
    // for tests (kv_buffer_directml.obs): as though there were no memory
-#ifdef _WIN32
-   size_t set = 0;
-   if(getenv_s(&set, nullptr, 0, "OBJECK_ONNX_NO_KV_MEMORY") == 0 && set > 0) {
-#else
-   if(std::getenv("OBJECK_ONNX_NO_KV_MEMORY")) {
-#endif
+   if(environment_has("OBJECK_ONNX_NO_KV_MEMORY")) {
       return no_memory;
    }
    try {
@@ -689,6 +709,16 @@ static std::string run_shared(TokenGeneratorState& generator, int64_t first, int
    for(size_t k = 0; k < generator.buffers.size(); ++k) {
       binding.BindInput(generator.past_names[k].c_str(), generator.buffers[k].value);
       binding.BindOutput(generator.present_names[k].c_str(), generator.buffers[k].value);
+   }
+
+   // for tests: as though the run had written past a buffer, on the CPU, where they are ours
+   if(generator.damage_guard && !generator.on_device && !generator.buffers.empty()) {
+      generator.buffers[0].data()[generator.buffers[0].bytes] ^= 0xFF;
+   }
+   // for tests: which memory each run is bound to
+   if(generator.trace_runs && !generator.buffers.empty()) {
+      std::fprintf(stderr, "kv run: %lld rows at %p\n", (long long)generator.rows,
+                   generator.buffers[0].value.GetTensorRawData());
    }
 
    // The guard bytes are read after every run, one that failed too: a run can write and then
@@ -1027,6 +1057,8 @@ static void make_generator(VMContext& context, Ort::Session* session, Ort::Sessi
          generator->shared = true;
          generator->on_device = record.ep == "dml";
          generator->device_id = record.device_id;
+         generator->damage_guard = environment_has("OBJECK_ONNX_DAMAGE_KV_GUARD");
+         generator->trace_runs = environment_has("OBJECK_ONNX_TRACE_KV");
       }
       // not the caller's choice where a cache that grows would come out wrong; one written in
       // place does not grow
@@ -1203,14 +1235,39 @@ static void generator_start(VMContext& context) {
    }
 }
 
+// One code for each of 'count' feature rows, each with the same number of bits set, so no
+// code's bits are all among another's: of any two rows, there is a bit that the first has
+// and the second does not, whichever is the first. 'bits' is how many bits they are written
+// in: the fewest that give enough codes
+static std::vector<uint64_t> feature_codes(int64_t count, int& bits) {
+   bits = 0;
+   // 'ways' is how many of 'bits' bits, taken half at a time, there are
+   for(int64_t ways = 1; ways < count;) {
+      ++bits;
+      ways = bits % 2 ? ways * bits / ((bits + 1) / 2) : ways * 2;
+   }
+   std::vector<uint64_t> codes((size_t)count);
+   uint64_t code = (1ULL << (bits / 2)) - 1;
+   for(int64_t i = 0; i < count; ++i) {
+      codes[(size_t)i] = code;
+      if(i + 1 < count) {
+         // the next number with as many bits set
+         const uint64_t low = code & (~code + 1);
+         const uint64_t high = code + low;
+         code = (((high ^ code) >> 2) / low) | high;
+      }
+   }
+   return codes;
+}
+
 // Whether the graph's output changes at the image positions of the features in 'group', and
 // nowhere else, when those features' numbers change. 'group' 0 is every feature; b is the
-// features whose index has bit b - 1. An empty result, or why it failed.
+// features whose code has bit b - 1. An empty result, or why it failed.
 static std::string check_feature_group(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
                                        const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
                                        const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width,
-                                       int group) {
-   const auto wanted_feature = [group](int64_t i) { return !group || ((i >> (group - 1)) & 1); };
+                                       const std::vector<uint64_t>& codes, int group) {
+   const auto wanted_feature = [&codes, group](int64_t i) { return !group || ((codes[(size_t)i] >> (group - 1)) & 1); };
 
    std::vector<float> other(features);
    for(int64_t i = 0; i < feature_rows; ++i) {
@@ -1278,16 +1335,18 @@ static bool holds_features(const EmbedderGraph& embedder, const std::vector<floa
 static std::string check_feature_places(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
                                         const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
                                         const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width) {
+   int bits = 0;
+   const std::vector<uint64_t> codes = feature_codes(feature_rows, bits);
    const std::string error = check_feature_group(embedder, ids, features, feature_rows, feature_width, positions, rows,
-                                                 width, 0);
+                                                 width, codes, 0);
    if(!error.empty() || holds_features(embedder, features, feature_width, positions, rows, width)) {
       return error;
    }
-   // the graph changes the rows on the way: a run for each bit of a row's index says whose
-   // row each position takes
-   for(int bit = 0; (feature_rows - 1) >> bit; ++bit) {
+   // the graph changes the rows on the way: a run for each bit of the rows' codes says whose
+   // row each position takes, and that it takes no part of another's
+   for(int bit = 0; bit < bits; ++bit) {
       const std::string place = check_feature_group(embedder, ids, features, feature_rows, feature_width, positions, rows,
-                                                    width, bit + 1);
+                                                    width, codes, bit + 1);
       if(!place.empty()) {
          return place;
       }

@@ -311,6 +311,7 @@ bundle API.LocalModels {
 		@year : Int;
 		@month : Int;
 		@day : Int;
+		@clock : System.Time.Date;   # the time to write when no date was set, Nil for now
 
 		New(year : Int, month : Int, day : Int) {
 			@root := TemplateScope->New(Nil);
@@ -323,6 +324,10 @@ bundle API.LocalModels {
 
 		method : public : Define(name : String, value : TemplateValue) ~ Nil {
 			@root->Set(name, value);
+		}
+
+		method : public : SetClock(clock : System.Time.Date) ~ Nil {
+			@clock := clock;
 		}
 
 		method : public : GetError() ~ String {
@@ -1916,7 +1921,8 @@ bundle API.LocalModels {
 			minutes := 0;
 			seconds := 0;
 			if(year = 0) {
-				now := System.Time.Date->New();
+				now := @clock;
+				now := now ?? System.Time.Date->New();
 				year := now->GetYear();
 				month := now->GetMonth();
 				day := now->GetDay();

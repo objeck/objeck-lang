@@ -252,6 +252,7 @@ if(text <> Nil) {
 		@year : Int;
 		@month : Int;
 		@day : Int;
+		@clock : System.Time.Date;   # what strftime_now writes while it is held, Nil to read the time at each render
 
 		#~
 		Reads a template of the caller's: parses it, and refuses what cannot be run. Test
@@ -495,6 +496,22 @@ if(text <> Nil) {
 		}
 
 		#~
+		@hidden
+		~#
+		# the renders up to ReleaseClock write one time: LocalTextModel renders a conversation twice and
+		# compares the two
+		method : public : HoldClock() ~ Nil {
+			@clock := System.Time.Date->New();
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : ReleaseClock() ~ Nil {
+			@clock := Nil;
+		}
+
+		#~
 		Renders a conversation, as apply_chat_template renders it: the template sees messages,
 		add_generation_prompt, the special tokens, and tools and documents as None. The content
 		of a message with pictures is a list, {"type": "image"} for each and then
@@ -620,6 +637,7 @@ if(text <> Nil) {
 
 		method : NewRun() ~ TemplateRun {
 			run := TemplateRun->New(@year, @month, @day);
+			run->SetClock(@clock);
 			run->Define("tools", TemplateValue->NewNone());
 			run->Define("documents", TemplateValue->NewNone());
 			each(i : @specials) {

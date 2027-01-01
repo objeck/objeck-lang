@@ -2,6 +2,7 @@
 #include <fstream>
 #include <vector>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 
@@ -12,6 +13,74 @@
 // the input rates accepted; LAME resamples to a rate MP3 has
 static constexpr int64_t MIN_SAMPLE_RATE = 8000;
 static constexpr int64_t MAX_SAMPLE_RATE = 192000;
+
+// CRC-16/ARC, as LAME computes the checksum of its tag
+static uint16_t TagCrc(const unsigned char* bytes, size_t size) {
+  uint16_t crc = 0;
+  for(size_t i = 0; i < size; ++i) {
+    crc ^= bytes[i];
+    for(int bit = 0; bit < 8; ++bit) {
+      crc = static_cast<uint16_t>((crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1);
+    }
+  }
+  return crc;
+}
+
+//
+// LAME counts the padding of a resampled stream from what its resampler was fed,
+// which for a clip of a few samples is far from what was due: the tag then says
+// that more plays than was put in. Where the playable count is over what the
+// input comes to at the MP3's rate by more than 'TOLERANCE', the padding in the
+// tag is raised to take the difference. Nothing else is touched, and a stream
+// that was not resampled, or is within the tolerance, is left as LAME wrote it.
+//
+static void TrimPadding(unsigned char* tag, size_t tag_size, int sample_rate, int out_rate, size_t total_samples) {
+  // resampling is not exact to the sample
+  constexpr int64_t TOLERANCE = 2;
+
+  if(out_rate == sample_rate || out_rate <= 0 || tag_size < 4) {
+    return;
+  }
+
+  // the name stands after the header and the side information
+  const bool mpeg_1 = ((tag[1] >> 3) & 3) == 3;
+  const bool mono = (tag[3] >> 6) == 3;
+  const size_t name = mpeg_1 ? (mono ? 21 : 36) : (mono ? 13 : 21);
+
+  // "Xing" or "Info", flags, frames, bytes, seek table and quality are 120 bytes; the delay
+  // and padding are 21 bytes into what follows, and the tag's checksum 34
+  constexpr size_t DELAY_AT = 141;
+  constexpr size_t CRC_AT = 154;
+  if(name + CRC_AT + 2 > tag_size ||
+     (memcmp(tag + name, "Xing", 4) != 0 && memcmp(tag + name, "Info", 4) != 0) || (tag[name + 7] & 1) == 0) {
+    return;
+  }
+
+  const int64_t frames = (static_cast<int64_t>(tag[name + 8]) << 24) | (static_cast<int64_t>(tag[name + 9]) << 16) |
+                         (static_cast<int64_t>(tag[name + 10]) << 8) | static_cast<int64_t>(tag[name + 11]);
+  unsigned char* const lengths = tag + name + DELAY_AT;
+  const int64_t delay = (static_cast<int64_t>(lengths[0]) << 4) | (lengths[1] >> 4);
+  const int64_t padding = (static_cast<int64_t>(lengths[1] & 0x0f) << 8) | lengths[2];
+
+  const int64_t held = frames * (mpeg_1 ? 1152 : 576);
+  const int64_t due = (static_cast<int64_t>(total_samples) * out_rate + sample_rate / 2) / sample_rate;
+  const int64_t playable = held - delay - padding;
+  if(playable <= due + TOLERANCE) {
+    return;
+  }
+
+  // 12 bits
+  const int64_t trimmed = held - delay - due;
+  if(trimmed < 0 || trimmed > 0x0fff) {
+    return;
+  }
+  lengths[1] = static_cast<unsigned char>((lengths[1] & 0xf0) | (trimmed >> 8));
+  lengths[2] = static_cast<unsigned char>(trimmed & 0xff);
+
+  const uint16_t crc = TagCrc(tag, name + CRC_AT);
+  tag[name + CRC_AT] = static_cast<unsigned char>(crc >> 8);
+  tag[name + CRC_AT + 1] = static_cast<unsigned char>(crc & 0xff);
+}
 
 //
 // Encodes 'input_size' bytes, which hold whole samples for every channel. False
@@ -93,6 +162,7 @@ static bool EncodeMp3(const unsigned char* input, size_t input_size, int sample_
     std::cerr << "LAME encoding error: no VBR tag\n";
     return false;
   }
+  TrimPadding(mp3_buffer.data(), tag_size, sample_rate, lame_get_out_samplerate(lame_context.get()), total_samples);
   memcpy(mp3_output.data(), mp3_buffer.data(), tag_size);
 
   return true;

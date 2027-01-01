@@ -134,18 +134,20 @@ static std::vector<std::pair<int64_t, double>> candidate_tokens(const std::vecto
       return result;
    }
 
-   // top-k: the k largest and no more; of equal scores at the cut, those of the lower ids,
-   // as a temperature of 0 takes the lowest
+   // top-k: the k largest, and every other with the same score as the smallest of them, as
+   // transformers keeps them: so more than k where scores tie at the cut. They stay in the
+   // order of their ids
    if(settings.top_k > 0 && (size_t)settings.top_k < kept.size()) {
-      std::nth_element(kept.begin(), kept.begin() + settings.top_k, kept.end(),
-                       [](const std::pair<double, int64_t>& left, const std::pair<double, int64_t>& right) {
-                          return left.first > right.first || (left.first == right.first && left.second < right.second);
-                       });
-      kept.resize((size_t)settings.top_k);
-      std::sort(kept.begin(), kept.end(),
-                [](const std::pair<double, int64_t>& left, const std::pair<double, int64_t>& right) {
-                   return left.second < right.second;
-                });
+      std::vector<double> scores;
+      scores.reserve(kept.size());
+      for(const auto& entry : kept) {
+         scores.push_back(entry.first);
+      }
+      std::nth_element(scores.begin(), scores.begin() + (settings.top_k - 1), scores.end(), std::greater<double>());
+      const double least = scores[(size_t)(settings.top_k - 1)];
+      kept.erase(std::remove_if(kept.begin(), kept.end(),
+                                [least](const std::pair<double, int64_t>& entry) { return entry.first < least; }),
+                 kept.end());
    }
 
    double largest = kept[0].first;

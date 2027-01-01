@@ -803,6 +803,22 @@ class AiHubClient {
 		path := hub->Download("test-org/tiny-model", "config.json", Fixture->Commit());
 		Check("cache: Download by commit gives the file's path", path <> Nil & path->EndsWith("/config.json") & File->Exists(path));
 
+		# --- a file held to a blob id is hashed for the manifest once ---
+		snapshot := "{$cache}/models--test-org--tiny-model/snapshots/{$Fixture->Commit()}";
+		manifest := "{$cache}/models--test-org--tiny-model/manifests/{$Fixture->Commit()}.json";
+		written := FileReader->ReadFile(manifest);
+		Check("manifest: keeps the blob id", written <> Nil & written->Has("49c497985025fbae234e01cae9d111fd27d5534d"));
+		# a SHA-256 put in by hand stays only if the file is not read for it again
+		real := HubClient->HashOf("{$snapshot}/config.json", "sha256");
+		stand_in := "1111111111111111111111111111111111111111111111111111111111111111";
+		if(written <> Nil & real <> Nil) {
+			Write(manifest, written->ReplaceAll(real, stand_in));
+			hub->Snapshot("test-org/tiny-model", ["config.json", "onnx/model.onnx"]);
+			kept := FileReader->ReadFile(manifest);
+			Check("manifest: an unchanged file is not hashed again", kept <> Nil & kept->Has(stand_in));
+			Write(manifest, written);
+		};
+
 		# --- offline ---
 		hub->SetOffline(true);
 		before := seen->Total();

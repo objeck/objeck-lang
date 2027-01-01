@@ -886,6 +886,10 @@ class GeminiHttpTest {
 		TestBrokenOfTwo();
 		TestRecordedTail();
 		TestRecordedOfTwo();
+		TestLateAnswer();
+		TestRecordedCount();
+		TestStepOrder();
+		TestEncodedKeyInPieces();
 		# its keys stay secrets for the rest of the run, so it is the last
 		TestProtocolWords();
 		TestGuesses();
@@ -4324,6 +4328,19 @@ class GeminiHttpTest {
 		reply := Got(Gem("test-key")->ParseStream(long));
 		Check("recorded: 9 MiB after the answer, with no [DONE], is not read", <>reply->IsOk());
 
+		# what is left is searched for a further answer once: it was copied out whole, and searched again, for
+		# each event in it, which for these took minutes
+		trailer := J(Data("{'usageMetadata':{'totalTokenCount':12}}"));
+		many := String->New(answer);
+		each(i : 10000) {
+			many->Append(trailer);
+		};
+		timer := System.Time.Timer->New(true);
+		reply := Got(Gem("test-key")->ParseStream(many));
+		elapsed := timer->GetElapsedTime();
+		Check("recorded: 10000 trailers after the answer are read", reply->IsOk() & reply->GetText()->Equals("ok"));
+		Check("recorded: and searched once, not once each", elapsed < 30.0);
+
 		# the first of two answers ends while the second is still to come
 		two := String->New(answer);
 		two->Append(J(Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}")));
@@ -4419,6 +4436,108 @@ class GeminiHttpTest {
 		Broken("a recorded broken stream", reply, "MALFORMED_RESPONSE");
 		Check("what was sent is kept", reply->GetRequestBody() <> Nil);
 		Check("no answer body", reply->GetResponseBody() = Nil);
+	}
+
+	# a live call knows how many answers it asked for: one more after the end mark is a broken stream, as it
+	# is in a recording
+	function : TestLateAnswer() ~ Nil {
+		"-- a live stream with an answer after the end mark"->PrintLine();
+		first := Data("{'candidates':[{'index':0,'content':{'role':'model','parts':[{'text':'ok'}]},'finishReason':'STOP'}]}");
+		second := Data("{'candidates':[{'index':1,'content':{'role':'model','parts':[{'text':'b'}]},'finishReason':'STOP'}]}");
+		trailer := Data("{'candidates':[{'index':1,'finishReason':'STOP'}]}");
+		mark := "data: [DONE]\n\n";
+		pinged := ": ping\n\n" + second;
+		extra := [second, pinged];
+		each(i : extra) {
+			Reset();
+			PushEvents(first + mark + extra[i]);
+			reply := Got(Gem("test-key")->Stream("hi"));
+			Check("live {$i}: an extra answer after the end mark fails the reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL);
+			Has("live {$i}: says so", reply->GetError() ?? "", "after the end");
+		};
+
+		# another candidate's trailer adds nothing, and a ping is a ping
+		Reset();
+		PushEvents(first + mark + trailer + ": ping\n\n");
+		reply := Got(Gem("test-key")->Stream("hi"));
+		Check("live: another candidate's finish reason after the end mark stands", reply->IsOk() & reply->GetText()->Equals("ok"));
+	}
+
+	# a recording is read with the candidate count of the request it answered, not only the model's
+	function : TestRecordedCount() ~ Nil {
+		"-- a recorded stream read with its request"->PrintLine();
+		answer := J(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'ok'}]},'finishReason':'STOP'}]}"));
+		model := Gem("test-key");
+		model->GetOptions()->SetCandidateCount(2);
+		Check("recorded: one answer where the model asks for two is cut short", <>Got(model->ParseStream(answer))->IsOk());
+		one := AiRequest->New("hi");
+		one->GetOptions()->SetCandidateCount(1);
+		reply := Got(model->ParseStream(answer, one));
+		Check("recorded: and whole as the answer to a request for one", reply->IsOk() & reply->GetText()->Equals("ok"));
+		two := AiRequest->New("hi");
+		two->GetOptions()->SetCandidateCount(2);
+		Check("recorded: one answer to a request for two is cut short", <>Got(Gem("test-key")->ParseStream(answer, two))->IsOk());
+		none : AiRequest;
+		Check("recorded: with no request, as the model asks", Got(Gem("test-key")->ParseStream(answer, none))->IsOk());
+	}
+
+	# a streamed interaction hands out its steps in the order the reply joins them in, however they arrive
+	function : TestStepOrder() ~ Nil {
+		"-- steps that arrive out of order or interleaved"->PrintLine();
+		completed := Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
+		first := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'text','text':'Hello '}") + Data("{'event_type':'step.stop','index':0}");
+		second := Start(1, "{'type':'model_output'}") + Delta(1, "{'type':'text','text':'world'}") + Data("{'event_type':'step.stop','index':1}");
+		interleaved := Start(0, "{'type':'model_output'}") + Start(1, "{'type':'model_output'}") +
+			Delta(1, "{'type':'text','text':'world'}") + Delta(0, "{'type':'text','text':'Hello '}") +
+			Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':1}");
+		backward := second + first;
+		orders := [backward, interleaved];
+		each(i : orders) {
+			Reset();
+			PushEvents(orders[i] + completed);
+			Same("{$i}: the pieces read as the reply does", Handed(Inter("test-key")->Stream(AiRequest->New("hi"))), "text:Hello ;text:world;");
+			Reset();
+			PushEvents(orders[i] + completed);
+			reply := Got(Inter("test-key")->Stream(AiRequest->New("hi")));
+			Check("{$i}: and so does the reply", reply->IsOk() & reply->GetText()->Equals("Hello world"));
+		};
+
+		# a step whose earlier one never came is still handed out, and the reply fails
+		Reset();
+		PushEvents(second);
+		Same("what arrived is handed out", Handed(Inter("test-key")->Stream(AiRequest->New("hi"))), "text:world;");
+		Check("and the reply fails", @last <> Nil);
+	}
+
+	# a key echoed with percent escapes, and split between two pieces, is in no piece handed out
+	function : TestEncodedKeyInPieces() ~ Nil {
+		"-- a percent-encoded key split between stream pieces"->PrintLine();
+		secret := "test-sample-123456";
+		# cut after a whole escape, inside one, before its digits, and in one escaped twice over
+		firsts := ["see test%2Dsam", "see test%", "see %74est%2", "see test%252"];
+		seconds := ["ple%2D123456 done", "2Dsample%2D123456 done", "Dsample-123456 done", "Dsample-123456 done"];
+		each(i : firsts) {
+			first := firsts[i];
+			second := seconds[i];
+			got := Joined(secret, first, second);
+			Same("{$i}: the key is struck from the pieces", got, "see [redacted] done");
+		};
+		# a percent sign that starts no key is held only until the next piece
+		Same("a percent sign alone is handed out", Joined(secret, "save 50%", " today"), "save 50% today");
+		Same("and one at the very end", Joined(secret, "save ", "50%"), "save 50%");
+	}
+
+	# the text of every piece of a stream that says two things in turn
+	function : Joined(key : String, first : String, second : String) ~ String {
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'" + first + "'}]}}]}") +
+			Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'" + second + "'}]},'finishReason':'STOP'}]}"));
+		stream := Gem(key)->Stream("hi");
+		joined := "";
+		while(stream->HasNext()) {
+			joined += stream->Next()->GetText();
+		};
+		return joined;
 	}
 
 	function : TestStreamEdges() ~ Nil {

@@ -485,5 +485,16 @@ class Test {
 		Check("31 December", rendered <> Nil & rendered->Equals("Thursday 31 December 2026 365"));
 		template := ChatTemplate->New("{{ strftime_now('%c') }}");
 		Check("a strftime directive that is not run", template->Render(chat, false) = Nil);
+
+		# renders made while the clock is held write one time, as LocalTextModel's two of a conversation need
+		template := ChatTemplate->New("{{ strftime_now('%H:%M:%S') }}");
+		template->HoldClock();
+		first := template->Render(chat, false);
+		System.Concurrency.Thread->Sleep(1100);
+		again := template->Render(chat, false);
+		Check("a held clock writes one time", first <> Nil & again <> Nil & again->Equals(first));
+		template->ReleaseClock();
+		later := template->Render(chat, false);
+		Check("a released one tells the time again", later <> Nil & <>later->Equals(first));
 	}
 }

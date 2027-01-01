@@ -141,6 +141,27 @@ int main() {
       CHECK(voice_all_finite(noise.data(), noise.size()), "every value is a number");
    }
 
+   // a temperature so low that the noise is below a normal float's range: zero, which is
+   // what a thread that flushes subnormal values would have made of it
+   {
+      VoiceRandom random(1234);
+      float noise[64];
+      voice_noise(random, noise, 64, 1e-80);
+      bool zeros = true;
+      for(int i = 0; i < 64; ++i) {
+         zeros = zeros && bits_of(noise[i]) == 0;
+      }
+      CHECK(zeros, "noise below a normal float's range is zero, on every thread");
+
+      VoiceRandom low(1234);
+      voice_noise(low, noise, 64, 1e-60);
+      bool kept = true;
+      for(int i = 0; i < 64; ++i) {
+         kept = kept && (noise[i] == 0.0f || std::fabs(noise[i]) >= std::numeric_limits<float>::min());
+      }
+      CHECK(kept && noise[0] != 0.0f, "noise in a normal float's range is kept");
+   }
+
    // the same seed is the same noise; another seed is not
    {
       VoiceRandom a(77), b(77), c(78);

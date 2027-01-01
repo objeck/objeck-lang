@@ -1435,7 +1435,15 @@ bundle Web.HTTP {
 		@hidden
 		~#
 		function : MaskedLinks(text : String) ~ String {
-			found := LinkCredentials(text);
+			return MaskedLinks(text, false, true);
+		}
+
+		# the same by the rules LinkCredentials takes: 'whole' and 'earlier'
+		#~
+		@hidden
+		~#
+		function : MaskedLinks(text : String, whole : Bool, earlier : Bool) ~ String {
+			found := LinkCredentials(text, whole, earlier);
 			if(found->Size() = 0) {
 				return text;
 			};
@@ -1473,6 +1481,16 @@ bundle Web.HTTP {
 		@hidden
 		~#
 		function : LinkCredentials(text : String) ~ Vector<IntRef> {
+			return LinkCredentials(text, false, true);
+		}
+
+		# the same. With 'whole' the text is one address and not prose: what would be the punctuation after a link
+		# is part of it. With 'earlier' a parameter is judged by its name alone, as logs recorded before paging
+		# cursors, sort keys, short codes and placeholders were left as they are
+		#~
+		@hidden
+		~#
+		function : LinkCredentials(text : String, whole : Bool, earlier : Bool) ~ Vector<IntRef> {
 			found := Vector->New()<IntRef>;
 			if(text = Nil) {
 				return found;
@@ -1495,6 +1513,10 @@ bundle Web.HTTP {
 					kept := to;
 					while(kept > at + 3 & IsUrlTail(text->Get(kept - 1)) & <>ClosesBracket(text, at + 3, kept)) {
 						kept -= 1;
+					};
+					if(whole) {
+						to := size;
+						kept := size;
 					};
 					searched := false;
 				};
@@ -1526,11 +1548,11 @@ bundle Web.HTTP {
 							while(fragment < kept & text->Get(fragment) <> '#') {
 								fragment += 1;
 							};
-							LinkParameters(text, query + 1, fragment, found);
+							LinkParameters(text, query + 1, fragment, earlier, found);
 						};
 					};
 					if(fragment < kept) {
-						LinkParameters(text, fragment + 1, kept, found);
+						LinkParameters(text, fragment + 1, kept, earlier, found);
 					};
 				};
 
@@ -1542,7 +1564,7 @@ bundle Web.HTTP {
 
 		# adds where the value of each parameter that holds a secret is, among 'name=value&name=value' from
 		# 'first' up to 'last'
-		function : private : LinkParameters(text : String, first : Int, last : Int, found : Vector<IntRef>) ~ Nil {
+		function : private : LinkParameters(text : String, first : Int, last : Int, earlier : Bool, found : Vector<IntRef>) ~ Nil {
 			begin := first;
 			equals := -1;
 			for(i := first; i <= last; i += 1;) {
@@ -1557,7 +1579,11 @@ bundle Web.HTTP {
 						if(decoded = Nil) {
 							decoded := name;
 						};
-						if(IsLinkSecretName(decoded)) {
+						held := IsLinkSecretName(decoded);
+						if(held & <>earlier) {
+							held := <>IsNoSecret(decoded, text->SubString(equals + 1, i - equals - 1));
+						};
+						if(held) {
 							found->AddBack(IntRef->New(equals + 1));
 							found->AddBack(IntRef->New(i));
 						};
@@ -1566,6 +1592,29 @@ bundle Web.HTTP {
 					equals := -1;
 				};
 			};
+		}
+
+		# whether a parameter named like a credential is known to hold none: a paging cursor or a sort key by its
+		# name, a "code" shorter than a secret is (a country, a status), and a placeholder such as "YOUR_API_KEY"
+		function : private : IsNoSecret(name : String, value : String) ~ Bool {
+			plain := name->ToLower()->ReplaceAll("_", "")->ReplaceAll("-", "");
+			if(plain->Equals("pagetoken") | plain->Equals("nextpagetoken") | plain->Equals("synctoken")
+					| plain->Equals("continuationtoken") | plain->Equals("sortkey")) {
+				return true;
+			};
+			if(plain->Equals("code") & value->Size() < 8) {
+				return true;
+			};
+			if(<>value->StartsWith("YOUR_")) {
+				return false;
+			};
+			each(i : value) {
+				c := value->Get(i);
+				if(<>((c >= 'A' & c <= 'Z') | c = '_')) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# whether a parameter of a link is named for a credential: by what the name is, or how it ends,
