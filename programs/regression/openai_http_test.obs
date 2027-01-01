@@ -2247,6 +2247,15 @@ class OpenAiHttpTest {
 			tail->Append(comment);
 		};
 		Check("9 MiB there is not read", <>Read(Chat()->ParseStream(tail))->IsOk());
+		# chunks may repeat the finish reason: the limit is measured once, not at each of them
+		finish_chunk := Q("data: {'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]}\n\n");
+		repeated := String->New(answer);
+		each(i : 20000) {
+			repeated->Append(finish_chunk);
+		};
+		timer := System.Time.Timer->New(true);
+		repeats_read := Read(Chat()->ParseStream(repeated))->IsOk();
+		Check("20000 repeated finish chunks are read, and quickly", repeats_read & timer->GetElapsedTime() < 60.0);
 		limited := Chat();
 		limited->GetOptions()->SetMaxTokens(20);
 		PushEvents(heard + used + expires + done);

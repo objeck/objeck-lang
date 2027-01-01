@@ -20817,6 +20817,7 @@ reply->GetText()->PrintLine();
 		@limit : Int;
 		@text : String;
 		@refusal : String;
+		@sized : Bool;               # what follows a recording's answer has been measured
 		@finish_reason : String;
 		@id : String;
 		@model : String;
@@ -21276,10 +21277,14 @@ reply->GetText()->PrintLine();
 				@sse->Ended();
 				@body->Bound();
 				# a recording is read already, so this is what follows its answer: it is held to the same limit,
-				# [DONE] or not. A connection has nothing unread, and is bounded as it is read
-				if(@body->GetUnreadSize() > Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int)) {
-					Fail("The stream ended before the response was complete: the body did not end within 8388608 bytes of the end of the reply");
-					return false;
+				# [DONE] or not. A connection has nothing unread, and is bounded as it is read. Measured once, at
+				# the first finish reason: what is unread only shrinks after that
+				if(<>@sized) {
+					@sized := true;
+					if(@body->GetUnreadSize() > Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int)) {
+						Fail("The stream ended before the response was complete: the body did not end within 8388608 bytes of the end of the reply");
+						return false;
+					};
 				};
 			};
 
