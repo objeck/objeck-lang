@@ -94,6 +94,12 @@ class LocalModelsTextGenerator {
 			Runtime->Exit(1);
 		};
 
+		# a process of its own, run by WarnedOptions
+		if(args->Size() > 0 & args[0]->Equals("options")) {
+			MisspelledOptions();
+			return;
+		};
+
 		generator := TextGenerator->New("data/decoder", Cpu(Nil));
 		if(<>generator->IsOpen()) {
 			error := generator->GetError();
@@ -114,6 +120,9 @@ class LocalModelsTextGenerator {
 		LowLevel();
 		BadGraphs();
 		BadFolders();
+		QuantizedFolder();
+		DamagedDescription();
+		WarnedOptions();
 		SharedBuffer();
 		SharedFolder();
 		DecoderGrowth();
@@ -1248,6 +1257,108 @@ class LocalModelsTextGenerator {
 		if(writer->IsOpen()) {
 			writer->WriteString(text);
 			writer->Close();
+		};
+	}
+
+	# the tiny text decoder's files under a folder of their own, its graph where 'graph' says
+	function : CopiedDecoder(folder : String, graph : String) ~ Nil {
+		Directory->Create(folder);
+		Directory->Create("{$folder}/onnx");
+		files := ["tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
+			"chat_template.jinja"];
+		each(i : files) {
+			File->Copy("data/decoder/{$(files[i])}", "{$folder}/{$(files[i])}");
+		};
+		File->Copy("data/decoder/model.onnx", "{$folder}/{$graph}");
+	}
+
+	# a Hugging Face export's 4-bit graph is found without the "model" setting, after every other
+	function : QuantizedFolder() ~ Nil {
+		folder := "local_models_test_q4_{$Runtime->GetProcessId()}";
+		CopiedDecoder(folder, "onnx/model_q4.onnx");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		error := generator->GetError();
+		Report("onnx/model_q4.onnx is found: {$error}", generator->IsOpen()
+			& generator->GetGraphPath()->EndsWith("onnx/model_q4.onnx"));
+		generator->Close();
+		File->Copy("data/decoder/model.onnx", "{$folder}/onnx/model.onnx");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("but onnx/model.onnx is taken before it", generator->IsOpen()
+			& generator->GetGraphPath()->EndsWith("onnx/model.onnx"));
+		generator->Close();
+		Directory->Delete(folder);
+	}
+
+	# objeck_model.json describes vision graphs: a text decoder named with "model" reads none
+	function : DamagedDescription() ~ Nil {
+		folder := "local_models_test_desc_{$Runtime->GetProcessId()}";
+		CopiedDecoder(folder, "model.onnx");
+		Write("{$folder}/objeck_model.json", "{\"graphs\": ");
+		generator := TextGenerator->New(folder, Cpu("model.onnx"));
+		error := generator->GetError();
+		Report("a text decoder named with \"model\" opens beside a damaged description: {$error}", generator->IsOpen());
+		generator->Close();
+		NotOpened(folder, Nil, "objeck_model.json' is not JSON", "a damaged description, no graph named");
+		config := Cpu("model.onnx");
+		config->Insert("description", "objeck_model.json");
+		generator := TextGenerator->New(folder, config);
+		Report("a damaged description asked for by name is refused", <>generator->IsOpen());
+		generator->Close();
+		Directory->Delete(folder);
+	}
+
+	# Sessions with a misspelled option and session config key, on the build's own provider, and one
+	# with a key spelled right
+	function : MisspelledOptions() ~ Nil {
+		"default provider: {$(OnnxRuntime->GetDefaultProvider())}"->PrintLine();
+		config := Map->New()<String, String>;
+		config->Insert("epp", "cpu");
+		config->Insert("session_config.session.disable_prepackng", "1");
+		config->Insert("session_config.session.disable_prepacking", "1");
+		session := Session->New("data/decoder/model.onnx", config);
+		if(session->IsOpen()) {
+			"session opened"->PrintLine();
+		};
+		session->Close();
+	}
+
+	# the warnings go to the error stream, so the sessions are opened in a process of its own
+	function : WarnedOptions() ~ Nil {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "local_models_text_generator.obe";
+		};
+		if(<>File->Exists(obe)) {
+			Report("run this test from the folder that holds local_models_text_generator.obe", false);
+			return;
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		output := "{$(Runtime->GetTempDir())}/local_models_options_{$(Runtime->GetProcessId())}.txt";
+		command := "\"{$vm}\" \"{$obe}\" options > \"{$output}\" 2>&1";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		status := Runtime->Command(command);
+		text := FileReader->ReadFile(output);
+		text := text ?? "";
+		File->Delete(output);
+
+		unknown := text->Has("'session.disable_prepackng' is not a session config key");
+		Report("a misspelled session_config. key is warned about", status = 0 & unknown);
+		Report("one spelled right is not", <>text->Has("'session.disable_prepacking' is not"));
+		said := true;
+		if(text->Has("default provider: dml")) {
+			said := text->Has("the DirectML provider has no option 'epp'");
+		}
+		else if(text->Has("default provider: cpu")) {
+			said := text->Has("ignoring: epp");
+		};
+		Report("a misspelled \"ep\" is warned about", said);
+		if(<>unknown | <>said | status <> 0) {
+			text->PrintLine();
 		};
 	}
 

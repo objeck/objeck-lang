@@ -549,6 +549,28 @@ class AgentControlTest {
     result7 := legacy->Run("go");
     Check("the old step limit keeps its status and gains a stop reason", Same(result7->GetStatus(), "max_steps") & Same(result7->GetStopReason(), "budget_steps"));
 
+    # a negative limit was no limit, so a mistake in one went unreported
+    negative := [AgentBudget->New()->SetMaxSteps(-1), AgentBudget->New()->SetMaxModelCalls(-1),
+      AgentBudget->New()->SetMaxToolCalls(-1), AgentBudget->New()->SetMaxTokens(-5), AgentBudget->New()->SetMaxWallMs(-1),
+      AgentBudget->New()->SetModelCallMs(-1), AgentBudget->New()->SetMaxCost(-0.5),
+      AgentBudget->New()->SetMaxTokens(-5)->Tightened(0, 0, 0, 0, 0), AgentBudget->New()->SetMaxTokens(-5)->Tightened(0, 0, 0, 50, 0)];
+    each(i : negative) {
+      agent8 := FastAgent(Script3());
+      agent8->SetBudget(negative[i]);
+      result8 := agent8->Run("go");
+      Check("a negative limit ends the run before the model is asked: {$i}", Same(result8->GetStopReason(), "error")
+        & result8->GetModelCalls() = 0 & Has(result8->GetError(), "negative"));
+    };
+
+    scopes := [AgentScope->New()->SetMaxSteps(-1), AgentScope->New()->SetMaxTokens(-5),
+      AgentScope->New()->SetMaxToolCalls(-1), AgentScope->New()->SetMaxWallMs(-1)];
+    each(i : scopes) {
+      agent10 := FastAgent(Script3());
+      result10 := scopes[i]->RunAgent(agent10, "go");
+      Check("a negative limit of a scope ends the run before the model is asked: {$i}",
+        Same(result10->GetStopReason(), "error") & result10->GetModelCalls() = 0 & Has(result10->GetError(), "negative"));
+    };
+
     plain := FastAgent(Script3());
     result8 := plain->Run("go");
     Check("no budget, no token: a normal run completes", Same(result8->GetStopReason(), "completed") & result8->GetSteps()->Size() = 4);

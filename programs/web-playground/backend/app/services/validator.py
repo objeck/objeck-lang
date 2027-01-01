@@ -7,7 +7,7 @@ from app.services.libmap import (
     canonical_lib,
     lib_status,
 )
-from app.services.source_scan import scan
+from app.services.source_scan import interpolations, scan
 
 # Only allow simple alphanumeric lib names (plus the .obl a user might paste)
 _LIB_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}(\.obl)?$")
@@ -112,15 +112,17 @@ def check_code(code: str) -> list[Refusal]:
     refusals: list[Refusal] = []
     seen: set[str] = set()
 
+    # the code of each interpolation is read again, without the comments the literal kept
+    views = [(scanned.code, 1), *((code, line) for line, code in interpolations(scanned))]
     for pattern, label, reason in _BLOCKED_CODE:
-        for m in pattern.finditer(scanned.code):
+        for code, first, m in ((code, first, m) for code, first in views for m in pattern.finditer(code)):
             what = label.format(*(g for g in m.groups() if g)) if "{" in label else label
             if what in seen:
                 continue
             if what == "CommandOutput" and "Runtime->CommandOutput" in seen:
                 continue  # the same finding, reported once
             seen.add(what)
-            refusals.append(Refusal(what, reason, scanned.line_of(m.start())))
+            refusals.append(Refusal(what, reason, first + code.count("\n", 0, m.start())))
 
     for line, text in scanned.strings:
         if _SQL_FILE_SOURCE.search(text) and "query file" not in seen:

@@ -61,9 +61,10 @@ bundle API.LocalModels {
 	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
 	  a capitalized word or a number, which may be a street's name).
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
-	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash".
+	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash". One with a
+	  path that stands alone in quotes with "!" or "?" inside them is left as written.
 
-	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), digits in groups
+	Left as written, among others: ranges and scores ("5-10", "5 - 10", "3:1", "3:10"), digits in groups
 	of three with a space between ("12 500"), "Sr.", "Jr.", fractions and dates
 	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers (also in
 	groups with spaces: "+44 20 7946 0958", "020 7946 0958", "212 555 0123"; up to 15 digits,
@@ -260,6 +261,12 @@ bundle API.LocalModels {
 			core := Part(word, start, stop);
 			trail := Part(word, stop, size);
 
+			# '"https://example.com/wiki/Help!"': the quotes are around the address, so the mark may
+			# be part of it
+			if(QuotedPath(lead, core, trail)) {
+				return 0;
+			};
+
 			if(OfPhone(i) | InGroups(i) | @dialled[i]) {
 				return 0;
 			};
@@ -285,6 +292,11 @@ bundle API.LocalModels {
 					out->Append(@words->Get(j));
 				};
 				return used;
+			};
+
+			# either number of "5 - 10", as "5-10" is left
+			if(SpacedRange(i) | SpacedRange(i - 2)) {
+				return 0;
 			};
 
 			# "$ 5 million": a number read on its own would leave the symbol behind it
@@ -1726,8 +1738,8 @@ bundle API.LocalModels {
 			return false;
 		}
 
-		# whether "a" or "an" stands before the amount at i and what it is the price of at
-		# next: a closed list of nouns, because any other word may be a verb or the start
+		# whether "a", "an" or "the" stands before the amount at i and what it is the price of
+		# at next: a closed list of nouns, because any other word may be a verb or the start
 		# of something else
 		method : private : Priced(i : Int, next : Int) ~ Bool {
 			if(i < 1 | next >= @words->Size()) {
@@ -1743,6 +1755,7 @@ bundle API.LocalModels {
 			};
 			# a capital "A" inside a sentence is a letter: "plan A"
 			if(<>(article->Equals("a") | article->Equals("an") | article->Equals("An") |
+					article->Equals("the") | article->Equals("The") |
 					(article->Equals("A") & <>InSentence(i - 1)))) {
 				return false;
 			};
@@ -1820,6 +1833,85 @@ bundle API.LocalModels {
 				k := n;
 			};
 			return 0;
+		}
+
+		# whether the chunks from i are a range of two bare numbers with spaces around its dash,
+		# "5 - 10", all on a line. Not one whose second number is said with what follows it
+		# ("10 am", "10 km", "10 million"), nor one that is part of a date or a sum ("5 - 3 = 2")
+		method : private : SpacedRange(i : Int) ~ Bool {
+			if(i < 0 | i + 2 >= @words->Size()) {
+				return false;
+			};
+			if(<>SameLine(i + 1) | <>SameLine(i + 2)) {
+				return false;
+			};
+			dash := @words->Get(i + 1);
+			if(dash->Size() <> 1) {
+				return false;
+			};
+			c := dash->Get(0)->As(Int);
+			if(c <> '-' & c <> 0x2012 & c <> 0x2013) {
+				return false;
+			};
+
+			first := @words->Get(i);
+			size := first->Size();
+			start := 0;
+			while(start < size & IsOpening(first->Get(start))) {
+				start += 1;
+			};
+			second := Bare(i + 2);
+			if(<>IsBareNumber(Part(first, start, size)) | <>IsBareNumber(second) | <>@words->Get(i + 2)->StartsWith(second)) {
+				return false;
+			};
+
+			# "March 5 - 10", "x = 5 - 3"
+			if(i > 0) {
+				if(Month(Bare(i - 1)) <> Nil | IsOperator(i - 1)) {
+					return false;
+				};
+			};
+			if(i + 3 < @words->Size()) {
+				if(IsOperator(i + 3)) {
+					return false;
+				};
+			};
+			if(i + 3 >= @words->Size() | second->Size() <> @words->Get(i + 2)->Size() | <>SameLine(i + 3)) {
+				return true;
+			};
+			next := Bare(i + 3);
+			if(next->Size() = 0) {
+				return true;
+			};
+			return Meridiem(next) = Nil & Unit(next, false) = Nil & Month(next) = Nil & <>next->Equals("%") &
+				<>HasScale(next->ToLower());
+		}
+
+		method : private : IsOperator(i : Int) ~ Bool {
+			word := @words->Get(i);
+			if(word->Size() <> 1) {
+				return false;
+			};
+			c := word->Get(0)->As(Int);
+			return c = '=' | c = '+' | c = '*' | c = 0xD7 | c = 0xF7;
+		}
+
+		# digits, with commas and points between them
+		function : private : IsBareNumber(text : String) ~ Bool {
+			size := text->Size();
+			if(size = 0) {
+				return false;
+			};
+			if(<>IsDigit(text->Get(0)) | <>IsDigit(text->Get(size - 1))) {
+				return false;
+			};
+			each(i : text) {
+				c := text->Get(i);
+				if(<>(IsDigit(c) | c = ',' | c = '.')) {
+					return false;
+				};
+			};
+			return true;
 		}
 
 		# whether the chunk at i begins with a minus sign before a number: "-10", "-$.5", but
@@ -3123,6 +3215,30 @@ bundle API.LocalModels {
 				return Nil;
 			};
 			return Spoken(core);
+		}
+
+		# whether a web address with a path stands alone in quotes with a "!" or a "?" after it,
+		# inside them: the path's end, or the sentence's
+		method : private : QuotedPath(lead : String, core : String, trail : String) ~ Bool {
+			if(lead->Size() = 0 | trail->Size() < 2) {
+				return false;
+			};
+			opening := lead->Get(lead->Size() - 1)->As(Int);
+			if(opening <> '"' & opening <> '\'' & opening <> 0x201C & opening <> 0x2018 & opening <> 0xAB) {
+				return false;
+			};
+			marks := 0;
+			while(marks + 1 < trail->Size() & (trail->Get(marks) = '!' | trail->Get(marks) = '?')) {
+				marks += 1;
+			};
+			closing := trail->Get(marks)->As(Int);
+			if(marks = 0 | (closing <> '"' & closing <> '\'' & closing <> 0x201D & closing <> 0x2019 & closing <> 0xBB)) {
+				return false;
+			};
+
+			scheme := core->Find("://");
+			rest := scheme < 0 ? core : Part(core, scheme + 3, core->Size());
+			return rest->Find('/') >= 0 & Web(core) <> Nil;
 		}
 
 		method : Web(core : String) ~ String {

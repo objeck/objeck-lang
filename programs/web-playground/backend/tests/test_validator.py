@@ -1,5 +1,7 @@
 """What the sandbox refuses: libraries given by hand, and calls inside the source."""
 
+import time
+
 import pytest
 
 from app.services.validator import (
@@ -131,6 +133,23 @@ def test_the_policy_reads_code_not_comments():
 def test_a_call_hidden_in_an_interpolation_is_still_caught():
     refusals = check_code(body('"{$(Runtime->CommandOutput("id"))}"->PrintLine();'))
     assert {r.what for r in refusals} >= {"Runtime->CommandOutput"}
+
+
+def test_a_comment_inside_an_interpolation_does_not_hide_a_name():
+    refusals = check_code(body('"{$(Runtime #~ x ~# -> CommandOutput("id"))}"->PrintLine();'))
+    assert {r.what for r in refusals} >= {"Runtime->CommandOutput"}
+    assert refusals[0].line == check_code(body('Runtime->Command("x");'))[0].line
+
+
+def test_a_brace_in_a_comment_does_not_end_an_interpolation():
+    refusals = check_code(body('"{$(Runtime #~ } ~# -> CommandOutput("id"))}"->PrintLine();'))
+    assert {r.what for r in refusals} >= {"Runtime->CommandOutput"}
+
+
+def test_many_unclosed_interpolations_are_read_once():
+    started = time.monotonic()
+    check_code(body('"' + "{$" * 30000 + '"->PrintLine();'))
+    assert time.monotonic() - started < 5
 
 
 def test_refusals_carry_line_numbers():

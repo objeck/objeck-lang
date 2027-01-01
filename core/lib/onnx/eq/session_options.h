@@ -138,6 +138,35 @@ static bool is_switch(const std::string& entry) {
    return false;
 }
 
+// The session config keys of ONNX Runtime 1.22 (onnxruntime_session_options_config_keys.h):
+// the switches above and these.
+// ONNX Runtime passes over an entry whose key it does not know, so one that is not here is
+// warned about, not refused: another build of ONNX Runtime may know more. Keys beginning "ep."
+// are the providers' own and are left to them.
+static bool is_known_entry(const std::string& entry) {
+   static const char* const ENTRIES[] = {
+      "optimization.disable_specified_optimizers", "optimization.enable_memory_probe_recompute_config",
+      "optimization.memory_optimizer_config", "optimization.minimal_build_optimizations",
+      "session.collect_node_memory_stats_to_file", "session.debug_layout_transformation",
+      "session.dynamic_block_base", "session.intra_op_thread_affinities", "session.load_model_format",
+      "session.model_external_initializers_file_folder_path", "session.node_partition_config_file",
+      "session.optimized_model_external_initializers_file_name",
+      "session.optimized_model_external_initializers_min_size_in_bytes",
+      "session.qdq_matmulnbits_accuracy_level", "session.resource_cuda_partitioning_settings",
+      "session.save_external_prepacked_constant_initializers", "session.save_model_format",
+      "session.x64quantprecision"
+   };
+   if(is_switch(entry) || entry.compare(0, 3, "ep.") == 0) {
+      return true;
+   }
+   for(size_t i = 0; i < sizeof(ENTRIES) / sizeof(ENTRIES[0]); ++i) {
+      if(entry == ENTRIES[i]) {
+         return true;
+      }
+   }
+   return false;
+}
+
 // Moves the session-level keys out of the option map into tuning. False, after saying why,
 // when one of them has a value it does not understand: the session is then refused rather
 // than opened with an option quietly dropped.
@@ -161,6 +190,11 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
          if(is_switch(key.substr(prefix_size)) && value != "0" && value != "1") {
             refuse_option(key, value, "\"0\" or \"1\", which is all ONNX Runtime reads for this switch");
             return false;
+         }
+         if(!is_known_entry(key.substr(prefix_size))) {
+            std::wcerr << L">>> ONNX: warning: '" << BytesToUnicode(key.substr(prefix_size))
+                       << L"' is not a session config key this library knows; ONNX Runtime passes over one it "
+                       << L"does not know, so check its spelling. <<<" << std::endl;
          }
          tuning.config_entries.push_back(std::make_pair(key.substr(prefix_size), value));
          consumed.push_back(key);

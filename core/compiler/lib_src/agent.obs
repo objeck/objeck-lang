@@ -1647,9 +1647,32 @@ agent->SetBudget(budget);
 			return copy;
 		}
 
-		# the smaller limit, where 0 means none
+		#~
+		@hidden
+		~#
+		# why the limits can't be run with, or Nil: a negative one is a mistake, which would be no limit
+		method : public : Problem() ~ String {
+			limits := [@max_steps, @max_wall_ms, @max_model_calls, @max_tool_calls, @max_tokens, @model_call_ms];
+			names := ["SetMaxSteps", "SetMaxWallMs", "SetMaxModelCalls", "SetMaxToolCalls", "SetMaxTokens", "SetModelCallMs"];
+			each(i : limits) {
+				if(limits[i] < 0) {
+					name := names[i];
+					value := limits[i];
+					return "the budget's limit is negative: {$name}({$value}). Give 0 for no limit";
+				};
+			};
+			if(@max_cost < 0.0) {
+				return "the budget's limit is negative: SetMaxCost. Give 0.0 for no limit";
+			};
+			return Nil;
+		}
+
+		# the smaller limit, where 0 means none. A negative one of the budget's own is kept, to be reported
 		function : Tighter(a : Int, b : Int) ~ Int {
-			if(a <= 0) {
+			if(a < 0) {
+				return a;
+			};
+			if(a = 0) {
 				return b;
 			};
 			if(b <= 0) {
@@ -2524,6 +2547,13 @@ scope->GetStepsUsed()->PrintLine();
 			c := 0;
 			while(c < chain->Size()) {
 				scope := chain->Get(c);
+				problem := scope->Problem();
+				if(problem <> Nil) {
+					result := AgentResult->New();
+					result->Finish("", "error", problem);
+					Finished("error");
+					return result;
+				};
 				steps := Smaller(steps, scope->LeftSteps());
 				tokens := Smaller(tokens, scope->LeftTokens());
 				tools := Smaller(tools, scope->LeftToolCalls());
@@ -2714,6 +2744,23 @@ scope->GetStepsUsed()->PrintLine();
 				chain->Get(c)->Count(stop);
 				c += 1;
 			};
+		}
+
+		#~
+		@hidden
+		~#
+		# why the limits can't be run with, or Nil: a negative one is a mistake, which would be no limit
+		method : public : Problem() ~ String {
+			limits := [@max_steps, @max_tokens, @max_tool_calls, @max_wall_ms];
+			names := ["SetMaxSteps", "SetMaxTokens", "SetMaxToolCalls", "SetMaxWallMs"];
+			each(i : limits) {
+				if(limits[i] < 0) {
+					name := names[i];
+					value := limits[i];
+					return "the scope's limit is negative: {$name}({$value}). Give 0 for no limit";
+				};
+			};
+			return Nil;
 		}
 
 		method : LeftSteps() ~ Int {
@@ -3928,6 +3975,13 @@ result->GetText()->PrintLine();
 			if(@model = Nil) {
 				result->Finish("", "error", "the agent has no model: AiModels->Open gives Nil for a provider name it does not know");
 				return result;
+			};
+			if(@budget <> Nil) {
+				problem := @budget->Problem();
+				if(problem <> Nil) {
+					result->Finish("", "error", problem);
+					return result;
+				};
 			};
 			@conversation->AddUser(prompt);
 

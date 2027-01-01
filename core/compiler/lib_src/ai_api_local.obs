@@ -92,6 +92,7 @@ reply->GetText()->PrintLine();
 		@picture_graphs : Vector<String>;
 		@apart : Map<String, String>;   # the picture graphs that ran elsewhere than the decoder, and where
 		@seen : Map<String, String>;
+		@folded : Map<String, String>;  # the same by the name in lower case
 		@snapshot : JsonElement;
 		@stale : String;             # why the files can't say which model this is, or Nil
 		@identity : JsonElement;
@@ -1146,6 +1147,7 @@ reply->GetText()->PrintLine();
 			};
 
 			@seen := Map->New()<String, String>;
+			@folded := Map->New()<String, String>;
 			files := Vector->New()<String>;
 			links := Vector->New()<String>;
 			ModelCache->Walk(@graph_folder, "", files, links);
@@ -1199,8 +1201,11 @@ reply->GetText()->PrintLine();
 		}
 
 		method : private : See(path : String) ~ Nil {
-			# by the name in lower case: a graph may spell a file's name as Windows will still open it
-			@seen->Insert(path->ToLower(), Stamp(path));
+			# by the name as spelled, and in lower case: a graph may spell a file's name as Windows will
+			# still open it, and elsewhere two names that differ only in case are two files
+			stamp := Stamp(path);
+			@seen->Insert(path, stamp);
+			@folded->Insert(path->ToLower(), stamp);
 		}
 
 		#~
@@ -1329,7 +1334,8 @@ reply->GetText()->PrintLine();
 			if(into->Has(name)) {
 				return;
 			};
-			before := @seen->Find(path->ToLower());
+			before := @seen->Find(path);
+			before := before ?? @folded->Find(path->ToLower());
 			same := false;
 			if(before <> Nil & File->Exists(path)) {
 				if(before->Equals(Stamp(path))) {

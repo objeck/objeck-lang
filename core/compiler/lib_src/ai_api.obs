@@ -1381,6 +1381,77 @@ request->GetConversation()->AddUserParts(parts);
 		#~
 		@hidden
 		~#
+		# what a call hands out is a copy: a model may give one object again, or pass on another
+		# model's reply, and what this call adds (its schema, its time, what it left out) must not
+		# change what was given before
+		method : public : Copied() ~ AiReply {
+			candidates : Vector<AiReply>;
+			if(@candidates <> Nil) {
+				candidates := Vector->New()<AiReply>;
+				each(i : @candidates) {
+					candidates->AddBack(@candidates->Get(i)->Copied());
+				};
+			};
+			copy := AiReply->New("", Nil, "other", 0, 0);
+			copy->Content(@text, @calls, @parts, @partial, @raw, @citations, @logprobs, candidates);
+			copy->Counts(@stop, @raw_stop, @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens,
+				@reasoning_tokens);
+			copy->Origin(@served, @id, @fingerprint, @endpoint, @requested, @request_body, @response_body, @scope);
+			copy->Secrets(@struck, @sends, @guessed, @dropped);
+			if(<>IsOk()) {
+				copy->SetFailure(GetKind(), GetError());
+			};
+			copy->SetTransport(GetHttpStatus(), GetAttempts());
+			return copy;
+		}
+
+		method : Content(text : String, calls : Vector<AiToolCall>, parts : Vector<AiPart>, partial : Vector<AiPart>,
+				raw : JsonElement, citations : Vector<AiCitation>, logprobs : Vector<AiLogprob>,
+				candidates : Vector<AiReply>) ~ Nil {
+			@text := text;
+			@calls := calls;
+			@parts := parts;
+			@partial := partial;
+			@raw := raw;
+			@citations := citations;
+			@logprobs := logprobs;
+			@candidates := candidates;
+		}
+
+		method : Counts(stop : String, raw_stop : String, input_tokens : Int, output_tokens : Int,
+				cache_read_tokens : Int, cache_write_tokens : Int, reasoning_tokens : Int) ~ Nil {
+			@stop := stop;
+			@raw_stop := raw_stop;
+			@input_tokens := input_tokens;
+			@output_tokens := output_tokens;
+			@cache_read_tokens := cache_read_tokens;
+			@cache_write_tokens := cache_write_tokens;
+			@reasoning_tokens := reasoning_tokens;
+		}
+
+		method : Origin(served : String, id : String, fingerprint : String, endpoint : String, requested : String,
+				request_body : String, response_body : String, scope : String) ~ Nil {
+			@served := served;
+			@id := id;
+			@fingerprint := fingerprint;
+			@endpoint := endpoint;
+			@requested := requested;
+			@request_body := request_body;
+			@response_body := response_body;
+			@scope := scope;
+		}
+
+		method : Secrets(struck : Vector<String>, sends : Vector<String>, guessed : Vector<String>,
+				dropped : Vector<String>) ~ Nil {
+			@struck := struck;
+			@sends := sends;
+			@guessed := guessed;
+			@dropped := dropped;
+		}
+
+		#~
+		@hidden
+		~#
 		# the text and thinking a stream handed out before it failed, which a log keeps so that a replay
 		# hands out the same
 		method : public : KeepPartial(partial : Vector<AiPart>) ~ Nil {
@@ -5547,6 +5618,7 @@ class Echo from AiModel {
 		# the request, and its event in the log
 		function : Finish(reply : AiReply, log : AiLog, asked : Vector<String>, name : String, settings : String,
 				schema : JsonElement, dropped : Vector<String>, started : Int) ~ AiReply {
+			reply := reply->Copied();
 			reply->SetElapsedMs(AiJs->Now() - started);
 			reply->Expect(schema);
 			if(dropped->Size() > 0) {
@@ -13583,8 +13655,14 @@ reply := stream->GetReply();
 			policy := @policy;
 			policy := policy ?? System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING)->As(Web.HTTP.TailPolicy);
 			tail := Web.HTTP.TailCheck->New(Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int), policy);
+			# a live stream reads no more of its body than this after the reply's end, comments included
+			left := Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int);
 			line := ReadLine();
 			while(line <> Nil) {
+				left -= line->Size() + 1;
+				if(left < 0) {
+					return "the body did not end within 8388608 bytes of the end of the reply";
+				};
 				tail->Line(line);
 				line := ReadLine();
 			};

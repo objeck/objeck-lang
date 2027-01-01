@@ -811,6 +811,26 @@ class AnthropicParseTest {
       reply := Model()->ParseStream("{$whole}{$tail}")->GetReply();
       Check("nor is a stream with more than events after it: {$i}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
     };
+
+    # a live stream reads at most 8 MiB past the end of the reply, keep-alive comments included
+    comment := String->New(": ");
+    each(i : 1022) {
+      comment->Append('k');
+    };
+    comment->Append('\n');
+    comments := String->New();
+    each(i : 1024) {
+      comments->Append(comment);
+    };
+    reply := Model()->ParseStream("{$whole}{$comments}")->GetReply();
+    Check("1 MiB of comments after message_stop is read", reply->IsOk() & Same(reply->GetText(), "Hi"));
+    more := String->New(whole);
+    each(i : 9) {
+      more->Append(comments);
+    };
+    reply := Model()->ParseStream(more)->GetReply();
+    Check("9 MiB of them is refused, as a live stream refuses it", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT
+      & Has(reply->GetError(), "did not end within"));
   }
 
   function : TestStreamReplay() ~ Nil {

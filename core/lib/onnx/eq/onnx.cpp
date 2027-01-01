@@ -399,6 +399,19 @@ extern "C" {
             std::wcerr << L" <<<" << std::endl;
          }
 
+         // DirectML passes over an option it does not know, so a misspelled "ep" or setting would
+         // leave the session on its defaults with nothing said (CUDA and TensorRT refuse one)
+         if(ep == "dml") {
+            for(const auto& option : provider_options) {
+               const std::string& name = option.first;
+               if(name != "device_id" && name != "performance_preference" && name != "device_filter" &&
+                  name != "disable_metacommands") {
+                  std::wcerr << L">>> ONNX: warning: the DirectML provider has no option '" << BytesToUnicode(name)
+                             << L"', which does nothing; the provider is chosen with 'ep'. <<<" << std::endl;
+               }
+            }
+         }
+
          Ort::SessionOptions session_options;
 
          // Append the provider that was asked for.

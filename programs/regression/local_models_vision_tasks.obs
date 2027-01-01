@@ -604,6 +604,11 @@ class LocalModelsVisionTasks {
 				Report("class ids", boxes[0]->GetClassId() = 0 & boxes[1]->GetClassId() = 1);
 				Report("no landmarks", boxes[0]->GetLandmarks() = Nil);
 			};
+			# the third box scores FP32's 0.6: at the threshold it is left out, as by Ultralytics
+			at := detector->Detect(scene, 0.60000002384185791015625);
+			Report("a box that scores the threshold is left out", at <> Nil & at->Size() = 2);
+			above := detector->Detect(scene, 0.6);
+			Report("one that scores above it is kept", above <> Nil & above->Size() = 3);
 			high := detector->Detect(scene, 0.75);
 			Report("a threshold, and the overlap dropped", high <> Nil & high->Size() = 1);
 			none := detector->Detect(scene, 0.95);

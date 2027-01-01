@@ -186,7 +186,8 @@ if(audio <> Nil) {
 
 		#~
 		Writes the sound to a file: a WAV file as ToWav gives it, raw samples as a WAV file when the name
-		ends in ".wav", and anything else as it is
+		ends in ".wav", and anything else as it is. A file that is there is replaced once the new one is whole, so
+		a write that fails, as on a full disk, leaves it as it was
 		@param path the file
 		@return true when it was written
 		~#
@@ -201,7 +202,54 @@ if(audio <> Nil) {
 					out := wav;
 				};
 			};
-			return FileWriter->WriteFile(path, out);
+			return Replace(path, out);
+		}
+
+		# The new file is written beside the one it replaces and renamed over it, so a write that fails, as
+		# on a full disk, leaves what was there. It is written in place for a link, an empty file or a
+		# device, and when a rename cannot do it: the folder takes no new file, or a program that has the
+		# old one open does not let it be replaced
+		function : private : Replace(path : String, data : Byte[]) ~ Bool {
+			if(data = Nil | path->StartsWith("/dev/") | SymbolicLink->Location(path) <> Nil) {
+				return FileWriter->WriteFile(path, data);
+			};
+
+			there := File->Exists(path);
+			if(there) {
+				if(File->Size(path) <= 0) {
+					return FileWriter->WriteFile(path, data);
+				};
+				# one that may not be written is not replaced either; opening to append changes nothing
+				probe := FileWriter->New(path, true);
+				if(<>probe->IsOpen()) {
+					return false;
+				};
+				probe->Close();
+			};
+
+			process := Runtime->GetProcessId();
+			number := Int->Random(1000000000);
+			part := "{$path}.{$process}-{$number}.part";
+			# a copy of the old file keeps its permissions when it is written over
+			made := there ? File->Copy(path, part, false) : File->CreateNew(part);
+			if(<>made) {
+				File->Delete(part);
+				# a folder that takes no new file; else there is no room for the copy
+				if(File->CreateNew(part)) {
+					File->Delete(part);
+					return false;
+				};
+				return FileWriter->WriteFile(path, data);
+			};
+			if(<>FileWriter->WriteFile(part, data)) {
+				File->Delete(part);
+				return false;
+			};
+			if(File->Rename(part, path)) {
+				return true;
+			};
+			File->Delete(part);
+			return FileWriter->WriteFile(path, data);
 		}
 
 		#~

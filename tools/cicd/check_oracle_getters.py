@@ -34,6 +34,7 @@ SKIP = {
     "Next": "reads a stream",
     "HasNext": "reads a stream",
     "GetHandler": "a function a server runs, not data",
+    "Copied": "the whole reply again, not a member of it",
     "Withhold": "marks, inside the library, that a reply's calls were not run",
     "IsWithheld": "that mark: what this library did, not data of the reply",
     "Ends": "marks, inside the library, the piece that completes a stream",

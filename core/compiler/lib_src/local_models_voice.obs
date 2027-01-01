@@ -852,7 +852,8 @@ bundle API.LocalModels {
 
 		# The sentences that say something: a sentence ends at '.', '!', '?' or an ellipsis, with
 		# any quote or bracket that closes after it, where a space or the text's end follows; and
-		# at the end of a line. One space is left between words
+		# at the end of a line. The period of an abbreviation before a small letter ("Elm Dr. is
+		# closed") ends none. One space is left between words
 		function : private : Sentences(text : String) ~ Vector<String> {
 			sentences := Vector->New()<String>;
 			current := String->New();
@@ -862,7 +863,12 @@ bundle API.LocalModels {
 			each(i : text) {
 				c := text->Get(i);
 				code := c->As(Int);
-				if(c = '\n' | c = '\r' | (ended & (c = ' ' | c = '\t'))) {
+				spaced := ended & (c = ' ' | c = '\t');
+				if(spaced) {
+					spaced := <>GoesOn(text, i, current);
+					ended := spaced;
+				};
+				if(c = '\n' | c = '\r' | spaced) {
 					Keep(current, sentences);
 					current := String->New();
 					ended := false;
@@ -880,6 +886,44 @@ bundle API.LocalModels {
 			};
 			Keep(current, sentences);
 			return sentences;
+		}
+
+		# whether the space at 'at' follows an abbreviation the normaliser may leave, and stands
+		# before a small letter on the same line: the sentence has not ended. A closed list, as
+		# text written all in small letters starts its sentences with them
+		function : private : GoesOn(text : String, at : Int, current : String) ~ Bool {
+			size := current->Size();
+			if(size < 2 | current->Get(size - 1) <> '.') {
+				return false;
+			};
+			next := at + 1;
+			while(next < text->Size() & (text->Get(next) = ' ' | text->Get(next) = '\t')) {
+				next += 1;
+			};
+			if(next >= text->Size()) {
+				return false;
+			};
+			c := text->Get(next);
+			if(c < 'a' | c > 'z') {
+				return false;
+			};
+
+			abbreviations := ["Dr.", "St.", "Mr.", "Mrs.", "Ms.", "Prof.", "Sr.", "Jr.", "Mt.", "Ft.", "Ave.",
+				"Blvd.", "Rd.", "Ln.", "Inc.", "Ltd.", "Co.", "Corp.", "vs.", "approx.", "etc.", "e.g.", "i.e."];
+			each(i : abbreviations) {
+				abbreviation := abbreviations[i];
+				start := size - abbreviation->Size();
+				if(start >= 0 & current->EndsWith(abbreviation)) {
+					if(start = 0) {
+						return true;
+					};
+					before := current->Get(start - 1);
+					if(before = ' ' | before = '(' | before = '"' | before = '\'') {
+						return true;
+					};
+				};
+			};
+			return false;
 		}
 
 		# a letter or a digit: punctuation alone is not spoken
@@ -1216,9 +1260,8 @@ bundle API.LocalModels {
 		}
 
 		#~
-		Writes the audio to a WAV file. A file that is there is emptied before the new audio is written, so a
-		write that fails, as on a full disk, loses it and can leave a partial file. To keep the old recording
-		until the new one is whole, save to another name and then rename that over it (System.IO.Filesystem.File->Rename).
+		Writes the audio to a WAV file. A file that is there is replaced once the new one is whole, so a write
+		that fails, as on a full disk, leaves it as it was and leaves no partial file.
 		@param path the file
 		@return true when it was written
 		~#
@@ -1226,7 +1269,54 @@ bundle API.LocalModels {
 			if(path = Nil) {
 				return false;
 			};
-			return FileWriter->WriteFile(path, GetWav());
+			return Replace(path, GetWav());
+		}
+
+		# The new file is written beside the one it replaces and renamed over it, so a write that fails, as
+		# on a full disk, leaves what was there. It is written in place for a link, an empty file or a
+		# device, and when a rename cannot do it: the folder takes no new file, or a program that has the
+		# old one open does not let it be replaced
+		function : private : Replace(path : String, data : Byte[]) ~ Bool {
+			if(data = Nil | path->StartsWith("/dev/") | SymbolicLink->Location(path) <> Nil) {
+				return FileWriter->WriteFile(path, data);
+			};
+
+			there := File->Exists(path);
+			if(there) {
+				if(File->Size(path) <= 0) {
+					return FileWriter->WriteFile(path, data);
+				};
+				# one that may not be written is not replaced either; opening to append changes nothing
+				probe := FileWriter->New(path, true);
+				if(<>probe->IsOpen()) {
+					return false;
+				};
+				probe->Close();
+			};
+
+			process := Runtime->GetProcessId();
+			number := Int->Random(1000000000);
+			part := "{$path}.{$process}-{$number}.part";
+			# a copy of the old file keeps its permissions when it is written over
+			made := there ? File->Copy(path, part, false) : File->CreateNew(part);
+			if(<>made) {
+				File->Delete(part);
+				# a folder that takes no new file; else there is no room for the copy
+				if(File->CreateNew(part)) {
+					File->Delete(part);
+					return false;
+				};
+				return FileWriter->WriteFile(path, data);
+			};
+			if(<>FileWriter->WriteFile(part, data)) {
+				File->Delete(part);
+				return false;
+			};
+			if(File->Rename(part, path)) {
+				return true;
+			};
+			File->Delete(part);
+			return FileWriter->WriteFile(path, data);
 		}
 	}
 }

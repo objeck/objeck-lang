@@ -174,6 +174,7 @@ class LocalModelsAiModel {
 		FolderTopK();
 		FolderLimits();
 		Caps();
+		Seeded();
 		Table();
 		Asked();
 		EmptySystem();
@@ -974,6 +975,37 @@ class LocalModelsAiModel {
 			"its own top_k before the search's");
 		Cap(folder, "\"do_sample\": true, \"temperature\": 100.0, \"top_k\": 20", "\"top_k\": 3", twenty,
 			"a file that samples before the search");
+		Discard(folder);
+	}
+
+	# genai_config.json's search.random_seed seeds the draws that have no seed of their own
+	function : Seeded() ~ Nil {
+		folder := Scratch("local_models_test_ai_seed", Files());
+		Write("{$folder}/generation_config.json", "{\"do_sample\": true, \"temperature\": 100.0, \"eos_token_id\": [258]}");
+		genai := "{$folder}/genai_config.json";
+
+		plain := TextGenerator->New("data/decoder", Cpu(Nil));
+		seven := Under(plain, 50);
+		plain->Close();
+
+		Write(genai, "{\"search\": {\"random_seed\": 7}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		options := generator->GetDefaultOptions();
+		Report("random_seed is the folder's seed", options->HasSeed() & options->GetSeed() = 7);
+		written := generator->Complete("H", options->SetMaxTokens(12));
+		Same("random_seed: drawn with it", written = Nil ? "nothing" : written->GetText(), seven);
+		generator->Close();
+
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(12);
+		Answers("random_seed: by the model", model->Generate(request), seven);
+		model->Close();
+
+		Write(genai, "{\"search\": {\"random_seed\": -1}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("a random_seed of -1 is no seed", <>generator->GetDefaultOptions()->HasSeed());
+		generator->Close();
 		Discard(folder);
 	}
 
@@ -2460,12 +2492,18 @@ class LocalModelsAiModel {
 	# adds to a graph a tensor, of one byte, whose data is kept in the file 'name'. It is appended
 	# as a second "graph" field of the model, which protobuf merges with the first
 	function : Naming(graph : String, name : String) ~ Nil {
+		# 'd' ends the tensor's name, "named"
+		Naming(graph, name, 100);
+	}
+
+	function : Naming(graph : String, name : String, last : Int) ~ Nil {
 		bytes := System.IO.Filesystem.FileReader->ReadBinaryFile(graph);
 		length := name->Size();
 		# dims [1], data_type UINT8, name "named", external_data "location", then "length" "1",
 		# data_location EXTERNAL
 		head := [0x08, 0x01, 0x10, 0x02, 0x42, 0x05, 110, 97, 109, 101, 100,
 			0x6A, 12 + length, 0x0A, 0x08, 108, 111, 99, 97, 116, 105, 111, 110, 0x12, length];
+		head[10] := last;
 		tail := [0x6A, 0x0B, 0x0A, 0x06, 108, 101, 110, 103, 116, 104, 0x12, 0x01, 49, 0x70, 0x01];
 		tensor := head->Size() + length + tail->Size();
 		entry := Byte->New[bytes->Size() + 4 + tensor];
@@ -2616,6 +2654,31 @@ class LocalModelsAiModel {
 		Directory->Delete(away);
 	}
 
+	# two files of weights whose names differ only in case, which a case-sensitive volume holds
+	# apart, are two files to the model's identity
+	function : CaseNamed() ~ Nil {
+		folder := Vision("local_models_test_ai_vlm_case");
+		Write("{$folder}/embed.bin", "weights");
+		Write("{$folder}/Embed.bin", "other weights");
+		if(Data.JSON.JsonParser->FileToText("{$folder}/embed.bin")->Equals("weights")) {
+			Naming("{$folder}/embed.onnx", "embed.bin");
+			Naming("{$folder}/embed.onnx", "Embed.bin", 69);
+			log := AiLog->New();
+			model := LocalTextModel->New(folder, Cpu(Nil));
+			model->SetLog(log);
+			reply := model->Generate(Short());
+			error := reply->GetError();
+			Report("weights named apart by case alone are recorded: {$error}", reply->IsOk());
+			hashes := JsonParser->TextToElement(model->GetSettings())->Get("identity")->Get("sha256");
+			Report("and both are named", hashes->Has("embed.bin") & hashes->Has("Embed.bin"));
+			model->Close();
+		}
+		else {
+			"this volume ignores case: weights named apart by case alone are not checked"->PrintLine();
+		};
+		Directory->Delete(folder);
+	}
+
 	# a vision-language folder: its other two graphs, their weights and what says how a picture is
 	# prepared are part of which model answers
 	function : Pictures() ~ Nil {
@@ -2642,6 +2705,7 @@ class LocalModelsAiModel {
 		Swapped("a description the settings name", "elsewhere.json", Nil, described);
 
 		Outside();
+		CaseNamed();
 
 		# the chat fits the context, and the one with a number in place of its words does not
 		folder := Vision("local_models_test_ai_vlm_short");

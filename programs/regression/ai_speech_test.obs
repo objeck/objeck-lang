@@ -359,11 +359,56 @@ class AiSpeechTest {
 		Check("and as samples elsewhere", clip->Save("ai_speech_test.tmp/a.raw") & FileReader->ReadBinaryFile("ai_speech_test.tmp/a.raw")->Size() = 32000);
 		Check("a file that is not there, or empty, or no name, is no audio", AiAudio->Load("ai_speech_test.tmp/none.wav") = Nil
 			& AiAudio->Load(Nil) = Nil);
-		File->Delete("ai_speech_test.tmp/a.wav");
 		File->Delete("ai_speech_test.tmp/a.raw");
+		Replacing(clip, wav);
+		File->Delete("ai_speech_test.tmp/a.wav");
 
 		part := clip->ToPart();
 		Check("a chat part holds samples as WAV", Same(part->GetMediaType(), "audio/wav") & Equal(part->GetData(), wav));
+	}
+
+	# Save writes the new file beside the old one and renames it over that: the old one is whole until then
+	function : Replacing(clip : AiAudio, wav : Byte[]) ~ Nil {
+		path := "ai_speech_test.tmp/a.wav";
+		second := "ai_speech_test.tmp/kept.wav";
+		short := AiAudio->Pcm(Byte->New[320], 16000, 1);
+		File->Delete(second);
+		# a second name for the file sees whether its bytes are written over
+		if(HardLink->Create(second, path)) {
+			Check("a save over a file works", short->Save(path) & Equal(FileReader->ReadBinaryFile(path), short->ToWav()));
+			Check("and leaves the old file's bytes alone", Equal(FileReader->ReadBinaryFile(second), wav));
+			Check("and no file of its own behind", Directory->List("ai_speech_test.tmp")->Size() = 2);
+			File->Delete(second);
+		}
+		else {
+			Check("a second name for a saved file", false);
+		};
+
+		reader := FileReader->New(path);
+		Check("a file a program has open is saved to", clip->Save(path));
+		reader->Close();
+		Check("with the new sound", Equal(FileReader->ReadBinaryFile(path), wav));
+
+		SetReadOnly(path, true);
+		probe := FileWriter->New(path, true);
+		writable := probe->IsOpen();
+		probe->Close();
+		if(<>writable) {
+			Check("a file that may not be written is not replaced", <>short->Save(path) & Equal(FileReader->ReadBinaryFile(path), wav));
+		};
+		SetReadOnly(path, false);
+	}
+
+	function : SetReadOnly(path : String, on : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			dos := path->ReplaceAll("/", "\\");
+			flag := on ? "+r" : "-r";
+			Runtime->Command("attrib {$flag} \"{$dos}\"");
+		}
+		else {
+			mode := on ? "a-w" : "u+w";
+			Runtime->Command("chmod {$mode} \"{$path}\"");
+		};
 	}
 
 	function : Factory() ~ Nil {

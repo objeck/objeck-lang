@@ -203,6 +203,14 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
          // to the end, less a frame that the end cut
          const uint64_t frame = (uint64_t)channels * (bits / 8);
          length = end - body;
+         // Samples of odd length are followed by one zero byte of padding, which a size nobody
+         // filled in does not leave out: 8-bit samples would read it as a full-scale click. So an
+         // even rest of 8-bit samples that ends in a zero, one byte past whole frames without it
+         // too, loses that byte. A real last sample of 0 there, the lowest an 8-bit one can be,
+         // goes with it
+         if(bits == 8 && frame && length && (length & 1) == 0 && bytes[end - 1] == 0 && (length - 1) % frame == 0) {
+            length -= 1;
+         }
          length -= frame ? length % frame : 0;
          to_the_end = true;
       }
@@ -765,9 +773,19 @@ inline bool log_mel_window(const float* samples, uint64_t count, uint64_t first,
                            std::vector<float>& features, std::string& error) {
    features.clear();
    const int mels = filters.mels;
-   if(mels < 1 || mels > MAX_MELS || filters.first.size() != (size_t)mels) {
+   if(mels < 1 || mels > MAX_MELS || filters.first.size() != (size_t)mels ||
+      filters.count.size() != (size_t)mels || filters.offset.size() != (size_t)mels) {
       error = "The mel filters were not made";
       return false;
+   }
+   // the bins and weights a filter names are read as they are: they must be there
+   for(int mel = 0; mel < mels; ++mel) {
+      if(filters.count[mel] > FREQUENCY_BINS || filters.first[mel] > FREQUENCY_BINS - filters.count[mel] ||
+         filters.count[mel] > filters.weights.size() ||
+         filters.offset[mel] > filters.weights.size() - filters.count[mel]) {
+         error = "The mel filters were not made: filter " + std::to_string(mel) + " reaches past its bins or weights";
+         return false;
+      }
    }
    if(!samples || first >= count) {
       error = "The window starts at sample " + std::to_string(first) + " and the audio holds " + std::to_string(count);

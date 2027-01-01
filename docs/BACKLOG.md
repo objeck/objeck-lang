@@ -12,7 +12,6 @@ goes on. Remove an entry in the change that fixes it.
 | `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
 | An untyped lambda for a generic class method's `(T) ~ Bool` is typed as `T`'s bound | A method of the type argument is refused | Write the lambda's type |
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
-| A negative budget value means no limit | A mistake in a limit is not reported | Pass 0 for none |
 | A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
 | The ONNX library cannot use a Hailo accelerator (no provider exists; LVS calls HailoRT itself with a compiled `.hef`). Deferred until after 2026.12.1 | Models on a Raspberry Pi 5 with a Hailo-10H run on the CPU | None |
@@ -70,6 +69,7 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A clip of a few samples at a rate MP3 does not have (4 stereo frames at 96000 Hz) declares more playable samples in its tag than it was given: the delay and padding LAME reports are copied as they are | The clip plays a fraction of a millisecond long (8 samples where 2 were due, at 48000 Hz) | None needed |
+| On Windows, `AiAudio->Save` and `VoiceReply->Save` to a path close to 260 characters write the old file in place, as the temporary file's name is longer (read from the code, not tried) | A failed write can then lose the old recording, as in 2026.12.0 | Save to a shorter path |
 
 ## Model cache
 
@@ -115,8 +115,6 @@ goes on. Remove an entry in the change that fixes it.
 | Two requests that differ only in a credential inside a URL (an image, document or MCP server address) are recorded the same | A replay can return the other request's reply | Keep the two in separate logs |
 | Replay does not compare credentials, so a gateway that routes by credential under one model name records two tenants alike | A replay can return another tenant's recording | Keep one log per credential |
 | A recording with `RagClipImageEmbedder` reads each image once to identify it and again to encode it | An image changed between the two reads is recorded with the other content's vector | Do not change images while they are embedded |
-| The playground's source check does not look inside string interpolation | A refused name written in `{$(...)}` with a comment in it, or with blanks around its dots, passes the check; the sandbox itself is unchanged | None needed: the container is the boundary |
-| A model that returns the same `AiReply` object twice gives it the later request's schema | `GetJson` on the earlier reply checks the wrong schema | Return a new reply for each call |
 | A replay in a new process does not know a key the recording process had registered, when an embedding input contains the model's own key | The replay stops as a mismatch | Keep keys out of what is embedded, or register the key with `Redactor->Add` before replaying |
 | A recorded stream keeps the reply put together from its events, not the events (by design: a key split across pieces can't be masked in them), and a stream that fails keeps no answer text | A log can't show where the pieces broke or what a failed stream had sent, and members of a piece that the reader does not gather are not in it (Anthropic and Ollama alike) | Call without streaming, or capture at a proxy |
 | A recording made with `SetLenient(true)` replays also where the current model would not drop the same options | The replayed reply was made without options the call now says it sends, or the reverse | Compare `GetDropped()`, or record again after changing what a model supports |
@@ -141,7 +139,7 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel` looks at a file over 16 MiB in 64 blocks of it when the model opens, and hashes all of it at the first recorded or replayed call | A file rewritten between the two, with the same size and the same bytes in those blocks, is named as the model in memory | Do not change a model folder while it is open |
 | `LocalTextModel` hashes its files once, at the first recorded or replayed call; only `SetChatTemplate` looks at the special-token files again | A file edited after that is not noticed; the model in memory and the log's identity stay as they were | Open the model again after changing its folder |
 | With a `ModelCacheDirectory` of the caller's, CoreML keys the compiled graph by the model's path | A graph replaced in place can run as it was compiled before, under the new file's identity in a log | Clear the directory when a model's files change, or name none |
-| ONNX Runtime passes over a `session_config.` key it does not know, and only the switches this library lists are checked for `0` or `1` | A misspelled key, or a new ORT switch, is taken and does nothing | Check the key against `onnxruntime_session_options_config_keys.h` |
+| ONNX Runtime passes over a `session_config.` key it does not know. The library warns on stderr about a key it does not list, and still gives it to the session; only the switches it lists are checked for `0` or `1` | A misspelled key does nothing, with a warning on stderr | Check stderr, or the key against `onnxruntime_session_options_config_keys.h` |
 | The test of an empty `ModelCacheDirectory` does not make CoreML's open fail, and does not say which provider ran | On a Mac where CoreML opens the fixture, the cpu retry is not exercised | Exercised on a CoreML-default build without CoreML |
 | A chat template that writes the digits `LocalTextModel` stands in for a message passes its check for a message that is those digits | The message is not read by the template; the prompt holds its words all the same | None needed |
 | Finding the weight files a graph names reads the whole graph, which for one that holds its weights (786 MB) took 5 s, and 69 s with `--jit=off` | The first recorded or replayed call is slow | None needed; it is done once for a model |
@@ -152,10 +150,8 @@ goes on. Remove an entry in the change that fixes it.
 | `SetChatTemplate` while a logged call on the same `LocalTextModel` is under way on another thread can come between the log taking the settings and the prompt being rendered | The call is recorded under the earlier template's hash, and a replay with that template returns its reply | Set a template before sharing the model |
 | A chat template that writes the clock to the second (`strftime_now("%S")`) can differ between `LocalTextModel`'s two renders of a conversation | A call that crosses a second is refused as if the template had changed a message | Set a template without the seconds, or send the call again |
 | `ai_model_real.obs` compares a streamed reply's text, usage and stop reason, not how many pieces it came in | A stream that held the whole reply back would pass it | The decoder tests in `local_models_ai_model.obs` require several pieces |
-| `search.random_seed` of `genai_config.json` is neither applied nor refused | Each call without a seed of its own draws with a new one | Set the seed on the call or the model |
 | `ep` `coreml` in a build of `libobjk_onnx` without CoreML, beside an ONNX Runtime that offers it, opens the session without CoreML | It runs on the cpu, and `GetSettings` and a log name `coreml` | Use a CoreML build, or name `cpu` |
 | `LocalTextModel` takes a `</think>` that starts a line of an earlier answer for the end of its reasoning, also when the answer only quotes it there | A template that cuts reasoning leaves out what came before it, and the call is not refused | Keep a quoted tag off the start of a line |
-| On Linux and macOS, a graph that names weight files differing only in case (`weights.bin`, `Weights.bin`) has them taken for one file by `LocalTextModel`'s identity | The first recorded or replayed call fails, though nothing changed | Give the files names that differ in more than case |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 | A gateway that puts a credential of its own in a `response.failed` reply (an upstream token the program never gave) has it in `GetResponseBody()` of a recorded call: only known credentials are struck from the live body | An application that prints the body prints it | Do not print the body of a failed call where others can read it |
 | A log compares a Chat Completions turn by its raw completion and provider, not by the endpoint it came from, which decides whether `reasoning_content` is sent back | A replayed tool continuation whose earlier reply was rebuilt with `ParseBody` can answer from the log where a live call would send other reasoning | Build the conversation from live or replayed replies |
@@ -179,7 +175,6 @@ goes on. Remove an entry in the change that fixes it.
 | On Windows the decoder `genai_config.json` names is matched without regard to case, so in a case-sensitive directory another file differing only in case (`Model.onnx` beside `model.onnx`), chosen with `model=`, is given the buffer too | Its first reply fails when its cache grows | None needed outside such a directory; `kv_share_buffer` `0` |
 | `TextGenerator` does not fall back without the buffer when any `free_dimension.*` setting is given, one that would be harmless included | With no memory for the buffer the open fails, saying what to set | Leave the setting out |
 | The DirectML tests step two generators in turn on one thread; two threads never run on one session at the same time | A fault only two overlapping runs show would pass | None |
-| `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 | With a decoder that strips the end of a text (`Strip` after `Fuse`), a special token after a stripped character is placed before it when a stop string with that token is looked for | Such a stop string, one that spells the stripped character before the token, is missed | Leave the character out of the stop string |
 | A score of -Inf from the graph is taken as a masked token, on purpose (`token_generator.h`); only NaN and +Inf fail the reply | A broken graph that gives -Inf for some tokens of a row finishes, choosing among the others | None needed |
@@ -199,7 +194,6 @@ goes on. Remove an entry in the change that fixes it.
 | MMPose `UDPHeatmap` exports of `heatmap` models are not read: MMPose samples the person's box with OpenCV's affine warp and blurs the maps another way than the Hugging Face ViTPose pipeline the built-in decoder follows, which moves points by a pixel or more, more at the picture's edge | Such a folder does not open with the built-in decoder | ViTPose exported from `transformers`; support needs its own sampler and blur, and a parity run against MMPose |
 | MMPose `MSRAHeatmap` exports (many HRNet and SimpleBaseline ones) are not read | Such a folder does not open with the built-in decoder | ViTPose, or a `KeypointDecoder` of the program's own |
 | Known difference, not a fault: a letterboxed picture's boxes and points are mapped back through the whole pixels it was resized to and pasted at. Ultralytics releases that map points back with one ratio and unrounded padding give other numbers (8.4.264, which parity was run against, agrees) | Under one pixel of the model's input, which is up to about 6 pixels of a 4032 wide picture at 640; a parity reference made with such a release fails the runner's 1 pixel limit | Make references with Ultralytics 8.4.264 or later |
-| `yolo-v8-pose` and `yolo-v8` keep a candidate whose score equals the threshold; Ultralytics keeps only those above it | One more person or box when a score is exactly the threshold, as reduced-precision outputs can be | A threshold a little higher |
 | A raw head can be taken for an NMS export: `yolo-v8-pose` with two classes is as wide as an NMS export's people (`6 + 3 x points`), and `yolo-v8` with two as wide as its boxes. Rows that pass for NMS output refuse the model before `labels` are read | The call fails, asking for an export without NMS; no stock export does this | A decoder of the program's own |
 | The segmentation reference script stops at a centre crop whose edges do not fall on whole pixels of the picture, as for a 4032x2260 photo | The MobileViT parity check does not cover a fractional crop; a test gap | Compare with pictures whose crop falls on whole pixels |
 | Known difference for FP16 segmentation models: the library resizes the scores in FP32 and rounds to FP16 before comparing, which is what torch does up to 128 pixels a side; above that torch's CPU resize of FP16 works with less precision and is up to one FP16 step off | A pixel on a boundary between two near equal classes can differ from the reference (440 of 921,600 on one 1280x720 picture with SegFormer-b0's scores cast to FP16), so a parity run of an FP16 export fails the runner's limit | None needed; compare an FP32 export for parity |
@@ -214,15 +208,13 @@ goes on. Remove an entry in the change that fixes it.
 | A clean-up pattern with thousands of alternatives checks each of them at every character | A `tokenizer.json` written to do it is very slow on long text | Use model folders from a source you trust |
 | `TextNormalizer` reads any `H:MM` with a leading zero as a time, a duration too | `Duration: 09:00 (mm:ss).` is read "Duration: nine o'clock (mm:ss)." | Write `9:00`, or turn the normaliser off |
 | A Metaspace step with `"add_prefix_space": false` and no `prepend_scheme` is refused, as `tokenizers` 0.22.2 and 0.23.3 refuse it | The tokenizer does not open | Add `"prepend_scheme": "never"` |
-| A range written with spaces around the dash is rewritten end by end | "Delivery takes 5 - 10 days." reads "five - ten days"; `5-10` passes through | Write the range in words, or without the spaces |
 | An amount after "a" or "an" keeps the singular only before a listed noun | "a $5 government contract" reads "a five dollars government contract", and so does an amount with cents | Write the amount in words |
 | A stream holds the text so far to the decoder step limit (4,194,304 characters), also where later tokens would shorten it | A custom decoder that writes that much and then takes it back fails while streaming and not in one `Decode`; no published model family does | `Decode` all the ids at once |
 | A currency word or a scale further from the amount is not seen | "$5 fresh dollars" reads "five dollars fresh dollars": only capitalized words and a few others, such as `more` and `US`, are looked past | Write the symbol or the word, not both |
-| After "the", an amount keeps the plural | "The $5 fee is waived." reads "The five dollars fee is waived."; the amount is right, the grammar is not | Write the amount in words |
 | A measure before a noun keeps the plural | "a 5 min drive" reads "a five minutes drive", and "a 10 kg bag" likewise | Write the measure in words |
 | Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
 | `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
-| `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
+| `TextNormalizer` takes a `.` or `,` that ends a quoted web address for the sentence's (a quoted path ending in `!` or `?` is left as written) | A path that ends in one is said without it | Write the address without quotes |
 | `TextNormalizer` reads `pm` meaning picometres as a time | "a 5 pm resolution" reads "five p.m." | Write the words out, or turn the normaliser off |
 | `TextNormalizer` knows a fixed set of currency signs, codes and words | An amount beside a sign or word outside it, such as one in Cyrillic or Arabic letters, is read as a decimal where it has three digits after one point | Add the ones that English text carries |
 | A time word in brackets before an hour, as in `At (exactly) 5 am I` followed by a dash, is not seen | `am` is read as the verb | Write the time without the brackets |
@@ -232,8 +224,6 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | A WAV file whose samples are inside a `LIST` chunk of type `wavl` (segments of `data` and `slnt`) is not read; only a top-level `data` chunk is | "The WAV file has no samples ('data' chunk)" for a segmented WAV file, which few programs write | Save it as an ordinary WAV file |
-| An 8-bit WAV of unstated length can end with its padding byte read as a sample | A click at the end of a piped 8-bit recording | Write 16-bit audio |
-| `log_mel_window` trusts a hand-built `MelFilters` | Unreachable from audio files; only native callers | Use `make_mel_filters` |
 
 ## Local speech output (`API.Onnx` voice generator)
 
@@ -244,7 +234,6 @@ goes on. Remove an entry in the change that fixes it.
 | A seed gives the same audio only on the same ONNX Runtime version and thread count: the noise is the same everywhere, the runtime's arithmetic is not (1 step of 16-bit PCM between thread counts, up to 32 between 1.22.1 and 1.32.0) | Audio that is equal to the ear and not to the byte | Compare with a tolerance |
 | The decoder's working memory grows with the sentence (the process peaks near 1.5 GB for 40 seconds of speech on Phonon 31M), and after a long sentence the runtime's arena can keep it until the next sentence or the close. It does not add up from sentence to sentence | A process that spoke one very long sentence stays large until it speaks again | Speak sentence by sentence; pass a frame limit for text that is not split |
 | `VoiceSynthesizer` returns the audio of a whole text at once | The first sound waits for the last sentence | Speak a sentence at a time |
-| A sentence ends at `.`, `!`, `?` or an ellipsis followed by a space, so an abbreviation the normaliser leaves (`Elm Dr. is closed`) can end a chunk | A short pause inside a sentence | Write the word out |
 | `voice_parity.obs` needs a downloaded model and reference audio made outside the repository; the script that makes the reference is not in it | The parity numbers cannot be reproduced from the repository alone | Add the reference script with stage V6 |
 
 ## Generic cast check tests
@@ -257,13 +246,9 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | Effect | Workaround |
 |---|---|---|
-| `ModelCache.Remove` can stop halfway on a read-only subfolder | Returns false with the model partly removed | Make the folder writable, remove again |
 | `ModelCache.Remove` checks file names, not contents | A hand-edited cached file is removed with the model | Keep edits outside the cache |
 | An ORT-format graph (`.ort`) is not read for external weight files | Such weights are not checked against the lock | Lock them in the same variant as the graph |
-| A lock entry with the right hash but a wrong size leaves the download cached | Only after editing the lock by hand | Correct the size |
-| A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
-| On Windows, a model that ships a settings file under another letter case, such as `Generation_Config.json`, is refused as unlocked though the lock file lists it | The model does not load from a locked store | Ship the file in lower case and add the model again |
 
 ## Vision
 
@@ -274,7 +259,6 @@ goes on. Remove an entry in the change that fixes it.
 | YOLO output on DirectML is read and decoded in Objeck | Detection takes 3 to 9 ms longer than the old class on DirectML | Run on the CPU, or keep the old class for now |
 | `ObjectDetector` has no setting for a model whose scores are logits | A logits export is refused | A `DetectionDecoder` of your own, or export with its sigmoid |
 | On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
-| The face recognizer's output size is not checked (`common.h`) | A graph that takes the same picture but returns 128 numbers is accepted as a face result | Use a 512-number ArcFace model |
 
 ## Vision: later review
 
@@ -294,7 +278,6 @@ goes on. Remove an entry in the change that fixes it.
 | A transparent gray (gray and alpha) TIFF goes to a vision-language model with its alpha dropped, not over white | What was transparent may be black | Save it as a PNG, or as an RGBA TIFF |
 | `do_convert_rgb: false` in a vision-language model's processor settings is not read; pictures are always converted, transparency over white | A custom folder's setting has no effect; the published folders ask for the conversion | Convert pictures as you want them first |
 | A custom vision-language decoder that leaves the width of `inputs_embeds` symbolic keeps the configured context, so a prompt past what 2^28 embedding numbers hold is refused only after the embedding graph has run | A late refusal; the published Phi-3 Vision export declares its width | Declare the width in the export |
-| With `model=` naming a text decoder, a damaged `objeck_model.json` still refuses the open; a `description` of `{}` falls back to the folder's own graphs without saying so | A refused open, or graphs found by name | Fix or remove the file |
 | The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |
 
 ## Local models: wrong input
@@ -302,8 +285,7 @@ goes on. Remove an entry in the change that fixes it.
 | Issue | What a user sees | Workaround |
 |---|---|---|
 | Phi-3 Vision on the CPU runs a whole prompt in one pass, so memory grows fast with its length: 7.5 GB at 2,000 words, 12 GB at 4,000, over 80 GB at 20,000. The context it allows is 87,381 tokens. The KV cache alone is about 0.8 MB a token; feeding the prompt in pieces (`token_generator.h`) would bound the rest | The machine swaps, or the run fails after a long wait | Keep prompts short, or lower `max_position_embeddings` in the folder's `config.json` |
-| An unknown or misspelled session option key, such as `epp`, is ignored | The default provider runs | Spell `ep` as documented |
-| A `TextGenerator` folder whose graph is `onnx/model_q4.onnx` is not found without the `model` setting | A refused open that says so | Pass `model` |
+| With `ep` set to `coreml`, `qnn` or `vitisai`, an unknown option key goes to ONNX Runtime, which may pass over it with nothing said (cpu and DirectML warn; CUDA and TensorRT refuse) | A misspelled option does nothing | Check the spelling |
 | Opening local model sessions without `Close()` keeps them until the program ends (about 100 MB and 46 threads for a small classifier) | Memory and threads grow in a loop | Call `Close()` |
 
 ## Voice generator
@@ -312,7 +294,6 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | The voice generator takes only the newest block of a flow output; an export that revised earlier frames would be heard without the revision | Not the case for Phonon |  |
 | The voice generator checks the whole cache for bad values on every step | Long sentences may be slower; not measured | Shorter sentences |
-| `VoiceReply->Save` and `AiSpeech->Save` truncate the file they replace before they write the new one | When the write fails for want of space, the old recording is lost and a partial WAV can be left | Save to a new name, then rename |
 
 ## OpenAI adapter
 

@@ -132,8 +132,10 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		@deadline : Int;
 		# how long a call waits for a lock, in milliseconds
 		@lock_wait : Int;
-		# during a call for a lock file: "<commit>/<path>" of each of its files to its SHA-256
+		# during a call for a lock file: "<commit>/<path>" of each of its files to its SHA-256,
+		# and to its size
 		@locked : Map<String, String>;
+		@locked_sizes : Map<String, IntRef>;
 		# locks this process took and could not release
 		@stranded : static : Hash<String, String>;
 		@stranded_lock : static : System.Concurrency.ThreadMutex;
@@ -161,7 +163,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			@cache_dir := cache_dir;
 			@cache_dir := @cache_dir ?? Env("OBJECK_HUB_CACHE");
 			@cache_dir := @cache_dir ?? Join(home, ".objeck/hub");
-			@cache_dir := Trim(@cache_dir);
+			@cache_dir := Plain(Trim(@cache_dir));
 
 			@python_cache := Env("HF_HUB_CACHE");
 			if(@python_cache = Nil) {
@@ -171,6 +173,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				};
 			};
 			@python_cache := @python_cache ?? Join(home, ".cache/huggingface/hub");
+			@python_cache := Plain(@python_cache);
 
 			@endpoint := Env("HF_ENDPOINT");
 			@endpoint := @endpoint ?? "https://huggingface.co";
@@ -198,6 +201,24 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			};
 			lower := value->ToLower();
 			return lower->Equals("1") | lower->Equals("true") | lower->Equals("yes") | lower->Equals("on");
+		}
+
+		# a Windows "\\?\" folder as the plain path it names: Windows takes the prefixed form letter
+		# for letter, and files under a folder are joined to it with '/'. One that names a volume by
+		# its GUID has no plain form and is left as given
+		function : Plain(path : String) ~ String {
+			if(<>path->StartsWith("\\\\?\\") | <>Runtime->GetPlatform()->Has("Windows")) {
+				return path;
+			};
+			rest := path->SubString(4, path->Size() - 4);
+			if(rest->ToUpper()->StartsWith("UNC\\")) {
+				server := rest->SubString(4, rest->Size() - 4);
+				return "\\\\{$server}";
+			};
+			if(rest->Size() > 1 & rest->Get(1) = ':') {
+				return rest;
+			};
+			return path;
 		}
 
 		# a folder with no trailing slash
@@ -423,9 +444,20 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		# Snapshot for a lock file, whose files are given as "<commit>/<path>" to SHA-256: a
 		# cached file that matches stays, and a download that does not is not taken
 		method : public : Snapshot(repo : String, files : String[], revision : String, locked : Map<String, String>) ~ String {
+			return Snapshot(repo, files, revision, locked, Nil);
+		}
+
+		#~
+		@hidden
+		~#
+		# the same with the lock file's sizes, by the same names: a file of another size is not taken
+		method : public : Snapshot(repo : String, files : String[], revision : String, locked : Map<String, String>,
+				sizes : Map<String, IntRef>) ~ String {
 			@locked := locked;
+			@locked_sizes := sizes;
 			folder := Snapshot(repo, files, revision);
 			@locked := Nil;
+			@locked_sizes := Nil;
 			return folder;
 		}
 
@@ -753,6 +785,17 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				# enough, so that offline does not serve it if the download fails. The file
 				# stays: another client may have put a good one there since it was looked at
 				WriteRecord(mark, size, 0, kind, hash, 0);
+			};
+
+			# nor is a file taken that the lock file gives another size: it would not be handed out
+			if(@locked_sizes <> Nil) {
+				wanted := @locked_sizes->Find("{$commit}/{$name}");
+				if(wanted <> Nil & size >= 0) {
+					if(wanted->Get() <> size) {
+						@error := "'{$name}' from '{$repo}' differs from the lock file: it is {$size} bytes, not {$(wanted->Get())}";
+						return Nil;
+					};
+				};
 			};
 
 			slash := target->FindLast('/');

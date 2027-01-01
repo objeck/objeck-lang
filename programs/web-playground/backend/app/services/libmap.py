@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import settings
-from app.services.source_scan import Scanned, scan
+from app.services.source_scan import Scanned, interpolations, scan
 
 _DATA = json.loads((Path(__file__).parent / "libmap_data.json").read_text(encoding="utf-8"))
 
@@ -311,13 +311,16 @@ def referenced_bundles(scanned: Scanned, bare: Scanned) -> tuple[dict[str, int],
 
     # `Bundle.Class` anywhere: a fully qualified reference needs no `use` line.
     # The kept literals are searched for the sake of "{$ ... }" interpolations
-    for pattern, view in ((_SPACED, bare), (_DOTTED, scanned)):
-        for m in pattern.finditer(view.code):
-            if any(a <= m.start() < b for a, b in use_spans):
+    # Inside an interpolation too, a name may have blanks or comments between its parts
+    views = [(_SPACED, bare.code, 1), (_DOTTED, scanned.code, 1),
+             *((_SPACED, code, line) for line, code in interpolations(scanned))]
+    for pattern, code, first in views:
+        for m in pattern.finditer(code):
+            if first == 1 and any(a <= m.start() < b for a, b in use_spans):
                 continue  # the names a `use` statement lists are imports, not qualified references
             bundle = _qualified_bundle(_joined(m.group(0)))
-            if bundle:
-                found.setdefault(bundle, view.line_of(m.start()))
+            if bundle and bundle not in found:
+                found[bundle] = first + code.count("\n", 0, m.start())
 
     return found, unknown, unread
 

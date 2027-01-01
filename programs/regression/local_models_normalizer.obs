@@ -141,13 +141,29 @@ class Test {
 		Reads("She said, \"Bring pens, paper, etc.\" Then she left.",
 			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
 		Kept("A $5 million contract, a $5 bill");
-		Reads("Delivery takes 5 - 10 days.", "Delivery takes five - ten days.");
+		# a range with spaces around its dash is left, as "5-10" is
+		Kept("Delivery takes 5 - 10 days.");
+		Kept("Ages (25 - 30), pages 1 \u2013 2 and 1,000 - 2,000.");
+		Kept("A score of 3 - 1, then 4 - 2 - 0.");
+		# not when the second number is said with what follows it, and not in a date
+		Reads("Open 5 - 10 am today", "Open five - ten a.m. today");
+		Reads("It is 5 - 10 km away", "It is five - ten kilometers away");
+		Reads("It costs 5 - 10 million", "It costs five - ten million");
+		Reads("5 - 10%", "five - ten percent");
+		Reads("5 \u2014 10 of them", "five \u2014 ten of them");
+		Reads("Count 5 -\n10 and stop", "Count five -\nten and stop");
+		Reads("May 5 - 10 people", "May five - ten people");
+		Reads("5 - 3 = 2 and x = 9 - 4", "five - three = two and x = nine - four");
 		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
 		Kept("Submit early\n30s timeout applies.");
 		Kept("Pay $50 USD by Friday.");
 		Kept("The project will cost $5 to $10 million.");
-		# the plural before a noun is a matter of grammar, not of meaning
-		Reads("The $5 fee is waived.", "The five dollars fee is waived.");
+		# after "the" too, the amount before a listed noun is singular
+		Reads("The $5 fee is waived.", "The five dollar fee is waived.");
+		Reads("Pay the $2 million fine. The $1 deposit and the $20 you owe are due.",
+			"Pay the two million dollar fine. The one dollar deposit and the twenty dollars you owe are due.");
+		Reads("The $5, fee included. The $5 fees. Then $5 fee.",
+			"The five dollars, fee included. The five dollars fees. Then five dollars fee.");
 		Reads("It's a 5 min drive.", "It's a five min drive.");
 		Reads("We Raised $5 Million", "We Raised five Million dollars");
 		Kept("A $5 billion-plus deal");
@@ -336,7 +352,7 @@ class Test {
 		Reads("and a $2.5M deal", "and a two point five million dollar deal");
 		# anything less clear keeps the plural
 		Reads("a $5 buys lunch, a $5 to him, the $5 bill, $5 fee",
-			"a five dollars buys lunch, a five dollars to him, the five dollars bill, five dollars fee");
+			"a five dollars buys lunch, a five dollars to him, the five dollar bill, five dollars fee");
 		Reads("a $5, bill me. Plan A $5 fee", "a five dollars, bill me. Plan A five dollars fee");
 		Reads("a $5\nbill and a\n$5 fee", "a five dollars\nbill and a\nfive dollars fee");
 		Reads("a $5.50 fee", "a five dollars and fifty cents fee");
@@ -474,6 +490,15 @@ class Test {
 			"See http colon slash slash example dot com slash a underscore b question mark x equals one and y equals two.");
 		Reads("www.objeck.org and example.io/docs/", "www dot objeck dot org and example dot io slash docs slash");
 		Kept("file.obs index.html a@b @x x@ foo@bar http:// www. .com http://a.com/é");
+
+		# a quoted address whose path ends with a mark keeps it; a sentence's marks are as before
+		Kept("Open \"https://example.com/wiki/Help!\"");
+		Kept("Open \u201Cexample.io/ask?\u201D now.");
+		Kept("See 'www.objeck.org/a!'");
+		Reads("Try \"example.com!\"", "Try \"example dot com!\"");
+		Reads("Open \"https://example.com/docs\".", "Open \"https colon slash slash example dot com slash docs\".");
+		Reads("Open https://example.com/docs!", "Open https colon slash slash example dot com slash docs!");
+		Reads("Did you see \"the site at example.io/x?\"", "Did you see \"the site at example dot io slash x?\"");
 	}
 
 	function : Untouched() ~ Nil {

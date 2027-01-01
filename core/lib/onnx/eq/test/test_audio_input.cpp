@@ -479,6 +479,21 @@ static void test_bad_input() {
    piped[4] = piped[5] = piped[6] = piped[7] = 0xff;
    piped.insert(piped.end(), { 'L', 'I', 'S', 'T', 2, 0, 0, 0, 1, 2 });
    CHECK(decode_copy(piped, audio, error) && audio.samples.size() == 2, "the file size alone: the chunks say where the samples end");
+   // 8-bit samples of odd length are padded with a byte of 0, which is not a sample
+   Format eight;
+   eight.bits = 8;
+   Bytes padded = wav_of(eight, Bytes(4, 0x80));
+   const size_t eight_data = padded.size() - 4 - 8;
+   padded[4] = padded[5] = padded[6] = padded[7] = 0xff;
+   padded[eight_data + 4] = padded[eight_data + 5] = padded[eight_data + 6] = padded[eight_data + 7] = 0xff;
+   padded.back() = 0;
+   CHECK(decode_copy(padded, audio, error) && audio.samples == std::vector<float>(3, 0.0f), "the padding byte is not a sample");
+   padded.back() = 0x80;
+   CHECK(decode_copy(padded, audio, error) && audio.samples.size() == 4, "an even count of 8-bit samples keeps them all");
+   padded.back() = 0;
+   padded.pop_back();
+   padded.back() = 0;
+   CHECK(decode_copy(padded, audio, error) && audio.samples.size() == 3, "an odd count has no padding here, so its 0 is a sample");
    piped = good;
    piped[4] = piped[5] = piped[6] = piped[7] = 0xff;
    piped[data_at + 4] = piped[data_at + 5] = piped[data_at + 6] = piped[data_at + 7] = 0xff;
@@ -1100,6 +1115,29 @@ static void test_features() {
    CHECK(!log_mel_window(nullptr, 100, 0, filters, features, error) && !log_mel_window(signal.data(), 0, 0, filters, features, error),
          "no audio");
    CHECK(!log_mel_window(signal.data(), signal.size(), 0, MelFilters(), features, error), "filters that were not made");
+   // filters put together by hand, each naming something it does not hold
+   const auto refused = [&](MelFilters made) {
+      return !log_mel_window(signal.data(), signal.size(), 0, made, features, error) && features.empty() &&
+             error.find("mel filters") != std::string::npos;
+   };
+   MelFilters made = filters;
+   made.count.clear();
+   CHECK(refused(made), "no counts");
+   made = filters;
+   made.offset.clear();
+   CHECK(refused(made), "no offsets");
+   made = filters;
+   made.first[79] = FREQUENCY_BINS;
+   CHECK(refused(made), "bins past the spectrum");
+   made = filters;
+   made.count[0] = std::numeric_limits<size_t>::max();
+   CHECK(refused(made), "a count that wraps");
+   made = filters;
+   made.offset[79] = made.weights.size();
+   CHECK(refused(made), "weights past the table");
+   made = filters;
+   made.weights.pop_back();
+   CHECK(refused(made), "a table a weight short");
    std::vector<float> broken(signal.begin(), signal.begin() + 2000);
    broken[1234] = std::numeric_limits<float>::quiet_NaN();
    CHECK(!log_mel_window(broken.data(), broken.size(), 0, filters, features, error) && error.find("sample 1234") != std::string::npos,

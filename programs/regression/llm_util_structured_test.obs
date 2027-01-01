@@ -495,10 +495,11 @@ class LlmUtilStructuredTest {
     model := ScriptedModel->New(Nil)->Add(reply)->Add(reply);
     request := AiRequest->New("Who?");
     request->GetOptions()->SetSchema("person", Schema());
-    model->Generate(request);
-    Check("held to the schema of its request", NoJson(reply, "does not fit the schema"));
-    model->Generate("again");
-    Check("and not to an earlier one", reply->GetJson() <> Nil);
+    held := model->Generate(request);
+    Check("held to the schema of its request", NoJson(held, "does not fit the schema"));
+    again := model->Generate("again");
+    Check("and not to an earlier one", again->GetJson() <> Nil & held->GetJson() = Nil);
+    Check("and the model's own object is left as it was", reply->GetJson() <> Nil);
 
     log := AiLog->New();
     model := ScriptedModel->New(Nil)->Add(AiReply->Say("{\"name\":\"Ada\"}"));

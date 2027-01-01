@@ -318,7 +318,8 @@ class OneBox implements DetectionDecoder {
 			kept := Vector->New()<ObjectBox>;
 			for(i := 0; i < candidates; i += 1;) {
 				score := best_scores[i];
-				if(score >= threshold) {
+				# above the threshold, not at it, as Ultralytics keeps candidates
+				if(score > threshold) {
 					cx := values[across ? i * numbers : i];
 					cy := values[across ? i * numbers + 1 : candidates + i];
 					width := values[across ? i * numbers + 2 : 2 * candidates + i];
@@ -2087,7 +2088,8 @@ if(boxes <> Nil) {
 		#~
 		The objects in an image.
 		@param image the bytes of an image file
-		@param threshold the least score of a box, from 0 to 1
+		@param threshold the least score of a box, from 0 to 1; a "yolo-v8" model keeps only the
+		boxes above it, as Ultralytics does
 		@return the boxes, best first, in the image's pixels and within its edges; empty when
 		nothing is found; Nil on failure (see GetError)
 		~#

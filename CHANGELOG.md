@@ -1217,6 +1217,40 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`VoiceReply->Save` and `AiAudio->Save` keep the old file until the new one is whole.** The sound is written
+  beside the file and renamed over it, so a write that fails, as on a full disk, leaves the old recording and no
+  partial file. A link, an empty file, and a file another program holds open are written in place, as before.
+- **`ObjectDetector` ("yolo-v8") and `PoseEstimator` ("yolo-v8-pose") leave out a box or person whose score
+  equals the threshold,** as Ultralytics does.
+- **`TextGenerator` finds `onnx/model_q4.onnx` without the `model` setting,** when a folder has no other graph.
+  A damaged `objeck_model.json` no longer refuses a folder whose text decoder the `model` setting names.
+  `ModelStore` holds that graph to its own variant, as it holds `model.onnx`.
+- **A vision-language model description that is `{}` is warned about on stderr;** the folder's graphs are
+  found by name, as before.
+- **A misspelled session setting is warned about on stderr:** an option the DirectML provider does not have,
+  such as `epp`, and a `session_config.` key the library does not know.
+- **`FaceSession->Recognize` refuses a recognizer that does not give ArcFace's 512 numbers;** one that gave 128
+  was returned as a face's embedding.
+- **Model store and cache:** `ModelCache->Remove` removes nothing, and says why, when a folder of the snapshot
+  cannot be written, rather than stopping halfway; a lock entry with another size than the file leaves nothing
+  cached; a cache folder given as `\\?\C:\...` is used as `C:\...`; and on Windows a locked settings file in
+  another letter case, such as `Generation_Config.json`, is no longer refused as unlocked.
+- **A negative `AgentBudget` or `AgentScope` limit ends the run with an error,** before any model call. It meant
+  no limit; 0 still does.
+- **`LocalTextModel` and `TextGenerator` use `search.random_seed` of a folder's `genai_config.json`** when it is
+  0 or more, so calls with no seed of their own draw the same text each time. It was ignored.
+- **`TextNormalizer`** leaves a range written with spaces around its dash ("5 - 10 days"), as it leaves "5-10";
+  says "the five dollar fee", not "five dollars"; and keeps a quoted web address whose path ends in `!` or `?`
+  as written.
+- **`VoiceSynthesizer` no longer ends a sentence at "Dr.", "St." and other abbreviations** before a small
+  letter.
+- **An 8-bit WAV of unstated length** (written to a pipe) no longer has its padding byte read as a sample.
+- **Every `ParseStream` refuses more than 8 MiB after the end of a reply,** as a live stream does.
+- **A call hands out a copy of the reply your model returns,** so a model that returns the same `AiReply` object
+  twice no longer changes the first reply's schema to the later request's. The object your model holds is left
+  as it was.
+- **On Linux and macOS, weight files whose names differ only in case** no longer fail `LocalTextModel`'s first
+  recorded or replayed call.
 - **`API.AI` keeps a query on an endpoint's base address behind the path.** `.../v1?x=1` was asked for as
   `.../v1?x=1/chat/completions`; it is `.../v1/chat/completions?x=1` now, for models, embedders, the provider
   services and the OpenAI WebSockets. A slash before the query no longer keeps the Gemini file and webhook calls

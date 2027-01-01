@@ -3199,6 +3199,10 @@ static std::vector<float> arcface_run(Ort::Session* rec, const cv::Mat& aligned)
    const float* data = output_floats(out_tensors[0], widened);
    const size_t n    = out_tensors[0].GetTensorTypeAndShapeInfo().GetElementCount();
 
+   // another graph that takes the same picture is not this recognizer
+   if(n != 512) {
+      throw std::runtime_error("the face recognizer gives " + std::to_string(n) + " numbers for a face, not ArcFace's 512");
+   }
    require_numbers(data, n, false);
 
    std::vector<float> emb(data, data + n);

@@ -963,7 +963,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 
 | What | From |
 |---|---|
-| the graph | the `model` setting, else `model.onnx`, else `onnx/model.onnx`, else the file `genai_config.json` names |
+| the graph | the `model` setting, else `model.onnx`, else `onnx/model.onnx`, else the file `genai_config.json` names, else `onnx/model_q4.onnx` |
 | the tokenizer | `tokenizer.json`, with `tokenizer_config.json` |
 | the chat template | as [`ChatTemplate->Load`](#chat-templates) |
 | the context length | `config.json`, else `genai_config.json`; less for a vision-language model with wide embeddings, [as below](#pictures-in-a-conversation) |
@@ -1059,7 +1059,7 @@ The publisher's Phi-3 Vision processor fixes the tile at 336 pixels and uses CLI
 
 Such a description has `graphs` and nothing else: another setting, or another graph, is refused, so an `image` block does not pass for a change of the picture's size.
 
-The `model` setting names the decoder alone, and the folder's own is then not looked for. Where the decoder it names takes `input_ids` and not `inputs_embeds`, it is a text model's: the folder opens as that text model, and no vision file is looked for. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx` or the one `genai_config.json` names), is opened as a text model.
+The `model` setting names the decoder alone, and the folder's own is then not looked for. Where the decoder it names takes `input_ids` and not `inputs_embeds`, it is a text model's: the folder opens as that text model, and no vision file is looked for. A folder with `onnx/vision_encoder.onnx` but not all three graphs, and with a text decoder (`model.onnx`, `onnx/model.onnx`, the one `genai_config.json` names or `onnx/model_q4.onnx`), is opened as a text model.
 
 The session settings (`ep`, `intra_op_threads` and the rest) apply to all three graphs. With none, a graph that does not open on the default provider is opened on the CPU, for a text model too, and `kv_cache` set to `off` (a vision-language model's setting; a text model is refused with it) runs the whole sequence for each token, to compare with.
 

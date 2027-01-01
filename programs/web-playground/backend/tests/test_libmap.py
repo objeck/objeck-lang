@@ -204,6 +204,11 @@ def test_blocked_fully_qualified_reference_is_caught_without_a_use_line():
     assert "Web.HTTP" in message
 
 
+def test_a_spaced_name_inside_an_interpolation_is_seen():
+    code = 'class A { function : F() ~ Nil { "{$(Cipher . Hash->SHA256(x))}"->PrintLine(); } }'
+    assert libs_of(code) == ["cipher"]
+
+
 def test_refusal_reports_the_line_it_is_on():
     message = refusal_of("class A {}\n\n\nuse Web.HTTP;\n")
     assert "line 4" in message

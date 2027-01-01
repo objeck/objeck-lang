@@ -1179,6 +1179,10 @@ bundle API.LocalModels {
 
 			if(description <> Nil) {
 				@settings->AddBack(description_name);
+				# {} names nothing, which is likelier a mistake than a wish
+				if(description->Size() = 0) {
+					"{$description_name} is an empty object: the folder's graphs are found by name"->ErrorLine();
+				};
 			};
 			paths := String->New[3];
 			each(i : names) {
@@ -1209,7 +1213,8 @@ bundle API.LocalModels {
 
 		# whether the folder has a decoder that a text model's opening would take
 		function : private : HasTextDecoder(folder : String, genai_model : JsonElement) ~ Bool {
-			if(File->Exists("{$folder}model.onnx") | File->Exists("{$folder}onnx/model.onnx")) {
+			if(File->Exists("{$folder}model.onnx") | File->Exists("{$folder}onnx/model.onnx") |
+					File->Exists("{$folder}onnx/model_q4.onnx")) {
 				return true;
 			};
 			name := ImageSettings->Text(ImageSettings->Member(genai_model, "decoder"), "filename");

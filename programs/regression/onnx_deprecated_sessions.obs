@@ -114,7 +114,7 @@ class OnnxDeprecatedSessions {
 			if(recognized->GetSize() = 1) {
 				face : FaceResult := recognized->GetResults()[0];
 				embedding := face->GetEmbedding();
-				Report("{$rec}: its embedding, of length 1", embedding->Size() = 4 &
+				Report("{$rec}: its embedding, of length 1", embedding->Size() = 512 &
 					(embedding[0] - 0.6)->Abs() < 0.001 & (embedding[1] - 0.8)->Abs() < 0.001);
 			};
 		};
@@ -508,6 +508,8 @@ class OnnxDeprecatedSessions {
 		NoFaces("session_face_neg_inf", picture);
 		NoEmbedding("session_arc_fp64", picture);
 		NoEmbedding("session_arc_nan", picture);
+		# another kind of recognizer, which gives 128 numbers for a face
+		NoEmbedding("session_arc_128", picture);
 
 		Segmented("session_deeplab", picture);
 		Segmented("session_deeplab_fp16", picture);

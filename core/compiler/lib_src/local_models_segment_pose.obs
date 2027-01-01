@@ -1491,7 +1491,8 @@ estimator->Close();
 		#~
 		Every person in a picture, with a model that finds them itself (see FindsPeople).
 		@param image the bytes of an image file
-		@param threshold the least score of a person, from 0 to 1
+		@param threshold the least score of a person, from 0 to 1; a "yolo-v8-pose" model keeps only
+		the people above it, as Ultralytics does
 		@return the poses, best first, in the image's pixels; empty when nobody is found; Nil on
 		failure (see GetError)
 		~#
@@ -1927,7 +1928,8 @@ estimator->Close();
 
 			people := Vector->New()<Pose>;
 			for(i := 0; i < candidates; i += 1;) {
-				if(scores[i] >= threshold) {
+				# above the threshold, not at it, as Ultralytics keeps candidates
+				if(scores[i] > threshold) {
 					cx := values[At(0, i, numbers, candidates, across)];
 					cy := values[At(1, i, numbers, candidates, across)];
 					width := values[At(2, i, numbers, candidates, across)];

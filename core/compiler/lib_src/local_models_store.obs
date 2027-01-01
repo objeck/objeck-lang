@@ -929,12 +929,12 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 
-			# and what else the task classes open
+			# and what else the task classes open, each under the spelling the folder lists
 			read := [ModelFolder->Tokenizers(), ModelFolder->Settings()];
 			each(i : read) {
 				names := read[i];
 				each(j : names) {
-					name := names[j];
+					name := AsListed(files, folder, names[j]);
 					if(<>Contains(own, name) & File->Exists(HubClient->Join(folder, name))) {
 						problem := Unheld(folder, root, name, commit, locked);
 						if(problem <> Nil) {
@@ -974,16 +974,16 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 			};
 
 			# of alternatives, the one they would take must be this variant's, if it has one
-			alternatives := [ModelFolder->Graphs(), ModelFolder->Tokenizers()];
+			alternatives := [ModelFolder->ReadGraphs(), ModelFolder->Tokenizers()];
 			each(i : alternatives) {
 				names := alternatives[i];
 				has := false;
 				each(j : names) {
-					has := has | Contains(own, names[j]);
+					has := has | Contains(own, AsListed(files, folder, names[j]));
 				};
 				if(has) {
 					each(j : names) {
-						name := names[j];
+						name := AsListed(files, folder, names[j]);
 						if(File->Exists(HubClient->Join(folder, name))) {
 							if(<>Contains(own, name)) {
 								return "'{$name}' is another variant's, and would be read in place of this one's: give the variants folders of their own";
@@ -1388,7 +1388,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 		# A file of another variant that a task class would open in place of one of own, both
 		# given by their paths in the repository; Nil when there is none
 		method : Shadowed(root : String, own : String[], theirs : String[]) ~ String {
-			alternatives := [ModelFolder->Graphs(), ModelFolder->Tokenizers()];
+			alternatives := [ModelFolder->ReadGraphs(), ModelFolder->Tokenizers()];
 			each(i : alternatives) {
 				names := alternatives[i];
 				has := false;
@@ -1522,7 +1522,12 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 				};
 			};
 
-			folder := @hub->Snapshot(repo, FullPaths(root, paths), commit, locked);
+			sizes := Map->New()<String, IntRef>;
+			each(i : paths) {
+				rel := Under(root, paths[i]);
+				sizes->Insert("{$commit}/{$rel}", IntRef->New(variant->GetSizes()[i]));
+			};
+			folder := @hub->Snapshot(repo, FullPaths(root, paths), commit, locked, sizes);
 			if(folder = Nil) {
 				return Refuse(@hub->GetError());
 			};
@@ -2229,7 +2234,8 @@ each(entry in cache->List()) {
 		that names it. Refused, with nothing removed, when the snapshot has no manifest or a
 		damaged one; when it holds a file the manifest does not list, or a link to a folder (the
 		reason names them); when a folder of the repository that would be gone through is a
-		link; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
+		link; when a folder of the snapshot cannot be written, so what is in it cannot be
+		deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
 		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
 		refusal. A snapshot that holds no file and has no manifest, as a download that failed
 		can leave one, is removed.
@@ -2251,6 +2257,12 @@ each(entry in cache->List()) {
 				return false;
 			};
 			if(<>NotPythons(repo, commit, snapshot)) {
+				return false;
+			};
+			# looked at before anything moves: deleting would stop there, with the rest gone
+			stuck := Unwritable(snapshot);
+			if(stuck <> Nil) {
+				@error := "'{$repo}' at {$commit} is not removed, and nothing was changed: '{$stuck}' cannot be written, so what is in it cannot be deleted. Make it writable, then remove it";
 				return false;
 			};
 			path := HubManifest->PathOf(repo_dir, commit);
@@ -2321,6 +2333,30 @@ each(entry in cache->List()) {
 				return false;
 			};
 			return true;
+		}
+
+		# the first folder of these, 'folder' or one below it, that holds something and takes no new
+		# file, so may not give up what it holds; Nil when none. A link to a folder is not followed
+		method : Unwritable(folder : String) ~ String {
+			names := Directory->List(folder);
+			if(names->Size() = 0) {
+				return Nil;
+			};
+			each(i : names) {
+				path := HubClient->Join(folder, names[i]);
+				if(Directory->Exists(path) & SymbolicLink->Location(path) = Nil) {
+					stuck := Unwritable(path);
+					if(stuck <> Nil) {
+						return stuck;
+					};
+				};
+			};
+			probe := HubClient->TempName(HubClient->Join(folder, "x"), "writable");
+			if(probe = Nil) {
+				return folder;
+			};
+			File->Delete(probe);
+			return Nil;
 		}
 
 		# whether a folder holds no file and no link, only folders at most

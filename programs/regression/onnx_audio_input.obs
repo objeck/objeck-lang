@@ -85,6 +85,7 @@ class OnnxAudioInput {
 		Raw();
 		Window(encoder);
 		Overlapped();
+		Padded();
 		Refusals();
 		Closed();
 
@@ -295,6 +296,48 @@ class OnnxAudioInput {
 		Report("overlapping reads: every valid one gives its features ({$lost} lost of 1000)", lost = 0);
 		Report("overlapping reads: every one past the end is refused", given = 0);
 		audio->Close();
+	}
+
+	# a program writing to a pipe leaves the sizes 0xFFFFFFFF, and odd 8-bit samples end with
+	# a padding byte of 0, which is not a sample
+	function : Padded() ~ Nil {
+		Samples("8 bits of unstated length, padded", Piped(1, [128, 128, 128, 0]), 3);
+		Samples("8 bits of unstated length, even", Piped(1, [128, 128, 128, 128]), 4);
+		Samples("8 bits of unstated length, odd and ending in 0", Piped(1, [128, 128, 0]), 3);
+		Samples("8 bits of unstated length, two channels", Piped(2, [128, 128, 0, 0]), 2);
+		Samples("8 bits of unstated length, three channels padded", Piped(3, [128, 128, 128, 0]), 1);
+	}
+
+	function : Samples(name : String, wav : Byte[], want : Int) ~ Nil {
+		audio := AudioInput->New(wav);
+		got := audio->IsOpen() ? audio->GetSampleCount() : -1;
+		if(got <> want) {
+			"got {$got} samples, wanted {$want}"->PrintLine();
+		};
+		Report(name, got = want);
+		audio->Close();
+	}
+
+	# a WAV file of 8-bit samples at 16 kHz whose two sizes were never filled in
+	function : Piped(channels : Int, samples : Int[]) ~ Byte[] {
+		header := [
+			82, 73, 70, 70, 255, 255, 255, 255, 87, 65, 86, 69,
+			102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 0, 0,
+			128, 62, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0,
+			100, 97, 116, 97, 255, 255, 255, 255];
+		# the channels, the bytes of a second and the bytes of a frame
+		header[22] := channels;
+		header[28] := (16000 * channels) % 256;
+		header[29] := (16000 * channels) / 256;
+		header[32] := channels;
+		wav := Byte->New[header->Size() + samples->Size()];
+		each(i : header) {
+			wav[i] := header[i]->As(Byte);
+		};
+		each(i : samples) {
+			wav[header->Size() + i] := samples[i]->As(Byte);
+		};
+		return wav;
 	}
 
 	function : Refused(name : String, audio : AudioInput, part : String) ~ Nil {

@@ -88,6 +88,9 @@ class Repo {
 		if(name->Equals("onnx/model.onnx")) {
 			return "onnx graph v1";
 		};
+		if(name->Equals("onnx/model_q4.onnx")) {
+			return "q4 graph v1";
+		};
 		if(name->Equals("vocab.txt")) {
 			return "vocab v1";
 		};
@@ -132,6 +135,9 @@ class Repo {
 			return "ext block v1";
 		};
 		# a graph that keeps its weights in files of other names, as an ONNX graph may
+		if(name->Equals("cpu/Generation_Config.json")) {
+			return "{\"top_k\": 1}";
+		};
 		if(name->Equals("ext/model.onnx")) {
 			return ExtGraph();
 		};
@@ -197,6 +203,7 @@ class Repo {
 		json += "{\"rfilename\": \"dml/model.onnx\", \"size\": 12, \"blobId\": \"{$dml}\"}, ";
 		json += "{\"rfilename\": \"model.onnx\", \"size\": 13, \"blobId\": \"4e8eecbf478047a0c9acb9525c87753886b639bb\"}, ";
 		json += "{\"rfilename\": \"onnx/model.onnx\", \"size\": 13, \"blobId\": \"9aff263ab6d777247135ef9309ae0cb16904f272\"}, ";
+		json += "{\"rfilename\": \"onnx/model_q4.onnx\", \"size\": 11, \"blobId\": \"6618db3a127724dd4fa3fa46a4955dbd5ef93c57\"}, ";
 		json += "{\"rfilename\": \"vocab.txt\", \"size\": 8, \"blobId\": \"efefb43de544b93bbdf09547eab2dc390393c1f6\"}, ";
 		json += "{\"rfilename\": \"tokenizer.json\", \"size\": 12, \"blobId\": \"467f22288a6debb37465b5a5f0400920b962962a\"}, ";
 		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"57dab4802ed8bb9087824d7acdda1297b00dd380\"}, ";
@@ -212,6 +219,7 @@ class Repo {
 		json += "{\"rfilename\": \"cpu/genai_config.json\", \"size\": 151, \"blobId\": \"5eabb3641d35d8b26e7288bcd8337c95947dee5e\"}, ";
 		json += "{\"rfilename\": \"cpu/decoder.graph\", \"size\": 8, \"blobId\": \"be2e610dbfad47fb00bc7abf5270ebcb4e722dc1\"}, ";
 		json += "{\"rfilename\": \"cpu/voices/default.bin\", \"size\": 8, \"blobId\": \"936f48f49ef4d9b33e428e9120c7a6f86f3b1250\"}, ";
+		json += "{\"rfilename\": \"cpu/Generation_Config.json\", \"size\": 12, \"blobId\": \"436307086f8f54e0efb0329fd9aa1a16f97c3e40\"}, ";
 		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
 		json += "]}";
 		return json;
@@ -396,6 +404,10 @@ class LocalModelsStore {
 			Held();
 			Updates();
 			Emptied();
+			WrongSize();
+			LetterCase();
+			Stuck();
+			Prefixed();
 		};
 
 		Finish();
@@ -966,6 +978,9 @@ class LocalModelsStore {
 		Check("variants: one whose graph would be opened in place of the first's is not added", store->Add("m", "lock-org/model", "main", "dml", "", ["model.onnx"]) = Nil
 			& Says(store->GetError(), "'model.onnx'"));
 		Check("variants: and leaves nothing behind", <>File->Exists("{$folder}/model.onnx") & store->Fetch("m") <> Nil);
+		Check("variants: a 4-bit graph is not added beside one that would be read in its place",
+			store->Add("m", "lock-org/model", "main", "int4", "", ["onnx/model_q4.onnx"]) = Nil
+			& Says(store->GetError(), "onnx/model.onnx") & <>File->Exists("{$folder}/onnx/model_q4.onnx"));
 		Check("variants: locked under a name of its own", store->Add("d", "lock-org/model", "main", "dml", "", ["model.onnx"]) <> Nil);
 		Check("variants: its own model.onnx is what would load", store->Fetch("d", "dml") <> Nil);
 		Check("variants: the other's would load it too", store->Fetch("m") = Nil & Says(store->GetError(), "model.onnx"));
@@ -1428,6 +1443,114 @@ class LocalModelsStore {
 		File->Delete(stray);
 		Check("update check: without it the commit moves", store->Update("m") & store->GetCommit("m")->Equals(Repo->Second()));
 		@served->SetMoved(false);
+	}
+
+	# a lock entry with the right hash and another size: nothing is kept that would not be handed out
+	method : WrongSize() ~ Nil {
+		files := ["model.onnx", "config.json"];
+		Locked("sized", "sized", "cpu", files);
+		path := "{$@root}/project/sized.lock.json";
+		text := FileReader->ReadFile(path);
+		edited := text->ReplaceAll(": 22", ": 23");
+		Check("size: the setup, a lock file of another size", <>edited->Equals(text));
+		Write(path, edited);
+		store := ModelStore->New(path, Hub("sized_fresh"));
+		Check("size: refused, with both sizes", store->Fetch("m") = Nil & Says(store->GetError(), "differs from the lock file")
+			& Says(store->GetError(), "22 bytes, not 23"));
+		snapshot := Snapshot("sized_fresh");
+		Check("size: and the file is not cached", <>File->Exists("{$snapshot}/cpu/config.json"));
+	}
+
+	# Windows opens a settings file whatever the case of its name: the lock file's word for it holds
+	method : LetterCase() ~ Nil {
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			return;
+		};
+		files := ["model.onnx", "Generation_Config.json"];
+		store := Locked("cased", "cased", "cpu", files);
+		folder := store->Fetch("m");
+		Check("case: a locked settings file of another letter case serves", folder <> Nil);
+		if(folder = Nil) {
+			error := store->GetError();
+			"  case: {$error}"->PrintLine();
+			return;
+		};
+		Write("{$folder}/Generation_Config.json", "{\"top_k\": 2}");
+		again := store->Fetch("m");
+		text := FileReader->ReadFile("{$folder}/Generation_Config.json");
+		Check("case: and is still held to what was locked", again <> Nil & text <> Nil & text->Equals("{\"top_k\": 1}"));
+		Write("{$folder}/Tokenizer_Config.json", "{}");
+		Check("case: one that is not locked is refused under its own name", store->Fetch("m") = Nil
+			& Says(store->GetError(), "Tokenizer_Config.json"));
+	}
+
+	# a folder of a snapshot that cannot be written: nothing is removed, rather than some of it
+	method : Stuck() ~ Nil {
+		files := ["model.onnx", "model.onnx.data", "config.json"];
+		store := Locked("stuck", "stuck", "cpu", files);
+		Check("stuck: the setup", store->Add("top", "lock-org/model", "main", "cpu", "", ["model.onnx"]) <> Nil);
+		snapshot := Snapshot("stuck");
+		folder := "{$snapshot}/cpu";
+		cache := ModelCache->New("{$@root}/stuck");
+
+		SetWritable(folder, false);
+		probe := "{$folder}/probe";
+		if(File->CreateNew(probe)) {
+			File->Delete(probe);
+			SetWritable(folder, true);
+			"  SKIPPED: a folder could not be made unwritable, as for root"->PrintLine();
+			return;
+		};
+		Check("stuck: not removed, and said why", <>cache->Remove("lock-org/model", Repo->First())
+			& Says(cache->GetError(), "cannot be written") & Says(cache->GetError(), "nothing was changed"));
+		Check("stuck: every file is where it was", File->Exists("{$snapshot}/model.onnx"));
+		Check("stuck: the folder's too", File->Exists("{$folder}/model.onnx") & File->Exists("{$folder}/config.json"));
+		SetWritable(folder, true);
+		Check("stuck: the model is still listed as recorded", cache->Verify("lock-org/model", Repo->First()));
+		Check("stuck: writable again, it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
+	}
+
+	# a folder that takes no new file and gives up none of the files in it
+	method : SetWritable(folder : String, writable : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			path := folder->ReplaceAll("/", "\\");
+			if(writable) {
+				Runtime->Command("icacls \"{$path}\" /remove:d *S-1-1-0 > nul");
+				Runtime->Command("icacls \"{$path}\\config.json\" /remove:d *S-1-1-0 > nul");
+			}
+			else {
+				Runtime->Command("icacls \"{$path}\\config.json\" /deny *S-1-1-0:(DE) > nul");
+				Runtime->Command("icacls \"{$path}\" /deny *S-1-1-0:(WD,AD,DC) > nul");
+			};
+		}
+		else {
+			mode := writable ? "u+w" : "a-w";
+			Runtime->Command("chmod {$mode} \"{$folder}\"");
+		};
+	}
+
+	# a "\\?\" cache folder is used as the plain path it names
+	method : Prefixed() ~ Nil {
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			return;
+		};
+		plain := File->GetFullName(@root)->ReplaceAll("/", "\\");
+		plain += "\\prefixed";
+		long_form := "\\\\?\\";
+		long_form += plain;
+		hub := HubClient->New(long_form);
+		hub->SetEndpoint(@endpoint);
+		hub->SetToken(Nil);
+		hub->SetOffline(false);
+		Check("prefixed: the cache folder is the plain one", hub->GetCacheDir()->Equals(plain));
+		path := hub->Download("lock-org/model", "cpu/config.json", Repo->First());
+		if(path = Nil) {
+			error := hub->GetError();
+			"  prefixed: {$error}"->PrintLine();
+		};
+		Check("prefixed: a file is downloaded into it", path <> Nil & File->Exists(path));
+		cache := ModelCache->New(long_form);
+		Check("prefixed: and listed and removed", cache->List()->Size() = 1 & cache->Remove("lock-org/model", Repo->First()));
 	}
 
 	# an Add or Update that failed can leave a snapshot of folders with no file in them

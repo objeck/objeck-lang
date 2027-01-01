@@ -505,7 +505,16 @@ def old_faces():
          [value_info(out, shape) for out, shape in two.items()], constants)
     for name, kind in (("session_arc", TensorProto.FLOAT), ("session_arc_fp16", TensorProto.FLOAT16),
                        ("session_arc_fp64", TensorProto.DOUBLE)):
-        typed(name, [[[3.0, 4.0, 0.0, 0.0]]], kind, "input.1", 112)
+        typed(name, [face_numbers(512, 3.0, 4.0)], kind, "input.1", 112)
+    # a recognizer of another kind: it takes the same picture and gives 128 numbers
+    typed("session_arc_128", [face_numbers(128, 3.0, 4.0)], TensorProto.FLOAT, "input.1", 112)
+
+
+def face_numbers(count, *first):
+    """[1, count] numbers, the given ones and zeros"""
+    numbers = np.zeros((1, count), dtype=np.float32)
+    numbers[0, :len(first)] = first
+    return numbers
 
 
 def old_segmenter():
@@ -551,7 +560,7 @@ def old_unfinite():
     maps[0, 0, 3, 2] = 0.9
     maps[0, 1, 3, 5] = np.nan
     typed("session_openpose_nan", [maps], TensorProto.FLOAT, "pixel_values", 32)
-    typed("session_arc_nan", [[[3.0, np.nan, 0.0, 0.0]]], TensorProto.FLOAT, "input.1", 112)
+    typed("session_arc_nan", [face_numbers(512, 3.0, np.nan)], TensorProto.FLOAT, "input.1", 112)
 
 
 def old_generator():

@@ -27,6 +27,7 @@ network beyond 127.0.0.1.
   * A header string changed after a request had gone moved the turn's audio id to another tenant.
   * A replayed turn's audio id went to a tenant that had been given the same id for something else.
   * A short key split over two blocks stayed, in halves, in the kept answer.
+  * A model that handed out one AiReply twice gave the first the later request's schema.
 ~#
 use API.AI, API.Google.Gemini, Data.JSON, Collection, System.Concurrency, System.IO.Net;
 
@@ -347,6 +348,50 @@ class Stub from Thread {
 	}
 }
 
+# a model of the program's that hands out the one reply it holds, however often it is asked
+class Holding from AiModel {
+	@held : AiReply;
+
+	New(held : AiReply) {
+		Parent(["schema"]);
+		@held := held;
+	}
+
+	method : public : GetName() ~ String {
+		return "holding";
+	}
+
+	method : public : GetSettings() ~ String {
+		return Nil;
+	}
+
+	method : Exchange(request : AiRequest) ~ AiReply {
+		return @held;
+	}
+}
+
+# a model of the program's that asks another and passes its reply on
+class Passing from AiModel {
+	@inner : AiModel;
+
+	New(inner : AiModel) {
+		Parent(["temperature"]);
+		@inner := inner;
+	}
+
+	method : public : GetName() ~ String {
+		return "passing";
+	}
+
+	method : public : GetSettings() ~ String {
+		return Nil;
+	}
+
+	method : Exchange(request : AiRequest) ~ AiReply {
+		return @inner->Generate(request);
+	}
+}
+
 class AiBacklogFixesTest {
 	@failures : static : Int;
 	@url : static : String;
@@ -479,6 +524,27 @@ class AiBacklogFixesTest {
 		# the call after it is held to the schema as it is now
 		reply := chat->Generate(request);
 		Check(reply->IsOk() & reply->GetJson() = Nil, "and the next call is held to the changed one");
+	}
+
+	function : PassedReply() ~ Nil {
+		model := Passing->New(Holding->New(AiReply->Say("ok")));
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetTemperature(0.5)->SetLenient(true);
+		reply := model->Generate(request);
+		dropped := reply->GetDropped();
+		Check(reply->IsOk() & dropped->Size() = 1, "what the inner model left out is still named: {$dropped}");
+	}
+
+	function : HeldReply() ~ Nil {
+		model := Holding->New(AiReply->Say("{\"b\":1}"));
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"required\":[\"a\"]}");
+		request := AiRequest->New("hi");
+		request->GetOptions()->SetSchema("s", schema);
+		first := model->Generate(request);
+		Check(first->IsOk() & first->GetJson() = Nil, "a reply that does not fit the schema: '{$first->GetError()}'");
+		second := model->Generate("hi");
+		Check(second->IsOk() & second->GetJson() <> Nil, "the same one, asked for with no schema: '{$second->GetJsonError()}'");
+		Check(first->GetJson() = Nil & first->GetJsonError() <> Nil, "and the first keeps what it was asked with");
 	}
 
 	function : AudioElsewhere() ~ Nil {
@@ -1171,6 +1237,8 @@ class AiBacklogFixesTest {
 		HeaderBlanks();
 		ThoughtImage();
 		TwoAnswers();
+		HeldReply();
+		PassedReply();
 		PathStaysPath();
 		SplitLogprobs();
 		Rewritten();

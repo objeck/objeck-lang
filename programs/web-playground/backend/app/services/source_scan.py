@@ -92,3 +92,26 @@ def scan(source: str, blank_literals: bool = False) -> Scanned:
         i += 1
 
     return Scanned("".join(out), tuple(strings))
+
+
+def interpolations(scanned: Scanned):
+    """(line, code) of what each "{$ ... }" in the kept literals holds, read as code: comments removed
+    and the inside of its own literals blanked. Linear in the source: the search goes on after each one."""
+    for line, text in scanned.strings:
+        start = text.find("{$")
+        while start >= 0:
+            depth, end = 0, start
+            while end < len(text):
+                if text.startswith("#~", end):  # a brace in a comment closes nothing
+                    close = text.find("~#", end + 2)
+                    end = len(text) if close < 0 else close + 2
+                    continue
+                if text[end] == "{":
+                    depth += 1
+                elif text[end] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                end += 1
+            yield line + text.count("\n", 0, start), scan(text[start + 2:end], blank_literals=True).code
+            start = text.find("{$", max(end, start + 2))

@@ -414,6 +414,13 @@ class LocalModelsVoice {
 
 		Chunked("what says nothing is left out", synthesizer, "... hi. !!", ["hi."]);
 
+		# an abbreviation's period before a small letter ends no sentence: "Elm Dr. is closed."
+		# goes whole to a chunk of its own, not cut after "Dr." to fill the one before
+		Chunked("an abbreviation does not end a sentence", synthesizer, "{$one} Elm Dr. is closed.",
+			[one, "Elm Dr. is closed."]);
+		filled := "{$one} Elm go.";
+		Chunked("a word that is none does", synthesizer, "{$filled} is closed.", [filled, "is closed."]);
+
 		# a word of more than 100 tokens is spoken in pieces of at most 50, each a chunk
 		long_word := Word('a', 230);
 		reply := synthesizer->Speak("hi. {$long_word}. go!");
@@ -600,6 +607,20 @@ class LocalModelsVoice {
 		Count("with every sample", audio->GetSampleCount(), pcm->Size() / 2 * 4);
 		audio->Close();
 		Report("saving nowhere fails", <>reply->Save("{$@folder}/no/such/folder.wav"));
+
+		# a save over a file replaces it: a second name for the old one keeps the old bytes
+		Write(path, "the old recording");
+		kept := "{$@folder}/kept.wav";
+		File->Delete(kept);
+		linked := HardLink->Create(kept, path);
+		Report("a second name for a saved file", linked);
+		if(linked) {
+			Report("saved over it", reply->Save(path) & Equal(FileReader->ReadBinaryFile(path), wav));
+			was := FileReader->ReadFile(kept);
+			Report("and the old file is not written over", was <> Nil & was->Equals("the old recording"));
+			File->Delete(kept);
+		};
+		File->Delete(path);
 	}
 
 	function : Closed(synthesizer : VoiceSynthesizer) ~ Nil {

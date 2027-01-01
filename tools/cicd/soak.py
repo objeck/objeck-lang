@@ -282,7 +282,7 @@ class Soak:
         runner = ["cmd", "/d", "/c", "run_regression.cmd", a.arch] if IS_WINDOWS else ["bash", "run_regression.sh", a.arch]
         seed = a.seed + self.stats["iterations"] + 1
         steps = [
-            ("regression", runner, reg, 3600, {"TEST_TIMEOUT": "300"}),
+            ("regression", runner, reg, a.regression_timeout, {"TEST_TIMEOUT": "300"}),
             ("gc-stress", [sys.executable, os.path.join(ROOT, "tools", "cicd", "nightly_triage.py"), "loop",
                            "--leg", a.leg, "--out", os.path.join(self.out, "stress"), "--bin", self.bin,
                            "--src-dir", os.path.join(ROOT, "programs", "regression"),
@@ -370,6 +370,8 @@ def main():
     ap.add_argument("--arch", required=True, help="x64, arm64 or ARM64: the run_regression argument")
     ap.add_argument("--minutes", type=int, default=330)
     ap.add_argument("--seed", type=int, default=int(time.strftime("%Y%m%d", time.gmtime())))
+    ap.add_argument("--regression-timeout", type=int, default=3600,
+                    help="seconds for each regression step; an ARM board needs more than an hour")
     ap.add_argument("--clients", type=int, default=4, help="concurrent site clients")
     ap.add_argument("--rss-limit-mb", type=int, default=RSS_LIMIT_MB, help="fail if the site server passes this")
     ap.add_argument("--site-only", action="store_true", help="site load only, no iterations")

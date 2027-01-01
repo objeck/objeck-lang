@@ -1986,6 +1986,11 @@ classifier->Close();
 			return ["model.onnx", "onnx/model.onnx"];
 		}
 
+		# Graphs, then the one a text model falls back to: every name a folder may be read by
+		function : public : ReadGraphs() ~ String[] {
+			return ["model.onnx", "onnx/model.onnx", "onnx/model_q4.onnx"];
+		}
+
 		function : public : Tokenizers() ~ String[] {
 			return ["tokenizer.json", "vocab.txt"];
 		}

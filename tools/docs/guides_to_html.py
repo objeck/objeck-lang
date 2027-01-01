@@ -968,11 +968,16 @@ def shell(name, title, desc, inner, toc=(), mermaid=False, group=None, wrap=True
 
 
 # ---------------------------------------------------------------------------------------------------
+def expand(text, version):
+    """The {{version}} and {{example:name}} placeholders of a site source."""
+    text = text.replace("{{version}}", version)
+    return re.sub(r"\{\{example:(\w+)\}\}", lambda m: example_md(m.group(1)), text)
+
+
 def build_page(md_rel, text, name, title_hint, desc, doc, group=None, site=False, version=None):
     srcdir = os.path.dirname(md_rel)
     if site:
-        text = text.replace("{{version}}", version)
-        text = re.sub(r"\{\{example:(\w+)\}\}", lambda m: example_md(m.group(1)), text)
+        text = expand(text, version)
         text = re.sub(r"\{\{mcp:(\w+)\}\}", lambda m: mcp_md(m.group(1)), text)
     t, toc, body, mermaid = render(text, srcdir, doc)
     t = t or title_hint
@@ -1050,8 +1055,7 @@ def rechrome(name, text, version, release):
 
 def llms_txt(version):
     """docs/web/llms.txt, the primer for coding assistants: docs/site/llms.md with the tested samples in it."""
-    text = read(os.path.join(ROOT, "docs", "site", "llms.md")).replace("{{version}}", version)
-    return re.sub(r"\{\{example:(\w+)\}\}", lambda m: example_md(m.group(1)), text)
+    return expand(read(os.path.join(ROOT, "docs", "site", "llms.md")), version)
 
 
 def readme_hero():
@@ -1082,6 +1086,7 @@ def main():
                                  site=True, version=version)
     pages["docs.html"] = docs_index()
     pages["libraries.html"] = libraries_page()
+    pages["llms.txt"] = llms_txt(version)
     for name in HAND:
         pages[name] = rechrome(name, read(os.path.join(WEB, name)), version, release)
     for name, text_out in pages.items():
@@ -1094,15 +1099,6 @@ def main():
             with open(target, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text_out)
             print("wrote", name)
-    llms = os.path.join(ROOT, "docs", "web", "llms.txt")
-    want = llms_txt(version)
-    if not os.path.exists(llms) or read(llms) != want:
-        if check:
-            stale.append("llms.txt")
-        else:
-            with open(llms, "w", encoding="utf-8", newline="\n") as f:
-                f.write(want)
-            print("wrote llms.txt")
     readme = os.path.join(ROOT, "README.md")
     want = readme_hero()
     if check:

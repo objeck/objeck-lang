@@ -642,6 +642,11 @@ class LocalModelsVisionSegmentPose {
 			error->PrintLine();
 			Report("poses", false);
 		};
+		# the second person scores FP32's 0.6: at the threshold they are left out, as by Ultralytics
+		at := estimator->Estimate(Bytes("scene"), 0.60000002384185791015625);
+		Report("a person who scores the threshold is left out", at <> Nil & at->Size() = 1);
+		above := estimator->Estimate(Bytes("scene"), 0.6);
+		Report("one who scores above it is kept", above <> Nil & above->Size() = 2);
 		nobody := estimator->Estimate(Bytes("scene"), 0.95);
 		Report("nobody above the threshold", nobody <> Nil & nobody->Size() = 0);
 		Report("a threshold past 1", estimator->Estimate(Bytes("scene"), 1.5) = Nil);

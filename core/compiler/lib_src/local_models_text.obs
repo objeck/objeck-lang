@@ -939,7 +939,7 @@ if(stream <> Nil) {
 
 	| what | from |
 	|---|---|
-	| the graph | the "model" option, else model.onnx, else onnx/model.onnx, else genai_config.json's |
+	| the graph | the "model" option, else model.onnx, else onnx/model.onnx, else genai_config.json's, else onnx/model_q4.onnx |
 	| the tokenizer | tokenizer.json (and tokenizer_config.json) |
 	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
 	| context length | config.json, else genai_config.json |
@@ -1132,10 +1132,21 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
+			# The folder's own description, damaged, is said once the model is known to read it: the
+			# "model" option can name a text decoder, which reads none
+			damaged : String;
 			if(File->Exists(path)) {
 				description := ReadObject(path);
 				if(description = Nil) {
-					return;
+					unread := false;
+					if(config <> Nil) {
+						unread := config->Find("model") <> Nil & config->Find("description") = Nil;
+					};
+					if(<>unread) {
+						return;
+					};
+					damaged := @error;
+					@error := Nil;
 				};
 			};
 
@@ -1201,6 +1212,11 @@ reply->GetText()->PrintLine();
 					@session := Nil;
 					buffered := false;
 				};
+			};
+
+			if(damaged <> Nil & <>text_named) {
+				@error := damaged;
+				return;
 			};
 
 			# a vision graph makes this a vision-language model, and names its decoder
@@ -1955,7 +1971,13 @@ reply->GetText()->PrintLine();
 				};
 			};
 
-			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx; name the graph with the \"model\" option";
+			# the 4-bit graph of a Hugging Face export, last: a folder that says otherwise is heard first
+			quantized := "{$@folder}onnx/model_q4.onnx";
+			if(File->Exists(quantized)) {
+				return quantized;
+			};
+
+			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx (nor onnx/model_q4.onnx); name the graph with the \"model\" option";
 			return Nil;
 		}
 
@@ -2441,6 +2463,18 @@ reply->GetText()->PrintLine();
 						source := "genai_config.json";
 					};
 					@error := "{$source}: do_sample is not true or false";
+				};
+			};
+
+			# the seed of the search, ONNX Runtime GenAI's: -1 is its "a new one each time", as none
+			# here is; a call or a model that sets its own takes its place
+			searched := file->Equals("genai_config.json") ? element : search;
+			seed := Member(searched, "random_seed");
+			if(seed <> Nil) {
+				if(seed->GetType() = JsonElement->JsonType->NUMBER) {
+					if(seed->GetInt() >= 0) {
+						options->SetSeed(seed->GetInt());
+					};
 				};
 			};
 
