@@ -109,6 +109,7 @@ std::atomic<bool> StackInterpreter::halting_threads(false);
 
 #ifdef _WIN32
 bool StackInterpreter::is_stdio_binary;
+bool StackInterpreter::is_stdin_byte_switch;
 #endif
 
 #ifdef _WIN32

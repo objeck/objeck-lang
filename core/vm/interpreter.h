@@ -107,6 +107,7 @@ namespace Runtime {
 
 #ifdef _WIN32
     static bool is_stdio_binary;
+    static bool is_stdin_byte_switch;
 #endif
 
 #ifdef _WIN32
@@ -937,6 +938,16 @@ namespace Runtime {
 
     inline static bool IsBinaryStdio() {
       return is_stdio_binary;
+    }
+
+    // set by the console setup of the default I/O mode: a Byte[] read of standard input may then
+    // make it binary (StdInAsBytes in common.cpp)
+    inline static void AllowStdInByteSwitch() {
+      is_stdin_byte_switch = true;
+    }
+
+    inline static bool IsStdInByteSwitch() {
+      return is_stdin_byte_switch;
     }
 #else
     inline static bool IsBinaryStdio() {

@@ -11,11 +11,20 @@ All notable changes to Objeck will be documented in this file.
 - **AI logs hide less of a link.** `pageToken`, `nextPageToken`, `syncToken`, `continuationToken`, `sort_key`, a
   `code` under 8 characters and a placeholder such as `YOUR_API_KEY` are written as they are. A call whose reply
   held such a link could not be replayed.
+- **On Windows, a `Byte[]` read of redirected input gets the bytes as they are.** In the default stdio mode
+  `Console->ReadBuffer` into a `Byte[]` gave the input turned into UTF-16 units, dropped the CR of CR LF and
+  ended at a 0x1A byte. A program that decoded those units now decodes UTF-8. A keyboard, and input the program
+  has already read as text, are read as before.
+- **`ReadLine` on a socket or a pipe returns a line of up to 1 MiB whole.** A line longer than 8191 bytes came
+  back in pieces that nothing told from whole lines. A program that counted on that bound now checks the length.
 
 ### Fixed
 
 - Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to
   122 rows.
+- On Windows, a `Char[]` read of a file, pipe or socket could turn a character past U+FFFF into U+FFFD when it
+  fell on the last slot; such a read now returns one `Char` fewer and the next has the character. A read with room
+  for one `Char` is unchanged.
 
 ## [v2026.12.1] - 2027-01-01
 

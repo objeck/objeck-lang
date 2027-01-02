@@ -9949,10 +9949,13 @@ bundle System.IO {
 		#~
 		Reads bytes from STDIN
 
-		On Windows, in the default standard I/O mode, the input is read as text: what is
-		stored are its UTF-16 code units (two bytes for each character of ASCII text),
-		and a 0x1A byte ends the input. To read the bytes as they are, run the program
-		with obr --objeck-stdio=binary.
+		The bytes of a redirected input (a file or a pipe) are read as they are. On
+		Windows, in the default standard I/O mode, the first Byte[] read of such an input
+		makes it binary from then on: ReadLine and the Char[] read that follow decode it
+		as UTF-8, and ReadLine still takes a CR LF as one line end. After a read of text,
+		or from a console, what is stored are UTF-16 code units (two bytes for each
+		character of ASCII text) and a 0x1A byte ends the input; run the program with
+		obr --objeck-stdio=binary to read bytes there too.
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
@@ -9967,7 +9970,9 @@ bundle System.IO {
 		@param offset destination buffer offset
 		@param num number of values to read
 		@param buffer input buffer
-		@return number of values read, fewer than asked only at the end; 0 at the end of the input, -1 when the read failed
+		@return number of values read, fewer than asked only at the end (and by one where, on
+		Windows in binary mode, the last one asked for would be half of a character past U+FFFF,
+		which is left for the next read); 0 at the end of the input, -1 when the read failed
 		~#
 		function : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
 			STD_IN_CHAR_ARY_LEN;
@@ -10548,8 +10553,8 @@ bundle System.IO {
 
 		#~
 		Reads a string until a newline or character return is detected
-		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
-		tells a piece from a whole line; to take lines of any length apart, read bytes.
+		A line longer than 1 MiB (1,048,576 bytes) comes back in pieces, one to a call, and
+		nothing tells a piece from a whole line; to take longer lines apart, read bytes.
 		On Windows, what has arrived without a line end is returned as it is, so a line
 		written in two parts can read as two.
 		@return character string; when the other end has closed or the read failed (see IsOK), what came of the line, which can be nothing
@@ -13028,8 +13033,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
-		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
-		tells a piece from a whole line; to take lines of any length apart, read bytes.
+		A line longer than 1 MiB (1,048,576 bytes) comes back in pieces, one to a call, and
+		nothing tells a piece from a whole line; to take longer lines apart, read bytes.
 		@return character string
 		~#
 		method : public : ReadLine() ~ System.String {
@@ -13455,8 +13460,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
-		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
-		tells a piece from a whole line; to take lines of any length apart, read bytes.
+		A line longer than 1 MiB (1,048,576 bytes) comes back in pieces, one to a call, and
+		nothing tells a piece from a whole line; to take longer lines apart, read bytes.
 		@return character string
 		~#
 		method : public : native : ReadLine() ~ System.String {
@@ -14455,8 +14460,8 @@ bundle System.IO.Net {
 
 		#~
 		Reads a string until a newline or character return is detected
-		A line longer than 8191 bytes comes back in pieces, one to a call, and nothing
-		tells a piece from a whole line; to take lines of any length apart, read bytes.
+		A line longer than 1 MiB (1,048,576 bytes) comes back in pieces, one to a call, and
+		nothing tells a piece from a whole line; to take longer lines apart, read bytes.
 		@return character string
 		~#
 		method : public : native : ReadLine() ~ System.String {

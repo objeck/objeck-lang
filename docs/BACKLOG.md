@@ -9,8 +9,8 @@ Behaviour kept on purpose is not listed here but in [LIMITS.md](LIMITS.md).
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| On Windows, a `Char[]` file read with room for one `Char`, or from a FIFO or terminal, still reads a character past U+FFFF as U+FFFD | That character is lost | Read into a buffer of two or more |
-| `Console->ReadBuffer` into a `Byte[]` gives UTF-16 units in the default stdio mode, and 0x1A ends the input | Binary input arrives changed | `obr --objeck-stdio=binary` |
+| On Windows, a `Char[]` read with room for one `Char` reads a character past U+FFFF, which takes two, as U+FFFD | That character is lost | Read into a buffer of two or more |
+| On Windows in the default stdio mode, `Console->ReadBuffer` into a `Byte[]` still gives UTF-16 units, and ends at 0x1A, once the program has read standard input as text | Binary input that follows a line of text arrives changed | `obr --objeck-stdio=binary` |
 | A read timeout of `ReadWaitMs` has a floor of 30 s under a shorter wall budget | A server that never answers holds a 2 s run for 30 s | `SetBoundedModelCalls(true)` |
 | A misspelled `LocalTextModel` setting on macOS counts as a CoreML setting | The open fails with a message about the error stream | Correct the spelling |
 | Some vision inputs are accepted (a box of almost no size, landmarks far outside the picture) or refused with no reason (`SegmentationMask->Paint`) | A meaningless result, or `Nil` with no error | Check the inputs |
@@ -51,10 +51,9 @@ Behaviour kept on purpose is not listed here but in [LIMITS.md](LIMITS.md).
 | Data saved by 2026.12.0 or earlier does not say which platform wrote it | Old Linux data with a character past U+FFFF reads one character short on Windows | Save it again |
 | A `String` over half a surrogate pair, its other half in spare room, saved on Windows and read elsewhere | The `String` gains the whole character | None needed in practice |
 | On Linux and macOS, a `String` built from surrogate halves can match a `select` label it does not equal | Wrong arm, needs halves appended by hand | |
-| The console test captures output through pipes, so the Windows terminal path is not checked | Nothing visible | |
 | A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
 | On Linux and macOS, two file names that differ only in bytes that are not UTF-8 list as the same name | A delete by the listed name can act on a file whose name really holds the replacement character | Rename files to UTF-8 |
-| `ReadLine` on a socket or pipe returns a line longer than 8191 bytes in pieces, and a Windows pipe can split a line written in two parts | One line reads as two | Join pieces until the line end, or read bytes |
+| On Windows, `ReadLine` on a pipe hands over what has arrived without a line end, so a line written in two parts reads as two | One line reads as two | Write each line in one call, or read bytes |
 
 ## Runtime
 

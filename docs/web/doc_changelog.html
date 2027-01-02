@@ -67,10 +67,13 @@
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>
      <li><strong>AI logs hide less of a link.</strong> <code>pageToken</code>, <code>nextPageToken</code>, <code>syncToken</code>, <code>continuationToken</code>, <code>sort_key</code>, a <code>code</code> under 8 characters and a placeholder such as <code>YOUR_API_KEY</code> are written as they are. A call whose reply held such a link could not be replayed.</li>
+     <li><strong>On Windows, a <code>Byte[]</code> read of redirected input gets the bytes as they are.</strong> In the default stdio mode <code>Console-&gt;ReadBuffer</code> into a <code>Byte[]</code> gave the input turned into UTF-16 units, dropped the CR of CR LF and ended at a 0x1A byte. A program that decoded those units now decodes UTF-8. A keyboard, and input the program has already read as text, are read as before.</li>
+     <li><strong><code>ReadLine</code> on a socket or a pipe returns a line of up to 1 MiB whole.</strong> A line longer than 8191 bytes came back in pieces that nothing told from whole lines. A program that counted on that bound now checks the length.</li>
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
      <li>Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to 122 rows.</li>
+     <li>On Windows, a <code>Char[]</code> read of a file, pipe or socket could turn a character past U+FFFF into U+FFFD when it fell on the last slot; such a read now returns one <code>Char</code> fewer and the next has the character. A read with room for one <code>Char</code> is unchanged.</li>
     </ul>
     <h2 id="v2026121---2027-01-01">[v2026.12.1] - 2027-01-01</h2>
     <h3 id="highlights">Highlights</h3>

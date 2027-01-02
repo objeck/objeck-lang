@@ -540,6 +540,11 @@ class TlsLibraryUnlock {
 };
 #endif
 
+// The longest line, in bytes, that ReadLine() on a pipe or a socket returns as one: a longer one
+// comes back in pieces. A file's line has no limit, but a file ends: without one here a peer that
+// never ends its line would grow the reader's memory until it ran out.
+constexpr size_t READ_LINE_MAX_BYTES = 1024 * 1024;
+
 //
 // A line that ended at a carriage return whose next byte had not arrived
 //

@@ -1,0 +1,368 @@
+#~
+# A Char[] read never loses a character past U+FFFF to the end of the count
+#
+# Such a character is two Chars on Windows. A read of 'num' bytes whose last byte began one stored
+# the characters before it and the character's four bytes: one Char more than there was room for,
+# so the character became U+FFFD and was gone. FileReader left the bytes in a file on disk for the
+# next read (char_read_whole_characters.obs); a pipe, a TCP socket, a TLS socket and a file that
+# cannot be wound back (a FIFO or a terminal) did not. Those reads now leave the character in the
+# stream for the next read, so the text is the same whatever the count.
+#
+# Each stream is sent the same bytes and read with counts 2 to 9. The bytes end with ones that are
+# not UTF-8 (a lead byte with no continuation, a byte no character has, and a character cut off),
+# which each read must still get past. A count of 1 has no room for two Chars and is not here
+# (docs/LIMITS.md). A socket's peer sends more after the text and stays connected until the text
+# has been read: on Windows loopback a close can reset the connection and lose what was sent
+# (docs/windows_loopback_sockets.md), which is not what is tested here.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+# writes bytes to the one connection it accepts, then waits to be told to close
+class AstralSender from Thread {
+	@server : TCPSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSocketServer, bytes : Byte[]) {
+		Parent("astral-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 30000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# the same over TLS
+class AstralTlsSender from Thread {
+	@server : TCPSecureSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSecureSocketServer, bytes : Byte[]) {
+		Parent("astral-tls-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 30000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# creates the pipe, writes the bytes into it once the other end is there, and closes it when told
+class AstralPipeWriter from Thread {
+	@name : String;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(name : String, bytes : Byte[]) {
+		Parent("astral-pipe-writer");
+		@name := name;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			pipe->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 30000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			pipe->Close();
+		};
+	}
+}
+
+class CharReadAstralBoundary {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		name := "char_read_astral_{$Runtime->GetProcessId()}.tmp";
+		bytes := Text();
+		expected := Expected(name, bytes);
+
+		CheckFile(name, bytes, expected);
+		CheckPipe(bytes, expected);
+		CheckTcp(bytes, expected);
+		CheckTls(bytes, expected);
+		File->Delete(name);
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} character read check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: a Char[] read keeps every character whatever its count"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	# text with a four byte character after 0 to 9 ASCII letters, three in a row, and among
+	# characters of two and three bytes; then bytes that are not UTF-8
+	function : Text() ~ Byte[] {
+		bytes := Byte->New[512];
+		at := 0;
+		for(gap := 0; gap < 10; gap += 1;) {
+			for(i := 0; i < gap; i += 1;) {
+				bytes[at] := (97 + i);
+				at += 1;
+			};
+			at := Astral(bytes, at, 0x80 + gap);
+		};
+		for(i := 0; i < 3; i += 1;) {
+			at := Astral(bytes, at, 0x90 + i);
+		};
+		bytes[at] := 0xC3; bytes[at + 1] := 0xA9; at += 2;
+		at := Astral(bytes, at, 0x93);
+		bytes[at] := 0xE2; bytes[at + 1] := 0x82; bytes[at + 2] := 0xAC; at += 3;
+		at := Astral(bytes, at, 0x94);
+
+		# a four byte lead with an 'A' after it, a byte no character has, and one cut off by the end
+		bytes[at] := 0x62; bytes[at + 1] := 0xF0; bytes[at + 2] := 0x41; bytes[at + 3] := 0xF5; bytes[at + 4] := 0x63;
+		bytes[at + 5] := 0xF0; bytes[at + 6] := 0x9F; bytes[at + 7] := 0x98;
+		at += 8;
+
+		out := Byte->New[at];
+		Runtime->Copy(out, 0, bytes, 0, at);
+		return out;
+	}
+
+	# U+1F600 and its neighbors
+	function : Astral(bytes : Byte[], at : Int, last : Int) ~ Int {
+		bytes[at] := 0xF0; bytes[at + 1] := 0x9F; bytes[at + 2] := 0x98; bytes[at + 3] := last;
+		return at + 4;
+	}
+
+	# the code units of the whole text, from one read with room for all of it
+	function : Expected(name : String, bytes : Byte[]) ~ String {
+		writer := FileWriter->New(name);
+		writer->WriteBuffer(0, bytes->Size(), bytes);
+		writer->Close();
+
+		chars := Char->New[1024];
+		reader := FileReader->New(name);
+		got := reader->ReadBuffer(0, 1024, chars);
+		reader->Close();
+
+		out := "";
+		for(i := 0; i < got; i += 1;) {
+			out += chars[i]->As(Int);
+			out += ' ';
+		};
+		return out;
+	}
+
+	function : Units(out : String, chars : Char[], got : Int) ~ Nil {
+		for(i := 0; i < got; i += 1;) {
+			out += chars[i]->As(Int);
+			out += ' ';
+		};
+	}
+
+	# the text and 32 bytes more, so that no read of the text waits for bytes that are not coming
+	function : Padded(bytes : Byte[]) ~ Byte[] {
+		out := Byte->New[bytes->Size() + 32];
+		Runtime->Copy(out, 0, bytes, 0, bytes->Size());
+		for(i := bytes->Size(); i < out->Size(); i += 1;) {
+			out[i] := 122;
+		};
+		return out;
+	}
+
+	function : CheckFile(name : String, bytes : Byte[], expected : String) ~ Nil {
+		Check("the text reads whole (got '{$expected}')", expected->Size() > 100);
+		for(step := 2; step <= 9; step += 1;) {
+			reader := FileReader->New(name);
+			out := "";
+			chars := Char->New[16];
+			got := reader->ReadBuffer(0, step, chars);
+			while(got > 0) {
+				Units(out, chars, got);
+				got := reader->ReadBuffer(0, step, chars);
+			};
+			reader->Close();
+			Check("file, {$step} at a time", out->Equals(expected));
+		};
+	}
+
+	function : CheckPipe(bytes : Byte[], expected : String) ~ Nil {
+		for(step := 2; step <= 9; step += 1;) {
+			name := "objeck-pipe-astral-{$Int->Random(100000, 999999)}";
+			writer := AstralPipeWriter->New(name, bytes);
+			writer->Execute(Nil);
+
+			client : Pipe;
+			opened := false;
+			for(tries := 0; <>opened & tries < 250; tries += 1;) {
+				Thread->Sleep(20);
+				client := Pipe->New(name, Pipe->Mode->OPEN);
+				opened := client->IsOpen();
+			};
+			if(<>opened) {
+				Check("the pipe connects", false);
+				writer->Release();
+				return;
+			};
+			# the writer's end closes once it has written, and what it wrote stays to be read
+			Thread->Sleep(100);
+			writer->Release();
+			writer->Join();
+
+			out := "";
+			chars := Char->New[16];
+			got := client->ReadBuffer(0, step, chars);
+			while(got > 0) {
+				Units(out, chars, got);
+				got := client->ReadBuffer(0, step, chars);
+			};
+			client->Close();
+			Check("pipe, {$step} at a time (got '{$out}')", out->Equals(expected));
+		};
+	}
+
+	function : CheckTcp(bytes : Byte[], expected : String) ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("the TCP server listens", false);
+			return;
+		};
+
+		for(step := 2; step <= 9; step += 1;) {
+			sender := AstralSender->New(server, Padded(bytes));
+			sender->Execute(Nil);
+			client := TCPSocket->New("127.0.0.1", server->GetPort());
+			if(<>client->IsOpen()) {
+				Check("the TCP client connects", false);
+				sender->Release();
+				return;
+			};
+			client->SetRecvTimeout(10000);
+
+			out := "";
+			chars := Char->New[16];
+			got := 1;
+			while(got > 0 & out->Size() < expected->Size()) {
+				got := client->ReadBuffer(0, step, chars);
+				Units(out, chars, got);
+			};
+			client->Close();
+			sender->Release();
+			sender->Join();
+			Check("TCP, {$step} at a time (got '{$out}')", out->StartsWith(expected));
+		};
+
+		server->Close();
+	}
+
+	function : CheckTls(bytes : Byte[], expected : String) ~ Nil {
+		cert := "astral-cert-{$(Runtime->GetProcessId())}.pem";
+		key := "astral-key-{$(Runtime->GetProcessId())}.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			Check("openssl creates the certificate (is openssl on PATH?)", false);
+			return;
+		};
+		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
+		port := 0;
+		if(server->Listen()) {
+			port := server->GetPort();
+		};
+		Check("the TLS server listens", port > 0);
+		if(port > 0) {
+			for(step := 2; step <= 9; step += 1;) {
+				sender := AstralTlsSender->New(server, Padded(bytes));
+				sender->Execute(Nil);
+				client := TCPSecureSocket->New("127.0.0.1", port, cert);
+				if(client->IsOpen()) {
+					out := "";
+					chars := Char->New[16];
+					got := 1;
+					while(got > 0 & out->Size() < expected->Size()) {
+						got := client->ReadBuffer(0, step, chars);
+						Units(out, chars, got);
+					};
+					client->Close();
+					Check("TLS, {$step} at a time (got '{$out}')", out->StartsWith(expected));
+					sender->Release();
+					sender->Join();
+				}
+				else {
+					Check("the TLS client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+					sender->Release();
+					break;
+				};
+			};
+			server->Close();
+		};
+		File->Delete(cert);
+		File->Delete(key);
+	}
+
+	# as tls_write_byte_result.obs: a certificate valid from 2025, not from the second it is made
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

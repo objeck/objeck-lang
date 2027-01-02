@@ -408,8 +408,9 @@ public:
   // full: set when the line was cut by the buffer and not by a line end, so the next read goes on in it.
   static std::string ReadString(int pipe, bool& ended_at_return, int& error, bool whole = false, bool* full = nullptr) {
     ended_at_return = false;
-    char buffer[MID_BUFFER_MAX];
-    size_t buffer_index = 0;
+    // the longest line: PIPE_IN_STRING fills an array of the library's
+    const size_t limit = whole ? READ_LINE_MAX_BYTES : MID_BUFFER_MAX - 1;
+    std::string line;
 
     char value = '\0';
     bool done = false;
@@ -422,14 +423,13 @@ public:
         done = failed = true;
       }
       else if((whole || value != '\0') && value != '\r' && value != '\n') {
-        buffer[buffer_index++] = value;
+        line.push_back(value);
       }
       else {
         done = true;
       }
     }
-    while(!done && buffer_index < MID_BUFFER_MAX - 1);
-    buffer[buffer_index] = '\0';
+    while(!done && line.size() < limit);
     if(full) {
       *full = !done;
     }
@@ -443,7 +443,7 @@ public:
     }
 
     // by its length: the bytes of a whole line can hold a zero
-    return std::string(buffer, buffer_index);
+    return line;
   }
 
   static bool WriteString(const std::string& line, int pipe) {

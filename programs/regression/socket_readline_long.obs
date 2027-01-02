@@ -1,0 +1,415 @@
+#~
+# ReadLine() on a pipe, a TCP socket, a TLS socket and a DTLS socket returns a long line whole
+#
+# A line from a pipe or a socket was cut after 8191 bytes and the rest of it came back as the next
+# line, so one line read as two or more: a file's ReadLine has no such cut. A line is now cut only
+# at 1 MiB (1,048,576 bytes), which is there so that a peer that never ends a line cannot grow the
+# reader's memory without bound. On Windows a pipe also ended a line where its buffer did, though
+# the same write had more of it.
+#
+# Each stream is sent, in one write: a line of 20,000 bytes with characters of two, three and four
+# bytes in it; a line with a CR LF; a line of 1 MiB + 100 bytes, which comes back in two pieces,
+# the first of 1 MiB, with a character that straddles the cut whole in the first; and a short line.
+# A DTLS socket is sent one datagram, a line of 12,000 bytes.
+# EXTRA_LIBS: net
+# TIMEOUT: 600
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+# writes bytes to the one connection it accepts, then waits to be told to close
+class LongLineSender from Thread {
+	@server : TCPSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSocketServer, bytes : Byte[]) {
+		Parent("long-line-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 300000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# the same over TLS
+class LongTlsLineSender from Thread {
+	@server : TCPSecureSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSecureSocketServer, bytes : Byte[]) {
+		Parent("long-tls-line-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 300000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# creates the pipe, writes the bytes into it once the other end is there, and waits to be told to close
+class LongLinePipeWriter from Thread {
+	@name : String;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(name : String, bytes : Byte[]) {
+		Parent("long-line-pipe-writer");
+		@name := name;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			pipe->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 300000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			pipe->Close();
+		};
+	}
+}
+
+# a DTLS server that sends one datagram to the client it accepts, then waits to be told to close
+class LongDtlsLineSender from Thread {
+	@cert : String;
+	@key : String;
+	@bytes : Byte[];
+	@port : Int;
+	@listening : Bool;
+	@finished : Bool;
+	@release : Bool;
+
+	New(cert : String, key : String, bytes : Byte[]) {
+		Parent("long-dtls-line-sender");
+		@cert := cert;
+		@key := key;
+		@bytes := bytes;
+	}
+
+	method : public : GetPort() ~ Int { return @port; }
+	method : public : IsListening() ~ Bool { return @listening; }
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		server := DTLSSocketServer->New(@cert, @key, "", 0);
+		if(server->Listen()) {
+			@port := server->GetPort();
+			@listening := true;
+			client := server->Accept();
+			if(client <> Nil) {
+				client->WriteBuffer(0, @bytes->Size(), @bytes);
+				waited := 0;
+				while(<>@release & waited < 20000) {
+					Thread->Sleep(10);
+					waited += 10;
+				};
+				client->Close();
+			};
+			server->Close();
+		};
+		@finished := true;
+	}
+}
+
+class SocketReadlineLong {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		CheckPipe();
+		CheckTcp();
+		CheckTls();
+		CheckDtls();
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} long line check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ReadLine returns a long line whole"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Size(line : String) ~ Int {
+		if(line = Nil) {
+			return -1;
+		};
+		return line->Size();
+	}
+
+	# 'count' letters, each from its place in the text, so a piece that is missing or moved shows
+	function : Letters(bytes : Byte[], at : Int, count : Int) ~ Int {
+		for(i := 0; i < count; i += 1;) {
+			bytes[at + i] := (97 + (i % 26));
+		};
+		return at + count;
+	}
+
+	function : IsLetters(line : String, offset : Int, count : Int, start : Int) ~ Bool {
+		for(i := 0; i < count; i += 1;) {
+			if(line->Get(offset + i)->As(Int) <> 97 + ((start + i) % 26)) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Stream() ~ Byte[] {
+		limit := 1048576;
+		bytes := Byte->New[20000 + 64 + limit + 100 + 64];
+		at := 0;
+
+		# 20,000 bytes of line: letters, then U+00E9, U+20AC and U+1F600, then letters
+		at := Letters(bytes, at, 10000);
+		bytes[at] := 0xC3; bytes[at + 1] := 0xA9;
+		bytes[at + 2] := 0xE2; bytes[at + 3] := 0x82; bytes[at + 4] := 0xAC;
+		bytes[at + 5] := 0xF0; bytes[at + 6] := 0x9F; bytes[at + 7] := 0x98; bytes[at + 8] := 0x80;
+		at += 9;
+		at := Letters(bytes, at, 9991);
+		bytes[at] := 10; at += 1;
+
+		bytes[at] := 111; bytes[at + 1] := 107; bytes[at + 2] := 13; bytes[at + 3] := 10; at += 4;
+
+		# past the limit, with U+20AC across it: two bytes before the cut, one after
+		at := Letters(bytes, at, limit - 2);
+		bytes[at] := 0xE2; bytes[at + 1] := 0x82; bytes[at + 2] := 0xAC; at += 3;
+		at := Letters(bytes, at, 99);
+		bytes[at] := 10; at += 1;
+
+		bytes[at] := 101; bytes[at + 1] := 110; bytes[at + 2] := 100; bytes[at + 3] := 10; at += 4;
+
+		out := Byte->New[at];
+		Runtime->Copy(out, 0, bytes, 0, at);
+		return out;
+	}
+
+	function : CheckLines(kind : String, first : String, second : String, long : String, rest : String, last : String) ~ Nil {
+		# U+1F600 is two Chars on Windows and one elsewhere
+		astral := Size(first) - 10000 - 2 - 9991;
+		Check("{$kind}: a line of 20,000 bytes is one line (got {$Size(first)} characters)",
+			first <> Nil & (astral = 1 | astral = 2));
+		if(first <> Nil & (astral = 1 | astral = 2)) {
+			Check("{$kind}: and all of it is there", IsLetters(first, 0, 10000, 0) & first->Get(10000)->As(Int) = 0xE9 &
+				first->Get(10001)->As(Int) = 0x20AC & IsLetters(first, 10002 + astral, 9991, 0));
+		};
+		Check("{$kind}: the line after it, which ended in CR LF (got {$Size(second)})", second <> Nil & second->Equals("ok"));
+		Check("{$kind}: a line past 1 MiB is cut at 1 MiB, its character whole (got {$Size(long)})",
+			long <> Nil & long->Size() = 1048575);
+		if(long <> Nil & long->Size() = 1048575) {
+			Check("{$kind}: and the first piece holds what was sent", IsLetters(long, 0, 1048574, 0) & long->Get(1048574)->As(Int) = 0x20AC);
+		};
+		Check("{$kind}: and the rest of it follows (got {$Size(rest)})", rest <> Nil & rest->Size() = 99 & IsLetters(rest, 0, 99, 0));
+		Check("{$kind}: and the last line (got {$Size(last)})", last <> Nil & last->Equals("end"));
+	}
+
+	function : CheckPipe() ~ Nil {
+		name := "objeck-pipe-long-line-{$Int->Random(100000, 999999)}";
+		writer := LongLinePipeWriter->New(name, Stream());
+		writer->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		if(<>opened) {
+			Check("the pipe connects", false);
+			writer->Release();
+			return;
+		};
+
+		first := client->ReadLine();
+		second := client->ReadLine();
+		long := client->ReadLine();
+		rest := client->ReadLine();
+		last := client->ReadLine();
+		CheckLines("pipe", first, second, long, rest, last);
+
+		# closed before the writer is joined: a failed check can leave it blocked in its write
+		client->Close();
+		writer->Release();
+		writer->Join();
+	}
+
+	function : CheckTcp() ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("the TCP server listens", false);
+			return;
+		};
+		sender := LongLineSender->New(server, Stream());
+		sender->Execute(Nil);
+
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		if(<>client->IsOpen()) {
+			Check("the TCP client connects", false);
+			sender->Release();
+			return;
+		};
+		client->SetRecvTimeout(60000);
+
+		first := client->ReadLine();
+		second := client->ReadLine();
+		long := client->ReadLine();
+		rest := client->ReadLine();
+		last := client->ReadLine();
+		CheckLines("TCP", first, second, long, rest, last);
+
+		client->Close();
+		sender->Release();
+		sender->Join();
+		server->Close();
+	}
+
+	function : CheckTls() ~ Nil {
+		cert := "long-line-cert-{$(Runtime->GetProcessId())}.pem";
+		key := "long-line-key-{$(Runtime->GetProcessId())}.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			Check("openssl creates the certificate (is openssl on PATH?)", false);
+			return;
+		};
+		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
+		port := 0;
+		if(server->Listen()) {
+			port := server->GetPort();
+		};
+		Check("the TLS server listens", port > 0);
+		if(port > 0) {
+			sender := LongTlsLineSender->New(server, Stream());
+			sender->Execute(Nil);
+			client := TCPSecureSocket->New("127.0.0.1", port, cert);
+			if(client->IsOpen()) {
+				first := client->ReadLine();
+				second := client->ReadLine();
+				long := client->ReadLine();
+				rest := client->ReadLine();
+				last := client->ReadLine();
+				CheckLines("TLS", first, second, long, rest, last);
+				client->Close();
+			}
+			else {
+				Check("the TLS client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			};
+			sender->Release();
+			sender->Join();
+			server->Close();
+		};
+		File->Delete(cert);
+		File->Delete(key);
+	}
+
+	function : CheckDtls() ~ Nil {
+		cert := "long-line-dtls-cert-{$(Runtime->GetProcessId())}.pem";
+		key := "long-line-dtls-key-{$(Runtime->GetProcessId())}.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			Check("openssl creates the certificate (is openssl on PATH?)", false);
+			return;
+		};
+
+		datagram := Byte->New[12001];
+		Letters(datagram, 0, 12000);
+		datagram[12000] := 10;
+
+		sender := LongDtlsLineSender->New(cert, key, datagram);
+		sender->Execute(Nil);
+		for(waited := 0; <>sender->IsListening() & <>sender->IsFinished() & waited < 5000; waited += 25;) {
+			Thread->Sleep(25);
+		};
+		Check("the DTLS server listens", sender->IsListening());
+		if(sender->IsListening()) {
+			client := DTLSSocket->New("localhost", sender->GetPort(), cert, true);
+			if(client->IsOpen()) {
+				line := client->ReadLine();
+				Check("DTLS: a datagram's line of 12,000 bytes is whole (got {$Size(line)})",
+					line <> Nil & line->Size() = 12000 & IsLetters(line, 0, 12000, 0));
+				sender->Release();
+				client->Close();
+			}
+			else {
+				Check("the DTLS client connects ('{$(DTLSSocket->GetLastError())}')", false);
+				sender->Release();
+				# the server is still waiting for a client: nothing ends its Accept but the VM's exit
+				File->Delete(cert);
+				File->Delete(key);
+				return;
+			};
+		};
+		sender->Join();
+		File->Delete(cert);
+		File->Delete(key);
+	}
+
+	# as tls_write_byte_result.obs: a certificate valid from 2025, not from the second it is made
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}
