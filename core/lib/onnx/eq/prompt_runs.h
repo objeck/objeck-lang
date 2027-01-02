@@ -178,7 +178,7 @@ static bool rule_of(const std::string& text, PromptRule& rule) {
 
    rule = PromptRule();
    // a multimodal model's config keeps its decoder's settings under "text_config"
-   for(const std::string prefix : { std::string(), std::string("text_config.") }) {
+   for(const std::string& prefix : { std::string(), std::string("text_config.") }) {
       std::string type;
       for(const char* name : { "rope_scaling.type", "rope_scaling.rope_type", "rope_parameters.rope_type" }) {
          const auto found = values.find(prefix + name);
