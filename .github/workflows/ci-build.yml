@@ -1771,6 +1771,17 @@ jobs:
           core/lib/onnx/eq/test/test_prompt_runs.cpp -o /tmp/test_prompt_runs
         /tmp/test_prompt_runs
 
+    # Pure-logic unit test for what a build of libobjk_onnx refuses whatever the
+    # ONNX Runtime offers: "coreml" in a build without CoreML, which ran on the
+    # CPU while the session was named coreml. No ONNX Runtime or model.
+    - name: Run ONNX build providers unit test (POSIX)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -Wextra -O2 \
+          core/lib/onnx/eq/test/test_ep_build.cpp -o /tmp/test_ep_build
+        /tmp/test_ep_build
+
     # Pure-logic unit test for the SCRFD anchor decode (no ONNX Runtime/model).
     # Face detection returned zero results for every image at every threshold
     # from v2026.5.3 through v2026.8.1 -- the stride guard compared a row count

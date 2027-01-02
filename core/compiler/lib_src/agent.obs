@@ -4526,6 +4526,7 @@ result->GetText()->PrintLine();
 				if(@tape <> Nil) {
 					asking := @clock->Ms();
 					@tape->Asks(@model->GetName(), @model->GetSettings(), @model->PeekOptions());
+					@tape->Accounted(@model->Account());
 					# a model may take seconds to say what it is the first time (LocalTextModel hashes its
 					# files): that is time of this call's
 					if(left > 0 & <>@replaying) {

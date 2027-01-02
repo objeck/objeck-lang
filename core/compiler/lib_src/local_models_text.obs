@@ -1070,6 +1070,9 @@ reply->GetText()->PrintLine();
 		"kv_cache" set to "off", which runs the whole sequence for every token; a text model is
 		refused with it. A "model" that names a decoder taking input_ids, in a folder with vision
 		graphs, opens that text model, and no vision file is looked for.
+		The cpu provider takes no options of its own, so where the session is the cpu's (by "ep",
+		or a build with no other provider) a setting that is a provider's, such as "device_id",
+		stops the open with the reason in GetError.
 		With no session option, a graph that does not open on the default provider is opened on
 		the CPU. On macOS a model runs on the CPU unless the settings ask for CoreML, with "ep" set
 		to "coreml" or with a setting of CoreML's: CoreML opens some decoders it then fails to run.
@@ -1125,6 +1128,14 @@ reply->GetText()->PrintLine();
 			};
 
 			config := ModelFolder->Spelled(config, ["model", "description", "kv_cache"]);
+
+			# the cpu takes no provider's option: the library says so only on stderr and goes on without
+			# it, so a program could believe a device or a memory limit applied
+			ignored := IgnoredOnCpu(config);
+			if(ignored <> Nil) {
+				@error := "the cpu execution provider takes no options, so the setting '{$ignored}' would be ignored: take it out of the settings";
+				return;
+			};
 
 			# the files of the folder that describe the model; each may be absent, none may be bad
 			names := ["config.json", "generation_config.json", "genai_config.json"];
@@ -2099,6 +2110,31 @@ reply->GetText()->PrintLine();
 				};
 			};
 			return options;
+		}
+
+		# a setting of a provider's where the session is the cpu's, or Nil
+		function : private : IgnoredOnCpu(config : Map<String, String>) ~ String {
+			if(config = Nil) {
+				return Nil;
+			};
+			options := SessionOptions(config, true);
+			provider := Provider(options)->Trim();
+			suffix := "executionprovider";
+			if(provider->Size() > suffix->Size() & provider->EndsWith(suffix)) {
+				provider := provider->SubString(0, provider->Size() - suffix->Size());
+			};
+			if(<>provider->Equals("cpu")) {
+				return Nil;
+			};
+			keys := options->GetKeys()<String>;
+			each(i : keys) {
+				name := keys->Get(i);
+				folded := name->ToLower();
+				if(<>folded->Equals("ep") & <>SessionsOwn(folded)) {
+					return name;
+				};
+			};
+			return Nil;
 		}
 
 		# takes out the settings of this name, in any case, that have nothing under them

@@ -1,0 +1,117 @@
+# EXTRA_LIBS: @ai_api_local
+# TIMEOUT: 120
+#~
+LocalTextModel where libobjk_onnx, or what it needs, cannot be loaded: a model that did not open,
+with the reason, where New once ended the program. Each case runs this program again, with
+OBJECK_LIB_PATH naming a library folder that has no library, or a file of that name that is none,
+so the test needs neither the library nor a model.
+~#
+
+use API.AI;
+use API.LocalModels;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsMissingLibrary {
+	@failed : static : Int;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(ok) {
+			"  [PASS] {$what}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$what}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Child() ~ Nil {
+		# twice: nothing is left behind by the first
+		for(i := 0; i < 2; i += 1;) {
+			model := LocalTextModel->New("data/decoder");
+			error := model->GetError();
+			opened := model->IsOpen() ? "opened" : "not open";
+			"{$opened}: {$error}"->PrintLine();
+			reply := model->Generate("H");
+			if(<>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG) {
+				"a call fails"->PrintLine();
+			};
+			stream := model->Stream(AiRequest->New("H"));
+			if(<>stream->HasNext() & <>stream->GetReply()->IsOk()) {
+				"a stream fails"->PrintLine();
+			};
+			stream->Close();
+			model->Close();
+		};
+		"still running"->PrintLine();
+	}
+
+	# what the child says with this library folder
+	function : Ran(libraries : String, obe : String) ~ String {
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		output := "{$(Runtime->GetTempDir())}/local_models_missing_{$(Runtime->GetProcessId())}.txt";
+		command := "\"{$vm}\" \"{$obe}\" child > \"{$output}\" 2>&1";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		kept := Runtime->GetEnvironmentVariable("OBJECK_LIB_PATH");
+		Runtime->SetEnvironmentVariable("OBJECK_LIB_PATH", libraries);
+		Runtime->Command(command);
+		Runtime->SetEnvironmentVariable("OBJECK_LIB_PATH", kept ?? "");
+		text := FileReader->ReadFile(output);
+		File->Delete(output);
+		return text ?? "";
+	}
+
+	function : Said(text : String, what : String) ~ Nil {
+		reported := text->Has("not open: the ONNX library (libobjk_onnx) could not be loaded") & <>text->Has("opened:");
+		Check(reported, "{$what}: the model says it could not be loaded");
+		Check(text->Has("a call fails") & text->Has("a stream fails"), "{$what}: its calls fail");
+		Check(text->Has("still running"), "{$what}: the program goes on");
+		if(<>reported | <>text->Has("still running")) {
+			text->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() = 1) {
+			Child();
+			return;
+		};
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "local_models_missing_library_test.obe";
+		};
+		if(<>File->Exists(obe)) {
+			"FAIL: run this test from the folder that holds local_models_missing_library_test.obe"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		libraries := "{$(Runtime->GetTempDir())}/objeck_no_onnx_{$(Runtime->GetProcessId())}";
+		folder := "{$libraries}/native";
+		Directory->Create(libraries);
+		Directory->Create(folder);
+		Said(Ran(libraries, obe), "no library");
+
+		names := ["libobjk_onnx.dll", "libobjk_onnx.so", "libobjk_onnx.dylib"];
+		each(i : names) {
+			FileWriter->WriteFile("{$folder}/{$(names[i])}", "this is no library");
+		};
+		Said(Ran(libraries, obe), "a file that is no library");
+
+		each(i : names) {
+			File->Delete("{$folder}/{$(names[i])}");
+		};
+		Directory->Delete(folder);
+		Directory->Delete(libraries);
+
+		if(@failed > 0) {
+			"FAIL: local_models_missing_library_test"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: local_models_missing_library_test"->PrintLine();
+	}
+}

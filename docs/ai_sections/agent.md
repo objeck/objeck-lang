@@ -157,7 +157,7 @@ model can loop, and the wall-clock limit is what ends it. Without a server the r
 |---|---|
 | `unknown` | no tool by that name; the message lists the tools that exist |
 | `denied` | the registry's allow or deny list excludes it |
-| `invalid` | the arguments broke the tool's JSON Schema, or were not JSON; the handler did not run |
+| `invalid` | the arguments broke the tool's JSON Schema; the handler did not run. A call whose arguments are not a JSON object does not reach the loop: the reply fails and the run ends with that error |
 | `refused` | the tool is dangerous (or the agent asks about every call) and the approver said no, or there is no approver |
 | `error` | the handler raised an error, hit a runtime fault such as a divide by zero, or returned `Nil` |
 | `timeout` | the handler took longer than its limit; its result is discarded |

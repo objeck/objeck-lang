@@ -4,6 +4,32 @@ All notable changes to Objeck will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+Calls of the AI libraries that succeeded with something wrong now fail, and what a log holds and compares has changed.
+
+- **A whole reply with fewer candidates than `SetCandidateCount` asked for fails** with a `PROTOCOL` error
+  (`the response held 1 of the 2 candidates asked for`), as a stream of the same answer did. Ask for one
+  candidate where a server ignores the count.
+- **A tool call whose arguments are not a JSON object fails the reply** with every adapter, whole and streamed, as
+  `OpenAIModel` did. `AnthropicModel`, `OpenAIChatModel`, `GeminiModel` and `OllamaModel` handed the call on with
+  `Nil` arguments. A missing or `null` argument object fails too with Claude, Chat Completions and Ollama, which
+  always send one; Gemini leaves it out for a function that takes none, and that call stands. An agent's run ends
+  with that error, where it answered the model that the arguments were invalid and carried on.
+- **`TextGenerator` does not open a cpu session with a provider's options** such as `device_id`: `IsOpen()` is
+  false and `GetError()` names the setting. It warned on stderr and opened; `LocalTextModel` already refused.
+- **A build of `libobjk_onnx` without CoreML refuses `ep` `coreml`,** also beside an ONNX Runtime that offers it.
+  It ran on the cpu while settings and logs named `coreml`.
+- **A replay compares the credentials a call is made with.** A call is recorded with a salted one-way fingerprint
+  of the key the program gave, of its credential headers, and of the credentials in the address and in the URLs of
+  the request. A replay made with other ones stops with `the credentials it is asked with, or those in an address
+  of the request, differ from the recording`: a run that replayed with a rotated key or token, or a renewed
+  pre-signed link, needs `SetCheckSettings(false)`. A replay needs no key: with none given the key is not
+  compared. Logs recorded before replay as they did.
+- **More is masked in a log.** A value kept with `AiLog->Keep` is written without the credentials of its links,
+  so a replay hands back marks there. The value of a header you set, of 8 characters or more, is marked where a
+  server says it back, and that call can't be replayed.
+
 ### Changed
 
 - **A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.**
@@ -22,6 +48,14 @@ All notable changes to Objeck will be documented in this file.
 
 ### Fixed
 
+- **Secrets that reached an AI log or a replay.** Links with no scheme or percent-encoded inside another, a quote,
+  backslash or angle bracket inside a credential, decoded secrets of one character or glued to other letters,
+  header values a server says back, a credential object whose `type` is `string`, and a short numeric key split
+  over two blocks of an answer that reads as JSON.
+- **`LocalTextModel->New` no longer ends the program when `libobjk_onnx`, or a library it needs, is missing:**
+  `IsOpen()` is false and `GetError()` says why.
+- **A local model's stream closed straight after the last piece of a reply that ended at a stop token** gave a
+  `TRANSPORT` error in place of the reply.
 - **CoreML compiles a model again when its files change.** A graph replaced in place could run as it was compiled
   before. Each model now has a folder of `ModelCacheDirectory` named by its content; files an earlier release left
   in `~/Library/Caches/objeck-onnx` are no longer used and can be deleted.

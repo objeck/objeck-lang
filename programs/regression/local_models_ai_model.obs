@@ -200,6 +200,7 @@ class LocalModelsAiModel {
 		Configured();
 		Redacted();
 		model->Close();
+		Stops();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
 		if(@failed > 0) {
@@ -570,6 +571,34 @@ class LocalModelsAiModel {
 		model->Close();
 	}
 
+	# a stream closed straight after the last piece of a reply that ended at a stop token has the whole reply
+	function : Stops() ~ Nil {
+		model := Open();
+		whole := "ello, world!";
+		stream := model->Stream(Text("H"));
+		text := "";
+		while(text->Size() < whole->Size() & stream->HasNext()) {
+			text += stream->Next()->GetText();
+		};
+		Same("every piece of it came", text, whole);
+		stream->Close();
+		Answers("closed after its last piece, the reply is whole", stream->GetReply(), whole);
+		Report("and ended at the stop token", stream->GetReply()->GetStopReason()->Equals("end"));
+		stream->Close();
+		Answers("closed twice over, too", stream->GetReply(), whole);
+
+		stream := model->Stream(Text("H"));
+		Report("a first piece comes", stream->HasNext());
+		stream->Next();
+		stream->Close();
+		Fails("closed before its end, a stream is a failure", stream->GetReply(), AiStatus->Kind->TRANSPORT, "closed");
+
+		stream := model->Stream(Text("H"));
+		stream->Close();
+		Fails("and one closed before any piece", stream->GetReply(), AiStatus->Kind->TRANSPORT, "closed");
+		model->Close();
+	}
+
 	# the cpu takes no provider options: asked for, they stop the open, and a log claims nothing
 	function : Unapplied() ~ Nil {
 		spellings := ["cpu", "CPUExecutionProvider"];
@@ -583,6 +612,17 @@ class LocalModelsAiModel {
 			Report("and has no context", model->GetContextLength() = 0);
 			Fails("nor answers", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "device_id");
 			model->Close();
+		};
+		# the generator under it refuses them too, and says which setting
+		options := ["device_id", "num_of_threads", "provider_options"];
+		each(i : options) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", "cpu");
+			config->Insert(options[i], "1");
+			generator := TextGenerator->New("data/decoder", config);
+			Report("a generator given {$(options[i])} on the cpu is not open", <>generator->IsOpen());
+			Says("and says so", generator->GetError(), options[i]);
+			generator->Close();
 		};
 		config := Cpu(Nil);
 		config->Insert("Intra_Op_Threads", "1");

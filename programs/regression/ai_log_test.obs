@@ -1001,7 +1001,7 @@ class AiLogTest {
     hits := Wire->GetHits();
     loaded := AiLog->Parse(text);
     keyless := OpenAIChatModel->New("m", Nil);
-    keyless->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=query-secret-0017")->AddHeader("X-Auth-Token", "another-secret-0017"));
+    keyless->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=query-secret-0017")->AddHeader("X-Auth-Token", "header-secret-0017"));
     keyless->SetLog(loaded);
     again := keyless->Generate("hello there");
     Check("the call replays on a model with no key, and nothing is sent", again->IsOk() & Same(again->GetText(), "plain answer") & Wire->GetHits() = hits);
@@ -1775,11 +1775,12 @@ class AiLogTest {
     log->Rewind();
     Check("a reply whose link was struck before the log saw it replays", model->Generate("go")->IsOk());
 
-    # a kept value is the program's own, and comes back as it was
+    # a kept value is masked as what a call is asked is: a replay hands back the mark
     log := AiLog->New();
     log->Keep("page", Link("lnk-0016"));
     log->Rewind();
-    Check("a kept value comes back as it was kept", Same(log->Keep("page", "x"), Link("lnk-0016")));
+    given := log->Keep("page", "x");
+    Check("a kept link comes back without its credential", Has(given, "[REDACTED:") & <>Has(given, "lnk-0016"));
   }
 
   # records the reply, and says whether the log is without 'held' and a replay says why it can't give it

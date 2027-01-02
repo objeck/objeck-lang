@@ -22,6 +22,7 @@ namespace fs = std::filesystem;
 #include "token_generator.h"
 #include "graph_scan.h"
 #include "model_cache.h"
+#include "ep_build.h"
 #include "vision_run.h"
 
 // Audio input for the speech models
@@ -413,6 +414,20 @@ extern "C" {
             APITools_SetIntValue(context, 0, 0);
             session_refused(context, "the ONNX Runtime does not provide the execution provider '" + ep +
                             "'. It provides: " + available_ep_list());
+            return;
+         }
+
+         // A provider the runtime offers and this build has no code to append (ep_build.h)
+#if defined(ONNX_EP_COREML)
+         const char* build_refusal = ep_build_refusal(ep, true);
+#else
+         const char* build_refusal = ep_build_refusal(ep, false);
+#endif
+         if(build_refusal) {
+            std::wcerr << L">>> ONNX: execution provider '" << BytesToUnicode(ep) << L"' was requested, but "
+                       << BytesToUnicode(build_refusal) << L". <<<" << std::endl;
+            APITools_SetIntValue(context, 0, 0);
+            session_refused(context, build_refusal);
             return;
          }
 

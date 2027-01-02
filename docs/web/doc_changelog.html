@@ -63,6 +63,16 @@
     <p class="page-lead">All notable changes to Objeck will be documented in this file.</p>
 
     <h2 id="unreleased">[Unreleased]</h2>
+    <h3 id="breaking-changes">Breaking changes</h3>
+    <p>Calls of the AI libraries that succeeded with something wrong now fail, and what a log holds and compares has changed.</p>
+    <ul>
+     <li><strong>A whole reply with fewer candidates than <code>SetCandidateCount</code> asked for fails</strong> with a <code>PROTOCOL</code> error (<code>the response held 1 of the 2 candidates asked for</code>), as a stream of the same answer did. Ask for one candidate where a server ignores the count.</li>
+     <li><strong>A tool call whose arguments are not a JSON object fails the reply</strong> with every adapter, whole and streamed, as <code>OpenAIModel</code> did. <code>AnthropicModel</code>, <code>OpenAIChatModel</code>, <code>GeminiModel</code> and <code>OllamaModel</code> handed the call on with <code>Nil</code> arguments. A missing or <code>null</code> argument object fails too with Claude, Chat Completions and Ollama, which always send one; Gemini leaves it out for a function that takes none, and that call stands. An agent's run ends with that error, where it answered the model that the arguments were invalid and carried on.</li>
+     <li><strong><code>TextGenerator</code> does not open a cpu session with a provider's options</strong> such as <code>device_id</code>: <code>IsOpen()</code> is false and <code>GetError()</code> names the setting. It warned on stderr and opened; <code>LocalTextModel</code> already refused.</li>
+     <li><strong>A build of <code>libobjk_onnx</code> without CoreML refuses <code>ep</code> <code>coreml</code>,</strong> also beside an ONNX Runtime that offers it. It ran on the cpu while settings and logs named <code>coreml</code>.</li>
+     <li><strong>A replay compares the credentials a call is made with.</strong> A call is recorded with a salted one-way fingerprint of the key the program gave, of its credential headers, and of the credentials in the address and in the URLs of the request. A replay made with other ones stops with <code>the credentials it is asked with, or those in an address of the request, differ from the recording</code>: a run that replayed with a rotated key or token, or a renewed pre-signed link, needs <code>SetCheckSettings(false)</code>. A replay needs no key: with none given the key is not compared. Logs recorded before replay as they did.</li>
+     <li><strong>More is masked in a log.</strong> A value kept with <code>AiLog-&gt;Keep</code> is written without the credentials of its links, so a replay hands back marks there. The value of a header you set, of 8 characters or more, is marked where a server says it back, and that call can't be replayed.</li>
+    </ul>
     <h3 id="changed">Changed</h3>
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>
@@ -72,6 +82,9 @@
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
+     <li><strong>Secrets that reached an AI log or a replay.</strong> Links with no scheme or percent-encoded inside another, a quote, backslash or angle bracket inside a credential, decoded secrets of one character or glued to other letters, header values a server says back, a credential object whose <code>type</code> is <code>string</code>, and a short numeric key split over two blocks of an answer that reads as JSON.</li>
+     <li><strong><code>LocalTextModel-&gt;New</code> no longer ends the program when <code>libobjk_onnx</code>, or a library it needs, is missing:</strong> <code>IsOpen()</code> is false and <code>GetError()</code> says why.</li>
+     <li><strong>A local model's stream closed straight after the last piece of a reply that ended at a stop token</strong> gave a <code>TRANSPORT</code> error in place of the reply.</li>
      <li><strong>CoreML compiles a model again when its files change.</strong> A graph replaced in place could run as it was compiled before. Each model now has a folder of <code>ModelCacheDirectory</code> named by its content; files an earlier release left in <code>~/Library/Caches/objeck-onnx</code> are no longer used and can be deleted.</li>
      <li>Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to 122 rows.</li>
     </ul>
@@ -82,7 +95,7 @@
      <li><strong>Local models with ONNX Runtime:</strong> text, vision and speech.</li>
      <li><strong>Probabilistic programs as syntax, and record and replay for agents.</strong></li>
     </ul>
-    <h3 id="breaking-changes">Breaking changes</h3>
+    <h3 id="breaking-changes-1">Breaking changes</h3>
     <p>Some calls in the AI libraries were removed or behave differently, to match the providers' current APIs, and the JSON parsers now refuse input that is not JSON.</p>
     <ul>
      <li><strong>The library <code>anthropic</code> (<code>API.Anthropic</code>) is gone; Claude is <code>AnthropicModel</code> in <code>ai_api</code> (<code>API.AI</code>).</strong> Replace <code>use API.Anthropic;</code> with <code>use API.AI;</code> and <code>anthropic</code> in a <code>-lib</code> list with <code>@ai_api</code> (which is <code>ai_api,llm_util,regex,json,net,cipher,misc</code>). Nothing old is kept beside the new names.</li>
@@ -2524,7 +2537,7 @@ j <span class="t-op">:=</span> <span class="t-num">0</span>;
      <li><strong>Tail Call Optimization (TCO)</strong>: self-recursive tail calls rewritten to jumps, eliminating stack growth (<code>-opt s1</code>+)</li>
      <li><strong>Loop-Invariant Code Motion (LICM)</strong>: hoists <code>arr-&gt;Size()</code> reads and pure arithmetic out of loop bodies (<code>-opt s2</code>+)</li>
     </ul>
-    <h3 id="breaking-changes-1">Breaking Changes</h3>
+    <h3 id="breaking-changes-2">Breaking Changes</h3>
     <ul>
      <li><code>RandomForest-&gt;Train</code> is now <code>Fit</code> (uniform estimator API)</li>
      <li>Stored <code>NeuralNetwork</code> model files must be regenerated (serialized format gained bias vectors)</li>

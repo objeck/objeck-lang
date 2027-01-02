@@ -1456,7 +1456,8 @@ class AnthropicHttpTest {
 			return;
 		};
 		# nothing listens on this port: a replay sends nothing
-		replayed := AnthropicModel->New("claude-sonnet-5-5", "test-key");
+		# no key: a replay needs none, and the two calls above were made with different ones
+		replayed := AnthropicModel->New("claude-sonnet-5-5", Nil);
 		replayed->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert));
 		replayed->SetLog(again);
 		stream := replayed->Stream("hello");
