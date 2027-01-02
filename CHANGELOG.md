@@ -4,6 +4,12 @@ All notable changes to Objeck will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed in the compiler's command line
+
+- **`obc -in <code>` compiles the code again.** It printed the usage text since v2026.2.0: with no `-src`, `obc` took
+  `-in` for the source file. A character literal inside the code no longer ends it.
+- **`docker/Dockerfile` no longer sets `http_proxy`,** and installs what the OpenCV library needs to load.
+
 ### Changed
 
 - **A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.**

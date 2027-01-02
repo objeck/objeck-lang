@@ -1046,6 +1046,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_obb_bundle.py "%BIN%"
 
+    - name: obc takes inline code and a bare file name (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_obc_cli.py "%BIN%"
+
     - name: obc reports a multi-file build's errors file by file (Windows)
       working-directory: ./programs/regression
       shell: cmd

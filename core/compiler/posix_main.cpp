@@ -107,7 +107,8 @@ static int objeck_main(int argc, const char* argv[])
     std::map<const std::wstring, std::wstring> cmd_options = cmd_result.arguments;
 
     // Look for source file as first parameter (support --source, -src, -s)
-    if(argc > 1 && !HasCommandLineArgumentWithAliases(cmd_options, {L"source", L"src", L"s"})) {
+    // An option is not a file name: 'obc -in <code>' once took '-in' for the source.
+    if(argc > 1 && argv[1][0] != '-' && !HasCommandLineArgumentWithAliases(cmd_options, {L"source", L"src", L"s"})) {
       const std::wstring& cmd_line = cmd_result.reconstructed_path;
       const size_t space_delim_index = cmd_line.find(L' ', 1);
       if(space_delim_index > 0 && space_delim_index != std::wstring::npos) {
