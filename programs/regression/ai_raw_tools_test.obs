@@ -188,7 +188,7 @@ class AiRawToolsTest {
 			path := "";
 		};
 		# an answer lost on loopback is asked for again, as a program's would be
-		return model->SetEndpoint(AiEndpoint->New("{$@base}{$path}")->SetRetries(3));
+		return model->SetEndpoint(AiEndpoint->New("{$@base}{$path}")->SetRetries(0));
 	}
 
 	function : Typed(name : String) ~ AiToolSpec {
