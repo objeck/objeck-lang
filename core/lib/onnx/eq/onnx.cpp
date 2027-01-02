@@ -21,6 +21,7 @@ namespace fs = std::filesystem;
 // The generic generator: a text decoder run one token at a time
 #include "token_generator.h"
 #include "graph_scan.h"
+#include "model_cache.h"
 #include "vision_run.h"
 
 // Audio input for the speech models
@@ -547,25 +548,16 @@ extern "C" {
          // ModelCacheDirectory the EP compiles the ONNX graph into a temp dir and
          // DELETES it when the session closes, so every process start pays the
          // full CoreML compile (measured: 7.6s for DeepLabV3 vs 67ms cached).
-         // Users can override with their own path or pass an empty string to
-         // disable. Note (per the ORT header): the cache key hashes the model
-         // path — replacing a model file in place requires clearing the cache.
-         // TextGenerator passes the empty string for that reason.
-         // An empty one is not handed to CoreML.
-         auto cache_opt = provider_options.find("ModelCacheDirectory");
-         const bool no_cache = cache_opt != provider_options.end() && cache_opt->second.empty();
-         if(no_cache) {
-            provider_options.erase(cache_opt);
-         }
-         if(!no_cache && provider_options.find("ModelCacheDirectory") == provider_options.end()) {
+         // Users can name their own directory or pass an empty string to disable.
+         // The provider keys what it compiles by the model's path, so it is given a
+         // folder of that directory named by the model's content (model_cache.h):
+         // a model replaced in place is compiled again.
+         if(ep == "coreml") {
             const char* home = getenv("HOME");
-            if(home) {
-               const std::string cache_dir = std::string(home) + "/Library/Caches/objeck-onnx";
-               std::error_code ec;
-               std::filesystem::create_directories(cache_dir, ec);
-               if(!ec) {
-                  provider_options["ModelCacheDirectory"] = cache_dir;
-               }
+            const std::string fallback = home ? std::string(home) + "/Library/Caches/objeck-onnx" : std::string();
+            if(!model_cache::coreml_cache_option(provider_options, model_path, fallback)) {
+               std::wcerr << L"=> CoreML: no cache folder could be named for this model; it is compiled again "
+                             L"each time it is opened" << std::endl;
             }
          }
 
@@ -604,11 +596,14 @@ extern "C" {
          if(device_option != provider_options.end()) {
             device_id = atoi(device_option->second.c_str());
          }
-         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0);
+         registry_add(session, ep, device_id, shares_kv_buffer(ep, tuning_options) ? tuning_options.kv_share_buffer : 0,
+                      tuning_options.prompt_chunk);
 
          if(growing_cache_wrong) {
             registry_set_growing_cache_wrong(session);
          }
+         // read for any model: only a text generator asks
+         registry_set_prompt_rule(session, prompt_runs::prompt_rule(model_path));
 
          APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }

@@ -1750,6 +1750,27 @@ jobs:
           core/lib/onnx/eq/test/test_kv_buffer.cpp -o /tmp/test_kv_buffer
         /tmp/test_kv_buffer
 
+    # Pure-logic unit test for the folder CoreML is given for a compiled model: it is
+    # named by the model's content, external data files included. CoreML itself is not
+    # run. No ONNX Runtime or model.
+    - name: Run ONNX model cache unit test (POSIX)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -Wextra -O2 \
+          core/lib/onnx/eq/test/test_model_cache.cpp -o /tmp/test_model_cache
+        /tmp/test_model_cache
+
+    # Pure-logic unit test for the runs a prompt is fed to a text decoder in, and for the
+    # models whose rotary embeddings depend on a run's length. No ONNX Runtime or model.
+    - name: Run ONNX prompt runs unit test (POSIX)
+      if: matrix.platform == 'linux-x64'
+      shell: bash
+      run: |
+        g++ -std=c++23 -Wall -Wextra -O2 \
+          core/lib/onnx/eq/test/test_prompt_runs.cpp -o /tmp/test_prompt_runs
+        /tmp/test_prompt_runs
+
     # Pure-logic unit test for the SCRFD anchor decode (no ONNX Runtime/model).
     # Face detection returned zero results for every image at every threshold
     # from v2026.5.3 through v2026.8.1 -- the stride guard compared a row count

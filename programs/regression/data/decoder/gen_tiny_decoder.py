@@ -44,6 +44,13 @@ ranked.onnx is model.onnx with a score of its own added to every token, all belo
 that no two tokens tie. top_k keeps every token tied with the k-th, so a test of which top_k
 holds needs scores that differ.
 
+short_runs.onnx and runs_512.onnx are model.onnx but for the run that is fed more than 4 tokens,
+or more than 512, which fails: a prompt the generator does not feed in pieces cannot be run.
+
+../decoder_longrope holds model.onnx but for what it caches, which depends on the length of the run as a
+LongRoPE graph's rotations do: in a run whose mask is longer than SWITCH_AT every entry is 0.5
+more, which the digits count. Its config.json says so, as Phi-3's does.
+
 external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
 as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
 
@@ -108,7 +115,8 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False, ranked=False):
+          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False, part_inf=False, ranked=False,
+          max_run=None, switch_at=None):
     rows, second, of_token = script()
     if part_inf:
         rows = rows.copy()
@@ -154,12 +162,23 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
     node("Cast", [row_ids], "ids_float", to=element)
     node("Unsqueeze", ["ids_float", "axes13"], "new_entries")
     node("Expand", ["new_entries", "expand"], "new_cache")
+    new_cache = "new_cache"
+    if switch_at:
+        values.extend([constant("switch_at", switch_at), constant("halved", 0.5, np.float32)])
+        node("Shape", ["attention_mask"], "run_shape")
+        node("Gather", ["run_shape", "one"], "run_length", axis=0)
+        node("Greater", ["run_length", "switch_at"], "is_long")
+        node("Cast", ["is_long"], "long_number", to=TensorProto.FLOAT)
+        node("Mul", ["long_number", "halved"], "long_part")
+        node("Cast", ["long_part"], "long_element", to=element)
+        node("Add", ["new_cache", "long_element"], "switched_cache")
+        new_cache = "switched_cache"
     if cache:
         kind = np.float16 if half else np.float32
         for index, name in enumerate(names):
             values.append(constant(f"offset.{index}", APART * index, kind))
             values.append(constant(f"offset_float.{index}", APART * index, np.float32))
-            node("Add", ["new_cache", f"offset.{index}"], f"new.{name}")
+            node("Add", [new_cache, f"offset.{index}"], f"new.{name}")
             node("Concat", [f"past_key_values.{name}", f"new.{name}"], f"all.{name}", axis=2)
         held = f"all.{names[0]}"
     else:
@@ -290,6 +309,13 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
         else:
             node("Identity", ["by_position"], "logits_float")
     said = "logits_float"
+    if max_run:
+        # a run fed more tokens than this takes a number past the end of a list, and fails
+        values.append(constant("allowed", [0.0] * max_run, np.float32))
+        node("Sub", ["fed", "one"], "last_allowed")
+        node("Gather", ["allowed", "last_allowed"], "refusal", axis=0)
+        node("Add", [said, "refusal"], "bounded")
+        said = "bounded"
     if slow:
         # work no step can skip, so that each takes long enough to measure: products of a matrix that
         # is made from the ids, all 1/side so that they stay the same size, added to the logits as 0
@@ -393,10 +419,19 @@ def main():
         "part_nan": {"part_nan": True},
         "part_inf": {"part_inf": True},
         "ranked": {"ranked": True},
+        "short_runs": {"max_run": 4},
+        "runs_512": {"max_run": 512},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")
+
+    longrope = os.path.join(HERE, "..", "decoder_longrope")
+    os.makedirs(longrope, exist_ok=True)
+    onnx.save(graph(switch_at=16), os.path.join(longrope, "model.onnx"))
+    with open(os.path.join(longrope, "config.json"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"max_position_embeddings": CONTEXT, "original_max_position_embeddings": 16,
+                                 "rope_scaling": {"type": "su"}}, indent=1) + "\n")
 
     # written elsewhere, since onnx appends to a file of weights that is already there
     with tempfile.TemporaryDirectory() as folder:

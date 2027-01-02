@@ -303,6 +303,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\eq\common.h" />
+    <ClInclude Include="..\eq\model_cache.h" />
+    <ClInclude Include="..\eq\prompt_runs.h" />
     <ClInclude Include="..\eq\vision_run.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

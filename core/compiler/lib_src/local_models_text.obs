@@ -2156,7 +2156,8 @@ reply->GetText()->PrintLine();
 			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
 				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
 				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena") |
-				folded->Equals("kv_share_buffer") | folded->Equals("description") | folded->Equals("kv_cache");
+				folded->Equals("kv_share_buffer") | folded->Equals("prompt_chunk") | folded->Equals("description") |
+				folded->Equals("kv_cache");
 		}
 
 		# the context length the folder says; below 1 when it says none, and @error is set for
@@ -2237,9 +2238,8 @@ reply->GetText()->PrintLine();
 		#~
 		@hidden
 		~#
-		# The settings a session is opened with. CoreML's cache on disk is keyed by the graph's path,
-		# so a replaced model would run what was compiled from the earlier one: off, unless the
-		# caller names a directory
+		# The settings a session is opened with. A generator's graphs keep nothing of CoreML's on
+		# disk unless the caller names a directory: CoreML opens decoders it then fails to run
 		function : public : Uncached(options : Map<String, String>) ~ Map<String, String> {
 			if(<>Provider(options)->Has("coreml") | options->Has("ModelCacheDirectory")) {
 				return options;

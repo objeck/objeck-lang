@@ -27,6 +27,15 @@
 // So does a session whose attention gives wrong results with a growing cache (DirectML's
 // GroupQueryAttention, graph_scan.h).
 //
+// A prompt longer than the session's prompt_chunk setting (session_options.h) is fed in
+// runs of that many tokens, each writing its part of the KV cache, and the next token is
+// chosen from the last run's logits, as one run of the whole prompt gives them. A run's
+// working memory grows with the tokens fed times the tokens held, so one run of a long
+// prompt takes far more than the cache does. A sequence with no KV cache is run whole,
+// and so is a decoder with cross attention, whose prompts are short. A model whose rotary
+// embeddings depend on the length (LongRoPE, prompt_runs.h) is fed a first run longer than
+// the length they switch at, so that a long prompt reads as it does in one run.
+//
 // A decoder with cross attention reads an encoder's output, the rows of a FeatureRows
 // that the sequence is started with. Only the merged decoder of Optimum's layout is run:
 // use_cache_branch, a cache for the decoder's own tokens and one for the encoder's values
@@ -79,6 +88,7 @@
 
 #include "kv_buffer.h"
 #include "phi3_sampling.h"
+#include "prompt_runs.h"
 #include "embedding_input.h"
 #include "whisper_rules.h"
 
@@ -168,6 +178,9 @@ struct TokenGeneratorState {
    bool trace_runs = false;           // OBJECK_ONNX_TRACE_KV
 
    bool keep_cache = true;            // false: run the whole sequence for every token
+   int64_t prompt_chunk = DEFAULT_PROMPT_CHUNK;   // the most tokens a run feeds; 0: all that wait
+   PromptRule prompt_rule;            // what the model says of feeding a long prompt in pieces
+   bool shrink_arena = true;          // ask for the CPU arena back after a run of many tokens
 
    // a decoder with cross attention (see the top of the file)
    bool reads_encoder = false;
@@ -658,6 +671,29 @@ static std::string shared_overrun(TokenGeneratorState& generator) {
 // One run of a graph whose KV cache is written in place: the tokens [first, first + count)
 // of the sequence, after which the buffers hold first + count tokens. The caller has made
 // sure that many fit. An empty result and the last position's logits, or why it failed.
+// Runs the decoder for a run that feeds 'fed' tokens. A run of many, a prompt's, leaves its
+// working memory in ONNX Runtime's CPU arena, where a following run of another size does not
+// always fit: with the prompt fed in pieces the arena would keep several of them. It is asked
+// to hand that back after such a run. A session with no CPU arena refuses to be asked, before
+// it runs anything, and is not asked again.
+template<typename Run>
+static auto run_decoder(TokenGeneratorState& generator, int64_t fed, Run run) -> decltype(run(Ort::RunOptions{ nullptr })) {
+   if(fed > 1 && generator.shrink_arena) {
+      try {
+         Ort::RunOptions options;
+         options.AddConfigEntry("memory.enable_memory_arena_shrinkage", "cpu:0");
+         return run(options);
+      }
+      catch(const Ort::Exception& e) {
+         if(std::string(e.what()).find("arena based allocator") == std::string::npos) {
+            throw;
+         }
+         generator.shrink_arena = false;
+      }
+   }
+   return run(Ort::RunOptions{ nullptr });
+}
+
 static std::string run_shared(TokenGeneratorState& generator, int64_t first, int64_t count, std::vector<float>& logits) {
    const int64_t held = first + count;
    if(first < 0 || count < 1 || held > generator.rows || held > (int64_t)generator.tokens.size() ||
@@ -725,7 +761,7 @@ static std::string run_shared(TokenGeneratorState& generator, int64_t first, int
    // fail. Buffers written past are not used again, and neither is their memory.
    std::string failed;
    try {
-      generator.session->Run(Ort::RunOptions{ nullptr }, binding);
+      run_decoder(generator, count, [&](const Ort::RunOptions& options) { generator.session->Run(options, binding); });
       binding.SynchronizeOutputs();
    }
    catch(const std::exception& e) {
@@ -805,7 +841,8 @@ static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
 
    std::vector<float> logits;
    while(generator.cached < total) {
-      const int64_t count = generator.one_token ? 1 : total - generator.cached;
+      const int64_t count = generator.one_token ? 1 :
+         run_length(total, generator.cached, generator.prompt_chunk, generator.prompt_rule);
       const int64_t held = generator.cached + count;
       if(held > generator.rows) {
          const std::string full = grow_shared_buffers(generator, held);
@@ -823,9 +860,6 @@ static std::string step_shared(TokenGeneratorState& generator, int64_t& token) {
    return take_token(generator, logits, token);
 }
 
-// One forward pass over what the cache does not hold yet, and the token chosen from
-// its last logits. An empty result, or why it failed. Touches nothing of the VM's, so
-// the calling thread can be parked.
 // The rows of the tokens not yet embedded, appended to those kept. An empty result, or why it failed.
 static std::string embed_new_tokens(TokenGeneratorState& generator) {
    const int64_t total = (int64_t)generator.tokens.size();
@@ -854,32 +888,22 @@ static std::string embed_new_tokens(TokenGeneratorState& generator) {
    return std::string();
 }
 
-static std::string step_token_generator(TokenGeneratorState& generator, int64_t& token) {
-   if(generator.shared) {
-      return step_shared(generator, token);
-   }
+// One run of a graph whose KV cache grows, or that is run without one: the sequence's first
+// `total` tokens, of which the cache holds the first generator.cached. An empty result and
+// the last position's logits, the cache then holding `total` tokens, or why it failed.
+static std::string run_growing(TokenGeneratorState& generator, int64_t total, std::vector<float>& logits) {
    const size_t cache_count = generator.past_names.size();
-   if(generator.reads_encoder && generator.encoded.empty()) {
-      return "the sequence was not started with an encoder's output";
-   }
    const bool use_cache = cache_count > 0 && generator.keep_cache;
    const bool from_rows = generator.embedder.session != nullptr;
-   const int64_t total = (int64_t)generator.tokens.size();
    const int64_t past = use_cache ? generator.cached : 0;
    const int64_t fed = total - past;
-   if(fed < 1) {
+   if(fed < 1 || total > (int64_t)generator.tokens.size()) {
       return "there is no token to run";
-   }
-   if(from_rows) {
-      const std::string error = embed_new_tokens(generator);
-      if(!error.empty()) {
-         return error;
-      }
    }
 
    Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
 
-   std::vector<int64_t> ids(generator.tokens.begin() + (size_t)past, generator.tokens.end());
+   std::vector<int64_t> ids(generator.tokens.begin() + (size_t)past, generator.tokens.begin() + (size_t)total);
    std::vector<int64_t> mask;
    std::vector<int64_t> positions;
    bool branch = past > 0;
@@ -958,14 +982,15 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       out_names.push_back(generator.present_names[k].c_str());
    }
 
-   std::vector<Ort::Value> outputs = generator.session->Run(Ort::RunOptions{ nullptr }, in_names.data(), inputs.data(),
-                                                            inputs.size(), out_names.data(), out_names.size());
+   // with no cache every run is the whole sequence, and hands nothing back
+   std::vector<Ort::Value> outputs = run_decoder(generator, use_cache ? fed : 1, [&](const Ort::RunOptions& options) {
+      return generator.session->Run(options, in_names.data(), inputs.data(), inputs.size(), out_names.data(), out_names.size());
+   });
    if(outputs.size() != out_names.size()) {
       return "the graph did not give its outputs";
    }
 
    // the logits of the last position
-   std::vector<float> logits;
    const std::string unread = read_last_logits(outputs[0], fed, logits);
    if(!unread.empty()) {
       return unread;
@@ -1008,7 +1033,47 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
       }
    }
    generator.cached = use_cache ? total : 0;
+   return std::string();
+}
 
+// One forward pass over what the cache does not hold yet, in runs of prompt_chunk tokens,
+// and the token chosen from the last one's logits. An empty result, or why it failed.
+// Touches nothing of the VM's, so the calling thread can be parked.
+static std::string step_token_generator(TokenGeneratorState& generator, int64_t& token) {
+   if(generator.shared) {
+      return step_shared(generator, token);
+   }
+   if(generator.reads_encoder && generator.encoded.empty()) {
+      return "the sequence was not started with an encoder's output";
+   }
+   const bool use_cache = !generator.past_names.empty() && generator.keep_cache;
+   const int64_t total = (int64_t)generator.tokens.size();
+   if(total - (use_cache ? generator.cached : 0) < 1) {
+      return "there is no token to run";
+   }
+   if(generator.embedder.session) {
+      const std::string error = embed_new_tokens(generator);
+      if(!error.empty()) {
+         return error;
+      }
+   }
+
+   std::vector<float> logits;
+   // with no cache every run is the whole sequence
+   while(use_cache && !generator.reads_encoder) {
+      const int64_t count = run_length(total, generator.cached, generator.prompt_chunk, generator.prompt_rule);
+      if(count >= total - generator.cached) {
+         break;
+      }
+      const std::string error = run_growing(generator, generator.cached + count, logits);
+      if(!error.empty()) {
+         return error;
+      }
+   }
+   const std::string error = run_growing(generator, total, logits);
+   if(!error.empty()) {
+      return error;
+   }
    return take_token(generator, logits, token);
 }
 
@@ -1063,6 +1128,12 @@ static void make_generator(VMContext& context, Ort::Session* session, Ort::Sessi
       // not the caller's choice where a cache that grows would come out wrong; one written in
       // place does not grow
       generator->keep_cache = generator->shared || (keep_cache && !(known && record.growing_cache_wrong));
+      if(known && record.prompt_chunk >= 0) {
+         generator->prompt_chunk = record.prompt_chunk;
+      }
+      if(known) {
+         generator->prompt_rule = record.prompt_rule;
+      }
       if(!has_seed) {
          std::random_device device;
          seed = (uint64_t)device() & 0xFFFFFFFFULL;

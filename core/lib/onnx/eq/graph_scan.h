@@ -20,6 +20,14 @@
 // A file in ONNX Runtime's own format (.ort, a flatbuffer marked "ORTM") is not walked: the
 // operator's name anywhere in it counts. A mistake that way costs speed, not a wrong answer.
 //
+// The other question is which files beside the model hold its tensors (model_cache.h):
+//
+//   GraphProto.initializer (5), sparse_initializer (15)  ->  TensorProto.external_data (13)
+//   AttributeProto.t (5), tensors (10), sparse_tensor (22), sparse_tensors (23)
+//   SparseTensorProto.values (1), indices (2)
+//
+// an entry of external_data being a key (1) and a value (2), the key "location" naming the file.
+//
 
 #include <algorithm>
 #include <cstdint>
@@ -116,6 +124,97 @@ static bool uses(std::ifstream& file, uint64_t end, Message message, const std::
       file.seekg((std::streamoff)next, std::ios::beg);
    }
    return false;
+}
+
+// The messages on the way to a tensor's external data
+enum Holder { IN_MODEL, IN_GRAPH, IN_NODE, IN_ATTRIBUTE, IN_FUNCTION, IN_SPARSE, IN_TENSOR, IN_ENTRY };
+
+// which message the field of one holds, or -1 for one that holds no tensor
+static int held_by(Holder holder, uint64_t field) {
+   switch(holder) {
+   case IN_MODEL:
+      return field == 7 ? IN_GRAPH : field == 25 ? IN_FUNCTION : -1;
+   case IN_GRAPH:
+      return field == 1 ? IN_NODE : field == 5 ? IN_TENSOR : field == 15 ? IN_SPARSE : -1;
+   case IN_NODE:
+      return field == 5 ? IN_ATTRIBUTE : -1;
+   case IN_FUNCTION:
+      return field == 7 ? IN_NODE : -1;
+   case IN_ATTRIBUTE:
+      return field == 6 || field == 11 ? IN_GRAPH : field == 5 || field == 10 ? IN_TENSOR :
+             field == 22 || field == 23 ? IN_SPARSE : -1;
+   case IN_SPARSE:
+      return field == 1 || field == 2 ? IN_TENSOR : -1;
+   case IN_TENSOR:
+      return field == 13 ? IN_ENTRY : -1;
+   default:
+      return -1;
+   }
+}
+
+// Adds to 'files' the locations of the external data of the message from the file's position
+// to 'end'. false when the message is not what it should be, and the list then is not whole.
+static bool external_files(std::ifstream& file, uint64_t end, Holder holder, std::vector<std::string>& files, int depth) {
+   std::string key_text;
+   std::string value_text;
+   while(file && (uint64_t)file.tellg() < end) {
+      uint64_t key = 0;
+      if(!read_varint(file, end, key)) {
+         return false;
+      }
+      const uint64_t field = key >> 3;
+      uint64_t length = 0;
+      switch(key & 7) {
+      case 0:
+         if(!read_varint(file, end, length)) {
+            return false;
+         }
+         continue;
+      case 1:
+      case 5:
+         length = (key & 7) == 1 ? 8 : 4;
+         if(length > end - (uint64_t)file.tellg()) {
+            return false;
+         }
+         file.seekg((std::streamoff)length, std::ios::cur);
+         continue;
+      case 2:
+         if(!read_varint(file, end, length) || length > end - (uint64_t)file.tellg()) {
+            return false;
+         }
+         break;
+      default:
+         return false;
+      }
+
+      const uint64_t next = (uint64_t)file.tellg() + length;
+      if(holder == IN_ENTRY) {
+         if(field == 1 || field == 2) {
+            if(length > 4096) {
+               return false;
+            }
+            std::string text((size_t)length, '\0');
+            if(length && !file.read(&text[0], (std::streamsize)length)) {
+               return false;
+            }
+            (field == 1 ? key_text : value_text) = text;
+         }
+      }
+      else {
+         const int inner = held_by(holder, field);
+         if(inner >= 0) {
+            if(depth >= 32 || !external_files(file, next, (Holder)inner, files, depth + 1)) {
+               return false;
+            }
+         }
+      }
+      file.seekg((std::streamoff)next, std::ios::beg);
+   }
+   if(holder == IN_ENTRY && key_text == "location" &&
+      std::find(files.begin(), files.end(), value_text) == files.end()) {
+      files.push_back(value_text);
+   }
+   return (bool)file && (uint64_t)file.tellg() == end;
 }
 
 // Whether the bytes of 'text' are anywhere in the file

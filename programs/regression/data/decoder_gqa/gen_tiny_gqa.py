@@ -25,6 +25,8 @@ runs to its limit.
                     other tokens
     part_nan.onnx, part_inf.onnx  model.onnx but for the end token's score, which is NaN or
                     +Inf: the generator has to fail, not end the reply
+    short_runs.onnx  model.onnx but for the run that is fed more than 3 tokens, which fails: for
+                    local_models_prompt_chunks.obs, a prompt fed in pieces
     two_lengths.onnx  no decoder: two inputs whose dimensions, Length and length, differ
                     only in case, for the free_dimension settings
     expected_ids.txt  the tokens of all of these but two_lengths.onnx, from a loop written here over ONNX Runtime
@@ -73,7 +75,8 @@ def weights():
     return {name: value.astype(np.float32) for name, value in values.items()}
 
 
-def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=False, spoil=None):
+def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=False, spoil=None,
+          max_run=0):
     batch = 1 if fixed else "batch_size"
     fed = 1 if fixed else "sequence_length"
     past = fixed if fixed else "past_sequence_length"
@@ -133,6 +136,15 @@ def graph(fixed=0, mask_extra=0, open_mask=False, open_positions=False, probe=Fa
         node("Gather", ["probe_count", "mask_sum"], "count_row", axis=0)        # [1, 1, vocabulary]
         node("Add", ["plain_logits", "length_row"], "with_length")
         node("Add", ["with_length", "count_row"], "logits")
+    elif max_run:
+        # a run fed more tokens than this takes a number past the end of a list, and fails
+        values.append(numpy_helper.from_array(np.zeros(max_run, np.float32), "allowed"))
+        node("Shape", ["input_ids"], "fed_shape")
+        node("Gather", ["fed_shape", "one"], "fed", axis=0)
+        node("Sub", ["fed", "one"], "last_allowed")
+        node("Gather", ["allowed", "last_allowed"], "refusal", axis=0)
+        node("Add", ["scores", "bias"], "unbounded")
+        node("Add", ["unbounded", "refusal"], "logits")
     else:
         node("Add", ["scores", "bias"], "logits")
 
@@ -245,7 +257,8 @@ def main():
                 "open_mask": {"fixed": FIXED, "open_mask": True},
                 "open_positions": {"fixed": FIXED, "open_positions": True},
                 "mask_probe": {"fixed": FIXED, "probe": True},
-                "part_nan": {"spoil": float("nan")}, "part_inf": {"spoil": float("inf")}}
+                "part_nan": {"spoil": float("nan")}, "part_inf": {"spoil": float("inf")},
+                "short_runs": {"max_run": 3}}
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")

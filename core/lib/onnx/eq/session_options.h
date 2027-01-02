@@ -15,6 +15,8 @@
 //                                   (free_dimension.batch_size=1)
 //   kv_share_buffer                 how many tokens a text decoder's KV buffer holds when it is
 //                                   written in place; 0 for a cache that grows (see below)
+//   prompt_chunk                    the most tokens of a prompt a text decoder is fed in one run
+//                                   (token_generator.h); 0 for the whole prompt at once
 //   session_config.<key>            a raw ONNX Runtime session config entry, <key> verbatim
 //                                   (session_config.session.disable_prepacking, ...)
 //   everything else                 an option of the provider chosen by "ep"
@@ -67,11 +69,12 @@ struct SessionTuning {
    int mem_pattern;            // -1 unset, 0 off, 1 on
    int cpu_mem_arena;          // -1 unset, 0 off, 1 on
    int kv_share_buffer;        // 0 unset or off; else the tokens a KV buffer written in place holds
+   int prompt_chunk;           // -1 unset (the generator's default), 0 no chunking, else tokens a run
    std::vector<std::pair<std::string, std::string> > config_entries;
    std::vector<std::pair<std::string, int> > free_dimensions;
 
    SessionTuning() : has_intra(false), intra(0), has_inter(false), inter(0), graph_optimization(-1),
-                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1), kv_share_buffer(0) {}
+                     execution_mode(-1), mem_pattern(-1), cpu_mem_arena(-1), kv_share_buffer(0), prompt_chunk(-1) {}
 };
 
 static std::string fold_key(const std::string& key) {
@@ -216,6 +219,13 @@ static bool extract_session_options(std::unordered_map<std::string, std::string>
          // to the most tokens a buffer is ever made for (token_generator.h's MOST_SHARED_ROWS)
          if(!parse_count(value, tuning.kv_share_buffer, 7) || tuning.kv_share_buffer > (1 << 22)) {
             refuse_option(key, value, "a whole number of tokens up to 4194304, 0 for a KV cache that grows");
+            return false;
+         }
+         consumed.push_back(key);
+      }
+      else if(folded == "prompt_chunk") {
+         if(!parse_count(value, tuning.prompt_chunk, 7) || tuning.prompt_chunk > (1 << 22)) {
+            refuse_option(key, value, "a whole number of tokens up to 4194304, 0 to feed a prompt in one run");
             return false;
          }
          consumed.push_back(key);

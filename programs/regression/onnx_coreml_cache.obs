@@ -1,0 +1,117 @@
+# SKIP_ALLOWED: CoreML is not this build's provider
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# The folder CoreML keeps what it compiles from a model in. ONNX Runtime keys what is there by the model's
+# path, so a session is given a folder of "ModelCacheDirectory" named by the model's content: a graph replaced
+# in place is compiled again, not run as it was compiled before.
+#
+# Only a build of libobjk_onnx for CoreML (macOS) keeps such a folder, so elsewhere there is nothing to run:
+# core/lib/onnx/eq/test/test_model_cache.cpp tests how the folder is named on any platform. Whether CoreML
+# opens the tiny graph is not asked: the folder is made before it tries.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class OnnxCoreMLCache {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Open(model : String, cache : String) ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "coreml");
+		config->Insert("ModelCacheDirectory", cache);
+		session := Session->New(model, config);
+		session->Close();
+	}
+
+	# the folders of the cache that are named by a model's content: 16 hexadecimal digits
+	function : Keys(cache : String) ~ Vector<String> {
+		keys := Vector->New()<String>;
+		entries := Directory->List(cache);
+		if(entries <> Nil) {
+			each(i : entries) {
+				name := entries[i];
+				hex := name->Size() = 16;
+				each(j : name) {
+					c := name->Get(j);
+					hex := hex & ((c >= '0' & c <= '9') | (c >= 'a' & c <= 'f'));
+				};
+				if(hex) {
+					keys->AddBack(name);
+				};
+			};
+		};
+		return keys;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>OnnxRuntime->GetDefaultProvider()->Equals("coreml")) {
+			"SKIP: CoreML is not this build's provider"->PrintLine();
+			return;
+		};
+
+		folder := "onnx_coreml_cache_dir";
+		cache := "{$folder}/cache";
+		model := "{$folder}/model.onnx";
+		Directory->Create(folder);
+		Directory->Create(cache);
+		FileWriter->WriteFile(model, FileReader->ReadBinaryFile("data/decoder/model.onnx"));
+
+		Open(model, cache);
+		first := Keys(cache);
+		Report("the model's folder is named by its content", first->Size() = 1);
+		Open(model, cache);
+		Report("and is the same the next time", Keys(cache)->Size() = 1);
+
+		# another graph at the same path
+		FileWriter->WriteFile(model, FileReader->ReadBinaryFile("data/decoder/ranked.onnx"));
+		Open(model, cache);
+		Report("a model replaced in place has another folder", Keys(cache)->Size() = 2);
+
+		# and what is there for the first is found again when it is put back
+		FileWriter->WriteFile(model, FileReader->ReadBinaryFile("data/decoder/model.onnx"));
+		Open(model, cache);
+		Report("put back, no other is made", Keys(cache)->Size() = 2);
+
+		# a model that is not there gets no folder, and a cache that can't be a folder is left alone
+		Open("{$folder}/no_such.onnx", cache);
+		Report("no folder for a model that can't be read", Keys(cache)->Size() = 2);
+		taken := "{$folder}/taken";
+		FileWriter->WriteFile(taken, "a file");
+		Open(model, taken);
+		Report("a file in the cache's place stays as it was", FileReader->ReadFile(taken)->Equals("a file"));
+
+		Directory->Delete(folder);
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

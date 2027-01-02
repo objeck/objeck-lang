@@ -172,14 +172,15 @@ def attention(name_in, mask, total, past, present):
                             kv_num_heads=1)
 
 
-def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, split=False, presents=True):
+def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, split=False, presents=True,
+            max_run=None):
     """inputs_embeds -> logits: the echo of the prompt, up to <|go|>. With 'gqa' the cache is a
     GroupQueryAttention node's ("graph"), or one inside a function of the model ("function");
     the operator wants heads of 8 or more, so its rows are the embeddings twice over. With 'room'
     it takes embeddings that wide and reads the first 'width' of each. With 'split' the sequence
     dimension has onnxruntime-genai's name and the first two rows are split apart (and add
     nothing): a graph that does not open with that dimension fixed at 1. Without 'presents' it
-    takes a cache and gives none back."""
+    takes a cache and gives none back. With 'max_run' a run fed more tokens than that fails."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     length = "sequence_length" if split else "n"
@@ -297,6 +298,12 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, spli
         g.node("Mul", ["rows_sum", "nothing"], "rows_nothing")
         g.node("Add", ["logits_float", "rows_nothing"], "logits_split")
         said = "logits_split"
+    if max_run:
+        # a run fed more tokens than this takes a number past the end of a list, and fails
+        g.constant("allowed", [0.0] * max_run, np.float32)
+        g.node("Gather", ["allowed", "last_fed"], "refusal", axis=0)
+        g.node("Add", [said, "refusal"], "bounded")
+        said = "bounded"
     g.node("Cast", [said], "logits", to=element)
 
     outputs = [info("logits", element, [1, length, VOCABULARY])]
@@ -781,6 +788,8 @@ def phi_folder():
                 "embed_room": lambda p: embedding(p, pad=1 << 20), "decoder_room": lambda p: decoder(p, room=1 << 20),
                 "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False),
                 "decoder_past_only": lambda p: decoder(p, presents=False),
+                "decoder_short_runs": lambda p: decoder(p, max_run=3),
+                "decoder_gqa_short_runs": lambda p: decoder(p, gqa="graph", max_run=3),
                 "decoder_gqa": lambda p: decoder(p, gqa="graph"),
                 "decoder_gqa_function": lambda p: decoder(p, gqa="function")}
     for name, make in variants.items():
@@ -807,6 +816,8 @@ def phi_folder():
     description("huge", vision="vision_huge")
     description("no_cache", decode="decoder_nocache")
     description("past_only", decode="decoder_past_only")
+    description("short_runs", decode="decoder_short_runs")
+    description("gqa_short_runs", decode="decoder_gqa_short_runs")
     description("nudged", vision="vision_nudged", embed="embed_half", decode="decoder_half")
     description("gqa", decode="decoder_gqa")
     description("gqa_function", decode="decoder_gqa_function")
