@@ -67,9 +67,12 @@
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>
      <li><strong>AI logs hide less of a link.</strong> <code>pageToken</code>, <code>nextPageToken</code>, <code>syncToken</code>, <code>continuationToken</code>, <code>sort_key</code>, a <code>code</code> under 8 characters and a placeholder such as <code>YOUR_API_KEY</code> are written as they are. A call whose reply held such a link could not be replayed.</li>
+     <li><strong>A long prompt to a local text model is fed in pieces of 512 tokens,</strong> so that the memory a run takes does not grow with the prompt. The session setting <code>prompt_chunk</code> changes the size, and <code>0</code> is one run, as before. On the CPU, Qwen2.5 0.5B with a 4,000 word prompt went from 6.5 GB to 2.8 GB with the same reply. A model with LongRoPE (Phi-3 128K) still gets its first 4,097 tokens in one run, so it saves little below about that length.</li>
+     <li><strong>A request's raw <code>tools</code> list no longer takes the place of its typed tools</strong> on Anthropic, Gemini, Ollama and Chat Completions: both are sent, as the Responses API already did. The same holds for a model's raw list, which typed tools used to leave out. A tool in both goes once, an empty list takes nothing away, and a <code>tools</code> value that is not a list is refused when there are typed tools to send with it. Logs recorded before replay as they did.</li>
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
+     <li><strong>CoreML compiles a model again when its files change.</strong> A graph replaced in place could run as it was compiled before. Each model now has a folder of <code>ModelCacheDirectory</code> named by its content; files an earlier release left in <code>~/Library/Caches/objeck-onnx</code> are no longer used and can be deleted.</li>
      <li>Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to 122 rows.</li>
     </ul>
     <h2 id="v2026121---2027-01-01">[v2026.12.1] - 2027-01-01</h2>
