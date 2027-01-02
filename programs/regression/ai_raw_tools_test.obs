@@ -1,0 +1,490 @@
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+A request's own raw "tools" option goes out beside its typed and hosted tools on every adapter, not in their
+place: Anthropic, Gemini's generateContent and Interactions, Ollama, Chat Completions and Responses.
+
+Covered: each list alone and both; a tool in both (the request's raw entry is the one sent, a typed tool is sent
+in place of the model's raw entry); Gemini's function declarations, which go in one place, and its built-in
+tools; a raw "tools" that is no list, and entries that are no tool; tool_choice naming a tool of either list; and
+AiLog, both the logs in data/ai_raw_tools, recorded by the library as it was when a request's raw list took its
+typed tools' place, and new ones, with no secret in them.
+
+"ai_raw_tools_test.obe record <folder>" writes such logs with the library it is built with. The model's address
+is part of a log's settings, so they are recorded from one port, LogPort's, and replayed by models set to it;
+a replay sends nothing, so nothing has to listen there then. Nothing leaves loopback and no key is real.
+~#
+use API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency;
+
+# answers as the provider whose path is asked for, and keeps the last body it was sent
+class Provider from Thread {
+	@server : TCPSocketServer;
+	@hits : static : Int;
+	@body : static : String;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	function : GetHits() ~ Int {
+		return @hits;
+	}
+
+	function : GetBody() ~ String {
+		return @body ?? "";
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			path := "";
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				lower := line->ToLower();
+				if(path->Size() = 0) {
+					parts := line->Split(" ");
+					if(parts->Size() > 1) {
+						path := parts[1];
+					};
+				}
+				else if(lower->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+				@body := String->New(request)->ToString();
+			};
+			@hits += 1;
+
+			reply := Answer(path);
+			size := reply->Size();
+			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$reply}");
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+
+	function : private : Answer(path : String) ~ String {
+		if(path->Has("/chat/completions")) {
+			return "{\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}";
+		};
+		if(path->Has("/responses")) {
+			return "{\"id\":\"r1\",\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[]}]}]}";
+		};
+		if(path->Has("/messages")) {
+			return "{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		};
+		if(path->Has(":generateContent")) {
+			return "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],\"modelVersion\":\"m\"}";
+		};
+		if(path->Has("/interactions")) {
+			return "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}]}";
+		};
+		return "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true,\"done_reason\":\"stop\"}";
+	}
+}
+
+class AiRawToolsTest {
+	@passed : static : Int;
+	@failed : static : Int;
+	@base : static : String;
+
+	# the port the logs in data/ai_raw_tools were recorded from
+	function : LogPort() ~ Int {
+		return 47615;
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			@passed += 1;
+		}
+		else {
+			@failed += 1;
+			"FAIL: {$name}"->PrintLine();
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		recording := args->Size() = 2 & args[0]->Equals("record");
+		server := TCPSocketServer->New("127.0.0.1", recording ? LogPort() : 0);
+		if(<>server->Listen(16)) {
+			"FAIL: the server does not listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Provider->New(server)->Execute(Nil);
+		@base := "http://127.0.0.1:{$server->GetPort()}";
+
+		adapters := ["chat", "responses", "anthropic", "gemini", "interactions", "ollama"];
+		if(recording) {
+			each(i : adapters) {
+				Record(adapters[i], args[1]);
+			};
+			"{$@passed} recorded, {$@failed} failed"->PrintLine();
+		}
+		else {
+			each(i : adapters) {
+				Both(adapters[i]);
+				Alone(adapters[i]);
+				Same(adapters[i]);
+				Models(adapters[i]);
+				Odd(adapters[i]);
+				Choice(adapters[i]);
+				Logs(adapters[i]);
+			};
+			GeminiShapes();
+			Hosted();
+			port := LogPort();
+			@base := "http://127.0.0.1:{$port}";
+			each(i : adapters) {
+				Replay(adapters[i], "data/ai_raw_tools");
+			};
+			"{$@passed} passed, {$@failed} failed"->PrintLine();
+		};
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+		Runtime->Exit(0);
+	}
+
+	function : Model(adapter : String) ~ AiModel {
+		key := "test-key-00042";
+		model : AiModel;
+		path := "/v1";
+		if(adapter->Equals("chat")) {
+			model := OpenAIChatModel->New("m", key);
+		}
+		else if(adapter->Equals("responses")) {
+			model := OpenAIModel->New("m", key);
+		}
+		else if(adapter->Equals("anthropic")) {
+			model := AnthropicModel->New("m", key);
+		}
+		else if(adapter->Equals("gemini")) {
+			model := GeminiModel->New("m", key);
+			path := "/v1beta";
+		}
+		else if(adapter->Equals("interactions")) {
+			model := GeminiInteractionModel->New("m", key);
+			path := "/v1beta";
+		}
+		else {
+			model := OllamaModel->New("m");
+			path := "";
+		};
+		# an answer lost on loopback is asked for again, as a program's would be
+		return model->SetEndpoint(AiEndpoint->New("{$@base}{$path}")->SetRetries(3));
+	}
+
+	function : Typed(name : String) ~ AiToolSpec {
+		return AiToolSpec->New(name, "the typed {$name}", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"));
+	}
+
+	# a function written by hand, as the adapter's API shapes it
+	function : Raw(adapter : String, name : String) ~ String {
+		schema := "{\"type\":\"object\",\"properties\":{}}";
+		said := "\"description\":\"the raw {$name}\"";
+		if(adapter->Equals("chat") | adapter->Equals("ollama")) {
+			return "{\"type\":\"function\",\"function\":{\"name\":\"{$name}\",{$said},\"parameters\":{$schema}}}";
+		};
+		if(adapter->Equals("responses") | adapter->Equals("interactions")) {
+			return "{\"type\":\"function\",\"name\":\"{$name}\",{$said},\"parameters\":{$schema}}";
+		};
+		if(adapter->Equals("anthropic")) {
+			return "{\"name\":\"{$name}\",{$said},\"input_schema\":{$schema}}";
+		};
+		return "{\"functionDeclarations\":[{\"name\":\"{$name}\",{$said},\"parameters\":{$schema}}]}";
+	}
+
+	function : Tools(json : String) ~ JsonElement {
+		return JsonParser->TextToElement(json);
+	}
+
+	function : Request(typed : String, raw : String) ~ AiRequest {
+		request := AiRequest->New("hello");
+		if(typed <> Nil) {
+			request->AddTool(Typed(typed));
+		};
+		if(raw <> Nil) {
+			request->GetOptions()->Set("tools", Tools(raw));
+		};
+		return request;
+	}
+
+	# how often 'part' is in the body the server was sent last
+	function : Sent(part : String) ~ Int {
+		body := Provider->GetBody();
+		count := 0;
+		at := body->Find(part);
+		while(at > -1) {
+			count += 1;
+			at := body->Find(at + part->Size(), part);
+		};
+		return count;
+	}
+
+	function : Ask(name : String, model : AiModel, request : AiRequest) ~ Bool {
+		hits := Provider->GetHits();
+		reply := model->Generate(request);
+		if(<>reply->IsOk()) {
+			error := reply->GetError();
+			Check("{$name}: {$error}", false);
+			return false;
+		};
+		Check("{$name}: sent", Provider->GetHits() > hits);
+		return true;
+	}
+
+	function : Refused(name : String, model : AiModel, request : AiRequest, part : String) ~ Nil {
+		hits := Provider->GetHits();
+		reply := model->Generate(request);
+		error := reply->GetError() ?? "";
+		Check("{$name}: refused ({$error})", <>reply->IsOk() & error->Has(part) & Provider->GetHits() = hits);
+	}
+
+	# the name as a tool of the list carries it
+	function : Named(name : String) ~ String {
+		return "\"name\":\"{$name}\"";
+	}
+
+	function : Both(adapter : String) ~ Nil {
+		name := "{$adapter}, both lists";
+		raw := Raw(adapter, "lookup");
+		if(Ask(name, Model(adapter), Request("weather", "[{$raw}]"))) {
+			Check("{$name}: each tool goes out once", Sent(Named("weather")) = 1 & Sent(Named("lookup")) = 1 &
+				Sent("\"tools\":") = 1);
+			Check("{$name}: the typed one first", Provider->GetBody()->Find(Named("weather")) <
+				Provider->GetBody()->Find(Named("lookup")));
+		};
+	}
+
+	function : Alone(adapter : String) ~ Nil {
+		name := "{$adapter}, one list";
+		if(Ask(name, Model(adapter), Request("weather", Nil))) {
+			Check("{$name}: the typed tool", Sent(Named("weather")) = 1 & Sent(Named("lookup")) = 0);
+		};
+		raw := Raw(adapter, "lookup");
+		if(Ask(name, Model(adapter), Request(Nil, "[{$raw}]"))) {
+			Check("{$name}: the raw tool", Sent(Named("weather")) = 0 & Sent(Named("lookup")) = 1);
+		};
+		# an empty list adds nothing, and takes nothing away
+		if(Ask(name, Model(adapter), Request("weather", "[]"))) {
+			Check("{$name}: an empty raw list leaves the typed tool", Sent(Named("weather")) = 1);
+		};
+	}
+
+	function : Same(adapter : String) ~ Nil {
+		name := "{$adapter}, a tool in both lists";
+		raw := Raw(adapter, "weather");
+		second := Raw(adapter, "lookup");
+		request := Request("weather", "[{$raw},{$second}]");
+		request->AddTool(Typed("clock"));
+		if(Ask(name, Model(adapter), request)) {
+			Check("{$name}: goes out once, as the raw entry says it", Sent(Named("weather")) = 1 &
+				Sent("the raw weather") = 1 & Sent("the typed weather") = 0);
+			Check("{$name}: the others stay", Sent(Named("clock")) = 1 & Sent(Named("lookup")) = 1);
+		};
+		# every typed tool taken
+		if(Ask(name, Model(adapter), Request("weather", "[{$raw}]"))) {
+			Check("{$name}: with no other tool", Sent(Named("weather")) = 1 & Sent("the raw weather") = 1);
+		};
+	}
+
+	function : Models(adapter : String) ~ Nil {
+		name := "{$adapter}, the model's raw list";
+		model := Model(adapter);
+		raw := Raw(adapter, "weather");
+		second := Raw(adapter, "lookup");
+		model->GetOptions()->Set("tools", Tools("[{$raw},{$second}]"));
+		if(Ask(name, model, Request("weather", Nil))) {
+			Check("{$name}: joins the typed tools, which win over it", Sent(Named("weather")) = 1 &
+				Sent("the typed weather") = 1 & Sent(Named("lookup")) = 1);
+		};
+		if(Ask(name, model, Request(Nil, Nil))) {
+			Check("{$name}: goes out alone as it is", Sent("the raw weather") = 1 & Sent(Named("lookup")) = 1);
+		};
+		mine := Raw(adapter, "mine");
+		if(Ask(name, model, Request("clock", "[{$mine}]"))) {
+			Check("{$name}: the request's raw list takes its place", Sent(Named("lookup")) = 0 &
+				Sent(Named("mine")) = 1 & Sent(Named("clock")) = 1);
+		};
+	}
+
+	function : Odd(adapter : String) ~ Nil {
+		name := "{$adapter}, odd raw lists";
+		# what is no list can't be sent beside the typed tools
+		none := ["{\"name\":\"lookup\"}", "\"lookup\"", "7", "true"];
+		each(i : none) {
+			Refused("{$name}: {$none[i]}", Model(adapter), Request("weather", none[i]), "not a list");
+		};
+		# entries that are no tool are sent as they are, for the server to judge
+		odd := "[7,null,\"x\",[],{},{\"name\":7},{\"type\":null},{\"function\":\"f\"},{\"functionDeclarations\":7}]";
+		if(Ask(name, Model(adapter), Request("weather", odd))) {
+			Check("{$name}: the typed tool is with them", Sent(Named("weather")) = 1 & Sent("\"name\":7") = 1);
+		};
+	}
+
+	function : Choice(adapter : String) ~ Nil {
+		name := "{$adapter}, tool_choice";
+		# Ollama takes no choice of a tool by name
+		if(adapter->Equals("ollama")) {
+			return;
+		};
+		raw := Raw(adapter, "lookup");
+		chosen := ["weather", "lookup"];
+		each(i : chosen) {
+			request := Request("weather", "[{$raw}]");
+			request->GetOptions()->SetToolChoice(chosen[i]);
+			if(Ask("{$name}: {$chosen[i]}", Model(adapter), request)) {
+				Check("{$name}: {$chosen[i]} is named and offered", Sent("\"{$chosen[i]}\"") >= 2);
+			};
+		};
+		request := Request("weather", "[{$raw}]");
+		request->GetOptions()->SetToolChoice("neither");
+		Refused("{$name}: a tool in neither list", Model(adapter), request, "neither");
+		request := Request("weather", "[]");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Ask("{$name}: required, an empty raw list", Model(adapter), request);
+		request := Request(Nil, "[{$raw}]");
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Ask("{$name}: required, a raw tool alone", Model(adapter), request);
+	}
+
+	function : GeminiShapes() ~ Nil {
+		name := "gemini shapes";
+		model := Model("gemini");
+		# declarations of both are in one place, built-in tools stay entries of their own
+		raw := "[{\"googleSearch\":{}},{\"function_declarations\":[{\"name\":\"lookup\"},{\"name\":\"weather\",\"description\":\"the raw weather\"}]},{\"urlContext\":{},\"functionDeclarations\":[{\"name\":\"third\"}]}]";
+		request := Request("weather", raw);
+		request->AddTool(Typed("clock"));
+		if(Ask(name, model, request)) {
+			Check("{$name}: one list of declarations", Sent("\"functionDeclarations\"") = 1 & Sent("\"function_declarations\"") = 0);
+			Check("{$name}: every function once", Sent(Named("clock")) = 1 & Sent(Named("lookup")) = 1 &
+				Sent(Named("third")) = 1 & Sent(Named("weather")) = 1 & Sent("the raw weather") = 1);
+			Check("{$name}: the built-in tools", Sent("\"googleSearch\"") = 1 & Sent("\"urlContext\"") = 1);
+		};
+
+		# a built-in tool asked for both ways
+		request := AiRequest->New("hello");
+		request->AddHostedTool(AiHostedTool->WebSearch());
+		request->GetOptions()->Set("tools", Tools("[{\"google_search\":{\"mine\":1}},{\"codeExecution\":{}}]"));
+		if(Ask(name, model, request)) {
+			Check("{$name}: search goes out once, as the raw list has it", Sent("\"google_search\"") = 1 &
+				Sent("\"googleSearch\"") = 0 & Sent("\"mine\":1") = 1 & Sent("\"codeExecution\"") = 1);
+		};
+	}
+
+	function : Hosted() ~ Nil {
+		names := ["anthropic", "responses", "interactions"];
+		each(i : names) {
+			name := "{$names[i]}, a hosted tool";
+			raw := Raw(names[i], "lookup");
+			request := Request("weather", "[{$raw}]");
+			request->AddHostedTool(AiHostedTool->WebSearch());
+			if(Ask(name, Model(names[i]), request)) {
+				Check("{$name}: with the typed and the raw tool", Sent(Named("weather")) = 1 &
+					Sent(Named("lookup")) = 1 & Provider->GetBody()->Has("search"));
+			};
+		};
+	}
+
+	# the requests a log is recorded and replayed with
+	function : Cases(adapter : String) ~ Vector<AiRequest> {
+		cases := Vector->New()<AiRequest>;
+		raw := Raw(adapter, "lookup");
+		cases->AddBack(Request("weather", Nil));
+		cases->AddBack(Request(Nil, "[{$raw}]"));
+		cases->AddBack(Request("weather", "[{$raw}]"));
+		return cases;
+	}
+
+	function : Played(name : String, model : AiModel, log : AiLog, cases : Vector<AiRequest>) ~ Nil {
+		model->SetLog(log);
+		hits := Provider->GetHits();
+		each(i : cases) {
+			reply := model->Generate(cases->Get(i));
+			error := reply->GetError() ?? "";
+			Check("{$name}: call {$i} replays ({$error})", reply->IsOk() & Text(reply)->Equals("ok"));
+		};
+		mismatch := log->GetMismatch() ?? "";
+		Check("{$name}: every call is the one recorded ({$mismatch})", mismatch->Size() = 0 & log->IsDone() &
+			Provider->GetHits() = hits);
+	}
+
+	function : Text(reply : AiReply) ~ String {
+		return reply->GetText() ?? "";
+	}
+
+	# a log recorded by the library as it was, with one of the two lists or both
+	function : Replay(adapter : String, folder : String) ~ Nil {
+		path := "{$folder}/{$adapter}.jsonl";
+		log := AiLog->Load(path);
+		if(log = Nil) {
+			problem := AiLog->LoadProblem(path);
+			Check("{$path} loads: {$problem}", false);
+			return;
+		};
+		Played("{$adapter}, an old log", Model(adapter), log, Cases(adapter));
+	}
+
+	function : Record(adapter : String, folder : String) ~ Nil {
+		log := AiLog->New();
+		model := Model(adapter);
+		model->SetLog(log);
+		cases := Cases(adapter);
+		each(i : cases) {
+			reply := model->Generate(cases->Get(i));
+			error := reply->GetError() ?? "";
+			Check("{$adapter}: call {$i} is recorded ({$error})", reply->IsOk());
+		};
+		Check("{$adapter}: saved", log->Save("{$folder}/{$adapter}.jsonl"));
+	}
+
+	# a log of now replays, and holds no secret of either list
+	function : Logs(adapter : String) ~ Nil {
+		name := "{$adapter}, a new log";
+		secret := "raw-tool-secret-0043";
+		cases := Cases(adapter);
+		if(<>adapter->Equals("gemini") & <>adapter->Equals("ollama")) {
+			raw := Raw(adapter, "lookup");
+			server := "{\"type\":\"mcp\",\"server_label\":\"s\",\"server_url\":\"https://mcp.example.com/m\",\"authorization\":\"{$secret}\"}";
+			cases->AddBack(Request("weather", "[{$raw},{$server}]"));
+		};
+		log := AiLog->New();
+		model := Model(adapter);
+		model->SetLog(log);
+		each(i : cases) {
+			Check("{$name}: call {$i} is recorded", model->Generate(cases->Get(i))->IsOk());
+		};
+		text := log->ToString();
+		Check("{$name}: no secret, and no key", <>text->Has(secret) & <>text->Has("test-key-00042"));
+		path := "ai_raw_tools_{$adapter}.jsonl";
+		Check("{$name}: saved", log->Save(path));
+		again := AiLog->Load(path);
+		Played(name, Model(adapter), again, cases);
+
+		# and a request with another list is another call
+		second := AiLog->Load(path);
+		model := Model(adapter);
+		model->SetLog(second);
+		changed := Raw(adapter, "another");
+		reply := model->Generate(Request("weather", "[{$changed}]"));
+		Check("{$name}: another raw list is another call", <>reply->IsOk() & second->GetMismatch() <> Nil);
+		File->Delete(path);
+	}
+}

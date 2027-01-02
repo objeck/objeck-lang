@@ -1087,7 +1087,7 @@ class OllamaHttpTest {
 		request := AiRequest->New(conversation);
 		request->AddTool(AiToolSpec->New("typed_one", "d", JsonParser->TextToElement("{\"type\":\"object\"}")));
 		body := model->BuildBody(request)->ToString();
-		Check("typed tools are sent, not the model's raw list", Has(body, "typed_one") & <>Has(body, "raw_one"));
+		Check("typed tools are sent, beside the model's raw list", Has(body, "typed_one") & Has(body, "raw_one"));
 		Check("nor do raw options replace the history, the model or the call's shape",
 			Has(body, "hello there") & <>Has(body, "raw-model") & Has(body, "\"stream\":false"));
 		request := AiRequest->Completion("finish this");
@@ -1101,7 +1101,7 @@ class OllamaHttpTest {
 		request->AddTool(AiToolSpec->New("typed_one", "d", JsonParser->TextToElement("{\"type\":\"object\"}")));
 		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"function\",\"function\":{\"name\":\"own_raw\"}}]"));
 		body := model->BuildBody(request)->ToString();
-		Check("a request's own raw list takes its typed tools' place", Has(body, "own_raw") & <>Has(body, "typed_one"));
+		Check("a request's own raw list goes with its typed tools", Has(body, "own_raw") & Has(body, "typed_one"));
 	}
 
 	function : TestKeyRedaction() ~ Nil {

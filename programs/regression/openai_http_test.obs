@@ -264,26 +264,33 @@ class OpenAiHttpTest {
 		model->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
 		model->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
 		Fails("required, and an empty raw list", model->Generate("hi"), AiStatus->Kind->CONFIG, "offers no tool");
-		# Chat's typed tools take the place of the model's raw ones
+		Says("nothing went out", "{$Mock->Count()}", "{$sent}");
+
+		# Chat's typed tools go beside the model's raw ones, and either can be chosen
 		chat := Chat();
 		chat->GetOptions()->Set("tools", nested);
 		chat->GetOptions()->SetToolChoice("raw_query");
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
-		Fails("Chat: a raw tool the typed tools displace", chat->Generate(request), AiStatus->Kind->CONFIG, "not one of");
-		# and a request's raw ones take the place of its typed ones: the choice is judged by what goes out
+		Push(done);
+		reply := chat->Generate(request);
+		Chose("Chat: a raw tool of the model's beside typed tools", reply, ["tool_choice/custom/name", "tools/0/function/name", "tools/1/custom/name", "tools/2/function/name"], "true raw_query get_weather raw_query raw_weather");
+		# and a request's raw ones beside its typed ones: the choice is judged by what goes out
 		lookup := JsonParser->TextToElement(Q("[{'type':'function','function':{'name':'lookup','parameters':{'type':'object'}}}]"));
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
 		request->GetOptions()->Set("tools", lookup);
 		request->GetOptions()->SetToolChoice("get_weather");
-		Fails("Chat: a typed tool the request's raw list displaces", Chat()->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		Push(done);
+		reply := Chat()->Generate(request);
+		Chose("Chat: a typed tool beside the request's raw list", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1/function/name", "tools/2"], "true get_weather get_weather lookup <none>");
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
 		request->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
 		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
-		Fails("Chat: required, and an empty raw list over typed tools", Chat()->Generate(request), AiStatus->Kind->CONFIG, "offers no tool");
-		Says("nothing went out", "{$Mock->Count()}", "{$sent}");
+		Push(done);
+		reply := Chat()->Generate(request);
+		Chose("Chat: required, an empty raw list over typed tools", reply, ["tool_choice", "tools/0/function/name", "tools/1"], "true required get_weather <none>");
 
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
@@ -291,8 +298,8 @@ class OpenAiHttpTest {
 		request->GetOptions()->SetToolChoice("lookup");
 		Push(done);
 		reply := Chat()->Generate(request);
-		Chose("Chat: the request's raw list is what goes out", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true lookup lookup <none>");
-		# the model's raw list gives way to typed tools, which can be asked for
+		Chose("Chat: a raw tool of the request's beside typed tools", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1/function/name", "tools/2"], "true lookup get_weather lookup <none>");
+		# the model's raw list stays beside typed tools, which can be asked for
 		chat := Chat();
 		chat->GetOptions()->Set("tools", nested);
 		chat->GetOptions()->SetToolChoice("get_weather");
@@ -300,8 +307,8 @@ class OpenAiHttpTest {
 		request->AddTool(Weather());
 		Push(done);
 		reply := chat->Generate(request);
-		Chose("Chat: a typed tool over the model's raw list", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true get_weather get_weather <none>");
-		# the Responses API takes both lists
+		Chose("Chat: a typed tool beside the model's raw list", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1/custom/name", "tools/2/function/name"], "true get_weather get_weather raw_query raw_weather");
+		# the Responses API takes both lists too
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
 		request->GetOptions()->Set("tools", flat);
