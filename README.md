@@ -18,7 +18,7 @@ Tools, agents, MCP and local models are built in.
   <a href="https://scan.coverity.com/projects/objeck"><img src="https://scan.coverity.com/projects/10314/badge.svg" alt="Coverity Scan Build Status"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/ci-build.yml/badge.svg" alt="CI Build"></a>
   <a href="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml"><img src="https://github.com/objeck/objeck-lang/actions/workflows/release-build.yml/badge.svg" alt="Release Build"></a>
-  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.12.0-blue" alt="Latest Release"></a>
+  <a href="https://github.com/objeck/objeck-lang/releases"><img src="https://img.shields.io/badge/release-v2026.12.1-blue" alt="Latest Release"></a>
 </p>
 
 <p align="center">
@@ -121,12 +121,12 @@ open a new PowerShell window, save the Hello World program below (from `class` t
 
 ```bash
 # Ubuntu and Debian: one package (-arm64 for ARM)
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.0/objeck-ubuntu24.04-x64_2026.12.0.deb
-sudo apt install ./objeck-ubuntu24.04-x64_2026.12.0.deb
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.1/objeck-ubuntu24.04-x64_2026.12.1.deb
+sudo apt install ./objeck-ubuntu24.04-x64_2026.12.1.deb
 
 # Other Linux (see Platform support below): the archive
-curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.0/objeck-linux-x64_2026.12.0.tgz
-tar xzf objeck-linux-x64_2026.12.0.tgz
+curl -LO https://github.com/objeck/objeck-lang/releases/download/v2026.12.1/objeck-linux-x64_2026.12.1.tgz
+tar xzf objeck-linux-x64_2026.12.1.tgz
 # Linux, optional: the system libraries the SDL2/OpenGL, OpenCV, ODBC and
 # LAME bindings use. Everything else runs without it. --check only reports.
 ./objeck-lang/install_deps.sh
@@ -559,7 +559,7 @@ Monte Carlo takes 2 of 10 stones
 
 </details>
 
-More: [all the guides](docs/guides/README.md), the numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.0](#whats-new).
+More: [all the guides](docs/guides/README.md), the numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.1](#whats-new).
 
 ## Libraries
 
@@ -673,7 +673,7 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 
 ## Downloads
 
-**Latest Release:** [v2026.12.0](https://github.com/objeck/objeck-lang/releases/latest)
+**Latest Release:** [v2026.12.1](https://github.com/objeck/objeck-lang/releases/latest)
 
 Every file below is on the [latest release page](https://github.com/objeck/objeck-lang/releases/latest); `<VERSION>` is the number in the release's name.
 
@@ -737,7 +737,7 @@ key-rotation procedure: [`docs/release_integrity.md`](docs/release_integrity.md)
 
 Full details for every release are in the [CHANGELOG](CHANGELOG.md).
 
-### v2026.12.1
+### v2026.12.1 ✅
   * **One API for every model** &mdash; `API.AI` (library `ai_api`) gives Claude, OpenAI, Gemini, Ollama and local models the same requests, replies, streaming and tool loops, and `AiModels->Open("provider:model")` picks one by name. The `anthropic` and `nlp_onnx` libraries are gone, the provider libraries no longer ask models anything, and a reply with a missing or wrong field is now an error, not a partial success.
   * **Local models** &mdash; `API.LocalModels` runs an ONNX model folder on your machine: text generation (Phi-3 on the GPU through DirectML), pictures in a conversation, image classification, object detection, faces, segmentation, pose and English speech output. A lock file pins each downloaded file, and `LocalTextModel` makes a local model an `AiModel`.
   * **Probabilistic programs as syntax** &mdash; `model Name(params) ~ Result { x := sample Dist(args); observe ...; return x; }` declares a function that makes random choices and states what it saw, and `infer Name(args) using enumerate()` (or `importance`, `rejection`) returns the distribution of what it returned. These are contextual words, so existing programs compile to the same `.obe`.
@@ -748,7 +748,7 @@ Full details for every release are in the [CHANGELOG](CHANGELOG.md).
   * **OpenGL and games** &mdash; `Game.OpenGL` opens a 4.1 core context where the driver has one and adds tessellation, and Checkers, Draughts Arena and Lifter One ship under `examples/games`.
   * **Testing and release** &mdash; each change is built and tested on Linux and Windows (x64 and ARM64) and macOS (ARM64), and before a release the code also gets an independent review and a Coverity scan.
 
-### v2026.12.0 ✅
+### v2026.12.0
   * **Faster interpreter and generated code** &mdash; interpreted code (`--jit=off`, cold code and startup) runs 18 to 41% fewer cycles (nbody -40%, mandelbrot -41%, spectralnorm -22%, binarytrees -18%); common-subexpression elimination now fires, so a repeated `a + b` over locals is computed once; JIT method entries are aligned on AMD64, which ends build-to-build swings of up to 24%; the JIT inlines the class-id load; `String->Equals` and `String->Compare` are native VM traps.
   * **Sparse machine learning** &mdash; `System.ML.SparseMatrix` is a native CSR matrix; `LogisticRegression` fits it with an L-BFGS solver; `DenseNetwork` trains and predicts on it (equal to the dense path to about 1e-12) and skips zero entries in matrix products (32x on bag-of-words input); `TF_IDF` counts terms natively, gives bit-identical results and returns rows as a `CsrMatrix`.
   * **A fuller CNN library** &mdash; `BatchNorm` and `GlobalAvgPool` layers, the PyTorch default initializer, datasets resident on the host or the GPU, matrix products chosen at run time (AVX2 + FMA with an SSE2 fallback, 1.2 to 1.5x) and a hand-written NEON `Gemm` for Windows ARM64 (a training step on a Snapdragon X went from 847 ms to 143.9 ms on one thread); a throwing pool worker no longer terminates the process.
