@@ -23,9 +23,20 @@ All notable changes to Objeck will be documented in this file.
   has already read as text, are read as before.
 - **`ReadLine` on a socket or a pipe returns a line of up to 1 MiB whole.** A line longer than 8191 bytes came
   back in pieces that nothing told from whole lines. A program that counted on that bound now checks the length.
+- **A long prompt to a local text model is fed in pieces of 512 tokens,** so that the memory a run takes does not
+  grow with the prompt. The session setting `prompt_chunk` changes the size, and `0` is one run, as before. On the
+  CPU, Qwen2.5 0.5B with a 4,000 word prompt went from 6.5 GB to 2.8 GB with the same reply. A model with LongRoPE
+  (Phi-3 128K) still gets its first 4,097 tokens in one run, so it saves little below about that length.
+- **A request's raw `tools` list no longer takes the place of its typed tools** on Anthropic, Gemini, Ollama and
+  Chat Completions: both are sent, as the Responses API already did. The same holds for a model's raw list, which
+  typed tools used to leave out. A tool in both goes once, an empty list takes nothing away, and a `tools` value
+  that is not a list is refused when there are typed tools to send with it. Logs recorded before replay as they did.
 
 ### Fixed
 
+- **CoreML compiles a model again when its files change.** A graph replaced in place could run as it was compiled
+  before. Each model now has a folder of `ModelCacheDirectory` named by its content; files an earlier release left
+  in `~/Library/Caches/objeck-onnx` are no longer used and can be deleted.
 - Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to
   122 rows.
 - On Windows, a `Char[]` read of a file, pipe or socket could turn a character past U+FFFF into U+FFFD when it

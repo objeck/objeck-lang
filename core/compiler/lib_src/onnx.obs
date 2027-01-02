@@ -3779,6 +3779,11 @@ vision->Close();
 	layout is run, with use_cache_branch and caches of its own and of the encoder's values.
 	API.LocalModels.SpeechRecognizer is the class that runs one.
 
+	A prompt is fed to a graph with a KV cache in runs of at most 512 tokens (the session's
+	"prompt_chunk" setting; 0 for one run), so that the memory a run takes does not grow with
+	the prompt. A model whose config.json says its rotary embeddings depend on the length
+	(LongRoPE) is given a first run longer than the length they switch at.
+
 	The KV cache grows with the sequence. For a session opened with the "kv_share_buffer"
 	setting, on the CPU or DirectML, it is written in place instead (see SharesKvBuffer):
 	how a graph built for onnxruntime-genai's past_present_share_buffer keeps its cache on

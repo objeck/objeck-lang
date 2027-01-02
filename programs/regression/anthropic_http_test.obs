@@ -1312,7 +1312,7 @@ class AnthropicHttpTest {
 		request->AddTool(AiToolSpec->New("typed_one", "d", JsonParser->TextToElement("{\"type\":\"object\"}")));
 		request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse"));
 		body := model->BuildBody(request)->ToString();
-		Check("typed tools are sent, not the model's raw list", Has(body, "typed_one") & <>Has(body, "raw_one"));
+		Check("typed tools are sent, beside the model's raw list", Has(body, "typed_one") & Has(body, "raw_one"));
 		Check("and the request's MCP server, not the model's", Has(body, "mcp.example.com") & <>Has(body, "raw.example"));
 		Check("nor do raw options replace the history, the system prompt, the model or the call's shape",
 			Has(body, "hello there") & Has(body, "the system prompt") & <>Has(body, "a raw system prompt") & <>Has(body, "raw-model") & <>Has(body, "\"stream\""));
@@ -1321,7 +1321,8 @@ class AnthropicHttpTest {
 			Has(body, "raw_one") & Has(body, "raw.example") & Has(body, "a raw system prompt"));
 		request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"name\":\"own_raw\",\"input_schema\":{\"type\":\"object\"}}]"));
 		body := model->BuildBody(request)->ToString();
-		Check("a request's own raw list takes its typed tools' place", Has(body, "own_raw") & <>Has(body, "typed_one"));
+		Check("a request's own raw list goes with its typed tools, in place of the model's", Has(body, "own_raw") &
+			Has(body, "typed_one") & <>Has(body, "raw_one"));
 
 		# the tool choice goes out with whatever tools do, the model's raw list included
 		model := AnthropicModel->New("m", "k");

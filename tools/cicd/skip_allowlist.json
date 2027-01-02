@@ -139,6 +139,17 @@
    "reason": "libobjk_lame is not deployed"
   },
   {
+   "test": "local_models_prompt_chunks",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx or libobjk_opencv is not deployed"
+  },
+  {
    "test": "ml_clip_encoder",
    "class": "skip_allowed",
    "platforms": [
@@ -148,6 +159,17 @@
     "*"
    ],
    "reason": "libobjk_onnx or libobjk_opencv is not deployed"
+  },
+  {
+   "test": "onnx_coreml_cache",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "CoreML is not this build's provider, or libobjk_onnx is not deployed"
   },
   {
    "test": "rag_adapters_local_test",

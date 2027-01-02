@@ -274,7 +274,7 @@ reply->GetText()->PrintLine();
 			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
 				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
 				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena") |
-				folded->Equals("kv_share_buffer");
+				folded->Equals("kv_share_buffer") | folded->Equals("prompt_chunk");
 		}
 
 		# the settings of a vision-language folder that TextGenerator takes itself

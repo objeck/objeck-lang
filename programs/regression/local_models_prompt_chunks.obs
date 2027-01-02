@@ -1,0 +1,357 @@
+# SKIP_ALLOWED: libobjk_onnx or libobjk_opencv is not deployed
+#~
+# A long prompt is fed to a text decoder in pieces (the session's prompt_chunk setting, 512
+# tokens unless set), so the memory a run takes does not grow with the prompt's length, and
+# gives the tokens one run over the whole prompt gives.
+#
+# The graphs are the tiny decoders of the other generator tests, each with a twin that fails
+# when one run is fed more than a few tokens: data/decoder/short_runs.onnx (4) and
+# runs_512.onnx (512), data/decoder_gqa/short_runs.onnx (3, for the KV buffer written in
+# place) and data/vlm/phi3v/decoder_short_runs.onnx and decoder_gqa_short_runs.onnx (3, a
+# prompt of embeddings, with pictures in it). A prompt_chunk of 0 feeds the whole prompt at
+# once, which each of them refuses: that is how the tests know the pieces were fed.
+#
+# data/decoder_longrope caches something else in a run whose mask is longer than 16, as a
+# LongRoPE graph (Phi-3 128K) does past its first length: a prompt longer than that has to
+# start with a run that is longer too. Its config.json says so; the same graph with another
+# or with none is written here to a folder of its own.
+#
+# Every session is on the CPU provider.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class LocalModelsPromptChunks {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Config(chunk : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(chunk <> Nil) {
+			config->Insert("prompt_chunk", chunk);
+		};
+		return config;
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		names := ["libobjk_onnx", "libobjk_opencv"];
+		each(i : names) {
+			base := "{$dir}native/{$names[i]}";
+			if(<>(File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib"))) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# 'count' tokens after a prompt, or as many as came before one failed
+	function : Tokens(generator : TokenGenerator, prompt : Int[], count : Int) ~ Int[] {
+		ids := IntVector->New();
+		if(generator->Start(prompt)) {
+			for(i := 0; i < count; i += 1;) {
+				id := generator->Next();
+				if(id < 0) {
+					break;
+				};
+				ids->AddBack(id);
+			};
+		};
+		return ids->ToArray();
+	}
+
+	function : Open(model : String, chunk : String) ~ TokenGenerator {
+		session := Session->New(model, Config(chunk));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("{$model} opens", session->IsOpen() & generator->IsOpen());
+		return generator;
+	}
+
+	function : Same(left : Int[], right : Int[], count : Int) ~ Bool {
+		if(left->Size() <> count | right->Size() <> count) {
+			return false;
+		};
+		each(i : left) {
+			if(left[i] <> right[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# 'S', then ids that differ from place to place
+	function : Prompt(count : Int) ~ Int[] {
+		ids := Int->New[count];
+		each(i : ids) {
+			ids[i] := 97 + (i * 7 + i / 11) % 26;
+		};
+		ids[0] := 'S';
+		return ids;
+	}
+
+	# what data/decoder writes after an 'S': the digit of the sum of every id it holds, its
+	# first 256
+	function : Digit(prompt : Int[]) ~ Int {
+		sum := 0;
+		for(i := 0; i < prompt->Size() & i < 256; i += 1;) {
+			sum += prompt[i];
+		};
+		return '0' + sum % 10;
+	}
+
+	# prompts at and around the pieces' ends, against the one run of model.onnx
+	function : Pieces() ~ Nil {
+		plain := Open("data/decoder/model.onnx", "0");
+		chunks := ["1", "3", "4"];
+		lengths := [1, 3, 4, 5, 8, 9, 23, 40];
+		each(i : chunks) {
+			short := Open("data/decoder/short_runs.onnx", chunks[i]);
+			each(j : lengths) {
+				prompt := Prompt(lengths[j]);
+				whole := Tokens(plain, prompt, 6);
+				Report("the one run writes the digit", whole->Size() = 6 & whole[0] = Digit(prompt));
+				Report("a prompt of {$lengths[j]} in pieces of {$chunks[i]}", Same(Tokens(short, prompt, 6), whole, 6));
+			};
+			# a second sequence does not read the first
+			prompt := Prompt(6);
+			Report("another prompt after it, pieces of {$chunks[i]}",
+				Same(Tokens(short, prompt, 6), Tokens(plain, prompt, 6), 6));
+			short->Close();
+		};
+		plain->Close();
+
+		# pieces longer than the graph takes, or none, fail: the graph does count them
+		wrong := ["5", "0"];
+		each(i : wrong) {
+			short := Open("data/decoder/short_runs.onnx", wrong[i]);
+			Report("a prompt of 4 is one run, {$wrong[i]}", Tokens(short, Prompt(4), 2)->Size() = 2);
+			Report("a prompt of 9 is not fed in fours, {$wrong[i]}", Tokens(short, Prompt(9), 2)->Size() = 0);
+			Report("and says why", short->GetError() <> Nil & short->GetError()->Size() > 0);
+			Report("the generator goes on", Tokens(short, Prompt(4), 2)->Size() = 2);
+			short->Close();
+		};
+	}
+
+	# with nothing set, a prompt goes 512 tokens a run
+	function : Default() ~ Nil {
+		bounded := Open("data/decoder/runs_512.onnx", Nil);
+		lengths := [1, 511, 512, 513, 1024, 1025, 1300];
+		each(i : lengths) {
+			prompt := Prompt(lengths[i]);
+			first := Tokens(bounded, prompt, 3);
+			Report("a prompt of {$lengths[i]} with nothing set", first->Size() = 3 & first[0] = Digit(prompt));
+		};
+		bounded->Close();
+
+		whole := Open("data/decoder/runs_512.onnx", "0");
+		Report("0 feeds 512 in one run", Tokens(whole, Prompt(512), 2)->Size() = 2);
+		Report("and 513 in one run", Tokens(whole, Prompt(513), 2)->Size() = 0);
+		whole->Close();
+	}
+
+	# the KV buffer written in place is filled by the same pieces
+	function : SharedBuffer() ~ Nil {
+		plain := Open("data/decoder_gqa/model.onnx", "0");
+		lengths := [3, 4, 7, 40];
+		rows := ["0", "64"];
+		each(i : rows) {
+			config := Config("3");
+			config->Insert("kv_share_buffer", rows[i]);
+			session := Session->New("data/decoder_gqa/short_runs.onnx", config);
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			Report("the GQA decoder opens, kv_share_buffer {$rows[i]}", generator->IsOpen() &
+				generator->SharesKvBuffer() = (i = 1));
+			each(j : lengths) {
+				prompt := Prompt(lengths[j]);
+				Report("GQA, a prompt of {$lengths[j]}, kv_share_buffer {$rows[i]}",
+					Same(Tokens(generator, prompt, 16), Tokens(plain, prompt, 16), 16));
+			};
+			generator->Close();
+			session->Close();
+
+			config := Config("0");
+			config->Insert("kv_share_buffer", rows[i]);
+			session := Session->New("data/decoder_gqa/short_runs.onnx", config);
+			generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+			Report("GQA in one run fails, kv_share_buffer {$rows[i]}", Tokens(generator, Prompt(7), 2)->Size() = 0);
+			generator->Close();
+			session->Close();
+		};
+		plain->Close();
+	}
+
+	function : Expected(expected : JsonElement, group : String) ~ String {
+		element := expected->Get(group);
+		text := String->New();
+		for(i := 0; i < element->Size(); i += 1;) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			text->Append(element->Get(i)->GetString());
+		};
+		return text;
+	}
+
+	function : Ids(reply : TextReply) ~ String {
+		text := String->New();
+		if(reply = Nil) {
+			return text;
+		};
+		ids := reply->GetTokenIds();
+		each(i : ids) {
+			if(i > 0) {
+				text->Append(' ');
+			};
+			id := ids[i];
+			text->Append("{$id}");
+		};
+		return text;
+	}
+
+	# a conversation with pictures: the prompt is embeddings, fed to the decoder in pieces
+	function : Pictures() ~ Nil {
+		expected := JsonParser->TextToElement(JsonParser->FileToText("data/vlm/expected.json"));
+		chat := ChatPrompt->New();
+		chat->AddUser("a");
+		chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/wide.png"));
+		chat->AddAssistant("b");
+		chat->AddUser("c");
+		chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/red.png"));
+		chat->AddImage(FileReader->ReadBinaryFile("data/vlm/pictures/tall.png"));
+		wanted := Expected(expected, "phi3v_history");
+		Report("the expected ids are there", wanted->Size() > 0);
+
+		names := ["short_runs", "gqa_short_runs"];
+		each(i : names) {
+			config := Config("3");
+			config->Insert("description", "{$names[i]}.json");
+			generator := TextGenerator->New("data/vlm/phi3v", config);
+			Report("{$names[i]} opens", generator->IsOpen());
+			if(generator->IsOpen()) {
+				reply := generator->Chat(chat, Nil);
+				Report("{$names[i]}: the reply of one run", Ids(reply)->Equals(wanted));
+				Report("{$names[i]}: with its KV cache", reply <> Nil & reply->IsKvCacheUsed());
+				Report("{$names[i]}: and again", Ids(generator->Chat(chat, Nil))->Equals(wanted));
+				generator->Close();
+			};
+
+			config := Config("0");
+			config->Insert("description", "{$names[i]}.json");
+			generator := TextGenerator->New("data/vlm/phi3v", config);
+			if(generator->IsOpen()) {
+				Report("{$names[i]} in one run fails", generator->Chat(chat, Nil) = Nil);
+				generator->Close();
+			};
+		};
+	}
+
+	# the tokens after a prompt, from a session of its own
+	function : Said(model : String, chunk : String, length : Int) ~ Int[] {
+		session := Session->New(model, Config(chunk));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		ids := Tokens(generator, Prompt(length), 6);
+		generator->Close();
+		session->Close();
+		return ids;
+	}
+
+	# whether every length gives, in pieces of 4, what one run gives
+	function : AsOneRun(model : String) ~ Bool {
+		lengths := [5, 15, 16, 17, 18, 21, 40];
+		same := true;
+		each(i : lengths) {
+			same := same & Same(Said(model, "4", lengths[i]), Said(model, "0", lengths[i]), 6);
+		};
+		return same;
+	}
+
+	# a graph that reads a long run another way
+	function : LengthSwitch() ~ Nil {
+		model := "data/decoder_longrope/model.onnx";
+		Report("a LongRoPE prompt in pieces reads as it does in one run", AsOneRun(model));
+
+		folder := "prompt_chunks_rope";
+		Directory->Create(folder);
+		copy := "{$folder}/model.onnx";
+		FileWriter->WriteFile(copy, FileReader->ReadBinaryFile(model));
+
+		# with no config.json nothing says so: a graph with no "If" is fed in pieces
+		Report("and the graph does depend on the length", <>AsOneRun(copy));
+
+		configs := [
+			"{\"original_max_position_embeddings\": 16, \"rope_scaling\": {\"rope_type\": \"longrope\"}}",
+			"{\"max_position_embeddings\": 16, \"rope_scaling\": {\"type\": \"dynamic\"}}",
+			"{\"max_position_embeddings\": 64, \"rope_scaling\": {\"type\": \"su\"}}"];
+		names := ["longrope", "dynamic", "su with no first length"];
+		each(i : configs) {
+			FileWriter->WriteFile("{$folder}/config.json", configs[i]->ToByteArray());
+			Report("in one run's words: {$names[i]}", AsOneRun(copy));
+		};
+
+		FileWriter->WriteFile("{$folder}/config.json", "not JSON"->ToByteArray());
+		Report("a config.json that can't be read says nothing", <>AsOneRun(copy));
+
+		File->Delete("{$folder}/config.json");
+		File->Delete(copy);
+		Directory->Delete(folder);
+	}
+
+	function : BadSettings() ~ Nil {
+		bad := ["", "-1", "1.5", "512 ", "many", "4194305", "99999999"];
+		each(i : bad) {
+			session := Session->New("data/decoder/model.onnx", Config(bad[i]));
+			Report("prompt_chunk '{$bad[i]}' is refused", <>session->IsOpen());
+		};
+		good := ["0", "1", "4194304"];
+		each(i : good) {
+			session := Session->New("data/decoder/model.onnx", Config(good[i]));
+			Report("prompt_chunk '{$good[i]}' is taken", session->IsOpen());
+			session->Close();
+		};
+		generator := TextGenerator->New("data/decoder", Config("many"));
+		Report("a TextGenerator refuses it too", <>generator->IsOpen());
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_onnx or libobjk_opencv is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/decoder/short_runs.onnx")) {
+			"FAIL: data/decoder/short_runs.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Pieces();
+		Default();
+		SharedBuffer();
+		Pictures();
+		LengthSwitch();
+		BadSettings();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

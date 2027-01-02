@@ -3673,8 +3673,11 @@ reply := model->SetOptions(options)->Generate("Name one prime above 100.");
 		#~
 		Sets a member of the request that has no setter of its own, by the provider's name for it. A model
 		merges it deeply into the request body. It is the option "set:<name>"; a model that supports "set"
-		takes every one. One set on the model does not replace what a request fills itself: its history,
-		system prompt and tools. A member whose name says it holds a credential, at any depth, is a key: it
+		takes every one. One set on the model does not replace what a request fills itself: its history
+		and system prompt. "tools" is the exception to both: the list, set on the request or on the model,
+		is sent beside the request's typed and hosted tools, not in their place, and tool_choice can name
+		a tool of either. A tool in both goes out once: the request's raw entry in place of its typed or
+		hosted tool of that name, a typed or hosted tool in place of the model's raw entry. A member whose name says it holds a credential, at any depth, is a key: it
 		is not sent over http to another machine.
 		@param name the member
 		@param value its value
@@ -5088,7 +5091,6 @@ class Echo from AiModel {
 		@always_thinks : Bool;       # the API takes the thinking option and has no way to have none
 		@builds : AiBodyBuilder;     # the model itself, when what it sends is what BuildBody builds; else Nil
 		@hand_choice : Bool;         # tool_choice can name or require a tool written in the raw "tools" option
-		@typed_first : Bool;         # one list of tools goes out: a request's own raw list, else its typed tools, else the model's raw
 
 		#~
 		Constructor, for a model that takes no option, part or hosted tool
@@ -5319,17 +5321,9 @@ class Echo from AiModel {
 		#~
 		@hidden
 		~#
-		# whether the request's typed tools go out: where one list does, a request's own raw list takes their place
-		method : public : Typed(options : AiOptions) ~ Bool {
-			return <>(@typed_first & options <> Nil & options->IsOwn("set:tools"));
-		}
-
-		#~
-		@hidden
-		~#
-		# the tools written by hand in the raw "tools" option that go out, for a model whose tool_choice can
-		# name or require one; else Nil
-		method : public : ByHand(request : AiRequest, options : AiOptions) ~ JsonElement {
+		# the tools written by hand in the raw "tools" option that go out, beside the request's typed and hosted
+		# ones, for a model whose tool_choice can name or require one; else Nil
+		method : public : ByHand(options : AiOptions) ~ JsonElement {
 			if(<>@hand_choice | options = Nil) {
 				return Nil;
 			};
@@ -5337,7 +5331,7 @@ class Echo from AiModel {
 			if(<>AiJs->IsArray(raw)) {
 				return Nil;
 			};
-			if(raw->Size() = 0 | (@typed_first & request->GetTools()->Size() > 0 & <>options->IsOwn("set:tools"))) {
+			if(raw->Size() = 0) {
 				return Nil;
 			};
 			return raw;
@@ -5406,21 +5400,30 @@ class Echo from AiModel {
 				return problem;
 			};
 
+			tools := request->GetTools();
+			# the raw list goes out beside the request's tools, so what is not a list can't: one of the two
+			# would be lost
+			raw := options->Get("set:tools");
+			if(@builds <> Nil & raw <> Nil & <>AiJs->IsArray(raw)) {
+				if(tools->Size() > 0 | request->GetHostedTools()->Size() > 0) {
+					return "the raw \"tools\" option is not a list, so it can't be sent with the request's tools";
+				};
+			};
+
 			choice := options->Get("tool_choice");
 			if(choice <> Nil) {
-				tools := request->GetTools();
 				name := AiJs->Text(choice, "tool");
 				if(name <> Nil) {
-					offered := HandTool(ByHand(request, options), name) <> Nil;
+					offered := HandTool(ByHand(options), name) <> Nil;
 					each(i : tools) {
-						offered := offered | (Typed(options) & AiJs->Same(tools->Get(i)->GetName(), name));
+						offered := offered | AiJs->Same(tools->Get(i)->GetName(), name);
 					};
 					if(<>offered) {
 						return "tool_choice names '{$name}', which is not one of the request's tools";
 					};
 				}
 				else if(AiJs->Same(AiJs->Text(choice, "mode"), "required")) {
-					if((tools->Size() = 0 | <>Typed(options)) & request->GetHostedTools()->Size() = 0 & ByHand(request, options) = Nil) {
+					if(tools->Size() = 0 & request->GetHostedTools()->Size() = 0 & ByHand(options) = Nil) {
 						return "tool_choice requires a tool call, and the request offers no tool";
 					};
 				};
@@ -8491,6 +8494,208 @@ class Lengths from AiEmbedder {
 				return Nil;
 			};
 			return JsonParser->TextToElement(elem->ToString());
+		}
+	}
+
+	# a request's typed and hosted tools, and those written by hand in the raw "tools" option: both go out.
+	# A tool is told by its name, a built-in one by its type (a member name for Gemini), an MCP server by its
+	# label, and one that is in both goes out once
+	class : private : AiToolLists {
+		# 'built' is the list of the request's typed and hosted tools, in the provider's form, not empty. The
+		# raw list in 'options' is added to it. What is not a list is left out here and refused by Generate
+		function : Joined(built : JsonElement, options : AiOptions) ~ JsonElement {
+			raw := options->Get("set:tools");
+			if(<>AiJs->IsArray(raw)) {
+				return built;
+			};
+			# a request's own raw entry says more than its typed tool; a typed tool wins over the model's
+			if(options->IsOwn("set:tools")) {
+				built := Without(built, Keys(raw));
+			}
+			else {
+				raw := Without(raw, Keys(built));
+			};
+
+			list := AiJs->Array();
+			declarations : JsonElement := Nil;
+			each(i : built->Size()) {
+				tool := built->Get(i);
+				list->Add(tool);
+				if(declarations = Nil) {
+					declarations := AiJs->Child(tool, "functionDeclarations");
+				};
+			};
+			each(i : raw->Size()) {
+				tool := raw->Get(i);
+				more := AiJs->Child(tool, "functionDeclarations");
+				more := more ?? AiJs->Child(tool, "function_declarations");
+				# Gemini's functions are declared in one place
+				if(declarations <> Nil & AiJs->IsArray(more)) {
+					each(j : more->Size()) {
+						declarations->Add(more->Get(j));
+					};
+					rest := AiJs->Object();
+					names := tool->GetNames();
+					each(j : names) {
+						name := names->Get(j);
+						if(<>IsDeclarations(name)) {
+							rest->Insert(name, tool->Get(name));
+						};
+					};
+					if(rest->GetNames()->Size() > 0) {
+						list->Add(rest);
+					};
+				}
+				else {
+					list->Add(tool);
+				};
+			};
+			return list;
+		}
+
+		function : private : IsDeclarations(name : String) ~ Bool {
+			return name->Equals("functionDeclarations") | name->Equals("function_declarations");
+		}
+
+		function : private : IsServers(name : String) ~ Bool {
+			return name->Equals("mcpServers") | name->Equals("mcp_servers");
+		}
+
+		# a built-in tool's type or member name, as both spellings of it read
+		function : private : TypeKey(type : String) ~ String {
+			plain := String->New(type);
+			plain := plain->ToLower();
+			plain := plain->ReplaceAll("_", "");
+			return "type:{$plain}";
+		}
+
+		# what tells one entry of a list from another, or Nil for an entry its members tell (Gemini's)
+		function : private : Key(tool : JsonElement) ~ String {
+			type := AiJs->Text(tool, "type");
+			if(AiJs->Same(type, "mcp") | AiJs->Same(type, "mcp_server") | AiJs->Same(type, "mcp_toolset")) {
+				server := AiJs->Text(tool, "server_label");
+				server := server ?? AiJs->Text(tool, "mcp_server_name");
+				server := server ?? AiJs->Text(tool, "name");
+				return server = Nil ? Nil : "mcp:{$server}";
+			};
+			name := AiJs->Text(tool, "name");
+			name := name ?? AiJs->Text(AiJs->Child(tool, "function"), "name");
+			name := name ?? AiJs->Text(AiJs->Child(tool, "custom"), "name");
+			if(name <> Nil) {
+				return "name:{$name}";
+			};
+			return type = Nil ? Nil : TypeKey(type);
+		}
+
+		# the keys of one member of a Gemini entry: one for each function declared or server listed
+		function : private : Keys(member : String, value : JsonElement, keys : Vector<String>) ~ Nil {
+			if(IsDeclarations(member) | IsServers(member)) {
+				if(AiJs->IsArray(value)) {
+					each(i : value->Size()) {
+						key := ItemKey(member, value->Get(i));
+						if(key <> Nil) {
+							keys->AddBack(key);
+						};
+					};
+				};
+			}
+			else {
+				keys->AddBack(TypeKey(member));
+			};
+		}
+
+		function : private : ItemKey(member : String, item : JsonElement) ~ String {
+			name := AiJs->Text(item, "name");
+			if(name = Nil) {
+				return Nil;
+			};
+			return IsServers(member) ? "mcp:{$name}" : "name:{$name}";
+		}
+
+		function : private : Keys(list : JsonElement) ~ Vector<String> {
+			keys := Vector->New()<String>;
+			each(i : list->Size()) {
+				tool := list->Get(i);
+				if(AiJs->IsObject(tool)) {
+					key := Key(tool);
+					if(key <> Nil) {
+						keys->AddBack(key);
+					}
+					else {
+						names := tool->GetNames();
+						each(j : names) {
+							Keys(names->Get(j), tool->Get(names->Get(j)), keys);
+						};
+					};
+				};
+			};
+			return keys;
+		}
+
+		function : private : Taken(keys : Vector<String>, key : String) ~ Bool {
+			if(key <> Nil) {
+				each(i : keys) {
+					if(AiJs->Same(keys->Get(i), key)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		# 'list' without what 'taken' names. What no key tells apart, and what is not an object, stays
+		function : private : Without(list : JsonElement, taken : Vector<String>) ~ JsonElement {
+			left := AiJs->Array();
+			each(i : list->Size()) {
+				tool := list->Get(i);
+				if(<>AiJs->IsObject(tool)) {
+					left->Add(tool);
+					continue;
+				};
+				key := Key(tool);
+				if(key <> Nil) {
+					if(<>Taken(taken, key)) {
+						left->Add(tool);
+					};
+					continue;
+				};
+
+				kept := AiJs->Object();
+				lost := false;
+				names := tool->GetNames();
+				each(j : names) {
+					name := names->Get(j);
+					value := tool->Get(name);
+					if((IsDeclarations(name) | IsServers(name)) & AiJs->IsArray(value)) {
+						items := AiJs->Array();
+						each(k : value->Size()) {
+							item := value->Get(k);
+							if(Taken(taken, ItemKey(name, item))) {
+								lost := true;
+							}
+							else {
+								items->Add(item);
+							};
+						};
+						if(items->Size() > 0) {
+							kept->Insert(name, items);
+						};
+					}
+					else if(Taken(taken, TypeKey(name))) {
+						lost := true;
+					}
+					else {
+						kept->Insert(name, value);
+					};
+				};
+				if(<>lost) {
+					left->Add(tool);
+				}
+				else if(kept->GetNames()->Size() > 0) {
+					left->Add(kept);
+				};
+			};
+			return left;
 		}
 	}
 
@@ -12462,7 +12667,9 @@ reply := stream->GetReply();
 			body->Insert("messages", Messages(conversation));
 
 			tools := Tools(request, body);
+			# a raw "tools" list joins the request's tools; with none of those, MergeRaw puts it in as it is
 			if(tools->Size() > 0) {
+				tools := AiToolLists->Joined(tools, options);
 				body->Insert("tools", tools);
 			};
 			if(tools->Size() > 0 | HasRawTools(options)) {
@@ -12505,6 +12712,10 @@ reply := stream->GetReply();
 				"stop=stop_sequences", "service_tier=service_tier", "thinking=thinking", "thinking_budget=thinking",
 				"effort=output_config.effort", "schema=output_config.format", "tool_choice=tool_choice",
 				"parallel_tool_calls=tool_choice.disable_parallel_tool_use"], said);
+			# the joined list holds what was set raw already: a request's raw list does not take its place
+			if(tools->Size() > 0) {
+				body->Insert("tools", tools);
+			};
 			return body;
 		}
 
@@ -15355,7 +15566,6 @@ while(stream->HasNext()) {
 			@builds := @self;
 			@model := model;
 			@hand_choice := true;
-			@typed_first := true;
 			@key := key;
 			@standard := AiEndpoint->OpenAI();
 		}
@@ -15371,7 +15581,6 @@ while(stream->HasNext()) {
 			@builds := @self;
 			@model := model;
 			@hand_choice := true;
-			@typed_first := true;
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -15503,17 +15712,19 @@ while(stream->HasNext()) {
 				body->Insert("response_format", format);
 			};
 
-			typed := tools->Size() > 0 & Typed(options);
-			if(typed) {
+			# a raw "tools" list joins the typed tools; with none of those, MergeRaw puts it in as it is, below
+			joined : JsonElement := Nil;
+			if(tools->Size() > 0) {
 				tools_json := AiJs->Array();
 				each(i : tools) {
 					tools_json->Add(Tool(tools->Get(i)));
 				};
-				body->Insert("tools", tools_json);
+				joined := AiToolLists->Joined(tools_json, options);
+				body->Insert("tools", joined);
 			};
-			# tools written by hand go out with the raw options below, and can be asked for too
-			by_hand := ByHand(request, options);
-			if(typed | by_hand <> Nil) {
+			# the list that goes out: a tool of it can be asked for, whichever way it was written
+			sent := joined ?? ByHand(options);
+			if(sent <> Nil) {
 				choice := options->Get("tool_choice");
 				if(choice <> Nil) {
 					name := AiJs->Text(choice, "tool");
@@ -15521,7 +15732,7 @@ while(stream->HasNext()) {
 						body->Insert("tool_choice", AiJs->Text(choice, "mode"));
 					}
 					else {
-						written := HandTool(by_hand, name);
+						written := HandTool(sent, name);
 						kind := OpenAIRecords->IsTextTool(tools, name) ? "custom" : "function";
 						if(written <> Nil) {
 							kind := AiJs->Same(AiJs->Text(written, "type"), "custom") ? "custom" : "function";
@@ -15540,7 +15751,7 @@ while(stream->HasNext()) {
 			said := Vector->New()<String>;
 			said->AddBack("model");
 			said->AddBack("messages");
-			if(typed) {
+			if(joined <> Nil) {
 				said->AddBack("tools");
 			};
 			if(request->HasStore()) {
@@ -15552,6 +15763,10 @@ while(stream->HasNext()) {
 				"frequency_penalty=frequency_penalty", "presence_penalty=presence_penalty", "candidate_count=n",
 				"service_tier=service_tier", "logprobs=logprobs", "logprobs=top_logprobs", "tool_choice=tool_choice",
 				"parallel_tool_calls=parallel_tool_calls", "schema=response_format"], said);
+			# the joined list holds what was set raw already: a request's raw list does not take its place
+			if(joined <> Nil) {
+				body->Insert("tools", joined);
+			};
 
 			# the call also says how the answer is read, so a raw member does not change it
 			if(request->IsStreamed()) {
@@ -16520,7 +16735,12 @@ reply->GetText()->PrintLine();
 				tools_json->Add(Hosted(hosted->Get(i)));
 			};
 			# tools and extras set raw are added to those of the request, not put in their place
-			Extend(tools_json, options->Get("set:tools"));
+			if(tools_json->Size() > 0) {
+				tools_json := AiToolLists->Joined(tools_json, options);
+			}
+			else {
+				Extend(tools_json, options->Get("set:tools"));
+			};
 			Extend(include, options->Get("set:include"));
 			if(tools_json->Size() > 0) {
 				body->Insert("tools", tools_json);
@@ -16792,27 +17012,25 @@ reply->GetText()->PrintLine();
 			return item;
 		}
 
-		# whether the request's tool of a name takes text: a typed one says so, else one set raw
+		# whether the tool of a name that goes out takes text. For a name in both lists that is the request's
+		# own raw entry, else the typed tool, else the model's raw entry (AiToolLists)
 		method : private : IsCustom(request : AiRequest, name : String) ~ Bool {
-			tools := request->GetTools();
-			each(i : tools) {
-				if(AiJs->Same(tools->Get(i)->GetName(), name)) {
-					return tools->Get(i)->IsTextInput();
-				};
-			};
 			options := Effective(request);
+			written : JsonElement := Nil;
+			own := false;
 			if(options <> Nil) {
-				raw := options->Get("set:tools");
-				if(AiJs->IsArray(raw)) {
-					each(i : raw->Size()) {
-						tool := raw->Get(i);
-						if(AiJs->Same(AiJs->Text(tool, "type"), "custom") & AiJs->Same(AiJs->Text(tool, "name"), name)) {
-							return true;
-						};
+				written := HandTool(ByHand(options), name);
+				own := options->IsOwn("set:tools");
+			};
+			if(written = Nil | <>own) {
+				tools := request->GetTools();
+				each(i : tools) {
+					if(AiJs->Same(tools->Get(i)->GetName(), name)) {
+						return tools->Get(i)->IsTextInput();
 					};
 				};
 			};
-			return false;
+			return written <> Nil & AiJs->Same(AiJs->Text(written, "type"), "custom");
 		}
 
 		method : private : Holds(ids : Vector<String>, id : String) ~ Bool {
@@ -22439,7 +22657,9 @@ reply := stream->GetReply();
 			};
 
 			tools := Tools(request);
+			# a raw "tools" list joins the request's tools; with none of those, MergeRaw puts it in as it is
 			if(tools->Size() > 0) {
+				tools := AiToolLists->Joined(tools, options);
 				body->Insert("tools", tools);
 			};
 			if(tools->Size() > 0 | HasRawTools(options)) {
@@ -22522,6 +22742,10 @@ reply := stream->GetReply();
 				"thinking_budget=generationConfig.thinkingConfig.thinkingBudget", "schema=generationConfig.responseMimeType",
 				"schema=generationConfig.responseJsonSchema", "service_tier=serviceTier",
 				"tool_choice=toolConfig.functionCallingConfig", level_place, off_place], said);
+			# the joined list holds what was set raw already: a request's raw list does not take its place
+			if(tools->Size() > 0) {
+				body->Insert("tools", tools);
+			};
 			return body;
 		}
 
@@ -23742,7 +23966,9 @@ model->Generate(request)->GetText()->PrintLine();
 				body->Insert("previous_interaction_id", request->GetPreviousReplyId());
 			};
 			tools := Tools(request);
+			# a raw "tools" list joins the request's tools; with none of those, MergeRaw puts it in as it is
 			if(tools->Size() > 0) {
+				tools := AiToolLists->Joined(tools, options);
 				body->Insert("tools", tools);
 			};
 
@@ -23807,6 +24033,10 @@ model->Generate(request)->GetText()->PrintLine();
 				"stop=generation_config.stop_sequences", "effort=generation_config.thinking_level",
 				"thinking=generation_config.thinking_summaries", "tool_choice=generation_config.tool_choice",
 				"schema=response_format", "service_tier=service_tier"], said);
+			# the joined list holds what was set raw already: a request's raw list does not take its place
+			if(tools->Size() > 0) {
+				body->Insert("tools", tools);
+			};
 			# the call also says how the answer is read, so a raw member of the request does not change it either
 			if(request->IsStreamed()) {
 				body->Insert("stream", true);
@@ -28260,8 +28490,11 @@ while(stream->HasNext()) {
 			body->Insert("stream", JsonElement->New(request->IsStreamed() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
 
 			tools := request->GetTools();
+			# a raw "tools" list joins the request's tools; with none of those, MergeRaw puts it in as it is
+			joined : JsonElement := Nil;
 			if(tools <> Nil & tools->Size() > 0) {
-				body->Insert("tools", Tools(tools));
+				joined := AiToolLists->Joined(Tools(tools), options);
+				body->Insert("tools", joined);
 			};
 
 			sampling := Runner();
@@ -28313,6 +28546,10 @@ while(stream->HasNext()) {
 				"top_p=options.top_p", "top_k=options.top_k", "seed=options.seed", "stop=options.stop",
 				"frequency_penalty=options.frequency_penalty", "presence_penalty=options.presence_penalty", "effort=think",
 				"thinking=think", "schema=format", "logprobs=logprobs", "logprobs=top_logprobs"], said);
+			# the joined list holds what was set raw already: a request's raw list does not take its place
+			if(joined <> Nil) {
+				body->Insert("tools", joined);
+			};
 			return body;
 		}
 

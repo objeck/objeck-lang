@@ -1,0 +1,5 @@
+{
+ "max_position_embeddings": 64,
+ "original_max_position_embeddings": 16,
+ "rope_scaling": {"type": "su"}
+}

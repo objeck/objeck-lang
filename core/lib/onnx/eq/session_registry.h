@@ -16,6 +16,8 @@
 // Plain C++11, no CUDA: it compiles and behaves the same where no GPU exists.
 //
 
+#include "prompt_runs.h"
+
 #include <map>
 #include <mutex>
 #include <string>
@@ -28,8 +30,11 @@ struct SessionRecord {
    bool close_pending;
    int kv_share_buffer;     // tokens of a KV buffer written in place (session_options.h); 0 for none
    bool growing_cache_wrong;   // a generator must run the whole sequence each time
+   int prompt_chunk;        // the prompt_chunk setting (session_options.h); -1 when unset
+   PromptRule prompt_rule;  // what the model says of feeding a long prompt in pieces
 
-   SessionRecord() : device_id(0), live(0), close_pending(false), kv_share_buffer(0), growing_cache_wrong(false) {}
+   SessionRecord() : device_id(0), live(0), close_pending(false), kv_share_buffer(0), growing_cache_wrong(false),
+      prompt_chunk(-1) {}
 };
 
 static std::mutex& registry_mutex() {
@@ -42,12 +47,14 @@ static std::map<const void*, SessionRecord>& registry_map() {
    return r;
 }
 
-static void registry_add(const Ort::Session* session, const std::string& ep, int device_id, int kv_share_buffer = 0) {
+static void registry_add(const Ort::Session* session, const std::string& ep, int device_id, int kv_share_buffer = 0,
+                         int prompt_chunk = -1) {
    std::lock_guard<std::mutex> guard(registry_mutex());
    SessionRecord record;
    record.ep = ep;
    record.device_id = device_id;
    record.kv_share_buffer = kv_share_buffer;
+   record.prompt_chunk = prompt_chunk;
    registry_map()[session] = std::move(record);
 }
 
@@ -68,6 +75,15 @@ static void registry_set_growing_cache_wrong(const Ort::Session* session) {
    auto it = registry_map().find(session);
    if(it != registry_map().end()) {
       it->second.growing_cache_wrong = true;
+   }
+}
+
+// Records how the session's model takes a long prompt (prompt_runs.h)
+static void registry_set_prompt_rule(const Ort::Session* session, const PromptRule& rule) {
+   std::lock_guard<std::mutex> guard(registry_mutex());
+   auto it = registry_map().find(session);
+   if(it != registry_map().end()) {
+      it->second.prompt_rule = rule;
    }
 }
 
