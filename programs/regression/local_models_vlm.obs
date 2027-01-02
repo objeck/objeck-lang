@@ -349,8 +349,9 @@ class LocalModelsVlm {
 			};
 		};
 
-		# the whole sequence for every token gives what the cache gives
-		cases := [Cpu("description", "no_cache.json"), Cpu("kv_cache", "off")];
+		# the whole sequence for every token gives what the cache gives; "past_only" takes a
+		# cache and has no present output to give one back with
+		cases := [Cpu("description", "no_cache.json"), Cpu("kv_cache", "off"), Cpu("description", "past_only.json")];
 		each(i : cases) {
 			generator := Open("data/vlm/phi3v", cases[i]);
 			if(generator <> Nil) {
@@ -420,7 +421,37 @@ class LocalModelsVlm {
 		};
 	}
 
+	# A decoder that leaves its embeddings' width unsaid takes what the embedding graph gives, 4
+	# numbers a token: of a context of 100 million tokens the library's 2^28 numbers hold 2^26
+	function : AnyWidth() ~ Nil {
+		folder := "vlm_anywidth";
+		System.IO.Filesystem.Directory->Create(folder);
+		names := ["config.json", "generation_config.json", "genai_config.json", "tokenizer.json", "tokenizer_config.json",
+			"chat_template.jinja", "processor_config.json", "preprocessor_config.json", "vision.onnx", "embed.onnx",
+			"decoder.onnx"];
+		each(i : names) {
+			source := names[i]->Equals("decoder.onnx") ? "decoder_anywidth.onnx" : names[i];
+			Copy("data/vlm/phi3v/{$source}", "{$folder}/{$names[i]}");
+		};
+		said := FileReader->ReadFile("{$folder}/config.json");
+		longer := said->ReplaceAll("\"max_position_embeddings\": 256", "\"max_position_embeddings\": 100000000");
+		Report("the copy's context is changed", <>longer->Equals(said));
+		Write("{$folder}/config.json", longer);
+
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			length := generator->GetContextLength();
+			Report("an unsaid width is the embedding graph's: a context of {$length}", length = 67108864);
+			generator->Close();
+		};
+		each(i : names) {
+			File->Delete("{$folder}/{$names[i]}");
+		};
+		System.IO.Filesystem.Directory->Delete(folder);
+	}
+
 	function : Folders() ~ Nil {
+		AnyWidth();
 		phi := "data/vlm/phi3v";
 		short := Open(phi, Cpu("description", "short.json"));
 		if(short <> Nil) {
@@ -706,6 +737,22 @@ class LocalModelsVlm {
 		if(generator <> Nil) {
 			Refused("one picture written at a later turn", generator, follow, "order");
 			Report("alone it has one place", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+			generator->Close();
+		};
+		# This one keeps a turn's picture in place where it has one, and writes the pictures of
+		# a turn that has two or more at the last turn
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if loop.last %}{% for other_message in messages %}{% if other_message.content is not string %}{% if other_message.content | length > 2 %}{% for part in other_message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}{% endif %}{% endfor %}{% endif %}{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% elif message.content | length < 3 %}<image>{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		pair := ChatPrompt->New();
+		pair->AddUser("a");
+		pair->AddImage(Picture("wide"));
+		pair->AddImage(Picture("red"));
+		pair->AddAssistant("b");
+		pair->AddUser("c");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Refused("two pictures written at a later turn", generator, pair, "order");
+			Report("one picture stays at its turn", generator->Chat(follow, Nil) <> Nil);
 			generator->Close();
 		};
 		# Messages that hold no picture may be left out, and the system's words may be written
@@ -1310,17 +1357,17 @@ class LocalModelsVlm {
 		takes->Close();
 
 		# Where the rows end up is not enough: each has to end at its own position. A graph
-		# that reverses them is refused, also one that changes them on the way; one that only
-		# changes them is not
+		# that reverses them is refused, also one that changes them on the way, and one that
+		# adds one row to another; one that only changes them is not
 		each(i : positions) {
 			positions[i] := i + 1;
 		};
-		graphs := ["embed_swapped", "embed_scaled_swapped", "embed_scaled"];
+		graphs := ["embed_swapped", "embed_scaled_swapped", "embed_scaled", "embed_mixed"];
 		each(i : graphs) {
 			variant := Session->New("data/vlm/phi3v/{$graphs[i]}.onnx", Cpu());
 			placed := TokenGenerator->New(decoder, variant, 1, 4, 0.0, 0, 1.0, 1.0, true);
 			started := placed->Start(marked, [features], positions);
-			if(i < 2) {
+			if(i <> 2) {
 				Report("{$graphs[i]}: rows in one another's places are refused", <>started);
 				Says("{$graphs[i]}: the reason", placed->GetError(), "order");
 			}

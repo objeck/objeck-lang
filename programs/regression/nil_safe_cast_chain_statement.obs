@@ -1,0 +1,86 @@
+#~
+A statement with a '?->' that casts its receiver and then what a call returns.
+
+'a->As(Dog)->Self()?->As(Dog)->Bark();' kept one cast for the receiver and the
+result, and obr refused the program when it was loaded ("Invalid bytecode").
+'a?->As(Dog)->Self()->As(Dog)->Kind();' put the second cast on the guard, and
+ran Animal's method on the Dog. Both worked where a value was used.
+~#
+
+class Animal {
+	New() {}
+	method : public : Self() ~ Animal { return @self; }
+	method : public : Kind() ~ Nil { NilSafeCastChainStatement->Note('a'); }
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+	method : public : Kind() ~ Nil { NilSafeCastChainStatement->Note('d'); }
+	method : public : Bark() ~ Nil { NilSafeCastChainStatement->Note('b'); }
+}
+
+class Cat from Animal {
+	New() { Parent(); }
+	method : public : Meow() ~ Nil { NilSafeCastChainStatement->Note('m'); }
+}
+
+class NilSafeCastChainStatement {
+	@log : static : String;
+	@failures : static : Int;
+
+	function : Note(mark : Char) ~ Nil {
+		@log->Append(mark);
+	}
+
+	function : Check(name : String, want : String) ~ Nil {
+		if(<>@log->Equals(want)) {
+			@failures += 1;
+			"FAIL: {$name}: '{$@log}', expected '{$want}'"->PrintLine();
+		};
+		@log := String->New();
+	}
+
+	function : Calls(a : Animal, bark : String, kind : String) ~ Nil {
+		a->As(Dog)->Self()?->As(Dog)->Bark();
+		Check("guard after the call", bark);
+
+		a?->As(Dog)->Self()->As(Dog)->Bark();
+		Check("guard before the cast", bark);
+
+		a?->As(Dog)->Self()->As(Dog)->Kind();
+		Check("the class of the second cast", kind);
+
+		a?->As(Dog)->Self()?->As(Dog)->Kind();
+		Check("both guards", kind);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@log := String->New();
+
+		for(i := 0; i < 100; i += 1;) {
+			Calls(Dog->New(), "b", "d");
+		};
+
+		# a Nil receiver: nothing runs
+		none : Animal := Nil;
+		none?->As(Dog)->Self()->As(Dog)->Bark();
+		Check("Nil receiver", "");
+
+		# the second cast is of what the call returns, and is guarded
+		dog : Animal := Dog->New();
+		dog?->As(Dog)->Self()->As(Cat)->Meow();
+		Check("a cast the result cannot take, guard before", "");
+		dog->As(Dog)->Self()?->As(Cat)->Meow();
+		Check("a cast the result cannot take, guard after", "");
+
+		# a receiver of another class is guarded where the '?->' comes first
+		cat : Animal := Cat->New();
+		cat?->As(Dog)->Self()->As(Dog)->Bark();
+		Check("a receiver of another class", "");
+
+		if(@failures > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: a cast of a call's result in a '?->' statement"->PrintLine();
+	}
+}

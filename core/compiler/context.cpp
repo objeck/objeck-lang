@@ -4548,7 +4548,7 @@ Method* ContextAnalyzer::DerivedLambdaFunction(std::vector<Method*>& alt_mthds)
       Type* alt_mthd_type = alt_mthd_types[0]->GetEntry()->GetType();
       const std::vector<Type*> func_params = alt_mthd_type->GetFunctionParameters();
       for(size_t i = 0; i < func_params.size(); ++i) {
-        inferred_type_params.push_back(ResolveGenericType(func_params[i], lambda_inferred_call, alt_mthd->GetClass(), nullptr));
+        inferred_type_params.push_back(LambdaParameterType(func_params[i], lambda_inferred_call, alt_mthd->GetClass(), nullptr));
       }
       // set return
       Type* inferred_type_rtrn = ResolveGenericType(alt_mthd_type->GetFunctionReturn(), lambda_inferred_call, alt_mthd->GetClass(), nullptr);
@@ -4594,7 +4594,7 @@ LibraryMethod*ContextAnalyzer::DerivedLambdaFunction(std::vector<LibraryMethod*>
       Type* alt_mthd_type = alt_mthd_types[0];
       const std::vector<Type*> func_params = alt_mthd_type->GetFunctionParameters();
       for(size_t i = 0; i < func_params.size(); ++i) {
-        inferred_type_params.push_back(ResolveGenericType(func_params[i], lambda_inferred_call, NULL, alt_mthd->GetLibraryClass()));
+        inferred_type_params.push_back(LambdaParameterType(func_params[i], lambda_inferred_call, nullptr, alt_mthd->GetLibraryClass()));
       }
       // set return
       Type* inferred_type_rtrn = ResolveGenericType(alt_mthd_type->GetFunctionReturn(), lambda_inferred_call, NULL, alt_mthd->GetLibraryClass());
@@ -4629,6 +4629,58 @@ LibraryMethod*ContextAnalyzer::DerivedLambdaFunction(std::vector<LibraryMethod*>
   }
 
   return nullptr;
+}
+
+/****************************
+ * The type of a parameter of a lambda written without types, from the declared
+ * parameter of the function the method takes. A bounded class parameter's
+ * declaration reads as its bound once its class has been analyzed, so a
+ * '(T) ~ Bool' of a 'Shelf<T : Animal>' declared above the caller typed the
+ * lambda's parameter as Animal on a 'Shelf<Dog>', and a Dog's method was refused
+ * in the body. It is the receiver's type argument, as it is where the generic
+ * class is declared below the caller.
+ ****************************/
+Type* ContextAnalyzer::LambdaParameterType(Type* type, MethodCall* method_call, Class* klass, LibraryClass* lib_klass)
+{
+  Type* mapped = ResolveGenericType(type, method_call, klass, lib_klass);
+  if(mapped != type || !type || type->GetType() != CLASS_TYPE || type->GetClassGeneric().empty()) {
+    return mapped;
+  }
+
+  const int index = klass ? klass->GenericIndex(type->GetClassGeneric()) : (lib_klass ? lib_klass->GenericIndex(type->GetClassGeneric()) : -1);
+  if(index < 0) {
+    return mapped;
+  }
+
+  // the receiver's type arguments; those written after the call are the method's own
+  std::vector<Type*> arguments;
+  if(CastReceiverType(method_call)) {
+    arguments = CastReceiverType(method_call)->GetGenerics();
+  }
+  else if(method_call->GetEntry() && method_call->GetEntry()->GetType()) {
+    arguments = method_call->GetEntry()->GetType()->GetGenerics();
+  }
+  else if(method_call->GetVariable() && method_call->GetVariable()->GetEntry() && method_call->GetVariable()->GetEntry()->GetType()) {
+    arguments = method_call->GetVariable()->GetEntry()->GetType()->GetGenerics();
+  }
+  else if(method_call->GetCallType() == NEW_INST_CALL) {
+    arguments = GetConcreteTypes(method_call);
+  }
+  else {
+    arguments = method_call->GetReceiverGenerics();
+  }
+
+  if(index >= (int)arguments.size() || !arguments[index]) {
+    return mapped;
+  }
+
+  Type* concrete_type = TypeFactory::Instance()->MakeType(arguments[index]);
+  concrete_type->SetDimension(type->GetDimension());
+  concrete_type = InCallerScope(concrete_type);
+  concrete_type->SetScopeGeneric(TypeParameterName(arguments[index]));
+  concrete_type->SetClassGeneric(L"");
+  ResolveClassEnumType(concrete_type);
+  return concrete_type;
 }
 
 /****************************
@@ -6320,14 +6372,16 @@ void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int dep
   key->SetEvalType(asked, true);
 }
 
-void ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int depth)
+bool ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int depth)
 {
   if(!asked || asked->GetType() != CLASS_TYPE || !ChoiceFor(asked, expression)) {
-    return;
+    return false;
   }
   if(ChoiceConverts(asked, expression, nullptr) && (ChoiceChanges(expression) || !ChoiceFits(asked, expression, nullptr))) {
     ApplyChoice(asked, expression, depth);
+    return true;
   }
+  return false;
 }
 
 // A '??' whose receiver is not of the class asked for as it stands, and may be an object of it: 'r : Readable
@@ -6361,9 +6415,18 @@ void ContextAnalyzer::GiveDefaultOfChoiceKey(Type* asked, Expression* key, const
   if(!TypeParameterName(ReceiverType(choice)).empty() || !TypeParameterName(asked, asked_declared_here).empty()) {
     return;
   }
-  if(choice.first || (choice.first_key && choices.find(choice.first_key) != choices.end()) || choice.first_given ||
+  if(choice.first || choice.first_given ||
      choice.second_type->GetType() != CLASS_TYPE || !ChoiceConverts(asked, choice.second, choice.second_type)) {
     return;
+  }
+
+  // 'named ?? named2 ?? other': the receiver is a '??' itself, and its default is given to the class asked
+  // for as this one's is. With '(c ? a : b) ?? other' the receiver's two values keep the first one's class
+  if(choice.first_key && choices.find(choice.first_key) != choices.end()) {
+    if(choice.first_key->GetExpressionType() != METHOD_CALL_EXPR) {
+      return;
+    }
+    GiveDefaultOfChoiceKey(asked, choice.first_key, depth + 1);
   }
 
   if(choice.converted || choice.second_given) {
@@ -8822,23 +8885,28 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
             continue;
           }
         }
-        std::wstring bound_name;
+        // (every bound of 'U : Named & Aged': a value that is Named and not Aged
+        // counted as taken, and the second bound's 'Pick(NameOnly)' was not
+        // looked at. A library's method says its first bound only)
+        std::vector<std::wstring> bound_names;
         if(!param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0) {
           if(owners[i]) {
             std::map<std::wstring, std::vector<std::wstring> >::const_iterator found = owners[i]->GetGenericBounds().find(param->GetMethodGeneric());
-            if(found != owners[i]->GetGenericBounds().end() && !found->second.empty()) {
-              bound_name = found->second[0];
+            if(found != owners[i]->GetGenericBounds().end()) {
+              bound_names = found->second;
             }
           }
           else if(param->GetName() != param->GetMethodGeneric()) {
-            bound_name = param->GetName();
+            bound_names.push_back(param->GetName());
           }
         }
-        if(bound_name.empty() || bound_name == L"System.Base" || bound_name == L"Base") {
-          continue;
+        for(size_t k = 0; fits && k < bound_names.size(); ++k) {
+          if(bound_names[k].empty() || bound_names[k] == L"System.Base" || bound_names[k] == L"Base") {
+            continue;
+          }
+          Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, bound_names[k]);
+          fits = ArgumentMayFit(bound, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
         }
-        Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, bound_name);
-        fits = ArgumentMayFit(bound, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
         continue;
       }
       fits = ArgumentMayFit(param, argument, IsScalar(arguments[j]) ? 0 : argument->GetDimension(), arguments[j], klass);
@@ -19175,15 +19243,58 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
   }
 
   if(from_class == to_klass && from_lib_class == to_lib_klass) {
+    // '[dog, no ? pup : dog]' is a Dog[] whose second element is still converted to a Puppy
+    WidenLiteralChoices(left, expression, depth + 1);
     return;
   }
 
   const std::wstring to_name = to_klass ? to_klass->GetName() : to_lib_klass->GetName();
   if(ArrayLiteralFits(expression, to_name, depth + 1, left)) {
+    WidenLiteralChoices(left, expression, depth + 1);
     return;
   }
 
   ProcessError(expression, ArrayElementMessage(from_type->GetName(), left->GetName()));
+}
+
+/****************************
+ * An element of an array literal that is a '?:' or a '??' is given to the class
+ * of the array asked for, as one given to a variable of that class is:
+ * 'a : Dog[] := [no ? pup : dog]' converted the Dog to a Puppy, the first
+ * value's class, and ended with "Invalid object cast".
+ ****************************/
+void ContextAnalyzer::WidenLiteralChoices(Type* left, Expression* expression, const int depth)
+{
+  if(!left || !expression || expression->GetExpressionType() != STAT_ARY_EXPR) {
+    return;
+  }
+
+  StaticArray* array = static_cast<StaticArray*>(expression);
+  ExpressionList* all = array->GetAllElements();
+  if(!all) {
+    return;
+  }
+
+  // (the elements of the rows too, for a literal of more than one dimension)
+  Type* element = TypeFactory::Instance()->MakeType(left);
+  element->SetDimension(0);
+  const std::vector<Expression*> values = all->GetExpressions();
+  bool converted = false;
+  for(size_t i = 0; i < values.size(); ++i) {
+    converted = WidenChoice(element, values[i], depth + 1) || converted;
+  }
+
+  // The literal is built in a hidden local of its first value's class, 'Puppy[]', and what is converted
+  // here is stored there too: 'obr' refused the program ("an object stored to an array of another class").
+  // The local and the literal are of the class asked for. A Base[], of a mix, holds anything already
+  SymbolEntry* entry = array->IsDynamic() ? array->GetDynamicEntry() : nullptr;
+  if(converted && entry && entry->GetType()->GetType() == CLASS_TYPE && entry->GetType()->GetDimension() == 1 &&
+     entry->GetType()->GetName() != L"System.Base" && !array->GetIndices()) {
+    Type* made = TypeFactory::Instance()->MakeType(element);
+    made->SetDimension(1);
+    entry->SetType(made);
+    array->SetEvalType(made, false);
+  }
 }
 
 /****************************

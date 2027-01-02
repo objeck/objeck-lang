@@ -39,6 +39,8 @@ class Test {
 		Dangling();
 		Reviews();
 		Sentences();
+		BeforeNouns();
+		WhatIsMeant();
 
 		if(<>@ok) {
 			Runtime->Exit(1);
@@ -135,8 +137,8 @@ class Test {
 		Kept("Wait 30s before retrying.");
 		Kept("Mix the concentrate at 1:10.");
 		Kept("Total: 12\u202F500 units.");
-		# a known limit, in the class's documentation
-		Reads("Duration: 09:00 (mm:ss).", "Duration: nine o'clock (mm:ss).");
+		# a duration is not a time of day
+		Kept("Duration: 09:00 (mm:ss).");
 		Kept("Dressing: $5\nthousand island dressing");
 		Reads("She said, \"Bring pens, paper, etc.\" Then she left.",
 			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
@@ -187,8 +189,50 @@ class Test {
 		Reads("Select No. 5 minutes later, you\u2019ll get a confirmation.",
 			"Select No. five minutes later, you\u2019ll get a confirmation.");
 		Reads("> No. 5 rooms are still available.", "> No. five rooms are still available.");
-		# which currency's cents is not said: in docs/BACKLOG.md
-		Reads("US fee: $0.50, EU fee: \u20AC0.50.", "US fee: fifty cents, EU fee: fifty cents.");
+		# the euro's cents are said to be its where there are dollars too
+		Reads("US fee: $0.50, EU fee: \u20AC0.50.", "US fee: fifty cents, EU fee: fifty euro cents.");
+	}
+
+	# after "a" or "an" an amount or a measure says what kind the word after it is
+	function : BeforeNouns() ~ Nil {
+		Reads("a $5 government contract", "a five dollar government contract");
+		Reads("an $8 monthly fee.", "an eight dollar monthly fee.");
+		Reads("a $500 million loss.", "a five hundred million dollar loss.");
+		Reads("a $0.50 surcharge", "a fifty cent surcharge");
+		Reads("a $1.01 fee", "a one dollar and one cent fee");
+		Reads("a \u00A32.50 stamp", "a two pound and fifty pence stamp");
+		# no noun follows
+		Reads("a $5 million to the city", "a five million dollars to the city");
+		Reads("a 10 kg bag", "a ten kilogram bag");
+		Reads("a 100 mph wind, an 8km walk.", "a one hundred mile per hour wind, an eight kilometer walk.");
+		Reads("a 10 kg of rice", "a ten kilograms of rice");
+		Reads("It weighs 10 kg empty.", "It weighs ten kilograms empty.");
+		# the currency said once, after the words that describe the money
+		Kept("$5 fresh dollars");
+		Kept("$5 crisp clean dollars.");
+		Kept("$5 fresh US dollars");
+		Reads("$5 buys dollars", "five dollars buys dollars");
+		Reads("$5 per dollar", "five dollars per dollar");
+	}
+
+	# what the words around a number say it is
+	function : WhatIsMeant() ~ Nil {
+		Kept("Runtime: 01:30.");
+		Kept("The clip runs 02:15 (mm:ss).");
+		Kept("It lasted 00:45 minutes.");
+		Kept("A duration of 03:20");
+		Reads("At 09:00 we left.", "At nine o'clock we left.");
+		Reads("\u20AC0.50 a cup.", "fifty cents a cup.");
+		Kept("All amounts are in Canadian dollars. Shipping is $7.");
+		Reads("Prices are in dollars. The fee is $5.", "Prices are in dollars. The fee is five dollars.");
+		Reads("a 5 pm resolution", "a five pm resolution");
+		Reads("A resolution of 5 pm.", "A resolution of five pm.");
+		Reads("a 5 pm meeting", "a five p.m. meeting");
+		# "The price 1.250 rub.", "The price 1.250 dinar" and "price 1.250 yuan", in their letters
+		Kept("\u0426\u0435\u043D\u0430 1.250 \u0440\u0443\u0431.");
+		Kept("\u0627\u0644\u0633\u0639\u0631 1.250 \u062F\u064A\u0646\u0627\u0631");
+		Kept("\u4EF7\u683C 1.250 \u5143");
+		Reads("At (exactly) 5 am I\u2014like the rest\u2014left.", "At (exactly) five a.m. I\u2014like the rest\u2014left.");
 	}
 
 	# a sentence whose numbers may share a scale, or whose dash may be a range's, keeps them
@@ -224,7 +268,7 @@ class Test {
 		Reads("Total (USD): $500.00.", "Total (USD): five hundred dollars.");
 		Reads("The U.S. dollar rose by $5 and 2 cents.", "The U.S. dollar rose by five dollars and two cents.");
 		Reads("Pay \u00A35 or \u20AC6, not 10 pesos.", "Pay five pounds or six euros, not ten pesos.");
-		Reads("Prices are in MXN. The fee is $5.", "Prices are in MXN. The fee is five dollars.");
+		Kept("Prices are in MXN. The fee is $5.");
 		Reads("Tickets are $5, $10 and $20.", "Tickets are five dollars, ten dollars and twenty dollars.");
 		Reads("It is 5 km to the shop.", "It is five kilometers to the shop.");
 
@@ -355,7 +399,7 @@ class Test {
 			"a five dollars buys lunch, a five dollars to him, the five dollar bill, five dollars fee");
 		Reads("a $5, bill me. Plan A $5 fee", "a five dollars, bill me. Plan A five dollars fee");
 		Reads("a $5\nbill and a\n$5 fee", "a five dollars\nbill and a\nfive dollars fee");
-		Reads("a $5.50 fee", "a five dollars and fifty cents fee");
+		Reads("a $5.50 fee", "a five dollar and fifty cent fee");
 		# the currency written after the amount too is said once, as written
 		Reads("$5 million dollars.", "five million dollars.");
 		Reads("$1 dollar and $5 dollars.", "one dollar and five dollars.");

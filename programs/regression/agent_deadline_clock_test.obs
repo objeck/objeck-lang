@@ -37,6 +37,35 @@ class Spinner implements AgentCancelableHandler {
   }
 }
 
+# a model that takes a while to say what it is, as LocalTextModel does the first time it hashes its
+# files, and notes the time it is then given to answer
+class SlowToSay from AiModel {
+  @given : Int;
+
+  New() {
+    Parent();
+    @given := -1;
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : GetSettings() ~ String {
+    Thread->Sleep(1500);
+    return Nil;
+  }
+
+  method : public : Given() ~ Int {
+    return @given;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @given := GetDeadlineMs();
+    return AiReply->Say("done");
+  }
+}
+
 class AgentDeadlineClockTest {
   @failures : static : Int;
   @handler_ms : static : Int;
@@ -116,10 +145,26 @@ class AgentDeadlineClockTest {
     Check("the time the result reports is the time that passed", result->GetElapsedMs() >= 400 & result->GetElapsedMs() <= took + 1);
   }
 
+  function : TestIdentification() ~ Nil {
+    "a model that takes 1.5 s to say what it is, in a run with a log:"->PrintLine();
+    model := SlowToSay->New();
+    agent := Agent->New(model, ToolRegistry->New());
+    agent->SetBudget(AgentBudget->New()->SetModelCallMs(5000));
+    agent->SetLog(AiLog->New());
+    result := agent->Run("go");
+    given := model->Given();
+    if(given > 3700) {
+      "  the call was given {$given} ms of its 5000"->ErrorLine();
+    };
+    Check("the run completed", result->IsCompleted());
+    Check("the time it took to say so is part of the call's time", given > 0 & given <= 3700);
+  }
+
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
     TestToken();
     TestRun();
+    TestIdentification();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s)"->PrintLine();

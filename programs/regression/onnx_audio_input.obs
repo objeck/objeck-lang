@@ -86,6 +86,7 @@ class OnnxAudioInput {
 		Window(encoder);
 		Overlapped();
 		Padded();
+		Segmented(encoder);
 		Refusals();
 		Closed();
 
@@ -337,6 +338,87 @@ class OnnxAudioInput {
 		each(i : samples) {
 			wav[header->Size() + i] := samples[i]->As(Byte);
 		};
+		return wav;
+	}
+
+	# a WAV file may hold its samples in a LIST of type 'wavl': 'data' chunks, and 'slnt' chunks
+	# that stand for silence. The samples of hi.wav are cut after the first half second, and a
+	# second of silence is put between the two: the encoder hears two empty slots there
+	function : Segmented(encoder : Session) ~ Nil {
+		wav := Read("hi.wav");
+		head := Byte->New[16000];
+		Runtime->Copy(head, 0, wav, 44, 16000);
+		tail := Byte->New[48000];
+		Runtime->Copy(tail, 0, wav, 16044, 48000);
+
+		audio := AudioInput->New(Wavl(Join(Join(Chunk("data", head), Chunk("slnt", Count(16000))), Chunk("data", tail))));
+		Report("a segmented WAV file opens", audio->IsOpen());
+		Report("segmented: the samples, the silent ones too", audio->GetSampleCount() = 48000);
+		Report("segmented: three seconds", audio->GetDurationMs() = 3000);
+		Same("segmented: heard with its silence", Heard(encoder, audio->Features(0, 80)), "72,0,0,105,33");
+		audio->Close();
+
+		whole := AudioInput->New(Wavl(Join(Chunk("data", head), Chunk("data", tail))));
+		Same("segmented: two 'data' chunks and no silence", Heard(encoder, whole->Features(0, 80)), "72,105,33");
+		whole->Close();
+
+		Refused("a silence chunk too short", AudioInput->New(Wavl(Chunk("slnt", Byte->New[2]))), "'slnt' chunk");
+		Refused("an empty list of segments", AudioInput->New(Wavl(Chunk("data", Byte->New[0]))), "no samples");
+		Refused("half a frame in a segment", AudioInput->New(Wavl(Chunk("data", Byte->New[3]))), "whole number of");
+		# an hour of silence in a few bytes
+		Refused("far more silence than the file can hold", AudioInput->New(Wavl(Chunk("slnt", Count(57600000)))),
+			"far more than such a file can");
+		Refused("silence past four hours", AudioInput->New(Wavl(Chunk("slnt", Count(4294967280)))), "longer than 4 hours");
+	}
+
+	# a 32 bit count, low byte first
+	function : Count(value : Int) ~ Byte[] {
+		bytes := Byte->New[4];
+		rest := value;
+		each(i : 4) {
+			bytes[i] := (rest % 256)->As(Byte);
+			rest /= 256;
+		};
+		return bytes;
+	}
+
+	# a name, the size of 'body' and 'body', which is of even size but where it is refused
+	function : Chunk(name : String, body : Byte[]) ~ Byte[] {
+		chunk := Byte->New[8 + body->Size() + body->Size() % 2];
+		each(i : 4) {
+			chunk[i] := name->Get(i)->As(Byte);
+		};
+		size := Count(body->Size());
+		Runtime->Copy(chunk, 4, size, 0, 4);
+		Runtime->Copy(chunk, 8, body, 0, body->Size());
+		return chunk;
+	}
+
+	function : Join(first : Byte[], second : Byte[]) ~ Byte[] {
+		both := Byte->New[first->Size() + second->Size()];
+		Runtime->Copy(both, 0, first, 0, first->Size());
+		Runtime->Copy(both, first->Size(), second, 0, second->Size());
+		return both;
+	}
+
+	# a WAV file of 16-bit mono samples at 16 kHz, held in a 'wavl' list of 'chunks'
+	function : Wavl(chunks : Byte[]) ~ Byte[] {
+		length := 4 + chunks->Size();
+
+		wav := Byte->New[44 + length];
+		# the fmt chunk of hi.wav, and what is before it
+		header := Read("hi.wav");
+		Runtime->Copy(wav, 0, header, 0, 36);
+		riff := Count(36 + length);
+		Runtime->Copy(wav, 4, riff, 0, 4);
+		list := "LIST"->ToByteArray();
+		Runtime->Copy(wav, 36, list, 0, 4);
+		size := Count(length);
+		Runtime->Copy(wav, 40, size, 0, 4);
+		kind := "wavl"->ToByteArray();
+		Runtime->Copy(wav, 44, kind, 0, 4);
+
+		Runtime->Copy(wav, 48, chunks, 0, chunks->Size());
 		return wav;
 	}
 

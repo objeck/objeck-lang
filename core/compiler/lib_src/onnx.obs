@@ -86,6 +86,7 @@ bundle API.Onnx {
 		@fn_onnx_get_provider_names : static : String;
 		@fn_onnx_get_default_provider : static : String;
 		@fn_onnx_has_provider : static : String;
+		@fn_onnx_same_file : static : String;
 		#~
 		Gets available ONNX execution providers (e.g., "DML", "CUDA", "CPU")
 		@return array of provider name strings
@@ -137,6 +138,26 @@ bundle API.Onnx {
 			lib_lock := Proxy->Lock();
 			critical(lib_lock) { if(@fn_onnx_has_provider = Nil) { @fn_onnx_has_provider := "onnx_has_provider"; }; };
 			Proxy->GetDllProxy()->CallFunction(@fn_onnx_has_provider, array_args);
+
+			value := array_args[0]->As(IntRef);
+			return value->Get() <> 0;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether two paths name one file, whatever the links and the spelling; false when either
+		# is not there
+		function : IsSameFile(left : String, right : String) ~ Bool {
+			array_args := Base->New[3];
+			array_args[0] := IntRef->New();
+			array_args[1] := left;
+			array_args[2] := right;
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_same_file = Nil) { @fn_onnx_same_file := "onnx_same_file"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_same_file, array_args);
 
 			value := array_args[0]->As(IntRef);
 			return value->Get() <> 0;
@@ -3392,7 +3413,7 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		# model is run once for each face and the outputs are stacked, face by row
 		method : public : RunImage(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
 				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
-			return RunPicture(image, settings, factors, alignment, Nil, input_name, output_names, placed);
+			return RunPicture(image, settings, factors, alignment, Nil, -1, input_name, output_names, placed);
 		}
 
 		#~
@@ -3400,20 +3421,22 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		~#
 		# The same, the model shown one person's part of the picture, which the native side
 		# samples from it. 'region' goes in as the person's box, the padding and whether it is the
-		# whole picture, and comes out as where that part lies and the picture's size
+		# whole picture, and comes out as where that part lies and the picture's size. 'dataset'
+		# is the dataset_index a ViTPose++ graph takes beside the picture, or -1
 		method : public : RunRegion(image : Byte[], settings : Int[], factors : Float[], region : Float[],
-				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
-			return RunPicture(image, settings, factors, Float->New[0], region, input_name, output_names, placed);
+				dataset : Int, input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+			return RunPicture(image, settings, factors, Float->New[0], region, dataset, input_name, output_names, placed);
 		}
 
 		method : private : RunPicture(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
-				region : Float[], input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+				region : Float[], dataset : Int, input_name : String, output_names : String[],
+				placed : Float[]) ~ Vector<Tensor> {
 			if(@session = 0) {
 				">>> ONNX: run on a session that is not open. <<<"->ErrorLine();
 				return Nil;
 			};
 
-			array_args := Base->New[10];
+			array_args := Base->New[11];
 			array_args[0] := Nil;
 			array_args[1] := IntRef->New(@session);
 			array_args[2] := ByteArrayRef->New(image);
@@ -3426,6 +3449,7 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			if(region <> Nil) {
 				array_args[9] := FloatArrayRef->New(region);
 			};
+			array_args[10] := IntRef->New(dataset);
 
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
 			lib_lock := Proxy->Lock();

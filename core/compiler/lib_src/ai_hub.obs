@@ -512,19 +512,33 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		# what the cache holds of this commit, for ModelCache: each file of the call with its
 		# size and SHA-256
 		method : Manifest(repo : String, commit : String, files : String[], hashes : String[]) ~ Nil {
-			snapshot := Join(Join(RepoDir(@cache_dir, repo), "snapshots"), commit);
+			repo_dir := RepoDir(@cache_dir, repo);
+			snapshot := Join(Join(repo_dir, "snapshots"), commit);
+			recorded := HubManifest->Read(HubManifest->PathOf(repo_dir, commit));
 			sizes := Int->New[files->Size()];
 			digests := String->New[files->Size()];
+			blobs := String->New[files->Size()];
 			each(i : files) {
 				target := Join(snapshot, files[i]);
 				sizes[i] := File->Size(target);
-				# a large file was held to its SHA-256; one held to a blob id is hashed here
-				digests[i] := hashes[i]->Size() = 64 ? hashes[i] : HashOf(target, "sha256");
+				# a large file was held to its SHA-256. One held to a blob id is hashed here, the
+				# once: the manifest keeps the blob id beside the SHA-256, and what has that blob id
+				# and that size is the same file
+				if(hashes[i]->Size() = 64) {
+					digests[i] := hashes[i];
+				}
+				else {
+					blobs[i] := hashes[i];
+					digests[i] := HubManifest->Known(recorded, files[i], sizes[i], hashes[i]);
+					if(digests[i] = Nil) {
+						digests[i] := HashOf(target, "sha256");
+					};
+				};
 				if(digests[i] = Nil) {
 					return;
 				};
 			};
-			HubManifest->Record(@cache_dir, repo, commit, GetLicense(), files, sizes, digests, @lock_wait);
+			HubManifest->Record(@cache_dir, repo, commit, GetLicense(), files, sizes, digests, blobs, @lock_wait);
 		}
 
 		# the files of a call once more, since one may have changed while the others were
@@ -1766,6 +1780,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 	# beside the snapshots so that their layout stays huggingface_hub's:
 	# {"version": 1, "repo": ..., "commit": ..., "license": ...,
 	#  "files": [{"path": ..., "size": ..., "sha256": ...}]}
+	# A file the Hub gave only a git blob id for has it too, as "blob"
 	# HubClient and ModelStore write it; ModelCache reads it
 	class HubManifest {
 		function : PathOf(repo_dir : String, commit : String) ~ String {
@@ -1848,14 +1863,43 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			return entry;
 		}
 
+		# the SHA-256 the manifest has for the file at this path with this size and blob id; Nil
+		# when it has none
+		function : Known(manifest : JsonElement, path : String, size : Int, blob : String) ~ String {
+			if(manifest = Nil) {
+				return Nil;
+			};
+			files := manifest->Get("files");
+			for(i := 0; i < files->Size(); i += 1;) {
+				entry := files->Get(i);
+				if(entry->Get("path")->GetString()->Equals(path)) {
+					named := entry->Get("blob");
+					if(named = Nil | named->GetType() <> JsonElement->JsonType->STRING) {
+						return Nil;
+					};
+					if(entry->Get("size")->GetInt() <> size | <>named->GetString()->Equals(blob)) {
+						return Nil;
+					};
+					return entry->Get("sha256")->GetString();
+				};
+			};
+			return Nil;
+		}
+
 		# adds these files to a snapshot's manifest, replacing those of the same path; one that
 		# is damaged is written anew. Best effort: a cache that cannot be written keeps none
 		function : Record(cache_dir : String, repo : String, commit : String, license : String,
 				paths : String[], sizes : Int[], hashes : String[], wait : Int) ~ Nil {
+			Record(cache_dir, repo, commit, license, paths, sizes, hashes, Nil, wait);
+		}
+
+		# the same, with the blob id of each file that has one
+		function : Record(cache_dir : String, repo : String, commit : String, license : String,
+				paths : String[], sizes : Int[], hashes : String[], blobs : String[], wait : Int) ~ Nil {
 			repo_dir := HubClient->RepoDir(cache_dir, repo);
 			path := PathOf(repo_dir, commit);
 			# nothing to write, and no lock to take
-			if(Merged(path, repo, commit, license, paths, sizes, hashes) = Nil) {
+			if(Merged(path, repo, commit, license, paths, sizes, hashes, blobs) = Nil) {
 				return;
 			};
 
@@ -1865,7 +1909,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				return;
 			};
 			# read again with the lock held: another call may have added files
-			text := Merged(path, repo, commit, license, paths, sizes, hashes);
+			text := Merged(path, repo, commit, license, paths, sizes, hashes, blobs);
 			if(text <> Nil) {
 				HubClient->WriteText(path, text);
 			};
@@ -1874,7 +1918,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 
 		# the manifest's text with these files in it; Nil when it says all of it already
 		function : Merged(path : String, repo : String, commit : String, license : String,
-				paths : String[], sizes : Int[], hashes : String[]) ~ String {
+				paths : String[], sizes : Int[], hashes : String[], blobs : String[]) ~ String {
 			old := Read(path);
 			entries := Map->New()<String, JsonElement>;
 			named := license;
@@ -1890,7 +1934,23 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				};
 			};
 			each(i : paths) {
-				entries->Insert(paths[i], Entry(paths[i], sizes[i], hashes[i]));
+				blob : String;
+				blob := Nil;
+				if(blobs <> Nil) {
+					blob := blobs[i];
+				};
+				# a caller with no blob id, as ModelStore is, leaves the entry of the same bytes
+				was := entries->Find(paths[i]);
+				if(blob = Nil & was <> Nil) {
+					if(was->Get("size")->GetInt() = sizes[i] & was->Get("sha256")->GetString()->Equals(hashes[i])) {
+						continue;
+					};
+				};
+				entry := Entry(paths[i], sizes[i], hashes[i]);
+				if(blob <> Nil) {
+					entry->Insert("blob", blob);
+				};
+				entries->Insert(paths[i], entry);
 			};
 
 			root := JsonElement->New(JsonElement->JsonType->OBJECT);

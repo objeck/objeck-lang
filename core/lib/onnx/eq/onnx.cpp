@@ -255,6 +255,35 @@ extern "C" {
       APITools_SetIntValue(context, 0, ep_is_available(normalize_ep(UnicodeToBytes(name))) ? 1 : 0);
    }
 
+   // Whether two paths name one file: a link to it and another spelling of its name are
+   // the same file. Slot 0 is set to 1 or 0; 0 also when either path is not there.
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_same_file(VMContext& context) {
+      const wchar_t* left = APITools_GetStringValue(context, 1);
+      const wchar_t* right = APITools_GetStringValue(context, 2);
+      APITOOLS_ARGS_OK;
+      int same = 0;
+      if(left && right) {
+         try {
+#ifdef _WIN32
+            const std::filesystem::path first(left);
+            const std::filesystem::path second(right);
+#else
+            const std::filesystem::path first(UnicodeToBytes(left));
+            const std::filesystem::path second(UnicodeToBytes(right));
+#endif
+            std::error_code error;
+            same = std::filesystem::equivalent(first, second, error) && !error ? 1 : 0;
+         }
+         catch(const std::exception&) {
+            same = 0;
+         }
+      }
+      APITools_SetIntValue(context, 0, same);
+   }
+
    // why a session was not created, for the caller to read back in its fifth argument
    static void session_refused(VMContext& context, const std::string& reason) {
       if(APITools_GetArgumentCount(context) > 4) {

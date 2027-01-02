@@ -2,6 +2,21 @@
 
 All notable changes to Objeck will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.**
+  On a `Shelf<Dog>` of `Shelf<T : Animal>`, `\(d) => d->Barks()` was "Undefined function/method call".
+- **AI logs hide less of a link.** `pageToken`, `nextPageToken`, `syncToken`, `continuationToken`, `sort_key`, a
+  `code` under 8 characters and a placeholder such as `YOUR_API_KEY` are written as they are. A call whose reply
+  held such a link could not be replayed.
+
+### Fixed
+
+- Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 135 to
+  122 rows.
+
 ## [v2026.12.1] - 2027-01-01
 
 ### Highlights

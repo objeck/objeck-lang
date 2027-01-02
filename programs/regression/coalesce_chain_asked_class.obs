@@ -1,0 +1,65 @@
+#~
+# A chain of '??' given where a class its receivers are not of is asked for:
+# each default is given to that class, as the default of one '??' is. It was
+# converted to the receiver's class first, so 'r : Readable := named ?? named2
+# ?? spare' ended with "Invalid object cast" when the last default was taken and
+# was no Named, and was refused where that default's class is no Named.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+interface Readable {
+	method : virtual : public : Read() ~ String;
+}
+
+class Both implements Named, Readable {
+	New() {}
+	method : public : Label() ~ String { return "both"; }
+	method : public : Read() ~ String { return "both"; }
+}
+
+class Reader implements Readable {
+	New() {}
+	method : public : Read() ~ String { return "reader"; }
+}
+
+class CoalesceChainAskedClass {
+	function : Main(args : String[]) ~ Nil {
+		reader := Reader->New();
+		spare : Readable := reader;
+		full : Named := Both->New();
+		none : Named;
+
+		first : Readable := none ?? none ?? spare;
+		Check("interface default", first->Read(), "reader");
+
+		second : Readable := none ?? none ?? reader;
+		Check("class default", second->Read(), "reader");
+
+		first := full ?? none ?? reader;
+		Check("first receiver", first->Read(), "both");
+
+		first := none ?? full ?? reader;
+		Check("second receiver", first->Read(), "both");
+
+		first := none ?? none ?? none ?? spare;
+		Check("longer chain", first->Read(), "reader");
+
+		Check("returned", Give(none, none, spare)->Read(), "reader");
+
+		"PASS"->PrintLine();
+	}
+
+	function : Give(named : Named, named2 : Named, spare : Readable) ~ Readable {
+		return named ?? named2 ?? spare;
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

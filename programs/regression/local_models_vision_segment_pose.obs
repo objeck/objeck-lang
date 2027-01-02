@@ -909,7 +909,38 @@ class LocalModelsVisionSegmentPose {
 			none->Close();
 		};
 
-		# ViTPose++ picks an expert with a second input, which nothing gives it
+		# ViTPose++ picks an expert with a second input, "dataset_index" of the description.
+		# zero.json's 0 reads this graph as the ViTPose export; objeck_model.json's 1 halves its
+		# heatmaps, so the scores say which number the graph was given
+		zero := PoseEstimator->New("data/vision/segment_pose/vitpose_dataset", Cpu("zero.json"));
+		zero_problem := zero->GetError();
+		Report("a ViTPose++ export opens with its dataset_index: {$zero_problem}", zero->IsOpen());
+		one := PoseEstimator->New("data/vision/segment_pose/vitpose_dataset", Cpu(Nil));
+		Report("and with its own description's", one->IsOpen());
+		if(zero->IsOpen() & one->IsOpen()) {
+			of_zero := zero->Estimate(bytes, inside);
+			SamePose("dataset 0", of_zero, "pose_inside");
+			of_one := one->Estimate(bytes, inside);
+			Report("dataset 1 gives a pose", of_one <> Nil);
+			if(of_zero <> Nil & of_one <> Nil) {
+				whole_points := of_zero->GetKeypoints();
+				half_points := of_one->GetKeypoints();
+				Near("dataset 1 is the number the graph was given", half_points[0]->GetScore(),
+					whole_points[0]->GetScore() / 2.0, 0.0001);
+			};
+		};
+		zero->Close();
+		one->Close();
+		worded := PoseEstimator->New("data/vision/segment_pose/vitpose_dataset", Cpu("word.json"));
+		Report("a dataset_index that is no number does not open", <>worded->IsOpen());
+		Says("saying so", worded->GetError(), "dataset_index");
+		worded->Close();
+		unasked := Estimator("heat_dataset_none.json");
+		Report("a graph that takes no dataset_index refuses one", <>unasked->IsOpen());
+		Says("saying that", unasked->GetError(), "takes none");
+		unasked->Close();
+
+		# without the setting nothing says which
 		plus := PoseEstimator->New("data/vision/segment_pose/vitpose_plus", Cpu(Nil));
 		Report("a ViTPose++ export does not open", <>plus->IsOpen());
 		Says("its second input is named", plus->GetError(), "dataset_index");
@@ -970,11 +1001,11 @@ class LocalModelsVisionSegmentPose {
 		estimator->Close();
 	}
 
-	# Scores are compared as the reference compares them: resized in their own type. In FP16 the
-	# two classes stay equal half way across the grid, and the earlier one wins
+	# Scores are compared as the reference compares them: resized in their own type. In FP16 and
+	# BF16 the two classes stay equal half way across the grid, and the earlier one wins
 	function : Narrow() ~ Nil {
-		names := ["seg_fp16", "seg_fp32_tie"];
-		turns := [16, 8];
+		names := ["seg_fp16", "seg_bf16", "seg_fp32_tie"];
+		turns := [16, 16, 8];
 		each(i : names) {
 			name := names[i];
 			mask := Mask("{$name}.json", "quadrants");

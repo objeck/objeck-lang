@@ -11,7 +11,9 @@
  *
  * The steps, each one restating a reference so that the numbers agree:
  *   WAV          RIFF/WAVE with integer PCM of 8, 16, 24 or 32 bits, IEEE
- *                float of 32 or 64 bits, plain or WAVE_FORMAT_EXTENSIBLE
+ *                float of 32 or 64 bits, plain or WAVE_FORMAT_EXTENSIBLE; the
+ *                samples in a 'data' chunk, or in a LIST of type 'wavl' whose
+ *                'data' chunks are sound and whose 'slnt' chunks are silence
  *   downmix      the mean of the channels
  *   resampling   torchaudio.functional.resample: a Hann-windowed sinc with
  *                lowpass_filter_width 6 and rolloff 0.99
@@ -36,6 +38,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numeric>
 #include <stdexcept>
@@ -51,6 +54,13 @@ const uint32_t MAX_CHANNELS = 32;
 const uint64_t MAX_SAMPLES = 4 * 60 * 60 * 16000ull;   // the most samples made: MAX_SECONDS at 16 kHz, which 32 bits count
 const uint64_t MAX_SECONDS = 4 * 60 * 60;  // the longest recording accepted; 4 hours is about 920 MB decoded
 
+// A compressed file can hold hours of digital silence in a few kilobytes, as a segmented WAV file
+// can in a few bytes, and decoded audio is held in memory (4 bytes a sample at 16 kHz). Past
+// FREE_SECONDS such a file may decode to no more than this many of those samples for each of its
+// bytes. Speech is below 20 of them a byte and libFLAC's digital silence about 600.
+const uint64_t FREE_SECONDS = 600;
+const uint64_t MAX_SAMPLES_PER_BYTE = 1024;
+
 const size_t FFT_SIZE = 400;               // 25 ms
 const size_t HOP = 160;                    // 10 ms
 const size_t FREQUENCY_BINS = FFT_SIZE / 2 + 1;
@@ -60,6 +70,13 @@ const size_t WINDOW_FRAMES = WINDOW_SAMPLES / HOP;   // 3000
 const int MAX_MELS = 256;
 
 const double PI = 3.14159265358979323846264338327950288;
+
+// one run of a segmented ('wavl') file's frames
+struct PcmSegment {
+   uint64_t first = 0;              // the frame of the whole it starts at
+   uint64_t frames = 0;
+   const uint8_t* data = nullptr;   // nullptr for silence
+};
 
 //
 // Interleaved little-endian PCM inside a buffer someone else owns. A view is made only
@@ -72,6 +89,8 @@ struct PcmView {
    uint32_t channels = 0;
    uint32_t bits = 0;               // the size a sample takes: 8, 16, 24, 32 or 64
    bool is_float = false;
+   // for a segmented file: its runs in order, `data` then being only where the list of them is
+   std::shared_ptr<const std::vector<PcmSegment>> segments;
 };
 
 inline uint32_t read_u16(const uint8_t* at) {
@@ -95,13 +114,8 @@ inline std::string chunk_name(const uint8_t* at) {
    return name;
 }
 
-//
-// Checks a format against the bytes that are there, and fills the view. `size` is the
-// number of bytes of sample data at `data`.
-//
-inline bool check_pcm(const uint8_t* data, uint64_t size, uint32_t rate, uint32_t channels, uint32_t bits,
-                      bool is_float, PcmView& view, std::string& error) {
-   view = PcmView();
+// whether samples of this kind are read
+inline bool check_format(uint32_t rate, uint32_t channels, uint32_t bits, bool is_float, std::string& error) {
    if(channels < 1 || channels > MAX_CHANNELS) {
       error = "The audio has " + std::to_string(channels) + " channels; 1 to " + std::to_string(MAX_CHANNELS) + " are read";
       return false;
@@ -114,6 +128,19 @@ inline bool check_pcm(const uint8_t* data, uint64_t size, uint32_t rate, uint32_
    if(is_float ? (bits != 32 && bits != 64) : (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
       error = std::string("The audio has ") + (is_float ? "floating point" : "integer") + " samples of " +
               std::to_string(bits) + " bits; " + (is_float ? "32 and 64" : "8, 16, 24 and 32") + " are read";
+      return false;
+   }
+   return true;
+}
+
+//
+// Checks a format against the bytes that are there, and fills the view. `size` is the
+// number of bytes of sample data at `data`.
+//
+inline bool check_pcm(const uint8_t* data, uint64_t size, uint32_t rate, uint32_t channels, uint32_t bits,
+                      bool is_float, PcmView& view, std::string& error) {
+   view = PcmView();
+   if(!check_format(rate, channels, bits, is_float, error)) {
       return false;
    }
    const uint64_t frame_size = (uint64_t)channels * (bits / 8);
@@ -145,6 +172,91 @@ inline bool check_pcm(const uint8_t* data, uint64_t size, uint32_t rate, uint32_
 inline bool raw_pcm(const uint8_t* bytes, size_t size, uint32_t rate, uint32_t channels, uint32_t bits,
                     bool is_float, PcmView& view, std::string& error) {
    return check_pcm(bytes, size, rate, channels, bits, is_float, view, error);
+}
+
+//
+// The samples of a LIST chunk of type 'wavl': its 'data' chunks and, between them, 'slnt' chunks
+// that each give a count of silent frames. `chunks` are the `length` bytes after the list's type.
+// Silence is read as zero. It costs a file 12 bytes however long it is, so past FREE_SECONDS the
+// whole is held to what a compressed file of `file_size` bytes may decode to.
+//
+inline bool parse_wavl(const uint8_t* chunks, size_t length, size_t file_size, uint32_t rate, uint32_t channels,
+                       uint32_t bits, bool is_float, uint32_t block, PcmView& view, std::string& error) {
+   view = PcmView();
+   if(!check_format(rate, channels, bits, is_float, error)) {
+      return false;
+   }
+   const uint64_t frame_size = (uint64_t)channels * (bits / 8);
+   if((uint64_t)block != frame_size) {
+      error = "The WAV file's frames are " + std::to_string(block) + " bytes, which is not " +
+              std::to_string(channels) + " channels of " + std::to_string(bits) + " bits";
+      return false;
+   }
+
+   std::shared_ptr<std::vector<PcmSegment>> segments = std::make_shared<std::vector<PcmSegment>>();
+   uint64_t frames = 0;
+   size_t at = 0;
+   while(length - at >= 8) {
+      const uint8_t* header = chunks + at;
+      const uint64_t held = read_u32(header + 4);
+      const size_t body = at + 8;
+      if(held > length - body) {
+         error = "The WAV file's '" + chunk_name(header) + "' chunk says it holds " + std::to_string(held) +
+                 " bytes and " + std::to_string(length - body) + " are left in its 'wavl' list";
+         return false;
+      }
+
+      PcmSegment segment;
+      segment.first = frames;
+      if(std::memcmp(header, "data", 4) == 0) {
+         if(held % frame_size != 0) {
+            error = "The audio holds " + std::to_string(held) + " bytes of samples, which is not a whole number of " +
+                    std::to_string(frame_size) + " byte frames";
+            return false;
+         }
+         segment.frames = held / frame_size;
+         segment.data = chunks + body;
+      }
+      else if(std::memcmp(header, "slnt", 4) == 0) {
+         if(held < 4) {
+            error = "The WAV file's 'slnt' chunk holds " + std::to_string(held) + " bytes; it needs 4";
+            return false;
+         }
+         segment.frames = read_u32(chunks + body);
+      }
+
+      if(segment.frames) {
+         frames += segment.frames;
+         if(frames > MAX_SECONDS * rate) {
+            error = "The audio is longer than " + std::to_string(MAX_SECONDS / 3600) + " hours";
+            return false;
+         }
+         segments->push_back(segment);
+      }
+      at = (size_t)std::min<uint64_t>((uint64_t)body + held + (held & 1), length);
+   }
+   if(at != length) {
+      error = "The WAV file's 'wavl' list ends inside a chunk's header";
+      return false;
+   }
+   if(!frames) {
+      error = "The audio holds no samples";
+      return false;
+   }
+   if(frames > FREE_SECONDS * rate && frames * TARGET_RATE / rate > MAX_SAMPLES_PER_BYTE * file_size) {
+      error = "The file's " + std::to_string(file_size) + " bytes hold more than " + std::to_string(FREE_SECONDS / 60) +
+              " minutes of audio and far more than such a file can";
+      return false;
+   }
+
+   view.data = chunks;
+   view.frames = frames;
+   view.rate = rate;
+   view.channels = channels;
+   view.bits = bits;
+   view.is_float = is_float;
+   view.segments = segments;
+   return true;
 }
 
 //
@@ -284,6 +396,17 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
          // the chunks after the samples are walked too, so that their sizes are checked
          has_samples = true;
       }
+      else if(std::memcmp(header, "LIST", 4) == 0 && length >= 4 && std::memcmp(bytes + body, "wavl", 4) == 0 &&
+              !has_samples) {
+         if(!has_format) {
+            error = "The WAV file has no 'fmt ' chunk before its samples";
+            return false;
+         }
+         if(!parse_wavl(bytes + body + 4, (size_t)length - 4, size, rate, channels, bits, tag == 3, block, found, error)) {
+            return false;
+         }
+         has_samples = true;
+      }
 
       if(to_the_end) {
          // samples of unstated length are the rest of the file: no chunk follows them, and
@@ -310,12 +433,41 @@ inline bool parse_wav(const uint8_t* bytes, size_t size, PcmView& view, std::str
 //
 // Reads `count` frames from `first` as one channel: each channel scaled to -1..1 as
 // libsndfile and torchaudio scale it, then the mean. A floating point sample that is not
-// a number is refused. The range must lie inside the view.
+// a number is refused. The range must lie inside the view. `numbered` is what an error adds to
+// a frame's number: where the view is a run inside a longer whole.
 //
-inline bool read_mono(const PcmView& view, uint64_t first, size_t count, double* to, std::string& error) {
+inline bool read_mono(const PcmView& view, uint64_t first, size_t count, double* to, std::string& error,
+                      uint64_t numbered = 0) {
    if(first > view.frames || count > view.frames - first) {
       error = "Frames outside the audio were asked for";
       return false;
+   }
+   if(view.segments) {
+      const std::vector<PcmSegment>& segments = *view.segments;
+      // the run that holds `first`: the last that starts at or before it
+      auto run = std::upper_bound(segments.begin(), segments.end(), first,
+                                  [](uint64_t frame, const PcmSegment& segment) { return frame < segment.first; });
+      if(run != segments.begin()) {
+         --run;
+      }
+      for(size_t done = 0; done < count && run != segments.end(); ++run) {
+         const uint64_t skip = first + done - run->first;
+         const size_t part = (size_t)std::min<uint64_t>(count - done, run->frames - skip);
+         if(run->data) {
+            PcmView piece = view;
+            piece.segments.reset();
+            piece.data = run->data;
+            piece.frames = run->frames;
+            if(!read_mono(piece, skip, part, to + done, error, run->first)) {
+               return false;
+            }
+         }
+         else {
+            std::fill_n(to + done, part, 0.0);
+         }
+         done += part;
+      }
+      return true;
    }
    const size_t sample_size = view.bits / 8;
    const uint8_t* at = view.data + first * view.channels * sample_size;
@@ -350,7 +502,7 @@ inline bool read_mono(const PcmView& view, uint64_t first, size_t count, double*
       for(uint32_t channel = 0; channel < view.channels; ++channel) {
          const double value = sample(at + channel * sample_size);
          if(!std::isfinite(value)) {
-            error = "The audio's sample " + std::to_string(first + i) + " is not a number";
+            error = "The audio's sample " + std::to_string(numbered + first + i) + " is not a number";
             return false;
          }
          sum += value;

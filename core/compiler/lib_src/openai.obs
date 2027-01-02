@@ -1954,10 +1954,6 @@ bundle API.OpenAI {
 			if(<>secure & <>lower->StartsWith("http://")) {
 				return AiResult->New(AiStatus->Kind->CONFIG, "the address of the OpenAI API must start with http:// or https://")<OpenAISocket>;
 			};
-			if(secure & endpoint->GetCertificate() <> Nil) {
-				return AiResult->New(AiStatus->Kind->CONFIG, "a WebSocket cannot pin a certificate: nothing was sent")<OpenAISocket>;
-			};
-
 			carried := Carried(endpoint);
 			if(<>carried->IsOk()) {
 				return AiResult->New(carried->GetKind(), carried->GetError())<OpenAISocket>;
@@ -1985,6 +1981,7 @@ bundle API.OpenAI {
 			if(secure) {
 				socket := SecureWebSocket->New(target);
 				socket->SetOpenTimeout(endpoint->GetTimeoutMs());
+				socket->SetCertificate(endpoint->GetCertificate());
 				for(i := 0; i + 1 < headers->Size(); i += 2;) {
 					socket->AddHeader(headers->Get(i), headers->Get(i + 1));
 				};

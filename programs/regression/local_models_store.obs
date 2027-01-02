@@ -52,6 +52,26 @@ class Served {
 	method : public : GetRequests() ~ Int { return @requests; }
 }
 
+# a download on another's behalf, which ModelCache->Remove runs as it deletes
+class Refetch {
+	@hub : static : HubClient;
+	@got : static : Bool;
+
+	function : Prepare(hub : HubClient) ~ Nil {
+		@hub := hub;
+		@got := false;
+	}
+
+	function : Run() ~ Nil {
+		files := ["cpu/model.onnx", "cpu/model.onnx.data", "cpu/config.json"];
+		@got := @hub->Snapshot("lock-org/model", files, Repo->First()) <> Nil & @hub->GetDownloadCount() = 3;
+	}
+
+	function : Got() ~ Bool {
+		return @got;
+	}
+}
+
 class Repo {
 	# true to leave config.json's size out of the Hub's answer
 	@bare : static : Bool;
@@ -398,6 +418,7 @@ class LocalModelsStore {
 			Updated();
 			Cached();
 			@served->SetMoved(false);
+			RemovedWhileFetched();
 			Mirrors();
 			Unlisted();
 			Links();
@@ -847,6 +868,23 @@ class LocalModelsStore {
 		Check("remove: online fetches it again", ModelStore->New(@lock, Hub("cache"))->Fetch("chat") <> Nil);
 	}
 
+	# a download that puts a snapshot back while Remove is deleting it keeps its manifest, which
+	# Remove deleted with the old one
+	method : RemovedWhileFetched() ~ Nil {
+		files := ["cpu/model.onnx", "cpu/model.onnx.data", "cpu/config.json"];
+		Check("race: the setup", Hub("raced")->Snapshot("lock-org/model", files, Repo->First()) <> Nil);
+		cache := ModelCache->New("{$@root}/raced");
+		Refetch->Prepare(Hub("raced"));
+		cache->WatchRemove(Refetch->Run() ~ Nil);
+		Check("race: the snapshot is removed", cache->Remove("lock-org/model", Repo->First()));
+		Check("race: the download arrived while it was", Refetch->Got());
+		Check("race: what it put back is recorded", cache->Verify("lock-org/model", Repo->First()));
+		again := ModelCache->New("{$@root}/raced");
+		Check("race: and can be removed", again->Remove("lock-org/model", Repo->First()) & again->List()->Size() = 0);
+		left := Directory->List("{$@root}/raced/models--lock-org--model/manifests");
+		Check("race: no manifest is left behind", left->Size() = 0);
+	}
+
 	# a lock file of its own, holding the cpu variant at the first commit
 	method : Locked(name : String, cache : String, root : String, files : String[]) ~ ModelStore {
 		path := "{$@root}/project/{$name}.lock.json";
@@ -1086,6 +1124,15 @@ class LocalModelsStore {
 	}
 
 	# weights a graph keeps in files of other names (weights.bin): the runtime reads them with the graph
+	# a tensor's inline bytes (TensorProto's raw_data, field 9) may spell an entry: they are weights.
+	# In a method of its own: Weights has no local space left
+	method : InlineWeights(scratch : String) ~ Nil {
+		spelled_out := Repo->Field(0x3A, Repo->Field(0x2A, Repo->Field(0x4A, Repo->External("location", "inside.bin"))));
+		Write("{$scratch}/inline.onnx", Repo->Field(0x08, Nil) + spelled_out);
+		found := ModelStore->Locations("{$scratch}/inline.onnx");
+		Check("locations: inline weights that spell an entry name no file", found <> Nil & found->Size() = 0);
+	}
+
 	method : Weights() ~ Nil {
 		all := ["model.onnx", "weights.bin", "tensors/block.raw"];
 		others := ["weights.bin", "tensors/block.raw"];
@@ -1198,6 +1245,8 @@ class LocalModelsStore {
 		found := ModelStore->Locations("{$scratch}/noted.onnx");
 		Check("locations: metadata with the key location is no file", found <> Nil & found->Size() = 2
 			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("tensors/block.raw"));
+
+		InlineWeights(scratch);
 
 		# the graph is read as the message it is. A value_info has the tag a tensor's external
 		# data has, so that of a tensor named "location" named a file that is not there

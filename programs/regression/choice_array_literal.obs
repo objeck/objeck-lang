@@ -1,0 +1,62 @@
+#~
+# An element of an array literal that is a '?:' or a '??' is given to the class
+# of the array asked for. It was converted to the class of its first value, and
+# 'a : Dog[] := [no ? pup : dog]' ended with "Invalid object cast: 'Dog' to
+# 'Puppy'" when the Dog was taken.
+~~#
+
+class Animal {
+	New() {}
+}
+
+class Dog from Animal {
+	New() { Parent(); }
+}
+
+class Puppy from Dog {
+	New() { Parent(); }
+}
+
+class ChoiceArrayLiteral {
+	function : Main(args : String[]) ~ Nil {
+		no := false;
+		dog := Dog->New();
+		pup := Puppy->New();
+		nonePup : Puppy;
+
+		first : Dog[] := [no ? pup : dog];
+		Check("declared", first[0] = dog);
+
+		second : Dog[] := [dog, no ? pup : dog];
+		Check("after a value of the class", second[1] = dog);
+
+		third : Dog[] := [nonePup ?? dog];
+		Check("coalesce", third[0] = dog);
+
+		fourth : Animal[] := [no ? pup : dog];
+		Check("parent class", fourth[0]->As(Dog) = dog);
+
+		first := [no ? pup : dog, pup];
+		Check("assigned", first[0] = dog & first[1] = pup);
+
+		Check("argument", Take([no ? pup : dog]) = dog);
+		Check("returned", Give(no, pup, dog)[0] = dog);
+
+		"PASS"->PrintLine();
+	}
+
+	function : Take(dogs : Dog[]) ~ Dog {
+		return dogs[0];
+	}
+
+	function : Give(no : Bool, pup : Puppy, dog : Dog) ~ Dog[] {
+		return [no ? pup : dog];
+	}
+
+	function : Check(name : String, passed : Bool) ~ Nil {
+		if(passed <> true) {
+			"FAIL: {$name}"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

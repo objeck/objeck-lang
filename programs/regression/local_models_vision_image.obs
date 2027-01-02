@@ -145,6 +145,7 @@ class LocalModelsVisionImage {
 		turned := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/alpha_o6.tif"));
 		Report("alpha_o6.tif is turned to stand", turned <> Nil & turned->Columns() = 1 & turned->Rows() = 4);
 		Near("alpha_o6.tif over white", Raw(turned, true, false), want, 0.0);
+		GrayOverWhite();
 		# four bytes a pixel and no transparency: read as LoadColor reads it
 		files := ["rgb32.bmp", "cmyk.tif"];
 		each(i : files) {
@@ -153,6 +154,47 @@ class LocalModelsVisionImage {
 			Near("{$file} has no transparency", Raw(Image->LoadOnWhite(bytes), true, false),
 				Raw(Image->LoadColor(bytes), true, false), 0.0);
 		};
+	}
+
+	# a gray TIFF with alpha (gen_tiny_vision.py), whose alpha OpenCV's own decode drops: plain,
+	# with its colors multiplied, with zero for white, deflated with a predictor, and in tiles
+	function : GrayOverWhite() ~ Nil {
+		row := [255.0, 177.0, 50.0, 253.0];
+		files := ["gray_alpha.tif", "gray_alpha_multiplied.tif", "gray_alpha_white.tif"];
+		each(i : files) {
+			file := files[i];
+			image := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/{$file}"));
+			Near("{$file} over white", Raw(image, true, false), Gray(row), 0.0);
+		};
+
+		# two rows, the second the first backwards, each predicted from its own start
+		rows := [255.0, 177.0, 50.0, 253.0, 253.0, 50.0, 177.0, 255.0];
+		image := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/gray_alpha_deflate.tif"));
+		Near("gray_alpha_deflate.tif over white", Raw(image, true, false), Gray(rows), 0.0);
+
+		# 20 across in tiles of 16: the four values five times over
+		wide := Float->New[20];
+		each(i : wide) {
+			wide[i] := row[i % 4];
+		};
+		image := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/gray_alpha_tiles.tif"));
+		Near("gray_alpha_tiles.tif over white", Raw(image, true, false), Gray(wide), 0.0);
+
+		# turned a quarter by its Orientation tag
+		image := Image->LoadOnWhite(FileReader->ReadBinaryFile("data/vision/pictures/gray_alpha_o6.tif"));
+		Report("gray_alpha_o6.tif is turned to stand", image <> Nil & image->Columns() = 1 & image->Rows() = 4);
+		Near("gray_alpha_o6.tif over white", Raw(image, true, false), Gray(row), 0.0);
+	}
+
+	# three channels of each gray level
+	function : Gray(levels : Float[]) ~ Float[] {
+		colors := Float->New[levels->Size() * 3];
+		each(i : levels) {
+			each(c : 3) {
+				colors[i * 3 + c] := levels[i];
+			};
+		};
+		return colors;
 	}
 
 	# a WebP's EXIF orientation is applied, as Pillow's exif_transpose does it

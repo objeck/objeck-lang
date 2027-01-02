@@ -2206,7 +2206,7 @@ extern "C" {
       const double start_x = APITools_GetFloatValue(context, 9);
       const double step_y = APITools_GetFloatValue(context, 10);
       const double start_y = APITools_GetFloatValue(context, 11);
-      const bool half = APITools_GetIntValue(context, 12) != 0;
+      const int held = (int)APITools_GetIntValue(context, 12);
       APITOOLS_ARGS_OK;
 
       if(!score_array || !image_size_ok(width, height)) {
@@ -2218,7 +2218,7 @@ extern "C" {
       try {
          std::vector<int> ids;
          if(class_map_argmax(scores, count, classes, rows, columns, planar, (int)width, (int)height, step_x, start_x,
-                             step_y, start_y, half, ids)) {
+                             step_y, start_y, held, ids)) {
             opencv_write_ints(context, output_holder, ids);
          }
       }

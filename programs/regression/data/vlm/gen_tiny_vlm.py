@@ -90,14 +90,15 @@ def info(name, kind, shape):
 
 
 def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, reverse=False, scale=None,
-              concat=False, project=None, pad=None):
+              concat=False, project=None, pad=None, mix=False):
     """input_ids -> inputs_embeds: a token's row is [id, 0, 0, 0]. With 'features' the graph
     takes image_features too and puts them over the rows of the <|image|> tokens itself --
     with 'reverse' last row first, which is wrong, and with 'scale' each row times that. With
     'concat' it joins the features to the token rows first, so they have to be as wide, though
     the graph does not say how wide. With 'project' it takes features that wide, without
     declaring it, and projects them to its rows' width. With 'pad' its rows are that wide, zeros
-    after the first 'width'."""
+    after the first 'width'. With 'mix' the second feature row gets the first added to it on the
+    way to its place, which is wrong."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     table = np.zeros((VOCABULARY, width), np.float32)
@@ -139,6 +140,19 @@ def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, r
             g.constant("scale", scale, np.float32)
             g.node("Mul", [given, "scale"], "scaled")
             given = "scaled"
+        if mix:
+            for name, value in [("mix_zero", 0), ("mix_one", 1), ("mix_axis0", [0]), ("mix_axis1", [1])]:
+                g.constant(name, value)
+            g.constant("mix_nothing", 0.0, np.float32)
+            g.node("Shape", [given], "given_shape")
+            g.node("Gather", ["given_shape", "mix_zero"], "given_rows", axis=0)
+            g.node("Range", ["mix_zero", "given_rows", "mix_one"], "row_numbers")
+            g.node("Equal", ["row_numbers", "mix_one"], "is_second")
+            g.node("Unsqueeze", ["is_second", "mix_axis1"], "is_second_row")
+            g.node("Slice", [given, "mix_axis0", "mix_axis1", "mix_axis0"], "first_row")
+            g.node("Where", ["is_second_row", "first_row", "mix_nothing"], "added")
+            g.node("Add", [given, "added"], "mixed")
+            given = "mixed"
         g.node("ScatterND", [base, "indices", given], "placed")
         g.node("Cast", ["placed"], "inputs_embeds", to=element)
     elif pad:
@@ -158,13 +172,14 @@ def attention(name_in, mask, total, past, present):
                             kv_num_heads=1)
 
 
-def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, split=False):
+def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, split=False, presents=True):
     """inputs_embeds -> logits: the echo of the prompt, up to <|go|>. With 'gqa' the cache is a
     GroupQueryAttention node's ("graph"), or one inside a function of the model ("function");
     the operator wants heads of 8 or more, so its rows are the embeddings twice over. With 'room'
     it takes embeddings that wide and reads the first 'width' of each. With 'split' the sequence
     dimension has onnxruntime-genai's name and the first two rows are split apart (and add
-    nothing): a graph that does not open with that dimension fixed at 1."""
+    nothing): a graph that does not open with that dimension fixed at 1. Without 'presents' it
+    takes a cache and gives none back."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     length = "sequence_length" if split else "n"
@@ -285,7 +300,7 @@ def decoder(path, half=False, cache=True, width=WIDTH, gqa=None, room=None, spli
     g.node("Cast", [said], "logits", to=element)
 
     outputs = [info("logits", element, [1, length, VOCABULARY])]
-    for name in names:
+    for name in names if presents else []:
         if not gqa:
             g.node("Identity", [f"all.{name}"], f"present.{name}")
         outputs.append(info(f"present.{name}", element, [1, 1, "total", held_width]))
@@ -757,6 +772,7 @@ def phi_folder():
                 "embed_swapped": lambda p: embedding(p, features=True, reverse=True),
                 "embed_concat": lambda p: embedding(p, features=True, concat=True),
                 "embed_project": lambda p: embedding(p, features=True, project=3),
+                "embed_mixed": lambda p: embedding(p, features=True, mix=True),
                 "vision_huge": lambda p: huge_vision(p, 1 << 21),
                 "embed_scaled": lambda p: embedding(p, features=True, scale=2.0),
                 "embed_scaled_swapped": lambda p: embedding(p, features=True, reverse=True, scale=2.0),
@@ -764,11 +780,17 @@ def phi_folder():
                 # rows so wide that the native library's 2^28 numbers hold 256 of them
                 "embed_room": lambda p: embedding(p, pad=1 << 20), "decoder_room": lambda p: decoder(p, room=1 << 20),
                 "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False),
+                "decoder_past_only": lambda p: decoder(p, presents=False),
                 "decoder_gqa": lambda p: decoder(p, gqa="graph"),
                 "decoder_gqa_function": lambda p: decoder(p, gqa="function")}
     for name, make in variants.items():
         make(os.path.join(folder, name + ".onnx"))
     ort_format(os.path.join(folder, "decoder_gqa.onnx"), os.path.join(folder, "decoder_gqa.ort"))
+    # the decoder with the width of its embeddings left unsaid
+    unsaid = onnx.load(os.path.join(folder, "decoder.onnx"))
+    unsaid.graph.input[0].type.tensor_type.shape.dim[2].dim_param = "width"
+    onnx.checker.check_model(unsaid)
+    onnx.save(unsaid, os.path.join(folder, "decoder_anywidth.onnx"))
 
     def description(name, vision="vision", embed="embed", decode="decoder"):
         write_json(os.path.join(folder, name + ".json"), {"graphs": {
@@ -784,6 +806,7 @@ def phi_folder():
     description("project", vision="vision_narrow", embed="embed_project")
     description("huge", vision="vision_huge")
     description("no_cache", decode="decoder_nocache")
+    description("past_only", decode="decoder_past_only")
     description("nudged", vision="vision_nudged", embed="embed_half", decode="decoder_half")
     description("gqa", decode="decoder_gqa")
     description("gqa_function", decode="decoder_gqa_function")

@@ -1,0 +1,77 @@
+# EXTRA_LIBS: openai,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 180
+#~
+API.OpenAI's File->Retrieve of a file over 256 MiB, the limit a stream puts on a body it reads into memory:
+the download lifts it, and a file is as large as it is. A mock on loopback serves 257 MiB of a repeating
+pattern with its length. No key and no network beyond loopback are used.
+~#
+use API.AI, API.OpenAI;
+use System.Concurrency, System.IO.Net;
+
+class LargeDownloadServer from Thread {
+	@server : TCPSocketServer;
+	@block : Byte[];
+
+	New(server : TCPSocketServer, block : Byte[]) {
+		Parent();
+		@server := server;
+		@block := block;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			line := client->ReadLine();
+		};
+		client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 269484032\r\nConnection: close\r\n\r\n");
+		for(i := 0; i < 257; i += 1;) {
+			client->WriteBuffer(0, @block->Size(), @block);
+		};
+		client->CloseGracefully();
+	}
+}
+
+class OpenAiDownloadLargeTest {
+	function : Main(args : String[]) ~ Nil {
+		block := Byte->New[1048576];
+		each(i : block) {
+			block[i] := ((i * 31 + 7) % 251)->As(Byte);
+		};
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(2)) {
+			"FAIL: the mock did not start"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		LargeDownloadServer->New(server, block)->Execute(Nil);
+
+		endpoint := AiEndpoint->New("http://127.0.0.1:{$port}/v1")->SetKey("test-key")->SetRetries(0);
+		content := API.OpenAI.File->Retrieve(endpoint, "file-large");
+		if(<>content->IsOk()) {
+			error := content->GetError();
+			"FAIL: the download failed: {$error}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		data := content->Get()->GetData();
+		size := data->Size();
+		same := size = 269484032;
+		if(same) {
+			# a byte in every 4093, and the last one
+			for(i := 0; i < size; i += 4093;) {
+				same := same & data[i] = block[i % 1048576];
+			};
+			same := same & data[size - 1] = block[1048575];
+		};
+		if(<>same) {
+			"FAIL: {$size} bytes, not the 269484032 that were sent"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: openai_download_large_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

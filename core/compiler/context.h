@@ -1023,7 +1023,8 @@ std::vector<std::wstring> alt_error_method_names;
   bool ReturnedAsAnotherClass(Type* returned, Type* declared);
   bool ChoiceConverts(Type* asked, Expression* expression, Type* type);
   void ApplyChoice(Type* asked, Expression* expression, const int depth);
-  void WidenChoice(Type* asked, Expression* expression, const int depth);
+  // true where the expression was converted
+  bool WidenChoice(Type* asked, Expression* expression, const int depth);
   void GiveDefaultOfChoice(Type* asked, Expression* expression, const int depth);
   void GiveDefaultOfChoiceKey(Type* asked, Expression* key, const int depth);
   void NoteChoice(Expression* key, Expression* first, Expression* first_key, Type* first_type, Expression* second, Type* second_type, const int depth);
@@ -1409,6 +1410,8 @@ std::vector<std::wstring> alt_error_method_names;
   }
   LibraryMethod* DerivedLambdaFunction(std::vector<LibraryMethod*>& alt_mthds);
   Method* DerivedLambdaFunction(std::vector<Method*>& alt_mthds);
+  Type* LambdaParameterType(Type* type, MethodCall* method_call, Class* klass, LibraryClass* lib_klass);
+  void WidenLiteralChoices(Type* left, Expression* expression, const int depth);
   void BuildLambdaFunction(Lambda* lambda, Type* lambda_type, const int depth);
   bool HasInferredLambdaTypes(const std::wstring lambda_name);
   void CheckLambdaInferredTypes(MethodCall* method_call, int depth);

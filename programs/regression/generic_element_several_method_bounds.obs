@@ -1,0 +1,77 @@
+#~
+# On an element of a call's result, 'Items()[0]->Pick(x)', a method of the first
+# bound with a type parameter of several bounds takes a value only where each of
+# them does. It was held to the first alone, so a value that is Named and not
+# Aged stopped at the first bound and was refused, "does not meet its bound
+# 'Aged'", and the second bound's 'Pick(NameOnly)' was not looked at.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+interface Aged {
+	method : virtual : public : Age() ~ Int;
+}
+
+class NameOnly implements Named {
+	New() {}
+	method : public : Label() ~ String { return "name"; }
+}
+
+class Person implements Named, Aged {
+	New() {}
+	method : public : Label() ~ String { return "person"; }
+	method : public : Age() ~ Int { return 36; }
+}
+
+class Both {
+	New() {}
+	method : public : Pick<U : Named & Aged>(x : U) ~ String { return "named and aged"; }
+}
+
+interface OfNames {
+	method : virtual : public : Pick(x : NameOnly) ~ String;
+}
+
+class Item from Both implements OfNames {
+	New() { Parent(); }
+	method : public : Pick(x : NameOnly) ~ String { return "name only"; }
+}
+
+class Shelf<T : Both & OfNames> {
+	@items : T[];
+
+	New(item : T) {
+		@items := Base->New[1];
+		@items[0] := item;
+	}
+
+	method : public : Items() ~ T[] {
+		return @items;
+	}
+
+	method : public : AskName(value : NameOnly) ~ String {
+		return Items()[0]->Pick(value);
+	}
+
+	method : public : AskPerson(value : Person) ~ String {
+		return Items()[0]->Pick(value);
+	}
+}
+
+class GenericElementSeveralMethodBounds {
+	function : Main(args : String[]) ~ Nil {
+		shelf := Shelf->New(Item->New())<Item>;
+		Check("second bound", shelf->AskName(NameOnly->New()), "name only");
+		Check("first bound", shelf->AskPerson(Person->New()), "named and aged");
+		"PASS"->PrintLine();
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

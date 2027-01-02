@@ -797,10 +797,160 @@ static int image_tiff_alpha(const unsigned char* bytes, size_t size, size_t& alp
    return rgb ? alpha : 0;
 }
 
+// A gray TIFF's first picture with one extra sample that is its alpha, over white; empty for
+// another file. OpenCV drops such an alpha, so a copy of the file is decoded that says it holds a
+// gray picture twice as wide, the gray and alpha bytes by turns, and they are pulled apart here
+static cv::Mat image_gray_alpha_tiff(const unsigned char* bytes, size_t size) {
+   if(size < 8 || bytes[0] != bytes[1] || (bytes[0] != 'I' && bytes[0] != 'M')) {
+      return cv::Mat();
+   }
+   const bool big = bytes[0] == 'M';
+   const auto number16 = [bytes, big](size_t at) {
+      return big ? (bytes[at] << 8) | bytes[at + 1] : (bytes[at + 1] << 8) | bytes[at];
+   };
+   const auto number32 = [&number16, big](size_t at) {
+      return big ? ((size_t)number16(at) << 16) | (size_t)number16(at + 2) :
+         ((size_t)number16(at + 2) << 16) | (size_t)number16(at);
+   };
+   if(number16(2) != 42) {
+      return cv::Mat();
+   }
+   const size_t directory = number32(4);
+   if(directory < 8 || directory > size - 2) {
+      return cv::Mat();
+   }
+   const size_t count = std::min((size_t)number16(directory), (size - directory - 2) / 12);
+
+   // the copy that is decoded, and how its numbers are written: in the file's byte order
+   std::vector<unsigned char> gray(bytes, bytes + size);
+   const auto write16 = [&gray, big](size_t at, size_t value) {
+      gray[at + (big ? 1 : 0)] = (unsigned char)(value & 0xff);
+      gray[at + (big ? 0 : 1)] = (unsigned char)((value >> 8) & 0xff);
+   };
+   const auto write32 = [&write16, big](size_t at, size_t value) {
+      write16(at + (big ? 2 : 0), value & 0xffff);
+      write16(at + (big ? 0 : 2), value >> 16);
+   };
+   // one LONG in place of an entry's type, count and value
+   const auto write_long = [&write16, &write32](size_t entry, size_t value) {
+      write16(entry + 2, 4);
+      write32(entry + 4, 1);
+      write32(entry + 8, value);
+   };
+
+   size_t width = 0, height = 0, tile = 0;
+   int photometric = -1, samples = 0, planar = 1, predictor = 1, alpha = 0;
+   bool eight_bits = false;
+   for(size_t i = 0; i < count; ++i) {
+      const size_t entry = directory + 2 + i * 12;
+      const int tag = number16(entry);
+      const int type = number16(entry + 2);
+      const size_t values = number32(entry + 4);
+      // a SHORT or a LONG, the entry's first
+      const size_t value = type == 4 ? number32(entry + 8) : (size_t)number16(entry + 8);
+      switch(tag) {
+      case 256:
+         width = value;
+         break;
+      case 257:
+         height = value;
+         break;
+      case 258:
+         eight_bits = type == 3 && (values == 1 || values == 2) && number16(entry + 8) == 8 &&
+            (values == 1 || number16(entry + 10) == 8);
+         write32(entry + 4, 1);
+         write16(entry + 10, 0);
+         break;
+      case 262:
+         photometric = (int)value;
+         write16(entry + 8, 1);
+         break;
+      case 274:
+         write16(entry + 8, 1);
+         break;
+      case 277:
+         samples = (int)value;
+         write16(entry + 8, 1);
+         break;
+      case 280:
+      case 281:
+      case 339:
+         write32(entry + 4, 1);
+         break;
+      case 284:
+         planar = (int)value;
+         break;
+      case 317:
+         predictor = (int)value;
+         break;
+      case 322:
+         tile = value;
+         break;
+      case 338:
+         if(values == 1 && (value == 1 || value == 2)) {
+            alpha = (int)value;
+         }
+         // made a tag of no meaning: the copy has no sample to spare
+         write16(entry, 65000);
+         break;
+      }
+   }
+   if(!alpha || samples != 2 || !eight_bits || (photometric != 0 && photometric != 1) || planar != 1 ||
+      (predictor != 1 && predictor != 2) || width < 1 || height < 1 || width > (size_t)INT_MAX / 2 ||
+      height > (size_t)INT_MAX || tile > (size_t)INT_MAX / 2) {
+      return cv::Mat();
+   }
+   for(size_t i = 0; i < count; ++i) {
+      const size_t entry = directory + 2 + i * 12;
+      const int tag = number16(entry);
+      if(tag == 256) {
+         write_long(entry, width * 2);
+      }
+      else if(tag == 322) {
+         write_long(entry, tile * 2);
+      }
+   }
+
+   const cv::Mat encoded(1, (int)size, CV_8U, gray.data());
+   cv::Mat decoded = cv::imdecode(encoded, cv::IMREAD_UNCHANGED);
+   if(decoded.empty() || decoded.type() != CV_8UC1 || decoded.cols != (int)(width * 2) ||
+      decoded.rows != (int)height) {
+      return cv::Mat();
+   }
+
+   // A predictor stores each byte as what it adds to the one two before, and the decoder added
+   // it to the one before: what was stored is the difference of neighbours, from which the
+   // bytes are made again, afresh at the start of each row of a strip or a tile
+   const int run = (int)(tile ? tile * 2 : width * 2);
+   cv::Mat picture((int)height, (int)width, CV_8UC4);
+   for(int y = 0; y < picture.rows; ++y) {
+      uint8_t* row = decoded.ptr<uint8_t>(y);
+      if(predictor == 2) {
+         uint8_t before = 0;
+         for(int x = 0; x < decoded.cols; ++x) {
+            const bool first = x % run == 0;
+            const uint8_t summed = row[x];
+            const uint8_t stored = first ? summed : (uint8_t)(summed - before);
+            before = summed;
+            row[x] = x % run < 2 ? stored : (uint8_t)(stored + row[x - 2]);
+         }
+      }
+      cv::Vec4b* to = picture.ptr<cv::Vec4b>(y);
+      for(int x = 0; x < picture.cols; ++x) {
+         const uint8_t level = photometric == 0 ? (uint8_t)(255 - row[x * 2]) : row[x * 2];
+         to[x] = cv::Vec4b(level, level, level, row[x * 2 + 1]);
+      }
+   }
+
+   cv::Mat image = image_over_white(picture, alpha == 1);
+   image_turn(image, image_tiff_orientation(bytes, size));
+   return image;
+}
+
 // image_decode, with what is transparent put over white, as the publishers' processors give a
 // picture to a vision-language model (transformers' convert_to_rgb): a PNG with alpha or a
-// transparency chunk, a WebP, a GIF, a BMP with an alpha mask or an 8-bit RGBA TIFF. Another file
-// is decoded as image_decode does
+// transparency chunk, a WebP, a GIF, a BMP with an alpha mask or an 8-bit RGBA or gray and alpha
+// TIFF. Another file is decoded as image_decode does
 static cv::Mat image_decode_on_white(const unsigned char* bytes, size_t size) {
    if(!bytes || size < 1 || size > (size_t)INT_MAX) {
       return cv::Mat();
@@ -854,6 +1004,11 @@ static cv::Mat image_decode_on_white(const unsigned char* bytes, size_t size) {
          if(!decoded.empty() && decoded.type() == CV_8UC4) {
             return image_over_white(decoded);
          }
+      }
+
+      const cv::Mat gray_alpha = image_gray_alpha_tiff(bytes, size);
+      if(!gray_alpha.empty()) {
+         return gray_alpha;
       }
 
       size_t alpha_at = 0, turned_at = 0;

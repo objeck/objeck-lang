@@ -29,7 +29,7 @@
 					"descriptions": ["**Raw samples: 16-bit little-endian, the channels of each moment side by side**\n\n```function : Pcm(data:Byte[], rate:Int, channels:Int) ~ AiAudio```\n\n\n\ndata: Byte[]\n\nrate: Int\n\nchannels: Int\n\nreturn: AiAudio"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the sound to a file: a WAV file as ToWav gives it, raw samples as a WAV file when the name ends in \".wav\", and anything else as it is. A file that is there is replaced once the new one is whole, so a write that fails, as on a full disk, leaves it as it was**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the sound to a file: a WAV file as ToWav gives it, raw samples as a WAV file when the name ends in \".wav\", and anything else as it is. A file that is there is replaced once the new one is whole, so a write that fails, as on a full disk, leaves it as it was. A link's target, and a file another program holds open, are written in place: what was there is written back if that fails, and the file is left cut short when writing it back fails too. Where no new file can be made beside the old one, nothing is written**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
 				"ToPart": {
 					"descriptions": ["**Gets the sound as a part of a chat message, to send it to an AiModel that hears**\n\n```method : public : ToPart() ~ AiPart```\n\n\n\nreturn: AiPart"]
@@ -1754,7 +1754,7 @@
 					"descriptions": ["**Reads a response body without a server, for tests and for reading recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
 				},
 				"ParseStream": {
-					"descriptions": ["**Reads a recorded stream without a server: the text of a server-sent event body, as ParseBody reads a whole one. The stream it gives is the one Stream would have given for those events**\n\n```method : public : ParseStream(events:String) ~ AiStream```\n\n\n\nevents: String\n\nreturn: AiStream"]
+					"descriptions": ["**Reads a recorded stream without a server: the text of a server-sent event body, as ParseBody reads a whole one. The stream it gives is the one Stream would have given for those events**\n\n```method : public : ParseStream(events:String) ~ AiStream```\n\n\n\nevents: String\n\nreturn: AiStream", "**Reads a recorded stream of a call that asked for options of its own, a candidate count above all: the events are a whole response when they end as many candidates as that request asks for**\n\n```method : public : ParseStream(events:String, request:AiRequest) ~ AiStream```\n\n\n\nevents: String\n\nrequest: AiRequest\n\nreturn: AiStream"]
 				},
 				"SetMaxTokens": {
 					"descriptions": ["**Sets the most tokens a reply may use, its thinking included; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiModel```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiModel"]
@@ -4815,7 +4815,7 @@
 					"descriptions": ["**The cache OBJECK_HUB_CACHE names, by default .objeck/hub in the user's home folder.**\n\n```New()```\n\n", "**A cache folder of the caller's.**\n\n```New(cache_dir:String)```\n\n\n\ncache_dir: String"]
 				},
 				"Remove": {
-					"descriptions": ["**Removes a snapshot: its files, the records of their checks, its manifest and any ref that names it. Refused, with nothing removed, when the snapshot has no manifest or a damaged one; when it holds a file the manifest does not list, or a link to a folder (the reason names them); when a folder of the repository that would be gone through is a link; when a folder of the snapshot cannot be written, so what is in it cannot be deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name; and, on Windows, while a file of the snapshot is open. The cache is as it was after a refusal. A snapshot that holds no file and has no manifest, as a download that failed can leave one, is removed.**\n\n```method : public : Remove(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
+					"descriptions": ["**Removes a snapshot: its files, the records of their checks, its manifest and any ref that names it. Refused, with nothing removed, when the snapshot has no manifest or a damaged one; when it holds a file the manifest does not list, or a link to a folder (the reason names them); when a folder of the repository that would be gone through is a link; when a file of the snapshot is protected or another user's, or a folder of it cannot be read or written, so what is in it cannot be deleted; when the snapshot is also in Python's huggingface_hub cache, under whatever name; and, on Windows, while a file of the snapshot is open. The cache is as it was after a refusal. False also when the snapshot went and only its manifest could not be deleted, as one another program has just opened: the error says so. A snapshot that holds no file and has no manifest, as a download that failed can leave one, is removed.**\n\n```method : public : Remove(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
 				},
 				"Verify": {
 					"descriptions": ["**Hashes a snapshot's files again and compares them with its manifest. Fails for a file that is missing or changed, one the manifest does not list, a folder that is a link, and a snapshot with no manifest or a damaged one. GetError names each.**\n\n```method : public : Verify(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
@@ -4959,7 +4959,7 @@
 			}
 		},
 		"API.LocalModels.PoseEstimator": {
-			"description": "Finds where the joints of a body are (pose estimation), with a model in a folder. There are two kinds of model, and FindsPeople says which one a folder holds.\n\n| kind | \"decoder\" | call | |---|---|---| | finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | \"yolo-v8-pose\" | Estimate(image, threshold) | | reads the points of one person, in a box it is given (ViTPose; other heatmap models with a KeypointDecoder) | \"heatmap\" | Estimate(image, box) |\n\nA Hugging Face export of ViTPose whose graph takes the picture alone needs nothing more: its preprocessor_config.json says it is one, and config.json names the points (id2label) and the lines between them (edges). A ViTPose++ export, which also takes dataset_index, is not read. Any other model needs a description, objeck_model.json:",
+			"description": "Finds where the joints of a body are (pose estimation), with a model in a folder. There are two kinds of model, and FindsPeople says which one a folder holds.\n\n| kind | \"decoder\" | call | |---|---|---| | finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | \"yolo-v8-pose\" | Estimate(image, threshold) | | reads the points of one person, in a box it is given (ViTPose; other heatmap models with a KeypointDecoder) | \"heatmap\" | Estimate(image, box) |\n\nA Hugging Face export of ViTPose whose graph takes the picture alone needs nothing more: its preprocessor_config.json says it is one, and config.json names the points (id2label) and the lines between them (edges). A ViTPose++ export also takes dataset_index, which a description gives: {\"dataset_index\": 0} for the COCO points. Any other model needs a description, objeck_model.json:",
 			"functions": {
 				"Close": {
 					"descriptions": ["**Closes the model.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -5320,7 +5320,7 @@
 			}
 		},
 		"API.LocalModels.TextNormalizer": {
-			"description": "Writes English text out as it is read aloud, for a voice model: \"$5.50\" becomes \"five dollars and fifty cents\".\n\nIt is conservative. A word is rewritten only when the whole of it is one of the forms below, apart from the quotes, brackets and punctuation around it. Everything else, the spaces and line breaks included, comes through exactly as it was. It works on ASCII digits and American English.\n\n- Whole numbers, with or without commas in threes, to 999 trillion: \"1,250\" is \"one thousand two hundred fifty\". A number with a leading zero is read digit by digit.\n- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in pairs (\"1984\" is \"nineteen eighty-four\"), also where they are a count; \"1,984\" is not.\n- Decades, where the writing says it is one: \"'90s\", \"early 90s\", \"in the 90s\", \"in her 30s\", \"the 1990s\". A bare \"30s\" may be thirty seconds and is left as written.\n- Negative and signed numbers, decimals and percent: \"-3.5%\" is \"minus three point five percent\". Where a number stands before it in the sentence the dash may be a range's (\"$5 -$10\"), so the sentence's numbers are left.\n- Ordinals whose ending agrees: \"1st\", \"22nd\", \"113th\".\n- Money with $, \u00a3 and \u20ac: \"$1.01\", \"\u00a33\", \"$5.5 billion\", \"$10k\", \"$2.5M\". The scale word may be \"thousand\", \"million\", \"billion\" or \"trillion\" in any capitals. An amount is read with its scale and currency or not at all: with any other scale (\"$5 billion-plus\", \"$5 mln\", \"$5 million\" with a dash and more stuck to it) or with another currency's word or code it is left as written. So is \"\u00a5\", which may be yen or yuan.\n- A sentence with money, a scale somewhere and a number without one of its own (\"$5 to $10 million\", \"$5, 10, and 20 million\", \"In 2024 they raised $5 million\") keeps all its numbers as written; a percentage cannot take a scale, and does not count.\n- In a sentence that names money anywhere (a currency's sign, code or word), a number with three digits after one point, after one to three that do not begin with 0, is left (\"\u20ac1.250\", \"1.250 US dollars\"): the point may be a thousands point.\n- In a sentence that names another currency than the US dollar (\"MXN\", \"pesos\", \"Canadian dollars\", \"HK$\"), \"$\" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at \".\", \"!\" or \"?\" before a capital.\n- Times, with the hour 0 to 23: \"10:05 pm\" and \"7am\"; and H:MM on its own only when the hour is written \"09\" or \"UTC\" or \"GMT\" follows. Otherwise it may be a score or a ratio, also after \"at\", and is left as written. \"am\" or \"pm\" is read with a number only on the same line, and \"am\" before \"I\" is the verb, but not before \"I\" with a dash joined to it when \"at\", \"by\" or the like stands before the time.\n- Dates: \"2026-12-28\", \"12/28/2026\", \"January 5, 2026\", \"Jan. 5th\", \"5 January 2026\". A slash date is month first unless its first number cannot be a month; SetDayFirst reverses that. A capitalized month followed by a number from 1 to 31 is read as a date only if the number is written \"5th\", or a year, punctuation or the end of the text follows it: in \"October 12 people\" it counts the people, and so it does all through a list that ends that way and begins its sentence, \"In October 12, in November 15 people\". \"March\", \"April\", \"May\", \"June\", \"August\", \"Jan\" and \"Mar\" also need \"5th\", a year or \"on\" before them. A month and its day, and a title and its name, are read together only on one line. A numeric date that does not exist is left as written.\n- Units after a number, attached or after a space on the same line (as \"million\" after a price must be): km, cm, kg, mg, lb, lbs, oz, mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, \u00b0C, \u00b0F.\n- Abbreviations: \"e.g.\", \"i.e.\", \"etc.\", \"vs.\", \"approx.\", and \"Dr.\", \"Mr.\", \"Mrs.\", \"Prof.\" before a capitalized name (\"Dr.\" is left after a capitalized word or a number, which may be a street's name).\n- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com, .org, .net, .edu, .gov, .io, .dev or .ai), spoken with \"dot\", \"at\" and \"slash\". One with a path that stands alone in quotes with \"!\" or \"?\" inside them is left as written.\n\nLeft as written, among others: ranges and scores (\"5-10\", \"5 - 10\", \"3:1\", \"3:10\"), digits in groups of three with a space between (\"12 500\"), \"Sr.\", \"Jr.\", fractions and dates without a year (\"1/2\", \"3/4\"), versions and IP addresses (\"2.0.1\"), phone numbers (also in groups with spaces: \"+44 20 7946 0958\", \"020 7946 0958\", \"212 555 0123\"; up to 15 digits, and with a group such as \"3456.78\" only after \"phone\", \"call\", \"fax\" and the like), \"St.\", \"m\", \"in\", \"s\", \"min\", \"sec\", \"mm\", \"ft\", \"GB\" and \"TB\" after a number, Roman numerals, and numbers joined to letters (\"A4\", \"COVID-19\").\n\nOne object can be used by several threads at once.",
+			"description": "Writes English text out as it is read aloud, for a voice model: \"$5.50\" becomes \"five dollars and fifty cents\".\n\nIt is conservative. A word is rewritten only when the whole of it is one of the forms below, apart from the quotes, brackets and punctuation around it. Everything else, the spaces and line breaks included, comes through exactly as it was. It works on ASCII digits and American English.\n\n- Whole numbers, with or without commas in threes, to 999 trillion: \"1,250\" is \"one thousand two hundred fifty\". A number with a leading zero is read digit by digit.\n- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in pairs (\"1984\" is \"nineteen eighty-four\"), also where they are a count; \"1,984\" is not.\n- Decades, where the writing says it is one: \"'90s\", \"early 90s\", \"in the 90s\", \"in her 30s\", \"the 1990s\". A bare \"30s\" may be thirty seconds and is left as written.\n- Negative and signed numbers, decimals and percent: \"-3.5%\" is \"minus three point five percent\". Where a number stands before it in the sentence the dash may be a range's (\"$5 -$10\"), so the sentence's numbers are left.\n- Ordinals whose ending agrees: \"1st\", \"22nd\", \"113th\".\n- Money with $, \u00a3 and \u20ac: \"$1.01\", \"\u00a33\", \"$5.5 billion\", \"$10k\", \"$2.5M\". The scale word may be \"thousand\", \"million\", \"billion\" or \"trillion\" in any capitals. An amount is read with its scale and currency or not at all: with any other scale (\"$5 billion-plus\", \"$5 mln\", \"$5 million\" with a dash and more stuck to it) or with another currency's word or code it is left as written, also where a word or two stand before that word (\"$5 fresh dollars\"). So is \"\u00a5\", which may be yen or yuan. After \"a\" or \"an\", an amount before a word that it may describe keeps the singular (\"a five dollar government contract\"). Cents of a euro are \"euro cents\" where the text has a \"$\" too.\n- A sentence with money, a scale somewhere and a number without one of its own (\"$5 to $10 million\", \"$5, 10, and 20 million\", \"In 2024 they raised $5 million\") keeps all its numbers as written; a percentage cannot take a scale, and does not count.\n- In a sentence that names money anywhere (a currency's sign, code or word), a number with three digits after one point, after one to three that do not begin with 0, is left (\"\u20ac1.250\", \"1.250 US dollars\"): the point may be a thousands point.\n- In a sentence that names another currency than the US dollar (\"MXN\", \"pesos\", \"Canadian dollars\", \"HK$\"), \"$\" amounts are left, as they may be that currency's; and so are all that follow a sentence saying that prices, amounts, fees or the like are in one. A sentence ends at a blank line, or at \".\", \"!\" or \"?\" before a capital. A word in Cyrillic, Arabic or another script that English does not write money in may name money.\n- Times, with the hour 0 to 23: \"10:05 pm\" and \"7am\"; and H:MM on its own only when the hour is written \"09\" or \"UTC\" or \"GMT\" follows. Otherwise it may be a score or a ratio, also after \"at\", and is left as written; so is one that the text calls a duration (\"Duration: 09:00\", \"09:00 (mm:ss)\"). \"pm\" that a resolution, a width or the like is said to be in is picometres, and is left. \"am\" or \"pm\" is read with a number only on the same line, and \"am\" before \"I\" is the verb, but not before \"I\" with a dash joined to it when \"at\", \"by\" or the like stands before the time.\n- Dates: \"2026-12-28\", \"12/28/2026\", \"January 5, 2026\", \"Jan. 5th\", \"5 January 2026\". A slash date is month first unless its first number cannot be a month; SetDayFirst reverses that. A capitalized month followed by a number from 1 to 31 is read as a date only if the number is written \"5th\", or a year, punctuation or the end of the text follows it: in \"October 12 people\" it counts the people, and so it does all through a list that ends that way and begins its sentence, \"In October 12, in November 15 people\". \"March\", \"April\", \"May\", \"June\", \"August\", \"Jan\" and \"Mar\" also need \"5th\", a year or \"on\" before them. A month and its day, and a title and its name, are read together only on one line. A numeric date that does not exist is left as written.\n- Units after a number, attached or after a space on the same line (as \"million\" after a price must be): km, cm, kg, mg, lb, lbs, oz, mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, \u00b0C, \u00b0F. Between \"a\" or \"an\" and what it measures a unit is singular: \"a ten kilogram bag\".\n- Abbreviations: \"e.g.\", \"i.e.\", \"etc.\", \"vs.\", \"approx.\", and \"Dr.\", \"Mr.\", \"Mrs.\", \"Prof.\" before a capitalized name (\"Dr.\" is left after a capitalized word or a number, which may be a street's name).\n- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com, .org, .net, .edu, .gov, .io, .dev or .ai), spoken with \"dot\", \"at\" and \"slash\". One with a path that stands alone in quotes with \"!\" or \"?\" inside them is left as written.\n\nLeft as written, among others: ranges and scores (\"5-10\", \"5 - 10\", \"3:1\", \"3:10\"), digits in groups of three with a space between (\"12 500\"), \"Sr.\", \"Jr.\", fractions and dates without a year (\"1/2\", \"3/4\"), versions and IP addresses (\"2.0.1\"), phone numbers (also in groups with spaces: \"+44 20 7946 0958\", \"020 7946 0958\", \"212 555 0123\"; up to 15 digits, and with a group such as \"3456.78\" only after \"phone\", \"call\", \"fax\" and the like), \"St.\", \"m\", \"in\", \"s\", \"min\", \"sec\", \"mm\", \"ft\", \"GB\" and \"TB\" after a number, Roman numerals, and numbers joined to letters (\"A4\", \"COVID-19\").\n\nOne object can be used by several threads at once.",
 			"functions": {
 				"IsDayFirst": {
 					"descriptions": ["**Whether a slash date is read day first.**\n\n```method : public : IsDayFirst() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -5388,7 +5388,7 @@
 					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ TextOptions```\n\n\n\ntemperature: Float\n\nreturn: TextOptions"]
 				},
 				"SetTopK": {
-					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from; of tokens with the same score at the cut, those with the lower ids**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
+					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from. Every token with the same score as the least likely of them is kept too, as in Hugging Face's transformers, so where scores tie at the cut a draw is made from more**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
 				},
 				"SetTopP": {
 					"descriptions": ["**Sets nucleus sampling: a draw is made from the likeliest tokens that together have this share of the probability**\n\n```method : public : SetTopP(top_p:Float) ~ TextOptions```\n\n\n\ntop_p: Float\n\nreturn: TextOptions"]
@@ -5536,7 +5536,7 @@
 					"descriptions": ["**Whether a chunk reached its frame limit, the model never having said it was over.**\n\n```method : public : IsCapped() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the audio to a WAV file. A file that is there is replaced once the new one is whole, so a write that fails, as on a full disk, leaves it as it was and leaves no partial file.**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the audio to a WAV file. A file that is there is replaced once the new one is whole, so a write that fails, as on a full disk, leaves it as it was and leaves no partial file. A link's target, and a file another program holds open, are written in place: what was there is written back if that fails, and the file is left cut short when writing it back fails too. Where no new file can be made beside the old one, nothing is written.**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -29879,6 +29879,9 @@
 				"RemoveHeader": {
 					"descriptions": ["**Removes a HTTPS request header**\n\n```method : public : RemoveHeader(name:String) ~ Nil```\n\n\n\nname: String\n\nreturn: Nil"]
 				},
+				"SetCertificate": {
+					"descriptions": ["**Pins the certificate the server presents, before Connect**\n\n```method : public : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
+				},
 				"SetPingTimeout": {
 					"descriptions": ["**Sets how long PingSocket() waits for the Pong, in all**\n\n```method : public : SetPingTimeout(ms:Int) ~ Nil```\n\n\n\nms: Int\n\nreturn: Nil"]
 				},
@@ -38461,6 +38464,7 @@
 		"Credentials": ["API.AI.AiRest", "API.AI.OpenAIModel"],
 		"Declaring": ["API.Agent.ToolRegistry"],
 		"Decode": ["API.LocalModels.ImagePreprocessor"],
+		"DecodeKeepingEnd": ["API.LocalModels.TextTokenizer"],
 		"DecodePart": ["API.LocalModels.TextTokenizer"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
 		"Doubt": ["API.AI.Redactor"],
@@ -38496,6 +38500,7 @@
 		"GetGuessed": ["API.AI.AiReply"],
 		"GetHalt": ["API.AI.AiRequest"],
 		"GetHandler": ["API.MCP.McpPrompt", "API.MCP.McpTool"],
+		"GetHeld": ["API.LocalModels.ClassScores"],
 		"GetInputFidelity": ["API.OpenAI.ImageOptions"],
 		"GetItem": ["API.AI.AiMessage"],
 		"GetMaxLength": ["API.LocalModels.TextOptions"],
@@ -38539,6 +38544,7 @@
 		"HidesEach": ["API.AI.AiLog"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
+		"HoldClock": ["API.LocalModels.ChatTemplate", "API.LocalModels.TextGenerator"],
 		"HoldCredentials": ["API.AI.OpenAIModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
 		"HoldsDecoder": ["API.LocalModels.TextGenerator"],
@@ -38561,7 +38567,6 @@
 		"IsExpireAtEnd": ["API.LocalModels.SpeechOptions"],
 		"IsExpired": ["API.Agent.AgentCancel"],
 		"IsFrom": ["API.AI.Redactor"],
-		"IsHalf": ["API.LocalModels.ClassScores"],
 		"IsHeaderName": ["API.AI.AiLog"],
 		"IsHeld": ["API.AI.AiLog"],
 		"IsHeldByte": ["API.LocalModels.TextTokenizer"],
@@ -38576,6 +38581,7 @@
 		"IsPlanar": ["API.LocalModels.ImagePreprocessor"],
 		"IsRawPixels": ["API.LocalModels.ImagePreprocessor"],
 		"IsReplaying": ["API.Agent.Agent"],
+		"IsSameFile": ["API.Onnx.OnnxRuntime"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsTextInput": ["API.AI.AiMessage"],
 		"IsTextless": ["API.AI.AiMessage"],
@@ -38589,6 +38595,8 @@
 		"Keeps": ["API.AI.AiStream"],
 		"KeepsSize": ["API.LocalModels.ImagePreprocessor"],
 		"KeptIn": ["API.AI.StructuredCall"],
+		"KeyedBy": ["API.AI.AiEmbedder"],
+		"KnowKey": ["API.AI.GeminiEmbedder", "API.AI.OllamaEmbedder", "API.AI.OpenAIEmbedder"],
 		"Known": ["API.AI.AiRest"],
 		"Label": ["API.AI.OpenAIChatModel"],
 		"Largest": ["API.LocalModels.ImagePreprocessor"],
@@ -38662,6 +38670,7 @@
 		"Reached": ["API.AI.AiReply"],
 		"Reaches": ["API.AI.AiPart"],
 		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.GeminiInteractionModel", "API.AI.GeminiModel", "API.AI.OllamaModel", "API.AI.OpenAIModel", "API.AI.StructuredOutcome", "API.Ollama.DecisionResult"],
+		"ReadBody": ["API.AI.OpenAIChatModel"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadWaitMs": ["API.AI.AiModel"],
 		"ReaperTest": ["API.Agent.Agent"],
@@ -38679,6 +38688,7 @@
 		"Register": ["API.AI.AiRest", "API.AI.Redactor"],
 		"Relabel": ["API.AI.AiPart"],
 		"Release": ["API.MCP.McpService"],
+		"ReleaseClock": ["API.LocalModels.ChatTemplate", "API.LocalModels.TextGenerator"],
 		"Remove": ["API.AI.AiOptions"],
 		"Replacement": ["API.AI.AiSpeechRequest", "API.AI.AiTranscribeRequest"],
 		"Replay": ["API.AI.AiLog"],
@@ -38726,8 +38736,8 @@
 		"SetErrors": ["System.AI.Posterior"],
 		"SetExpireAfter": ["API.LocalModels.SpeechOptions"],
 		"SetExpireAtEnd": ["API.LocalModels.SpeechOptions"],
-		"SetHalf": ["API.LocalModels.ClassScores"],
 		"SetHalt": ["API.AI.AiRequest"],
+		"SetHeld": ["API.LocalModels.ClassScores"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetInstruction": ["API.AI.AiTranscript"],
@@ -38812,6 +38822,7 @@
 		"Visible": ["API.AI.ScriptedModel"],
 		"Waits": ["API.AI.AiStream"],
 		"Walk": ["API.LocalModels.ModelCache"],
+		"WatchRemove": ["API.LocalModels.ModelCache"],
 		"WholeTable": ["API.AI.OpenAIChatModel"],
 		"WholeValue": ["System.AI.ProbValue"],
 		"With": ["API.AI.AiRequest"],

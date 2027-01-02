@@ -1,0 +1,595 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+Keys and credentials in API.AI's logs, replies and replays, against recorded bodies and a loopback server.
+No key is real and nothing leaves 127.0.0.1.
+
+  * A key sent back with percent escapes in two blocks took all of the words with it.
+  * A "const" in a hand written tool schema was taken for a credential the call sent.
+  * ParseBody did not take keys out of what it read.
+  * A quote inside a secret of an address left part of it in the log.
+  * A paging cursor, a sort key, a short "code" or a placeholder in a link stopped a replay.
+  * A version 2 tape whose address secret ended in punctuation did not replay.
+  * Two header values that differed only in a secret of a URL were recorded the same.
+  * A header value shaped like a mark, or under "headers" spelled with an escape, was recorded as written.
+  * A file rewritten while it was embedded was recorded with the other content's vector.
+  * A replaying embedder did not register its key.
+  * Two places to split a secret between two inputs were recorded the same.
+  * A short numeric key equal to a token count made the recorded call read as damaged.
+  * A log made before paging cursor names were kept, or with a link credential, no longer replayed.
+  * A citation's address kept the punctuation at the end of a token.
+  * A tool's "token" argument beside a "logprob" was saved.
+  * A credential of a gateway's own stayed in the body of a failed reply.
+  * A turn rebuilt with ParseBody replayed as the live one whose reasoning goes back.
+  * The order of the extra headers decided whether a spoken turn went back as audio.
+  * A turn replayed with no address kept its audio id for another endpoint.
+~#
+use API.AI, Data.JSON, Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency;
+
+# a model that answers with what it was last told, and says what it asks with
+class Echoing from AiModel {
+  @settings : String;
+
+  New(settings : String) {
+    Parent();
+    @settings := settings;
+  }
+
+  method : public : GetName() ~ String {
+    return "echoing";
+  }
+
+  method : public : GetSettings() ~ String {
+    return @settings;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    entries := request->GetConversation()->GetEntries();
+    said := entries->Get(entries->Size() - 1)->GetText();
+    return AiReply->Say("you said: {$said}");
+  }
+}
+
+# a model of the program's own that hands out the reply it was given
+class Given from AiModel {
+  @name : String;
+  @reply : AiReply;
+
+  New(name : String, reply : AiReply) {
+    Parent(["parts"]);
+    @name := name;
+    @reply := reply;
+  }
+
+  method : public : GetName() ~ String {
+    return @name;
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    return @reply;
+  }
+}
+
+# an embedder of one vector for each input
+class Vectors from AiEmbedder {
+  New() {
+    Parent();
+  }
+
+  method : public : GetName() ~ String {
+    return "vectors";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    made := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    each(i : inputs) {
+      made->Add([1.0, 0.5]);
+    };
+    return made;
+  }
+}
+
+# an embedder of a file that is rewritten while it works
+class Rewriting from AiEmbedder {
+  @path : String;
+
+  New(path : String) {
+    Parent();
+    ComparesFiles();
+    @path := path;
+  }
+
+  method : public : GetName() ~ String {
+    return "rewriting";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    FileWriter->WriteFile(@path, "the second content");
+    made := AiEmbeddings->New();
+    made->Add([1.0, 0.5]);
+    return made;
+  }
+}
+
+class Handler from Thread {
+  @client : TCPSocket;
+
+  New(client : TCPSocket) {
+    Parent();
+    @client := client;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    request := @client->ReadLine();
+    length := 0;
+    line := @client->ReadLine();
+    while(line <> Nil & line->Size() > 0) {
+      if(line->ToLower()->StartsWith("content-length:")) {
+        length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+      };
+      line := @client->ReadLine();
+    };
+    if(length > 0) {
+      bytes := Byte->New[length];
+      read := 0;
+      got := 1;
+      while(read < length & got > 0) {
+        got := @client->ReadBuffer(read, length - read, bytes);
+        read += got > 0 ? got : 0;
+      };
+    };
+
+    reply := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_first\",\"data\":\"UklGRg==\",\"transcript\":\"spoken words\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+    if(request->Has("/failed/")) {
+      reply := "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream broke\"},\"metadata\":{\"upstream_token\":\"gw-secret-0066\"},\"output\":[]}";
+    };
+    if(request->Has("/split/")) {
+      reply := "{\"id\":\"r\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":["
+        + "{\"type\":\"output_text\",\"text\":\"alpha zq%2Dsplit%2D\",\"annotations\":[]},{\"type\":\"output_text\",\"text\":\"key%2D0002 omega\",\"annotations\":[]}]}]}";
+    };
+    @client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$reply->Size()}\r\nConnection: close\r\n\r\n{$reply}");
+
+    # the client closes first: closing this side first on Windows loopback can lose the reply
+    @client->SetRecvTimeout(2000);
+    drain := Byte->New[1024];
+    while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+    };
+    @client->Close();
+  }
+}
+
+class Stub from Thread {
+  @server : TCPSocketServer;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+      Handler->New(client)->Execute(Nil);
+    };
+  }
+}
+
+class AiRedactionGapsTest {
+  @failures : static : Int;
+  @url : static : String;
+
+  function : Check(ok : Bool, what : String) ~ Nil {
+    if(<>ok) {
+      "  [FAIL] {$what}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Has(part);
+  }
+
+  # the log with its last line, which seals what is before it, written again
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  function : SplitEscaped() ~ Nil {
+    model := OpenAIModel->New("m", "zq-split-key-0002")->SetEndpoint(AiEndpoint->New("{$@url}/split/v1"));
+    reply := model->Generate("hi");
+    raw := reply->GetRaw();
+    held := raw = Nil ? "" : raw->ToString();
+    Check(reply->IsOk() & Has(held, "alpha") & Has(held, "omega"), "the words beside an escaped key in two blocks are kept: '{$reply->GetError()}' {$held}");
+    Check(<>Has(held, "key%2D0002") & <>Has(held, "zq%2D"), "and neither half of it: {$held}");
+  }
+
+  function : LiteralSchema() ~ Nil {
+    model := OpenAIModel->New("m", "literal-key-0012");
+    request := AiRequest->New("hi");
+    request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"function\",\"name\":\"f\",\"parameters\":{\"const\":{\"password\":\"lit-secret-0012\"}}}]"));
+    sent := model->SentIn(request);
+    found := false;
+    each(i : sent) {
+      found := found | sent->Get(i)->Equals("lit-secret-0012");
+    };
+    Check(<>found, "what a \"const\" of a tool schema holds is no credential sent");
+
+    request := AiRequest->New("hi");
+    request->GetOptions()->Set("tools", JsonParser->TextToElement("[{\"type\":\"function\",\"name\":\"f\",\"password\":\"real-secret-0012\"}]"));
+    sent := model->SentIn(request);
+    found := false;
+    each(i : sent) {
+      found := found | sent->Get(i)->Equals("real-secret-0012");
+    };
+    Check(found, "a password beside no schema keyword still is");
+  }
+
+  function : ParsedBodies() ~ Nil {
+    key := "parsed-key-0013-abcdef";
+    body := "{\"id\":\"c\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"your key is {$key}\"},\"finish_reason\":\"stop\"}]}";
+    reply := OpenAIChatModel->New("m", key)->ParseBody(body);
+    Check(reply->IsOk() & <>Has(reply->GetText(), key), "ParseBody takes the model's key out of an answer: {$reply->GetText()}");
+
+    error := "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad key {$key}\"}}";
+    reply := AnthropicModel->New("m", key)->ParseBody(error);
+    Check(<>reply->IsOk() & <>Has(reply->GetError(), key), "and out of an error: {$reply->GetError()}");
+
+    made := OpenAIEmbedder->New("m", key)->ParseBody(error);
+    Check(<>made->IsOk() & <>Has(made->GetError(), key), "an embedder's too: {$made->GetError()}");
+  }
+
+  function : QuotedSecret() ~ Nil {
+    model := Echoing->New("{\"address\":\"https://h.example/v1?api_key=qu\\\"ote-tail-0014\",\"provider\":\"echoing\"}");
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("hello");
+    text := log->ToString();
+    Check(<>Has(text, "ote-tail-0014"), "a quote inside a secret of an address leaves none of it: {$text}");
+    log->Rewind();
+    Check(model->Generate("hello")->IsOk(), "and the call replays: '{$log->GetMismatch()}'");
+  }
+
+  function : PlainLinks() ~ Nil {
+    prompt := "see https://h.example/x?pageToken=tok-page-0018&sort_key=name-0018&code=US1&key=YOUR_API_KEY";
+    model := Echoing->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(prompt);
+    text := log->ToString();
+    Check(Has(text, "tok-page-0018") & Has(text, "name-0018") & Has(text, "YOUR_API_KEY"), "a cursor, a sort key, a short code and a placeholder are saved as written: {$text}");
+    log->Rewind();
+    reply := model->Generate(prompt);
+    Check(reply->IsOk() & Has(reply->GetText(), "tok-page-0018"), "and the call replays: '{$log->GetMismatch()}'");
+
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("see https://h.example/x?code=authcode-00180001");
+    Check(<>Has(log->ToString(), "authcode-00180001"), "a code as long as a secret is still masked");
+  }
+
+  function : OldTapes() ~ Nil {
+    ends := ["tape-key-0020.", "[redacted]]"];
+    each(i : ends) {
+      model := Echoing->New("{\"address\":\"https://h.example/v1?api_key=[redacted]\",\"provider\":\"echoing\"}");
+      log := AiLog->New();
+      model->SetLog(log);
+      model->Generate("hello");
+      tape := log->ToString()->ReplaceAll("\"event\":\"log\"", "\"event\":\"tape\"")->ReplaceAll("\"version\":3", "\"version\":2");
+      held := ends[i];
+      tape := tape->ReplaceAll("api_key=[redacted]", "api_key={$held}");
+      old := AiLog->Parse(Sealed(tape));
+      if(old = Nil) {
+        Check(false, "a tape whose address ends in {$held} is read");
+      }
+      else {
+        model->SetLog(old);
+        reply := model->Generate("hello");
+        Check(reply->IsOk(), "a version 2 tape whose address ends in {$held} replays: '{$old->GetMismatch()}'");
+      };
+    };
+  }
+
+  function : HeaderUrls() ~ Nil {
+    first := Echoing->New("{\"headers\":{\"x-route\":\"https://gw.example/r?token=first-tenant-1\"},\"provider\":\"echoing\"}");
+    second := Echoing->New("{\"headers\":{\"x-route\":\"https://gw.example/r?token=second-tenant-2\"},\"provider\":\"echoing\"}");
+    log := AiLog->New();
+    first->SetLog(log);
+    second->SetLog(log);
+    first->Generate("hello");
+    Check(<>Has(log->ToString(), "first-tenant-1"), "a secret of a URL in a header is not saved");
+    log->Rewind();
+    Check(<>second->Generate("hello")->IsOk(), "another secret in the header's URL does not replay");
+    log->Rewind();
+    Check(first->Generate("hello")->IsOk(), "the same one does: '{$log->GetMismatch()}'");
+
+    marked := Echoing->New("{\"headers\":{\"x-route\":\"[REDACTED:0123456789abcdef]\"},\"provider\":\"echoing\"}");
+    log := AiLog->New();
+    marked->SetLog(log);
+    marked->Generate("hello");
+    Check(<>Has(log->ToString(), "0123456789abcdef"), "a header value shaped like a mark is marked");
+    log->Rewind();
+    Check(marked->Generate("hello")->IsOk(), "and replays: '{$log->GetMismatch()}'");
+
+    escaped := Echoing->New("{\"head\\u0065rs\":{\"x-route\":\"route-value-12345\"},\"provider\":\"echoing\"}");
+    log := AiLog->New();
+    escaped->SetLog(log);
+    escaped->Generate("hello");
+    Check(<>Has(log->ToString(), "route-value-12345"), "\"headers\" spelled with an escape: its values are marked: {$log->ToString()}");
+  }
+
+  function : ChangedFile() ~ Nil {
+    id := Runtime->GetProcessId();
+    path := "ai-redaction-gaps-{$id}.txt";
+    FileWriter->WriteFile(path, "the first content");
+    embedder := Rewriting->New(path);
+    log := AiLog->New();
+    embedder->SetLog(log);
+    files := String->New[1];
+    files[0] := path;
+    made := embedder->Embed(files);
+    Check(<>made->IsOk() & Has(made->GetError(), "changed"), "a file rewritten while it is embedded is said: '{$made->GetError()}'");
+    File->Delete(path);
+  }
+
+  function : ReplayingKey() ~ Nil {
+    log := AiLog->New();
+    recorder := Vectors->New();
+    recorder->SetLog(log);
+    recorder->Embed(["text"]);
+    log->Rewind();
+    key := "embed-replay-key-0029";
+    embedder := OpenAIEmbedder->New("e", key);
+    embedder->SetLog(log);
+    embedder->Embed(["text"]);
+    scrubbed := Redactor->Scrub("holds {$key} here");
+    Check(<>Has(scrubbed, key), "a replaying embedder registers its key: {$scrubbed}");
+  }
+
+  function : SplitInputs() ~ Nil {
+    Redactor->Add("split-secret-0032-abc");
+    log := AiLog->New();
+    embedder := Vectors->New();
+    embedder->SetLog(log);
+    embedder->Embed(["x split-secret", "-0032-abc y"]);
+    text := log->ToString();
+    Check(<>Has(text, "split-secret") & <>Has(text, "-0032-abc"), "neither half is saved: {$text}");
+    log->Rewind();
+    Check(<>embedder->Embed(["x split-sec", "ret-0032-abc y"])->IsOk(), "the secret split in another place is another request");
+    log->Rewind();
+    made := embedder->Embed(["x split-secret", "-0032-abc y"]);
+    Check(made->IsOk(), "the same split replays: '{$log->GetMismatch()}'");
+  }
+
+  function : OldCursorLog() ~ Nil {
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"))->Add(AiReply->Say("noted again"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("{\"page_token\":\"cur-0036\"}");
+    # the mark this log gives the value, taken from where it masks it
+    model->Generate("{\"access_token\":\"cur-0036\"}");
+    text := log->ToString();
+    at := text->Find("[REDACTED:");
+    if(at < 0) {
+      Check(false, "the setup: a mark");
+      return;
+    };
+    mark := text->SubString(at, 27);
+    old := AiLog->Parse(Sealed(log->ToString()->ReplaceAll("cur-0036", mark)));
+    if(old = Nil) {
+      Check(false, "a log that marked a cursor is read");
+      return;
+    };
+    model->SetLog(old);
+    Check(model->Generate("{\"page_token\":\"cur-0036\"}")->IsOk(), "the call whose cursor it marked replays: '{$old->GetMismatch()}'");
+    Check(model->Generate("{\"access_token\":\"cur-0036\"}")->IsOk(), "and the one after it: '{$old->GetMismatch()}'");
+  }
+
+  function : OldLinkLog() ~ Nil {
+    prompt := "see https://h.example/f?sig=lnk-secret-0039";
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("done"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(prompt);
+    text := log->ToString();
+    at := text->Find("sig=[REDACTED:");
+    if(at < 0) {
+      Check(false, "the setup: a marked link: {$text}");
+      return;
+    };
+    mark := text->SubString(at + 4, 27);
+    # as an earlier build wrote it, the link as given
+    early := Sealed(text->ReplaceAll(mark, "lnk-secret-0039"));
+    old := AiLog->Parse(early);
+    if(old = Nil) {
+      Check(false, "a log with a link as given is read");
+      return;
+    };
+    model->SetLog(old);
+    Check(model->Generate(prompt)->IsOk(), "it replays: '{$old->GetMismatch()}'");
+    old := AiLog->Parse(early);
+    model->SetLog(old);
+    reply := model->Generate("another prompt");
+    mismatch := old->GetMismatch();
+    Check(<>reply->IsOk() & <>Has(mismatch, "lnk-secret-0039"), "and a mismatch does not show the link's credential: {$mismatch}");
+  }
+
+  function : CitedAddress() ~ Nil {
+    said := AiReply->Say("cited");
+    said->AddCitation(AiCitation->New("https://img.example.com/a.png?sig=.).).).", "t", "x"));
+    model := Given->New("cited", said);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("hi");
+    text := log->ToString();
+    Check(<>Has(text, ".).).)."), "a token of punctuation in a citation's address is masked: {$text}");
+  }
+
+  function : ArgumentToken() ~ Nil {
+    conversation := AiConversation->New();
+    conversation->AddUser("fetch it");
+    conversation->AddAssistant(AiReply->Ask("c1", "fetch", "{\"token\":\"arg-secret-0040\",\"logprob\":-1}"), "echoing");
+    conversation->AddToolResult("c1", "fetch", "ok", false);
+    model := Given->New("arguments", AiReply->Say("done"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(AiRequest->New(conversation));
+    text := log->ToString();
+    Check(log->Size() = 1 & <>Has(text, "arg-secret-0040"), "a tool's \"token\" argument beside a \"logprob\" is not saved: {$text}");
+    log->Rewind();
+    reply := model->Generate(AiRequest->New(conversation));
+    Check(reply->IsOk(), "and the call replays: '{$log->GetMismatch()}'");
+  }
+
+  function : FailedBody() ~ Nil {
+    model := OpenAIModel->New("m", Nil)->SetEndpoint(AiEndpoint->New("{$@url}/failed/v1"));
+    log := AiLog->New();
+    model->SetLog(log);
+    reply := model->Generate("hi");
+    body := reply->GetResponseBody();
+    Check(<>reply->IsOk() & Has(body, "upstream broke") & <>Has(body, "gw-secret-0066"), "a gateway's own token is struck from a failed body: {$body}");
+  }
+
+  # a conversation that goes on from a tool call of a turn with reasoning; 'live' says the turn names where
+  # it came from, as one Generate gave
+  function : Reasoned(live : Bool) ~ AiRequest {
+    body := "{\"id\":\"c\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"thinking hard\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    reply := OpenAIChatModel->New("m", "reasoning-key-0067")->ParseBody(body);
+    if(live) {
+      reply->SetWire("http://127.0.0.1/v1/chat/completions", "m", Nil, Nil);
+    };
+    conversation := AiConversation->New();
+    conversation->AddUser("go");
+    conversation->AddAssistant(reply, "openai");
+    conversation->AddToolResult("call_1", "f", "ok", false);
+    return AiRequest->New(conversation);
+  }
+
+  function : RebuiltTurn() ~ Nil {
+    model := Given->New("continuing", AiReply->Say("done"));
+    log := AiLog->New();
+    model->SetLog(log);
+    reply := model->Generate(Reasoned(true));
+    Check(reply->IsOk() & log->Size() = 1, "the setup: recorded: '{$reply->GetError()}'");
+    log->Rewind();
+    Check(<>model->Generate(Reasoned(false))->IsOk(), "a turn rebuilt with ParseBody is not the live one");
+    log->Rewind();
+    Check(model->Generate(Reasoned(true))->IsOk(), "the live one replays: '{$log->GetMismatch()}'");
+  }
+
+  function : Spoken(headers : String[]) ~ AiModel {
+    endpoint := AiEndpoint->New("{$@url}/spoken/v1");
+    each(i : headers) {
+      endpoint->AddHeader(headers[i], "route-blue");
+    };
+    return OpenAIChatModel->New("m", Nil)->SetEndpoint(endpoint);
+  }
+
+  function : HeaderOrder() ~ Nil {
+    first := Spoken(["X-A", "X-B"]);
+    chat := AiChat->New(first);
+    reply := chat->Send("say something");
+    Check(reply->IsOk(), "a spoken reply: '{$reply->GetError()}'");
+    request := AiRequest->New(chat->GetConversation());
+    body := Spoken(["X-B", "X-A"])->As(OpenAIChatModel)->BuildBody(request)->ToString();
+    Check(body->Has("audio_first"), "the same headers in another order are the same tenant: {$body}");
+  }
+
+  function : ReplayedAudio() ~ Nil {
+    spoken := "{\"id\":\"c\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"audio\":{\"id\":\"audio_mine\",\"data\":\"UklGRg==\",\"transcript\":\"spoken words\",\"expires_at\":1}},\"finish_reason\":\"stop\"}]}";
+    model := Given->New("openai", OpenAIChatModel->New("m", "spoken-key-0070")->ParseBody(spoken));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("say something");
+    log->Rewind();
+    replayed := model->Generate("say something");
+    Check(replayed->IsOk(), "a spoken turn of a program's model replays: '{$log->GetMismatch()}'");
+
+    conversation := AiConversation->New();
+    conversation->AddUser("say something");
+    conversation->AddAssistant(replayed, "openai");
+    conversation->AddUser("again");
+    elsewhere := OpenAIChatModel->New("m", "elsewhere-key-0070")->SetEndpoint(AiEndpoint->New("{$@url}/elsewhere/v1"));
+    body := elsewhere->As(OpenAIChatModel)->BuildBody(AiRequest->New(conversation))->ToString();
+    Check(<>body->Has("audio_mine") & body->Has("spoken words"), "replayed, it goes on elsewhere as its transcript: {$body}");
+  }
+
+  # last: it registers a number as a key
+  function : ShortNumber() ~ Nil {
+    Redactor->Add("424243");
+    model := Given->New("counted", AiReply->New("done", Nil, "stop", 424243, 7));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("hi");
+    log->Rewind();
+    reply := model->Generate("hi");
+    Check(reply->IsOk() & reply->GetInputTokens() = 424243, "a token count equal to a short key replays: '{$reply->GetError()}'");
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(16)) {
+      "FAIL: no loopback port"->PrintLine();
+      Runtime->Exit(1);
+    };
+    port := server->GetPort();
+    @url := "http://127.0.0.1:{$port}";
+    Stub->New(server)->Execute(Nil);
+
+    SplitEscaped();
+    LiteralSchema();
+    ParsedBodies();
+    QuotedSecret();
+    PlainLinks();
+    OldTapes();
+    HeaderUrls();
+    ChangedFile();
+    ReplayingKey();
+    SplitInputs();
+    OldCursorLog();
+    OldLinkLog();
+    CitedAddress();
+    ArgumentToken();
+    FailedBody();
+    RebuiltTurn();
+    HeaderOrder();
+    ReplayedAudio();
+    ShortNumber();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} checks"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: API.AI redaction and replay gaps"->PrintLine();
+    Runtime->Exit(0);
+  }
+}

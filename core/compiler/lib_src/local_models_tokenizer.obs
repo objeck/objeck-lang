@@ -362,6 +362,43 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			return Join(tokens, "");
 		}
 
+		#~
+		@hidden
+		~#
+		# for TextStream: Decode, without what a Strip takes off the end of the whole text. Where
+		# more ids follow, those characters are part of the text
+		method : public : DecodeKeepingEnd(ids : Int[]) ~ String {
+			if(<>@open | ids = Nil) {
+				return Nil;
+			};
+			if(<>@has_decoder) {
+				return Decode(ids, true);
+			};
+
+			tokens := Vector->New()<TokenizerText>;
+			each(i : ids) {
+				AddToken(tokens, ids[i], true);
+			};
+			fused := false;
+			each(step in @decoders) {
+				kind := step->GetKind();
+				if(fused & kind = TokenizerStep->Kind->STRIP) {
+					tokens := Strip(tokens, step->GetContent()[0], step->GetStart(), 0);
+				}
+				else {
+					tokens := RunDecoder(step, tokens, true, Room(step, 0));
+					if(tokens = Nil) {
+						Fail(TooLong());
+						return Nil;
+					};
+				};
+				if(kind = TokenizerStep->Kind->FUSE | kind = TokenizerStep->Kind->BYTE_LEVEL) {
+					fused := true;
+				};
+			};
+			return Join(tokens, "");
+		}
+
 		# The most characters of one text that a decoder step able to make it longer may write,
 		# over all the tokens, decoded at once or streamed: a file whose steps grow a text without
 		# end stops before the memory does. One number for a text of any length, so that the two
