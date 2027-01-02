@@ -22,6 +22,7 @@ Tools, agents, MCP and local models are built in.
 </p>
 
 <p align="center">
+  <a href="https://www.objeck.org/video/objeck_tour.mp4">Watch the 4-minute tour</a> &middot;
   <a href="https://playground.objeck.org">Try it online</a> &middot;
   <a href="#downloads">Download</a> &middot;
   <a href="#quick-start">Quick start</a> &middot;

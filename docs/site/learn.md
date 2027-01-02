@@ -62,4 +62,4 @@ Each is built around a program that was compiled and run; the output shown is wh
 
 - [Objeck on Rosetta Code](https://rosettacode.org/wiki/Category:Objeck)
 - [Internals video](https://www.youtube.com/watch?v=jToZaCETby8) (AI-generated overview, v2026.9)
-- [Video overview](https://www.objeck.org/video/objeck_edge_architecture.mp4) (7 min)
+- [Video tour](https://www.objeck.org/video/objeck_tour.mp4) (4 min)
