@@ -1,0 +1,62 @@
+#~
+# A lambda written without its type, passed to a method of a value with several
+# bounds, 'T : Named & Counted': the method is the one of the bound that takes a
+# function. The lambda was taken to fit any parameter, so the first bound with a
+# method of the name was chosen, and the call was "Undefined function/method
+# call" where that one takes an Int.
+~~#
+
+interface Named {
+	method : virtual : public : Visit(count : Int) ~ String;
+	method : virtual : public : Each(left : Int, right : Int) ~ String;
+}
+
+interface Counted {
+	method : virtual : public : Visit(f : (Int) ~ Int) ~ String;
+	method : virtual : public : Each(count : Int, f : (Int) ~ Int) ~ String;
+}
+
+class Item implements Named, Counted {
+	New() {}
+	method : public : Visit(count : Int) ~ String { return "Int {$count}"; }
+	method : public : Visit(f : (Int) ~ Int) ~ String {
+		got := f(-3);
+		return "function {$got}";
+	}
+	method : public : Each(left : Int, right : Int) ~ String { return "two Ints"; }
+	method : public : Each(count : Int, f : (Int) ~ Int) ~ String {
+		got := f(count);
+		return "count and function {$got}";
+	}
+}
+
+class Holder<T : Named & Counted> {
+	@item : T;
+
+	New(item : T) { @item := item; }
+
+	method : public : Lambda() ~ String {
+		return @item->Visit(\(x) => x->Abs());
+	}
+
+	method : public : Number() ~ String {
+		return @item->Visit(7);
+	}
+}
+
+class GenericBoundLambdaMethod {
+	function : Main(args : String[]) ~ Nil {
+		holder := Holder->New(Item->New())<Item>;
+		Check("lambda", holder->Lambda(), "function 3");
+		Check("number", holder->Number(), "Int 7");
+
+		"PASS"->PrintLine();
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

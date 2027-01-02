@@ -5922,6 +5922,10 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       choices[method_call].receiver_as = receiver_as;
       choice_answers.clear();
     }
+    if(choices.find(method_call) != choices.end()) {
+      Expression* receiver = expression == method_call ? static_cast<Expression*>(method_call->GetVariable()) : expression;
+      choices[method_call].receiver_cast = receiver && receiver->GetCastType();
+    }
 
     // set eval type from receiver (or default if receiver is Nil)
     if(recv_type->GetType() == NIL_TYPE && default_type->GetType() != NIL_TYPE) {
@@ -5931,6 +5935,18 @@ void ContextAnalyzer::AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Express
       method_call->SetEvalType(recv_type, false);
     }
     CheckConversion(method_call);
+    // 'named->As(Dog) ?? cat' where no Cat is a Named: it is no value of the variable's class, and an argument
+    // was matched by that class, so 'Take(a : Animal)' was "Undefined". It is matched by the parent of the
+    // cast's class and the default's. The choice still waits for a place that asks for a class.
+    // Only where the variable's class is an interface, which no other parameter is matched by: a class may
+    // implement one the default does too and the parent does not, and 'Take(s : Speaker)' was matched by it.
+    if(receiver_as && !method_call->GetCastType() && choices.find(method_call) != choices.end() && choices[method_call].pending &&
+       IsInterfaceType(recv_type)) {
+      Type* common = ChoiceCommonParent(method_call);
+      if(common) {
+        method_call->SetEvalType(common, false);
+      }
+    }
     AskChoiceForCast(method_call, depth);
     AnalyzeLinkCast(method_call, depth + 1);
     current_method->SetAndOr(true);
@@ -6372,8 +6388,212 @@ void ContextAnalyzer::ApplyChoiceKey(Type* asked, Expression* key, const int dep
   key->SetEvalType(asked, true);
 }
 
+bool ContextAnalyzer::IsInterfaceType(Type* type)
+{
+  if(!type || type->GetType() != CLASS_TYPE || type->GetDimension() != 0 || !TypeParameterName(type).empty()) {
+    return false;
+  }
+
+  Type* named = TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName());
+  Class* klass = nullptr; LibraryClass* lib_klass = nullptr;
+  if(!ResolveClassEnumType(named) || !GetProgramOrLibraryClass(named, klass, lib_klass)) {
+    return false;
+  }
+
+  return klass ? klass->IsInterface() : lib_klass->IsInterface();
+}
+
+/****************************
+ * The classes of the values a choice can give, at any depth
+ ****************************/
+void ContextAnalyzer::CollectChoiceTypes(Expression* key, std::vector<Type*> &types)
+{
+  CheckStack(key);
+  const Choice choice = choices[key];
+  Expression* first_key = choice.first ? ChoiceOf(choice.first) : choice.first_key;
+  if(first_key && choices.find(first_key) != choices.end()) {
+    CollectChoiceTypes(first_key, types);
+  }
+  else {
+    types.push_back(choice.first ? choice.first_type : ReceiverType(choice));
+  }
+
+  Expression* second_key = ChoiceOf(choice.second);
+  if(second_key) {
+    CollectChoiceTypes(second_key, types);
+  }
+  else {
+    types.push_back(choice.second_type);
+  }
+}
+
+// whether a choice, or one of its values that is a choice, waits for a place that asks for a class
+bool ContextAnalyzer::IsChoicePending(Expression* key)
+{
+  CheckStack(key);
+  const Choice choice = choices[key];
+  Expression* first_key = choice.first ? ChoiceOf(choice.first) : choice.first_key;
+  Expression* second_key = ChoiceOf(choice.second);
+  return choice.pending || (first_key && choices.find(first_key) != choices.end() && IsChoicePending(first_key)) ||
+    (second_key && IsChoicePending(second_key));
+}
+
+/****************************
+ * The nearest class every value of a choice is of, 'Animal' for
+ * 'c ? cat : dog'. nullptr where the only one is System.Base, or a value is
+ * not an object of a class without type arguments.
+ ****************************/
+Type* ContextAnalyzer::ChoiceCommonParent(Expression* key)
+{
+  std::vector<Type*> types;
+  CollectChoiceTypes(key, types);
+
+  std::vector<std::pair<Class*, LibraryClass*> > classes;
+  for(Type* type : types) {
+    if(!type) {
+      return nullptr;
+    }
+    if(type->GetType() == NIL_TYPE) {
+      continue;
+    }
+    if(type->GetType() != CLASS_TYPE || type->GetDimension() != 0 || type->HasGenerics() || !TypeParameterName(type).empty()) {
+      return nullptr;
+    }
+    Type* named = TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName());
+    Class* klass = nullptr; LibraryClass* lib_klass = nullptr;
+    if(!ResolveClassEnumType(named) || HasProgramOrLibraryEnum(named->GetName()) || !GetProgramOrLibraryClass(named, klass, lib_klass)) {
+      return nullptr;
+    }
+    classes.push_back(std::make_pair(klass, lib_klass));
+  }
+  if(classes.size() < 2) {
+    return nullptr;
+  }
+
+  // the first value's class and its parents, nearest first
+  Class* klass = classes[0].first;
+  LibraryClass* lib_klass = classes[0].second;
+  for(int levels = 0; levels < 256; ++levels) {
+    if(!klass && !lib_klass) {
+      return nullptr;
+    }
+
+    const std::wstring name = klass ? klass->GetName() : lib_klass->GetName();
+    if(name == L"System.Base") {
+      return nullptr;
+    }
+
+    bool all = true;
+    for(size_t i = 1; all && i < classes.size(); ++i) {
+      const std::wstring other = classes[i].first ? classes[i].first->GetName() : classes[i].second->GetName();
+      all = other == name || ValidDownCast(name, classes[i].first, classes[i].second);
+    }
+    if(all) {
+      Type* common = TypeFactory::Instance()->MakeType(CLASS_TYPE, name);
+      ResolveClassEnumType(common);
+      return common;
+    }
+
+    if(klass) {
+      if(klass->GetParent()) {
+        klass = klass->GetParent();
+      }
+      else {
+        lib_klass = klass->GetLibraryParent();
+        klass = nullptr;
+      }
+    }
+    else {
+      lib_klass = lib_klass->GetParentName().empty() ? nullptr :
+        SearchLibraryClasses(lib_klass->GetParentName(), program->GetLibUses(current_class->GetFileName()));
+    }
+  }
+
+  return nullptr;
+}
+
+/****************************
+ * A choice of two classes, neither the other's, where no class is asked for
+ * ('x := c ? cat : dog', '(c ? cat : dog)->Name()') is of their nearest
+ * parent. It was "Invalid cast between classes".
+ ****************************/
+void ContextAnalyzer::GiveChoiceCommonParent(Expression* key, const int depth)
+{
+  if(!key || choices.find(key) == choices.end() || diagnostics.InTrial() || !IsChoicePending(key)) {
+    return;
+  }
+
+  Type* common = ChoiceCommonParent(key);
+  choice_answers.clear();
+  if(common && ChoiceKeyConverts(common, key)) {
+    ApplyChoiceKey(common, key, depth + 1);
+  }
+}
+
+/****************************
+ * An array literal indexed in place, '[no ? pup : dog][0]', given where a
+ * class is asked for: its elements that are a '?:' or a '??' are given to that
+ * class, as those of a literal given as an array are (WidenLiteralChoices).
+ * Converted to the first value's class, the Dog ended the program when it was
+ * taken, "Invalid object cast: 'Dog' to 'Puppy'".
+ ****************************/
+bool ContextAnalyzer::WidenIndexedLiteral(Type* asked, Expression* expression, const int depth)
+{
+  // (not while a conversion is only tried: what is tried is taken back, and this would stay)
+  if(!asked || asked->GetType() != CLASS_TYPE || !expression || expression->GetExpressionType() != STAT_ARY_EXPR ||
+     expression->GetCastType() || expression->GetMethodCall() || diagnostics.InTrial()) {
+    return false;
+  }
+
+  StaticArray* array = static_cast<StaticArray*>(expression);
+  SymbolEntry* entry = array->IsDynamic() ? array->GetDynamicEntry() : nullptr;
+  if(!entry || !array->GetIndices() || array->GetDimension() != 1 || entry->GetType()->GetType() != CLASS_TYPE ||
+     entry->GetType()->GetDimension() != 1) {
+    return false;
+  }
+
+  // (an element that is assigned is asked for as the array's type)
+  Type* element = TypeFactory::Instance()->MakeType(asked);
+  element->SetDimension(0);
+
+  // a literal of a class other than Base holds nothing but that class, so all of it has to be of the class
+  // asked for where its type changes
+  const bool of_base = entry->GetType()->GetName() == L"System.Base";
+  const std::vector<Expression*> values = array->GetElements()->GetExpressions();
+  std::vector<Expression*> choices_given;
+  for(size_t i = 0; i < values.size(); ++i) {
+    Expression* key = ChoiceOf(values[i]);
+    if(key && ChoiceConverts(element, values[i], nullptr) && (ChoiceChanges(values[i]) || !ChoiceFits(element, values[i], nullptr))) {
+      choices_given.push_back(values[i]);
+    }
+    else if(!of_base && !ChoiceFits(element, values[i], GetExpressionType(values[i], depth + 1))) {
+      return false;
+    }
+  }
+  if(choices_given.empty()) {
+    return false;
+  }
+
+  for(size_t i = 0; i < choices_given.size(); ++i) {
+    ApplyChoice(element, choices_given[i], depth + 1);
+  }
+
+  if(!of_base) {
+    Type* made = TypeFactory::Instance()->MakeType(element);
+    made->SetDimension(1);
+    entry->SetType(made);
+    array->SetEvalType(TypeFactory::Instance()->MakeType(element), false);
+    array->SetElementType(TypeFactory::Instance()->MakeType(element));
+  }
+
+  return true;
+}
+
 bool ContextAnalyzer::WidenChoice(Type* asked, Expression* expression, const int depth)
 {
+  if(WidenIndexedLiteral(asked, expression, depth)) {
+    return true;
+  }
   if(!asked || asked->GetType() != CLASS_TYPE || !ChoiceFor(asked, expression)) {
     return false;
   }
@@ -6411,8 +6631,10 @@ void ContextAnalyzer::GiveDefaultOfChoiceKey(Type* asked, Expression* key, const
   }
 
   const Choice choice = choices[key];
-  // (a receiver of a type parameter is left as it was: what it may be given to is another rule)
-  if(!TypeParameterName(ReceiverType(choice)).empty() || !TypeParameterName(asked, asked_declared_here).empty()) {
+  // (a default that was converted to a type parameter, 'item ?? Nil', is left as it was: what it may be given
+  // to is another rule. A receiver cast to one, 'named->As(T) ?? other', has its default converted to the
+  // variable's class, which ended with "Invalid object cast" for an 'other' that is of the class asked for)
+  if(!TypeParameterName(choice.first_type).empty() || !TypeParameterName(asked, asked_declared_here).empty()) {
     return;
   }
   if(choice.first || choice.first_given ||
@@ -8811,6 +9033,43 @@ std::vector<LibraryMethod*> ContextAnalyzer::BoundLibraryMethods(Class* klass, L
   return lib_klass ? InheritedLibraryMethods(lib_klass, method_name) : std::vector<LibraryMethod*>();
 }
 
+/****************************
+ * Whether a parameter of a method of a bound may be given a lambda written
+ * without its type: a function of as many parameters, a FuncRef, or a type
+ * that may stand for one. Taken to fit any parameter, such a lambda chose
+ * the first bound with a method of the call's name: with 'F(Int)' there and
+ * 'F((Int) ~ Nil)' in the second, 'v->F(\(x) => ..)' was "Undefined".
+ ****************************/
+bool ContextAnalyzer::LambdaMayBeTaken(Type* param, Lambda* lambda, Class* klass, LibraryClass* lib_klass)
+{
+  if(!param) {
+    return true;
+  }
+
+  switch(param->GetType()) {
+  case FUNC_TYPE:
+    return !lambda->GetMethod() || !lambda->GetMethod()->GetDeclarations() ||
+      param->GetFunctionParameters().size() == lambda->GetMethod()->GetDeclarations()->GetDeclarations().size();
+
+  case ALIAS_TYPE:
+  case VAR_TYPE:
+    return true;
+
+  case CLASS_TYPE: {
+    const std::wstring name = param->GetName();
+    if(param->HasMethodGeneric() || !param->GetClassGeneric().empty() || name == L"System.FuncRef" || name == L"FuncRef" ||
+       (klass && klass->GetGenericClass(name)) || (lib_klass && lib_klass->GenericIndex(name) > -1)) {
+      return true;
+    }
+    Type* named = TypeFactory::Instance()->MakeType(CLASS_TYPE, name);
+    return !ResolveClassEnumType(named);
+  }
+
+  default:
+    return false;
+  }
+}
+
 bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, bool &named)
 {
   std::vector<std::vector<Type*> > candidates;
@@ -8854,6 +9113,12 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
       }
       Type* argument = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
       Type* param = params[j];
+      // a lambda written without its type has none yet, and is a function all the same
+      if(arguments[j]->GetExpressionType() == LAMBDA_EXPR && !static_cast<Lambda*>(arguments[j])->GetLambdaType() &&
+         static_cast<Lambda*>(arguments[j])->GetName().empty()) {
+        fits = LambdaMayBeTaken(param, static_cast<Lambda*>(arguments[j]), klass, lib_klass);
+        continue;
+      }
       // (not known yet: it may)
       if(!argument || !param) {
         continue;
@@ -9616,6 +9881,12 @@ void ContextAnalyzer::AnalyzeChainLink(Expression* expression, MethodCall* metho
       // a subscript on THIS link's result; the first link's is handled by
       // AnalyzeMethodCall, which later links do not pass through
       AnalyzeCallIndices(method_call, depth);
+
+      // '(c ? cat : dog)->Name()': the call is on the two classes' parent. (Not before a further '??', which
+      // is a choice of its own.)
+      if(!expression->GetCastType() && method_call->GetMethodName() != L"Otherwise" && method_call->GetMethodName() != L"Try") {
+        GiveChoiceCommonParent(expression, depth);
+      }
 
       std::wstring encoding;
       Class* klass = nullptr;
@@ -16948,6 +17219,11 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
       expression = expression->GetMethodCall();
     }
 
+    // 'x := c ? cat : dog' declares x the two classes' parent
+    if(variable->GetEvalType() && variable->GetEvalType()->GetType() == VAR_TYPE) {
+      GiveChoiceCommonParent(ChoiceOf(assignment->GetExpression()), depth);
+    }
+
     // for ReceiverLacksTypeArguments
     if(variable->GetEntry() && expression->GetCastType() && expression->GetCastType()->GetType() == CLASS_TYPE &&
        !expression->GetCastType()->HasGenerics()) {
@@ -19651,6 +19927,21 @@ bool ContextAnalyzer::TypeParametersAgree(Type* target, Type* source, int inner,
 }
 
 /****************************
+ * Whether a '??' is the value its receiver's written cast makes it,
+ * 'item->As(T) ?? Nil': its default is Nil or of the same type parameter.
+ * The cast says what the value is, as it does with no '??' after it.
+ ****************************/
+bool ContextAnalyzer::IsCastOfReceiver(Expression* expression, Type* type)
+{
+  auto found = choices.find(expression);
+  if(found == choices.end() || !found->second.receiver_cast || !found->second.second_type) {
+    return false;
+  }
+
+  return found->second.second_type->GetType() == NIL_TYPE || TypeParameterName(found->second.second_type) == TypeParameterName(type);
+}
+
+/****************************
  * Holds a value assigned, returned or passed to the type parameters of the
  * place it goes to (TypeParametersAgree)
  ****************************/
@@ -19683,7 +19974,7 @@ void ContextAnalyzer::CheckTypeParameters(Type* left, Expression* expression, co
   // 'T : Named', 'p : Person := t' and 'return t' as a Person were taken as
   // the conversion of a Named, which is checked when it runs, and a caller's
   // OnlyNamed failed there. 'As(Person)' says it where it is meant.
-  if(!last->GetCastType() && left->GetType() == CLASS_TYPE && right->GetType() == CLASS_TYPE && left->GetDimension() == 0 &&
+  if(!last->GetCastType() && !IsCastOfReceiver(last, right) && left->GetType() == CLASS_TYPE && right->GetType() == CLASS_TYPE && left->GetDimension() == 0 &&
      right->GetDimension() == 0 && TypeParameterName(left, declared_here).empty() && !TypeParameterName(right).empty() &&
      last->GetExpressionType() != NIL_LIT_EXPR) {
     Type* to = TypeFactory::Instance()->MakeType(left);

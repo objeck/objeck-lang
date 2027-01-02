@@ -1,0 +1,81 @@
+#~
+# A '?:' or a '??' of two classes neither of which is the other's parent, where
+# no class is asked for: it is of their nearest parent. 'x := c ? cat : dog',
+# '(c ? cat : dog)->Name()' and the same with '??' were "Invalid cast between
+# classes". (Where the only class both are is System.Base they still are:
+# bad_choice_unrelated_classes.obs.)
+~~#
+
+class Animal {
+	@name : String;
+
+	New(name : String) { @name := name; }
+	method : public : Name() ~ String { return @name; }
+}
+
+class Pet from Animal {
+	@owner : String;
+
+	New(name : String, owner : String) {
+		Parent(name);
+		@owner := owner;
+	}
+	method : public : Owner() ~ String { return @owner; }
+}
+
+class Cat from Pet {
+	New() { Parent("cat", "ann"); }
+}
+
+class Dog from Pet {
+	New() { Parent("dog", "bob"); }
+}
+
+class Fish from Animal {
+	New() { Parent("fish"); }
+}
+
+class ChoiceCommonParent {
+	function : Main(args : String[]) ~ Nil {
+		yes := args->Size() < 100;
+		no := args->Size() > 100;
+		cat := Cat->New();
+		dog := Dog->New();
+		fish := Fish->New();
+		none : Cat;
+
+		inferred := yes ? cat : dog;
+		Check("inferred", inferred->Name(), "cat");
+		# (the nearest parent: a Pet, which has an Owner())
+		Check("nearest parent", inferred->Owner(), "ann");
+		inferred := dog;
+		Check("assigned the other", inferred->Owner(), "bob");
+
+		receiver := (no ? cat : dog)->Name();
+		Check("receiver", receiver, "dog");
+
+		coalesced := none ?? dog;
+		Check("'??' inferred", coalesced->Owner(), "bob");
+		Check("'??' receiver", (none ?? dog)->Name(), "dog");
+
+		nested := yes ? (no ? cat : dog) : fish;
+		Check("three classes", nested->Name(), "dog");
+		nested := cat;
+		Check("of the parent of all three", nested->Name(), "cat");
+
+		Check("nested receiver", (no ? fish : (yes ? cat : dog))->Name(), "cat");
+		Check("chain of '??'", (none ?? none ?? fish)->Name(), "fish");
+
+		maybe := yes ? cat : Nil;
+		Check("with Nil", maybe->Name(), "cat");
+
+		"PASS"->PrintLine();
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

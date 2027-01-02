@@ -1,0 +1,67 @@
+#~
+# A '??' whose receiver is cast to a type parameter, 'named->As(T) ?? spare',
+# given where a class is asked for: the default is given to that class. It was
+# converted to the variable's class first, so a 'spare' that is a Readable and
+# no Named ended with "Invalid object cast: 'Reader' to 'Named'".
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+interface Readable {
+	method : virtual : public : Read() ~ String;
+}
+
+class Both implements Named, Readable {
+	New() {}
+	method : public : Label() ~ String { return "both"; }
+	method : public : Read() ~ String { return "both"; }
+}
+
+class Reader implements Readable {
+	New() {}
+	method : public : Read() ~ String { return "reader"; }
+}
+
+class Holder<T : Named> {
+	@named : Named;
+
+	New() {}
+
+	method : public : Put(named : Named) ~ Nil {
+		@named := named;
+	}
+
+	method : public : Declared(spare : Readable) ~ Readable {
+		value : Readable := @named->As(T) ?? spare;
+		return value;
+	}
+
+	method : public : Returned(spare : Readable) ~ Readable {
+		return @named->As(T) ?? spare;
+	}
+}
+
+class CoalesceCastReceiverDefault {
+	function : Main(args : String[]) ~ Nil {
+		holder := Holder->New()<Both>;
+		reader := Reader->New();
+
+		Check("declared default", holder->Declared(reader)->Read(), "reader");
+		Check("returned default", holder->Returned(reader)->Read(), "reader");
+
+		holder->Put(Both->New());
+		Check("declared receiver", holder->Declared(reader)->Read(), "both");
+		Check("returned receiver", holder->Returned(reader)->Read(), "both");
+
+		"PASS"->PrintLine();
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

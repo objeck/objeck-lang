@@ -1,0 +1,98 @@
+#~
+# An array literal indexed in place, '[no ? pup : dog][0]', given where a class
+# is asked for: an element that is a '?:' or a '??' is given to that class, as
+# it is in a literal given as an array ('a : Dog[] := [no ? pup : dog]'). It was
+# converted to its first value's class, and the program ended with "Invalid
+# object cast: 'Dog' to 'Puppy'" when the Dog was taken. (With no class asked
+# for, 'x := [no ? pup : dog][0]' is a Puppy, as 'x := no ? pup : dog' is.)
+~~#
+
+class Dog {
+	New() {}
+	method : public : Kind() ~ String { return "dog"; }
+}
+
+class Puppy from Dog {
+	New() { Parent(); }
+}
+
+class Pup from Dog {
+	New() { Parent(); }
+}
+
+class ChoiceIndexedLiteral {
+	@kept : Dog;
+
+	New() {}
+
+	function : Main(args : String[]) ~ Nil {
+		no := args->Size() > 100;
+		yes := args->Size() < 100;
+		dog := Dog->New();
+		pup := Puppy->New();
+		none : Puppy;
+
+		declared : Dog := [no ? pup : dog][0];
+		Check("declared", declared = dog);
+
+		declared := [yes ? pup : dog][0];
+		Check("first value taken", declared = pup);
+
+		coalesced : Dog := [none ?? dog][0];
+		Check("'??' element", coalesced = dog);
+
+		beside : Dog := [dog, no ? pup : dog][1];
+		Check("beside a Dog", beside = dog);
+
+		beside := [pup, no ? pup : dog][1];
+		Check("beside a Puppy", beside = dog);
+
+		beside := [pup, no ? pup : dog][0];
+		Check("the Puppy beside it", beside = pup);
+
+		boxed : Dog := [dog, "text", no ? pup : dog][2];
+		Check("in a literal of a mix", boxed = dog);
+
+		assigned := Dog->New();
+		assigned := [no ? pup : dog][0];
+		Check("assigned", assigned = dog);
+
+		dogs := Dog->New[1];
+		dogs[0] := [no ? pup : dog][0];
+		element := dogs[0];
+		Check("element assigned", element = dog);
+
+		Check("argument", Same([no ? pup : dog][0], dog));
+		Check("returned", Give(no, pup, dog) = dog);
+
+		# two children of Dog, neither the other's parent
+		second := Pup->New();
+		sibling : Dog := [no ? pup : second][0];
+		Check("two classes", sibling = second);
+
+		object := ChoiceIndexedLiteral->New();
+		Check("field", object->Keep([no ? pup : dog][0]) = dog);
+
+		"PASS"->PrintLine();
+	}
+
+	method : public : Keep(value : Dog) ~ Dog {
+		@kept := [value ?? value][0];
+		return @kept;
+	}
+
+	function : Same(got : Dog, want : Dog) ~ Bool {
+		return got = want;
+	}
+
+	function : Give(no : Bool, pup : Puppy, dog : Dog) ~ Dog {
+		return [no ? pup : dog][0];
+	}
+
+	function : Check(name : String, passed : Bool) ~ Nil {
+		if(<>passed) {
+			"FAIL: {$name}"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

@@ -1,0 +1,62 @@
+#~
+# A value cast to a type parameter on the left of '??', with a default of that
+# parameter or Nil, given where a class narrower than the bound is asked for:
+# 'x : Other := @plain->As(T) ?? Nil;' is checked when it runs, as
+# 'x : Other := @plain->As(T);' is. It was "Type parameter 'T' is not a
+# 'Other'".
+~~#
+
+class Plain {
+	New() {}
+}
+
+class Other from Plain {
+	New() { Parent(); }
+	method : public : Read() ~ String { return "other"; }
+}
+
+class Holder<T : Plain> {
+	@plain : Plain;
+	@item : T;
+
+	New() {}
+
+	method : public : Put(plain : Plain, item : T) ~ Nil {
+		@plain := plain;
+		@item := item;
+	}
+
+	method : public : WithNil() ~ Other {
+		value : Other := @plain->As(T) ?? Nil;
+		return value;
+	}
+
+	method : public : WithItem() ~ Other {
+		value : Other := @plain->As(T) ?? @item;
+		return value;
+	}
+}
+
+class CoalesceCastParameterNarrower {
+	function : Main(args : String[]) ~ Nil {
+		holder := Holder->New()<Other>;
+		Check("Nil", holder->WithNil() = Nil);
+
+		first := Other->New();
+		holder->Put(first, Nil);
+		Check("receiver", holder->WithNil() = first);
+
+		spare := Other->New();
+		holder->Put(Nil, spare);
+		Check("default of the parameter", holder->WithItem() = spare);
+
+		"PASS"->PrintLine();
+	}
+
+	function : Check(name : String, passed : Bool) ~ Nil {
+		if(<>passed) {
+			"FAIL: {$name}"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

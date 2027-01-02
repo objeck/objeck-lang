@@ -1,10 +1,9 @@
 # EXPECT_COMPILE_ERROR: Invalid cast between classes: 'Cat' and 'Dog'
 #~~
-# A '?:' of two classes neither of which is the other's parent, with no class
-# asked for that both are values of. 'a : Animal := c ? cat : dog' is accepted
-# (choice_asked_class.obs); the value here is of its first value's class, a Cat,
-# and a Dog is no Cat. Refused as it always was, here where the value is
-# inferred, is the receiver of a call, and is given to one of the two classes.
+# A '?:' of two classes neither of which is the other's parent, given to one of
+# the two: a Dog is no Cat. Where no class is asked for, such a '?:' is of the
+# two classes' parent (choice_common_parent.obs), and where one both are values
+# of is asked for, it is of that class (choice_asked_class.obs).
 ~~#
 
 class Animal {
@@ -25,11 +24,6 @@ class BadChoiceUnrelatedClasses {
 		cat := Cat->New();
 		dog := Dog->New();
 		flag := args->Size() > 0;
-
-		inferred := flag ? cat : dog;
-		inferred->Name()->PrintLine();
-
-		(flag ? cat : dog)->Name()->PrintLine();
 
 		given : Cat := flag ? cat : dog;
 		given->Name()->PrintLine();

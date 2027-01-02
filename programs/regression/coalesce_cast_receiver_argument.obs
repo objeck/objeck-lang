@@ -1,0 +1,98 @@
+#~
+# An argument that is a '??' whose receiver is cast, with a default of another
+# class: 'Take(named->As(Dog) ?? cat)' for a 'Take(a : Animal)'. Each value is
+# an Animal, and the argument was matched by the variable's class, a Named, so
+# the call was "Undefined function/method call".
+#
+# A variable of a class is still matched by it: 'Speaker' below is implemented
+# by a Pet and a Wild and not by their parent.
+~~#
+
+interface Named {
+	method : virtual : public : Label() ~ String;
+}
+
+class Animal {
+	New() {}
+	method : virtual : public : Sound() ~ String;
+}
+
+class Dog from Animal implements Named {
+	New() { Parent(); }
+	method : public : Label() ~ String { return "dog"; }
+	method : public : Sound() ~ String { return "woof"; }
+}
+
+class Cat from Animal {
+	New() { Parent(); }
+	method : public : Sound() ~ String { return "meow"; }
+}
+
+interface Speaker {
+	method : virtual : public : Say() ~ String;
+}
+
+class Pet from Animal implements Speaker {
+	New() { Parent(); }
+	method : public : Sound() ~ String { return "purr"; }
+	method : public : Say() ~ String { return "pet"; }
+}
+
+class Pup from Pet {
+	New() { Parent(); }
+}
+
+class Wild from Animal implements Speaker {
+	New() { Parent(); }
+	method : public : Sound() ~ String { return "howl"; }
+	method : public : Say() ~ String { return "wild"; }
+}
+
+class CoalesceCastReceiverArgument {
+	function : Main(args : String[]) ~ Nil {
+		named : Named := Dog->New();
+		none : Named;
+		cat := Cat->New();
+
+		Check("receiver", Take(named->As(Dog) ?? cat), "woof");
+		Check("default", Take(none->As(Dog) ?? cat), "meow");
+		Check("for a Base", Kind(none->As(Dog) ?? cat), "base");
+
+		declared : Animal := none->As(Dog) ?? cat;
+		Check("declared", declared->Sound(), "meow");
+
+		inferred := none->As(Dog) ?? cat;
+		Check("inferred", inferred->Sound(), "meow");
+
+		Check("called on", (named->As(Dog) ?? cat)->Sound(), "woof");
+
+		pet : Pet;
+		wild := Wild->New();
+		Check("interface of both", Speak(pet->As(Pup) ?? wild), "wild");
+
+		speakers := Collection.Vector->New()<Speaker>;
+		speakers->AddBack(pet->As(Pup) ?? wild);
+		Check("type argument of both", speakers->Get(0)->Say(), "wild");
+
+		"PASS"->PrintLine();
+	}
+
+	function : Take(animal : Animal) ~ String {
+		return animal->Sound();
+	}
+
+	function : Speak(speaker : Speaker) ~ String {
+		return speaker->Say();
+	}
+
+	function : Kind(value : Base) ~ String {
+		return "base";
+	}
+
+	function : Check(name : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			"FAIL: {$name}, got '{$got}'"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

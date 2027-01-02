@@ -67,10 +67,16 @@
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>
      <li><strong>AI logs hide less of a link.</strong> <code>pageToken</code>, <code>nextPageToken</code>, <code>syncToken</code>, <code>continuationToken</code>, <code>sort_key</code>, a <code>code</code> under 8 characters and a placeholder such as <code>YOUR_API_KEY</code> are written as they are. A call whose reply held such a link could not be replayed.</li>
+     <li><strong>A <code>?:</code> or a <code>??</code> of two classes with a common parent is of that parent where no class is asked for.</strong> <code>x := c ? Cat-&gt;New() : Dog-&gt;New();</code> declares an <code>Animal</code>, and <code>(c ? cat : dog)-&gt;Name()</code> is a call on one. Both were "Invalid cast between classes". Where the only common parent is <code>Base</code> they still are.</li>
+     <li><strong><code>named-&gt;As(Dog) ?? cat</code>, for a <code>named</code> of an interface, is passed as an <code>Animal</code>.</strong> <code>Take(a : Animal)</code> refused it. A program that also has a <code>Take(b : Base)</code> for it now calls <code>Take(a : Animal)</code>.</li>
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
      <li>Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to 122 rows.</li>
+     <li>An array literal indexed in place, <code>d : Dog := [no ? pup : dog][0];</code>, ended with "Invalid object cast".</li>
+     <li><code>value : Readable := named-&gt;As(T) ?? spare;</code> ended with "Invalid object cast" for a <code>spare</code> that is not a <code>Named</code>.</li>
+     <li><code>x : Other := plain-&gt;As(T) ?? Nil;</code> was refused where <code>x : Other := plain-&gt;As(T);</code> is accepted.</li>
+     <li>A lambda written without types, passed to a value with several bounds, chose the first bound with a method of the name even where that method takes no function.</li>
     </ul>
     <h2 id="v2026121---2027-01-01">[v2026.12.1] - 2027-01-01</h2>
     <h3 id="highlights">Highlights</h3>
