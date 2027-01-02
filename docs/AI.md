@@ -453,6 +453,22 @@ if(reply->IsOk()) {
 
 `UrlContext()`, `CodeExecution()`, `FileSearch(stores)`, `Maps()`, `ComputerUse(width, height)` and `McpServer(name, url)` are offered the same way.
 
+`OpenAIModel` also has `ImageGeneration()`, `Shell()` and `ApplyPatch()`. The shell and patch tools run and change
+nothing: the program reads what the model asks, decides, and answers each call.
+
+```ruby
+request := AiRequest->New("List the files here.")->AddHostedTool(AiHostedTool->Shell());
+reply := model->Generate(request);
+calls := AiShellCall->Pending(reply);
+if(calls->Size() > 0) {
+    request->GetConversation()->AddAssistant(reply, model->GetName());
+    each(i : calls) {
+        request->GetConversation()->AddItem(calls->Get(i)->Decline("this program runs no commands"));
+    };
+    reply := model->Generate(request);
+};
+```
+
 ### Embeddings
 
 ```ruby
@@ -465,7 +481,16 @@ if(made->IsOk()) {
 # what the vector is for
 asked := AiEmbedRequest->New()->AddText("What is Objeck?")->SetTask(AiEmbedRequest->Task->QUERY);
 made := embedder->Embed(asked);
+
+# one vector for an image with its caption (gemini-embedding-2)
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("A red bicycle against a wall"));
+parts->AddBack(AiPart->Image("image/jpeg", FileReader->ReadBinaryFile("bicycle.jpg")));
+made := embedder->Embed(AiEmbedRequest->New()->AddCombined(parts));
 ```
+
+The other tasks are `DOCUMENT`, `SEMANTIC_SIMILARITY`, `CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`,
+`FACT_VERIFICATION` and `CODE_QUERY`.
 
 ### Files and context caching
 
@@ -1007,7 +1032,7 @@ fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
 
 **Embeddings.** `OpenAIEmbedder`, `GeminiEmbedder` and `OllamaEmbedder` follow the models' rules for keys,
 addresses, masking, errors and logs, and take only what their API has: `SetDimensions` for all three, media,
-`SetTask` and `SetTitle` for Gemini, media and `SetTruncate` for Ollama (the
+`SetTask`, `SetTitle` and `AddCombined` for Gemini, media and `SetTruncate` for Ollama (the
 [library page](libraries/ai_api.md#embeddings) has the table).
 
 **Options.** A request's own options win over the model's (`model->SetOptions`), which win over the older

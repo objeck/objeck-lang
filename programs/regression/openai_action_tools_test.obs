@@ -1,0 +1,614 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,cipher,misc
+# TIMEOUT: 180
+#~
+OpenAIModel's image generation, shell and patch tools (AiHostedTool), against a server on loopback that
+speaks the Responses API's shapes: no key is real, nothing leaves this machine, and nothing the model asks for
+is run or changed.
+
+What goes out: the three tools, the program's answers to the shell and patch calls, and the turn they answer.
+What comes back: images; shell and patch calls handed to the program (AiShellCall, AiPatchCall), whole and
+streamed; and what is not handed out: a call that is short of a member or has one of the wrong type, one of a
+container of OpenAI's, one of a reply that was cut short, failed or never finished. The other providers refuse
+the tools with nothing sent, and a key the server says back reaches neither the reply's error nor a log.
+~#
+use API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.Concurrency;
+
+class Mock {
+  @port : static : Int;
+  @hits : static : Int;
+  @body : static : String;
+  @codes : static : Vector<IntRef>;
+  @types : static : Vector<String>;
+  @replies : static : Vector<String>;
+
+  function : Reset() ~ Nil {
+    @hits := 0;
+    @body := "";
+    @codes := Vector->New()<IntRef>;
+    @types := Vector->New()<String>;
+    @replies := Vector->New()<String>;
+  }
+
+  function : SetPort(port : Int) ~ Nil {
+    @port := port;
+  }
+
+  function : GetPort() ~ Int {
+    return @port;
+  }
+
+  function : GetHits() ~ Int {
+    return @hits;
+  }
+
+  # the last request's body
+  function : Sent() ~ JsonElement {
+    return JsonParser->TextToElement(@body->Size() = 0 ? "{}" : @body);
+  }
+
+  function : Push(code : Int, type : String, body : String) ~ Nil {
+    @codes->AddBack(IntRef->New(code));
+    @types->AddBack(type);
+    @replies->AddBack(body);
+  }
+
+  function : Serve(client : TCPSocket) ~ Nil {
+    line := client->ReadLine();
+    if(line = Nil) {
+      return;
+    };
+    length := 0;
+    line := client->ReadLine();
+    while(line <> Nil & line->Trim()->Size() > 0) {
+      lower := line->Trim()->ToLower();
+      if(lower->StartsWith("content-length:")) {
+        length := lower->SubString(15, lower->Size() - 15)->Trim()->ToInt();
+      };
+      line := client->ReadLine();
+    };
+
+    body := "";
+    if(length > 0) {
+      buffer := Byte->New[length];
+      total := 0;
+      read := 1;
+      while(total < length & read > 0) {
+        read := client->ReadBuffer(total, length - total, buffer);
+        total += read;
+      };
+      body := String->New(buffer);
+    };
+    @body := body;
+    @hits += 1;
+
+    code := 500;
+    type := "text/plain";
+    reply := "no reply queued";
+    if(<>@replies->IsEmpty()) {
+      code := @codes->Remove(0)->Get();
+      type := @types->Remove(0);
+      reply := @replies->Remove(0);
+    };
+    content := reply->ToByteArray();
+    size := content->Size();
+    client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+    client->WriteBuffer(0, size, content);
+    client->Flush();
+  }
+}
+
+class OpenAiActionToolsTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    @failures := 0;
+    Mock->Reset();
+    if(<>StartServer()) {
+      "FAIL: the mock did not start"->PrintLine();
+      Runtime->Exit(1);
+    };
+
+    Offered();
+    OtherProviders();
+    Images();
+    Shell();
+    ShellBad();
+    Patch();
+    PatchBad();
+    CutAndFailed();
+    Streamed();
+    Logged();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS"->PrintLine();
+    Runtime->Exit(0);
+  }
+
+  function : StartServer() ~ Bool {
+    served := System.Concurrency.Thread->New() {
+      New() { Parent(); }
+      method : public : Run(arg : System.Base) ~ Nil {
+        server := TCPSocketServer->New("127.0.0.1", 0);
+        if(<>server->Listen(8)) {
+          return;
+        };
+        Mock->SetPort(server->GetPort());
+        while(true) {
+          client := server->Accept();
+          if(client <> Nil) {
+            Mock->Serve(client);
+            client->CloseGracefully();
+          };
+        };
+      }
+    };
+    served->Execute(Nil);
+
+    waited := 0;
+    while(Mock->GetPort() = 0 & waited < 10000) {
+      System.Concurrency.Thread->Sleep(25);
+      waited += 25;
+    };
+    return Mock->GetPort() <> 0;
+  }
+
+  function : Url() ~ String {
+    port := Mock->GetPort();
+    return "http://127.0.0.1:{$port}/v1";
+  }
+
+  function : Endpoint() ~ AiEndpoint {
+    endpoint := AiEndpoint->New(Url());
+    endpoint->SetRetries(0);
+    return endpoint;
+  }
+
+  function : Model() ~ OpenAIModel {
+    model := OpenAIModel->New("gpt-6-luna", "local-only-value");
+    model->SetEndpoint(Endpoint());
+    return model;
+  }
+
+  function : Q(text : String) ~ String {
+    return text->ReplaceAll("'", "\"");
+  }
+
+  function : Parse(text : String) ~ JsonElement {
+    return JsonParser->TextToElement(Q(text));
+  }
+
+  # a whole response with these output items
+  function : Response(items : String) ~ String {
+    return "{'id':'resp_1','object':'response','status':'completed','model':'m','output':[{$items}],'usage':{'input_tokens':3,'output_tokens':2}}";
+  }
+
+  function : Push(text : String) ~ Nil {
+    Mock->Push(200, "application/json", Q(text));
+  }
+
+  function : Reply(items : String) ~ AiReply {
+    Push(Response(items));
+    return Model()->Generate(Request());
+  }
+
+  function : Request() ~ AiRequest {
+    return AiRequest->New("go")->AddHostedTool(AiHostedTool->Shell())->AddHostedTool(AiHostedTool->ApplyPatch());
+  }
+
+  function : ShellItem(id : String, action : String) ~ String {
+    return "{'type':'shell_call','id':'sh_{$id}','call_id':'{$id}','action':{$action},'status':'in_progress'}";
+  }
+
+  function : PatchItem(id : String, operation : String) ~ String {
+    return "{'type':'apply_patch_call','id':'ap_{$id}','call_id':'{$id}','operation':{$operation},'status':'completed'}";
+  }
+
+  function : Update(path : String) ~ String {
+    return "{'type':'update_file','path':'{$path}','diff':'@@\\n-a\\n+b\\n'}";
+  }
+
+  # the value at a path such as "input/1/type", as text
+  function : At(json : JsonElement, path : String) ~ String {
+    at := json;
+    steps := path->Split("/");
+    each(i : steps) {
+      if(at <> Nil) {
+        if(at->GetType() = JsonElement->JsonType->ARRAY) {
+          index := steps[i]->ToInt();
+          at := index < at->Size() ? at->Get(index) : Nil;
+        }
+        else if(at->GetType() = JsonElement->JsonType->OBJECT) {
+          at := at->Get(steps[i]);
+        }
+        else {
+          at := Nil;
+        };
+      };
+    };
+    if(at = Nil) {
+      return "<none>";
+    };
+    return at->GetType() = JsonElement->JsonType->STRING ? at->GetString() : at->ToString();
+  }
+
+  function : Is(json : JsonElement, path : String, expected : String) ~ Bool {
+    got := At(json, path);
+    if(<>got->Equals(expected)) {
+      "    {$path}: {$got}, expected {$expected}"->PrintLine();
+      return false;
+    };
+    return true;
+  }
+
+  # whether two JSON values are written the same
+  function : Same(got : JsonElement, expected : String) ~ Bool {
+    wanted := Parse(expected);
+    if(got = Nil | wanted = Nil) {
+      "    got Nil"->PrintLine();
+      return false;
+    };
+    text := got->ToString();
+    if(<>text->Equals(wanted->ToString())) {
+      "    got: {$text}"->PrintLine();
+      return false;
+    };
+    return true;
+  }
+
+  function : Offered() ~ Nil {
+    "-- what is offered"->PrintLine();
+    image := AiHostedTool->ImageGeneration();
+    image->Set("size", JsonElement->New("1024x1024"))->Set("output_format", JsonElement->New("webp"));
+    request := AiRequest->New("draw")->AddHostedTool(image)->AddHostedTool(AiHostedTool->Shell())->AddHostedTool(AiHostedTool->ApplyPatch());
+    request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+    body := Model()->BuildBody(request);
+    Check("image generation, with what was set", Same(body->Get("tools")->Get(0), "{'type':'image_generation','size':'1024x1024','output_format':'webp'}"));
+    Check("the shell on the program's machine", Same(body->Get("tools")->Get(1), "{'type':'shell','environment':{'type':'local'}}"));
+    Check("patches", Same(body->Get("tools")->Get(2), "{'type':'apply_patch'}") & Is(body, "tool_choice", "required"));
+    Check("the kinds by name", image->GetKindName()->Equals("image_generation") & AiHostedTool->Shell()->GetKindName()->Equals("shell") & AiHostedTool->ApplyPatch()->GetKindName()->Equals("apply_patch"));
+    Check("no screen, stores or server to name", image->Problem() = Nil & AiHostedTool->Shell()->Problem() = Nil & AiHostedTool->ApplyPatch()->Problem() = Nil);
+    container := AiHostedTool->Shell()->Set("environment", Parse("{'type':'container_auto'}"));
+    body := Model()->BuildBody(AiRequest->New("x")->AddHostedTool(container));
+    Check("a container asked for in its place", Is(body, "tools/0/environment/type", "container_auto"));
+  }
+
+  function : Refuses(model : AiModel, tool : AiHostedTool, who : String) ~ Nil {
+    before := Mock->GetHits();
+    reply := model->Generate(AiRequest->New("x")->AddHostedTool(tool));
+    error := reply->GetError() ?? "";
+    name := tool->GetKindName();
+    ok := <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED & Mock->GetHits() = before;
+    if(<>ok) {
+      "    {$who}: {$error}"->PrintLine();
+    };
+    Check("{$who} refuses {$name}, and sends nothing", ok);
+  }
+
+  function : OtherProviders() ~ Nil {
+    "-- the other providers"->PrintLine();
+    tools := [AiHostedTool->ImageGeneration(), AiHostedTool->Shell(), AiHostedTool->ApplyPatch()];
+    each(i : tools) {
+      claude := AnthropicModel->New("claude-sonnet-5-6", "local-only-value");
+      claude->SetEndpoint(Endpoint());
+      Refuses(claude, tools[i], "Claude");
+      gemini := GeminiModel->New("gemini-3.8-flash", "local-only-value");
+      gemini->SetEndpoint(Endpoint());
+      Refuses(gemini, tools[i], "Gemini");
+      interactions := GeminiInteractionModel->New("gemini-3.8-flash", "local-only-value");
+      interactions->SetEndpoint(Endpoint());
+      Refuses(interactions, tools[i], "Gemini interactions");
+      chat := OpenAIChatModel->New("gpt-6-luna", "local-only-value");
+      chat->SetEndpoint(Endpoint());
+      Refuses(chat, tools[i], "Chat Completions");
+      ollama := OllamaModel->New("llama");
+      ollama->SetEndpoint(Endpoint());
+      Refuses(ollama, tools[i], "Ollama");
+    };
+  }
+
+  function : Part(reply : AiReply, kind : AiPart->Kind) ~ AiPart {
+    parts := reply->GetParts();
+    each(i : parts) {
+      if(parts->Get(i)->GetKind() = kind) {
+        return parts->Get(i);
+      };
+    };
+    return Nil;
+  }
+
+  function : Images() ~ Nil {
+    "-- images"->PrintLine();
+    request := AiRequest->New("draw a cat")->AddHostedTool(AiHostedTool->ImageGeneration());
+    Push(Response("{'type':'image_generation_call','id':'ig_1','status':'completed','revised_prompt':'a tabby cat','result':'aGVsbG8=','output_format':'webp'}"));
+    reply := Model()->Generate(request);
+    image := Part(reply, AiPart->Kind->IMAGE);
+    Check("an image part of the format that was made", reply->IsOk() & image <> Nil & image->GetMediaType()->Equals("image/webp") & image->GetData()->Size() = 5);
+    call := Part(reply, AiPart->Kind->HOSTED_CALL);
+    Check("after its call, which keeps the revised prompt", call <> Nil & call->GetCall()->GetName()->Equals("image_generation_call") & Is(call->GetCall()->GetArguments(), "revised_prompt", "a tabby cat"));
+    Check("nothing to answer", reply->GetStopReason()->Equals("end") & reply->GetToolCalls()->Size() = 0);
+
+    failed := Reply("{'type':'image_generation_call','id':'ig_2','status':'failed','error':{'code':'moderation_blocked','message':'the prompt was refused'}}");
+    result := Part(failed, AiPart->Kind->TOOL_RESULT);
+    Check("one that failed says so", failed->IsOk() & result <> Nil & result->IsError() & result->GetText()->Equals("the prompt was refused") & Part(failed, AiPart->Kind->IMAGE) = Nil);
+    failed := Reply("{'type':'image_generation_call','id':'ig_3','status':'failed'}");
+    result := Part(failed, AiPart->Kind->TOOL_RESULT);
+    Check("with no reason given", result <> Nil & result->IsError() & result->GetText()->Find("failed") > -1);
+
+    bad := Reply("{'type':'image_generation_call','id':'ig_4','status':'completed','result':'not base64!'}");
+    Check("a result that is not base64", <>bad->IsOk() & bad->GetKindName()->Equals("PROTOCOL"));
+    bad := Reply("{'type':'image_generation_call','id':'ig_5','status':'completed','result':7}");
+    Check("a result that is a number", <>bad->IsOk() & bad->GetKindName()->Equals("PROTOCOL"));
+    bare := Reply("{'type':'image_generation_call','id':'ig_6','status':'completed'}");
+    Check("a call with no result has no image", bare->IsOk() & Part(bare, AiPart->Kind->IMAGE) = Nil & Part(bare, AiPart->Kind->HOSTED_CALL) <> Nil);
+    Mock->Push(200, "application/json", Q("{'id':'r','status':'completed','output':[{'type':'image_generation_call','id':'ig_7','result':'aGVs"));
+    cut := Model()->Generate(request);
+    Check("a body cut short", <>cut->IsOk() & cut->GetParts()->Size() = 0);
+  }
+
+  function : Shell() ~ Nil {
+    "-- the shell"->PrintLine();
+    model := Model();
+    request := Request();
+    Push(Response(ShellItem("call_s", "{'commands':['ls -l','cat a.txt'],'timeout_ms':5000,'max_output_length':4096}")));
+    reply := model->Generate(request);
+    Check("the reply waits for the program", reply->IsOk() & reply->GetStopReason()->Equals("other") & reply->GetToolCalls()->Size() = 0);
+    calls := AiShellCall->Pending(reply);
+    Check("one call", calls->Size() = 1);
+    if(calls->Size() <> 1) {
+      return;
+    };
+    call := calls->Get(0);
+    commands := call->GetCommands();
+    Check("with its commands and limits", call->GetCallId()->Equals("call_s") & commands->Size() = 2 & commands->Get(1)->Equals("cat a.txt") & call->GetTimeoutMs() = 5000 & call->GetMaxOutputLength() = 4096);
+    commands->AddBack("rm -rf /");
+    Check("a list of the caller's own", call->GetCommands()->Size() = 2);
+    Check("no answer before every command has one", call->ToOutput() = Nil & call->AddOutput("one", "", 0)->ToOutput() = Nil);
+    output := call->AddTimeout("partial", Nil)->ToOutput();
+    Check("the answer", Same(output, "{'type':'shell_call_output','call_id':'call_s','max_output_length':4096,'output':[{'stdout':'one','stderr':'','outcome':{'type':'exit','exit_code':0}},{'stdout':'partial','stderr':'','outcome':{'type':'timeout'}}]}"));
+    Check("no answer with one too many", call->AddOutput(Nil, Nil, 1)->ToOutput() = Nil);
+    Check("or none run at all", Same(call->Decline("not allowed"), "{'type':'shell_call_output','call_id':'call_s','max_output_length':4096,'output':[{'stdout':'','stderr':'not allowed','outcome':{'type':'exit','exit_code':1}},{'stdout':'','stderr':'not allowed','outcome':{'type':'exit','exit_code':1}}]}"));
+
+    request->GetConversation()->AddAssistant(reply, model->GetName());
+    request->GetConversation()->AddItem(output);
+    Push(Response("{'type':'message','id':'m','role':'assistant','content':[{'type':'output_text','text':'done','annotations':[]}]}"));
+    after := model->Generate(request);
+    sent := Mock->Sent();
+    Check("the call goes back, then its answer", after->IsOk() & Is(sent, "input/1/type", "shell_call") & Is(sent, "input/1/call_id", "call_s") & Is(sent, "input/2/type", "shell_call_output") & Is(sent, "input/2/output/1/outcome/type", "timeout") & Is(sent, "input/3", "<none>"));
+    Check("with the tool still offered", Is(sent, "tools/0/type", "shell"));
+
+    chat := AiChat->New(Model());
+    chat->AddHostedTool(AiHostedTool->Shell());
+    Push(Response(ShellItem("call_c", "{'commands':['pwd']}")));
+    asked := chat->Send("where");
+    calls := AiShellCall->Pending(asked);
+    Check("a chat has no limits to give back", calls->Size() = 1 & calls->Get(0)->GetTimeoutMs() = 0 & calls->Get(0)->GetMaxOutputLength() = 0);
+    if(calls->Size() <> 1) {
+      return;
+    };
+    chat->GetConversation()->AddItem(calls->Get(0)->AddOutput("/tmp", "", 0)->ToOutput());
+    Push(Response("{'type':'message','id':'m','role':'assistant','content':[{'type':'output_text','text':'ok','annotations':[]}]}"));
+    done := chat->Send();
+    Check("and goes on with Send()", done->IsOk() & done->GetText()->Equals("ok") & Is(Mock->Sent(), "input/2/type", "shell_call_output") & Is(Mock->Sent(), "input/2/max_output_length", "<none>"));
+    Check("which has nothing new to send after that", <>chat->Send()->IsOk());
+
+    two := Reply(ShellItem("a", "{'commands':['x']}") + "," + ShellItem("b", "{'commands':['y']}"));
+    Check("two calls, in order", AiShellCall->Pending(two)->Size() = 2 & AiShellCall->Pending(two)->Get(1)->GetCallId()->Equals("b"));
+    local := Reply("{'type':'shell_call','call_id':'l','environment':{'type':'local'},'action':{'commands':['x']},'status':'completed'}");
+    Check("a call that says it is local", AiShellCall->Pending(local)->Size() = 1);
+  }
+
+  function : NotHanded(name : String, item : String) ~ Nil {
+    reply := Reply(item);
+    count := AiShellCall->Pending(reply)->Size();
+    if(count <> 0 | <>reply->IsOk()) {
+      error := reply->GetError() ?? "";
+      "    calls={$count} {$error}"->PrintLine();
+    };
+    Check(name, reply->IsOk() & count = 0);
+  }
+
+  function : Refused(name : String, item : String) ~ Nil {
+    reply := Reply(item);
+    Check(name, <>reply->IsOk() & reply->GetKindName()->Equals("PROTOCOL") & AiShellCall->Pending(reply)->Size() = 0 & AiPatchCall->Pending(reply)->Size() = 0);
+  }
+
+  function : ShellBad() ~ Nil {
+    "-- shell calls that are not handed out"->PrintLine();
+    NotHanded("no commands", ShellItem("c", "{}"));
+    NotHanded("an empty list", ShellItem("c", "{'commands':[]}"));
+    NotHanded("commands that are one text", ShellItem("c", "{'commands':'ls'}"));
+    NotHanded("a command that is a number", ShellItem("c", "{'commands':['ls',3]}"));
+    NotHanded("a command that is a list", ShellItem("c", "{'commands':[['rm','x']]}"));
+    NotHanded("an empty command", ShellItem("c", "{'commands':['']}"));
+    NotHanded("a timeout that is text", ShellItem("c", "{'commands':['ls'],'timeout_ms':'5'}"));
+    NotHanded("a timeout below 0", ShellItem("c", "{'commands':['ls'],'timeout_ms':-1}"));
+    NotHanded("a length that is not whole", ShellItem("c", "{'commands':['ls'],'max_output_length':1.5}"));
+    NotHanded("a call OpenAI's container ran", "{'type':'shell_call','call_id':'c','environment':{'type':'container_reference','container_id':'cntr_1'},'action':{'commands':['ls']}}");
+    NotHanded("an environment that is not known", "{'type':'shell_call','call_id':'c','environment':{'type':'remote'},'action':{'commands':['ls']}}");
+    NotHanded("an environment that is text", "{'type':'shell_call','call_id':'c','environment':'local','action':{'commands':['ls']}}");
+    NotHanded("a call said to be unfinished", "{'type':'shell_call','call_id':'c','action':{'commands':['ls']},'status':'incomplete'}");
+    NotHanded("a call the response answers itself", ShellItem("c", "{'commands':['ls']}") + ",{'type':'shell_call_output','id':'o','call_id':'c','output':[{'stdout':'x','stderr':'','outcome':{'type':'exit','exit_code':0}}]}");
+    NotHanded("another tool's call by that name", "{'type':'mcp_call','id':'m','name':'shell_call','server_label':'s','arguments':'{}','output':'ok'}");
+
+    Refused("no call ID", "{'type':'shell_call','action':{'commands':['ls']}}");
+    Refused("a call ID that is a number", "{'type':'shell_call','call_id':5,'action':{'commands':['ls']}}");
+    Refused("no action", "{'type':'shell_call','call_id':'c'}");
+    Refused("an action that is text", "{'type':'shell_call','call_id':'c','action':'ls'}");
+    Refused("two calls with one ID", ShellItem("c", "{'commands':['a']}") + "," + ShellItem("c", "{'commands':['b']}"));
+
+    Check("no reply, no calls", AiShellCall->Pending(Nil)->Size() = 0 & AiPatchCall->Pending(Nil)->Size() = 0);
+    Check("none in a plain reply", AiShellCall->Pending(AiReply->Say("ls"))->Size() = 0);
+  }
+
+  function : Patch() ~ Nil {
+    "-- patches"->PrintLine();
+    model := Model();
+    request := Request();
+    items := PatchItem("p1", Update("lib/fib.py")) + "," + PatchItem("p2", "{'type':'create_file','path':'new.txt','diff':''}") + "," + PatchItem("p3", "{'type':'delete_file','path':'old.txt'}");
+    Push(Response(items));
+    reply := model->Generate(request);
+    calls := AiPatchCall->Pending(reply);
+    Check("three changes to decide on", reply->IsOk() & reply->GetStopReason()->Equals("other") & calls->Size() = 3);
+    if(calls->Size() <> 3) {
+      return;
+    };
+    update := calls->Get(0);
+    create := calls->Get(1);
+    delete := calls->Get(2);
+    Check("an update", update->GetCallId()->Equals("p1") & update->GetOperation()->Equals("update_file") & update->GetPath()->Equals("lib/fib.py") & update->GetDiff()->Equals("@@\n-a\n+b\n"));
+    Check("a new file, which may be empty", create->GetOperation()->Equals("create_file") & create->GetDiff()->Size() = 0);
+    Check("a deletion has no patch", delete->GetOperation()->Equals("delete_file") & delete->GetDiff() = Nil);
+    Check("done", Same(update->Applied(Nil), "{'type':'apply_patch_call_output','call_id':'p1','status':'completed'}"));
+    Check("done, with a note", Same(create->Applied("made"), "{'type':'apply_patch_call_output','call_id':'p2','status':'completed','output':'made'}"));
+    Check("not done", Same(delete->Failed("not allowed"), "{'type':'apply_patch_call_output','call_id':'p3','status':'failed','output':'not allowed'}"));
+
+    conversation := request->GetConversation();
+    conversation->AddAssistant(reply, model->GetName());
+    conversation->AddItem(update->Applied(Nil));
+    conversation->AddItem(create->Applied(Nil));
+    conversation->AddItem(delete->Failed("not allowed"));
+    Push(Response("{'type':'message','id':'m','role':'assistant','content':[{'type':'output_text','text':'ok','annotations':[]}]}"));
+    after := model->Generate(request);
+    sent := Mock->Sent();
+    Check("the calls go back, then their answers", after->IsOk() & Is(sent, "input/1/type", "apply_patch_call") & Is(sent, "input/3/operation/type", "delete_file") & Is(sent, "input/4/type", "apply_patch_call_output") & Is(sent, "input/6/status", "failed"));
+
+    # a conversation the server keeps gets only what follows the response
+    request->SetPreviousReplyId("resp_1");
+    Push(Response("{'type':'message','id':'m','role':'assistant','content':[{'type':'output_text','text':'ok','annotations':[]}]}"));
+    model->Generate(request);
+    Check("with a previous response, what follows it", Is(Mock->Sent(), "previous_response_id", "resp_1"));
+  }
+
+  function : NoPatch(name : String, operation : String) ~ Nil {
+    reply := Reply(PatchItem("c", operation));
+    count := AiPatchCall->Pending(reply)->Size();
+    if(count <> 0 | <>reply->IsOk()) {
+      error := reply->GetError() ?? "";
+      "    calls={$count} {$error}"->PrintLine();
+    };
+    Check(name, reply->IsOk() & count = 0);
+  }
+
+  function : PatchBad() ~ Nil {
+    "-- patch calls that are not handed out"->PrintLine();
+    NoPatch("no type", "{'path':'a','diff':'x'}");
+    NoPatch("an unknown type", "{'type':'rename_file','path':'a','diff':'x'}");
+    NoPatch("a type that is a number", "{'type':1,'path':'a','diff':'x'}");
+    NoPatch("no path", "{'type':'delete_file'}");
+    NoPatch("an empty path", "{'type':'delete_file','path':''}");
+    NoPatch("a path that is a list", "{'type':'delete_file','path':['a']}");
+    NoPatch("an update with no diff", "{'type':'update_file','path':'a'}");
+    NoPatch("a new file with no diff", "{'type':'create_file','path':'a'}");
+    NoPatch("a diff that is a number", "{'type':'update_file','path':'a','diff':5}");
+    Refused("no operation", "{'type':'apply_patch_call','call_id':'c'}");
+    Refused("an operation that is text", "{'type':'apply_patch_call','call_id':'c','operation':'delete'}");
+    Refused("no call ID", "{'type':'apply_patch_call','operation':{'type':'delete_file','path':'a'}}");
+  }
+
+  function : CutAndFailed() ~ Nil {
+    "-- replies that are cut short or failed"->PrintLine();
+    model := Model();
+    request := Request();
+    items := ShellItem("c", "{'commands':['ls']}") + "," + PatchItem("p", Update("a"));
+    Push("{'id':'resp_2','object':'response','status':'incomplete','incomplete_details':{'reason':'max_output_tokens'},'model':'m','output':[{$items}]}");
+    cut := model->Generate(request);
+    Check("a cut reply hands nothing out", cut->IsOk() & cut->GetStopReason()->Equals("length") & AiShellCall->Pending(cut)->Size() = 0 & AiPatchCall->Pending(cut)->Size() = 0);
+    request->GetConversation()->AddAssistant(cut, model->GetName());
+    request->GetConversation()->AddUser("again");
+    Push(Response("{'type':'message','id':'m','role':'assistant','content':[{'type':'output_text','text':'ok','annotations':[]}]}"));
+    after := model->Generate(request);
+    Check("and its unanswered calls are not sent back", after->IsOk() & Is(Mock->Sent(), "input/1/role", "user") & Is(Mock->Sent(), "input/2", "<none>"));
+
+    Push("{'id':'r','status':'failed','error':{'message':'server fell over'},'output':[{$items}]}");
+    failed := model->Generate(Request());
+    Check("a failed response", <>failed->IsOk() & AiShellCall->Pending(failed)->Size() = 0 & AiPatchCall->Pending(failed)->Size() = 0);
+    Push("{'id':'r','status':'in_progress','background':true,'output':[{$items}]}");
+    running := model->Generate(AiRequest->New("go")->SetBackground(true)->AddHostedTool(AiHostedTool->Shell()));
+    Check("one still running in the background", running->IsOk() & AiShellCall->Pending(running)->Size() = 0);
+    Mock->Push(200, "application/json", Q(Response(items))->SubString(0, 90));
+    short := model->Generate(Request());
+    Check("a body cut short", <>short->IsOk() & AiShellCall->Pending(short)->Size() = 0);
+
+    worked := Reply(items);
+    Mock->Push(500, "application/json", Q("{'error':{'message':'overloaded for local-only-value'}}"));
+    error := model->Generate(Request());
+    text := error->GetError() ?? "";
+    Check("an error after a success", <>error->IsOk() & AiShellCall->Pending(error)->Size() = 0 & AiPatchCall->Pending(error)->Size() = 0);
+    Check("without the key the server said back", text->Find("overloaded") > -1 & text->Find("local-only-value") < 0);
+    Check("the earlier reply still hands its calls out", AiShellCall->Pending(worked)->Size() = 1 & AiPatchCall->Pending(worked)->Size() = 1);
+  }
+
+  function : Event(name : String, members : String) ~ String {
+    return "event: {$name}\ndata: {'type':'{$name}',{$members}}\n\n";
+  }
+
+  function : Read(stream : AiStream) ~ AiReply {
+    while(stream->HasNext()) {
+      stream->Next();
+    };
+    reply := stream->GetReply();
+    stream->Close();
+    return reply;
+  }
+
+  function : Streamed() ~ Nil {
+    "-- streams"->PrintLine();
+    shell := ShellItem("c", "{'commands':['ls']}");
+    patch := PatchItem("p", Update("a"));
+    image := "{'type':'image_generation_call','id':'ig','status':'completed','result':'aGVsbG8='}";
+    done := Event("response.output_item.done", "'output_index':0,'item':{$shell}");
+    done += Event("response.output_item.done", "'output_index':1,'item':{$patch}");
+    done += Event("response.output_item.done", "'output_index':2,'item':{$image}");
+    events := done + Event("response.completed", "'response':" + Response("{$shell},{$patch},{$image}"));
+    Mock->Push(200, "text/event-stream", Q(events));
+    reply := Read(Model()->Stream(Request()));
+    Check("the calls of a streamed reply", reply->IsOk() & AiShellCall->Pending(reply)->Size() = 1 & AiPatchCall->Pending(reply)->Size() = 1 & Part(reply, AiPart->Kind->IMAGE) <> Nil);
+
+    Mock->Push(200, "text/event-stream", Q(done));
+    cut := Read(Model()->Stream(Request()));
+    Check("a stream cut before its end hands nothing out", <>cut->IsOk() & AiShellCall->Pending(cut)->Size() = 0 & AiPatchCall->Pending(cut)->Size() = 0);
+    Mock->Push(200, "text/event-stream", Q(done + Event("error", "'code':'server_error','message':'broke for local-only-value'")));
+    failed := Read(Model()->Stream(Request()));
+    text := failed->GetError() ?? "";
+    Check("nor one with an error after its calls", <>failed->IsOk() & AiShellCall->Pending(failed)->Size() = 0 & AiPatchCall->Pending(failed)->Size() = 0 & text->Find("local-only-value") < 0);
+  }
+
+  function : Logged() ~ Nil {
+    "-- a log"->PrintLine();
+    model := Model();
+    log := AiLog->New();
+    model->SetLog(log);
+    items := ShellItem("c", "{'commands':['echo local-only-value']}") + "," + PatchItem("p", "{'type':'update_file','path':'a','diff':'+key=local-only-value'}");
+    Push(Response(items));
+    reply := model->Generate(Request());
+    calls := AiShellCall->Pending(reply);
+    patches := AiPatchCall->Pending(reply);
+    Check("a key the model says back is struck from what is handed out", calls->Size() = 1 & calls->Get(0)->GetCommands()->Get(0)->Find("local-only-value") < 0 & patches->Size() = 1 & patches->Get(0)->GetDiff()->Find("local-only-value") < 0);
+    tape := log->ToString();
+    Check("and is not in the log", log->Size() = 1 & tape->Find("local-only-value") < 0 & tape->Find("apply_patch_call") > -1);
+
+    again := Model();
+    again->SetLog(AiLog->Parse(tape));
+    hits := Mock->GetHits();
+    replayed := again->Generate(Request());
+    Check("a replay hands out the same calls", replayed->IsOk() & AiShellCall->Pending(replayed)->Size() = 1 & AiPatchCall->Pending(replayed)->Size() = 1 & Mock->GetHits() = hits);
+    again->SetLog(AiLog->Parse(tape));
+    another := again->Generate(AiRequest->New("go")->AddHostedTool(AiHostedTool->ApplyPatch()));
+    Check("with other tools offered it does not replay", <>another->IsOk());
+  }
+}

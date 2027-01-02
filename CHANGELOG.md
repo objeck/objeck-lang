@@ -4,6 +4,17 @@ All notable changes to Objeck will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **One Gemini vector for several parts.** `AiEmbedRequest->AddCombined(parts)` makes one input of an image and its
+  caption, say, which `gemini-embedding-2` embeds as one vector. `IsCombined(index)` tells such an input apart.
+- **Embedding task types:** `SEMANTIC_SIMILARITY`, `CLASSIFICATION`, `CLUSTERING`, `QUESTION_ANSWERING`,
+  `FACT_VERIFICATION` and `CODE_QUERY`, beside `QUERY` and `DOCUMENT`. An embedder without them refuses them.
+- **OpenAI's image generation, shell and patch tools:** `AiHostedTool->ImageGeneration()`, `Shell()` and
+  `ApplyPatch()`, on `OpenAIModel`. The library runs no command and changes no file: `AiShellCall->Pending(reply)`
+  and `AiPatchCall->Pending(reply)` hand the program what the model asks, and each answers with the item to add to
+  the conversation. An image that failed to be generated is a tool result that says so.
+
 ### Fixed in the compiler's command line
 
 - **`obc -in <code>` compiles the code again.** It printed the usage text since v2026.2.0: with no `-src`, `obc` took
