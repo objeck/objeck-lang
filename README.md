@@ -559,7 +559,7 @@ Monte Carlo takes 2 of 10 stones
 
 </details>
 
-More: [all the guides](docs/guides/README.md), the numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.1](#whats-new).
+More: [all the guides](docs/guides/README.md), the numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.0](#whats-new).
 
 ## Libraries
 
