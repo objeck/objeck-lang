@@ -1,0 +1,165 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+A whole reply with fewer candidates than AiOptions->SetCandidateCount asked for is a failure, as a
+stream of the same answer is; it was a success that held fewer. Against a loopback server: no key
+and no network beyond 127.0.0.1.
+~#
+use API.AI, Data.JSON, Collection, System.Concurrency, System.IO.Net;
+
+class Stub from Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+			Handler->New(client)->Execute(Nil);
+		};
+	}
+}
+
+class Handler from Thread {
+	@client : TCPSocket;
+
+	New(client : TCPSocket) {
+		Parent();
+		@client := client;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		request := @client->ReadLine();
+		length := 0;
+		line := @client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			if(line->ToLower()->StartsWith("content-length:")) {
+				length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+			};
+			line := @client->ReadLine();
+		};
+		if(length > 0) {
+			bytes := Byte->New[length];
+			read := 0;
+			got := 1;
+			while(read < length & got > 0) {
+				got := @client->ReadBuffer(read, length - read, bytes);
+				read += got > 0 ? got : 0;
+			};
+		};
+
+		# how many answers the server gives, by the address asked
+		count := 2;
+		if(request->Has("/one/")) {
+			count := 1;
+		}
+		else if(request->Has("/three/")) {
+			count := 3;
+		};
+		gemini := request->Has(":generateContent");
+		answers := String->New();
+		for(i := 0; i < count; i += 1;) {
+			if(i > 0) {
+				answers->Append(",");
+			};
+			if(gemini) {
+				answers->Append("{\"index\":{$i},\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"answer {$i}\"}]},\"finishReason\":\"STOP\"}");
+			}
+			else {
+				answers->Append("{\"index\":{$i},\"message\":{\"role\":\"assistant\",\"content\":\"answer {$i}\"},\"finish_reason\":\"stop\"}");
+			};
+		};
+		held := answers->ToString();
+		reply : String;
+		if(gemini) {
+			reply := "{\"candidates\":[{$held}]}";
+		}
+		else {
+			reply := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"model\":\"m\",\"choices\":[{$held}]}";
+		};
+		@client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$reply->Size()}\r\nConnection: close\r\n\r\n{$reply}");
+		# the client closes first: closing this side first on Windows loopback can lose the reply
+		@client->SetRecvTimeout(2000);
+		drain := Byte->New[1024];
+		while(@client->ReadBuffer(0, drain->Size(), drain) > 0) {
+		};
+		@client->Close();
+	}
+}
+
+class AiCandidateCountTest {
+	@failures : static : Int;
+	@url : static : String;
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(ok) {
+			"  [PASS] {$what}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Asked(gemini : Bool, route : String, count : Int) ~ AiReply {
+		model : AiModel;
+		if(gemini) {
+			model := GeminiModel->New("g", "stand-in");
+			model->SetEndpoint(AiEndpoint->New("{$@url}/{$route}/v1beta"));
+		}
+		else {
+			model := OpenAIChatModel->New("m", "stand-in");
+			model->SetEndpoint(AiEndpoint->New("{$@url}/{$route}/v1"));
+		};
+		request := AiRequest->New("hi");
+		if(count > 0) {
+			request->GetOptions()->SetCandidateCount(count);
+		};
+		return model->Generate(request);
+	}
+
+	function : Short(reply : AiReply, held : Int, asked : Int) ~ Bool {
+		return <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL
+			& reply->GetError()->Find("held {$held} of the {$asked} candidates asked for") > -1;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(16)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		port := server->GetPort();
+		@url := "http://127.0.0.1:{$port}";
+		Stub->New(server)->Execute(Nil);
+
+		names := ["Chat Completions", "Gemini"];
+		each(i : names) {
+			gemini := i = 1;
+			name := names[i];
+			reply := Asked(gemini, "one", 2);
+			Check(Short(reply, 1, 2), "{$name}: one of two is a failure: '{$reply->GetError()}'");
+			reply := Asked(gemini, "two", 3);
+			Check(Short(reply, 2, 3), "{$name}: two of three is one too: '{$reply->GetError()}'");
+			reply := Asked(gemini, "two", 2);
+			Check(reply->IsOk() & reply->GetCandidates()->Size() = 1 & reply->GetText()->Equals("answer 0"), "{$name}: two of two: '{$reply->GetError()}'");
+			reply := Asked(gemini, "three", 2);
+			Check(reply->IsOk(), "{$name}: more than asked for is no failure: '{$reply->GetError()}'");
+			reply := Asked(gemini, "one", 0);
+			Check(reply->IsOk(), "{$name}: one where none was asked for: '{$reply->GetError()}'");
+		};
+
+		if(@failures > 0) {
+			"FAIL: ai_candidate_count_test, {$@failures} wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_candidate_count_test"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

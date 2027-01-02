@@ -291,7 +291,8 @@ bundle API.AI {
 
 		#~
 		Gets the arguments
-		@return a JSON object, or Nil when the model's arguments were not JSON
+		@return a JSON object. A provider's reply with a call whose arguments are not one fails, so Nil
+		is seen only on a call made by the program, or replayed from a recording that holds one
 		~#
 		method : public : GetArguments() ~ JsonElement {
 			return @arguments;
@@ -2294,6 +2295,16 @@ if(value = Nil) {
 		Lets the connection go
 		~#
 		method : virtual : public : Close() ~ Nil;
+	}
+
+	#~
+	@hidden
+	~#
+	# a source whose reply can be over with no piece left to say so, and that can find out without
+	# waiting on anyone: a local model learns of a stop token by running the model once more
+	interface AiEnding {
+		# the reply when it is over and holds nothing that was not handed out, else Nil
+		method : virtual : public : Ending() ~ AiReply;
 	}
 
 	#~
@@ -5557,6 +5568,7 @@ class Echo from AiModel {
 ```
 	~#
 	class AiModel {
+		@given_key : String;       # the key a provider's constructor was given, for Account
 		@endpoint : AiEndpoint;
 		@deadline_ms : Int;
 		@log : AiLog;
@@ -5704,6 +5716,19 @@ class Echo from AiModel {
 		#~
 		@hidden
 		~#
+		# the credentials the program gave this model, which a log tells one caller from another by: see AiKeys->Account
+		method : public : Account() ~ Vector<String> {
+			return AiKeys->Account(GetEndpoint(), @given_key);
+		}
+
+		# a provider's constructor says the key it was given
+		method : GiveKey(key : String) ~ Nil {
+			@given_key := key;
+		}
+
+		#~
+		@hidden
+		~#
 		# what a call of this model's for 'request' sends as credentials, which a log strikes from the call's
 		# record. The models here read it from the body they send; of a model that sends in its own way, it is
 		# what the request and the model's options hold
@@ -5756,9 +5781,9 @@ class Echo from AiModel {
 			name := GetName();
 			settings := log->WithOptions(name, GetSettings(), @options);
 			if(log->IsReplaying()) {
-				return log->Replay(name, settings, request, @options, SentIn(request));
+				return log->Replay(name, settings, request, @options, SentIn(request), Account());
 			};
-			asked := log->Ask(request, @options, SentIn(request));
+			asked := log->Ask(request, @options, SentIn(request), Account());
 			# the body and the answer are kept for the record, as for a call of the model's own log
 			request->SetRecorder(log);
 			reply := Generate(request);
@@ -6045,11 +6070,11 @@ class Echo from AiModel {
 				name := GetName();
 				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
-					recorded := log->Replay(name, settings, request, @options, SentIn(asks));
+					recorded := log->Replay(name, settings, request, @options, SentIn(asks), Account());
 					recorded->Expect(schema);
 					return recorded;
 				};
-				asked := log->Ask(request, @options, SentIn(asks));
+				asked := log->Ask(request, @options, SentIn(asks), Account());
 			};
 
 			if(stream <> Nil) {
@@ -6444,11 +6469,20 @@ if(<>reply->IsOk()) {
 
 		#~
 		Stops the stream: no more pieces are given. Closed before the reply was complete, the connection is
-		dropped and the reply is a TRANSPORT failure
+		dropped and the reply is a TRANSPORT failure. A local model's reply that ends at a stop token is
+		complete with its last piece of text
 		~#
 		method : public : Close() ~ Nil {
 			if(@source <> Nil) {
-				Arrived(AiReply->Failed(AiStatus->Kind->TRANSPORT, "the stream was closed before the reply was complete"));
+				reply : AiReply;
+				if(@next >= @pieces->Size() & @source->TypeOf(AiEnding)) {
+					ending := @source->As(AiEnding);
+					reply := ending->Ending();
+				};
+				if(reply = Nil) {
+					reply := AiReply->Failed(AiStatus->Kind->TRANSPORT, "the stream was closed before the reply was complete");
+				};
+				Arrived(reply);
 			};
 			@closed := true;
 		}
@@ -7401,6 +7435,7 @@ class Lengths from AiEmbedder {
 ```
 	~#
 	class AiEmbedder {
+		@given_key : String;       # the key a provider's constructor was given, for Account
 		@width : AiWidth;
 		@keyed : AiKeyed;
 		@log : AiLog;
@@ -7671,11 +7706,12 @@ class Lengths from AiEmbedder {
 				if(@keyed <> Nil) {
 					@keyed->KnowKey();
 				};
+				log->Headed(settings);
 				if(log->IsReplaying()) {
-					return Seen(log->ReplayEmbed(name, settings, Compared(request)), request);
+					return Seen(log->ReplayEmbed(name, settings, Compared(request), Account()), request);
 				};
 				compared := Compared(request);
-				asked := log->AskEmbed(compared);
+				asked := log->AskEmbed(compared, Account());
 			};
 
 			started := AiJs->Now();
@@ -7695,6 +7731,18 @@ class Lengths from AiEmbedder {
 				};
 			};
 			return Seen(made, request);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Account() ~ Vector<String> {
+			return AiKeys->Account(GetEndpoint(), @given_key);
+		}
+
+		# a provider's constructor says the key it was given
+		method : GiveKey(key : String) ~ Nil {
+			@given_key := key;
 		}
 
 		# whether two readings of a request's files found the same content
@@ -7841,6 +7889,16 @@ class Lengths from AiEmbedder {
 				return;
 			};
 
+			Anywhere(secret);
+		}
+
+		# registers a secret that is masked wherever it is written, however short it is (Add does this from 8
+		# characters on)
+		#~
+		@hidden
+		~#
+		function : Anywhere(secret : String) ~ Nil {
+			Init();
 			critical(@lock) {
 				# a new list replaces the old one, which a Scrub on another thread may be reading
 				old := @secrets;
@@ -8849,6 +8907,22 @@ class Lengths from AiEmbedder {
 			return spoken->Size() = 0 | spoken->Equals(name);
 		}
 
+		# 'reply', or the failure of a reply with fewer answers ('held', the array the response gave them
+		# in) than the 'asked' of them: a stream of the same answer fails as one that ended early
+		function : AllCandidates(reply : AiReply, held : JsonElement, asked : Int) ~ AiReply {
+			if(<>reply->IsOk()) {
+				return reply;
+			};
+			count := 0;
+			if(IsArray(held)) {
+				count := held->Size();
+			};
+			if(count >= asked) {
+				return reply;
+			};
+			return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held {$count} of the {$asked} candidates asked for");
+		}
+
 		#~
 		@hidden
 		~#
@@ -8863,6 +8937,21 @@ class Lengths from AiEmbedder {
 				return Nil;
 			};
 			return Vector->New()<AiToolCall>;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether a call that is to be run came with arguments that are not a JSON object: the reply is
+		# then refused, as OpenAIModel refuses it, and not handed on with none
+		function : Unargued(calls : Vector<AiToolCall>) ~ Bool {
+			each(i : calls) {
+				call := calls->Get(i);
+				if(call->GetArguments() = Nil & <>call->IsTextInput()) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		#~
@@ -10459,9 +10548,25 @@ model := ScriptedModel->New(script);
 			each(i : held) {
 				if(Listed(named, held->Get(i))) {
 					Redactor->Register(held->Get(i));
+					KeepDecoded(held->Get(i));
 				}
 				else {
 					Redactor->Doubt(held->Get(i));
+				};
+			};
+		}
+
+		# a key of 8 characters or more stays one when its escapes are undone and it is shorter: what it decodes to
+		# is masked inside a longer word too, as the key is, from 4 characters on
+		function : private : KeepDecoded(secret : String) ~ Nil {
+			if(secret->Size() < 8 | <>secret->Has('%')) {
+				return;
+			};
+			forms := [Url->DecodePath(secret), Url->Decode(secret)];
+			each(i : forms) {
+				form := forms[i];
+				if(form <> Nil & form->Size() < 8 & form->Trim()->Size() > 3) {
+					Redactor->Anywhere(form);
 				};
 			};
 		}
@@ -10489,6 +10594,14 @@ model := ScriptedModel->New(script);
 		~#
 		function : LinkSecrets(url : String) ~ Vector<String> {
 			return UrlSecrets(url, true, false);
+		}
+
+		#~
+		@hidden
+		~#
+		# what a model's own address holds that is secret
+		function : AddressSecrets(url : String) ~ Vector<String> {
+			return UrlSecrets(url, false, false);
 		}
 
 		#~
@@ -10562,8 +10675,8 @@ model := ScriptedModel->New(script);
 		}
 
 		# a server may hand a secret of the address back with its percent escapes undone, so what each one decodes
-		# to is secret too, with a '+' read as itself and as a space. One that leaves less than two characters
-		# between its blanks is not taken: it would strike blanks and single letters out of every text
+		# to is secret too, with a '+' read as itself and as a space. One that leaves nothing but blanks, or a single
+		# mark of punctuation, is not taken: it would strike them out of every text
 		function : private : Decoded(found : Vector<String>) ~ Nil {
 			count := found->Size();
 			for(i := 0; i < count; i += 1;) {
@@ -10572,12 +10685,21 @@ model := ScriptedModel->New(script);
 					forms := [Url->DecodePath(held), Url->Decode(held)];
 					each(j : forms) {
 						form := forms[j];
-						if(form <> Nil & form->Trim()->Size() > 1 & <>form->Equals(held)) {
+						if(form <> Nil & IsWorthStriking(form) & <>form->Equals(held)) {
 							found->AddBack(form);
 						};
 					};
 				};
 			};
+		}
+
+		function : private : IsWorthStriking(form : String) ~ Bool {
+			trimmed := form->Trim();
+			if(trimmed->Size() <> 1) {
+				return trimmed->Size() > 1;
+			};
+			c := trimmed->Get(0);
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
 		}
 
 		# adds the value of each parameter (name=value, parted by '&' or ';') that MaskedUrl strikes, or, for a
@@ -10739,7 +10861,7 @@ model := ScriptedModel->New(script);
 				if(secret = Nil) {
 					continue;
 				};
-				if(Web.HTTP.WebCommon->Without(whole, secret)->Equals(whole)) {
+				if(<>Holds(whole, secret)) {
 					continue;
 				};
 				held := true;
@@ -10937,11 +11059,32 @@ model := ScriptedModel->New(script);
 				each(j : pieces) {
 					left->Append(Web.HTTP.WebCommon->Without(pieces->Get(j), secret));
 				};
-				if(<>Web.HTTP.WebCommon->Without(left, secret)->Equals(left)) {
+				if(Holds(left, secret)) {
 					across->AddBack(secret);
 				};
 			};
 			return across;
+		}
+
+		# whether an answer's words hold 'secret'. A key of a few characters is struck from the strings of a
+		# document and from none of its numbers, which are the protocol's; but words that read as a document
+		# are the answer's own, numbers and all, and there the key is looked for as a word
+		function : private : Holds(text : String, secret : String) ~ Bool {
+			if(<>Web.HTTP.WebCommon->Without(text, secret)->Equals(text)) {
+				return true;
+			};
+			length := secret->Size();
+			if(length = 0 | length >= 4) {
+				return false;
+			};
+			at := text->Find(secret);
+			while(at > -1) {
+				if(StandsAlone(text, at, length)) {
+					return true;
+				};
+				at := text->Find(at + 1, secret);
+			};
+			return false;
 		}
 
 		#~
@@ -12659,6 +12802,11 @@ model := ScriptedModel->New(script);
 				# under a name that says it holds a credential, a schema still describes one: what it says of it is
 				# no secret. Any other member of it, a "value" or a "default", is taken for one
 				schema := <>defines & IsSchema(value);
+				# a credential's object says its type too, and may say "string": one with a member a schema does not
+				# have, a "value" or a "token", is a credential, and then nothing beside it is a schema's word
+				if(schema) {
+					schema := IsSchemaOnly(value);
+				};
 				# a schema that is only a literal: what its "const" or "enum" holds is a value the input may have,
 				# whatever its members are named, and none the call sends as a credential
 				literal := false;
@@ -12810,6 +12958,21 @@ model := ScriptedModel->New(script);
 			return true;
 		}
 
+		# whether every member is one a schema has: those Describes knows, the ones that show a value ("default",
+		# "const", "example", "examples") and a vendor's own ("x-...")
+		function : private : IsSchemaOnly(value : JsonElement) ~ Bool {
+			known := AiJs->Object();
+			names := value->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(<>(name->Equals("default") | name->Equals("const") | name->Equals("example") | name->Equals("examples")
+						| name->StartsWith("x-"))) {
+					known->Insert(name, value->Get(name));
+				};
+			};
+			return Describes(known);
+		}
+
 		# a "const" or an "enum" with nothing beside it but what a schema says of a value
 		function : private : IsLiteral(value : JsonElement) ~ Bool {
 			if(<>value->Has("const") & <>value->Has("enum")) {
@@ -12900,6 +13063,40 @@ model := ScriptedModel->New(script);
 				};
 			};
 			found->AddBack(value);
+		}
+
+		#~
+		@hidden
+		~#
+		# the credentials the program itself gave for a call: the endpoint's key, else the model's, the endpoint's
+		# credential headers and what its address holds. A key read from the environment or a key file is not one of
+		# them: it goes to the provider's own address alone, and a replay needs none
+		function : Account(endpoint : AiEndpoint, given : String) ~ Vector<String> {
+			found := Vector->New()<String>;
+			key : String;
+			if(endpoint <> Nil) {
+				key := endpoint->GetKey();
+			};
+			key := key ?? Bare(given);
+			if(key <> Nil) {
+				found->AddBack("key={$key}");
+			};
+			if(endpoint <> Nil) {
+				headers := endpoint->GetHeaders();
+				for(i := 0; i + 1 < headers->Size(); i += 2;) {
+					name := headers->Get(i)->Trim()->ToLower();
+					if(AiEndpoint->IsCredentialName(name)) {
+						value := headers->Get(i + 1)->Trim();
+						found->AddBack("{$name}:{$value}");
+					};
+				};
+				held := AiWire->AddressSecrets(endpoint->GetUrl());
+				each(i : held) {
+					secret := held->Get(i);
+					found->AddBack("address:{$secret}");
+				};
+			};
+			return found;
 		}
 
 		#~
@@ -13223,6 +13420,7 @@ reply := stream->GetReply();
 			@model := model;
 			@hand_choice := true;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Anthropic();
 			@max_tokens := 4096;
 		}
@@ -13992,6 +14190,9 @@ reply := stream->GetReply();
 			if(calls = Nil) {
 				# (the reason is not quoted: it is the server's text)
 				return Unread("the response stopped for a reason that does not let its tool call run");
+			};
+			if(AiJs->Unargued(calls)) {
+				return Unread("the response held a tool call whose arguments are not an object");
 			};
 
 			usage := AiJs->Child(json, "usage");
@@ -16233,6 +16434,7 @@ while(stream->HasNext()) {
 			@model := model;
 			@hand_choice := true;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -17030,6 +17232,9 @@ while(stream->HasNext()) {
 				# (the reason is not quoted: it is the server's text)
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
 			};
+			if(AiJs->Unargued(calls)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose arguments are not an object");
+			};
 
 			reply : AiReply;
 			if(thought = Nil & spoken = Nil) {
@@ -17119,7 +17324,9 @@ while(stream->HasNext()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(AiWire->Stamp(Parsed(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", "id", "system_fingerprint"), endpoint, key);
+			asked := AiJs->IntOf(body, "n");
+			read := AiJs->AllCandidates(Parsed(outcome->GetJson()->ToString()), AiJs->Child(outcome->GetJson(), "choices"), asked);
+			reply := AiWire->Clean(AiWire->Stamp(read, outcome, endpoint, @model, "model", "id", "system_fingerprint"), endpoint, key);
 			reply->Reached(outcome->GetHttpStatus(), outcome->GetAttempts());
 			Label(reply, spoken);
 			return reply;
@@ -17220,6 +17427,7 @@ reply->GetText()->PrintLine();
 			@model := model;
 			@hand_choice := true;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -23254,6 +23462,7 @@ reply := stream->GetReply();
 			};
 			@hand_choice := true;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Gemini();
 		}
 
@@ -24261,6 +24470,9 @@ reply := stream->GetReply();
 				# (the reason is not quoted: it is the server's text)
 				return Unread("the response stopped for a reason that does not let its tool call run");
 			};
+			if(AiJs->Unargued(running)) {
+				return Unread("the response held a tool call whose arguments are not an object");
+			};
 
 			usage := response = Nil ? Nil : GeminiChecks->Member(response, "usageMetadata", JsonElement->JsonType->OBJECT);
 			cached := GeminiChecks->Count(usage, "cachedContentTokenCount");
@@ -24431,12 +24643,14 @@ reply := stream->GetReply();
 				return AiReply->Streaming(GeminiSource->New(@self, opened, endpoint, @model, key, Expected(body)));
 			};
 
-			outcome := AiWire->Post(endpoint, AiEndpoint->Join(url, "{$model_path}:generateContent"), headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs(), request);
+			body := BuildBody(request);
+			outcome := AiWire->Post(endpoint, AiEndpoint->Join(url, "{$model_path}:generateContent"), headers, body, "the Gemini API", key, KeepsWire(request), ReadWaitMs(), request);
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(AiWire->Stamp(Read(outcome->GetJson()), outcome, endpoint, @model, "modelVersion", "responseId", Nil), endpoint, key);
+			read := AiJs->AllCandidates(Read(outcome->GetJson()), AiJs->Child(outcome->GetJson(), "candidates"), Expected(body));
+			reply := AiWire->Clean(AiWire->Stamp(read, outcome, endpoint, @model, "modelVersion", "responseId", Nil), endpoint, key);
 			reply->Reached(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return Unsplit(reply, endpoint, key);
 		}
@@ -24613,6 +24827,7 @@ model->Generate(request)->GetText()->PrintLine();
 			};
 			@hand_choice := true;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Gemini();
 		}
 
@@ -29656,6 +29871,9 @@ while(stream->HasNext()) {
 				# (the reason is not quoted: it is the server's text)
 				return Unread("the response stopped for a reason that does not let its tool call run");
 			};
+			if(AiJs->Unargued(calls)) {
+				return Unread("the response held a tool call whose arguments are not an object");
+			};
 
 			input_tokens := AiJs->IntOf(json, "prompt_eval_count");
 			output_tokens := AiJs->IntOf(json, "eval_count");
@@ -30612,6 +30830,7 @@ made := embedder->Embed(["red apples"]);
 			Parent(["dimensions"]);
 			@model := model;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->OpenAI();
 			KeyedBy(@self);
 		}
@@ -30752,6 +30971,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				@model := @model->SubString(7, @model->Size() - 7);
 			};
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Gemini();
 			KeyedBy(@self);
 		}
@@ -31685,7 +31905,8 @@ else {
 	value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the
 	like, such as api_key). A prompt that held one
 	replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the
-	reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.
+	reply is not kept as it was; a replay says so. A value given to Keep() is masked in the same way, and a replay
+	hands back the marks.
 
 	Only what goes through the log repeats. A clock, a random number or a file that your own code reads
 	outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the
@@ -31740,7 +31961,6 @@ if(log->GetMismatch() <> Nil) {
 		@named : Int;                    # how often a value was taken out because of the name it sits under
 		@marks : Int;                    # how often a mark was put in place of a value
 		@answer_marks : Int;             # of those, in an answer a replay hands back (MaskedEvent)
-		@plain_links : Bool;             # a kept value is being masked, whose links stay as they are
 		@earlier : Bool;                 # masking by the rules of a log an earlier build made, to compare with one
 		@in_arguments : Bool;            # what is being masked is a tool call's arguments
 		@tallied : Bool;                 # what is being masked holds the library's own counts
@@ -31759,6 +31979,9 @@ if(log->GetMismatch() <> Nil) {
 		@owner : Int;
 		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
 		@call_secrets : Vector<String>;   # what the call being recorded or compared sends as credentials (AiKeys->Credentials)
+		@header_values : Vector<String>;  # the values of the endpoint's own headers that the settings in use hold (Headed)
+		@account_mark : String;           # the fingerprint of the credentials the model asked now was given (Fingerprint)
+		@links_mark : String;             # and of those in the addresses the request being asked holds
 		@model_options : AiOptions;      # the options of the model that is asking, for the tools it sets raw
 		@answering : Bool;                # what is being masked is handed back by a replay (MaskedEvent)
 		@answer_secrets : Vector<String>; # those of the call's an answer is masked of (AiWire->Handed)
@@ -32397,10 +32620,12 @@ if(log->GetMismatch() <> Nil) {
 		# a model's settings with its options (AiModel->SetOptions) among them, which a replay compares as
 		# it does the settings. Without options they are as the model gives them
 		method : public : WithOptions(name : String, settings : String, options : AiOptions) ~ String {
-			if(options = Nil) {
-				return settings;
+			plain := options = Nil;
+			if(<>plain) {
+				plain := options->IsEmpty();
 			};
-			if(options->IsEmpty()) {
+			if(plain) {
+				Headed(settings);
 				return settings;
 			};
 
@@ -32419,9 +32644,41 @@ if(log->GetMismatch() <> Nil) {
 			};
 			critical(@lock) {
 				@call_secrets := AiKeys->Credentials(options);
+				@header_values := Nil;
 				json->Insert("ai_options", Masked(options->ToJson()));
 			};
+			Headed(settings);
 			return json->ToString();
+		}
+
+		#~
+		@hidden
+		~#
+		# takes from a model's settings, as it gives them, the values of the headers its endpoint adds. A server may
+		# say one back in what it answers, and a header's value may be a secret whatever the header is called: the
+		# log holds its hash among the settings, and a mark wherever it is said. Short ones, and those of the usual
+		# headers (AiKeys->IsPlainHeader), are words
+		method : public : Headed(settings : String) ~ Nil {
+			values : Vector<String>;
+			if(settings <> Nil) {
+				if(settings->Find("\"headers\"") > -1 | settings->Find("\\u") > -1) {
+					headers := AiJs->Child(JsonParser->TextToElement(settings), "headers");
+					if(AiJs->IsObject(headers)) {
+						names := headers->GetNames();
+						each(i : names) {
+							value := AiJs->Text(headers->Get(names->Get(i)));
+							if(value <> Nil & <>AiKeys->IsPlainHeader(names->Get(i))) {
+								value := value->Trim();
+								if(value->Size() >= 8 & <>value->StartsWith("[REDACTED")) {
+									values := values ?? Vector->New()<String>;
+									values->AddBack(value);
+								};
+							};
+						};
+					};
+				};
+			};
+			@header_values := values;
 		}
 
 		#~
@@ -32439,6 +32696,7 @@ if(log->GetMismatch() <> Nil) {
 				provider->Insert("provider", name);
 				ProviderAlone(provider->ToString());
 			};
+			Headed(settings);
 		}
 
 		# what a model asks with, for a direct call: its settings, or its provider alone when it names none
@@ -32455,19 +32713,29 @@ if(log->GetMismatch() <> Nil) {
 				@settings_before := Nil;
 				@settings_alone := true;
 			};
+			Headed(settings);
 		}
 
 		# a model's settings as a log holds and compares them: each header's value marked, what is secret in an
 		# address struck, and the keys masked. The headers are marked first, as they were given, so that two which
 		# differ only in a secret of an address in them have two marks; and also one that is shaped like a mark
 		method : private : Recorded(settings : String) ~ String {
+			# the settings hold each header's value as a mark, and what else they say is no echo of one
+			values := @header_values;
+			@header_values := Nil;
 			marked := HeadersMarked(Addressed(settings), false);
-			return MaskedString(Web.HTTP.WebCommon->MaskedUrls(marked, Nil));
+			made := MaskedString(Web.HTTP.WebCommon->MaskedUrls(marked, Nil));
+			@header_values := values;
+			return made;
 		}
 
 		# the same as a log an earlier build made holds them
 		method : private : RecordedBefore(settings : String) ~ String {
-			return MaskedString(HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(settings, Nil)));
+			values := @header_values;
+			@header_values := Nil;
+			made := MaskedString(HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(settings, Nil)));
+			@header_values := values;
+			return made;
 		}
 
 		# the settings with each member that is an address masked as the address it is. In the JSON that holds it a
@@ -32556,7 +32824,10 @@ if(log->GetMismatch() <> Nil) {
 					marked->Insert(name, text);
 				}
 				else {
+					values := @header_values;
+					@header_values := Nil;
 					marked->Insert(name, Mark(MaskedString(text)));
+					@header_values := values;
 					changed := true;
 				};
 			};
@@ -32727,15 +32998,16 @@ if(log->GetMismatch() <> Nil) {
 			};
 		}
 
-		# a kept value is the program's own, handed back as it is on replay: keys are masked in it, and its
-		# links are left alone. It is neither a prompt nor a reply
+		# a kept value is the program's own. It is masked as a prompt is: keys, and the credentials in its
+		# links, which a replay hands back as marks
 		method : private : AddKept(event : JsonElement, value : String) ~ Nil {
 			critical(@lock) {
 				masked := Masked(event);
 				if(value <> Nil) {
-					@plain_links := true;
+					values := @header_values;
+					@header_values := Nil;
 					masked->Insert("value", Masked(JsonElement->New(value)));
-					@plain_links := false;
+					@header_values := values;
 				};
 				Push(masked->ToString());
 			};
@@ -32874,7 +33146,7 @@ if(log->GetMismatch() <> Nil) {
 
 			kind := event->Get("event")->GetString();
 			if(kind->Equals("model")) {
-				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
+				wrong := Wrong(event, "", ["head=s", "settings=s", "account=s", "links=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
 					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s", "time=s", "endpoint=s", "model=s",
 					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t", "link=t", "named=t",
 					"parts=a", "citations=a", "logprobs=a", "candidates=a", "cache_read_tokens=n", "cache_write_tokens=n",
@@ -32940,7 +33212,7 @@ if(log->GetMismatch() <> Nil) {
 				return Wrong(event, "", ["stop=s"]);
 			}
 			else if(kind->Equals("transcribe")) {
-				wrong := Wrong(event, "", ["settings=s", "asked=s", "text=s", "language=s", "detected=t", "segments=a", "words=a",
+				wrong := Wrong(event, "", ["settings=s", "account=s", "asked=s", "text=s", "language=s", "detected=t", "segments=a", "words=a",
 					"duration=n", "instruction=s", "input_tokens=n", "output_tokens=n", "served=s", "id=s", "dropped=a", "failure=s",
 					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t"]);
 				if(wrong <> Nil) {
@@ -32963,12 +33235,12 @@ if(log->GetMismatch() <> Nil) {
 				};
 			}
 			else if(kind->Equals("speak")) {
-				return Wrong(event, "", ["settings=s", "asked=s", "audio=s", "media_type=s", "rate=n", "channels=n", "voice=s",
+				return Wrong(event, "", ["settings=s", "account=s", "asked=s", "audio=s", "media_type=s", "rate=n", "channels=n", "voice=s",
 					"input_tokens=n", "output_tokens=n", "served=s", "id=s", "dropped=a", "failure=s", "kind=s", "http_status=n",
 					"attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t", "marked=t"]);
 			}
 			else if(kind->Equals("embed")) {
-				wrong := Wrong(event, "", ["settings=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
+				wrong := Wrong(event, "", ["settings=s", "account=s", "links=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
 					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t"]);
 				if(wrong <> Nil) {
 					return wrong;
@@ -33798,10 +34070,12 @@ if(log->GetMismatch() <> Nil) {
 		# replay must find what the log handed it as it was. A stretch that reaches past a mark
 		# on either side takes the mark with it
 		method : private : Taken(text : String) ~ Bool[] {
-			spans := Redactor->Spans(text, @answering ? @answer_secrets : @call_secrets, @answering);
-			if(<>@plain_links) {
-				Linked(text, spans);
+			more := @answering ? @answer_secrets : @call_secrets;
+			if(<>@earlier & @header_values <> Nil) {
+				more := Together(more, @header_values);
 			};
+			spans := Redactor->Spans(text, more, @answering);
+			Linked(text, spans);
 			size := text->Size();
 			at := text->Find(0, "[REDACTED");
 			while(at > -1) {
@@ -34888,8 +35162,141 @@ if(log->GetMismatch() <> Nil) {
 			return both;
 		}
 
+		#~
+		@hidden
+		~#
+		# the credentials the program gave the model an agent's run asks now (AiModel->Account), before each call
+		method : public : Accounted(account : Vector<String>) ~ Nil {
+			@account_mark := Fingerprint(account);
+		}
+
+		# One way, and the log's own: what tells one set of credentials from another, and holds none of them. Nil
+		# for none. The log is given this alone: two fingerprints, the key's and the rest's, so that a replay
+		# with no key still compares the credential headers and what the address holds
+		method : private : Fingerprint(values : Vector<String>) ~ String {
+			if(values = Nil) {
+				return Nil;
+			};
+			if(values->IsEmpty()) {
+				return Nil;
+			};
+			keys := Vector->New()<String>;
+			others := Vector->New()<String>;
+			each(i : values) {
+				value := values->Get(i);
+				if(value->StartsWith("key=")) {
+					keys->AddBack(value);
+				}
+				else {
+					others->AddBack(value);
+				};
+			};
+			first := Digest(keys);
+			second := Digest(others);
+			return "{$first}.{$second}";
+		}
+
+		# 32 characters for the values, or 32 dashes for none
+		method : private : Digest(values : Vector<String>) ~ String {
+			if(values->IsEmpty()) {
+				return "--------------------------------";
+			};
+			whole := String->New();
+			whole->Append(@salt);
+			each(i : values) {
+				value := values->Get(i);
+				length := value->Size();
+				whole->Append(":account:{$length}:");
+				whole->Append(value);
+			};
+			digest := Cipher.Hash->SHA256(whole->ToByteArray());
+			for(i := 0; i < 2048; i += 1;) {
+				digest := Cipher.Hash->SHA256(digest);
+			};
+			return digest->ToHexString()->ToLower()->SubString(0, 32);
+		}
+
+		# whether a recorded call was made with the credentials this one is: the model's, where the recording and
+		# the replaying program both have some (a replay needs no key), and those in the request's addresses. A
+		# log of an earlier build holds neither
+		method : private : SameCaller(event : JsonElement) ~ Bool {
+			if(@loose) {
+				return true;
+			};
+			recorded := AiJs->Text(event, "account");
+			if(recorded <> Nil & @account_mark <> Nil) {
+				if(<>SameAccount(recorded, @account_mark)) {
+					return false;
+				};
+			};
+			recorded := AiJs->Text(event, "links");
+			if(recorded <> Nil) {
+				return AiJs->Same(recorded, @links_mark);
+			};
+			return true;
+		}
+
+		# whether two fingerprints agree in what both hold, the key's and the rest's
+		method : private : SameAccount(recorded : String, now : String) ~ Bool {
+			if(recorded->Size() <> 65 | now->Size() <> 65) {
+				return false;
+			};
+			starts := [0, 33];
+			each(i : starts) {
+				before := recorded->SubString(starts[i], 32);
+				after := now->SubString(starts[i], 32);
+				if(<>before->StartsWith("-") & <>after->StartsWith("-") & <>before->Equals(after)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# the credentials in the addresses of a request's images, files and hosted tools. The log strikes them from
+		# what it writes of the request, so nothing else would tell two of them apart
+		method : private : AddressCredentials(request : AiRequest) ~ Vector<String> {
+			found := Vector->New()<String>;
+			entries := request->GetConversation()->GetEntries();
+			each(i : entries) {
+				if(entries->Get(i)->HasParts()) {
+					AddressCredentials(entries->Get(i)->GetParts(), found);
+				};
+			};
+			hosted := request->GetHostedTools();
+			each(i : hosted) {
+				InAddress(hosted->Get(i)->GetUrl(), found);
+			};
+			return found;
+		}
+
+		method : private : AddressCredentials(parts : Vector<AiPart>, found : Vector<String>) ~ Nil {
+			each(i : parts) {
+				part := parts->Get(i);
+				InAddress(part->GetUrl(), found);
+				InAddress(part->GetFileId(), found);
+				if(part->GetParts()->Size() > 0) {
+					AddressCredentials(part->GetParts(), found);
+				};
+			};
+		}
+
+		method : private : InAddress(url : String, found : Vector<String>) ~ Nil {
+			if(url = Nil) {
+				return;
+			};
+			spans := Web.HTTP.WebCommon->LinkCredentials(url, true, false);
+			for(i := 0; i + 1 < spans->Size(); i += 2;) {
+				first := spans->Get(i)->Get();
+				value := url->SubString(first, spans->Get(i + 1)->Get() - first);
+				if(<>Marked(value)) {
+					found->AddBack(value);
+				};
+			};
+		}
+
 		# reads the request that is about to go out, whichever thread asks
 		method : private : Asked(request : AiRequest, sends : Vector<String>) ~ Nil {
+			@links_mark := Fingerprint(AddressCredentials(request));
 			@call_secrets := sends;
 			@sent_same := Int->New[1];
 			@sent := Messages(request, @sent_same);
@@ -34952,6 +35359,12 @@ if(log->GetMismatch() <> Nil) {
 			};
 			if(@settings <> Nil) {
 				event->Insert("settings", @settings);
+			};
+			if(@account_mark <> Nil) {
+				event->Insert("account", @account_mark);
+			};
+			if(@links_mark <> Nil) {
+				event->Insert("links", @links_mark);
 			};
 			event->Insert("from", @sent_same[0]);
 			added := AiJs->Array();
@@ -35998,7 +36411,7 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# a direct call that is about to go out: the system prompt and the tools, then each message, as a replay
 		# compares them. Read before the model is asked, which is handed the conversation itself
-		method : public : Ask(request : AiRequest, options : AiOptions, sends : Vector<String>) ~ Vector<String> {
+		method : public : Ask(request : AiRequest, options : AiOptions, sends : Vector<String>, account : Vector<String>) ~ Vector<String> {
 			asked := Vector->New()<String>;
 			critical(@lock) {
 				@call_secrets := sends;
@@ -36011,6 +36424,9 @@ if(log->GetMismatch() <> Nil) {
 				asked->AddBack(head);
 				# and the runs of an agent the log has seen: one that starts while the call is out is in its way
 				asked->AddBack(@runs->ToString());
+				# whose call it is
+				asked->AddBack(Fingerprint(account) ?? "");
+				asked->AddBack(Fingerprint(AddressCredentials(request)) ?? "");
 				# then what the call sends as credentials, for its record, and the messages
 				asked->AddBack(@call_secrets->Size()->ToString());
 				each(i : @call_secrets) {
@@ -36039,9 +36455,11 @@ if(log->GetMismatch() <> Nil) {
 					written := false;
 				}
 				else {
-					first := 4 + asked->Get(3)->ToInt();
+					@account_mark := asked->Get(3)->Size() > 0 ? asked->Get(3) : Nil;
+					@links_mark := asked->Get(4)->Size() > 0 ? asked->Get(4) : Nil;
+					first := 6 + asked->Get(5)->ToInt();
 					held := Vector->New()<String>;
-					for(i := 4; i < first; i += 1;) {
+					for(i := 6; i < first; i += 1;) {
 						held->AddBack(asked->Get(i));
 					};
 					@call_secrets := Together(held, reply->GetSends());
@@ -36088,9 +36506,12 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# the recorded answer to a direct call, never Nil: a failure of the kind CONFIG when the call is not
 		# the one the recording has
-		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions, sends : Vector<String>) ~ AiReply {
+		method : public : Replay(name : String, settings : String, request : AiRequest, options : AiOptions, sends : Vector<String>,
+				account : Vector<String>) ~ AiReply {
 			reply : AiReply;
 			critical(@lock) {
+				@account_mark := Fingerprint(account);
+				@links_mark := Fingerprint(AddressCredentials(request));
 				@call_secrets := sends;
 				@model_options := options;
 				SettingsOf(name, settings);
@@ -36136,7 +36557,7 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		# an embedding call that is about to go out, as a replay compares it
-		method : public : AskEmbed(request : AiEmbedRequest) ~ Vector<String> {
+		method : public : AskEmbed(request : AiEmbedRequest, account : Vector<String>) ~ Vector<String> {
 			asked := Vector->New()<String>;
 			critical(@lock) {
 				# an embedding call sends no credential in its body, and an earlier call's are not its own
@@ -36146,8 +36567,16 @@ if(log->GetMismatch() <> Nil) {
 				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
 				asked->AddBack(text);
 				asked->AddBack(@runs->ToString());
+				asked->AddBack(Fingerprint(account) ?? "");
+				asked->AddBack(Fingerprint(EmbeddedCredentials(request)) ?? "");
 			};
 			return asked;
+		}
+
+		method : private : EmbeddedCredentials(request : AiEmbedRequest) ~ Vector<String> {
+			found := Vector->New()<String>;
+			AddressCredentials(request->GetInputs(), found);
+			return found;
 		}
 
 		method : private : Embedding(request : AiEmbedRequest) ~ String {
@@ -36185,6 +36614,12 @@ if(log->GetMismatch() <> Nil) {
 					event->Insert("event", "embed");
 					event->Insert("settings", @settings);
 					event->Insert("asked", asked->Get(1));
+					if(asked->Get(3)->Size() > 0) {
+						event->Insert("account", asked->Get(3));
+					};
+					if(asked->Get(4)->Size() > 0) {
+						event->Insert("links", asked->Get(4));
+					};
 					if(made->IsOk()) {
 						vectors := AiJs->Array();
 						for(i := 0; i < made->GetSize(); i += 1;) {
@@ -36219,7 +36654,7 @@ if(log->GetMismatch() <> Nil) {
 					members := event->GetNames();
 					each(i : members) {
 						member := members->Get(i);
-						if(<>(member->Equals("asked") | member->Equals("settings"))) {
+						if(<>(member->Equals("asked") | member->Equals("settings") | member->Equals("account") | member->Equals("links"))) {
 							answer->Insert(member, event->Get(member));
 						};
 					};
@@ -36275,9 +36710,11 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		# the recorded vectors of an embedding call, never Nil: a failure of the kind CONFIG when the call is
 		# not the one recorded
-		method : public : ReplayEmbed(name : String, settings : String, request : AiEmbedRequest) ~ AiEmbeddings {
+		method : public : ReplayEmbed(name : String, settings : String, request : AiEmbedRequest, account : Vector<String>) ~ AiEmbeddings {
 			made : AiEmbeddings;
 			critical(@lock) {
+				@account_mark := Fingerprint(account);
+				@links_mark := Fingerprint(EmbeddedCredentials(request));
 				@call_secrets := Nil;
 				SettingsOf(name, settings);
 				asked := Embedding(request);
@@ -36321,6 +36758,10 @@ if(log->GetMismatch() <> Nil) {
 							Fail("an embedding call: the model or its settings differ from the recording");
 							event := Nil;
 						}
+						else if(<>SameCaller(event)) {
+							Fail("an embedding call: the credentials it is asked with differ from the recording");
+							event := Nil;
+						}
 						else if(event->Has("deep")) {
 							refused := Withheld(event) ?? "a text of this embedding call was escaped too many times over to mask, or masks to what another text does";
 							Fail("{$refused}, so it can't be replayed");
@@ -36353,7 +36794,7 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		# a speech call that is about to go out, as a replay compares it: see AskEmbed
-		method : public : AskSpeech(asked : JsonElement) ~ Vector<String> {
+		method : public : AskSpeech(asked : JsonElement, account : Vector<String>) ~ Vector<String> {
 			made := Vector->New()<String>;
 			critical(@lock) {
 				# what the request's own settings hold, and no earlier call's
@@ -36364,6 +36805,7 @@ if(log->GetMismatch() <> Nil) {
 				made->AddBack(@gave_up <> gave_up ? "deep" : "");
 				made->AddBack(text);
 				made->AddBack(@runs->ToString());
+				made->AddBack(Fingerprint(account) ?? "");
 				# then those of them the answer is masked of, and its bytes looked through for
 				handed := AiWire->Handed(@call_secrets, guessed);
 				each(i : handed) {
@@ -36395,7 +36837,7 @@ if(log->GetMismatch() <> Nil) {
 				}
 				else {
 					secrets := Vector->New()<String>;
-					for(i := 3; i < asked->Size(); i += 1;) {
+					for(i := 4; i < asked->Size(); i += 1;) {
 						secrets->AddBack(asked->Get(i));
 					};
 					@call_secrets := secrets;
@@ -36404,6 +36846,9 @@ if(log->GetMismatch() <> Nil) {
 					event->Insert("event", kind);
 					event->Insert("settings", @settings);
 					event->Insert("asked", asked->Get(1));
+					if(asked->Get(3)->Size() > 0) {
+						event->Insert("account", asked->Get(3));
+					};
 					members := answer->GetNames();
 					each(i : members) {
 						member := members->Get(i);
@@ -36416,7 +36861,7 @@ if(log->GetMismatch() <> Nil) {
 					members := event->GetNames();
 					each(i : members) {
 						member := members->Get(i);
-						if(<>(member->Equals("asked") | member->Equals("settings"))) {
+						if(<>(member->Equals("asked") | member->Equals("settings") | member->Equals("account") | member->Equals("links"))) {
 							given->Insert(member, event->Get(member));
 						};
 					};
@@ -36433,7 +36878,7 @@ if(log->GetMismatch() <> Nil) {
 					changed := <>before->Equals(after);
 					if(changed) {
 						bare := AiJs->Object();
-						held := ["event", "settings", "asked", "served", "id", "http_status", "attempts", "ms", "time"];
+						held := ["event", "settings", "asked", "account", "served", "id", "http_status", "attempts", "ms", "time"];
 						each(i : held) {
 							if(event->Has(held[i])) {
 								bare->Insert(held[i], event->Get(held[i]));
@@ -36502,9 +36947,11 @@ if(log->GetMismatch() <> Nil) {
 		# left out, or is Nil: a recorded call that left any of it out is not its answer, which is a failure of
 		# the kind UNSUPPORTED, and the event is not used up
 		method : public : ReplaySpeech(kind : String, name : String, settings : String, asked : JsonElement, doing : String,
-				needed : Vector<String>) ~ JsonElement {
+				needed : Vector<String>, account : Vector<String>) ~ JsonElement {
 			made : JsonElement;
 			critical(@lock) {
+				@account_mark := Fingerprint(account);
+				@links_mark := Nil;
 				guessed := Vector->New()<String>;
 				@call_secrets := SpeechCredentials(asked, guessed);
 				SettingsOf(name, settings);
@@ -36532,12 +36979,21 @@ if(log->GetMismatch() <> Nil) {
 				else {
 					event := Take(kind, doing);
 					if(event <> Nil) {
-						if(<>AiJs->Same(AiJs->Text(event, "asked"), told)) {
+						recorded := AiJs->Text(event, "asked");
+						alike := false;
+						if(recorded <> Nil) {
+							alike := Reads(told, recorded);
+						};
+						if(<>alike) {
 							Fail("a '{$kind}' call asks something other than the recording has");
 							event := Nil;
 						}
 						else if(<>@loose & <>SameAsked(event)) {
 							Fail("a '{$kind}' call: the model or its settings differ from the recording");
+							event := Nil;
+						}
+						else if(<>SameCaller(event)) {
+							Fail("a '{$kind}' call: the credentials it is asked with differ from the recording");
 							event := Nil;
 						}
 						else if(LeftOut(event, needed) <> Nil) {
@@ -36631,7 +37087,7 @@ if(log->GetMismatch() <> Nil) {
 				if(<>@taken[i] & @kinds->Get(i)->Equals(kind)) {
 					event := JsonParser->TextToElement(@events->Get(i));
 					if(Flaw(event) = Nil & (<>event->Has("deep") | Withheld(event) <> Nil)) {
-						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event))) {
+						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event)) & SameCaller(event)) {
 							if(LeftOut(event, needed) = Nil) {
 								@taken[i] := true;
 								return event;
@@ -36687,8 +37143,10 @@ if(log->GetMismatch() <> Nil) {
 						event := JsonParser->TextToElement(@events->Get(i));
 						# one whose answer was not kept is found too, to say so: another call's answer is not given for it
 						if(Flaw(event) = Nil & WellFormed(event) & (<>event->Has("deep") | Withheld(event) <> Nil)) {
-							@taken[i] := true;
-							return event;
+							if(SameCaller(event)) {
+								@taken[i] := true;
+								return event;
+							};
 						};
 					};
 				};
@@ -37028,6 +37486,7 @@ if(log->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : NextModel(request : AiRequest, sends : Vector<String>) ~ JsonElement {
+			@links_mark := Fingerprint(AddressCredentials(request));
 			@call_secrets := sends;
 			@asked += 1;
 			call := @asked;
@@ -37080,6 +37539,10 @@ if(log->GetMismatch() <> Nil) {
 					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
 					return Nil;
 				};
+			};
+			if(<>SameCaller(event)) {
+				Fail("model call {$call}: the credentials it is asked with, or those in an address of the request, differ from the recording");
+				return Nil;
 			};
 
 			expected := Vector->New()<String>;
@@ -37164,6 +37627,10 @@ if(log->GetMismatch() <> Nil) {
 					return Nil;
 				};
 			};
+			if(<>SameCaller(event)) {
+				Fail("model call {$call}: the credentials it is asked with, or those in an address of the request, differ from the recording");
+				return Nil;
+			};
 			@seen := messages;
 			return event;
 		}
@@ -37232,10 +37699,22 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		method : private : Relinked(text : String) ~ String {
-			if(text->Find("://") < 0) {
+			if(text->Find("//") < 0 & text->Find('%') < 0 & @header_values = Nil) {
 				return text;
 			};
 			spans := Bool->New[text->Size() + 1];
+			if(@header_values <> Nil) {
+				each(i : @header_values) {
+					value := @header_values->Get(i);
+					at := text->Find(value);
+					while(at > -1) {
+						for(j := at; j < at + value->Size(); j += 1;) {
+							spans[j] := true;
+						};
+						at := text->Find(at + value->Size(), value);
+					};
+				};
+			};
 			links := @links;
 			Linked(text, spans);
 			@links := links;

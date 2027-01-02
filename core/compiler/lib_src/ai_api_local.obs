@@ -107,8 +107,8 @@ reply->GetText()->PrintLine();
 		#~
 		Opens the model of a folder. Test IsOpen before using it; a model that did not open fails
 		every call with why. The ONNX library of the release (libobjk_onnx) and the libraries it
-		uses have to be installed: with one missing, the program ends here with the VM's load
-		error, which IsOpen and GetError cannot report.
+		uses have to be installed: with one missing, the model does not open and GetError gives the
+		VM's load error.
 		@param folder the model folder, see API.LocalModels.TextGenerator
 		~#
 		New(folder : String) {
@@ -164,7 +164,20 @@ reply->GetText()->PrintLine();
 					@provider := Nil;
 				};
 			};
-			fallback := OnnxRuntime->GetDefaultProvider();
+			# the first call into the ONNX library, which loads it: one that is not there, or that needs a
+			# library that is not, is said by GetError like any other reason the model did not open
+			fallback : String;
+			try {
+				fallback := OnnxRuntime->GetDefaultProvider();
+			}
+			on(e : Error) {
+				reason := e->GetMessage();
+				@refused := "the ONNX library (libobjk_onnx) could not be loaded: {$reason}";
+			};
+			if(@refused <> Nil) {
+				@generator := TextGenerator->New("");
+				return;
+			};
 			# a provider's option is one the session has no use for itself; the cpu takes none, and says
 			# so only on stderr
 			option : String;
@@ -1412,7 +1425,7 @@ reply->GetText()->PrintLine();
 	}
 
 	# a local generation as it goes: a token is run when a piece is asked for
-	class : private : LocalSource implements AiSource {
+	class : private : LocalSource implements AiSource, AiEnding {
 		@stream : TextStream;
 		@lock : ThreadMutex;
 		@options : TextOptions;
@@ -1478,6 +1491,36 @@ reply->GetText()->PrintLine();
 			while(<>@over) {
 				Next();
 			};
+			return @reply;
+		}
+
+		# asked when the stream is closed with every piece taken. A stop token gives no text, so the
+		# reply may be whole: one more token says. Text it gives was never handed out, and the reply
+		# was not complete
+		method : public : Ending() ~ AiReply {
+			if(@over | Past()) {
+				return Nil;
+			};
+			more := false;
+			piece : String;
+			critical(@lock) {
+				if(<>Past()) {
+					more := @stream->Advance();
+					piece := @stream->TakePiece();
+				};
+			};
+			if(more | Past()) {
+				return Nil;
+			};
+			if(piece <> Nil) {
+				if(piece->Size() > 0) {
+					return Nil;
+				};
+			};
+			if(@stream->GetReply() = Nil) {
+				return Nil;
+			};
+			End();
 			return @reply;
 		}
 

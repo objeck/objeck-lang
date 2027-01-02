@@ -1251,6 +1251,7 @@ else {
 ```
 	~#
 	class AiTranscriber {
+		@given_key : String;       # the key a provider's constructor was given, for Account
 		@log : AiLog;
 		@supports : String[];
 		@endpoint : AiEndpoint;
@@ -1339,6 +1340,18 @@ else {
 		}
 
 		#~
+		@hidden
+		~#
+		method : public : Account() ~ Vector<String> {
+			return AiKeys->Account(GetEndpoint(), @given_key);
+		}
+
+		# a provider's constructor says the key it was given
+		method : GiveKey(key : String) ~ Nil {
+			@given_key := key;
+		}
+
+		#~
 		Transcribes a recording
 		@param audio the recording
 		@return the transcript, never Nil: IsOk() says whether the call worked
@@ -1415,6 +1428,7 @@ else {
 				settings := GetSettings();
 				# the request as the program made it, whatever a lenient call leaves out of it
 				told := AiSpeechLog->Asked(log, request);
+				log->Headed(settings);
 				if(log->IsReplaying()) {
 					# what the recorded call left out stands in the way of a request that does not allow that, as it
 					# did the call itself, whatever this transcriber takes
@@ -1422,9 +1436,9 @@ else {
 					if(<>request->IsLenient()) {
 						needed := features;
 					};
-					return AiSpeechLog->Transcript(log->ReplaySpeech("transcribe", name, settings, told, "the transcriber is asked", needed));
+					return AiSpeechLog->Transcript(log->ReplaySpeech("transcribe", name, settings, told, "the transcriber is asked", needed, Account()));
 				};
-				asked := log->AskSpeech(told);
+				asked := log->AskSpeech(told, Account());
 			};
 
 			started := AiJs->Now();
@@ -1972,6 +1986,7 @@ if(said->IsOk()) {
 ```
 	~#
 	class AiSynthesizer {
+		@given_key : String;       # the key a provider's constructor was given, for Account
 		@log : AiLog;
 		@supports : String[];
 		@endpoint : AiEndpoint;
@@ -2060,6 +2075,18 @@ if(said->IsOk()) {
 		}
 
 		#~
+		@hidden
+		~#
+		method : public : Account() ~ Vector<String> {
+			return AiKeys->Account(GetEndpoint(), @given_key);
+		}
+
+		# a provider's constructor says the key it was given
+		method : GiveKey(key : String) ~ Nil {
+			@given_key := key;
+		}
+
+		#~
 		Speaks a text
 		@param text what to say
 		@return the speech, never Nil: IsOk() says whether the call worked
@@ -2135,15 +2162,16 @@ if(said->IsOk()) {
 				name := GetName();
 				settings := GetSettings();
 				told := AiSpeechLog->Asked(request);
+				log->Headed(settings);
 				if(log->IsReplaying()) {
 					# as for a transcript: what was left out then is not this request's answer
 					needed : Vector<String>;
 					if(<>request->IsLenient()) {
 						needed := features;
 					};
-					return AiSpeechLog->Speech(log->ReplaySpeech("speak", name, settings, told, "the synthesizer is asked", needed));
+					return AiSpeechLog->Speech(log->ReplaySpeech("speak", name, settings, told, "the synthesizer is asked", needed, Account()));
 				};
-				asked := log->AskSpeech(told);
+				asked := log->AskSpeech(told, Account());
 			};
 
 			started := AiJs->Now();
@@ -2210,6 +2238,7 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			Parent(AiSpeechWire->OpenAiHears(model));
 			@model := model;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -2323,6 +2352,7 @@ heard := transcriber->Transcribe(AiAudio->Load("call.mp3"));
 			Parent(["language", "prompt", "keywords", "temperature", "seed", "set"]);
 			@model := model;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Gemini();
 		}
 
@@ -2630,6 +2660,7 @@ said := synthesizer->Speak("Good morning.");
 			Parent(["voice", "instructions", "speed", "format", "set"]);
 			@model := model;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->OpenAI();
 		}
 
@@ -2750,6 +2781,7 @@ said := synthesizer->Speak(AiSpeechRequest->New("Hello there")->SetVoice("Puck")
 			Parent(["voice", "instructions", "seed", "format", "set"]);
 			@model := model;
 			@key := key;
+			GiveKey(key);
 			@standard := AiEndpoint->Gemini();
 		}
 

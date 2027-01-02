@@ -263,6 +263,8 @@ What the rule means in practice:
 - Counts are cumulative where the provider makes them so (Anthropic `usage`, Gemini `usageMetadata`, Ollama counts on any line): a later count is the same or larger, a count that is not repeated keeps its earlier value, and a count that goes down fails.
 - Gemini `citationMetadata`, `groundingMetadata` and `urlContextMetadata` that arrive in several chunks are put together (a source that is said again counts once); `logprobsResult` follows chunk by chunk.
 - A member that a provider spells two ways (`thoughtSignature` and `thought_signature`, `inlineData` and `inline_data`, `fileData` and `file_data`, `functionCall` and `function_call`, and so on) fails the reply where the two spellings hold different values.
+- A tool call whose arguments are not a JSON object fails the reply with a `PROTOCOL` error, whole or streamed, with every provider: no call is handed on with none.
+- A whole reply that holds fewer candidates than `SetCandidateCount` asked for fails, as a stream of it does.
 - An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy `function_call` beside `tool_calls`, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both `response` and `message` (Ollama) each fail the reply.
 - A usage that follows the end mark: the readers read a usage that comes before `[DONE]`. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.
 - **A reply that was whole is held to what a streamed one is (gate 80).** `OpenAIChatModel->ParseBody` (OpenAI chat, which had no check of its own), `GeminiModel->ParseBody` (Gemini) and `AnthropicModel->ParseBody` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
@@ -1551,6 +1553,14 @@ settings with a salted hash of its value, so a replay through another value stop
 left out. The request and reply texts are kept only while a log
 records. These members describe a call; a replay does not compare them.
 
+**A replay compares the credentials.** A call is recorded with a salted one-way fingerprint of the key the
+program gave, of the credential headers, and of the credentials in the address and in the URLs of the
+request (a pre-signed image link, an MCP server's address); the credentials themselves are not in the log.
+A replay made with other ones stops with `model call 1: the credentials it is asked with, or those in an
+address of the request, differ from the recording`. A replay needs no key: with none given, the key is
+not compared, and the credential headers and the address's credentials still are. A key read from the
+environment or a key file, and a log of an earlier version, are not compared either. `SetCheckSettings(false)` turns the comparison off.
+
 A tape written by `AgentTape` (version 2, 2026.12.1 before this change) loads and replays unchanged; saved
 again, it is written as version 3, a key that an early tape holds in a model's address is struck as a
 log strikes it, and header values it holds as given are written as their hashes.
@@ -1619,11 +1629,16 @@ What a log covers, and what it does not:
   alone, so `?pageToken=` and `?key=YOUR_API_KEY` are taken for one. The addresses of images, files and MCP
   servers in a request follow the same rule, and there the value is written `[redacted]`. A model's own
   address is struck by a wider rule: a name that only holds `key`, `token`, `auth` and the like counts.
+  A link with no scheme (`//host/x?sig=...`) counts, and so does one percent-encoded inside another,
+  which is struck whole.
   In the text you send, each value gets a mark of its own, so the call replays and a prompt with another
   token is another prompt. A reply that held one is not the reply any more once it is taken out: **that call can't be
   replayed** (`model call 1: the reply held a credential in a link, ...`), and neither can an embedding call
-  whose error held one. The live call is not changed. A value kept with `log->Keep` comes back as it was,
-  its links included.
+  whose error held one. The live call is not changed. A value kept with `log->Keep` is masked in the same
+  way: the program gets its value back while recording, and a replay hands back the marks.
+- The value of a header you set, of 8 characters or more, is marked where the server says it back in an
+  answer or an error, and that call can't be replayed. Standard headers that hold no secret (`Accept`,
+  `User-Agent` and the like) and shorter values are left as they are.
 - What a call sends as a credential in its body (a hosted tool's token or header, a value under a
   name whose last word is a credential's) is found in that call's record as a registered key is, and not in
   any other call's.

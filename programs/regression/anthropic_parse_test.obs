@@ -451,9 +451,9 @@ class AnthropicParseTest {
       Check("a call that cannot be run fails: {$i}", <>Message(blocks[i], none, "tool_use")->IsOk());
     };
 
-    # arguments of the wrong kind reach the caller as none, as from a whole reply
+    # arguments of the wrong kind fail the reply, as a whole one does
     reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}", ["{\"type\":\"input_json_delta\",\"partial_json\":\"[]\"}"], "tool_use");
-    Check("input that is a list is handed on as no arguments", reply->IsOk() & reply->HasToolCalls() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil);
+    Check("input that is a list fails the stream", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL);
 
     reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"city\":\"Paris\"}}", none, "tool_use");
     Check("input that came with the start is kept", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetToolCalls()->Get(0)->GetArgument("city"), "Paris"));
@@ -644,12 +644,12 @@ class AnthropicParseTest {
       whole := input <> Nil & input->GetType() = JsonElement->JsonType->OBJECT;
     };
     Check("accepted: null fields, and an empty input is an empty object", whole);
-    # arguments that are missing or of the wrong kind are the caller's to answer: the call is handed on with none
+    # arguments that are missing or of the wrong kind are no call to run: the reply fails
     inputs := ["", ",\"input\":null", ",\"input\":[1]", ",\"input\":\"a=1\""];
     each(i : inputs) {
       input := inputs[i];
       reply := Model()->ParseBody("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\"{$input}}],\"stop_reason\":\"tool_use\"}");
-      Check("a call without arguments it can be run with is handed on: {$i}", reply->IsOk() & reply->HasToolCalls() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil & Has(reply->GetRaw()->ToString(), "\"input\":{}"));
+      Check("a call without arguments it can be run with fails the reply: {$i}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & reply->GetToolCalls()->Size() = 0 & Has(reply->GetError(), "not an object"));
     };
     Unparsed("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":7}]}", "not an object", "a server call whose input is a number");
   }

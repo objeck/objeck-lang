@@ -3824,12 +3824,16 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr, siz
       LocalFree(error_text);
     }
 
-    std::wcerr << L">>> Runtime error loading shared library: " << path_str << L".dll"
-               << L" (error " << load_error;
+    std::wstring message = L"Runtime error loading shared library: " + path_str + L".dll (error " + std::to_wstring(load_error);
     if(!error_str.empty()) {
-      std::wcerr << L": " << error_str;
+      message += L": " + error_str;
     }
-    std::wcerr << L") <<<" << std::endl;
+    message += L")";
+    // inside a try, the program is told, and goes on without the library
+    if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, message)) {
+      return;
+    }
+    std::wcerr << L">>> " << message << L" <<<" << std::endl;
 #ifdef _NO_HALT
     return;
 #else
@@ -3870,7 +3874,13 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr, siz
 #else
   void* dll_handle = dlopen(dll_string.c_str(), RTLD_LAZY);
   if(!dll_handle) {
-    std::wcerr << L">>> Runtime error loading shared library: " << dlerror() << L" <<<" << std::endl;
+    const char* load_error = dlerror();
+    const std::wstring message = L"Runtime error loading shared library: " + BytesToUnicode(load_error ? load_error : "");
+    // inside a try, the program is told, and goes on without the library
+    if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, message)) {
+      return;
+    }
+    std::wcerr << L">>> " << message << L" <<<" << std::endl;
 #ifdef _NO_HALT
     return;
 #else

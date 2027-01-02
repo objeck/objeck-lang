@@ -470,18 +470,9 @@ class OpenAIToolCallsTest {
 		each(i : 12) {
 			padded := i < 10 ? "0{$i}" : "{$i}";
 			reply := Ask("m-call-fault-{$padded}");
-			# 6, 7 and 10 give arguments as text that holds no object (empty, a list, one too deep to read): the call
-			# stands with no arguments, for the program or an agent's schema check to refuse, as for every provider
-			if(i = 6 | i = 7 | i = 10) {
-				held := reply->IsOk() & reply->GetToolCalls()->Size() = 1;
-				if(held) {
-					held := reply->GetToolCalls()->Get(0)->GetArguments() = Nil;
-				};
-				Check("a whole reply with fault {$i} hands out no arguments", held);
-			}
-			else {
-				Check("a whole reply with fault {$i} is an error", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0);
-			};
+			# 6, 7 and 10 give arguments as text that holds no object (empty, a list, one too deep to read): no call
+			# to run, so the reply fails as for every other fault
+			Check("a whole reply with fault {$i} is an error", <>reply->IsOk() & reply->GetToolCalls()->Size() = 0);
 		};
 
 		# a reply cut at its limit hands out no call: what arrived of its arguments is not to be run

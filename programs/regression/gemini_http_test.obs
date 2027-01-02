@@ -1755,8 +1755,8 @@ class GeminiHttpTest {
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'functionCall':{'name':'f','args':[]}}]}}]}") + done);
 		listed := Got(Gem("test-key")->Stream(User("hi")));
-		Check("arguments that are a list are not handed out", listed->IsOk() & listed->GetToolCalls()->Size() = 1 &
-			listed->GetToolCalls()->Get(0)->GetArguments() = Nil);
+		Check("arguments that are a list fail the stream", <>listed->IsOk() & listed->GetKind() = AiStatus->Kind->PROTOCOL &
+			listed->GetToolCalls()->Size() = 0);
 
 		Reset();
 		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0}}]}") + done);
@@ -4218,65 +4218,21 @@ class GeminiHttpTest {
 	}
 
 	function : TestReplayedArguments() ~ Nil {
-		"-- a call's arguments go back as an object, which is what Gemini takes"->PrintLine();
+		"-- a call's arguments are an object, or the reply fails"->PrintLine();
 		kinds := ["[]", "[1]", "7", "'x'", "true"];
 		each(i : kinds) {
 			Reset();
 			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'let me see'},{'functionCall':{'name':'f','id':'c1','args':" + kinds[i] +
 				"},'thoughtSignature':'sig-1'},{'functionCall':{'name':'g','id':'c2','args':{'a':1}}}]},'finishReason':'STOP'}]}");
 			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
-			Check("{$i}: a reply", reply->IsOk() & Calls(reply) = 2);
-			conversation := AiConversation->New();
-			conversation->AddUser("hi");
-			conversation->AddAssistant(reply, "gemini");
-			conversation->AddToolResult("c1", "f", "the arguments must be a JSON object", true);
-			conversation->AddToolResult("c2", "g", "done", false);
-			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-			Check("{$i}: an empty object goes back", ObjectText(body, "contents/[1]/parts/[1]/functionCall/args")->Equals("{}"));
-			Same("{$i}: with its signature", Value(body, "contents/[1]/parts/[1]/thoughtSignature"), "sig-1");
-			Same("{$i}: its id", Value(body, "contents/[1]/parts/[1]/functionCall/id"), "c1");
-			Same("{$i}: the text before it", Value(body, "contents/[1]/parts/[0]/text"), "let me see");
-			Same("{$i}: the other call as it was", Value(body, "contents/[1]/parts/[2]/functionCall/args/a"), "1");
-			raw := reply->GetRaw();
-			wrote := raw->FindElements("candidates/[0]/content/parts/[1]/functionCall/args");
-			fixture := JsonParser->TextToElement(J("{'a':" + kinds[i] + "}"))->Get("a");
-			same := false;
-			if(wrote <> Nil) {
-				same := wrote->GetType() = fixture->GetType() & wrote->ToString()->Equals(fixture->ToString());
-			};
-			Check("{$i}: the reply still says what the model wrote", same);
+			Check("{$i}: no call is handed over, not the good one either", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & Calls(reply) = 0);
 		};
 
 		# the other spelling
 		Reset();
 		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'function_call':{'name':'f','id':'c1','args':[]}}]},'finishReason':'STOP'}]}");
 		reply := Gem("test-key")->Generate(AiRequest->New("hi"));
-		conversation := AiConversation->New();
-		conversation->AddUser("hi");
-		conversation->AddAssistant(reply, "gemini");
-		conversation->AddToolResult("c1", "f", "no", true);
-		body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-		Check("function_call too", ObjectText(body, "contents/[1]/parts/[0]/function_call/args")->Equals("{}"));
-
-		# one spelling null beside the other: the call is replaced under the one that holds it
-		spellings := ["functionCall", "function_call"];
-		each(i : spellings) {
-			held := spellings[i];
-			beside := spellings[1 - i];
-			Reset();
-			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'" + beside + "':null,'" + held + "':{'name':'f','id':'c1','args':[]}}]},'finishReason':'STOP'}]}");
-			reply := Gem("test-key")->Generate(AiRequest->New("hi"));
-			Check("{$held} beside a null: a call", reply->IsOk() & Calls(reply) = 1);
-			conversation := AiConversation->New();
-			conversation->AddUser("hi");
-			conversation->AddAssistant(reply, "gemini");
-			conversation->AddToolResult("c1", "f", "no", true);
-			body := Gem("test-key")->BuildBody(AiRequest->New(conversation));
-			Check("{$held} beside a null: replaced", ObjectText(body, "contents/[1]/parts/[0]/{$held}/args")->Equals("{}"));
-			turn := body->FindElements("contents/[1]");
-			again := Gem("test-key")->ParseBody(J("{'candidates':[{'content':") + turn->ToString() + J(",'finishReason':'STOP'}]}"));
-			Check("{$held} beside a null: what is sent can be read", again->IsOk() & Calls(again) = 1);
-		};
+		Check("function_call too", <>reply->IsOk() & Calls(reply) = 0);
 	}
 
 	function : TestBrokenOfTwo() ~ Nil {

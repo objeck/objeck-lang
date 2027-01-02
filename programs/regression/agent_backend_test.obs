@@ -631,18 +631,29 @@ class AgentBackendTest {
     return conversation;
   }
 
+  # whether a reply is refused for a call whose arguments are not an object, handing no call over
+  function : Unrunnable(reply : AiReply) ~ Bool {
+    return <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & reply->GetToolCalls()->Size() = 0;
+  }
+
+  # a conversation with a call a program made with no arguments, as a recording of an earlier build can hold
+  function : SentBare(provider : String) ~ AiConversation {
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "f", Nil));
+    return SentBack(AiReply->New("", calls, "tool_calls", 0, 0), provider);
+  }
+
   #
-  # tool call arguments are an object, or nothing; anything else is no arguments at all
+  # tool call arguments are an object; anything else fails the reply
   #
   function : TestWrongKinds() ~ Nil {
     "-- tool arguments of the wrong kind"->PrintLine();
     anthropic := AnthropicModel->New("m", "k");
     body := "{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\"@}],\"stop_reason\":\"tool_use\"}";
-    Check("Anthropic: absent and null input are none", GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
-      & GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":null")))->Equals("none"));
-    reply := anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":[1]"));
-    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("which goes back as an empty input", Same(Str(anthropic->BuildBody(AiRequest->New(SentBack(reply, "anthropic"))), "messages.1.content.0.input"), "{}"));
+    Check("Anthropic: absent and null input fail the reply", Unrunnable(anthropic->ParseBody(body->ReplaceAll("@", "")))
+      & Unrunnable(anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":null"))));
+    Check("and another kind does", Unrunnable(anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":[1]"))));
+    Check("a call with none goes back as an empty input", Same(Str(anthropic->BuildBody(AiRequest->New(SentBare("anthropic"))), "messages.1.content.0.input"), "{}"));
 
     gemini := GeminiModel->New("m", "k");
     body := "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"@}}]}}]}";
@@ -650,29 +661,26 @@ class AgentBackendTest {
     # is a call with empty ones, where the others always send their member and a missing one is a loss
     Check("Gemini: absent and null args are empty", GivenArguments(gemini->ParseBody(body->ReplaceAll("@", "")))->Equals("{}")
       & GivenArguments(gemini->ParseBody(body->ReplaceAll("@", ",\"args\":null")))->Equals("{}"));
-    reply := gemini->ParseBody(body->ReplaceAll("@", ",\"args\":7"));
-    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("the turn goes back with empty args, which Gemini takes", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "gemini"))), "contents.1.parts.0.functionCall.args"), "{}"));
-    Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "openai"))), "contents.1.parts.0.functionCall.args"), "{}"));
+    Check("and another kind fails the reply", Unrunnable(gemini->ParseBody(body->ReplaceAll("@", ",\"args\":7"))));
+    Check("a call with none goes back with empty args, which Gemini takes", Same(Str(gemini->BuildBody(AiRequest->New(SentBare("gemini"))), "contents.1.parts.0.functionCall.args"), "{}"));
+    Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildBody(AiRequest->New(SentBare("openai"))), "contents.1.parts.0.functionCall.args"), "{}"));
 
     ollama := OllamaModel->New("m");
     body := "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\"@}}]}}";
-    Check("Ollama: absent and null arguments are none", GivenArguments(ollama->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
-      & GivenArguments(ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none"));
-    reply := ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":true"));
-    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("which goes back as empty arguments", Same(Str(ollama->BuildBody(AiRequest->New(SentBack(reply, "ollama"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
+    Check("Ollama: absent and null arguments fail the reply", Unrunnable(ollama->ParseBody(body->ReplaceAll("@", "")))
+      & Unrunnable(ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":null"))));
+    Check("and another kind does", Unrunnable(ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":true"))));
+    Check("a call with none goes back as empty arguments", Same(Str(ollama->BuildBody(AiRequest->New(SentBare("ollama"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
 
     openai := OpenAIChatModel->New("m", "k");
     body := "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\"@}}]}}]}";
-    Check("OpenAI: absent, null and empty arguments are none", GivenArguments(openai->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
-      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none")
-      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"\"")))->Equals("none")
-      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"  \"")))->Equals("none"));
+    Check("OpenAI: absent, null and empty arguments fail the reply", Unrunnable(openai->ParseBody(body->ReplaceAll("@", "")))
+      & Unrunnable(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))
+      & Unrunnable(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"\"")))
+      & Unrunnable(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"  \""))));
     reply := openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"{}\""));
     Check("an empty object in a string is the empty arguments", GivenArguments(reply)->Equals("{}"));
-    reply := openai->ParseBody(body->ReplaceAll("@", ""));
-    Check("and none goes back as an empty object in a string", Same(Str(openai->BuildBody(AiRequest->New(SentBack(reply, "openai"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
+    Check("a call with none goes back as an empty object in a string", Same(Str(openai->BuildBody(AiRequest->New(SentBare("openai"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
 
     body := "{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":@}}]}";
     Check("tool_calls may be null", openai->ParseBody(body->ReplaceAll("@", "null"))->IsOk()
@@ -823,7 +831,7 @@ class AgentBackendTest {
     Check("the second call", Same(calls->Get(1)->GetId(), "call_def456") & Same(calls->Get(1)->GetArgument("unit"), "celsius"));
 
     reply := backend->ParseBody("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_x\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{oops\"}}]},\"finish_reason\":\"tool_calls\"}]}");
-    Check("arguments that are not JSON come through as Nil, for the schema check to reject", reply->IsOk() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil);
+    Check("a call whose arguments are not JSON fails the reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & Has(reply->GetError(), "arguments are not an object") & reply->GetToolCalls()->Size() = 0);
 
     reply := backend->ParseBody("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":\"length\"}]}");
     Check("length", Same(reply->GetStopReason(), "length") & Same(reply->GetText(), "partial"));
@@ -1089,7 +1097,7 @@ class AgentBackendTest {
     result := Agent->New(Replay->New("anthropic", Bodies2(anthropic, done_anthropic)), LoopRegistry())->Run("x");
     Check("an unknown tool from Anthropic", Same(result->GetSteps()->Get(0)->GetResults()->Get(0)->GetStatus(), "unknown") & result->IsCompleted());
     result := Agent->New(Replay->New("openai", Bodies2(openai, done_openai)), LoopRegistry())->Run("x");
-    Check("broken argument text from OpenAI is rejected", Same(result->GetSteps()->Get(0)->GetResults()->Get(0)->GetStatus(), "invalid") & result->IsCompleted());
+    Check("broken argument text from OpenAI ends the run, and no tool runs", Same(result->GetStatus(), "error") & Has(result->GetError(), "arguments are not an object"));
 
     backend := Replay->New("anthropic", Bodies2("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", done_anthropic));
     result := Agent->New(backend, LoopRegistry())->Run("x");

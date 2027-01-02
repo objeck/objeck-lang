@@ -1701,7 +1701,13 @@ class AiModelTest {
     same->SetLog(loaded);
     hits := Mock->GetHits();
     result := same->Run("hi");
-    Check("the same deployment with another credential replays, and asks nobody", result->IsCompleted() & Mock->GetHits() = hits);
+    Check("the same deployment with another credential is another caller, and asks nobody", Same(result->GetStopReason(), "replay_mismatch") & Has(result->GetError(), "credentials") & Mock->GetHits() = hits);
+    loaded->Rewind();
+    loaded->SetCheckSettings(false);
+    again := Agent->New(rotated, ToolRegistry->New());
+    again->SetLog(loaded);
+    result := again->Run("hi");
+    Check("with the check off it replays", result->IsCompleted() & Mock->GetHits() = hits);
   }
 
   function : TestTimeout(base : String) ~ Nil {

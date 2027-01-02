@@ -1937,15 +1937,15 @@ class ReaderConservationTest {
 
 	function : TestOllama79() ~ Nil {
 		"-- Ollama: calls with no arguments, counts that grow"->PrintLine();
-		# a call with no arguments is handed on with none, which a program can tell from {}: AiAgent refuses to run it
+		# a call with no arguments is no call to run, and fails the reply; one with {} is
 		silent := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run'}}]},'done':true}";
-		Shows("13. a call with no arguments has none", 6, Evs(silent), "run NONE");
+		Fails("13. a call with no arguments fails", 6, Evs(silent));
 		nulled := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run','arguments':null}}]},'done':true}";
-		Shows("13. and one with null arguments", 6, Evs(nulled), "run NONE");
+		Fails("13. and one with null arguments", 6, Evs(nulled));
 		empty := "{'model':'mdl-c102','message':{'role':'assistant','tool_calls':[{'function':{'name':'run','arguments':{}}}]},'done':true}";
 		Shows("13. an explicit empty object is one", 6, Evs(empty), "run {}");
 		bare := OllamaReader()->ParseBody(Q("{'model':'m','message':{'role':'assistant','tool_calls':[{'function':{'name':'run'}}]},'done':true}"));
-		Check("13. a whole reply with a call that has no arguments has none", bare->IsOk() & bare->GetToolCalls()->Size() = 1 & bare->GetToolCalls()->Get(0)->GetArguments() = Nil);
+		Check("13. a whole reply with a call that has no arguments fails", <>bare->IsOk() & bare->GetToolCalls()->Size() = 0);
 
 		first := "{'model':'mdl-c102','response':'Hi','done':false,'prompt_eval_count':4243,'eval_count':100}";
 		last := "{'model':'mdl-c102','response':'','done':true,'done_reason':'stop','prompt_eval_count':4243,'eval_count':5167}";

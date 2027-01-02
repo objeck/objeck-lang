@@ -2052,18 +2052,17 @@ class OllamaHttpTest {
 		reply := Asks("m", Server())->ParseCompletion("{\"response\":\"ok\",\"done\":true,\"images\":[\"aGVsbG8=\"]}");
 		Check("as a whole generate reply's are", reply->IsOk() & reply->GetMedia()->Size() = 1);
 
-		# a call whose arguments are missing, null or not an object is handed on with none, which a program
-		# can tell from {}
+		# a call whose arguments are missing, null or not an object is no call to run: the reply fails
 		shapes := ["", ",\"arguments\":null", ",\"arguments\":[]"];
 		names := ["no arguments", "null arguments", "arguments that are a list"];
 		each(i : shapes) {
 			line := "{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"run\"" + shapes[i] + "}}]},\"done\":true}";
 			reply := Asks("m", Server())->ParseBody(line);
 			calls := Calls(reply);
-			Check("a whole reply's call with {$(names[i])} has none", calls->Size() = 1 & calls->Get(0)->GetArguments() = Nil);
+			Check("a whole reply's call with {$(names[i])} fails it", <>reply->IsOk() & calls->Size() = 0 & Has(reply->GetError(), "not an object"));
 			reply := StreamedChat([line]);
 			calls := Calls(reply);
-			Check("and a stream's", calls->Size() = 1 & calls->Get(0)->GetArguments() = Nil);
+			Check("and a stream's", <>reply->IsOk() & calls->Size() = 0);
 		};
 
 		reply := StreamedChat(["{\"message\":{\"role\":\"observer\",\"content\":\"x\"},\"done\":true}"]);
