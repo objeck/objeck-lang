@@ -33,6 +33,7 @@
 # connect can fail on a machine whose loopback drops a SYN (the connect gives
 # up after 21 seconds on Windows), which ended this test as a hang.
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 ~#
 
 use System.Concurrency, System.IO.Net;
@@ -160,6 +161,7 @@ class ClientSocketErrors {
 		after := TCPSocket->GetLastError();
 		Check("refused: the reason survives Close() ('{$after}')", after <> Nil & reason <> Nil & after->Equals(reason));
 
+		"step: localhost refused"->ErrorLine();
 		# "localhost" is tried at each address it resolves to (::1 and
 		# 127.0.0.1 where both exist), and each attempt is closed before the
 		# next; the reason is still the refusal
@@ -169,6 +171,7 @@ class ClientSocketErrors {
 		Check("localhost refused: GetLastError names the refusal ('{$reason}')", Has(reason, "refused"));
 		socket->Close();
 
+		"step: refused with a timeout"->ErrorLine();
 		# the same through the connect timeout path, with time to spare
 		socket := TCPSocket->New("127.0.0.1", port, 10000);
 		Check("refused with a timeout: the connect fails", <>socket->IsOpen());
@@ -176,6 +179,7 @@ class ClientSocketErrors {
 		Check("refused with a timeout: GetLastError names the refusal ('{$reason}')", Has(reason, "refused"));
 		socket->Close();
 
+		"step: TEST-NET"->ErrorLine();
 		# TEST-NET-1 (RFC 5737) is nobody's address: the attempt times out, or
 		# the network says it cannot get there -- either way, a reason
 		socket := TCPSocket->New("192.0.2.1", port, 300);
@@ -189,6 +193,7 @@ class ClientSocketErrors {
 		};
 		socket->Close();
 
+		"step: unresolvable name"->ErrorLine();
 		# a name that cannot resolve (RFC 6761 reserves .invalid)
 		socket := TCPSocket->New("no-such-host.invalid", port);
 		Check("unresolvable: the connect fails", <>socket->IsOpen());
@@ -201,6 +206,7 @@ class ClientSocketErrors {
 		Check("unresolvable with a timeout: GetLastError says why ('{$reason}')", <>socket->IsOpen() & IsReason(reason));
 		socket->Close();
 
+		"step: Nil address"->ErrorLine();
 		# no address at all
 		socket := TCPSocket->New(Nil, port);
 		Check("Nil address: the socket is not open", <>socket->IsOpen());
@@ -208,6 +214,7 @@ class ClientSocketErrors {
 		Check("Nil address: GetLastError says why ('{$reason}')", IsReason(reason));
 		socket->Close();
 
+		"step: later address"->ErrorLine();
 		# a connect that works clears the last failure -- including one that
 		# reaches its server at a later address than the first ("localhost"
 		# lists ::1 first on some systems; this server is on 127.0.0.1 only)
