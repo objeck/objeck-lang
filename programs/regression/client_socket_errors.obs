@@ -181,7 +181,12 @@ class ClientSocketErrors {
 		socket := TCPSocket->New("192.0.2.1", port, 300);
 		Check("TEST-NET with a timeout: the connect fails", <>socket->IsOpen());
 		reason := TCPSocket->GetLastError();
-		Check("TEST-NET with a timeout: GetLastError says why ('{$reason}')", IsReason(reason));
+		# which reason depends on the network at that moment, so it is printed only when
+		# it is wrong: the differential runs compare this output line for line
+		Check("TEST-NET with a timeout: GetLastError says why", IsReason(reason));
+		if(<>IsReason(reason)) {
+			"    got '{$reason}'"->PrintLine();
+		};
 		socket->Close();
 
 		# a name that cannot resolve (RFC 6761 reserves .invalid)
