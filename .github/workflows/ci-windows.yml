@@ -1416,6 +1416,26 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_console_read_failure.py "%BIN%"
 
+    # Redirected input was read as UTF-8 text by a Byte[] read: UTF-16 came out, and
+    # reading stopped at a 0x1A byte.
+    - name: Console ReadBuffer reads redirected bytes as they are (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_console_read_bytes.py "%BIN%"
+
+    # Every other console test captures output through a pipe, which the VM writes to by
+    # another path than a terminal. This one runs under a pseudoconsole.
+    - name: Console output and input on a terminal (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_console_terminal.py "%BIN%"
+
     # A read of a file that failed was 0, the end of the file: ReadFile gave zeros for
     # the rest. Needs another process on Windows, to lock a region of the file.
     - name: A file read that fails part way is not the end of the file (Windows)

@@ -603,6 +603,13 @@ public:
     }
   }
 
+  // true when a byte can be read without waiting
+  static bool HasByte(HANDLE pipe) {
+    char next = 0;
+    DWORD peeked = 0;
+    return (PeekNamedPipe(pipe, &next, 1, &peeked, nullptr, nullptr) || GetLastError() == ERROR_MORE_DATA) && peeked == 1;
+  }
+
   static size_t WriteByteArray(const char* buffer, size_t offset, size_t num, HANDLE pipe) {
     DWORD written = 0;
     if(Transfer(pipe, false, (void*)(buffer + offset), (DWORD)num, written)) {
@@ -647,17 +654,22 @@ public:
     }
     std::string line;
     char buffer[MID_BUFFER_MAX];
-    while(line.size() < MID_BUFFER_MAX - 1) {
-      const DWORD room = (DWORD)(MID_BUFFER_MAX - 1 - line.size());
+    // the longest line: PIPE_IN_STRING fills an array of the library's
+    const size_t limit = whole ? READ_LINE_MAX_BYTES : MID_BUFFER_MAX - 1;
+    // the write being read holds more than has been looked at
+    bool more_of_write = false;
+    while(line.size() < limit) {
+      const DWORD room = (DWORD)(limit - line.size() < sizeof(buffer) ? limit - line.size() : sizeof(buffer));
       DWORD peeked = 0;
-      if(!PeekNamedPipe(pipe, buffer, room, &peeked, nullptr, nullptr) && GetLastError() != ERROR_MORE_DATA) {
+      DWORD left_of_write = 0;
+      if(!PeekNamedPipe(pipe, buffer, room, &peeked, nullptr, &left_of_write) && GetLastError() != ERROR_MORE_DATA) {
         // the pipe has ended or failed: the line is what there was
         error = ReadError();
         break;
       }
 
       if(peeked == 0) {
-        if(!line.empty()) {
+        if(!line.empty() && !more_of_write) {
           break;
         }
         // Nothing to read yet. A read of no bytes returns when there is, and takes nothing.
@@ -715,7 +727,7 @@ public:
       const bool more_follows = length + 1 < peeked;
       line.append(buffer, length);
       if(full) {
-        *full = !ended && line.size() >= MID_BUFFER_MAX - 1;
+        *full = !ended && line.size() >= limit;
       }
 
       // taken from the pipe: what was looked at is there, so this does not wait
@@ -728,6 +740,14 @@ public:
       if(end == '\r' && !more_follows) {
         // the CR was the last byte here: an LF may still come
         ended_at_return = EndLineAtReturn(pipe, error);
+      }
+      // A write longer than the buffer goes on: it was ended where the buffer was full, and one
+      // line read as two. A write that is all here and holds no line end is still a line by itself.
+      if(!ended && whole) {
+        more_of_write = left_of_write > 0;
+        if(more_of_write || peeked == room) {
+          continue;
+        }
       }
       break;
     }

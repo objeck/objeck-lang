@@ -486,6 +486,7 @@ void SetEnv() {
     std::wcerr << "Unable to initialize I/O subsystem" << std::endl;
     VmExit(1);
   }
+  Runtime::StackInterpreter::AllowStdInByteSwitch();
 
   if (_setmode(_fileno(stdout), _O_U8TEXT) < 0) {
     std::wcerr << "Unable to initialize I/O subsystem" << std::endl;

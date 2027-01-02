@@ -4746,6 +4746,28 @@ static size_t DecodeUtf8Unit(const unsigned char* at, const unsigned char* end, 
   return have;
 }
 
+// Where a Char is 16 bits a character past U+FFFF is two of them, and one whose four bytes began
+// at the last byte asked for did not fit: it became U+FFFD. So a Char[] read of a stream asks for
+// all but that byte first, and takes it only when it does not begin such a character
+// (CompleteCharRead), which is then the next read's. A read of one has no room for two Chars.
+static inline size_t FirstCharRead(size_t num)
+{
+  return sizeof(wchar_t) == 2 && num > 1 ? num - 1 : num;
+}
+
+// The rest of a Char[] read of 'num', once the FirstCharRead(num) bytes at 'buf' are all in: the
+// end of the character they cut (ReadUtf8Tail), and then the byte still owed, if there is one and
+// it does not begin a four byte character (F0 and up). 'next_in_range' is ReadUtf8Tail's.
+template<typename NextInRange>
+static size_t CompleteCharRead(char* buf, size_t len, size_t num, NextInRange next_in_range)
+{
+  size_t read = ReadUtf8Tail(buf, len, next_in_range);
+  if(read < num && next_in_range(buf[read], 0x00, 0xEF)) {
+    read = ReadUtf8Tail(buf, read + 1, next_in_range);
+  }
+  return read;
+}
+
 // The characters in the 'len' bytes read for a request of 'num'. The bytes are decoded by their length,
 // not as a C string, and every one of them is accounted for: a zero byte is the character U+0000 (read
 // as a terminator it ended the text, so a read of 00 41 stored nothing, returned 0 -- the answer for the
@@ -4754,7 +4776,8 @@ static size_t DecodeUtf8Unit(const unsigned char* at, const unsigned char* end, 
 // stream ended inside is U+FFFD too. At most 'num' characters: only where a Char is 16 bits can there be
 // one more (a character outside the BMP is two, and its four bytes may be the last byte asked for plus
 // three completed), and then that character is U+FFFD too rather than half a pair, or a write past the
-// slots the caller named.
+// slots the caller named. A stream read does not ask for that byte (FirstCharRead), so this is left
+// for a read of one Char, and for a datagram, whose rest is lost whatever is done here.
 static std::wstring DecodeCharRead(const char* buf, size_t len, size_t num)
 {
   std::wstring in;
@@ -4791,10 +4814,10 @@ static std::wstring DecodeCharRead(const char* buf, size_t len, size_t num)
 // "ab", 00, "cd", LF a socket and a pipe gave "ab" and then "cd" as two lines, and a datagram
 // "ab" alone. A zero byte is now a character of the line like any other, U+0000.
 //
-// What has not changed: a line ends at an LF, a CR LF or a CR; it is cut after MID_BUFFER_MAX - 1
-// bytes when no line end has come by then (the library's buffer was that long), and what follows is
-// the next line. The cut is now never inside a UTF-8 character (ReadUtf8Tail): its two halves were
-// two or more U+FFFD on Windows and, elsewhere, two pieces that decoded to nothing.
+// A line ends at an LF, a CR LF or a CR. It is cut after READ_LINE_MAX_BYTES bytes when no line
+// end has come by then, and what follows is the next line; the cut was at MID_BUFFER_MAX - 1 bytes,
+// the length of the buffer the *_IN_STRING traps fill, so a line of 8192 bytes read as two. The cut
+// is never inside a UTF-8 character (ReadUtf8Tail).
 //
 // The *_IN_STRING traps are kept as they were, for a program compiled before these.
 static size_t* NewCharArray(const std::wstring& value, size_t* op_stack, size_t* stack_pos);
@@ -4818,6 +4841,40 @@ static inline int SocketCount(size_t operand)
   const INT64_VALUE num = (INT64_VALUE)operand;
   return num > INT_MAX ? INT_MAX : (num < 0 ? -1 : (int)num);
 }
+
+#ifdef _WIN32
+// In the default I/O mode standard input is read as text: a wide CRT mode, which hands on UTF-16
+// and ends the input at a 0x1A byte. A Byte[] read asks for bytes. So when one comes before any
+// read of text, and the input is a file or a pipe (a console's keys are not bytes), standard input
+// is made binary, and stays so: the reads of text that follow decode it from UTF-8. Once text has
+// been read the mode is not changed, for what the CRT has buffered is UTF-16 by then.
+enum class StdInMode { UNREAD, TEXT, BYTES };
+static std::mutex std_in_mode_lock;
+static StdInMode std_in_mode = StdInMode::UNREAD;
+
+// true when the read about to be made is of bytes; 'bytes' says it is a Byte[] read
+static bool StdInAsBytes(bool bytes)
+{
+  if(Runtime::StackInterpreter::IsBinaryStdio()) {
+    return true;
+  }
+
+  std::lock_guard<std::mutex> guard(std_in_mode_lock);
+  if(std_in_mode == StdInMode::UNREAD) {
+    std_in_mode = StdInMode::TEXT;
+    if(bytes && Runtime::StackInterpreter::IsStdInByteSwitch()) {
+      const DWORD type = GetFileType(GetStdHandle(STD_INPUT_HANDLE));
+      // Through _O_TEXT: the CRT's switch from a Unicode mode straight to binary keeps the UTF-8
+      // translation's state, and a read then returns its count with nothing in the buffer.
+      if((type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE) && _setmode(_fileno(stdin), _O_TEXT) >= 0 && _setmode(_fileno(stdin), _O_BINARY) >= 0) {
+        std_in_mode = StdInMode::BYTES;
+      }
+    }
+  }
+
+  return std_in_mode == StdInMode::BYTES;
+}
+#endif
 
 // The first error a read of standard input has met (Console->GetLastError()), 0 for none
 static std::atomic<int> std_in_error{0};
@@ -4858,6 +4915,11 @@ bool TrapProcessor::StdInByteAryLen(StackProgram* program, size_t* inst, size_t*
     char* temp = new char[num > 0 ? num : 1];
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
+#ifdef _WIN32
+    if(num > 0) {
+      StdInAsBytes(true);
+    }
+#endif
     // the bytes read, as every read returns: this asked fread for one item of 'num' bytes, so a whole
     // read was 1, and bytes that came before the end were dropped and passed for the end
     const size_t read = fread(temp, 1, num, stdin);
@@ -4900,7 +4962,7 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
     bool failed;
     std::wstring wide_in;
 #ifdef _WIN32
-    if(!Runtime::StackInterpreter::IsBinaryStdio()) {
+    if(!StdInAsBytes(false)) {
       // stdin is in a wide CRT mode (_O_U8TEXT or _O_U16TEXT): fread hands back its UTF-16 code
       // units as bytes, so a byte count and a UTF-8 decode would read every other byte as a zero.
       // Read code units, which is what the Windows wstring holds.
@@ -4912,14 +4974,15 @@ bool TrapProcessor::StdInCharAryLen(StackProgram* program, size_t* inst, size_t*
     else
 #endif
     {
-      read = fread(byte_buffer, 1, num, stdin);
-      if(read < (size_t)num) {
+      const size_t first = FirstCharRead((size_t)num);
+      read = fread(byte_buffer, 1, first, stdin);
+      if(read < first) {
         failed = NoteStdInRead();
       }
       else {
         // never stop inside a character (see ReadUtf8Tail); this read can fail as the first can
         bool no_byte = false;
-        read = ReadUtf8Tail(byte_buffer, read, [&no_byte](char& dest, unsigned char lo, unsigned char hi) { return FileNextInRange(stdin, dest, lo, hi, no_byte); });
+        read = CompleteCharRead(byte_buffer, read, (size_t)num, [&no_byte](char& dest, unsigned char lo, unsigned char hi) { return FileNextInRange(stdin, dest, lo, hi, no_byte); });
         failed = no_byte && NoteStdInRead();
       }
       if(failed) {
@@ -4960,9 +5023,13 @@ std::wstring TrapProcessor::ReadStdInLine(bool& at_eof)
   // line (an empty buffer ended by a newline) is told apart from a closed stdin
   at_eof = false;
 #ifdef _WIN32
-  if(Runtime::StackInterpreter::IsBinaryStdio()) {
+  if(StdInAsBytes(false)) {
     std::string buffer;
     at_eof = !std::getline(std::cin, buffer);
+    // made binary by a Byte[] read and not by the user: a CR LF is one line end, as it is as text
+    if(!Runtime::StackInterpreter::IsBinaryStdio() && !std::cin.eof() && !buffer.empty() && buffer.back() == '\r') {
+      buffer.pop_back();
+    }
     wbuffer = DecodeLine(buffer.data(), buffer.size());
   }
   else {
@@ -6917,14 +6984,15 @@ bool TrapProcessor::SockTcpReadLine(size_t*& op_stack, size_t*& stack_pos, bool 
   size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if((whole || array) && instance && SocketHandle(instance) > -1) {
-    char buffer[MID_BUFFER_MAX + UTF8_TAIL_MAX] = {0};
+    // the longest line: the *_IN_STRING traps fill an array of the library's
+    const size_t limit = whole ? READ_LINE_MAX_BYTES : MID_BUFFER_MAX - 1;
+    std::string line;
     SOCKET sock = (SOCKET)SocketWord(instance);
     const TcpReadLimits limits(instance);
     int status;
 
     if((long)sock > -1) {
-      const int capacity = whole ? MID_BUFFER_MAX : (int)array[0];
-      int index = 0;
+      const size_t capacity = whole ? 0 : array[0];
       char value;
       bool end_line = false;
       // the read loop blocks on the socket; park for its duration. Only C locals
@@ -6942,25 +7010,26 @@ bool TrapProcessor::SockTcpReadLine(size_t*& op_stack, size_t*& stack_pos, bool 
         if(status < 0 && error == 0) {
           error = read_error;
         }
-        if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
-          buffer[index++] = value;
+        if((whole || value != '\0') && value != '\r' && value != '\n' && line.size() < limit && status > 0) {
+          line.push_back(value);
         }
         else {
           end_line = true;
         }
       }
-      while(!end_line && index < capacity - 1);
+      while(!end_line && (whole ? line.size() < limit : line.size() + 1 < capacity));
       if(whole && !end_line) {
-        // cut by the buffer and not by a line end: not inside a character
+        // cut by the limit and not by a line end: not inside a character
         int tail_error = 0;
-        index = (int)ReadUtf8Tail(buffer, (size_t)index, [&](char& dest, unsigned char lo, unsigned char hi) {
+        const size_t size = line.size();
+        line.resize(size + UTF8_TAIL_MAX);
+        line.resize(ReadUtf8Tail(&line[0], size, [&](char& dest, unsigned char lo, unsigned char hi) {
           return IPSocket::ReadByteInRange(dest, sock, lo, hi, tail_error, limits.deadline_ms, limits.read_ms);
-        });
+        }));
         if(error == 0) {
           error = tail_error;
         }
       }
-      buffer[index] = '\0';
 
       // The line's end: a CR ends the line, and an LF right after it belongs to the same line end and is
       // taken with it. The byte after a CR used to be taken whatever it was ("assume LF"), so of
@@ -6997,12 +7066,12 @@ bool TrapProcessor::SockTcpReadLine(size_t*& op_stack, size_t*& stack_pos, bool 
       }
 
       if(whole) {
-        PushInt((size_t)NewCharArray(DecodeLine(buffer, (size_t)index), op_stack, stack_pos), op_stack, stack_pos);
+        PushInt((size_t)NewCharArray(DecodeLine(line.data(), line.size()), op_stack, stack_pos), op_stack, stack_pos);
         return true;
       }
 
       // copy content
-      const std::wstring in = BytesToUnicode(buffer);
+      const std::wstring in = BytesToUnicode(std::string(line.c_str()));
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
@@ -7860,14 +7929,14 @@ bool TrapProcessor::SockTcpSslReadLine(size_t*& op_stack, size_t*& stack_pos, bo
   size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if((whole || array) && instance) {
-    char buffer[MID_BUFFER_MAX + UTF8_TAIL_MAX] = {0};
+    const size_t limit = whole ? READ_LINE_MAX_BYTES : MID_BUFFER_MAX - 1;
+    std::string line;
     TlsSocketUse use(instance);
     SecureSocketCtx* sctx = use.Get();
     int status;
     if(use.IsOpen() && sctx) {
       ClearTlsError();
-      const size_t capacity = whole ? MID_BUFFER_MAX : array[0];
-      size_t index = 0;
+      const size_t capacity = whole ? 0 : array[0];
       char value;
       bool end_line = false;
       // the read loop blocks on the peer; park for its duration, as
@@ -7883,19 +7952,21 @@ bool TrapProcessor::SockTcpSslReadLine(size_t*& op_stack, size_t*& stack_pos, bo
         std::lock_guard<std::mutex> reading(sctx->read_lock);
         do {
           value = IPSecureSocket::ReadByte(sctx, status);
-          if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
-            buffer[index++] = value;
+          if((whole || value != '\0') && value != '\r' && value != '\n' && line.size() < limit && status > 0) {
+            line.push_back(value);
           }
           else {
             end_line = true;
           }
         }
-        while(!end_line && index + 1 < capacity);
+        while(!end_line && (whole ? line.size() < limit : line.size() + 1 < capacity));
         if(whole && !end_line) {
-          // cut by the buffer and not by a line end: not inside a character. A byte that does not
+          // cut by the limit and not by a line end: not inside a character. A byte that does not
           // continue it is kept in the session, as in SockTcpSslInCharAry
+          const size_t size = line.size();
+          line.resize(size + UTF8_TAIL_MAX);
           // coverity[sleep] read_lock is held across the wait by design, as in SockTcpSslInCharAry
-          index = ReadUtf8Tail(buffer, index, [sctx](char& dest, unsigned char lo, unsigned char hi) {
+          line.resize(ReadUtf8Tail(&line[0], size, [sctx](char& dest, unsigned char lo, unsigned char hi) {
             int tail_status;
             const char next = IPSecureSocket::ReadByte(sctx, tail_status);
             if(tail_status <= 0) {
@@ -7907,9 +7978,8 @@ bool TrapProcessor::SockTcpSslReadLine(size_t*& op_stack, size_t*& stack_pos, bo
             }
             dest = next;
             return true;
-          });
+          }));
         }
-        buffer[index] = '\0';
 
         // The line's end, as in SockTcpInString: after a CR only an LF is part of the line end. TLS cannot
         // look at a byte without taking it, so a byte that is not an LF is given back to the session
@@ -7935,12 +8005,12 @@ bool TrapProcessor::SockTcpSslReadLine(size_t*& op_stack, size_t*& stack_pos, bo
       array = (size_t*)PopInt(op_stack, stack_pos);
 
       if(whole) {
-        PushInt((size_t)NewCharArray(DecodeLine(buffer, index), op_stack, stack_pos), op_stack, stack_pos);
+        PushInt((size_t)NewCharArray(DecodeLine(line.data(), line.size()), op_stack, stack_pos), op_stack, stack_pos);
         return true;
       }
 
       // copy content
-      const std::wstring in = BytesToUnicode(buffer);
+      const std::wstring in = BytesToUnicode(std::string(line.c_str()));
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
@@ -12305,15 +12375,27 @@ bool TrapProcessor::PipeInCharAry(StackProgram* program, size_t* inst, size_t*& 
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
     do {
-      read = Pipe::ReadByteArray(byte_buffer, 0, num, pipe, error);
+      const size_t first = FirstCharRead((size_t)num);
+      read = Pipe::ReadByteArray(byte_buffer, 0, first, pipe, error);
       // a failed read comes back as (size_t)-1, which indexed far past the
       // buffer here; read nothing instead, and return -1 below
-      if(read > (size_t)num) {
+      if(read > first) {
         read = 0;
       }
       // never stop inside a character (see ReadUtf8Tail); this read can fail as the first can
       else {
-        read = ReadUtf8Tail(byte_buffer, read, [pipe, &error](char& dest, unsigned char lo, unsigned char hi) { return Pipe::ReadByteInRange(dest, pipe, lo, hi, error); });
+        auto next = [pipe, &error](char& dest, unsigned char lo, unsigned char hi) { return Pipe::ReadByteInRange(dest, pipe, lo, hi, error); };
+        const bool filled = read == first;
+        read = ReadUtf8Tail(byte_buffer, read, next);
+#ifdef _WIN32
+        // the byte still owed (FirstCharRead), only when it is here: a pipe's read does not wait
+        // for more than the writer has sent
+        if(filled && read < (size_t)num && !error && Pipe::HasByte(pipe)) {
+          read = CompleteCharRead(byte_buffer, read, (size_t)num, next);
+        }
+#else
+        (void)filled;
+#endif
         if(error) {
           read = WholeCharacters(byte_buffer, read);
         }
@@ -12608,11 +12690,12 @@ bool TrapProcessor::SockTcpInCharAry(StackProgram* program, size_t* inst, size_t
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
-    int read = IPSocket::ReadBytes(byte_buffer, static_cast<int>(num), sock, error, limits.deadline_ms, limits.read_ms);
+    const int first = static_cast<int>(FirstCharRead((size_t)num));
+    int read = IPSocket::ReadBytes(byte_buffer, first, sock, error, limits.deadline_ms, limits.read_ms);
     // Never stop inside a character (see ReadUtf8Tail). Only after a whole read: a short one means the
     // peer closed, or the read failed or timed out, and its reason is in 'error' already.
-    if(read > 0 && read == num) {
-      read = (int)ReadUtf8Tail(byte_buffer, (size_t)read, [&](char& dest, unsigned char lo, unsigned char hi) {
+    if(read > 0 && read == first) {
+      read = (int)CompleteCharRead(byte_buffer, (size_t)read, (size_t)num, [&](char& dest, unsigned char lo, unsigned char hi) {
         return IPSocket::ReadByteInRange(dest, sock, lo, hi, error, limits.deadline_ms, limits.read_ms);
       });
     }
@@ -12827,11 +12910,12 @@ bool TrapProcessor::SockTcpSslInCharAry(StackProgram* program, size_t* inst, siz
       // given back, so the two bytes changed places: of F0 41 42, read as one character here and by
       // ReadByte there, the other thread got 42 and the next read 41.
       std::lock_guard<std::mutex> reading(sctx->read_lock);
-      read = IPSecureSocket::ReadBytes(byte_buffer, static_cast<int>(num), sctx);
+      const int first = static_cast<int>(FirstCharRead((size_t)num));
+      read = IPSecureSocket::ReadBytes(byte_buffer, first, sctx);
       // never stop inside a character, after a whole read (see SockTcpInCharAry)
-      if(read > 0 && read == num) {
+      if(read > 0 && read == first) {
         // coverity[sleep] read_lock is held across the wait by design: one read of a session at a time, to the byte it gives back; Close() ends the wait by shutdown and never takes this lock (CID 1689714)
-        read = (int)ReadUtf8Tail(byte_buffer, (size_t)read, [sctx](char& dest, unsigned char lo, unsigned char hi) {
+        read = (int)CompleteCharRead(byte_buffer, (size_t)read, (size_t)num, [sctx](char& dest, unsigned char lo, unsigned char hi) {
           // TLS has no way to look at a byte without reading it: one that does not continue the
           // character is kept in the session (SecureSocketCtx::pushback) and is the next byte any read gets
           int status;
@@ -14400,14 +14484,14 @@ bool TrapProcessor::SockDtlsReadLine(size_t*& op_stack, size_t*& stack_pos, bool
   size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   if((whole || array) && instance) {
-    char buffer[MID_BUFFER_MAX] = {0};
+    const size_t limit = whole ? READ_LINE_MAX_BYTES : MID_BUFFER_MAX - 1;
+    std::string line;
     DtlsSocketUse use(instance);
     DtlsSocketCtx* sctx = use.Get();
     int status;
     if(use.IsOpen() && sctx) {
       ClearDtlsError();
-      const size_t capacity = whole ? MID_BUFFER_MAX : array[0];
-      size_t index = 0;
+      const size_t capacity = whole ? 0 : array[0];
       char value;
       bool end_line = false;
       // the read loop blocks on the peer; park for its duration, as
@@ -14421,15 +14505,14 @@ bool TrapProcessor::SockDtlsReadLine(size_t*& op_stack, size_t*& stack_pos, bool
         std::lock_guard<std::mutex> reading(sctx->read_lock);
         do {
           value = IPDtlsSocket::ReadByte(sctx, status);
-          if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
-            buffer[index++] = value;
+          if((whole || value != '\0') && value != '\r' && value != '\n' && line.size() < limit && status > 0) {
+            line.push_back(value);
           }
           else {
             end_line = true;
           }
         }
-        while(!end_line && index + 1 < capacity);
-        buffer[index] = '\0';
+        while(!end_line && (whole ? line.size() < limit : line.size() + 1 < capacity));
 
         // The line's end, as in SockTcpSslInString: after a CR only an LF is part of the line end, and any
         // other byte is given back to the session. Only within the datagram the CR came in: a CR
@@ -14445,12 +14528,12 @@ bool TrapProcessor::SockDtlsReadLine(size_t*& op_stack, size_t*& stack_pos, bool
       array = (size_t*)PopInt(op_stack, stack_pos);
 
       if(whole) {
-        PushInt((size_t)NewCharArray(DecodeLine(buffer, index), op_stack, stack_pos), op_stack, stack_pos);
+        PushInt((size_t)NewCharArray(DecodeLine(line.data(), line.size()), op_stack, stack_pos), op_stack, stack_pos);
         return true;
       }
 
       // copy content
-      const std::wstring in = BytesToUnicode(buffer);
+      const std::wstring in = BytesToUnicode(std::string(line.c_str()));
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
@@ -15111,14 +15194,15 @@ bool TrapProcessor::FileInCharAry(StackProgram* program, size_t* inst, size_t* &
     PushInt((size_t)array, op_stack, stack_pos);
     MemoryManager::BeginBlocking();
     do {
-      read = fread(byte_buffer, 1, num, file);
-      if(read < (size_t)num) {
+      const size_t first = FirstCharRead((size_t)num);
+      read = fread(byte_buffer, 1, first, file);
+      if(read < first) {
         FileReadFailed(file, error);
       }
       else {
         // never stop inside a character (see ReadUtf8Tail); this read can fail as the first can
         bool no_byte = false;
-        read = ReadUtf8Tail(byte_buffer, read, [file, &no_byte](char& dest, unsigned char lo, unsigned char hi) { return FileNextInRange(file, dest, lo, hi, no_byte); });
+        read = CompleteCharRead(byte_buffer, read, (size_t)num, [file, &no_byte](char& dest, unsigned char lo, unsigned char hi) { return FileNextInRange(file, dest, lo, hi, no_byte); });
         if(no_byte) {
           FileReadFailed(file, error);
         }
@@ -15126,14 +15210,6 @@ bool TrapProcessor::FileInCharAry(StackProgram* program, size_t* inst, size_t* &
       if(error) {
         read = WholeCharacters(byte_buffer, read);
       }
-#ifdef _WIN32
-      // A character past U+FFFF is two Chars. When only the first of them fits, the character's four
-      // bytes are left in the file for the next read. A read with room for nothing else still gets
-      // U+FFFD (DecodeCharRead), and so does a FIFO or a terminal, which cannot be wound back.
-      else if(read > (size_t)num && read > 4 && !FileMayBlock(file) && DecodeCharRead(byte_buffer, read, read).size() > (size_t)num && !_fseeki64(file, -4, SEEK_CUR)) {
-        read -= 4;
-      }
-#endif
       in = DecodeCharRead(byte_buffer, read, (size_t)num);
 
       // remove file BOM UTF (8, 16, 32)

@@ -19,8 +19,8 @@ file on Windows, and on Linux this process's memory, read past the end of the st
 for the rest of a character that the count cut can fail too: the first byte of one is then the
 last that can be read.
 
-On Windows each case runs with standard input as text (the default) and as OBJECK_STDIO=binary;
-text arrives as UTF-16, two bytes a character, so byte counts are doubled there.
+On Windows each case runs in the default mode and with OBJECK_STDIO=binary. A Byte[] read gives the
+bytes of a redirected input in both (check_console_read_bytes.py).
 """
 
 import ctypes
@@ -181,16 +181,15 @@ def main():
                 return 1
             return 0
 
-        for mode in (("text", "binary") if os.name == "nt" else ("binary",)):
-            wide = 2 if mode == "text" else 1
+        for mode in (("default", "binary") if os.name == "nt" else ("binary",)):
             for name, kind, text, want in (
                     ("a refused read of bytes", "bytes", None, "-1/0 -1/0 -1/0 false"),
                     ("a refused read of characters", "chars", None, "-1/0 -1/0 -1/0 false"),
                     ("an empty input, bytes", "bytes", b"", "0/0 0/0 0/0 true"),
                     ("an empty input, characters", "chars", b"", "0/0 0/0 0/0 true"),
-                    ("bytes and then the end", "bytes", b"abc", "%d/97 0/0 0/0 true" % (3 * wide)),
+                    ("bytes and then the end", "bytes", b"abc", "3/97 0/0 0/0 true"),
                     ("characters and then the end", "chars", b"abc", "3/97 0/0 0/0 true"),
-                    ("a whole read of bytes", "bytes", b"abcdefgh"[:8 // wide], "8/97 0/0 0/0 true"),
+                    ("a whole read of bytes", "bytes", b"abcdefgh", "8/97 0/0 0/0 true"),
                     ("a whole read of characters", "chars", b"abcdefgh", "8/97 0/0 0/0 true"),
                     ("a refused read of a line", "lines", None, "0/false/false/true"),
                     ("no lines", "lines", b"", "0/true/true/true"),

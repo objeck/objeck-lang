@@ -2290,7 +2290,7 @@ if(client->Connect()) {
 		# out, or a NUL arrived. The socket's ReadLine() cannot be used for this: it
 		# answers "" for a closed connection exactly as for a blank line, so a reply
 		# cut off after its last header read as a complete one. A line longer than
-		# the buffer comes back in pieces, as ReadLine() gives it.
+		# the buffer comes back in pieces.
 		#
 		# A line ends with CR LF, or with LF alone, which this accepts as ReadLine()
 		# does. A CR followed by anything else is not a line ending (RFC 9112

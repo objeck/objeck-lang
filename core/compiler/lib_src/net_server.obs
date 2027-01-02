@@ -2557,9 +2557,8 @@ bundle Web.HTTP.Server {
 	# HTTPS request handlers. Every check answers a status code, 0 meaning accepted,
 	# so the handlers can refuse with the right one (400, 414, 431, 505).
 	class : private : RequestGuard {
-		# The socket's ReadLine returns at most 8191 characters and hands the rest of
-		# a longer line back as further "lines", so a line over this is truncated
-		# input, not a header that merely happens to be long.
+		# The longest request line and header line taken; a longer one is refused. The
+		# handlers read them with this class's own ReadLine, which holds a line to it.
 		function : MaxLine() ~ Int {
 			return 8000;
 		}

@@ -3,6 +3,12 @@
 Behaviour that is strict on purpose, or that only affects our own tests. It is not counted in the
 [backlog](BACKLOG.md). A limit that turns out to give a wrong result or expose a secret goes back there.
 
+## Reading input
+
+| Limit | What a user sees | Workaround |
+|---|---|---|
+| `ReadLine` on a socket or a pipe returns a line longer than 1 MiB (1,048,576 bytes) in pieces, one to a call. The bound keeps a peer that sends no line end from taking the program's memory | One line reads as several | Read bytes with `ReadBuffer` |
+
 ## AI models (`API.AI`)
 
 | Limit | What a user sees | Workaround |

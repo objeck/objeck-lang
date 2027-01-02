@@ -14,9 +14,9 @@
 #   LF                   an empty line
 #   caf E9 LF            a byte that is not UTF-8: U+FFFD in its place (the line was "" off Windows)
 #   then 8190 'a', U+20AC (E2 82 AC), "tail", LF
-# The last one is longer than the 8191 bytes a pipe or a socket hands over at a time, and the cut falls
-# inside the three bytes of U+20AC: the character is whole in the first piece (it was U+FFFD and
-# then two more on Windows, and both pieces were "" elsewhere). A file's line is never cut.
+# The last one is longer than 8191 bytes, where a pipe's and a socket's line used to be cut (the cut
+# fell inside the three bytes of U+20AC). It is one line from each, as from a file
+# (socket_readline_long.obs has the limit a pipe and a socket do have).
 #   end CR LF            a last line
 # and, for a file, a last line with no line end, and Nil after it. A UDP and a DTLS socket are sent
 # one datagram, a line with two zeros and a byte that is not UTF-8 in it.
@@ -298,10 +298,8 @@ class ReadLineZeroByte {
 		Check("{$kind}: a byte that is not UTF-8 is U+FFFD and the line is kept (got '{$Show(e)}')", Show(e)->Equals("99 97 102 65533"));
 	}
 
-	# a pipe and a socket hand a longer line over in pieces: the cut is not inside a character
-	function : CheckPieces(kind : String, first : String, second : String, last : String) ~ Nil {
-		Check("{$kind}: the first 8191 bytes of a long line end with a whole U+20AC (got '{$Show(first)}')", IsLong(first, 8191));
-		Check("{$kind}: and the rest of that line follows (got '{$Show(second)}')", second <> Nil & second->Equals("tail"));
+	function : CheckLongLine(kind : String, whole : String, last : String) ~ Nil {
+		Check("{$kind}: a long line is one line, whole (got '{$Show(whole)}')", IsLong(whole, 8195) & whole->EndsWith("tail"));
 		Check("{$kind}: and the line after it (got '{$Show(last)}')", last <> Nil & last->Equals("end"));
 	}
 
@@ -360,10 +358,9 @@ class ReadLineZeroByte {
 		d := client->ReadLine();
 		e := client->ReadLine();
 		CheckHead("pipe", a, b, c, d, e);
-		first := client->ReadLine();
-		second := client->ReadLine();
+		whole := client->ReadLine();
 		last := client->ReadLine();
-		CheckPieces("pipe", first, second, last);
+		CheckLongLine("pipe", whole, last);
 
 		writer->Release();
 		writer->Join();
@@ -393,10 +390,9 @@ class ReadLineZeroByte {
 		d := client->ReadLine();
 		e := client->ReadLine();
 		CheckHead("TCP", a, b, c, d, e);
-		first := client->ReadLine();
-		second := client->ReadLine();
+		whole := client->ReadLine();
 		last := client->ReadLine();
-		CheckPieces("TCP", first, second, last);
+		CheckLongLine("TCP", whole, last);
 
 		sender->Release();
 		sender->Join();
@@ -431,10 +427,9 @@ class ReadLineZeroByte {
 				d := client->ReadLine();
 				e := client->ReadLine();
 				CheckHead("TLS", a, b, c, d, e);
-				first := client->ReadLine();
-				second := client->ReadLine();
+				whole := client->ReadLine();
 				last := client->ReadLine();
-				CheckPieces("TLS", first, second, last);
+				CheckLongLine("TLS", whole, last);
 				client->Close();
 			}
 			else {
