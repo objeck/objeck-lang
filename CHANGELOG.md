@@ -42,6 +42,11 @@ All notable changes to Objeck will be documented in this file.
   Chat Completions: both are sent, as the Responses API already did. The same holds for a model's raw list, which
   typed tools used to leave out. A tool in both goes once, an empty list takes nothing away, and a `tools` value
   that is not a list is refused when there are typed tools to send with it. Logs recorded before replay as they did.
+- **A `?:` or a `??` of two classes with a common parent is of that parent where no class is asked for.**
+  `x := c ? Cat->New() : Dog->New();` declares an `Animal`, and `(c ? cat : dog)->Name()` is a call on one. Both
+  were "Invalid cast between classes". Where the only common parent is `Base` they still are.
+- **`named->As(Dog) ?? cat`, for a `named` of an interface, is passed as an `Animal`.** `Take(a : Animal)` refused
+  it. A program that also has a `Take(b : Base)` for it now calls `Take(a : Animal)`.
 
 ### Fixed
 
@@ -53,6 +58,11 @@ All notable changes to Objeck will be documented in this file.
 - On Windows, a `Char[]` read of a file, pipe or socket could turn a character past U+FFFF into U+FFFD when it
   fell on the last slot; such a read now returns one `Char` fewer and the next has the character. A read with room
   for one `Char` is unchanged.
+- An array literal indexed in place, `d : Dog := [no ? pup : dog][0];`, ended with "Invalid object cast".
+- `value : Readable := named->As(T) ?? spare;` ended with "Invalid object cast" for a `spare` that is not a `Named`.
+- `x : Other := plain->As(T) ?? Nil;` was refused where `x : Other := plain->As(T);` is accepted.
+- A lambda written without types, passed to a value with several bounds, chose the first bound with a method of the
+  name even where that method takes no function.
 
 ## [v2026.12.1] - 2027-01-01
 

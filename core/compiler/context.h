@@ -986,6 +986,7 @@ std::vector<std::wstring> alt_error_method_names;
     Expression* first_key; // the receiver of a '??' that is a choice itself, or nullptr
     Type* first_type;
     Type* receiver_as = nullptr; // the class a cast written on the receiver of a '??' makes it, where the whole is not of it
+    bool receiver_cast = false;  // a cast is written on the receiver of a '??'
     Expression* second;
     Type* second_type;
     bool converted;      // the second value was converted to the first's class
@@ -1412,6 +1413,14 @@ std::vector<std::wstring> alt_error_method_names;
   Method* DerivedLambdaFunction(std::vector<Method*>& alt_mthds);
   Type* LambdaParameterType(Type* type, MethodCall* method_call, Class* klass, LibraryClass* lib_klass);
   void WidenLiteralChoices(Type* left, Expression* expression, const int depth);
+  bool WidenIndexedLiteral(Type* asked, Expression* expression, const int depth);
+  bool IsInterfaceType(Type* type);
+  void CollectChoiceTypes(Expression* key, std::vector<Type*> &types);
+  bool IsChoicePending(Expression* key);
+  Type* ChoiceCommonParent(Expression* key);
+  void GiveChoiceCommonParent(Expression* key, const int depth);
+  bool IsCastOfReceiver(Expression* expression, Type* type);
+  bool LambdaMayBeTaken(Type* param, Lambda* lambda, Class* klass, LibraryClass* lib_klass);
   void BuildLambdaFunction(Lambda* lambda, Type* lambda_type, const int depth);
   bool HasInferredLambdaTypes(const std::wstring lambda_name);
   void CheckLambdaInferredTypes(MethodCall* method_call, int depth);

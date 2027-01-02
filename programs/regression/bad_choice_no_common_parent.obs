@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: Invalid cast between classes: 'Stone' and 'Cat'
+#~~
+# A '?:' of two classes whose only common parent is System.Base, with no class
+# asked for: it is not taken as a Base (choice_common_parent.obs has the two
+# classes that share a parent).
+~~#
+
+class Stone {
+	New() {}
+}
+
+class Cat {
+	New() {}
+}
+
+class BadChoiceNoCommonParent {
+	function : Main(args : String[]) ~ Nil {
+		inferred := args->Size() > 0 ? Stone->New() : Cat->New();
+		inferred->PrintLine();
+	}
+}

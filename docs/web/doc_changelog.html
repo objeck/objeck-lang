@@ -82,12 +82,18 @@
      <li><strong><code>ReadLine</code> on a socket or a pipe returns a line of up to 1 MiB whole.</strong> A line longer than 8191 bytes came back in pieces that nothing told from whole lines. A program that counted on that bound now checks the length.</li>
      <li><strong>A long prompt to a local text model is fed in pieces of 512 tokens,</strong> so that the memory a run takes does not grow with the prompt. The session setting <code>prompt_chunk</code> changes the size, and <code>0</code> is one run, as before. On the CPU, Qwen2.5 0.5B with a 4,000 word prompt went from 6.5 GB to 2.8 GB with the same reply. A model with LongRoPE (Phi-3 128K) still gets its first 4,097 tokens in one run, so it saves little below about that length.</li>
      <li><strong>A request's raw <code>tools</code> list no longer takes the place of its typed tools</strong> on Anthropic, Gemini, Ollama and Chat Completions: both are sent, as the Responses API already did. The same holds for a model's raw list, which typed tools used to leave out. A tool in both goes once, an empty list takes nothing away, and a <code>tools</code> value that is not a list is refused when there are typed tools to send with it. Logs recorded before replay as they did.</li>
+     <li><strong>A <code>?:</code> or a <code>??</code> of two classes with a common parent is of that parent where no class is asked for.</strong> <code>x := c ? Cat-&gt;New() : Dog-&gt;New();</code> declares an <code>Animal</code>, and <code>(c ? cat : dog)-&gt;Name()</code> is a call on one. Both were "Invalid cast between classes". Where the only common parent is <code>Base</code> they still are.</li>
+     <li><strong><code>named-&gt;As(Dog) ?? cat</code>, for a <code>named</code> of an interface, is passed as an <code>Animal</code>.</strong> <code>Take(a : Animal)</code> refused it. A program that also has a <code>Take(b : Base)</code> for it now calls <code>Take(a : Animal)</code>.</li>
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
      <li><strong>CoreML compiles a model again when its files change.</strong> A graph replaced in place could run as it was compiled before. Each model now has a folder of <code>ModelCacheDirectory</code> named by its content; files an earlier release left in <code>~/Library/Caches/objeck-onnx</code> are no longer used and can be deleted.</li>
      <li>Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to 122 rows.</li>
      <li>On Windows, a <code>Char[]</code> read of a file, pipe or socket could turn a character past U+FFFF into U+FFFD when it fell on the last slot; such a read now returns one <code>Char</code> fewer and the next has the character. A read with room for one <code>Char</code> is unchanged.</li>
+     <li>An array literal indexed in place, <code>d : Dog := [no ? pup : dog][0];</code>, ended with "Invalid object cast".</li>
+     <li><code>value : Readable := named-&gt;As(T) ?? spare;</code> ended with "Invalid object cast" for a <code>spare</code> that is not a <code>Named</code>.</li>
+     <li><code>x : Other := plain-&gt;As(T) ?? Nil;</code> was refused where <code>x : Other := plain-&gt;As(T);</code> is accepted.</li>
+     <li>A lambda written without types, passed to a value with several bounds, chose the first bound with a method of the name even where that method takes no function.</li>
     </ul>
     <h2 id="v2026121---2027-01-01">[v2026.12.1] - 2027-01-01</h2>
     <h3 id="highlights">Highlights</h3>
