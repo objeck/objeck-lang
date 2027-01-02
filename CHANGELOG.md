@@ -14,7 +14,7 @@ All notable changes to Objeck will be documented in this file.
 
 ### Fixed
 
-- Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 135 to
+- Fixes across the AI, local model, vision, speech and compiler entries of the backlog, which went from 186 to
   122 rows.
 
 ## [v2026.12.1] - 2027-01-01
