@@ -63,6 +63,11 @@
     <p class="page-lead">All notable changes to Objeck will be documented in this file.</p>
 
     <h2 id="unreleased">[Unreleased]</h2>
+    <h3 id="fixed-in-the-compilers-command-line">Fixed in the compiler's command line</h3>
+    <ul>
+     <li><strong><code>obc -in &lt;code&gt;</code> compiles the code again.</strong> It printed the usage text since v2026.2.0: with no <code>-src</code>, <code>obc</code> took <code>-in</code> for the source file. A character literal inside the code no longer ends it.</li>
+     <li><strong><code>docker/Dockerfile</code> no longer sets <code>http_proxy</code>,</strong> and installs what the OpenCV library needs to load.</li>
+    </ul>
     <h3 id="changed">Changed</h3>
     <ul>
      <li><strong>A lambda written without types, passed to a generic class's method, takes the type argument, not the bound.</strong> On a <code>Shelf&lt;Dog&gt;</code> of <code>Shelf&lt;T : Animal&gt;</code>, <code>\(d) =&gt; d-&gt;Barks()</code> was "Undefined function/method call".</li>

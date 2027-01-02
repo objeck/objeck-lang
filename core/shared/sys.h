@@ -1064,28 +1064,37 @@ struct CommandLineParseResult {
 inline CommandLineParseResult ParseCommandLine(int argc, const char* argv[]) {
   CommandLineParseResult result;
 
-  // Reconstruct command line
+  // Reconstruct command line. The text parsed below wraps an argument that holds spaces in a
+  // character no one types, so a quote inside it ('a' in inline code) does not end the value.
+  const char wrap = '\x01';
   std::string path;
+  std::string line;
   for(int i = 1; i < 1024 && i < argc; ++i) {
     path += ' ';
+    line += ' ';
     const char* cmd_param = argv[i];
     if(strlen(cmd_param) > 0 && cmd_param[0] != '\'' && (strrchr(cmd_param, ' ') || strrchr(cmd_param, '\t'))) {
       path += '\'';
       path += cmd_param;
       path += '\'';
+      line += wrap;
+      line += cmd_param;
+      line += wrap;
     }
     else {
       path += cmd_param;
+      line += cmd_param;
     }
   }
   result.reconstructed_path = BytesToUnicode(path);
+  const std::wstring parsed = BytesToUnicode(line);
 
   size_t pos = 0;
-  size_t end = result.reconstructed_path.size();
+  size_t end = parsed.size();
 
   while(pos < end) {
     // Skip leading whitespace
-    while(pos < end && (result.reconstructed_path[pos] == L' ' || result.reconstructed_path[pos] == L'\t')) {
+    while(pos < end && (parsed[pos] == L' ' || parsed[pos] == L'\t')) {
       pos++;
     }
 
@@ -1094,22 +1103,22 @@ inline CommandLineParseResult ParseCommandLine(int argc, const char* argv[]) {
     }
 
     // Check for option starting with '-'
-    if(result.reconstructed_path[pos] == L'-') {
+    if(parsed[pos] == L'-') {
       size_t key_start = pos;
       pos++; // Skip first '-'
 
       // Determine option format: --long, -short, or legacy -key
       bool is_gnu_long = false;
-      if(pos < end && result.reconstructed_path[pos] == L'-') {
+      if(pos < end && parsed[pos] == L'-') {
         is_gnu_long = true;
         pos++; // Skip second '-'
       }
 
       // Parse key name
       size_t key_name_start = pos;
-      while(pos < end && result.reconstructed_path[pos] != L' ' &&
-            result.reconstructed_path[pos] != L'\t' &&
-            result.reconstructed_path[pos] != L'=') {
+      while(pos < end && parsed[pos] != L' ' &&
+            parsed[pos] != L'\t' &&
+            parsed[pos] != L'=') {
         pos++;
       }
 
@@ -1119,16 +1128,16 @@ inline CommandLineParseResult ParseCommandLine(int argc, const char* argv[]) {
         continue;
       }
 
-      std::wstring key = result.reconstructed_path.substr(key_name_start, pos - key_name_start);
+      std::wstring key = parsed.substr(key_name_start, pos - key_name_start);
 
       // Check for '=' separator
-      bool has_equals = (pos < end && result.reconstructed_path[pos] == L'=');
+      bool has_equals = (pos < end && parsed[pos] == L'=');
       if(has_equals) {
         pos++; // Skip '='
       }
 
       // Skip whitespace before value
-      while(pos < end && (result.reconstructed_path[pos] == L' ' || result.reconstructed_path[pos] == L'\t')) {
+      while(pos < end && (parsed[pos] == L' ' || parsed[pos] == L'\t')) {
         pos++;
       }
 
@@ -1137,17 +1146,18 @@ inline CommandLineParseResult ParseCommandLine(int argc, const char* argv[]) {
       bool has_value = false;
 
       // Check if next token is a value (not another option)
-      if(pos < end && result.reconstructed_path[pos] != L'-') {
+      if(pos < end && parsed[pos] != L'-') {
         has_value = true;
         size_t value_start = pos;
 
         // Check for quoted value
-        if(result.reconstructed_path[pos] == L'\'') {
+        if(parsed[pos] == L'\'' || parsed[pos] == L'\x01') {
+          const wchar_t quote = parsed[pos];
           value_start++;
           pos++;
 
           // Find closing quote
-          while(pos < end && result.reconstructed_path[pos] != L'\'') {
+          while(pos < end && parsed[pos] != quote) {
             pos++;
           }
 
@@ -1155,18 +1165,18 @@ inline CommandLineParseResult ParseCommandLine(int argc, const char* argv[]) {
             result.errors.push_back(L"Unclosed quote for option: " + key);
           }
 
-          value = result.reconstructed_path.substr(value_start, pos - value_start);
+          value = parsed.substr(value_start, pos - value_start);
 
-          if(pos < end && result.reconstructed_path[pos] == L'\'') {
+          if(pos < end && parsed[pos] == quote) {
             pos++; // Skip closing quote
           }
         }
         else {
           // Unquoted value - read until whitespace
-          while(pos < end && result.reconstructed_path[pos] != L' ' && result.reconstructed_path[pos] != L'\t') {
+          while(pos < end && parsed[pos] != L' ' && parsed[pos] != L'\t') {
             pos++;
           }
-          value = result.reconstructed_path.substr(value_start, pos - value_start);
+          value = parsed.substr(value_start, pos - value_start);
         }
       }
       else if(has_equals) {
